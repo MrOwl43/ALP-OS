@@ -513,7 +513,10 @@ fn build(app: &adw::Application) {
         let (i, u) = (inst.clone(), ui.clone());
         ui.set.disk.resume.connect_clicked(move |_| {
             if u.set.can_install.get() {
-                i.open();
+                // The install pages can erase disks: the same password
+                // gate as Settings > Advanced (review S5, 2026-11-28).
+                let i = i.clone();
+                u.set.adv.ask(&u.stack, move || i.open());
             } else {
                 u.set.note.say(
                     "warn",
@@ -739,7 +742,8 @@ fn touch(ui: &Rc<Ui>) {
 /// Starts the photo frame (and locks) when the switch is on and the screen
 /// was not used for the lock time. The gallery waits at least 30 minutes.
 fn check_saver(ui: &Rc<Ui>) {
-    if !ui.local.get().saver || !ui.open.get() || ui.in_setup.get() || ui.saver.running() {
+    let setup = ui.in_setup.get() && !ui.setup.is_standalone();
+    if !ui.local.get().saver || !ui.open.get() || setup || ui.saver.running() {
         return;
     }
     let page = ui.stack.visible_child_name().unwrap_or_default();
@@ -748,6 +752,7 @@ fn check_saver(ui: &Rc<Ui>) {
         return;
     }
     ui.gallery.close();
+    ui.setup.close_standalone();
     let (c, tx) = (ui.client.clone(), ui.tx.clone());
     std::thread::spawn(move || {
         let _ = c.post("live/console/lock", &json!({}));
@@ -799,11 +804,19 @@ fn handle(ui: &Ui, m: Msg) {
             ui.start.update(&w);
             // First start: Welcome and Network (0.2.6 order), then the
             // install choice and the other setup pages.
+            if !s.open {
+                // Locked by alpd (idle time): the recovery pages from
+                // Settings must not stay over the lock page.
+                ui.setup.close_standalone();
+            }
             let step = model::setup::step(&w);
             let early = matches!(
                 step,
                 Some(model::setup::Step::Place | model::setup::Step::Password)
             );
+            if early && model::install::state(&w).1.is_some() {
+                ui.start.resume_job();
+            }
             let in_setup = (early && ui.start.show()) || ui.setup.show(step.as_ref());
             ui.in_setup.set(in_setup);
             if in_setup {

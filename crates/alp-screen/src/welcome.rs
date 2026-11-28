@@ -111,6 +111,8 @@ pub struct StartUi {
     /// This start: Welcome pressed, Network left (with or without one).
     welcomed: Cell<bool>,
     net_done: Cell<bool>,
+    /// Welcome and Network were skipped once for a job already running.
+    resumed: Cell<bool>,
     /// Where Network and Time zone go back to: the setup, or Settings.
     from_settings: Cell<bool>,
     last: RefCell<Value>,
@@ -344,6 +346,7 @@ impl StartUi {
             stack: stack.clone(),
             welcomed: Cell::new(false),
             net_done: Cell::new(false),
+            resumed: Cell::new(false),
             from_settings: Cell::new(false),
             last: RefCell::new(Value::Null),
             hw_list,
@@ -471,6 +474,17 @@ impl StartUi {
             }
         }
         true
+    }
+
+    /// The screen restarted while an install or keep-running job exists:
+    /// Welcome and Network count as done (once, so Back still reaches
+    /// Network), and the job's progress or failure stays on screen
+    /// (review S4, 2026-11-28).
+    pub fn resume_job(&self) {
+        if !self.resumed.replace(true) {
+            self.welcomed.set(true);
+            self.net_done.set(true);
+        }
     }
 
     /// Back from the install choice to the Network step.

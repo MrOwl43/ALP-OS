@@ -323,6 +323,11 @@ pub struct Slide {
 
 impl Slide {
     pub fn new(ctx: &Ctx, label: &str, on_confirm: impl Fn() + 'static) -> Rc<Slide> {
+        Self::with_texts(&ctx.texts, label, on_confirm)
+    }
+
+    /// The same slide for pages without a [`Ctx`] (the setup pages).
+    pub fn with_texts(texts: &Texts, label: &str, on_confirm: impl Fn() + 'static) -> Rc<Slide> {
         let track = gtk4::Overlay::builder()
             .css_classes(["slide-track"])
             .height_request(56)
@@ -353,13 +358,13 @@ impl Slide {
             gtk4::accessible::Property::ValueMin(0.0),
             gtk4::accessible::Property::ValueMax(100.0),
             gtk4::accessible::Property::ValueNow(0.0),
-            gtk4::accessible::Property::Description(&ctx.t("slide.hint")),
+            gtk4::accessible::Property::Description(&texts.t("slide.hint")),
         ]);
-        knob.set_tooltip_text(Some(&ctx.t("slide.hint")));
+        knob.set_tooltip_text(Some(&texts.t("slide.hint")));
         track.set_child(Some(&fill));
         track.add_overlay(&lbl);
         track.add_overlay(&knob);
-        let hint = style::text(&ctx.t("slide.hint"), &["dim-label"], true);
+        let hint = style::text(&texts.t("slide.hint"), &["dim-label"], true);
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(6)
@@ -373,7 +378,7 @@ impl Slide {
             label: lbl,
             track: track.clone(),
             text: label.to_string(),
-            done_text: ctx.t("slide.done"),
+            done_text: texts.t("slide.done"),
             pos: Cell::new(0.0),
             done: Cell::new(false),
             on_confirm: Box::new(on_confirm),
