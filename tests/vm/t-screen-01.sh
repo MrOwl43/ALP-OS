@@ -54,6 +54,10 @@ echo "INSTALL-DISKS=$(curl -s -o /dev/null -w '%{http_code}' -m 60 "$A/install/d
 echo "KEEP-PLAN=$(curl -s -m 60 -H "$H" -H "$J" -d '{"system":null,"keep_running":true}' "$A/install/plan" | head -c 300)"
 echo "PREFS=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "$H" -H "$J" -d '{"time_zone":"Europe/Paris"}' "$A/prefs")"
 curl -s -m 20 "$A/state" | grep -q '"checks":\[{' && echo HW-CHECKS=yes
+# Once a password exists, the install routes need a signed-in screen again
+# (review S6, 2026-11-28): no cookie here, so they must refuse.
+echo "PW-SETUP=$(curl -s -o /dev/null -w '%{http_code}' -m 180 -H "$H" -H "$J" -d '{"password":"t-screen-01-pass","protection":"console"}' "$A/password/setup")"
+echo "INSTALL-AFTER=$(curl -s -m 60 "$A/install/disks" | head -c 200)"
 EOF
 )
 # The probe waits so the screen had time to start (and to crash, if it does).
@@ -82,13 +86,15 @@ expect "the native screen did not restart" '^SCREEN-RESTARTS=0'
 expect "the first setup step is the place" '^PLACE=place.:.choose'
 expect "the lock screen facts are in the state" '^TEMP-KEY=yes'
 expect "first start: the install disk list answers before a password" '^INSTALL-DISKS=200'
-expect "first start: keeping the stick without an archive disk says why" '^KEEP-PLAN=.*(data disk|archive disk|refus)'
+expect "first start: keeping the stick without an archive disk says why" '^KEEP-PLAN=.*(data disk|archive disk)'
 if grep -qE '^KEEP-PLAN=.*"locked"' <<<"$out"; then echo "FAIL: first start: install/plan asked for a password" >&2; fail=1; fi
 expect "first start: the time zone can be chosen before a password" '^PREFS=200'
 expect "first start: the hardware check is in the state" '^HW-CHECKS=yes'
+expect "a console password can be set" '^PW-SETUP=200'
+expect "after the password: the install disk list needs a signed-in screen" '^INSTALL-AFTER=.*console\.locked'
 (( status == 0 )) || fail=1
 if (( fail )); then
-    grep -E '^(SCREEN-|PLACE=|TEMP-KEY=|INSTALL-DISKS=|KEEP-PLAN=|PREFS=|HW-CHECKS=|TIMING:)' <<<"$out" | tr -d '\r' || true
+    grep -E '^(SCREEN-|PLACE=|TEMP-KEY=|INSTALL-DISKS=|KEEP-PLAN=|PREFS=|HW-CHECKS=|PW-SETUP=|INSTALL-AFTER=|TIMING:)' <<<"$out" | tr -d '\r' || true
     echo "FAIL: T-SCREEN-01" >&2
     exit 1
 fi
