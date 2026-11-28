@@ -76,7 +76,7 @@ pub struct SetupUi {
     protect_yes: gtk4::CheckButton,
     protect_warn: gtk4::Box,
     protect_form: gtk4::Box,
-    protect_slide: gtk4::Scale,
+    protect_slide: Rc<crate::dialogs::Slide>,
     // Archive being made.
     bar: gtk4::ProgressBar,
     pool_line: style::Note,
@@ -419,17 +419,20 @@ impl SetupUi {
             let n = style::Note::new("warn", &t.t(k));
             protect_warn.append(&n.root);
         }
-        let protect_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
-        protect_slide.set_draw_value(false);
-        protect_slide.update_property(&[gtk4::accessible::Property::Label(
-            &t.t("protect.warn.slide"),
-        )]);
-        protect_warn.append(&style::text(
-            &t.t("protect.warn.slide"),
-            &["heading"],
-            false,
-        ));
-        protect_warn.append(&protect_slide);
+        // The same drag slide as the danger pages: a tap on the track
+        // never confirms (review S3, 2026-11-28).
+        let me: Rc<std::cell::RefCell<std::rc::Weak<SetupUi>>> = Rc::default();
+        let protect_slide = {
+            let me = me.clone();
+            crate::dialogs::Slide::with_texts(t, &t.t("protect.warn.slide"), move || {
+                if let Some(u) = me.borrow().upgrade()
+                    && u.protect_warn.is_visible()
+                {
+                    u.choose_encrypt(false);
+                }
+            })
+        };
+        protect_warn.append(&protect_slide.root);
         let warn_back = quiet_button(&t.t("protect.warn.back"));
         protect_warn.append(&warn_back);
         stack.add_named(
@@ -753,6 +756,7 @@ impl SetupUi {
             standalone: Cell::new(false),
             on_standalone_done: std::cell::RefCell::new(None),
         });
+        *me.borrow_mut() = Rc::downgrade(&ui);
         {
             let u = ui.clone();
             ui.pw_go.connect_clicked(move |_| u.set_password());
@@ -762,8 +766,8 @@ impl SetupUi {
                     u.choose_encrypt(true);
                 } else {
                     u.protect_form.set_visible(false);
-                    u.protect_slide.set_value(0.0);
                     u.protect_warn.set_visible(true);
+                    u.protect_slide.rearm();
                 }
             });
             let u = ui.clone();
@@ -771,12 +775,6 @@ impl SetupUi {
                 u.protect_yes.set_active(true);
                 u.protect_warn.set_visible(false);
                 u.protect_form.set_visible(true);
-            });
-            let u = ui.clone();
-            protect_slide.connect_value_changed(move |sl| {
-                if sl.value() >= 100.0 && u.protect_warn.is_visible() {
-                    u.choose_encrypt(false);
-                }
             });
             let u = ui.clone();
             pw_none.connect_clicked(move |b| {
@@ -1020,6 +1018,19 @@ impl SetupUi {
             None => {
                 self.rec_pw.grab_focus();
             }
+        }
+    }
+
+    /// Are the recovery pages open from Settings (not first setup)?
+    pub fn is_standalone(&self) -> bool {
+        self.standalone.get()
+    }
+
+    /// The screen locks: the recovery pages opened from Settings close and
+    /// their words are wiped (review S2, 2026-11-28).
+    pub fn close_standalone(&self) {
+        if self.standalone.get() {
+            self.leave_standalone(true);
         }
     }
 
