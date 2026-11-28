@@ -613,6 +613,12 @@ pub fn mount_options(fs_type: &str, rw: bool) -> String {
 
 fn mount(p: &Part, at: &str, rw: bool) -> Result<(), String> {
     fs::create_dir_all(at).map_err(|e| e.to_string())?;
+    if at.starts_with(PROBE_MNT) {
+        // /run/alp is passable for the immich user and nginx; a disk looked
+        // at read-only (default modes) must stay root's alone.
+        fs::set_permissions(PROBE_MNT, fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("{PROBE_MNT}: {e}"))?;
+    }
     let opts = mount_options(&p.fs_type, rw);
     run(
         "mount",

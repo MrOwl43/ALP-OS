@@ -273,7 +273,10 @@ fn show_archive(chown: bool) -> Result<(), String> {
     // immich user (its originals bind lives below it).
     // Best effort: a pool with a disk missing is mounted read-only (the
     // mode was already set when it was last writable).
-    let _ = fs::set_permissions(TOP_MNT, fs::Permissions::from_mode(0o700));
+    // @archive itself stays root-only for the archive user either way.
+    if let Err(e) = fs::set_permissions(TOP_MNT, fs::Permissions::from_mode(0o700)) {
+        eprintln!("ALP-OS: {TOP_MNT} stays as it is ({e})");
+    }
     if is_mounted(FILES_MNT) {
         return Ok(());
     }

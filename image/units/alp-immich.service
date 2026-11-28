@@ -7,10 +7,10 @@
 # pulls in the Quadlet pod (/etc/containers/systemd/users/50000). Lingering
 # only while this unit runs: since systemd 256 the manager's own PAM session
 # (class "manager", pam_systemd(8)) does not keep the user alive, so logind
-# would stop a user@50000.service started without a session or linger. The
-# linger file is in /var/lib/systemd/linger on the tmpfs /var, so logind
-# never starts the manager at boot, before the index (the user's home) is
-# open.
+# would stop a user@50000.service started without a session or linger. On
+# Live the linger file is on the tmpfs /var; on the installed system it can
+# outlive a crash, and a manager logind starts at boot is held back until
+# the index (the user's home) and the archive are open (drop-in below).
 [Unit]
 Description=ALP-OS Live: Immich photo service (rootless, user immich)
 After=alp-live-index.service alp-live-archive.service network.target
@@ -34,8 +34,9 @@ ExecStart=/usr/bin/systemctl start user@50000.service
 # installed system, 2026-11-26: its Quadlet units were skipped on
 # ConditionPathIsMountPoint=/run/alp/immich/originals although the bind
 # was there later). Asking for the units again checks their conditions
-# now; --no-block: the images load in the background.
-ExecStart=/usr/sbin/runuser -u immich -- /usr/bin/env XDG_RUNTIME_DIR=/run/user/50000 /usr/bin/systemctl --user --no-block start immich-pod.service immich-postgres.service immich-valkey.service immich-server.service
+# now; --no-block: the images load in the background. Best effort ("-"):
+# the default.target of the manager started above pulls them in anyway.
+ExecStart=-/usr/sbin/runuser -u immich -- /usr/bin/env XDG_RUNTIME_DIR=/run/user/50000 /usr/bin/systemctl --user --no-block start immich-pod.service immich-postgres.service immich-valkey.service immich-server.service
 ExecStop=-/usr/bin/loginctl disable-linger immich
 ExecStop=/usr/bin/systemctl stop user@50000.service
 ExecStopPost=/usr/bin/alpctl live immich cleanup
