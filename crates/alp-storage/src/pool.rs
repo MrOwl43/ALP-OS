@@ -189,6 +189,44 @@ pub fn create(
     let maps: Vec<String> = (0..devs.len())
         .map(|i| format!("/dev/mapper/{}", mapper(i)))
         .collect();
+    make_fs(plan, &maps, mnt, r)
+}
+
+/// Create an unencrypted pool (owner decision 2026-11-29: "no
+/// encryption" means the files are never locked): Btrfs directly on the
+/// member partitions `devs`, the same profiles, label and subvolumes as
+/// [`create`], no LUKS. Resumable the same way; a member holding anything
+/// but our own Btrfs is never formatted.
+pub fn create_plain(
+    plan: &PoolPlan,
+    devs: &[String],
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<PoolId> {
+    if devs.is_empty() || devs.len() != plan.members.len() {
+        return Err(HwError {
+            code: CODE_CREATE,
+            detail: "members and devices differ".into(),
+        });
+    }
+    for dev in devs {
+        match probe_sure(r, dev, "TYPE", CODE_CREATE)?.as_deref() {
+            None => {}
+            Some("btrfs") if probe(r, dev, "LABEL").as_deref() == Some(LABEL) => {}
+            Some(_) => {
+                return Err(HwError {
+                    code: CODE_CREATE,
+                    detail: format!("{dev} holds data that is not ours; not formatted"),
+                });
+            }
+        }
+    }
+    make_fs(plan, devs, mnt, r)
+}
+
+/// Btrfs with our label on `maps` (unless already there), mounted at
+/// `mnt`, with every subvolume. Returns the filesystem UUID.
+fn make_fs(plan: &PoolPlan, maps: &[String], mnt: &str, r: &mut dyn Run) -> Result<PoolId> {
     let has_fs = probe(r, &maps[0], "TYPE").as_deref() == Some("btrfs")
         && probe(r, &maps[0], "LABEL").as_deref() == Some(LABEL);
     if !has_fs {
@@ -208,7 +246,7 @@ pub fn create(
             return Err(err(CODE_CREATE, "mkfs.btrfs", &out));
         }
     }
-    mount(r, &maps, mnt, false, CODE_CREATE)?;
+    mount(r, maps, mnt, false, CODE_CREATE)?;
     for sv in SUBVOLUMES {
         let path = format!("{mnt}/{sv}");
         if !r.run("test", &owned(&["-d", &path]), None).ok {
@@ -301,6 +339,50 @@ pub fn open(
         }
     }
     mount(r, &maps, mnt, !missing.is_empty(), CODE_OPEN)?;
+    Ok(if missing.is_empty() {
+        Opened::Full
+    } else {
+        Opened::Degraded { missing }
+    })
+}
+
+/// Open an existing unencrypted pool ([`create_plain`]): the same rules
+/// as [`open`] (read-only and `degraded` with a member missing, never more
+/// missing than `can_lose`), without keys. The first present member must
+/// hold our Btrfs; nothing is ever formatted.
+pub fn open_plain(
+    members: &[(String, bool)],
+    can_lose: usize,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<Opened> {
+    let missing: Vec<String> = members
+        .iter()
+        .filter(|(_, present)| !present)
+        .map(|(d, _)| d.clone())
+        .collect();
+    if members.is_empty() || missing.len() > can_lose || missing.len() == members.len() {
+        return Err(HwError {
+            code: CODE_OPEN,
+            detail: format!("{} of {} disks missing", missing.len(), members.len()),
+        });
+    }
+    let devs: Vec<String> = members
+        .iter()
+        .filter(|(_, present)| *present)
+        .map(|(d, _)| d.clone())
+        .collect();
+    for dev in &devs {
+        let ours = probe(r, dev, "TYPE").as_deref() == Some("btrfs")
+            && probe(r, dev, "LABEL").as_deref() == Some(LABEL);
+        if !ours {
+            return Err(HwError {
+                code: CODE_OPEN,
+                detail: format!("{dev} is not an ALP-OS pool member"),
+            });
+        }
+    }
+    mount(r, &devs, mnt, !missing.is_empty(), CODE_OPEN)?;
     Ok(if missing.is_empty() {
         Opened::Full
     } else {
@@ -1089,6 +1171,88 @@ mod tests {
             CODE_OPEN
         );
         assert!(m.ran("cryptsetup").iter().all(|a| a[0] != "luksFormat"));
+    }
+
+    #[test]
+    fn plain_pool_has_no_luks_and_the_same_layout() {
+        let mut m = Mock::default();
+        let id = create_plain(&plan(2), &devs(2), MNT, &mut m).unwrap();
+        assert_eq!(id, PoolId("f00d-uuid".into()));
+        assert!(m.ran("cryptsetup").is_empty());
+        assert!(m.key_seen.is_empty());
+        assert_eq!(
+            m.ran("mkfs.btrfs")[0],
+            &owned(&[
+                "-L",
+                "alp-pool",
+                "-d",
+                "raid1",
+                "-m",
+                "raid1",
+                "/dev/vdb1",
+                "/dev/vdc1"
+            ])
+        );
+        let subs = m
+            .ran("btrfs")
+            .into_iter()
+            .filter(|a| a[0] == "subvolume")
+            .count();
+        assert_eq!(subs, 3);
+        // A second run (resume) does not format again.
+        m.calls.clear();
+        m.mounted.clear();
+        create_plain(&plan(2), &devs(2), MNT, &mut m).unwrap();
+        assert!(m.ran("mkfs.btrfs").is_empty());
+        // Open: mounted from the partitions themselves, no keys.
+        let d = devs(2);
+        let mut m2 = Mock {
+            probes: m.probes.clone(),
+            ..Mock::default()
+        };
+        m2.set(&d[1], "TYPE", "btrfs");
+        m2.set(&d[1], "LABEL", LABEL);
+        let all = vec![(d[0].clone(), true), (d[1].clone(), true)];
+        assert_eq!(open_plain(&all, 1, MNT, &mut m2).unwrap(), Opened::Full);
+        assert!(m2.ran("cryptsetup").is_empty());
+        assert_eq!(m2.ran("mount")[0][4], d[0]);
+        let one = vec![(d[0].clone(), true), (d[1].clone(), false)];
+        let mut m3 = Mock {
+            probes: m2.probes.clone(),
+            ..Mock::default()
+        };
+        assert!(matches!(
+            open_plain(&one, 1, MNT, &mut m3).unwrap(),
+            Opened::Degraded { .. }
+        ));
+        assert!(m3.ran("mount")[0].contains(&"noatime,degraded,ro".to_string()));
+        assert_eq!(
+            open_plain(&one, 0, MNT, &mut Mock::default())
+                .unwrap_err()
+                .code,
+            CODE_OPEN
+        );
+    }
+
+    #[test]
+    fn plain_pool_never_formats_or_mounts_something_foreign() {
+        let mut m = Mock::default();
+        m.set("/dev/vdc1", "TYPE", "crypto_LUKS");
+        assert_eq!(
+            create_plain(&plan(2), &devs(2), MNT, &mut m)
+                .unwrap_err()
+                .code,
+            CODE_CREATE
+        );
+        assert!(m.ran("mkfs.btrfs").is_empty());
+        let mut m = Mock::default();
+        m.set("/dev/vdb1", "TYPE", "ntfs");
+        let all = vec![("/dev/vdb1".to_string(), true)];
+        assert_eq!(
+            open_plain(&all, 0, MNT, &mut m).unwrap_err().code,
+            CODE_OPEN
+        );
+        assert!(m.ran("mount").is_empty());
     }
 
     const DUMP: &str = "LUKS header information\nVersion:       \t2\n\nData segments:\n  0: crypt\n\toffset: 16777216 [bytes]\nKeyslots:\n  0: luks2\n\tKey:        512 bits\n  2: luks2\n\tKey:        512 bits\nTokens:\n  0: systemd-tpm2\n\tKeyslot:    3\nDigests:\n  0: pbkdf2\n";

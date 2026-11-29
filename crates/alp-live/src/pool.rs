@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The archive of the installed system: the encrypted Btrfs pool on the
+//! The archive of the installed system: the Btrfs pool on the
 //! `alp-data` partitions the user confirmed in the installer
 //! (`docs/plans/0.2.8-first-start.md`). Live's archive on a backup disk
 //! ([`crate::archive`]) stays as it is; this is a second kind beside it.
@@ -11,6 +11,11 @@
 //! deletes the seed. Every later start: [`open`]. The decrypted `@archive`
 //! subvolume is bind-mounted at [`crate::archive::FILES_MNT`], so the rest
 //! of the system sees the same place as on Live.
+//!
+//! "No encryption" (protection `none` or `console`, owner decision
+//! 2026-11-29): the pool is made without LUKS (Btrfs directly on the
+//! partitions, same profiles and subvolumes), the record says
+//! `encrypted = false`, no key is made and there is no recovery code.
 
 use std::fs;
 use std::io::Write;
@@ -45,6 +50,11 @@ pub struct Record {
     /// What to call each member disk on screen (same order as `members`),
     /// from the installer's disk names; empty in records without them.
     pub names: Vec<String>,
+    /// LUKS2 under the Btrfs (every pool before 2026-11-29). `false`: an
+    /// unencrypted pool, Btrfs directly on the partitions (protection
+    /// `none` or `console`; owner decision 2026-11-29). Written to the
+    /// record only when `false`, so an encrypted record is unchanged.
+    pub encrypted: bool,
 }
 
 impl Record {
@@ -62,6 +72,9 @@ impl Record {
                 "member_names".into(),
                 toml::Value::Array(self.names.iter().map(|m| m.clone().into()).collect()),
             );
+        }
+        if !self.encrypted {
+            t.insert("encrypted".into(), false.into());
         }
         t.to_string()
     }
@@ -92,7 +105,14 @@ impl Record {
             })
             .filter(|n| n.len() == members.len())
             .unwrap_or_default();
+        // Absent: encrypted (all older records). Anything but a boolean is
+        // not a record we understand.
+        let encrypted = match t.get("encrypted") {
+            None => true,
+            Some(v) => v.as_bool()?,
+        };
         Some(Self {
+            encrypted,
             fs_uuid: t.get("fs_uuid")?.as_str()?.to_string(),
             data_profile: t.get("data_profile")?.as_str()?.to_string(),
             members,
@@ -321,6 +341,10 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     let text = fs::read_to_string(SEED).map_err(|e| fail(format!("no first-boot seed: {e}")))?;
     let seed = FirstbootSeed::from_toml(&text).map_err(fail)?;
     if seed.reopen {
+        // An unencrypted archive opens without words: mounted as it is.
+        if seed_members_plain(&text, &seed) {
+            return reopen_plain(&seed, say).map_err(fail);
+        }
         // These disks hold an archive: they are opened with the recovery
         // words (`reopen`), never made into a new pool.
         return Err(fail(
@@ -333,14 +357,22 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     // No ledger on this system yet: the seed's digest is the evidence the
     // user confirmed (contract firstboot-seed.md, rule 3); seq 0.
     let checked = seed_check::check(&seed, &disks, &by_id_disk, 0)?;
-    let key = pool_key(true).map_err(fail)?;
-    say("Locking your disks with a new key…");
+    // "No encryption" (protection none or console, chosen in the password
+    // step just before): the files are never locked (owner 2026-11-29).
+    let encrypted = !crate::index::plain();
     let devs: Vec<String> = checked
         .found
         .iter()
         .map(|f| format!("/dev/{}", f.partition))
         .collect();
-    let id = pool::create(checked.plan.get(), &devs, &key, TOP_MNT, &mut System)?;
+    let id = if encrypted {
+        let key = pool_key(true).map_err(fail)?;
+        say("Locking your disks with a new key…");
+        pool::create(checked.plan.get(), &devs, &key, TOP_MNT, &mut System)?
+    } else {
+        say("Preparing your disks…");
+        pool::create_plain(checked.plan.get(), &devs, TOP_MNT, &mut System)?
+    };
     say("Making your archive ready…");
     show_archive(true).map_err(fail)?;
     show_immich().map_err(fail)?;
@@ -357,6 +389,7 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
             .iter()
             .map(|m| disk_name(&m.by_id, m.size_bytes))
             .collect(),
+        encrypted,
     };
     fs::create_dir_all(STATE_DIR).map_err(|e| fail(e.to_string()))?;
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644).map_err(fail)?;
@@ -370,12 +403,49 @@ pub const CODE_REOPEN: &str = "ALP-STO-126";
 
 /// The installer left a seed to open an old archive with the recovery words
 /// (docs/plans/0.2.8-reopen-archive.md).
+/// Only an encrypted archive needs the words: an unencrypted one (its
+/// members hold our Btrfs directly) is opened by [`create`] like a new pool.
 pub fn seed_reopen() -> bool {
-    seed_waiting()
-        && fs::read_to_string(SEED)
-            .ok()
-            .and_then(|t| FirstbootSeed::from_toml(&t).ok())
-            .is_some_and(|s| s.reopen)
+    if !seed_waiting() {
+        return false;
+    }
+    let Some(text) = fs::read_to_string(SEED).ok() else {
+        return false;
+    };
+    let Some(seed) = FirstbootSeed::from_toml(&text).ok().filter(|s| s.reopen) else {
+        return false;
+    };
+    !seed_members_plain(&text, &seed)
+}
+
+/// Every member of the seed holds our Btrfs directly (an unencrypted pool
+/// to open again). Asked on every state poll: the answer is kept per seed
+/// text once all members were found (blkid's cache, no disk probe).
+fn seed_members_plain(text: &str, seed: &FirstbootSeed) -> bool {
+    static SEEN: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, v)) = g.as_ref()
+        && t == text
+    {
+        return *v;
+    }
+    let mut found = true;
+    let plain = seed.members.iter().all(|m| {
+        let Some(dev) = by_partuuid(&m.partition_uuid.to_ascii_lowercase()) else {
+            found = false;
+            return false;
+        };
+        let tag = |t: &str| {
+            output("blkid", &["-o", "value", "-s", t, &dev])
+                .map(|o| o.trim().to_string())
+                .unwrap_or_default()
+        };
+        tag("TYPE") == "btrfs" && tag("LABEL") == pool::LABEL
+    });
+    if found {
+        *g = Some((text.to_string(), plain));
+    }
+    plain
 }
 
 fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
@@ -455,6 +525,31 @@ pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     say("Opening your archive…");
     let members: Vec<(String, bool)> = devs.iter().map(|d| (d.clone(), true)).collect();
     pool::open(&members, 0, &key, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    adopt(&seed, &devs, true)
+}
+
+/// First start after losing the system disk, unencrypted archive: its
+/// members hold our Btrfs directly, so they are mounted as they are (no
+/// words, nothing written to the partitions) and recorded.
+fn reopen_plain(seed: &FirstbootSeed, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    say("Checking your disks…");
+    let _ = run("udevadm", &["settle", "--timeout=30"]);
+    let disks = inspect::inspect(&inspect::Roots::system()).disks;
+    let checked = seed_check::check(seed, &disks, &by_id_disk, 0).map_err(|e| e.to_string())?;
+    let devs: Vec<String> = checked
+        .found
+        .iter()
+        .map(|f| format!("/dev/{}", f.partition))
+        .collect();
+    say("Opening your archive…");
+    let members: Vec<(String, bool)> = devs.iter().map(|d| (d.clone(), true)).collect();
+    pool::open_plain(&members, 0, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    adopt(seed, &devs, false)
+}
+
+/// The old archive is mounted at [`TOP_MNT`]: check it is whole, set the
+/// old gallery database aside, show it and write the record.
+fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), String> {
     let show = output("btrfs", &["filesystem", "show", TOP_MNT])?;
     if total_devices(&show) != Some(devs.len()) {
         return Err(format!(
@@ -503,6 +598,7 @@ pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
             .iter()
             .map(|m| disk_name(&m.by_id, m.size_bytes))
             .collect(),
+        encrypted,
     };
     fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
@@ -513,7 +609,6 @@ pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
 /// Every start: open the pool (read-only if a mirrored disk is missing).
 pub fn open() -> Result<Opened, String> {
     let rec = record().ok_or("no pool set up yet")?;
-    let key = pool_key(false)?;
     let members: Vec<(String, bool)> = rec
         .members
         .iter()
@@ -522,8 +617,13 @@ pub fn open() -> Result<Opened, String> {
             None => (format!("/dev/disk/by-partuuid/{u}"), false),
         })
         .collect();
-    let opened = pool::open(&members, rec.can_lose(), &key, TOP_MNT, &mut System)
-        .map_err(|e| e.to_string())?;
+    let opened = if rec.encrypted {
+        let key = pool_key(false)?;
+        pool::open(&members, rec.can_lose(), &key, TOP_MNT, &mut System)
+    } else {
+        pool::open_plain(&members, rec.can_lose(), TOP_MNT, &mut System)
+    }
+    .map_err(|e| e.to_string())?;
     show_archive(false)?;
     show_immich()?;
     // A new recovery code a restart interrupted (pending or commit).
@@ -617,7 +717,9 @@ fn all_members(rec: &Record) -> Result<Vec<String>, String> {
 /// Finish what a restart interrupted (see [`RECOVERY_STATE_REL`]). Needs
 /// the index open; does nothing without a state file.
 pub fn recovery_settle() -> Result<(), String> {
-    let Some(rec) = record() else { return Ok(()) };
+    let Some(rec) = record().filter(|r| r.encrypted) else {
+        return Ok(());
+    };
     let Some(step) = recovery_state() else {
         return Ok(());
     };
@@ -634,7 +736,9 @@ pub fn recovery_settle() -> Result<(), String> {
 
 /// Is there a recovery code on the pool (a committed one)?
 pub fn recovery_has() -> bool {
-    let Some(rec) = record() else { return false };
+    let Some(rec) = record().filter(|r| r.encrypted) else {
+        return false;
+    };
     let Some(dev) = rec.members.iter().find_map(|u| by_partuuid(u)) else {
         return false;
     };
@@ -653,6 +757,9 @@ pub fn recovery_has() -> bool {
 /// every member. The current code keeps working until [`recovery_commit`].
 pub fn recovery_bind(secret: &str) -> Result<(), String> {
     let rec = record().ok_or(crate::recovery::NOT_OPEN)?;
+    if !rec.encrypted {
+        return Err(crate::recovery::NOT_ENCRYPTED.into());
+    }
     if !crate::archive::is_open() {
         return Err(crate::recovery::NOT_OPEN.into());
     }
@@ -695,6 +802,9 @@ pub fn recovery_cancel() {
 /// connected)? Nothing is opened.
 pub fn recovery_check(secret: &str) -> Result<bool, String> {
     let rec = record().ok_or(crate::recovery::NOT_OPEN)?;
+    if !rec.encrypted {
+        return Err(crate::recovery::NOT_ENCRYPTED.into());
+    }
     let dev = rec
         .members
         .iter()
@@ -740,6 +850,7 @@ mod tests {
             members: vec!["u1".into(), "u2".into()],
             data_profile: "raid1".into(),
             names: vec!["Disk A (2.0 TB)".into(), "Disk B (2.0 TB)".into()],
+            encrypted: true,
         };
         assert_eq!(Record::from_toml(&r.to_toml()), Some(r.clone()));
         // Without names (or with a list of the wrong length): still read.
@@ -773,12 +884,43 @@ mod tests {
     }
 
     #[test]
+    fn the_record_says_whether_the_pool_is_encrypted() {
+        // An encrypted record's text is exactly what it was before the
+        // field existed (owner 2026-11-29: the encrypted path unchanged).
+        let enc = Record {
+            fs_uuid: "f00d".into(),
+            members: vec!["u1".into()],
+            data_profile: "dup".into(),
+            names: vec![],
+            encrypted: true,
+        };
+        assert_eq!(
+            enc.to_toml(),
+            "data_profile = \"dup\"\nformat_version = 1\nfs_uuid = \"f00d\"\nmembers = [\"u1\"]\n"
+        );
+        // Older records have no field: encrypted.
+        assert!(Record::from_toml(&enc.to_toml()).unwrap().encrypted);
+        let plain = Record {
+            encrypted: false,
+            ..enc.clone()
+        };
+        assert!(plain.to_toml().contains("encrypted = false"));
+        assert_eq!(Record::from_toml(&plain.to_toml()), Some(plain.clone()));
+        let said_true = format!("{}encrypted = true\n", enc.to_toml());
+        assert_eq!(Record::from_toml(&said_true), Some(enc.clone()));
+        // Anything but a boolean: not a record we understand.
+        let odd = format!("{}encrypted = \"no\"\n", enc.to_toml());
+        assert_eq!(Record::from_toml(&odd), None);
+    }
+
+    #[test]
     fn missing_disks_by_name() {
         let r = Record {
             fs_uuid: "f00d".into(),
             members: vec!["u1".into(), "u2".into()],
             data_profile: "raid1".into(),
             names: vec!["Disk A (2.0 TB)".into(), "Disk B (2.0 TB)".into()],
+            encrypted: true,
         };
         assert!(r.missing(&|_| true).is_empty());
         assert_eq!(r.missing(&|u| u == "u1"), ["Disk B (2.0 TB)"]);
