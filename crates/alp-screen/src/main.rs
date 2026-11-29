@@ -452,7 +452,7 @@ fn build(app: &adw::Application) {
     stack.add_named(&lock_page, Some("lock"));
     stack.add_named(&home_page, Some("home"));
     stack.add_named(&settings_page, Some("settings"));
-    let gallery = gallery::GalleryUi::new();
+    let gallery = gallery::GalleryUi::new(&texts);
     stack.add_named(&gallery.page, Some("gallery"));
     let saver = saver::SaverUi::new(&texts);
     stack.add_named(&saver.page, Some("saver"));

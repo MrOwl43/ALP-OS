@@ -13,10 +13,14 @@
 //! - No developer tools, no context menu.
 
 use alp_screen::api::Client;
+use alp_screen::i18n::Texts;
 use alp_screen::model::gallery;
 use gtk4::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::style::{self, Tone};
 use webkit6::prelude::*;
 use webkit6::{NetworkSession, PolicyDecisionType, WebView};
 
@@ -27,11 +31,18 @@ pub struct GalleryUi {
     pub page: gtk4::Box,
     holder: gtk4::Box,
     view: RefCell<Option<WebView>>,
+    /// Our own page when the gallery does not answer (never WebKit's
+    /// "Could not connect" page): what is wrong and a way to try again.
+    fail: gtk4::Box,
+    fail_line: gtk4::Label,
+    retry: gtk4::Button,
+    texts: Rc<Texts>,
+    last: RefCell<Option<(String, Arc<Client>)>>,
 }
 
 impl GalleryUi {
     /// The way back is the top bar's Home button (main.rs).
-    pub fn new() -> Rc<Self> {
+    pub fn new(texts: &Rc<Texts>) -> Rc<Self> {
         let page = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .build();
@@ -40,17 +51,65 @@ impl GalleryUi {
             .vexpand(true)
             .hexpand(true)
             .build();
+        let fail_line = style::text(&texts.t("gallery.fail.slow"), &["lead"], true);
+        let retry = style::button(
+            "view-refresh-symbolic",
+            &texts.t("gallery.retry"),
+            &["pill", "suggested-action"],
+        );
+        retry.set_halign(gtk4::Align::Center);
+        let fail = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .vexpand(true)
+            .visible(false)
+            .build();
+        fail.append(&style::scroll(&style::panel(
+            &[
+                style::hero("image-x-generic-symbolic", Tone::Blue).upcast_ref(),
+                style::text(&texts.t("gallery.fail.title"), &["title-1"], true).upcast_ref(),
+                fail_line.upcast_ref(),
+                retry.upcast_ref(),
+            ],
+            560,
+        )));
         page.append(&holder);
-        Rc::new(GalleryUi {
+        page.append(&fail);
+        let ui = Rc::new(GalleryUi {
             page,
             holder,
             view: RefCell::new(None),
-        })
+            fail,
+            fail_line,
+            retry: retry.clone(),
+            texts: texts.clone(),
+            last: RefCell::new(None),
+        });
+        let u = Rc::downgrade(&ui);
+        retry.connect_clicked(move |_| {
+            if let Some(u) = u.upgrade() {
+                let last = u.last.borrow().clone();
+                if let Some((url, c)) = last {
+                    u.open(&url, &c);
+                }
+            }
+        });
+        ui
+    }
+
+    /// Shows our own page instead of the web view.
+    fn show_fail(holder: &gtk4::Box, fail: &gtk4::Box, line: &gtk4::Label, text: &str) {
+        line.set_label(text);
+        holder.set_visible(false);
+        fail.set_visible(true);
     }
 
     /// Opens `url` (already checked) with the console session `token`.
-    pub fn open(&self, url: &str, client: &Client) {
+    pub fn open(&self, url: &str, client: &Arc<Client>) {
         self.close();
+        *self.last.borrow_mut() = Some((url.to_string(), client.clone()));
+        self.fail.set_visible(false);
+        self.holder.set_visible(true);
+        self.retry.grab_focus();
         if !gallery::allowed(url) {
             return;
         }
@@ -69,7 +128,24 @@ impl GalleryUi {
         }
         view.connect_context_menu(|_, _, _| true);
         view.connect_create(|_, _| None);
-        view.connect_decide_policy(|_, decision, kind| {
+        let texts = self.texts.clone();
+        let (holder, fail, line) = (
+            self.holder.clone(),
+            self.fail.clone(),
+            self.fail_line.clone(),
+        );
+        {
+            let (holder, fail, line, texts) =
+                (holder.clone(), fail.clone(), line.clone(), texts.clone());
+            view.connect_load_failed(move |_, _, _, e| {
+                if e.matches(webkit6::NetworkError::Cancelled) {
+                    return false;
+                }
+                Self::show_fail(&holder, &fail, &line, &texts.t("gallery.fail.slow"));
+                true
+            });
+        }
+        view.connect_decide_policy(move |_, decision, kind| {
             let uri = match kind {
                 PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
                     decision
@@ -81,9 +157,24 @@ impl GalleryUi {
                 }
                 // A response is shown, never saved (downloads refused).
                 PolicyDecisionType::Response => {
-                    let shown = decision
-                        .downcast_ref::<webkit6::ResponsePolicyDecision>()
-                        .is_some_and(|d| d.is_mime_type_supported());
+                    let d = decision.downcast_ref::<webkit6::ResponsePolicyDecision>();
+                    let shown = d.is_some_and(|d| d.is_mime_type_supported());
+                    // The page itself answered with an error (the photo
+                    // service starting: 502; signed out: 401): our page.
+                    let status = d
+                        .filter(|d| d.is_main_frame_main_resource())
+                        .and_then(|d| d.response())
+                        .map_or(200, |r| r.status_code());
+                    if status >= 400 {
+                        let key = match status {
+                            401 | 403 => "gallery.fail.blocked",
+                            502..=504 => "gallery.fail.starting",
+                            _ => "gallery.fail.slow",
+                        };
+                        Self::show_fail(&holder, &fail, &line, &texts.t(key));
+                        decision.ignore();
+                        return true;
+                    }
                     if !shown {
                         decision.ignore();
                         return true;

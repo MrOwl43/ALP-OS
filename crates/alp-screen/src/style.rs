@@ -255,6 +255,7 @@ window.alp {
 .paper entry.word-entry.error { color: #c0141c; border-color: #e0262f; }
 .paper.qr { background-color: #ffffff; border-color: #e2e4ea; padding: 12px; }
 .paper .code-big { font-size: 32pt; letter-spacing: 4px; }
+.step-num { background-color: alpha(@ACCENT@, 0.18); border-radius: 999px; min-width: 30px; min-height: 30px; padding: 2px; }
 .word-n-chip { background-color: #eceef3; border-radius: 10px; padding: 6px 12px; font-weight: 700; }
 
 /* Sign-in page: on the wallpaper, like a login screen */
