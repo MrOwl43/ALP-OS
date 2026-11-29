@@ -726,7 +726,17 @@ pub mod home {
     /// About how many photos fit in `b` bytes (4.3 MB a photo, rounded to
     /// thousands), as the web console says it.
     pub fn room_photos(b: u64) -> String {
-        number(((b as f64 / 4.3e6 / 1000.0).round() as u64) * 1000)
+        let n = b as f64 / 4.3e6;
+        // Rounded to thousands, but never down to "0" for a disk that
+        // still has some room: hundreds, then tens for a nearly full one.
+        let step = if n >= 5000.0 {
+            1000.0
+        } else if n >= 500.0 {
+            100.0
+        } else {
+            10.0
+        };
+        number(((n / step).round() * step) as u64)
     }
 }
 
@@ -1167,6 +1177,9 @@ mod tests {
         assert_eq!(size(3_000_000_000_000), "3 TB");
         assert_eq!(size(850_400_000_000), "850 GB");
         assert_eq!(room_photos(43_000_000_000), "10,000");
+        // A nearly full disk never says "0 photos" while some room is left.
+        assert_eq!(room_photos(2_100_000_000), "490");
+        assert_eq!(room_photos(1_000_000_000), "230");
         let none = Tiles::from_state(&json!({}));
         assert!(!none.show);
         assert_eq!(none.health, "bad");

@@ -261,7 +261,8 @@ impl DisksUi {
         );
         let sub = format!(
             "{} · {}",
-            ctx.t(&format!("disks.role.{}", d.role)),
+            ctx.texts
+                .t_or(&format!("disks.role.{}", d.role), "disks.role.other"),
             size(d.size_bytes)
         );
         names.append(&style::text(&sub, &["caption", "dim-label"], false));
@@ -328,7 +329,10 @@ impl DisksUi {
         *view.check.borrow_mut() = None;
         view.note.set("");
         pane.append(&style::text(&d.title(), &["title-2"], false));
-        let mut bits = vec![ctx.t(&format!("disks.kind.{}", d.kind))];
+        let mut bits = vec![
+            ctx.texts
+                .t_or(&format!("disks.kind.{}", d.kind), "disks.kind.external"),
+        ];
         if d.size_bytes > 0 {
             bits.push(size(d.size_bytes));
         }
@@ -359,10 +363,12 @@ impl DisksUi {
             &fs_line,
             "text-x-generic-symbolic",
         ));
-        if let Some(h) = d.health.as_deref() {
+        if let Some(h) = d.health.as_deref()
+            && let Some(label) = ctx.texts.get(&format!("disks.health.{h}"))
+        {
             group.add(&info_row(
                 &ctx.t("disks.health"),
-                &ctx.t(&format!("disks.health.{h}")),
+                &label,
                 "emblem-favorite-symbolic",
             ));
         }

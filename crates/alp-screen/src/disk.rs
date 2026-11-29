@@ -21,6 +21,9 @@ pub struct DiskUi {
     ctx: Ctx,
     pub page: adw::PreferencesPage,
     place: adw::ActionRow,
+    /// What alpd says is wrong with the archive's disks (not connected,
+    /// no room left, ...).
+    problem: style::Note,
     /// "Set up" while there is no archive (wired in main.rs).
     pub resume: gtk4::Button,
     bar: gtk4::ProgressBar,
@@ -41,6 +44,8 @@ impl DiskUi {
         style::name(&resume, &ctx.t("rem.where"));
         place.add_suffix(&resume);
         let top = adw::PreferencesGroup::new();
+        let problem = style::Note::new("bad", "");
+        top.add(&problem.root);
         top.add(&place);
         page.add(&top);
 
@@ -51,10 +56,10 @@ impl DiskUi {
         let col = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
-            .margin_top(style::px(12))
-            .margin_bottom(style::px(12))
-            .margin_start(style::px(16))
-            .margin_end(style::px(16))
+            .margin_top(style::px(4))
+            .margin_bottom(style::px(8))
+            .margin_start(style::px(4))
+            .margin_end(style::px(4))
             .build();
         col.append(&bar);
         col.append(&used);
@@ -76,6 +81,7 @@ impl DiskUi {
             ctx: ctx.clone(),
             page,
             place,
+            problem,
             resume,
             bar,
             used,
@@ -86,16 +92,39 @@ impl DiskUi {
     }
 
     pub fn update(&self, w: &Value) {
+        let t = &self.ctx;
+        // A disk that is not connected or has no room: said in words here too.
+        let e = &w["archive"]["error"];
+        match (e["key"].as_str(), e["message"].as_str()) {
+            (None, None) => self.problem.set(""),
+            (key, msg) => self.problem.say(
+                "bad",
+                &t.texts
+                    .err(key.unwrap_or_default(), msg.unwrap_or_default()),
+            ),
+        }
+        let level = match w["archive"]["space"].as_str() {
+            Some("full") => "bad",
+            Some("low") => "warn",
+            _ => "",
+        };
+        for c in ["warn", "bad"] {
+            self.bar.remove_css_class(c);
+        }
+        if !level.is_empty() {
+            self.bar.add_css_class(level);
+        }
         let d = ArchiveDisk::from_state(w);
         let a = Account::from_state(w);
         if self.last.borrow().as_ref() == Some(&(d.clone(), a.clone())) {
             return;
         }
-        let t = &self.ctx;
         if d.state != "open" {
             self.place.set_title(&t.t("set.disk"));
-            self.place
-                .set_subtitle(&t.t(&format!("about.arch.{}", d.state)));
+            self.place.set_subtitle(
+                &t.texts
+                    .t_or(&format!("about.arch.{}", d.state), "about.arch.none"),
+            );
             self.resume.set_visible(d.can_resume());
             self.space_group.set_visible(false);
             self.enc_group.set_visible(false);

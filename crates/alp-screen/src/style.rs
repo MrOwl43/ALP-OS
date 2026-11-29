@@ -210,6 +210,8 @@ image { -gtk-icon-size: 16px; }
 .alp progressbar trough { min-height: 10px; border-radius: 99px; background-color: #e2e4ea; }
 .alp progressbar progress { min-height: 10px; border-radius: 99px; background-color: @ACCENT@; }
 .alp progressbar text { color: #5c5c66; }
+.alp progressbar.warn progress { background-color: #e08600; }
+.alp progressbar.bad progress { background-color: #e0262f; }
 
 /* Settings categories: a list on the left, as in the 0.2.6 console */
 .cat-side { background-color: #eef0f4; border-right: 1px solid rgba(0,0,0,0.06); }
