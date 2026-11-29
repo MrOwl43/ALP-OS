@@ -40,8 +40,8 @@ use crate::style::{self, Tone};
 
 /// The stack page's name.
 pub const PAGE: &str = "where";
-/// The first-start step shown ("Step 5 of 7": the archive's step).
-const STEP: usize = 5;
+/// The first-start step shown ("Step 6 of 8": the archive's step).
+const STEP: usize = 6;
 /// How often the list is asked again while the page shows.
 const SCAN: Duration = Duration::from_secs(4);
 
@@ -137,7 +137,10 @@ impl WhereUi {
         let later_note = style::Note::new("", &t.t("where.later.note"));
         // Plain boxes: Back and Later on the left, the main button on the
         // right (the shared setup layout's footer).
-        let buttons = gtk4::Box::builder().spacing(12).build();
+        let buttons = gtk4::Box::builder()
+            .spacing(12)
+            .css_classes(["pin"])
+            .build();
         buttons.append(&back);
         buttons.append(&later);
         buttons.append(&gtk4::Box::builder().hexpand(true).build());

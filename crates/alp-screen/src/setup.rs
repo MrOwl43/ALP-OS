@@ -1171,6 +1171,13 @@ impl SetupUi {
                 if let Some(f) = self.show_where.borrow().as_ref() {
                     f(step);
                 }
+                if let Some(w) = self.stack.child_by_name(crate::where_page::PAGE) {
+                    let (n, of) = self.step_of(crate::where_page::PAGE);
+                    let words = text(&self.texts, "setup.step", "Step {n} of {of}")
+                        .replace("{n}", &n.to_string())
+                        .replace("{of}", &of.to_string());
+                    style::set_steps(&w, n, of, &words);
+                }
                 return true;
             }
             Step::Installed => PAGES[5],
@@ -1276,7 +1283,7 @@ impl SetupUi {
         let n = match page {
             p if p == PAGES[7] => 4,
             p if p == PAGES[0] => 5,
-            p if p == PAGES[1] => 6,
+            p if p == PAGES[1] || p == crate::where_page::PAGE => 6,
             p if p == PAGES[6] => 4,
             p if p == PAGES[2] || p == PAGES[3] => 7,
             _ => of,
