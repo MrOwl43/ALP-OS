@@ -360,6 +360,9 @@ pub mod setup {
             failed: Option<String>,
             /// `setup.skipped` now: "Later" adds `where` to it.
             skipped: Vec<String>,
+            /// Encryption was chosen ([`locked_files`]): the protected pool
+            /// on erased disks is offered too.
+            locked: bool,
         },
         Recovery,
         Phone,
@@ -444,6 +447,7 @@ pub mod setup {
             && w["pool"].as_str().unwrap_or("none") == "none";
         let where_step = |failed: Option<String>| Step::Where {
             failed,
+            locked: locked_files(w),
             skipped: w["setup"]["skipped"]
                 .as_array()
                 .map(|a| {
@@ -516,6 +520,102 @@ pub mod setup {
             [x, y, z] if v.iter().all(|n| (1..=15).contains(n)) => Some([*x, *y, *z]),
             _ => None,
         }
+    }
+}
+
+/// The places for the archive on the Where page (alpd's
+/// `archive/candidates`, the 0.2.7 web page's list).
+pub mod place {
+    use serde_json::Value;
+
+    /// Under this size a disk or partition gets the small-disk warning
+    /// (owner 2026-11-29; alpd refuses 2 GB or less).
+    pub const SMALL_BYTES: u64 = 8_000_000_000;
+
+    #[derive(Debug, Clone, PartialEq, Default)]
+    pub struct Place {
+        pub partuuid: String,
+        /// The name to show: the volume label, else the partition name.
+        pub title: String,
+        /// Disk model, size and file system, as one line.
+        pub line: String,
+        pub size_bytes: u64,
+        pub free_bytes: u64,
+        /// Room the archive can grow into (`max_size_bytes`).
+        pub room_bytes: u64,
+        pub usable: bool,
+        pub recommended: bool,
+        /// Why it cannot be used, and its code (shown greyed out).
+        pub reason: Option<String>,
+        pub code: Option<String>,
+        /// alpd's note (a disk not removed safely is repaired first).
+        pub note: Option<String>,
+    }
+
+    impl Place {
+        /// The small-disk warning applies.
+        pub fn small(&self) -> bool {
+            self.size_bytes < SMALL_BYTES
+        }
+    }
+
+    pub fn list(v: &Value) -> Vec<Place> {
+        let s = |x: &Value| x.as_str().filter(|t| !t.is_empty()).map(str::to_string);
+        v["candidates"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| {
+                        let size = c["size_bytes"].as_u64().unwrap_or(0);
+                        let line = [
+                            s(&c["disk_model"]),
+                            (size > 0).then(|| super::home::size(size)),
+                            s(&c["fs"]).map(|f| f.to_uppercase()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                        let free = c["free_bytes"].as_u64().unwrap_or(0);
+                        Some(Place {
+                            partuuid: s(&c["partuuid"])?,
+                            title: s(&c["label"]).or_else(|| s(&c["name"])).unwrap_or_default(),
+                            line,
+                            size_bytes: size,
+                            free_bytes: free,
+                            room_bytes: c["max_size_bytes"]
+                                .as_u64()
+                                .filter(|m| *m > 0)
+                                .unwrap_or(free),
+                            usable: c["usable"].as_bool().unwrap_or(false),
+                            recommended: c["recommended"].as_bool().unwrap_or(false),
+                            reason: s(&c["reason"]),
+                            code: s(&c["code"]),
+                            note: s(&c["note"]),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// What changed between two lists (the page asks every few seconds and
+    /// redraws only when this differs).
+    pub fn signature(l: &[Place]) -> String {
+        l.iter()
+            .map(|p| format!("{}:{}:{}", p.partuuid, p.usable, p.free_bytes))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// The skipped list with `where` added (alpd's `setup/progress` takes
+    /// the whole list).
+    pub fn skip_where(skipped: &[String]) -> Vec<String> {
+        let mut v = skipped.to_vec();
+        if !v.iter().any(|s| s == "where") {
+            v.push("where".into());
+        }
+        v
     }
 }
 
@@ -1146,6 +1246,38 @@ mod tests {
     }
 
     #[test]
+    fn places_for_the_archive() {
+        use super::place::{list, signature, skip_where};
+        let v = json!({"candidates": [
+            {"partuuid": "a", "name": "sdb1", "label": "Photos", "fs": "exfat",
+             "disk_model": "Samsung T7", "size_bytes": 500_000_000_000u64,
+             "free_bytes": 400_000_000_000u64, "max_size_bytes": 399_000_000_000u64,
+             "usable": true, "recommended": true},
+            {"partuuid": "b", "name": "sdc1", "label": "", "fs": "exfat",
+             "size_bytes": 4_000_000_000u64, "free_bytes": 3_500_000_000u64, "usable": true},
+            {"partuuid": "c", "name": "sdd1", "fs": "vfat", "size_bytes": 16_000_000_000u64,
+             "usable": false, "reason": "FAT32 can't hold the archive.", "code": "ALP-STO-103"},
+            {"name": "no partuuid"}]});
+        let l = list(&v);
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].title, "Photos");
+        assert_eq!(l[0].line, "Samsung T7 · 500 GB · EXFAT");
+        assert_eq!(l[0].room_bytes, 399_000_000_000);
+        assert!(l[0].usable && l[0].recommended && !l[0].small());
+        // No label: the partition name; small: the warning; no room given:
+        // the free space.
+        assert_eq!(l[1].title, "sdc1");
+        assert!(l[1].small());
+        assert_eq!(l[1].room_bytes, 3_500_000_000);
+        assert!(!l[2].usable);
+        assert_eq!(l[2].code.as_deref(), Some("ALP-STO-103"));
+        assert_ne!(signature(&l), signature(&l[..2]));
+        assert!(list(&json!({})).is_empty());
+        assert_eq!(skip_where(&["recovery".into()]), ["recovery", "where"]);
+        assert_eq!(skip_where(&["where".into()]), ["where"]);
+    }
+
+    #[test]
     fn keeping_the_stick_asks_no_disk_first() {
         use super::setup::{Step, step, step_with};
         // alpd says "choose" until the password is set: once "keep running"
@@ -1171,17 +1303,24 @@ mod tests {
         let none = json!({"state": "none", "job": null, "recovery": "none"});
         let where_ = |failed: Option<&str>, skipped: &[&str]| {
             Some(Step::Where {
+                locked: false,
                 failed: failed.map(str::to_string),
                 skipped: skipped.iter().map(|s| s.to_string()).collect(),
             })
         };
-        // No archive yet: where, for every protection level.
+        // No archive yet: where, for every protection level; the pool
+        // is offered only with encryption.
         for p in ["none", "console", "password", "strong"] {
-            assert_eq!(
-                step(&at(p, "none", none.clone(), json!([]))),
-                where_(None, &[])
-            );
+            let Some(Step::Where { locked, .. }) = step(&at(p, "none", none.clone(), json!([])))
+            else {
+                panic!("where for {p}");
+            };
+            assert_eq!(locked, matches!(p, "password" | "strong"), "{p}");
         }
+        assert_eq!(
+            step(&at("none", "none", none.clone(), json!([]))),
+            where_(None, &[])
+        );
         // Put off with "Later": the phone step.
         assert_eq!(
             step(&at("none", "none", none.clone(), json!(["where"]))),

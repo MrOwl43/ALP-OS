@@ -59,11 +59,29 @@ impl Choice {
     }
 }
 
+/// Why the disk list is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Settings > Advanced: install, or keep the stick with new disks.
+    Settings,
+    /// The setup's place step: install, or keep running from the stick
+    /// (then no disk is chosen here; owner 2026-11-29).
+    Setup,
+    /// From the Where page with encryption: the stick is kept and whole
+    /// disks are erased for a protected pool.
+    Pool,
+}
+
 pub struct InstallUi {
     /// Back from the choose page during the first setup (wired in
     /// main.rs: the Network step); from Settings it goes home.
     pub back: RefCell<Option<Box<dyn Fn()>>>,
-    from_setup: std::cell::Cell<bool>,
+    /// "Keep running from this USB stick" in the setup's place step (wired
+    /// in main.rs: on to the protect page; nothing is installed or erased).
+    pub on_keep: RefCell<Option<Box<dyn Fn()>>>,
+    /// Back from the pool's disk list to the Where page (main.rs).
+    pub back_pool: RefCell<Option<Box<dyn Fn()>>>,
+    mode: std::cell::Cell<Mode>,
     cancel: gtk4::Button,
     texts: Rc<Texts>,
     client: Arc<Client>,
@@ -415,7 +433,9 @@ impl InstallUi {
 
         let ui = Rc::new(InstallUi {
             back: RefCell::new(None),
-            from_setup: std::cell::Cell::new(false),
+            on_keep: RefCell::new(None),
+            back_pool: RefCell::new(None),
+            mode: std::cell::Cell::new(Mode::Settings),
             cancel: cancel.clone(),
             texts,
             client,
@@ -453,12 +473,17 @@ impl InstallUi {
         {
             let u = ui.clone();
             cancel.connect_clicked(move |_| {
-                if u.from_setup.get()
-                    && let Some(f) = u.back.borrow().as_ref()
-                {
-                    f();
-                } else {
-                    u.stack.set_visible_child_name("home");
+                let back = match u.mode.get() {
+                    Mode::Setup => u.back.borrow(),
+                    Mode::Pool => u.back_pool.borrow(),
+                    Mode::Settings => {
+                        u.stack.set_visible_child_name("home");
+                        return;
+                    }
+                };
+                match back.as_ref() {
+                    Some(f) => f(),
+                    None => u.stack.set_visible_child_name("home"),
                 }
             });
             let st = stack.clone();
@@ -467,6 +492,13 @@ impl InstallUi {
         {
             let u = ui.clone();
             next.connect_clicked(move |b| {
+                // Keeping the stick in the setup: nothing to plan or erase.
+                if u.mode.get() == Mode::Setup && u.keep_running.get() {
+                    if let Some(f) = u.on_keep.borrow().as_ref() {
+                        f();
+                    }
+                    return;
+                }
                 b.set_sensitive(false);
                 u.choose_note.set_label("");
                 let body = u.choice.borrow().json();
@@ -501,7 +533,7 @@ impl InstallUi {
                         let _ = c.post("live/power/off", &json!({"restart": true}));
                     });
                 } else {
-                    u.open();
+                    u.load();
                 }
             });
         }
@@ -517,20 +549,29 @@ impl InstallUi {
 
     /// Opens the disk list from Settings > Advanced.
     pub fn open(self: &Rc<Self>) {
-        self.from_setup.set(false);
+        self.mode.set(Mode::Settings);
         style::set_button_text(&self.cancel, &text(&self.texts, "common.cancel", "Cancel"));
         self.load();
     }
 
     /// Opens the disk list as the setup's place step (Back: the Network step).
     pub fn open_setup(self: &Rc<Self>) {
-        self.from_setup.set(true);
+        self.mode.set(Mode::Setup);
         self.cancel
             .set_label(&text(&self.texts, "common.back", "Back"));
         self.load();
     }
 
-    /// The disk list, fresh from alpd.
+    /// Opens the disk list for a protected pool from the Where page: the
+    /// stick is kept, only archive disks are chosen (Back: the Where page).
+    pub fn open_pool(self: &Rc<Self>) {
+        self.mode.set(Mode::Pool);
+        self.cancel
+            .set_label(&text(&self.texts, "common.back", "Back"));
+        self.load();
+    }
+
+    /// The disk list, fresh from alpd (the mode stays).
     fn load(self: &Rc<Self>) {
         self.choose_note.set_label("");
         self.next.set_sensitive(false);
@@ -584,6 +625,7 @@ impl InstallUi {
         self.data_checks.borrow_mut().clear();
         self.reopen_checks.borrow_mut().clear();
         self.keep_running.set(false);
+        self.data_group.set_visible(true);
         *self.disks.borrow_mut() = disks.to_vec();
         let t = &self.texts;
         let mut rows = self.rows.borrow_mut();
@@ -669,6 +711,12 @@ impl InstallUi {
         });
         self.system_group.add(&keep);
         rows.push(keep);
+        // The pool from the Where page: the stick is kept, no other choice.
+        let pool = self.mode.get() == Mode::Pool;
+        self.system_group.set_visible(!pool);
+        if pool {
+            c.set_active(true);
+        }
         // No disk at all: say so, and that a missing driver may be why
         // (owner, 2026-11-26: tell the person when the computer is not
         // supported, instead of an empty list).
@@ -682,7 +730,7 @@ impl InstallUi {
 
         // Old archives: open again with the recovery words, or leave alone.
         let old: Vec<&Disk> = disks.iter().filter(|d| d.reopenable).collect();
-        self.reopen_group.set_visible(!old.is_empty());
+        self.reopen_group.set_visible(!old.is_empty() && !pool);
         for d in old {
             let row = adw::ActionRow::builder()
                 .title(title(d))
@@ -757,6 +805,9 @@ impl InstallUi {
                 .push((d.name.clone(), row.clone(), c));
             rows.push(row);
         }
+        if pool {
+            self.sync_rows();
+        }
     }
 
     fn pick_system(&self, system: Option<String>) {
@@ -777,6 +828,15 @@ impl InstallUi {
         self.keep_running.set(system.is_none());
         self.choice.borrow_mut().system = system;
         self.next.set_sensitive(true);
+        // Keeping the stick in the setup: its archive is chosen after the
+        // password (the Where page), not here (owner 2026-11-29).
+        let later = self.mode.get() == Mode::Setup && self.keep_running.get();
+        self.data_group.set_visible(!later);
+        if later {
+            for (_, _, check) in self.data_checks.borrow().iter() {
+                check.set_active(false);
+            }
+        }
         self.sync_rows();
     }
 
@@ -805,6 +865,11 @@ impl InstallUi {
             Some(k) if !new_data && !reopening => kind_advice(&self.texts, k),
             _ => None,
         };
+        if self.mode.get() == Mode::Setup && self.keep_running.get() {
+            self.next.set_sensitive(true);
+            self.on_system.set("");
+            return;
+        }
         // Keeping the stick needs a disk for the archive (the installer
         // refuses without one): say so before Next, not after.
         if self.keep_running.get() && !new_data {
@@ -949,6 +1014,11 @@ impl InstallUi {
         match j.result.as_deref() {
             None => {
                 self.step.set_label(&text(t, &j.key, &j.message));
+                self.done.set_visible(false);
+            }
+            // Kept on the stick (the pool): the setup's pool page follows
+            // by itself; nothing to restart.
+            Some("ok") if self.choice.borrow().system.is_none() => {
                 self.done.set_visible(false);
             }
             Some("ok") => {

@@ -45,6 +45,9 @@ pub enum SetupMsg {
     Saved(Result<Value, ApiError>),
 }
 
+/// Shows a page for a setup step (the Where page, wired in main.rs).
+pub type StepHook = Box<dyn Fn(&Step)>;
+
 /// The pages this module adds to the stack.
 const PAGES: [&str; 8] = [
     "setup-password",
@@ -115,6 +118,15 @@ pub struct SetupUi {
     pub phone_connect: gtk4::Button,
     /// Opens the install pages (wired in main.rs): the place step.
     pub open_install: std::cell::RefCell<Option<Box<dyn Fn()>>>,
+    /// Shows the Where page for its step (wired in main.rs, `where_page`).
+    pub show_where: std::cell::RefCell<Option<StepHook>>,
+    /// "Keep running from this USB stick" was picked in the place step on
+    /// this screen (owner 2026-11-29: no disk is chosen there; alpd says
+    /// the place is settled once the password is set).
+    kept_stick: Cell<bool>,
+    /// The ALP password just set with encryption, for the Where page's
+    /// new archive (shared with it); forgotten when setup moves on.
+    pub setup_pw: Rc<std::cell::RefCell<Option<Zeroizing<String>>>>,
     phone_note: style::Note,
     /// The recovery pages were opened from Settings (a code made or
     /// replaced later), not by first-start setup.
@@ -753,6 +765,9 @@ impl SetupUi {
             phone_connect,
             phone_note,
             open_install: std::cell::RefCell::new(None),
+            show_where: std::cell::RefCell::new(None),
+            kept_stick: Cell::new(false),
+            setup_pw: Rc::new(std::cell::RefCell::new(None)),
             standalone: Cell::new(false),
             on_standalone_done: std::cell::RefCell::new(None),
         });
@@ -859,9 +874,25 @@ impl SetupUi {
         let body = if self.encrypt.get() == Some(false) {
             json!({"password": a.as_str(), "protection": "console"})
         } else {
+            // Kept for the Where page (the stick's encrypted folder can
+            // then be reopened with it from another stick, ADR 0016).
+            *self.setup_pw.borrow_mut() = Some(a.clone());
             json!({"password": a.as_str()})
         };
         self.call(move |c| SetupMsg::Password(c.post_slow("live/password/setup", &body)));
+    }
+
+    /// "Keep running from this USB stick" in the place step: on to the
+    /// protect page; nothing is installed or erased.
+    pub fn keep_stick(&self) {
+        self.kept_stick.set(true);
+        self.encrypt.set(None);
+        self.stack.set_visible_child_name(PAGES[7]);
+    }
+
+    /// Was the stick kept on this screen (see [`setup::step_with`])?
+    pub fn kept_stick(&self) -> bool {
+        self.kept_stick.get()
     }
 
     /// The protect step's answer: on to the password page.
@@ -1076,6 +1107,12 @@ impl SetupUi {
             }
             self.standalone.set(false);
         }
+        if !matches!(
+            step,
+            Some(Step::Password | Step::Where { .. } | Step::Pool { .. })
+        ) {
+            self.setup_pw.borrow_mut().take();
+        }
         let Some(step) = step else {
             if on_setup {
                 self.wipe_words();
@@ -1096,6 +1133,14 @@ impl SetupUi {
                     .is_some_and(|v| v == "install" || v.starts_with("install-"));
                 if !on_install && let Some(f) = self.open_install.borrow().as_ref() {
                     f();
+                }
+                return true;
+            }
+            // Running from the stick, no archive yet: the Where page (its
+            // module); the install pages opened from it stay while in use.
+            Step::Where { .. } => {
+                if let Some(f) = self.show_where.borrow().as_ref() {
+                    f(step);
                 }
                 return true;
             }
