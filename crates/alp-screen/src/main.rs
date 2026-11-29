@@ -997,7 +997,17 @@ fn handle(ui: &Ui, m: Msg) {
             redraw_bar(ui);
         }
         Msg::State(Err(e)) => {
-            ui.lock.status.set_label(&ui.texts.err(&e.key, &e.message));
+            // Not answering: never the green check, a waiting look.
+            ui.lock
+                .badge
+                .set_icon_name(Some("content-loading-symbolic"));
+            Tone::Warn.apply(&ui.lock.badge);
+            let line = if e.key == "api.unreachable" {
+                ui.texts.t("app.starting")
+            } else {
+                ui.texts.err(&e.key, &e.message)
+            };
+            ui.lock.status.set_label(&line);
         }
         Msg::Install(m) => ui.inst.handle(m),
         Msg::Pair(m) => ui.pair.handle(m),

@@ -25,10 +25,11 @@ use zeroize::Zeroizing;
 use crate::Msg;
 use crate::style::{self, Tone};
 
-/// The number of first-start steps shown ("Step 4 of 7"): welcome,
-/// network, place (install or keep the stick), password, archive, recovery
-/// code, phone (0.2.6 order, owner 2026-11-26).
-const STEPS: usize = 7;
+/// The number of first-start steps shown ("Step 4 of 8"): welcome,
+/// network, place (install or keep the stick), encrypt or not, password,
+/// archive, recovery code, phone (0.2.6 order, owner 2026-11-26). Without
+/// encryption there is no recovery code: seven steps, see [`step_of`].
+const STEPS: usize = 8;
 /// The steps before this module's pages (welcome.rs and the install page).
 const BEFORE: usize = 3;
 /// The words of the recovery code (ADR 0013).
@@ -79,6 +80,7 @@ pub struct SetupUi {
     protect_yes: gtk4::CheckButton,
     protect_warn: gtk4::Box,
     protect_form: gtk4::Box,
+    protect_go: gtk4::Button,
     protect_slide: Rc<crate::dialogs::Slide>,
     // Archive being made.
     bar: gtk4::ProgressBar,
@@ -180,14 +182,28 @@ pub(crate) fn page_at(
     if !lead.is_empty() {
         head.append(&style::text(lead, &["lead"], true));
     }
-    // The main button (marked `pin`) stays in view under the scrolling
-    // page, so a small screen or large text never hides "Continue".
-    let pin = rest.iter().copied().find(|w| w.has_css_class("pin"));
+    // The main buttons (marked `pin`, or a blue button directly on the
+    // page) stay in view under the scrolling page, so a small screen or
+    // large text never hides "Continue".
+    let is_pin = |w: &&gtk4::Widget| {
+        w.has_css_class("pin") || (w.is::<gtk4::Button>() && w.has_css_class("suggested-action"))
+    };
+    let pins: Vec<&gtk4::Widget> = rest.iter().copied().filter(is_pin).collect();
     let mut all: Vec<&gtk4::Widget> = vec![steps.upcast_ref(), head.upcast_ref()];
-    all.extend(rest.iter().copied().filter(|w| Some(*w) != pin));
-    match pin {
-        Some(p) => style::panel_pinned(&all, p, width).upcast(),
-        None => style::scroll(&style::panel(&all, width)).upcast(),
+    all.extend(rest.iter().copied().filter(|w| !pins.contains(w)));
+    match pins.as_slice() {
+        [] => style::scroll(&style::panel(&all, width)).upcast(),
+        [one] => style::panel_pinned(&all, one, width).upcast(),
+        many => {
+            let foot = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(8))
+                .build();
+            for p in many {
+                foot.append(*p);
+            }
+            style::panel_pinned(&all, foot.upcast_ref(), width).upcast()
+        }
     }
 }
 
@@ -419,7 +435,6 @@ impl SetupUi {
             .spacing(style::px(14))
             .build();
         protect_form.append(&choices);
-        protect_form.append(&protect_go);
         // The warning: UNPROTECTED, three lines, a slide to the end.
         let protect_warn = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -456,7 +471,11 @@ impl SetupUi {
                 ("system-lock-screen-symbolic", Tone::Blue),
                 &t.t("protect.title"),
                 &t.t("protect.sub"),
-                &[protect_form.upcast_ref(), protect_warn.upcast_ref()],
+                &[
+                    protect_form.upcast_ref(),
+                    protect_warn.upcast_ref(),
+                    protect_go.upcast_ref(),
+                ],
                 560,
             ),
             Some(PAGES[7]),
@@ -576,7 +595,6 @@ impl SetupUi {
             .spacing(style::px(18))
             .build();
         rec_ask.append(&style::field(&t.t("pw.label"), &rec_pw));
-        rec_ask.append(&rec_make);
         let rec_what = style::Note::new("", &t.t("recovery.what"));
         let (rec_paper, rec_words) = paper(t);
         rec_paper.set_visible(false);
@@ -603,6 +621,7 @@ impl SetupUi {
                 &[
                     rec_what.root.upcast_ref(),
                     rec_ask.upcast_ref(),
+                    rec_make.upcast_ref(),
                     rec_paper.upcast_ref(),
                     rec_keep.root.upcast_ref(),
                     rec_note.root.upcast_ref(),
@@ -728,6 +747,7 @@ impl SetupUi {
             protect_yes: protect_yes.clone(),
             protect_warn: protect_warn.clone(),
             protect_form: protect_form.clone(),
+            protect_go: protect_go.clone(),
             protect_slide: protect_slide.clone(),
             texts: texts.clone(),
             client,
@@ -783,6 +803,7 @@ impl SetupUi {
                     u.choose_encrypt(true);
                 } else {
                     u.protect_form.set_visible(false);
+                    u.protect_go.set_visible(false);
                     u.protect_warn.set_visible(true);
                     u.protect_slide.rearm();
                 }
@@ -792,6 +813,7 @@ impl SetupUi {
                 u.protect_yes.set_active(true);
                 u.protect_warn.set_visible(false);
                 u.protect_form.set_visible(true);
+                u.protect_go.set_visible(true);
             });
             let u = ui.clone();
             pw_none.connect_clicked(move |b| {
@@ -903,8 +925,12 @@ impl SetupUi {
         self.pw_plain.root.set_visible(!yes);
         self.pw_none.set_visible(!yes);
         self.pw_none.set_sensitive(true);
+        self.pw_go.set_sensitive(true);
+        self.pw1.set_sensitive(true);
+        self.pw2.set_sensitive(true);
         self.protect_warn.set_visible(false);
         self.protect_form.set_visible(true);
+        self.protect_go.set_visible(true);
         self.stack.set_visible_child_name(PAGES[0]);
         self.pw1.grab_focus();
     }
@@ -1089,6 +1115,7 @@ impl SetupUi {
         self.rec_keep.root.set_visible(false);
         self.rec_what.root.set_visible(true);
         self.rec_ask.set_visible(true);
+        self.rec_make.set_visible(true);
         self.rec_saved.set_visible(false);
         for e in &self.confirm_entries {
             e.set_text("");
@@ -1214,6 +1241,13 @@ impl SetupUi {
                 PAGES[4]
             }
         };
+        if let Some(w) = self.stack.child_by_name(want) {
+            let (n, of) = self.step_of(want);
+            let words = text(&self.texts, "setup.step", "Step {n} of {of}")
+                .replace("{n}", &n.to_string())
+                .replace("{of}", &of.to_string());
+            style::set_steps(&w, n, of, &words);
+        }
         if visible.as_deref() != Some(want) {
             self.stack.set_visible_child_name(want);
             // The keyboard starts in the page's first field.
@@ -1233,14 +1267,42 @@ impl SetupUi {
         true
     }
 
+    /// The step number of a page and how many steps this person sees
+    /// (only the steps they will see are counted: no recovery code when
+    /// the files stay open).
+    fn step_of(&self, page: &str) -> (usize, usize) {
+        let open = self.encrypt.get() == Some(false);
+        let of = if open { STEPS - 1 } else { STEPS };
+        let n = match page {
+            p if p == PAGES[7] => 4,
+            p if p == PAGES[0] => 5,
+            p if p == PAGES[1] => 6,
+            p if p == PAGES[6] => 4,
+            p if p == PAGES[2] || p == PAGES[3] => 7,
+            _ => of,
+        };
+        (n, of)
+    }
+
     pub fn handle(&self, m: SetupMsg) {
         let t = &self.texts;
         match m {
             SetupMsg::Password(r) => {
-                self.pw_go.set_sensitive(true);
                 match r {
-                    Ok(_) => self.pw_note.say("ok", &t.t("pw.done")),
-                    Err(e) => self.pw_note.say("bad", &error_text(t, &e)),
+                    // Done: the form stays shut until the state moves on,
+                    // so the password cannot be set twice.
+                    Ok(_) => {
+                        self.pw_go.set_sensitive(false);
+                        self.pw_none.set_sensitive(false);
+                        self.pw1.set_sensitive(false);
+                        self.pw2.set_sensitive(false);
+                        self.pw_note.say("ok", &t.t("pw.done"));
+                    }
+                    Err(e) => {
+                        self.pw_go.set_sensitive(true);
+                        self.pw_none.set_sensitive(true);
+                        self.pw_note.say("bad", &error_text(t, &e));
+                    }
                 }
             }
             SetupMsg::PoolStarted(r) => {
@@ -1284,6 +1346,7 @@ impl SetupUi {
                             self.rec_saved.set_visible(true);
                             self.rec_what.root.set_visible(false);
                             self.rec_ask.set_visible(false);
+                            self.rec_make.set_visible(false);
                             self.rec_note.set("");
                             self.rec_saved.grab_focus();
                         }
