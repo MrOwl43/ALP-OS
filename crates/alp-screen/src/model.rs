@@ -188,7 +188,13 @@ pub mod install {
         /// unknown.
         /// The archive is best kept on a hard disk (owner, 2026-11-25).
         pub kind: String,
+        /// Under 8 GB: the archive fills up fast (owner, 2026-11-29).
+        pub small: bool,
     }
+
+    /// Under this size an archive disk gets a warning (the installer's
+    /// `SMALL_DATA_DISK_BYTES`).
+    pub const SMALL_BYTES: u64 = 8_000_000_000;
 
     /// The disk's kind: alpd's `kind`, else a guess from the transport.
     fn kind(d: &Value) -> String {
@@ -226,6 +232,9 @@ pub mod install {
                                 .then(|| (s(&d["reason"]["key"]), s(&d["reason"]["text"]))),
                             reopenable: !usable && d["reopenable"].as_bool().unwrap_or(false),
                             kind: kind(d),
+                            small: d["size_bytes"]
+                                .as_u64()
+                                .is_some_and(|b| b > 0 && b < SMALL_BYTES),
                         }
                     })
                     .collect()

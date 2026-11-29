@@ -719,9 +719,18 @@ impl InstallUi {
 
         // Archive disks: any number of the usable ones.
         for d in disks.iter().filter(|d| d.can_be_data) {
+            let mut sub = subtitle(d);
+            if d.small {
+                sub += "\n";
+                sub += &text(
+                    t,
+                    "install.small",
+                    "Small disk: room for only about 2,000 photos or a few videos. It will be full soon; use a bigger disk for your real archive.",
+                );
+            }
             let row = adw::ActionRow::builder()
                 .title(title(d))
-                .subtitle(subtitle(d))
+                .subtitle(sub)
                 .build();
             if let Some(a) = advice(t, &d.kind) {
                 row.add_suffix(&a);

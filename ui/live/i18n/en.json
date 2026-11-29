@@ -683,6 +683,7 @@
  "off.final": "You can now switch off the computer and remove the stick.",
  "off.final.sub": "Everything is closed safely. If the screen stays on, hold the power button for a few seconds.",
  "phone.app.name": "Immich",
+ "install.small": "Small disk: room for only about 2,000 photos or a few videos. It will be full soon; use a bigger disk for your real archive.",
  "cat.phones": "Phones",
  "cat.password": "Password & Recovery",
  "cat.disk": "Backup Disk",
