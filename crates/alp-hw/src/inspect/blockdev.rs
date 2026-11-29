@@ -520,17 +520,19 @@ pub fn unfinished_install(d: &Disk) -> bool {
 /// recovery words (docs/plans/0.2.8-reopen-archive.md): every partition is
 /// an `alp-data` partition holding the pool's LUKS container (label
 /// `alp-pool`). It stays "not usable" (never erased); the plan may only name
-/// it to reopen.
+/// it to reopen. An unencrypted pool (Btrfs labelled `alp-pool` directly
+/// on the partition, owner decision 2026-11-29) is opened again too, without
+/// words.
 pub fn reopenable(d: &Disk) -> bool {
+    let kind = |fstype: &str| {
+        d.partitions.iter().all(|p| {
+            p.label == "alp-data" && p.fstype == fstype && p.fs_label == "alp-pool" && !p.mounted
+        })
+    };
     d.table == "gpt"
         && !d.mounted
         && !d.partitions.is_empty()
-        && d.partitions.iter().all(|p| {
-            p.label == "alp-data"
-                && p.fstype == "crypto_LUKS"
-                && p.fs_label == "alp-pool"
-                && !p.mounted
-        })
+        && (kind("crypto_LUKS") || kind("btrfs"))
 }
 
 /// The most specific operating system on the disk, if any (plan (b)).
@@ -1074,6 +1076,16 @@ mod tests {
         assert!(!reopenable(
             &l.iter().find(|a| a.disk.name == "sdb").unwrap().disk
         ));
+        // An unencrypted pool member (Btrfs labelled alp-pool) too.
+        let plain = fixture("alp").replacen(
+            "\"partlabel\": \"alp-data\", \"partflags\": null, \"fstype\": \"crypto_LUKS\", \"label\": null",
+            "\"partlabel\": \"alp-data\", \"partflags\": null, \"fstype\": \"btrfs\", \"label\": \"alp-pool\"",
+            1,
+        );
+        let l2 = discover(&plain, &ctx(Some("sdc"))).unwrap();
+        let sdb = l2.iter().find(|a| a.disk.name == "sdb").unwrap();
+        assert_eq!(sdb.verdict, Verdict::NotUsable(Reason::AlpArchive));
+        assert!(reopenable(&sdb.disk));
         // The system disk is never an archive to reopen.
         assert!(!reopenable(
             &l.iter().find(|a| a.disk.name == "sda").unwrap().disk
