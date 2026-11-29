@@ -59,20 +59,7 @@ impl Ctx {
     /// Plain words for an alpd error: the catalog's text for its key, else
     /// alpd's own sentence, else a general one.
     pub fn err_text(&self, e: &ApiError) -> String {
-        let key = format!("err.{}", e.key);
-        let known = self.texts.t(&key);
-        if known != key {
-            known
-        } else if !e.message.is_empty() {
-            e.message.clone()
-        } else {
-            let g = self.texts.t(&e.key);
-            if g == e.key {
-                self.texts.t("err.generic")
-            } else {
-                g
-            }
-        }
+        self.texts.err(&e.key, &e.message)
     }
 
     /// Runs `work` on a worker thread; `then` gets its answer on the main
@@ -182,18 +169,18 @@ pub fn ask_password(
         .css_classes(["flat"])
         .build();
     let buttons = gtk4::Box::builder()
-        .spacing(8)
+        .spacing(style::px(8))
         .halign(gtk4::Align::End)
         .build();
     buttons.append(&cancel);
     buttons.append(&go);
     let col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(20)
-        .margin_bottom(20)
-        .margin_start(24)
-        .margin_end(24)
+        .spacing(style::px(12))
+        .margin_top(style::px(20))
+        .margin_bottom(style::px(20))
+        .margin_start(style::px(24))
+        .margin_end(style::px(24))
         .build();
     col.append(&style::text(&ctx.t(reason_key), &["title-3"], false));
     col.append(&style::text(&ctx.t("confirm.sub"), &[], false));
@@ -202,7 +189,7 @@ pub fn ask_password(
     col.append(&buttons);
     let dialog = adw::Dialog::builder()
         .title(ctx.t(reason_key))
-        .content_width(460)
+        .content_width(style::px(460))
         .child(&col)
         .default_widget(&go)
         .build();
@@ -330,7 +317,7 @@ impl Slide {
     pub fn with_texts(texts: &Texts, label: &str, on_confirm: impl Fn() + 'static) -> Rc<Slide> {
         let track = gtk4::Overlay::builder()
             .css_classes(["slide-track"])
-            .height_request(56)
+            .height_request(style::px(56))
             .hexpand(true)
             .build();
         let fill = gtk4::Box::builder()
@@ -367,7 +354,7 @@ impl Slide {
         let hint = style::text(&texts.t("slide.hint"), &["dim-label"], true);
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
+            .spacing(style::px(6))
             .build();
         root.append(&track);
         root.append(&hint);
@@ -557,13 +544,13 @@ impl DangerHandle {
 fn list_box(ctx: &Ctx, title_key: &str, items: &[String], lose: bool) -> gtk4::Box {
     let b = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(8)
+        .spacing(style::px(8))
         .hexpand(true)
         .css_classes(["danger-box", if lose { "lose" } else { "keep" }])
         .build();
     b.append(&style::text(&ctx.t(title_key), &["title-3"], false));
     for it in items {
-        let row = gtk4::Box::builder().spacing(10).build();
+        let row = gtk4::Box::builder().spacing(style::px(10)).build();
         let (icon, tone) = if lose {
             ("window-close-symbolic", Tone::Bad)
         } else {
@@ -600,7 +587,10 @@ pub fn danger(ctx: &Ctx, d: Danger) {
     }
     kids.push(style::text(&d.title, &["title-1"], true).upcast());
     kids.push(style::text(&d.lead, &["lead"], true).upcast());
-    let cols = gtk4::Box::builder().spacing(16).homogeneous(true).build();
+    let cols = gtk4::Box::builder()
+        .spacing(style::px(16))
+        .homogeneous(true)
+        .build();
     if !d.lose.is_empty() {
         cols.append(&list_box(ctx, "danger.lose", &d.lose, true));
     }
@@ -717,11 +707,11 @@ pub fn sub_window(
         titles.append(&style::text(s, &["dim-label"], false));
     }
     let head = gtk4::Box::builder()
-        .spacing(12)
-        .margin_top(20)
-        .margin_bottom(12)
-        .margin_start(20)
-        .margin_end(20)
+        .spacing(style::px(12))
+        .margin_top(style::px(20))
+        .margin_bottom(style::px(12))
+        .margin_start(style::px(20))
+        .margin_end(style::px(20))
         .build();
     head.append(&b);
     head.append(&titles);

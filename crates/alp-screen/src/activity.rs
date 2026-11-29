@@ -34,7 +34,7 @@ impl Graph {
         let points: Rc<RefCell<VecDeque<(f64, f64)>>> =
             Rc::new(RefCell::new(VecDeque::with_capacity(HISTORY)));
         let area = gtk4::DrawingArea::builder()
-            .content_height(26)
+            .content_height(style::px(26))
             .hexpand(true)
             .css_classes(["meter-graph"])
             .build();
@@ -115,9 +115,9 @@ impl Line {
     fn new(icon: &str, tone: Tone, title: &str, two: bool, rgb: (f64, f64, f64)) -> Self {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
+            .spacing(style::px(4))
             .build();
-        let head = gtk4::Box::builder().spacing(8).build();
+        let head = gtk4::Box::builder().spacing(style::px(8)).build();
         let chip = style::chip(icon, tone, 14);
         chip.add_css_class("chip-small");
         head.append(&chip);
@@ -204,7 +204,7 @@ impl Activity {
     pub fn new(texts: Rc<Texts>) -> Rc<Self> {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
+            .spacing(style::px(10))
             .css_classes(["glass", "activity"])
             .build();
         let head = gtk4::Label::builder()
@@ -223,7 +223,7 @@ impl Activity {
         root.append(&net.root);
         let disks_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
+            .spacing(style::px(10))
             .build();
         root.append(&disks_box);
         let a = Rc::new(Activity {

@@ -53,6 +53,23 @@ impl Texts {
             .unwrap_or_else(|| key.to_string())
     }
 
+    /// Plain words for an alpd error: the catalog's `err.<key>` text, else
+    /// alpd's own sentence, else a text filed under the key itself, else the
+    /// general one. Never a raw key.
+    pub fn err(&self, key: &str, message: &str) -> String {
+        let full = format!("err.{key}");
+        if let Some(t) = self.map.get(&full) {
+            return t.clone();
+        }
+        if !message.is_empty() {
+            return message.to_string();
+        }
+        match self.map.get(key) {
+            Some(t) => t.clone(),
+            None => self.t("err.generic"),
+        }
+    }
+
     /// The text with `{name}` placeholders replaced.
     pub fn fill(&self, key: &str, values: &[(&str, &str)]) -> String {
         let mut s = self.t(key);
@@ -96,6 +113,15 @@ mod tests {
         assert_eq!(t.t("lock.msg.ok"), "All good");
         assert_eq!(t.t("lock.signin"), "Sign in");
         assert_eq!(t.t("no.such.key"), "no.such.key");
+    }
+
+    #[test]
+    fn errors_never_show_a_raw_key() {
+        let t = Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        assert_eq!(t.err("password.wrong", ""), t.t("err.password.wrong"));
+        assert_eq!(t.err("no.such", "Own words."), "Own words.");
+        assert_eq!(t.err("no.such", ""), t.t("err.generic"));
+        assert_ne!(t.err("api.unreachable", ""), "api.unreachable");
     }
 
     #[test]

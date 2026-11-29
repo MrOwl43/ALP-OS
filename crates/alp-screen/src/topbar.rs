@@ -36,7 +36,7 @@ pub struct TopBar {
 
 fn stat() -> gtk4::Box {
     gtk4::Box::builder()
-        .spacing(6)
+        .spacing(style::px(6))
         .valign(gtk4::Align::Center)
         .css_classes(["stat"])
         .focusable(false)
@@ -60,7 +60,7 @@ impl TopBar {
             .valign(gtk4::Align::Center)
             .visible(false)
             .build();
-        let start = gtk4::Box::builder().spacing(12).build();
+        let start = gtk4::Box::builder().spacing(style::px(12)).build();
         start.append(&home);
         start.append(&title);
         start.append(&tag);
@@ -105,7 +105,7 @@ impl TopBar {
         power.add_css_class("flat");
         style::name(&power, &texts.t("tray.power"));
         power.set_visible(false);
-        let end = gtk4::Box::builder().spacing(4).build();
+        let end = gtk4::Box::builder().spacing(style::px(4)).build();
         for w in [
             net.upcast_ref::<gtk4::Widget>(),
             disk.upcast_ref(),

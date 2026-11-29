@@ -218,15 +218,15 @@ fn main() -> glib::ExitCode {
 /// The lock screen, where the computer spends most of its time (owner,
 /// 2026-11-25): the time on top, the status and the facts large in the
 /// middle, the sign-in along the bottom, all on the wallpaper.
-fn lock_page(texts: &Rc<Texts>) -> (gtk4::ScrolledWindow, LockUi) {
+fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     let clock = gtk4::Label::builder().css_classes(["clock-big"]).build();
     let date = gtk4::Label::builder().css_classes(["date-line"]).build();
     let top = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(2)
+        .spacing(style::px(2))
         .halign(gtk4::Align::Center)
-        .margin_top(14)
-        .margin_bottom(10)
+        .margin_top(style::px(14))
+        .margin_bottom(style::px(10))
         .build();
     top.append(&clock);
     top.append(&date);
@@ -262,8 +262,8 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::ScrolledWindow, LockUi) {
         ),
     };
     let facts = gtk4::Grid::builder()
-        .column_spacing(16)
-        .row_spacing(16)
+        .column_spacing(style::px(16))
+        .row_spacing(style::px(16))
         .column_homogeneous(true)
         .css_classes(["lock-facts"])
         .hexpand(true)
@@ -277,7 +277,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::ScrolledWindow, LockUi) {
     }
     let middle = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(10)
+        .spacing(style::px(10))
         .valign(gtk4::Align::Center)
         .vexpand(true)
         .css_classes(["on-wallpaper"])
@@ -289,20 +289,20 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::ScrolledWindow, LockUi) {
     activity.root.set_hexpand(true);
     activity.root.set_valign(gtk4::Align::Start);
     let info = gtk4::Box::builder()
-        .spacing(16)
+        .spacing(style::px(16))
         .homogeneous(true)
-        .margin_top(18)
+        .margin_top(style::px(18))
         .build();
     info.append(&facts);
     info.append(&activity.root);
     middle.append(&info);
     let middle = adw::Clamp::builder()
-        .maximum_size(1180)
-        .tightening_threshold(1180)
+        .maximum_size(style::px(1180))
+        .tightening_threshold(style::px(1180))
         .child(&middle)
         .vexpand(true)
-        .margin_start(32)
-        .margin_end(32)
+        .margin_start(style::px(32))
+        .margin_end(style::px(32))
         .build();
 
     // The bottom: sign in.
@@ -314,7 +314,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::ScrolledWindow, LockUi) {
         .build();
     let password = gtk4::PasswordEntry::builder()
         .show_peek_icon(true)
-        .width_request(300)
+        .width_request(style::px(300))
         .placeholder_text(texts.t("pw.label"))
         .css_classes(["login-field"])
         .valign(gtk4::Align::Center)
@@ -327,7 +327,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::ScrolledWindow, LockUi) {
         .build();
     style::name(&sign_in, &texts.t("lock.signin"));
     let bar = gtk4::Box::builder()
-        .spacing(12)
+        .spacing(style::px(12))
         .halign(gtk4::Align::Center)
         .css_classes(["login-bar"])
         .build();
@@ -339,21 +339,25 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::ScrolledWindow, LockUi) {
     error.root.set_halign(gtk4::Align::Center);
     let bottom = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(10)
-        .margin_bottom(28)
-        .margin_top(12)
+        .spacing(style::px(10))
+        .margin_bottom(style::px(28))
+        .margin_top(style::px(12))
         .css_classes(["login"])
         .build();
     bottom.append(&error.root);
     bottom.append(&bar);
 
-    let whole = gtk4::Box::builder()
+    // The facts scroll when the screen is small; the sign-in stays in view.
+    let upper = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    whole.append(&top);
-    whole.append(&middle);
-    whole.append(&bottom);
-    let page = style::scroll(&whole);
+    upper.append(&top);
+    upper.append(&middle);
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    page.append(&style::scroll(&upper));
+    page.append(&bottom);
     let ui = LockUi {
         clock,
         date,
@@ -380,6 +384,20 @@ fn build(app: &adw::Application) {
     style::install(&style::Theme::DEFAULT);
     let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
     let client = Arc::new(Client::default());
+    // The size of text and controls is known before the pages are built, so
+    // every gap and size starts right (alpd answers at once; a slow alpd
+    // is not waited for longer than a moment).
+    {
+        let (c, (stx, srx)) = (client.clone(), mpsc::channel::<Value>());
+        std::thread::spawn(move || {
+            if let Ok(w) = c.get("live/state") {
+                let _ = stx.send(w);
+            }
+        });
+        if let Ok(w) = srx.recv_timeout(Duration::from_millis(1500)) {
+            display::apply_scale(&w);
+        }
+    }
     let (tx, rx) = mpsc::channel::<Msg>();
 
     let (lock_page, lock) = lock_page(&texts);
@@ -877,6 +895,9 @@ fn show_time(ui: &LockUi) {
 fn handle(ui: &Ui, m: Msg) {
     match m {
         Msg::State(Ok(w)) => {
+            // The size of text and controls applies to every page, also
+            // the first-start and sign-in pages.
+            display::apply_scale(&w);
             let s = Screen::from_state(&w);
             *ui.last_bar.borrow_mut() = Some(model::bar::Bar::from_state(&w));
             {
@@ -990,7 +1011,7 @@ fn handle(ui: &Ui, m: Msg) {
             redraw_bar(ui);
         }
         Msg::State(Err(e)) => {
-            ui.lock.status.set_label(&ui.texts.t(&e.key));
+            ui.lock.status.set_label(&ui.texts.err(&e.key, &e.message));
         }
         Msg::Install(m) => ui.inst.handle(m),
         Msg::Pair(m) => ui.pair.handle(m),
@@ -1010,8 +1031,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Done(r) => {
             ui.set.note.set(&match r {
                 Ok(_) => String::new(),
-                Err(e) if e.message.is_empty() => ui.texts.t(&e.key),
-                Err(e) => e.message,
+                Err(e) => ui.texts.err(&e.key, &e.message),
             });
         }
         Msg::SignedIn(r) => {
@@ -1022,10 +1042,11 @@ fn handle(ui: &Ui, m: Msg) {
                     ui.stack.set_visible_child_name("home");
                 }
                 Err(e) => {
-                    let text = if e.message.is_empty() {
-                        ui.texts.t(&e.key)
+                    let text = if e.retry_after > 0 {
+                        ui.texts
+                            .fill("unlock.wait", &[("n", &e.retry_after.to_string())])
                     } else {
-                        e.message
+                        ui.texts.err(&e.key, &e.message)
                     };
                     ui.lock.error.set(&text);
                     ui.lock.password.grab_focus();
@@ -1205,9 +1226,9 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         .build();
     list.update_property(&[gtk4::accessible::Property::Label(&texts.t("home.settings"))]);
     let heading = style::text("", &["title-2"], false);
-    heading.set_margin_start(32);
-    heading.set_margin_top(24);
-    heading.set_margin_bottom(4);
+    heading.set_margin_start(12);
+    heading.set_margin_top(style::px(24));
+    heading.set_margin_bottom(style::px(4));
     let mut cat_rows: Vec<(String, gtk4::ListBoxRow)> = Vec::new();
     for (key, icon, tone, p) in [
         ("phones", "phone-symbolic", Tone::Violet, &phones_page),
@@ -1248,7 +1269,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     ] {
         let name = texts.t(&format!("cat.{key}"));
         pages.add_named(p, Some(key));
-        let line = gtk4::Box::builder().spacing(12).build();
+        let line = gtk4::Box::builder().spacing(style::px(12)).build();
         line.append(&style::chip(icon, tone, 16));
         line.append(&gtk4::Label::builder().label(&name).xalign(0.0).build());
         let row = gtk4::ListBoxRow::builder().child(&line).name(key).build();
@@ -1320,19 +1341,30 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .child(&list)
         .css_classes(["cat-side"])
-        .width_request(250)
+        .width_request(style::px(250))
         .build();
 
     let note = ctx.note.clone();
-    note.root.set_margin_start(32);
-    note.root.set_margin_end(32);
-    note.root.set_margin_top(12);
+    note.root.set_margin_start(12);
+    note.root.set_margin_end(12);
+    note.root.set_margin_top(style::px(12));
     let main = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .hexpand(true)
         .build();
-    main.append(&heading);
-    main.append(&note.root);
+    // The heading and the message line over the page's own column.
+    let head_col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    head_col.append(&heading);
+    head_col.append(&note.root);
+    let head = adw::Clamp::builder()
+        .unit(adw::LengthUnit::Sp)
+        .maximum_size(600)
+        .tightening_threshold(400)
+        .child(&head_col)
+        .build();
+    main.append(&head);
     main.append(&pages);
     let both = gtk4::Box::builder().vexpand(true).build();
     both.append(&side);
@@ -1459,10 +1491,10 @@ impl Tile {
                 gtk4::Orientation::Horizontal
             })
             .spacing(if big { 4 } else { 16 })
-            .margin_top(18)
-            .margin_bottom(18)
-            .margin_start(22)
-            .margin_end(22)
+            .margin_top(style::px(18))
+            .margin_bottom(style::px(18))
+            .margin_start(style::px(22))
+            .margin_end(style::px(22))
             .valign(gtk4::Align::Center)
             .vexpand(true)
             .build();
@@ -1477,7 +1509,7 @@ impl Tile {
         let note = style::text("", &["dim-label"], false);
         let words = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
+            .spacing(style::px(4))
             .hexpand(true)
             .build();
         words.append(&style::text(key, &["caption-up"], false));
@@ -1524,8 +1556,8 @@ struct HomeTiles {
 impl HomeTiles {
     fn new(texts: &Texts) -> Self {
         let grid = gtk4::Grid::builder()
-            .column_spacing(18)
-            .row_spacing(18)
+            .column_spacing(style::px(18))
+            .row_spacing(style::px(18))
             .column_homogeneous(true)
             .row_homogeneous(true)
             .vexpand(true)
@@ -1628,19 +1660,19 @@ fn home_layout(
 ) -> gtk4::ScrolledWindow {
     let head = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(6)
+        .spacing(style::px(6))
         .halign(gtk4::Align::Center)
         .css_classes(["on-wallpaper"])
         .build();
     home.badge.set_halign(gtk4::Align::Center);
-    home.badge.set_margin_bottom(8);
+    home.badge.set_margin_bottom(style::px(8));
     head.append(&home.badge);
     head.append(&home.title);
     head.append(&home.line);
     let actions = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(12)
-        .margin_top(14)
+        .spacing(style::px(12))
+        .margin_top(style::px(14))
         .halign(gtk4::Align::Center)
         .build();
     for b in buttons {
@@ -1649,19 +1681,19 @@ fn home_layout(
     head.append(&actions);
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(26)
-        .margin_top(24)
-        .margin_bottom(32)
-        .margin_start(48)
-        .margin_end(48)
+        .spacing(style::px(26))
+        .margin_top(style::px(24))
+        .margin_bottom(style::px(32))
+        .margin_start(style::px(48))
+        .margin_end(style::px(48))
         .build();
     page.append(&head);
     page.append(reminders);
     page.append(&tiles.grid);
     style::scroll(
         &adw::Clamp::builder()
-            .maximum_size(1200)
-            .tightening_threshold(1000)
+            .maximum_size(style::px(1200))
+            .tightening_threshold(style::px(1000))
             .child(&page)
             .build(),
     )

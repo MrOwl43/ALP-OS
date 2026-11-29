@@ -79,26 +79,26 @@ impl FilesUi {
         let ctx = &self.ctx;
         let left = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
-            .margin_top(8)
-            .margin_start(12)
-            .margin_end(12)
-            .width_request(250)
+            .spacing(style::px(6))
+            .margin_top(style::px(8))
+            .margin_start(style::px(12))
+            .margin_end(style::px(12))
+            .width_request(style::px(250))
             .build();
         let right = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
+            .spacing(style::px(10))
             .hexpand(true)
-            .margin_top(8)
-            .margin_start(20)
-            .margin_end(20)
-            .margin_bottom(16)
+            .margin_top(style::px(8))
+            .margin_start(style::px(20))
+            .margin_end(style::px(20))
+            .margin_bottom(style::px(16))
             .build();
         let note = style::Note::new("bad", "");
         let lock = gtk4::Box::builder()
-            .spacing(8)
-            .margin_start(24)
-            .margin_bottom(8)
+            .spacing(style::px(8))
+            .margin_start(style::px(24))
+            .margin_bottom(style::px(8))
             .build();
         lock.append(&style::icon("changes-prevent-symbolic", 16));
         lock.append(&style::text(&ctx.t("files.ro"), &["dim-label"], false));
@@ -107,7 +107,7 @@ impl FilesUi {
             .child(&left)
             .css_classes(["cat-side"])
             .hexpand(false)
-            .width_request(260)
+            .width_request(style::px(260))
             .build();
         let main = style::scroll(&right);
         main.set_hexpand(true);
@@ -229,9 +229,9 @@ impl FilesUi {
         let mut chosen = None;
         for m in &list {
             let line = gtk4::Box::builder()
-                .spacing(10)
-                .margin_top(6)
-                .margin_bottom(6)
+                .spacing(style::px(10))
+                .margin_top(style::px(6))
+                .margin_bottom(style::px(6))
                 .build();
             line.append(&style::chip(
                 if m.refused.is_some() {
@@ -389,7 +389,10 @@ impl FilesUi {
     }
 
     fn crumbs(self: &Rc<Self>, v: &Rc<View>) -> gtk4::Box {
-        let row = gtk4::Box::builder().spacing(4).hexpand(true).build();
+        let row = gtk4::Box::builder()
+            .spacing(style::px(4))
+            .hexpand(true)
+            .build();
         let cur = v.media.borrow().clone();
         let name = v
             .list
@@ -428,7 +431,7 @@ impl FilesUi {
     fn draw(self: &Rc<Self>, v: &Rc<View>) {
         let ctx = &self.ctx;
         clear(&v.right);
-        let bar = gtk4::Box::builder().spacing(8).build();
+        let bar = gtk4::Box::builder().spacing(style::px(8)).build();
         bar.append(&self.crumbs(v));
         let eject = style::button("media-eject-symbolic", &ctx.t("import.eject"), &[]);
         let (me, v2) = (self.clone(), v.clone());
@@ -456,11 +459,11 @@ impl FilesUi {
                     }
                 };
                 let line = gtk4::Box::builder()
-                    .spacing(12)
-                    .margin_top(8)
-                    .margin_bottom(8)
-                    .margin_start(12)
-                    .margin_end(12)
+                    .spacing(style::px(12))
+                    .margin_top(style::px(8))
+                    .margin_bottom(style::px(8))
+                    .margin_start(style::px(12))
+                    .margin_end(style::px(12))
                     .build();
                 line.append(&style::chip(icon, Tone::Grey, 16));
                 line.append(
@@ -523,7 +526,7 @@ impl FilesUi {
         let my = v.seq.get() + 1;
         v.seq.set(my);
         clear(&v.right);
-        let bar = gtk4::Box::builder().spacing(8).build();
+        let bar = gtk4::Box::builder().spacing(style::px(8)).build();
         bar.append(&self.crumbs(v));
         let back = style::button("go-previous-symbolic", &ctx.t("files.back"), &[]);
         let (me, v2) = (self.clone(), v.clone());
@@ -584,7 +587,7 @@ impl FilesUi {
                         Ok(t) => {
                             let pic = gtk4::Picture::for_paintable(&t);
                             pic.set_content_fit(gtk4::ContentFit::Contain);
-                            pic.set_size_request(-1, 360);
+                            pic.set_size_request(-1, style::px(360));
                             pic.update_property(&[gtk4::accessible::Property::Label(
                                 &me.ctx.t("files.devices"),
                             )]);

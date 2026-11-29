@@ -226,7 +226,7 @@ impl StartUi {
         join.set_halign(gtk4::Align::End);
         let pw_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(8)
+            .spacing(style::px(8))
             .visible(false)
             .build();
         pw_box.append(&pw_label);
@@ -239,7 +239,7 @@ impl StartUi {
         pw_box.append(&join);
         let wifi_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
+            .spacing(style::px(10))
             .build();
         wifi_box.append(&style::text(&t.t("net.wifi.choose"), &["heading"], false));
         wifi_box.append(&wifi_list);
@@ -256,7 +256,7 @@ impl StartUi {
         );
         let net_back = button("go-previous-symbolic", &t.t("common.back"), false);
         let net_go = button("go-next-symbolic", &t.t("common.continue"), true);
-        let nav = gtk4::Box::builder().spacing(12).build();
+        let nav = gtk4::Box::builder().spacing(style::px(12)).build();
         nav.append(&net_back);
         nav.append(&gtk4::Box::builder().hexpand(true).build());
         nav.append(&net_go);
@@ -293,8 +293,8 @@ impl StartUi {
         zone_list.set_placeholder(Some(&zone_none));
         let zone_scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
-            .min_content_height(200)
-            .max_content_height(320)
+            .min_content_height(style::px(200))
+            .max_content_height(style::px(320))
             .child(&zone_list)
             .build();
         let zone_prev = style::text("", &["title-3"], false);
@@ -307,7 +307,7 @@ impl StartUi {
         base_unsure.set_group(Some(&base_local));
         let base_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
+            .spacing(style::px(6))
             .visible(false)
             .build();
         base_box.append(&base_q);
@@ -318,7 +318,7 @@ impl StartUi {
         let zone_note = style::Note::new("bad", "");
         let zone_cancel = button("go-previous-symbolic", &t.t("common.cancel"), false);
         let zone_go = button("emblem-ok-symbolic", &t.t("zone.confirm"), true);
-        let znav = gtk4::Box::builder().spacing(12).build();
+        let znav = gtk4::Box::builder().spacing(style::px(12)).build();
         znav.append(&zone_cancel);
         znav.append(&gtk4::Box::builder().hexpand(true).build());
         znav.append(&zone_go);
@@ -786,11 +786,11 @@ impl StartUi {
             let zone = (z != "UTC").then_some(z.as_str());
             let off = offset_text(offset_min(zone, now));
             let line = gtk4::Box::builder()
-                .spacing(12)
-                .margin_top(8)
-                .margin_bottom(8)
-                .margin_start(12)
-                .margin_end(12)
+                .spacing(style::px(12))
+                .margin_top(style::px(8))
+                .margin_bottom(style::px(8))
+                .margin_start(style::px(12))
+                .margin_end(style::px(12))
                 .build();
             line.append(
                 &gtk4::Label::builder()
@@ -919,13 +919,7 @@ impl StartUi {
     }
 
     pub fn handle(&self, m: StartMsg) {
-        let err = |e: &ApiError| {
-            if e.message.is_empty() {
-                self.texts.t(&e.key)
-            } else {
-                e.message.clone()
-            }
-        };
+        let err = |e: &ApiError| self.texts.err(&e.key, &e.message);
         match m {
             StartMsg::Networks(r) => {
                 self.looking.set(false);

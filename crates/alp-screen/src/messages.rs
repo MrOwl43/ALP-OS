@@ -48,11 +48,11 @@ impl MessagesUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let body = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(16)
-            .margin_top(12)
-            .margin_bottom(20)
-            .margin_start(20)
-            .margin_end(20)
+            .spacing(style::px(16))
+            .margin_top(style::px(12))
+            .margin_bottom(style::px(20))
+            .margin_start(style::px(20))
+            .margin_end(style::px(20))
             .build();
         let back = gtk4::Button::from_icon_name("go-previous-symbolic");
         style::name(&back, &ctx.t("common.back"));
@@ -115,8 +115,8 @@ impl MessagesUi {
         tv.set_content(Some(&style::scroll(&self.body)));
         let d = adw::Dialog::builder()
             .title(self.ctx.t("errs.title"))
-            .content_width(480)
-            .content_height(620)
+            .content_width(style::px(480))
+            .content_height(style::px(620))
             .child(&tv)
             .build();
         let me = self.clone();
@@ -170,7 +170,7 @@ impl MessagesUi {
                 .append(&style::text(&ctx.t("errs.needs"), &["heading"], false));
             for (text, button, action) in needs {
                 let row = gtk4::Box::builder()
-                    .spacing(12)
+                    .spacing(style::px(12))
                     .css_classes(["need-row"])
                     .build();
                 let l = style::text(&ctx.t(text), &[], false);
@@ -203,11 +203,11 @@ impl MessagesUi {
         lb.update_property(&[gtk4::accessible::Property::Label(&ctx.t("errs.recent"))]);
         for m in &list {
             let line = gtk4::Box::builder()
-                .spacing(12)
-                .margin_top(10)
-                .margin_bottom(10)
-                .margin_start(12)
-                .margin_end(12)
+                .spacing(style::px(12))
+                .margin_top(style::px(10))
+                .margin_bottom(style::px(10))
+                .margin_start(style::px(12))
+                .margin_end(style::px(12))
                 .build();
             let dot = gtk4::Box::builder()
                 .css_classes([
@@ -342,7 +342,7 @@ impl Reminders {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .halign(gtk4::Align::Center)
-            .width_request(560)
+            .width_request(style::px(560))
             .visible(false)
             .build();
         root.append(&list);
