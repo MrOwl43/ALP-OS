@@ -767,6 +767,14 @@ pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
         .halign(gtk4::Align::Center)
         .css_classes(["steps"])
         .build();
+    fill_steps(&b, now, of, words);
+    b
+}
+
+fn fill_steps(b: &gtk4::Box, now: usize, of: usize, words: &str) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
     let dots = gtk4::Box::builder()
         .spacing(px(6))
         .valign(gtk4::Align::Center)
@@ -788,7 +796,16 @@ pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
             .css_classes(["caption-up"])
             .build(),
     );
-    b
+}
+
+/// Sets the step line of a first-start page again (the number of steps
+/// depends on the choices made: no recovery code without encryption).
+pub fn set_steps(page: &impl IsA<gtk4::Widget>, now: usize, of: usize, words: &str) {
+    if let Some(s) = find_class(page.upcast_ref(), "steps")
+        && let Ok(b) = s.downcast::<gtk4::Box>()
+    {
+        fill_steps(&b, now, of, words);
+    }
 }
 
 /// The first widget under `w` that has the css class `class`.
