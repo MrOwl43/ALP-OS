@@ -230,7 +230,7 @@ impl AccountUi {
             t.t("set.recovery.none")
         });
         self.enc_row.set_subtitle(&t.t(&a.protection_key()));
-        self.enc_btn.set_visible(!a.encrypted());
+        self.enc_btn.set_visible(a.can_encrypt_later());
         *self.last.borrow_mut() = Some(key);
     }
 

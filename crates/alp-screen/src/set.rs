@@ -117,6 +117,12 @@ pub struct Account {
     /// Strong protection with an extra passphrase.
     pub serious: bool,
     pub password_reopen: bool,
+    /// alpd's `archive.encrypted` for an open archive: an installed pool
+    /// says itself whether its files are locked (owner 2026-11-29).
+    pub locked: Option<bool>,
+    /// The archive is the installed system's pool (`pool` `made`), not
+    /// Live's folder: "encrypt later" does not apply to it.
+    pub on_pool: bool,
 }
 
 impl Account {
@@ -128,12 +134,17 @@ impl Account {
             recovery_made: s(&w["archive"]["recovery_made"]),
             serious: w["archive"]["serious"].as_bool().unwrap_or(false),
             password_reopen: w["archive"]["password_reopen"].as_bool().unwrap_or(true),
+            locked: w["archive"]["encrypted"].as_bool(),
+            on_pool: w["pool"].as_str() == Some("made"),
         }
     }
 
-    /// The archive is encrypted with the ALP password (levels 3 and 4).
+    /// The archive's files are locked: alpd says so for an open archive;
+    /// otherwise the levels encrypted with the ALP password (3 and 4).
+    /// Only then is there a recovery code (owner 2026-11-29).
     pub fn encrypted(&self) -> bool {
-        matches!(self.protection.as_deref(), Some("password" | "strong"))
+        self.locked
+            .unwrap_or_else(|| matches!(self.protection.as_deref(), Some("password" | "strong")))
     }
 
     /// Strong protection: the check also asks for the extra passphrase.
@@ -141,9 +152,10 @@ impl Account {
         self.protection.as_deref() == Some("strong") || self.serious
     }
 
-    /// Encrypt later is offered for the two unencrypted levels.
+    /// Encrypt later is offered for the two unencrypted levels, for
+    /// Live's folder only (alpd's `archive/encrypt`).
     pub fn can_encrypt_later(&self) -> bool {
-        matches!(self.protection.as_deref(), Some("none" | "console"))
+        matches!(self.protection.as_deref(), Some("none" | "console")) && !self.on_pool
     }
 
     /// The text key for the protection line ("about.protection.*").
@@ -1077,6 +1089,14 @@ mod tests {
             "archive": {"state": "open", "recovery": "set", "recovery_made": "2026-11-01T00:00:00Z"}
         }));
         assert!(b.encrypted() && b.recovery_set && !b.can_encrypt_later());
+        // An installed pool says itself (owner 2026-11-29): unencrypted
+        // with "console", or locked with an older "console" setup.
+        let c = Account::from_state(&json!({"lock": {"protection": "console"}, "pool": "made",
+            "archive": {"state": "open", "encrypted": false}}));
+        assert!(!c.encrypted() && !c.can_encrypt_later());
+        let d = Account::from_state(&json!({"lock": {"protection": "console"}, "pool": "made",
+            "archive": {"state": "open", "encrypted": true}}));
+        assert!(d.encrypted());
         assert_eq!(b.recovery_made.as_deref(), Some("2026-11-01T00:00:00Z"));
         let c = Account::from_state(&json!({"archive": {"serious": true}}));
         assert!(c.strong());
