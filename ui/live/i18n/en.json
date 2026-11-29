@@ -622,6 +622,7 @@
  "progress.step.disk_check": "Checking the disk...",
  "home.gallery.starting": "The photo service is starting. Your gallery opens when it is ready.",
  "gallery.back": "Back to home",
+ "gallery.retry": "Try again",
  "gallery.fail.title": "The gallery cannot be shown here",
  "gallery.fail.blocked": "Your photos cannot be shown on this screen right now. They are safe, and you can still see them on your phone.",
  "gallery.fail.slow": "The gallery did not answer. If the computer has just started, wait a minute and try again.",
