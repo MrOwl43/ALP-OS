@@ -150,7 +150,7 @@ fn page(
     lead: &str,
     rest: &[&gtk4::Widget],
     width: i32,
-) -> gtk4::ScrolledWindow {
+) -> gtk4::Widget {
     page_at(t, step + BEFORE, head, title, lead, rest, width)
 }
 
@@ -163,7 +163,7 @@ pub(crate) fn page_at(
     lead: &str,
     rest: &[&gtk4::Widget],
     width: i32,
-) -> gtk4::ScrolledWindow {
+) -> gtk4::Widget {
     let steps = style::steps(
         step,
         STEPS,
@@ -180,9 +180,15 @@ pub(crate) fn page_at(
     if !lead.is_empty() {
         head.append(&style::text(lead, &["lead"], true));
     }
+    // The main button (marked `pin`) stays in view under the scrolling
+    // page, so a small screen or large text never hides "Continue".
+    let pin = rest.iter().copied().find(|w| w.has_css_class("pin"));
     let mut all: Vec<&gtk4::Widget> = vec![steps.upcast_ref(), head.upcast_ref()];
-    all.extend_from_slice(rest);
-    style::scroll(&style::panel(&all, width))
+    all.extend(rest.iter().copied().filter(|w| Some(*w) != pin));
+    match pin {
+        Some(p) => style::panel_pinned(&all, p, width).upcast(),
+        None => style::scroll(&style::panel(&all, width)).upcast(),
+    }
 }
 
 fn main_button(icon: &str, s: &str) -> gtk4::Button {
