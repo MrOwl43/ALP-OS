@@ -24,7 +24,9 @@ Rules
   `alp-data` (`image/install-layout/data-disk/`). The installer creates it
   on every data disk the user confirmed; after install, `alp-storage` uses
   the same definition for added or replacement disks. LUKS2 and Btrfs
-  inside are created only by `alp-storage`.
+  inside are created only by `alp-storage`. Without encryption (protection
+  `none` or `console`, ADR 0029) there is no LUKS2: Btrfs labelled
+  `alp-pool` sits directly on the partition.
 - Pool members are `alp_hw::PoolMember`: an existing `alp-data` partition
   (created by the installer on any confirmed disk, or by `alp-storage` on a
   disk added later), or a whole new data disk during expansion/replacement. A member is

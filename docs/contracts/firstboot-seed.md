@@ -66,3 +66,19 @@ partition_uuid = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
    formatted. The profile fields and the digest are computed as for a new
    pool, so rules 2 and 3 check the same disks; the pool record then takes
    the real profile from `btrfs filesystem df` after opening.
+9. Rule 8 for an unencrypted archive (added 2026-11-29, ADR 0029; the seed
+   format is unchanged): when every member holds Btrfs labelled
+   `alp-pool` directly (no LUKS), first boot mounts it as it is, without
+   recovery words, and records it with `encrypted = false`.
+
+## The pool record (`/var/lib/alp/pool.toml`)
+
+Written by first boot once the pool exists (`alp_live::pool::Record`, the
+one writer and reader); no secret. `format_version = 1`, `fs_uuid`,
+`data_profile`, `members` (partition UUIDs, lower case), optional
+`member_names`. Optional `encrypted` (added 2026-11-29, ADR 0029;
+`format_version` stays 1): absent means `true` (LUKS2 under the Btrfs, the
+key in the index); written only as `encrypted = false` for a pool made
+without encryption (protection `none` or `console`): Btrfs directly on the
+`alp-data` partitions, same label, profiles and subvolumes, no key and no
+recovery code. Any other value makes the record unreadable.
