@@ -11,6 +11,9 @@
 #     (not "type your password first"), keeping the stick without an
 #     archive disk is refused with a reason (not "locked"), the time zone
 #     can be chosen, and the hardware check is in the state;
+#   - once a password is set on the stick, the place is settled
+#     (setup.place "done", ADR 0029: keeping the stick asks no disk; the
+#     archive's place comes next, on the Where page);
 #   - the screen is not blank (QEMU screendump, saved as t-screen-01.png
 #     next to the image or in ALP_QA_OUT).
 # Driving the pages through the accessibility tree (AT-SPI) is part 2.
@@ -58,6 +61,7 @@ curl -s -m 20 "$A/state" | grep -q '"checks":\[{' && echo HW-CHECKS=yes
 # (review S6, 2026-11-28): no cookie here, so they must refuse.
 echo "PW-SETUP=$(curl -s -o /dev/null -w '%{http_code}' -m 180 -H "$H" -H "$J" -d '{"password":"t-screen-01-pass","protection":"console"}' "$A/password/setup")"
 echo "INSTALL-AFTER=$(curl -s -m 60 "$A/install/disks" | head -c 200)"
+echo "PLACE-AFTER=$(curl -s -m 20 "$A/state" | grep -o 'place.:.[a-z]*')"
 EOF
 )
 # The probe waits so the screen had time to start (and to crash, if it does).
@@ -92,9 +96,10 @@ expect "first start: the time zone can be chosen before a password" '^PREFS=200'
 expect "first start: the hardware check is in the state" '^HW-CHECKS=yes'
 expect "a console password can be set" '^PW-SETUP=200'
 expect "after the password: the install disk list needs a signed-in screen" '^INSTALL-AFTER=.*console\.locked'
+expect "after the password: the stick is kept (place done)" '^PLACE-AFTER=place.:.done'
 (( status == 0 )) || fail=1
 if (( fail )); then
-    grep -E '^(SCREEN-|PLACE=|TEMP-KEY=|INSTALL-DISKS=|KEEP-PLAN=|PREFS=|HW-CHECKS=|PW-SETUP=|INSTALL-AFTER=|TIMING:)' <<<"$out" | tr -d '\r' || true
+    grep -E '^(SCREEN-|PLACE=|TEMP-KEY=|INSTALL-DISKS=|KEEP-PLAN=|PREFS=|HW-CHECKS=|PW-SETUP=|INSTALL-AFTER=|PLACE-AFTER=|TIMING:)' <<<"$out" | tr -d '\r' || true
     echo "FAIL: T-SCREEN-01" >&2
     exit 1
 fi
