@@ -209,6 +209,7 @@ impl StartUi {
         let small = style::Note::new("bad", "");
         let welcome_go = button("go-next-symbolic", &t.t("common.continue"), true);
         welcome_go.set_halign(gtk4::Align::End);
+        welcome_go.add_css_class("pin");
         let foot = style::text(&t.t("welcome.footer"), &["dim-label"], true);
         stack.add_named(
             &page_at(
@@ -277,7 +278,10 @@ impl StartUi {
         );
         let net_back = button("go-previous-symbolic", &t.t("common.back"), false);
         let net_go = button("go-next-symbolic", &t.t("common.continue"), true);
-        let nav = gtk4::Box::builder().spacing(style::px(12)).build();
+        let nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
         nav.append(&net_back);
         nav.append(&gtk4::Box::builder().hexpand(true).build());
         nav.append(&net_go);
@@ -527,6 +531,9 @@ impl StartUi {
             }),
         );
         self.net_back.set_visible(true);
+        if let Some(p) = self.stack.child_by_name(NETWORK) {
+            style::show_steps(&p, !from_settings);
+        }
         self.stack.set_visible_child_name(NETWORK);
         self.draw_network();
         if self.wifi_rows.borrow().is_empty() {
@@ -796,6 +803,9 @@ impl StartUi {
         self.zone_note.set("");
         self.zone_go.set_sensitive(true);
         self.draw_zone_preview();
+        if let Some(p) = self.stack.child_by_name(ZONE) {
+            style::show_steps(&p, !from_settings);
+        }
         self.stack.set_visible_child_name(ZONE);
         self.zone_search.grab_focus();
     }

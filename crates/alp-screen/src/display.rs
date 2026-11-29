@@ -45,12 +45,41 @@ pub struct DisplayUi {
 /// alpd's automatic choice for this screen, or 1.
 pub fn apply_scale(w: &Value) {
     let p = DisplayPrefs::from_state(w);
-    let scale = p.scale.or(p.auto_scale).unwrap_or(1.0);
+    let scale = p.scale.or(auto_fit(p.auto_scale)).unwrap_or(1.0);
     style::set_scale(scale);
 }
 
+/// The height in pixels of the first monitor (what the screen can use).
+fn monitor_height() -> Option<i32> {
+    let d = gtk4::gdk::Display::default()?;
+    let m = d
+        .monitors()
+        .item(0)?
+        .downcast::<gtk4::gdk::Monitor>()
+        .ok()?;
+    Some(m.geometry().height())
+}
+
+/// alpd's automatic size (about 96 dots per inch) is made smaller when it
+/// would leave less than 720 pixels of height to work in: a 14 inch
+/// full HD laptop gets 150% (a 1280 x 720 working area), not 175%. A size
+/// the owner chose is never changed.
+pub fn auto_fit(auto: Option<f64>) -> Option<f64> {
+    let auto = auto?;
+    Some(fit(auto, monitor_height()))
+}
+
+fn fit(auto: f64, height: Option<i32>) -> f64 {
+    match height {
+        Some(h) if h > 0 => auto
+            .min((f64::from(h) / 720.0 * 4.0).floor() / 4.0)
+            .max(1.0),
+        _ => auto,
+    }
+}
+
 fn pct(scale: Option<f64>, auto: Option<f64>) -> u32 {
-    (scale.or(auto).unwrap_or(1.0) * 100.0).round() as u32
+    (scale.or(auto_fit(auto)).unwrap_or(1.0) * 100.0).round() as u32
 }
 
 impl DisplayUi {
@@ -503,5 +532,22 @@ impl DisplayUi {
             glib::ControlFlow::Continue
         });
         d.present(Some(&self.res));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn the_automatic_size_leaves_room_to_work() {
+        // 14 inch full HD: alpd says 1.75, the working area would be 617 high.
+        assert_eq!(fit(1.75, Some(1080)), 1.5);
+        assert_eq!(fit(1.5, Some(1080)), 1.5);
+        // A small screen never goes below 100%.
+        assert_eq!(fit(1.5, Some(600)), 1.0);
+        // 4K keeps alpd's choice.
+        assert_eq!(fit(2.0, Some(2160)), 2.0);
+        assert_eq!(fit(1.25, None), 1.25);
     }
 }
