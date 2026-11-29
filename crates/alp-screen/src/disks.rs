@@ -113,23 +113,23 @@ impl DisksUi {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&list)
             .css_classes(["cat-side"])
-            .width_request(280)
+            .width_request(style::px(280))
             .build();
         let pane = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
+            .spacing(style::px(12))
             .hexpand(true)
-            .margin_top(8)
-            .margin_start(24)
-            .margin_end(24)
-            .margin_bottom(16)
+            .margin_top(style::px(8))
+            .margin_start(style::px(24))
+            .margin_end(style::px(24))
+            .margin_bottom(style::px(16))
             .build();
         let pane_scroll = style::scroll(&pane);
         pane_scroll.set_hexpand(true);
         let note = style::Note::new("bad", "");
-        note.root.set_margin_start(24);
-        note.root.set_margin_end(24);
-        note.root.set_margin_bottom(8);
+        note.root.set_margin_start(style::px(24));
+        note.root.set_margin_end(style::px(24));
+        note.root.set_margin_bottom(style::px(8));
         let both = gtk4::Box::builder().vexpand(true).build();
         both.append(&side);
         both.append(&pane_scroll);
@@ -233,9 +233,9 @@ impl DisksUi {
     fn disk_row(&self, d: &DiskItem) -> gtk4::ListBoxRow {
         let ctx = &self.ctx;
         let line = gtk4::Box::builder()
-            .spacing(12)
-            .margin_top(6)
-            .margin_bottom(6)
+            .spacing(style::px(12))
+            .margin_top(style::px(6))
+            .margin_bottom(style::px(6))
             .build();
         let icon = if d.kind == "stick" {
             "media-removable-symbolic"
@@ -284,11 +284,11 @@ impl DisksUi {
         let ctx = &self.ctx;
         let col = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
-            .margin_top(8)
-            .margin_bottom(8)
+            .spacing(style::px(4))
+            .margin_top(style::px(8))
+            .margin_bottom(style::px(8))
             .build();
-        let head = gtk4::Box::builder().spacing(12).build();
+        let head = gtk4::Box::builder().spacing(style::px(12)).build();
         head.append(&style::chip("changes-prevent-symbolic", Tone::Grey, 16));
         head.append(
             &gtk4::Label::builder()
@@ -375,7 +375,7 @@ impl DisksUi {
         }
         pane.append(&group);
 
-        let acts = gtk4::Box::builder().spacing(8).build();
+        let acts = gtk4::Box::builder().spacing(style::px(8)).build();
         let res = style::text("", &["dim-label"], false);
         res.set_visible(false);
         if d.can_format() {
@@ -386,9 +386,9 @@ impl DisksUi {
         } else {
             let hint = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
-                .spacing(4)
+                .spacing(style::px(4))
                 .build();
-            let head = gtk4::Box::builder().spacing(8).build();
+            let head = gtk4::Box::builder().spacing(style::px(8)).build();
             head.append(&style::icon("changes-prevent-symbolic", 16));
             head.append(&style::text(&ctx.t("fmt.go.locked"), &["heading"], false));
             hint.append(&head);
@@ -525,7 +525,7 @@ impl DisksUi {
         );
         let tech = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
+            .spacing(style::px(6))
             .build();
         if self.has("disks") {
             tech.append(&ext4);
@@ -563,7 +563,7 @@ impl DisksUi {
         let label_field = style::field(&ctx.t("fmt.label"), &entry);
         let fs_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
+            .spacing(style::px(4))
             .build();
         fs_box.append(&exfat);
         fs_box.append(&style::text(
@@ -714,7 +714,7 @@ impl DisksUi {
         stop.set_visible(false);
         let end = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
+            .spacing(style::px(12))
             .build();
         let page = style::scroll(&style::panel(
             &[
@@ -816,7 +816,7 @@ impl DisksUi {
         let res = style::text("", &["dim-label"], true);
         res.set_visible(false);
         let acts = gtk4::Box::builder()
-            .spacing(8)
+            .spacing(style::px(8))
             .halign(gtk4::Align::Center)
             .build();
         if ok && self.has("disk_eject") && r.disk.can_eject() {
@@ -860,14 +860,14 @@ fn part_bar(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
     let total: u64 = segs.iter().map(|s| s.weight).sum::<u64>().max(1);
     let col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(8)
+        .spacing(style::px(8))
         .build();
     let draw: Vec<(&'static str, f64)> = segs
         .iter()
         .map(|s| (s.role, s.weight as f64 / total as f64))
         .collect();
     let area = gtk4::DrawingArea::builder()
-        .content_height(18)
+        .content_height(style::px(18))
         .hexpand(true)
         .build();
     area.set_draw_func(move |a, cr, w, h| {

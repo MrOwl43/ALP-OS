@@ -143,7 +143,7 @@ fn page_with(
         .build();
     let (icon, tone, title) = head;
     let top = gtk4::Box::builder()
-        .spacing(14)
+        .spacing(style::px(14))
         .css_classes(["window-title"])
         .build();
     top.append(&style::chip(icon, tone, 24));
@@ -152,7 +152,7 @@ fn page_with(
     page.set_vexpand(true);
     b.append(page);
     let bar = gtk4::Box::builder()
-        .spacing(12)
+        .spacing(style::px(12))
         .css_classes(["footer-bar"])
         .build();
     let fill = gtk4::Box::builder().hexpand(true).build();
@@ -227,7 +227,7 @@ fn advice(t: &Texts, kind: &str) -> Option<gtk4::Box> {
         ),
     };
     let b = gtk4::Box::builder()
-        .spacing(6)
+        .spacing(style::px(6))
         .valign(gtk4::Align::Center)
         .build();
     let i = style::icon(icon, 16);
@@ -367,7 +367,7 @@ impl InstallUi {
         let extra = adw::PreferencesGroup::new();
         let col = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
+            .spacing(style::px(12))
             .build();
         col.append(&summary);
         col.append(&warning.root);
@@ -580,13 +580,7 @@ impl InstallUi {
     }
 
     pub fn handle(self: &Rc<Self>, m: InstallMsg) {
-        let err = |e: ApiError| {
-            if e.message.is_empty() {
-                self.texts.t(&e.key)
-            } else {
-                e.message
-            }
-        };
+        let err = |e: ApiError| self.texts.err(&e.key, &e.message);
         match m {
             InstallMsg::Disks(Ok(w)) => self.show_disks(&install::disks(&w)),
             // Still offer "Keep running from this USB stick" when the list

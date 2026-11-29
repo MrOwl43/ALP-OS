@@ -38,22 +38,12 @@ pub struct DisplayUi {
     commit: RefCell<Option<glib::SourceId>>,
 }
 
-thread_local! {
-    static SCALE_NOW: Cell<f64> = const { Cell::new(0.0) };
-}
-
 /// Sets the text and control size of the whole screen: the chosen step, or
 /// alpd's automatic choice for this screen, or 1.
 pub fn apply_scale(w: &Value) {
     let p = DisplayPrefs::from_state(w);
     let scale = p.scale.or(p.auto_scale).unwrap_or(1.0);
-    if SCALE_NOW.with(|s| (s.get() - scale).abs() < 0.001) {
-        return;
-    }
-    SCALE_NOW.with(|s| s.set(scale));
-    if let Some(st) = gtk4::Settings::default() {
-        st.set_gtk_xft_dpi((96.0 * scale * 1024.0).round() as i32);
-    }
+    style::set_scale(scale);
 }
 
 fn pct(scale: Option<f64>, auto: Option<f64>) -> u32 {
@@ -130,7 +120,7 @@ impl DisplayUi {
         style::name(&size, &ctx.t("set.size"));
         let size_now = style::text("", &["dim-label"], false);
         // The title and its words on top, the slider across the whole row.
-        let head = gtk4::Box::builder().spacing(12).build();
+        let head = gtk4::Box::builder().spacing(style::px(12)).build();
         head.append(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
         let words = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -142,11 +132,11 @@ impl DisplayUi {
         head.append(&size_now);
         let size_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
-            .margin_top(12)
-            .margin_bottom(12)
-            .margin_start(16)
-            .margin_end(16)
+            .spacing(style::px(6))
+            .margin_top(style::px(12))
+            .margin_bottom(style::px(12))
+            .margin_start(style::px(16))
+            .margin_end(style::px(16))
             .build();
         size_box.append(&head);
         size_box.append(&size);
@@ -171,7 +161,7 @@ impl DisplayUi {
         );
         bg.set_subtitle(&ctx.t("set.homebg.d"));
         let pick = gtk4::Box::builder()
-            .spacing(6)
+            .spacing(style::px(6))
             .valign(gtk4::Align::Center)
             .build();
         pick.append(&style::icon("object-select-symbolic", 16));

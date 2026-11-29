@@ -24,8 +24,10 @@
 //!
 //! Icons are the Adwaita symbolic set (package adwaita-icon-theme).
 
+use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use std::cell::{Cell, RefCell};
 
 /// A colour set and background. Only [`Theme::DEFAULT`] exists in 0.2.8.
 pub struct Theme {
@@ -73,6 +75,10 @@ window.alp {
   color: #1d1d1f;
   font-size: 12pt;
 }
+
+/* Icons without a size of their own follow the screen scale (this sheet's
+   pixel sizes are multiplied by it). */
+image { -gtk-icon-size: 16px; }
 
 /* Text */
 .dim-label { opacity: 1; color: #5c5c66; }
@@ -210,7 +216,7 @@ window.alp {
 .cat-list row label { font-size: 12.5pt; }
 .cat-list row:hover { background-color: rgba(0,0,0,0.05); }
 .cat-list row:selected { background-color: @ACCENT@; }
-.cat-list row:selected label { color: #ffffff; font-weight: 600; }
+.cat-list row:selected label { color: #ffffff; }
 .cat-list .chip { border-radius: 8px; padding: 6px; }
 
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) {
@@ -321,21 +327,142 @@ window.alp {
 .saver-note { color: rgba(255,255,255,0.85); font-size: 13pt; text-shadow: 0 1px 6px rgba(0,0,0,0.5); }
 "#;
 
+thread_local! {
+    /// The text and control size chosen for this screen (1.0 = 96 dpi).
+    static SCALE: Cell<f64> = const { Cell::new(1.0) };
+    static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
+    static THEME_ACCENT: Cell<&'static str> = const { Cell::new("#0a62d9") };
+    static THEME_WALL: Cell<&'static str> = const { Cell::new("") };
+    /// Widgets whose pixel size follows the scale, with their size at 1.0.
+    static ICONS: RefCell<Vec<(glib::WeakRef<gtk4::Image>, i32)>> = const { RefCell::new(Vec::new()) };
+    static CLAMPS: RefCell<Vec<(glib::WeakRef<adw::Clamp>, i32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The current screen scale (1.0 = 96 dpi; a 14 inch full HD laptop is
+/// about 1.5). Text follows it through the font resolution; every size in
+/// pixels follows it through [`px`] and the style sheet, so icons, buttons
+/// and windows keep their proportions to the text.
+pub fn scale() -> f64 {
+    SCALE.with(Cell::get)
+}
+
+/// `n` pixels at scale 1.0, in pixels for this screen.
+pub fn px(n: i32) -> i32 {
+    ((f64::from(n) * scale()).round() as i32).max(i32::from(n > 0))
+}
+
+/// Multiplies every `<number>px` in a style sheet by `scale`.
+pub fn scale_css(css: &str, scale: f64) -> String {
+    let b = css.as_bytes();
+    let mut out = String::with_capacity(css.len() + 64);
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let starts_number = c.is_ascii_digit()
+            && (i == 0
+                || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.' || b[i - 1] == b'#'));
+        if starts_number {
+            let mut j = i;
+            while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') {
+                j += 1;
+            }
+            if css[j..].starts_with("px")
+                && !b.get(j + 2).is_some_and(u8::is_ascii_alphanumeric)
+                && let Ok(n) = css[i..j].parse::<f64>()
+            {
+                let v = n * scale;
+                // Hairlines stay at least one pixel.
+                let v = if n >= 1.0 { v.max(1.0) } else { v };
+                let r = (v * 10.0).round() / 10.0;
+                out.push_str(&format!("{r}px"));
+                i = j + 2;
+                continue;
+            }
+            out.push_str(&css[i..j]);
+            i = j;
+            continue;
+        }
+        // Copy one UTF-8 character.
+        let len = css[i..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&css[i..i + len]);
+        i += len;
+    }
+    out
+}
+
+fn load_css() {
+    let css = scale_css(
+        &CSS.replace("@ACCENT@", THEME_ACCENT.with(Cell::get))
+            .replace("@WALLPAPER@", THEME_WALL.with(Cell::get)),
+        scale(),
+    );
+    PROVIDER.with(|p| {
+        let mut p = p.borrow_mut();
+        let prov = p.get_or_insert_with(|| {
+            let prov = gtk4::CssProvider::new();
+            if let Some(d) = gtk4::gdk::Display::default() {
+                gtk4::style_context_add_provider_for_display(
+                    &d,
+                    &prov,
+                    gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                );
+            }
+            prov
+        });
+        prov.load_from_string(&css);
+    });
+}
+
+/// Sets the size scale of the whole screen: the font resolution, the style
+/// sheet, and the icons and windows made so far. Returns false when it did
+/// not change.
+pub fn set_scale(s: f64) -> bool {
+    let s = s.clamp(0.5, 4.0);
+    if (scale() - s).abs() < 0.001 {
+        return false;
+    }
+    SCALE.with(|c| c.set(s));
+    if let Some(st) = gtk4::Settings::default() {
+        st.set_gtk_xft_dpi((96.0 * s * 1024.0).round() as i32);
+    }
+    load_css();
+    ICONS.with(|v| {
+        v.borrow_mut().retain(|(w, base)| match w.upgrade() {
+            Some(i) => {
+                i.set_pixel_size(px(*base));
+                true
+            }
+            None => false,
+        });
+    });
+    CLAMPS.with(|v| {
+        v.borrow_mut().retain(|(w, base)| match w.upgrade() {
+            Some(c) => {
+                c.set_maximum_size(px(*base));
+                c.set_tightening_threshold(px(*base));
+                true
+            }
+            None => false,
+        });
+    });
+    true
+}
+
 /// Loads the look for the whole screen (once, at start).
 pub fn install(theme: &Theme) {
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
-    let css = gtk4::CssProvider::new();
-    css.load_from_string(
-        &CSS.replace("@ACCENT@", theme.accent)
-            .replace("@WALLPAPER@", theme.wallpaper),
-    );
-    if let Some(d) = gtk4::gdk::Display::default() {
-        gtk4::style_context_add_provider_for_display(
-            &d,
-            &css,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
+    THEME_ACCENT.with(|c| c.set(theme.accent));
+    THEME_WALL.with(|c| c.set(theme.wallpaper));
+    load_css();
+}
+
+fn clamp(width: i32) -> adw::Clamp {
+    let c = adw::Clamp::builder()
+        .maximum_size(px(width))
+        .tightening_threshold(px(width))
+        .build();
+    CLAMPS.with(|v| v.borrow_mut().push((c.downgrade(), width)));
+    c
 }
 
 /// A light window over the wallpaper holding `child` (settings, install),
@@ -348,16 +475,14 @@ pub fn window(child: &impl IsA<gtk4::Widget>, width: i32) -> adw::Clamp {
         .vexpand(true)
         .build();
     card.append(child);
-    adw::Clamp::builder()
-        .maximum_size(width)
-        .tightening_threshold(width)
-        .child(&card)
-        .vexpand(true)
-        .margin_top(20)
-        .margin_bottom(20)
-        .margin_start(24)
-        .margin_end(24)
-        .build()
+    let c = clamp(width);
+    c.set_child(Some(&card));
+    c.set_vexpand(true);
+    c.set_margin_top(px(20));
+    c.set_margin_bottom(px(20));
+    c.set_margin_start(px(24));
+    c.set_margin_end(px(24));
+    c
 }
 
 /// The tone classes, in one place.
@@ -421,9 +546,10 @@ pub fn name(w: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible>), text: &str) {
     w.set_tooltip_text(Some(text));
 }
 
-pub fn icon(name: &str, px: i32) -> gtk4::Image {
+pub fn icon(name: &str, size: i32) -> gtk4::Image {
     let i = gtk4::Image::from_icon_name(name);
-    i.set_pixel_size(px);
+    i.set_pixel_size(px(size));
+    ICONS.with(|v| v.borrow_mut().push((i.downgrade(), size)));
     i.set_accessible_role(gtk4::AccessibleRole::Presentation);
     i
 }
@@ -495,7 +621,7 @@ pub struct Note {
 impl Note {
     pub fn new(kind: &str, s: &str) -> Self {
         let root = gtk4::Box::builder()
-            .spacing(12)
+            .spacing(px(12))
             .css_classes(["note"])
             .build();
         let icon = icon("", 20);
@@ -576,10 +702,10 @@ impl Help {
             .wrap(true)
             .max_width_chars(40)
             .xalign(0.0)
-            .margin_top(8)
-            .margin_bottom(8)
-            .margin_start(8)
-            .margin_end(8)
+            .margin_top(px(8))
+            .margin_bottom(px(8))
+            .margin_start(px(8))
+            .margin_end(px(8))
             .build();
         // A speech bubble: rounded, a small pointer to the "?", a soft
         // shadow, and a short fade in (owner, 2026-11-25).
@@ -632,11 +758,11 @@ impl Help {
 /// "Step 2 of 4" with dots, for the first-start pages.
 pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
     let b = gtk4::Box::builder()
-        .spacing(8)
+        .spacing(px(8))
         .halign(gtk4::Align::Center)
         .build();
     let dots = gtk4::Box::builder()
-        .spacing(6)
+        .spacing(px(6))
         .valign(gtk4::Align::Center)
         .build();
     dots.set_accessible_role(gtk4::AccessibleRole::Presentation);
@@ -663,22 +789,20 @@ pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
 pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     let col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(16)
+        .spacing(px(16))
         .css_classes(["panel"])
         .build();
     for c in children {
         col.append(*c);
     }
-    adw::Clamp::builder()
-        .maximum_size(width)
-        .tightening_threshold(width)
-        .child(&col)
-        .valign(gtk4::Align::Center)
-        .margin_top(20)
-        .margin_bottom(20)
-        .margin_start(24)
-        .margin_end(24)
-        .build()
+    let c = clamp(width);
+    c.set_child(Some(&col));
+    c.set_valign(gtk4::Align::Center);
+    c.set_margin_top(px(20));
+    c.set_margin_bottom(px(20));
+    c.set_margin_start(px(24));
+    c.set_margin_end(px(24));
+    c
 }
 
 /// Lets a page scroll when the screen is small (1366 x 768 laptops,
@@ -695,7 +819,7 @@ pub fn scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
 pub fn field(label: &str, entry: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible>)) -> gtk4::Box {
     let b = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(6)
+        .spacing(px(6))
         .build();
     let l = text(label, &["field-label"], false);
     l.set_mnemonic_widget(Some(entry));
@@ -703,4 +827,37 @@ pub fn field(label: &str, entry: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible
     b.append(&l);
     b.append(entry);
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scale_css;
+
+    #[test]
+    fn pixel_sizes_follow_the_scale() {
+        assert_eq!(
+            scale_css("a { min-height: 34px; margin: 0 8px; }", 1.5),
+            "a { min-height: 51px; margin: 0 12px; }"
+        );
+        // Colours, points and names are left alone; a hairline stays one pixel.
+        assert_eq!(
+            scale_css(
+                "x { color: #1d1d1f; font-size: 12pt; border: 1px solid; }",
+                1.0
+            ),
+            "x { color: #1d1d1f; font-size: 12pt; border: 1px solid; }"
+        );
+        assert_eq!(scale_css("b { border: 1px; }", 0.5), "b { border: 1px; }");
+        assert_eq!(
+            scale_css("c { letter-spacing: -0.2px; }", 1.5),
+            "c { letter-spacing: -0.3px; }"
+        );
+    }
+
+    #[test]
+    fn the_whole_sheet_scales() {
+        let s = scale_css(super::CSS, 2.0);
+        assert!(s.contains("min-height: 68px"));
+        assert!(!s.contains("34px"));
+    }
 }

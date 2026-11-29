@@ -68,14 +68,14 @@ impl ChainUi {
 
         // The code page: 8 words in two columns, and the picture.
         let words_grid = gtk4::Grid::builder()
-            .row_spacing(10)
-            .column_spacing(28)
+            .row_spacing(style::px(10))
+            .column_spacing(style::px(28))
             .column_homogeneous(true)
             .halign(gtk4::Align::Center)
             .build();
         let mut seed_words = Vec::new();
         for i in 0..WORDS {
-            let cell = gtk4::Box::builder().spacing(10).build();
+            let cell = gtk4::Box::builder().spacing(style::px(10)).build();
             cell.append(
                 &gtk4::Label::builder()
                     .label(format!("{}.", i + 1))
@@ -147,8 +147,8 @@ impl ChainUi {
             })
             .collect();
         let grid = gtk4::Grid::builder()
-            .row_spacing(10)
-            .column_spacing(12)
+            .row_spacing(style::px(10))
+            .column_spacing(style::px(12))
             .column_homogeneous(true)
             .build();
         for (i, e) in entries.iter().enumerate() {
