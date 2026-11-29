@@ -25,6 +25,9 @@ pub struct DisplayUi {
     lock_rows: Vec<(&'static str, adw::SwitchRow)>,
     saver: adw::SwitchRow,
     idle: adw::ComboRow,
+    /// The seconds behind each entry of the "Lock after" list (the usual
+    /// choices, plus the current value when it is none of them).
+    idle_values: RefCell<Vec<u64>>,
     idle_plain: adw::ActionRow,
     natural: adw::SwitchRow,
     size: gtk4::Scale,
@@ -114,11 +117,17 @@ impl DisplayUi {
         size.set_draw_value(false);
         size.set_round_digits(0);
         size.set_hexpand(true);
+        // Room for the first and last mark words inside the row.
+        size.set_margin_start(style::px(36));
+        size.set_margin_end(style::px(36));
         for (i, k) in set::SCALE_NAMES.iter().enumerate() {
             size.add_mark(i as f64, gtk4::PositionType::Bottom, Some(&ctx.t(k)));
         }
         style::name(&size, &ctx.t("set.size"));
-        let size_now = style::text("", &["dim-label"], false);
+        let size_now = gtk4::Label::builder()
+            .css_classes(["row-sub"])
+            .valign(gtk4::Align::Center)
+            .build();
         // The title and its words on top, the slider across the whole row.
         let head = gtk4::Box::builder().spacing(style::px(12)).build();
         head.append(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
@@ -126,8 +135,8 @@ impl DisplayUi {
             .orientation(gtk4::Orientation::Vertical)
             .hexpand(true)
             .build();
-        words.append(&style::text(&ctx.t("set.size"), &["heading"], false));
-        words.append(&style::text(&ctx.t("set.size.d"), &["dim-label"], false));
+        words.append(&style::text(&ctx.t("set.size"), &["row-title"], false));
+        words.append(&style::text(&ctx.t("set.size.d"), &["row-sub"], false));
         head.append(&words);
         head.append(&size_now);
         let size_box = gtk4::Box::builder()
@@ -177,6 +186,7 @@ impl DisplayUi {
             lock_rows,
             saver,
             idle,
+            idle_values: RefCell::new(set::IDLE_CHOICES.to_vec()),
             idle_plain,
             natural,
             size,
@@ -234,9 +244,12 @@ impl DisplayUi {
             if u.quiet.get() {
                 return;
             }
-            let Some(v) = set::IDLE_CHOICES.get(r.selected() as usize).copied() else {
+            let Some(v) = u.idle_values.borrow().get(r.selected() as usize).copied() else {
                 return;
             };
+            if u.last.borrow().as_ref().is_some_and(|l| l.0.idle == v) {
+                return;
+            }
             let u2 = u.clone();
             u.ctx.post(
                 "live/prefs",
@@ -358,7 +371,26 @@ impl DisplayUi {
                     .ctx
                     .fill("set.lockafter.d", &[("n", &mins.to_string())]),
             );
-            if let Some(i) = set::IDLE_CHOICES.iter().position(|v| *v == p.idle) {
+            let mut values = set::IDLE_CHOICES.to_vec();
+            if !values.contains(&p.idle) {
+                values.push(p.idle);
+                values.sort_unstable();
+            }
+            if *self.idle_values.borrow() != values
+                || self.idle.model().is_none_or(|m| m.n_items() == 0)
+            {
+                let list = gtk4::StringList::new(&[]);
+                for v in &values {
+                    list.append(
+                        &self
+                            .ctx
+                            .fill("set.lockafter.min", &[("n", &(v.div_ceil(60)).to_string())]),
+                    );
+                }
+                self.idle.set_model(Some(&list));
+                *self.idle_values.borrow_mut() = values.clone();
+            }
+            if let Some(i) = values.iter().position(|v| *v == p.idle) {
                 self.idle.set_selected(i as u32);
             }
             self.natural.set_visible(p.natural_pref);

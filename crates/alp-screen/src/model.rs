@@ -639,6 +639,9 @@ pub mod home {
         pub health: String,
         /// Where the archive is kept (disk label or name).
         pub place: Option<String>,
+        /// How the archive is protected: `none`, `console`, `password` or
+        /// `strong` (`lock.protection`; unknown in a very old alpd).
+        pub protection: Option<String>,
         /// The computer's hottest sensor in °C, when alpd measures it
         /// (`system.temperature_c`).
         pub temperature_c: Option<i64>,
@@ -680,6 +683,7 @@ pub mod home {
                     .filter(|s| !s.is_empty())
                     .or_else(|| place["name"].as_str())
                     .map(str::to_string),
+                protection: w["lock"]["protection"].as_str().map(str::to_string),
                 temperature_c: w["system"]["temperature_c"]
                     .as_f64()
                     .filter(|t| (-40.0..=150.0).contains(t))

@@ -7,7 +7,6 @@
 use alp_screen::i18n::Texts;
 use alp_screen::model::Level;
 use alp_screen::model::bar::{Bar, Net};
-use gtk4::glib;
 use gtk4::prelude::*;
 
 use crate::style::{self, Tone};
@@ -261,7 +260,7 @@ impl TopBar {
         }
 
         // Clock (the computer's local time).
-        if let Ok(now) = glib::DateTime::now_local()
+        if let Ok(now) = crate::welcome::now()
             && let Ok(s) = now.format("%H:%M")
         {
             self.clock.set_label(&s);

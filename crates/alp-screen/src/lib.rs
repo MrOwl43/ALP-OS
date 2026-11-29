@@ -3,6 +3,7 @@
 //! state model and texts. The GTK app (`src/main.rs`, feature `gui`) only
 //! draws what these give and sends the user's actions back to alpd.
 
+pub mod about;
 pub mod api;
 pub mod i18n;
 pub mod meter;

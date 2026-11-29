@@ -88,7 +88,7 @@ fn form_page(
 fn day(iso: &str) -> String {
     glib::DateTime::from_iso8601(iso, None)
         .ok()
-        .and_then(|d| d.to_local().ok())
+        .and_then(|d| crate::welcome::in_zone(&d).ok())
         .and_then(|d| d.format("%e %B %Y").ok())
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
