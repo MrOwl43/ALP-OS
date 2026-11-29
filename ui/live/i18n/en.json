@@ -618,6 +618,8 @@
  "wait.archive.slow": "Big or slow disks take longer. Keep the disk plugged in; ALPArchive keeps going.",
  "wait.gallery.slow": "The first start of the photo service sets up its database. This can take a few minutes on a slower computer.",
  "where.looking": "Looking for disks...",
+ "where.pool": "Erase whole disks and make a protected pool instead",
+ "where.pool.sub": "For one disk, or two disks that keep every photo twice (a mirror). The chosen disks are erased, and only ALP-OS can open them.",
  "recovery.making": "Making your recovery code...",
  "progress.step.disk_check": "Checking the disk...",
  "home.gallery.starting": "The photo service is starting. Your gallery opens when it is ready.",

@@ -25,6 +25,7 @@ mod setup;
 mod style;
 mod topbar;
 mod welcome;
+mod where_page;
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::{self, Texts};
@@ -56,6 +57,7 @@ enum Msg {
     Pair(pairing::PairMsg),
     Setup(setup::SetupMsg),
     Start(welcome::StartMsg),
+    Where(where_page::WhereMsg),
     /// Read the state now (a setup step was left).
     Refresh,
     /// The list of messages behind the (i) changed.
@@ -79,6 +81,7 @@ struct Ui {
     gallery: Rc<gallery::GalleryUi>,
     tiles: HomeTiles,
     inst: Rc<install::InstallUi>,
+    where_: Rc<where_page::WhereUi>,
     pair: Rc<pairing::PairUi>,
     setup: Rc<setup::SetupUi>,
     start: Rc<welcome::StartUi>,
@@ -438,6 +441,13 @@ fn build(app: &adw::Application) {
     let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     let (settings_page, set) = settings_page(&ctx, &setup_ui);
     let inst = install::InstallUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    let where_ = where_page::WhereUi::new(
+        texts.clone(),
+        client.clone(),
+        tx.clone(),
+        &stack,
+        setup_ui.setup_pw.clone(),
+    );
     let pair = pairing::PairUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     {
         let p = pair.clone();
@@ -480,6 +490,7 @@ fn build(app: &adw::Application) {
         gallery: gallery.clone(),
         tiles,
         inst: inst.clone(),
+        where_: where_.clone(),
         pair,
         setup: setup_ui,
         start: start.clone(),
@@ -509,10 +520,48 @@ fn build(app: &adw::Application) {
         let st = start.clone();
         ui.set.zone_btn.connect_clicked(move |_| st.open_zone(true));
     }
+    // Running from the stick (owner 2026-11-29): keeping it asks no disk
+    // in the place step; the archive's place comes after the password, on
+    // the Where page.
+    {
+        let s = ui.setup.clone();
+        *ui.inst.on_keep.borrow_mut() = Some(Box::new(move || s.keep_stick()));
+        let w = where_.clone();
+        *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
+            if let model::setup::Step::Where {
+                failed,
+                skipped,
+                locked,
+            } = step
+            {
+                w.show_step(*locked, failed.as_deref(), skipped);
+            }
+        }));
+        let w = where_.clone();
+        *ui.inst.back_pool.borrow_mut() = Some(Box::new(move || w.back_here()));
+        let (i, u) = (inst.clone(), ui.clone());
+        *where_.open_pool.borrow_mut() = Some(Box::new(move |from_settings| {
+            if from_settings {
+                // Erasing disks from Settings: the same password gate as
+                // Settings > Advanced (review S5, 2026-11-28).
+                let i = i.clone();
+                u.set.adv.ask(&u.stack, move || i.open_pool());
+            } else {
+                i.open_pool();
+            }
+        }));
+        let st = stack.clone();
+        *where_.on_done.borrow_mut() =
+            Some(Box::new(move || st.set_visible_child_name("settings")));
+    }
     {
         let (i, u) = (inst.clone(), ui.clone());
         ui.set.disk.resume.connect_clicked(move |_| {
-            if u.set.can_install.get() {
+            if u.where_.on_stick() {
+                // On the stick: the Where page (nothing is erased there;
+                // its pool choice asks the password).
+                u.where_.open_standalone();
+            } else if u.set.can_install.get() {
                 // The install pages can erase disks: the same password
                 // gate as Settings > Advanced (review S5, 2026-11-28).
                 let i = i.clone();
@@ -809,7 +858,8 @@ fn handle(ui: &Ui, m: Msg) {
                 // Settings must not stay over the lock page.
                 ui.setup.close_standalone();
             }
-            let step = model::setup::step(&w);
+            let step = model::setup::step_with(&w, ui.setup.kept_stick());
+            ui.where_.note_state(&w);
             let early = matches!(
                 step,
                 Some(model::setup::Step::Place | model::setup::Step::Password)
@@ -906,6 +956,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Pair(m) => ui.pair.handle(m),
         Msg::Setup(m) => ui.setup.handle(m),
         Msg::Start(m) => ui.start.handle(m),
+        Msg::Where(m) => ui.where_.handle(m),
         Msg::ErrorsChanged => {
             ui.bar.set_dot(ui.errs.borrow().tone());
             ui.msgs.changed();
