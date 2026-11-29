@@ -197,6 +197,9 @@ image { -gtk-icon-size: 16px; }
   color: #1d1d1f; border-radius: 12px; border: 2px solid #d9dce3; box-shadow: none; }
 .alp entry:focus-within, .alp passwordentry:focus-within { border-color: @ACCENT@; }
 .field-label { font-weight: 600; }
+/* A row built by hand looks like a libadwaita row */
+.row-title { font-size: 12pt; }
+.row-sub { font-size: 10.5pt; color: #5c5c66; }
 
 /* Keyboard focus */
 .alp *:focus:focus-visible { outline: 3px solid alpha(@ACCENT@, 0.75); outline-offset: 2px; }

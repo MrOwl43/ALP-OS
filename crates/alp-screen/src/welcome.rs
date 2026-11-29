@@ -39,6 +39,27 @@ fn tz(zone: Option<&str>) -> glib::TimeZone {
     zone.map_or_else(glib::TimeZone::utc, |z| glib::TimeZone::new(Some(z)))
 }
 
+thread_local! {
+    /// The time zone the owner chose (from the state), for every clock and
+    /// date the screen shows. The computer's own zone is usually UTC.
+    static CHOSEN_ZONE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn set_zone(z: Option<&str>) {
+    CHOSEN_ZONE.with(|c| *c.borrow_mut() = z.map(str::to_string));
+}
+
+/// `d` in the chosen zone.
+pub(crate) fn in_zone(d: &glib::DateTime) -> Result<glib::DateTime, glib::BoolError> {
+    let z = CHOSEN_ZONE.with(|c| c.borrow().clone());
+    d.to_timezone(&tz(z.as_deref()))
+}
+
+/// Now, in the chosen zone.
+pub(crate) fn now() -> Result<glib::DateTime, glib::BoolError> {
+    in_zone(&glib::DateTime::now_utc()?)
+}
+
 pub(crate) fn at(secs: i64, zone: Option<&str>) -> Option<glib::DateTime> {
     glib::DateTime::from_unix_utc(secs)
         .ok()?
