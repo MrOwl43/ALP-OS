@@ -79,3 +79,11 @@ also set the scale target for the final system: tens of terabytes per home.
   console switch.
 - The image loses Chromium (large) and gains GTK 4 and WebKitGTK.
 - The web console code (`ui/live`) stays for the frozen Live line only.
+
+## Addendum (2026-11-29)
+
+ADR 0029: "no encryption" means readable files on the stick and on the
+installed system (the installed pool is made without LUKS for protection
+`none`/`console`); keeping the stick asks no disk in the place step, the
+archive's place comes after the password on the Where page; the recovery
+step shows only for encrypted files.
