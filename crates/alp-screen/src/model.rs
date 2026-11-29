@@ -351,14 +351,46 @@ pub mod setup {
             /// do not open it, nothing changed) and message. A retry resumes.
             failed: Option<(String, String)>,
         },
+        /// Running from the stick with no archive yet (owner 2026-11-29,
+        /// the 0.2.7 "where" page): choose the disk for the archive. A
+        /// plain folder on the disk's own file system (nothing erased), or
+        /// with encryption also a protected pool on erased disks.
+        Where {
+            /// The last `archive.create` of a folder failed (alpd's words).
+            failed: Option<String>,
+            /// `setup.skipped` now: "Later" adds `where` to it.
+            skipped: Vec<String>,
+        },
         Recovery,
         Phone,
     }
 
+    /// The archive's files are locked (owner 2026-11-29): only then is
+    /// there a recovery code. alpd says so for an open archive
+    /// (`archive.encrypted`); before that the protection level decides
+    /// (`password` and `strong`, the 0.2.7 rule `encrypted(S)`).
+    pub fn locked_files(w: &Value) -> bool {
+        w["archive"]["encrypted"].as_bool().unwrap_or_else(|| {
+            matches!(
+                w["lock"]["protection"].as_str(),
+                Some("password" | "strong")
+            )
+        })
+    }
+
+    /// The setup step for alpd's state.
     pub fn step(w: &Value) -> Option<Step> {
+        step_with(w, false)
+    }
+
+    /// [`step`], with `kept_stick`: "Keep running from this USB stick" was
+    /// just picked on this screen (no disk chosen there any more). alpd
+    /// still says `choose` until the password is set, so the protect and
+    /// password pages come next.
+    pub fn step_with(w: &Value, kept_stick: bool) -> Option<Step> {
         // `setup.place` (alpd 0.2.8): checked before everything else.
         match w["setup"]["place"].as_str() {
-            Some("choose") => return Some(Step::Place),
+            Some("choose") if !kept_stick => return Some(Step::Place),
             Some("installed") => return Some(Step::Installed),
             _ => {}
         }
@@ -401,33 +433,71 @@ pub mod setup {
                 }),
             });
         }
-        if job["id"].as_str() == Some("archive.create") || w["pool"].as_str() == Some("waiting") {
-            let state = job["state"].as_str().unwrap_or("");
-            let running = matches!(state, "running" | "cancelling");
-            let failed = (state == "failed").then(|| {
-                job["error"]["message"]
-                    .as_str()
-                    .or(job["message"].as_str())
-                    .unwrap_or_default()
-                    .to_string()
-            });
-            if running || failed.is_some() || w["pool"].as_str() == Some("waiting") {
-                return Some(Step::Pool {
-                    start: !running && failed.is_none() && w["pool"].as_str() == Some("waiting"),
-                    percent: job["percent"].as_u64().unwrap_or(0).min(100) as u8,
-                    message: job["message"].as_str().unwrap_or_default().to_string(),
-                    failed,
-                });
-            }
-        }
         let skipped = |name: &str| {
             w["setup"]["skipped"]
                 .as_array()
                 .is_some_and(|s| s.iter().any(|v| v.as_str() == Some(name)))
         };
+        // Running from the stick without a pool: the archive is a folder
+        // made by `archive/create` (the Where page), never `create-pool`.
+        let folder = w["hardware"]["on_stick"].as_bool() == Some(true)
+            && w["pool"].as_str().unwrap_or("none") == "none";
+        let where_step = |failed: Option<String>| Step::Where {
+            failed,
+            skipped: w["setup"]["skipped"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        if job["id"].as_str() == Some("archive.create") || w["pool"].as_str() == Some("waiting") {
+            let state = job["state"].as_str().unwrap_or("");
+            let running = matches!(state, "running" | "cancelling");
+            if folder && !running && a["state"].as_str() != Some("open") {
+                // A folder that failed: back to the Where page with why.
+                if state == "failed" && !skipped("where") {
+                    return Some(where_step(Some(
+                        job["error"]["message"]
+                            .as_str()
+                            .or(job["message"].as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                    )));
+                }
+            } else {
+                let failed = (state == "failed").then(|| {
+                    job["error"]["message"]
+                        .as_str()
+                        .or(job["message"].as_str())
+                        .unwrap_or_default()
+                        .to_string()
+                });
+                if running || failed.is_some() || w["pool"].as_str() == Some("waiting") {
+                    return Some(Step::Pool {
+                        start: !running
+                            && failed.is_none()
+                            && w["pool"].as_str() == Some("waiting"),
+                        percent: job["percent"].as_u64().unwrap_or(0).min(100) as u8,
+                        message: job["message"].as_str().unwrap_or_default().to_string(),
+                        failed,
+                    });
+                }
+            }
+        }
+        if folder
+            && matches!(a["state"].as_str().unwrap_or("none"), "none" | "failed")
+            && !skipped("where")
+        {
+            return Some(where_step(None));
+        }
+        // The 15 words only when the files are locked (owner 2026-11-29).
         if a["state"].as_str() == Some("open")
             && a["recovery"].as_str() != Some("set")
             && !skipped("recovery")
+            && locked_files(w)
         {
             return Some(Step::Recovery);
         }
@@ -1076,6 +1146,107 @@ mod tests {
     }
 
     #[test]
+    fn keeping_the_stick_asks_no_disk_first() {
+        use super::setup::{Step, step, step_with};
+        // alpd says "choose" until the password is set: once "keep running"
+        // was picked on this screen, the protect and password pages follow.
+        let w = json!({"setup": {"place": "choose"}, "lock": {"state": "setup"},
+            "hardware": {"on_stick": true}, "pool": "none"});
+        assert_eq!(step(&w), Some(Step::Place));
+        assert_eq!(step_with(&w, true), Some(Step::Password));
+        // Installed from this stick still wins.
+        let w = json!({"setup": {"place": "installed"}, "lock": {"state": "setup"}});
+        assert_eq!(step_with(&w, true), Some(Step::Installed));
+    }
+
+    #[test]
+    fn the_where_step_on_the_stick() {
+        use super::setup::{Step, locked_files, step};
+        let at = |protection: &str, pool: &str, archive: Value, skipped: Value| {
+            json!({"lock": {"state": "open", "protection": protection},
+                "console": {"state": "open"}, "hardware": {"on_stick": true},
+                "setup": {"place": "done", "finished": false, "skipped": skipped},
+                "pool": pool, "archive": archive})
+        };
+        let none = json!({"state": "none", "job": null, "recovery": "none"});
+        let where_ = |failed: Option<&str>, skipped: &[&str]| {
+            Some(Step::Where {
+                failed: failed.map(str::to_string),
+                skipped: skipped.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        // No archive yet: where, for every protection level.
+        for p in ["none", "console", "password", "strong"] {
+            assert_eq!(
+                step(&at(p, "none", none.clone(), json!([]))),
+                where_(None, &[])
+            );
+        }
+        // Put off with "Later": the phone step.
+        assert_eq!(
+            step(&at("none", "none", none.clone(), json!(["where"]))),
+            Some(Step::Phone)
+        );
+        // Installed system (not on the stick): never the where page.
+        let mut w = at("none", "none", none.clone(), json!([]));
+        w["hardware"]["on_stick"] = false.into();
+        assert_ne!(step(&w), where_(None, &[]));
+        // A protected pool chosen from the where page: the pool steps.
+        assert!(matches!(
+            step(&at("password", "waiting", none.clone(), json!([]))),
+            Some(Step::Pool { start: true, .. })
+        ));
+        // The folder being made: the progress page, never create-pool.
+        let making = json!({"state": "creating", "recovery": "none",
+            "job": {"id": "archive.create", "state": "running", "percent": 30, "message": "Checking the disk"}});
+        assert_eq!(
+            step(&at("none", "none", making, json!([]))),
+            Some(Step::Pool {
+                start: false,
+                percent: 30,
+                message: "Checking the disk".into(),
+                failed: None
+            })
+        );
+        // It failed: back to the where page with alpd's words.
+        let failed = json!({"state": "none", "recovery": "none",
+            "job": {"id": "archive.create", "state": "failed", "message": "m",
+                    "error": {"message": "The disk is too slow."}}});
+        assert_eq!(
+            step(&at("console", "none", failed, json!([]))),
+            where_(Some("The disk is too slow."), &[])
+        );
+        // Made, not encrypted: no recovery step (owner 2026-11-29).
+        let plain = json!({"state": "open", "recovery": "none", "encrypted": false,
+            "job": {"id": "archive.create", "state": "done"}});
+        assert_eq!(
+            step(&at("none", "none", plain.clone(), json!([]))),
+            Some(Step::Phone)
+        );
+        // Made and encrypted: the 15 words.
+        let locked = json!({"state": "open", "recovery": "none", "encrypted": true, "job": null});
+        assert_eq!(
+            step(&at("password", "none", locked, json!([]))),
+            Some(Step::Recovery)
+        );
+        // An older alpd without archive.encrypted: the protection level.
+        let old = json!({"state": "open", "recovery": "none", "job": null});
+        assert_eq!(
+            step(&at("strong", "none", old.clone(), json!([]))),
+            Some(Step::Recovery)
+        );
+        assert_eq!(
+            step(&at("console", "none", old, json!([]))),
+            Some(Step::Phone)
+        );
+        // An installed pool says itself whether it is locked.
+        assert!(locked_files(&json!({"lock": {"protection": "console"},
+            "archive": {"encrypted": true}})));
+        assert!(!locked_files(&json!({"lock": {"protection": "password"},
+            "archive": {"encrypted": false}})));
+    }
+
+    #[test]
     fn setup_reopens_an_old_archive_with_the_words() {
         use super::setup::{Step, step};
         let at = |pool: &str, job: Value| {
@@ -1141,7 +1312,7 @@ mod tests {
         let open = |extra: Value| {
             let mut w = json!({"lock": {"state": "open"}, "console": {"state": "open"},
                 "setup": {"finished": false, "skipped": []}, "pool": "made",
-                "archive": {"state": "open", "recovery": "none", "job": null}});
+                "archive": {"state": "open", "recovery": "none", "job": null, "encrypted": true}});
             if let (Some(o), Some(e)) = (w.as_object_mut(), extra.as_object()) {
                 for (k, v) in e {
                     o.insert(k.clone(), v.clone());
@@ -1182,7 +1353,14 @@ mod tests {
         );
         assert_eq!(
             step(&open(
-                json!({"archive": {"state": "open", "recovery": "set"}})
+                json!({"archive": {"state": "open", "recovery": "set", "encrypted": true}})
+            )),
+            Some(Step::Phone)
+        );
+        // Not encrypted (owner 2026-11-29): no recovery step at all.
+        assert_eq!(
+            step(&open(
+                json!({"archive": {"state": "open", "recovery": "none", "encrypted": false}})
             )),
             Some(Step::Phone)
         );
