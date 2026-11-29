@@ -124,8 +124,7 @@ impl DiskUi {
                 t.fill("where.room", &[("photos", &room_photos(d.free))])
             ));
             self.space_group.set_visible(true);
-            self.enc_group
-                .set_visible(matches!(a.protection.as_deref(), Some("none" | "console")));
+            self.enc_group.set_visible(a.can_encrypt_later());
         }
         *self.last.borrow_mut() = Some((d, a));
     }
