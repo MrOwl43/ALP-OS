@@ -53,6 +53,17 @@ impl Texts {
             .unwrap_or_else(|| key.to_string())
     }
 
+    /// The text for `key` when it exists.
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.map.get(key).cloned()
+    }
+
+    /// The text for `key`, else the text of `fallback`, so a value alpd
+    /// adds later never shows up as a raw key.
+    pub fn t_or(&self, key: &str, fallback: &str) -> String {
+        self.get(key).unwrap_or_else(|| self.t(fallback))
+    }
+
     /// Plain words for an alpd error: the catalog's `err.<key>` text, else
     /// alpd's own sentence, else a text filed under the key itself, else the
     /// general one. Never a raw key.
