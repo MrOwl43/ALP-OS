@@ -180,6 +180,9 @@ const TEST_FILE: &str = ".alp-disk-test";
 /// Smallest room for an archive (owner, 2026-10-20): a disk needs this
 /// much free space after the margin.
 pub const MIN_BYTES: u64 = 1 << 30;
+/// A disk or partition must be bigger than this to hold the archive
+/// (owner, 2026-11-29: "any disk above 2 GB"; the screen warns under 8 GB).
+pub const MIN_PART_BYTES: u64 = 2_000_000_000;
 /// Safety margin left free on an external backup disk: 1 GiB or 5 % of
 /// the free space, whichever is smaller (owner field test 2026-10-20: the
 /// former 20 GB "for Windows" refused every USB stick; OS disks are never
@@ -397,6 +400,12 @@ pub fn refusal(p: &Part, probe: Option<&Probe>) -> Option<Refusal> {
                 ),
             ));
         }
+    }
+    if p.size_bytes <= MIN_PART_BYTES {
+        return Some(Refusal::new(
+            CODE_SPACE,
+            "This disk is too small for an archive (2 GB or less). Use a bigger disk.",
+        ));
     }
     if p.read_only {
         return Some(Refusal::new(
@@ -3639,6 +3648,12 @@ mod tests {
         assert_eq!(refusal(&part("exfat"), Some(&free(15_000_000_000))), None);
         assert_eq!(refusal(&part("ntfs"), Some(&free(7_500_000_000))), None);
         assert_eq!(refusal(&part("exfat"), Some(&free(min_free()))), None);
+        // Owner 2026-11-29: above 2 GB is allowed, 2 GB or less never.
+        let mut tiny = part("exfat");
+        tiny.size_bytes = 2_000_000_000;
+        assert_eq!(code(&tiny, None), Some(CODE_SPACE));
+        tiny.size_bytes = 2_100_000_000;
+        assert_eq!(refusal(&tiny, Some(&free(min_free()))), None);
         let tight = refusal(&part("ext4"), Some(&free(MIN_BYTES))).unwrap();
         assert_eq!(tight.code, CODE_SPACE);
         // The numbers are in the sentence: free now, needed.
