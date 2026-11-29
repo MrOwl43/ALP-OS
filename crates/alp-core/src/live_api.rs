@@ -2544,6 +2544,10 @@ impl Live {
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
                 "serious": (self.serious)(),
+                // Locked files (owner 2026-11-29): only then is there a
+                // recovery code. The pool says so in its record; Live's
+                // archive follows the protection level (ADR 0016).
+                "encrypted": pool::record().map_or_else(|| !index::plain(), |r| r.encrypted),
             }),
             archive::Status::Missing(why) => {
                 let why = if missing.is_empty() {
@@ -4487,8 +4491,10 @@ fn uploads_pause(on: bool) -> bool {
 ///   install choice (install on a disk, or keep running from the stick).
 /// - `installed`: installed on a disk from this stick: remove the stick
 ///   and restart; setup goes on there.
-/// - `done`: the place is settled (an installed disk, or the stick kept
-///   with its archive disks chosen).
+/// - `done`: the place is settled (an installed disk, or the stick kept:
+///   its archive disks chosen, or a password set on it; owner 2026-11-29:
+///   keeping the stick needs no disk first, the archive's place comes
+///   after the password).
 fn setup_place(st: &Value) -> &'static str {
     let job = &st["install"]["job"];
     if job["result"] == "ok" && job["running"] == false {
@@ -4501,7 +4507,9 @@ fn setup_place(st: &Value) -> &'static str {
     if st["pool"] != "none" || st["install"]["available"] != true {
         return "done";
     }
-    if st["hardware"]["on_stick"] == true {
+    // A password on the stick: it was kept (installing comes before the
+    // password; later only from Settings > Advanced).
+    if st["hardware"]["on_stick"] == true && st["lock"]["state"] == "setup" {
         "choose"
     } else {
         "done"
@@ -5461,7 +5469,7 @@ mod tests {
         let stick = json!(true);
         let disk = json!(false);
         let st = |d: &Value, pool: &str, job: Value| {
-            json!({"hardware": {"on_stick": d}, "pool": pool,
+            json!({"hardware": {"on_stick": d}, "pool": pool, "lock": {"state": "setup"},
                    "install": {"available": true, "job": job}})
         };
         assert_eq!(setup_place(&st(&stick, "none", Value::Null)), "choose");
@@ -5476,6 +5484,14 @@ mod tests {
         );
         let failed = json!({"running": false, "result": "ALP-INST-405"});
         assert_eq!(setup_place(&st(&stick, "none", failed)), "choose");
+        // Kept on the stick without a disk (owner 2026-11-29): the
+        // password was set there, so the place is settled; the archive's
+        // place is asked next.
+        let mut kept = st(&stick, "none", Value::Null);
+        kept["lock"]["state"] = "open".into();
+        assert_eq!(setup_place(&kept), "done");
+        kept["lock"]["state"] = "locked".into();
+        assert_eq!(setup_place(&kept), "done");
         // Hardware not checked yet: never guess.
         let pending = json!({"pool": "none", "install": {"available": true}});
         assert_eq!(setup_place(&pending), "done");
