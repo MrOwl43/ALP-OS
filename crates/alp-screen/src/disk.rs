@@ -50,11 +50,11 @@ impl DiskUi {
         let used = style::text("", &["dim-label"], false);
         let col = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(8)
-            .margin_top(12)
-            .margin_bottom(12)
-            .margin_start(16)
-            .margin_end(16)
+            .spacing(style::px(8))
+            .margin_top(style::px(12))
+            .margin_bottom(style::px(12))
+            .margin_start(style::px(16))
+            .margin_end(style::px(16))
             .build();
         col.append(&bar);
         col.append(&used);

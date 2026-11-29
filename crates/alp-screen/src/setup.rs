@@ -173,7 +173,7 @@ pub(crate) fn page_at(
     );
     let head = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(10)
+        .spacing(style::px(10))
         .build();
     head.append(&style::hero(icon, tone));
     head.append(&style::text(title, &["title-1"], true));
@@ -197,11 +197,7 @@ fn quiet_button(s: &str) -> gtk4::Button {
 }
 
 fn error_text(t: &Texts, e: &ApiError) -> String {
-    if e.message.is_empty() {
-        t.t(&e.key)
-    } else {
-        e.message.clone()
-    }
+    t.err(&e.key, &e.message)
 }
 
 /// The recovery words on a white "sheet of paper": three columns of five,
@@ -210,19 +206,19 @@ fn error_text(t: &Texts, e: &ApiError) -> String {
 fn paper(t: &Texts) -> (gtk4::Box, Vec<gtk4::Label>) {
     let sheet = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(12)
+        .spacing(style::px(12))
         .css_classes(["paper"])
         .build();
     sheet.update_property(&[gtk4::accessible::Property::Label(&t.t("recovery.key"))]);
     let grid = gtk4::Grid::builder()
-        .row_spacing(10)
-        .column_spacing(28)
+        .row_spacing(style::px(10))
+        .column_spacing(style::px(28))
         .column_homogeneous(true)
         .halign(gtk4::Align::Center)
         .build();
     let mut words = Vec::with_capacity(WORDS);
     for i in 0..WORDS {
-        let cell = gtk4::Box::builder().spacing(10).build();
+        let cell = gtk4::Box::builder().spacing(style::px(10)).build();
         let n = gtk4::Label::builder()
             .label(format!("{}.", i + 1))
             .css_classes(["word-n"])
@@ -252,14 +248,14 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
         .build();
     sheet.update_property(&[gtk4::accessible::Property::Label(&t.t("recovery.key"))]);
     let grid = gtk4::Grid::builder()
-        .row_spacing(10)
-        .column_spacing(20)
+        .row_spacing(style::px(10))
+        .column_spacing(style::px(20))
         .column_homogeneous(true)
         .halign(gtk4::Align::Center)
         .build();
     let mut entries = Vec::with_capacity(WORDS);
     for i in 0..WORDS {
-        let cell = gtk4::Box::builder().spacing(8).build();
+        let cell = gtk4::Box::builder().spacing(style::px(8)).build();
         let n = gtk4::Label::builder()
             .label(format!("{}.", i + 1))
             .css_classes(["word-n"])
@@ -414,14 +410,14 @@ impl SetupUi {
         protect_go.set_halign(gtk4::Align::End);
         let protect_form = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(14)
+            .spacing(style::px(14))
             .build();
         protect_form.append(&choices);
         protect_form.append(&protect_go);
         // The warning: UNPROTECTED, three lines, a slide to the end.
         let protect_warn = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
+            .spacing(style::px(10))
             .visible(false)
             .build();
         let warn_title = style::text(&t.t("protect.warn.title"), &["title-2", "error"], true);
@@ -511,7 +507,7 @@ impl SetupUi {
         }
         let words_form = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(14)
+            .spacing(style::px(14))
             .build();
         words_form.append(&sheet);
         words_form.append(&pp_on);
@@ -571,7 +567,7 @@ impl SetupUi {
         let rec_make = main_button("view-reveal-symbolic", &t.t("recovery.show"));
         let rec_ask = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(18)
+            .spacing(style::px(18))
             .build();
         rec_ask.append(&style::field(&t.t("pw.label"), &rec_pw));
         rec_ask.append(&rec_make);
@@ -630,8 +626,8 @@ impl SetupUi {
         let confirm_again = quiet_button(&t.t("recovery.confirm.again"));
         let confirm_note = style::Note::new("bad", "");
         let grid = gtk4::Grid::builder()
-            .row_spacing(12)
-            .column_spacing(14)
+            .row_spacing(style::px(12))
+            .column_spacing(style::px(14))
             .build();
         for i in 0..3 {
             confirm_labels[i].set_mnemonic_widget(Some(&confirm_entries[i]));
@@ -1285,7 +1281,7 @@ impl SetupUi {
                             self.rec_note.set("");
                             self.rec_saved.grab_focus();
                         }
-                        _ => self.rec_note.say("bad", &t.t("api.unreachable")),
+                        _ => self.rec_note.say("bad", &t.err("api.unreachable", "")),
                     },
                     Err(e) => self.rec_note.say("bad", &error_text(t, &e)),
                 }

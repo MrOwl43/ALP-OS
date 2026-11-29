@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::style;
 use alp_screen::i18n::Texts;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -69,16 +70,16 @@ impl SaverUi {
             .css_classes(["saver-clock"])
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::End)
-            .margin_start(40)
-            .margin_bottom(32)
+            .margin_start(style::px(40))
+            .margin_bottom(style::px(32))
             .build();
         let note = gtk4::Label::builder()
             .label(texts.t("saver.note"))
             .css_classes(["saver-note"])
             .halign(gtk4::Align::End)
             .valign(gtk4::Align::End)
-            .margin_end(40)
-            .margin_bottom(36)
+            .margin_end(style::px(40))
+            .margin_bottom(style::px(36))
             .build();
         page.add_overlay(&clock);
         page.add_overlay(&note);

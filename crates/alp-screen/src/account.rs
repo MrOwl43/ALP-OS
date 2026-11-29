@@ -370,18 +370,18 @@ impl AccountUi {
             .css_classes(["flat"])
             .build();
         let buttons = gtk4::Box::builder()
-            .spacing(8)
+            .spacing(style::px(8))
             .halign(gtk4::Align::End)
             .build();
         buttons.append(&close);
         buttons.append(&go);
         let col = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(20)
-            .margin_bottom(20)
-            .margin_start(24)
-            .margin_end(24)
+            .spacing(style::px(12))
+            .margin_top(style::px(20))
+            .margin_bottom(style::px(20))
+            .margin_start(style::px(24))
+            .margin_end(style::px(24))
             .build();
         col.append(&style::text(&ctx.t("rcheck.title"), &["title-3"], false));
         col.append(&style::text(&ctx.t("rcheck.sub"), &[], false));
@@ -393,7 +393,7 @@ impl AccountUi {
         col.append(&buttons);
         let dialog = adw::Dialog::builder()
             .title(ctx.t("rcheck.title"))
-            .content_width(760)
+            .content_width(style::px(760))
             .child(&col)
             .build();
         let d = dialog.clone();
@@ -527,7 +527,7 @@ impl AccountUi {
         let room = alp_screen::model::home::size(self.disk.borrow().used());
         let mut items: Vec<gtk4::Widget> = Vec::new();
         for k in ["enc.1.a", "enc.1.b", "enc.1.c", "enc.1.d", "enc.1.e"] {
-            let row = gtk4::Box::builder().spacing(10).build();
+            let row = gtk4::Box::builder().spacing(style::px(10)).build();
             row.append(&style::chip("dialog-information-symbolic", Tone::Blue, 14));
             let l = style::text(&ctx.fill(k, &[("room", &room)]), &[], false);
             l.set_hexpand(true);

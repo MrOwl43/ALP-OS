@@ -347,9 +347,9 @@ impl AdvancedUi {
             .vexpand(true)
             .build();
         let note = style::Note::new("", &ctx.t("term.logged"));
-        note.root.set_margin_start(20);
-        note.root.set_margin_end(20);
-        note.root.set_margin_bottom(8);
+        note.root.set_margin_start(style::px(20));
+        note.root.set_margin_end(style::px(20));
+        note.root.set_margin_bottom(style::px(8));
         holder.append(&note.root);
         holder.append(&view);
         let m = self.clone();
@@ -504,7 +504,7 @@ impl AdvancedUi {
         );
         let end = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
+            .spacing(style::px(12))
             .build();
         let page = style::scroll(&style::panel(
             &[
