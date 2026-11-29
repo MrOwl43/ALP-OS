@@ -18,6 +18,7 @@ mod files;
 mod gallery;
 mod install;
 mod messages;
+mod pages;
 mod pairing;
 mod phones;
 mod saver;
@@ -29,7 +30,7 @@ mod where_page;
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::{self, Texts};
-use alp_screen::model::{self, Screen, Settings};
+use alp_screen::model::{self, Screen};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -160,7 +161,7 @@ impl LockTiles {
             .last_upload
             .as_deref()
             .and_then(|s| glib::DateTime::from_iso8601(s, None).ok())
-            .and_then(|d| d.to_local().ok())
+            .and_then(|d| welcome::in_zone(&d).ok())
             .and_then(|d| d.format("%e %b, %H:%M").ok())
             .map(|w| w.trim().to_string());
         match (hidden("backup"), last) {
@@ -181,10 +182,9 @@ struct HomeUi {
 
 /// The settings page's changing parts.
 struct SettingsUi {
-    version: adw::ActionRow,
-    clock: adw::ActionRow,
-    update: adw::ActionRow,
-    update_btn: gtk4::Button,
+    about: Rc<pages::AboutUi>,
+    time: Rc<pages::TimeUi>,
+    power: Rc<pages::PowerUi>,
     phones: Rc<phones::PhonesUi>,
     account: Rc<account::AccountUi>,
     disk: Rc<disk::DiskUi>,
@@ -193,7 +193,6 @@ struct SettingsUi {
     adv: Rc<advanced::AdvancedUi>,
     /// This screen runs from the install stick (the install pages work).
     can_install: Cell<bool>,
-    last: RefCell<Settings>,
     note: Rc<style::Note>,
     /// Advanced: install on this computer (only while running from a stick).
     advanced: adw::PreferencesGroup,
@@ -201,9 +200,6 @@ struct SettingsUi {
     /// Network: opens the Network page (welcome.rs).
     network_btn: gtk4::Button,
     network: adw::ActionRow,
-    /// Time: opens the time-zone page (welcome.rs).
-    zone_btn: gtk4::Button,
-    zone: adw::ActionRow,
 }
 
 fn main() -> glib::ExitCode {
@@ -536,7 +532,10 @@ fn build(app: &adw::Application) {
             .network_btn
             .connect_clicked(move |_| st.open_network(true));
         let st = start.clone();
-        ui.set.zone_btn.connect_clicked(move |_| st.open_zone(true));
+        ui.set
+            .time
+            .zone_btn
+            .connect_clicked(move |_| st.open_zone(true));
     }
     // Running from the stick (owner 2026-11-29): keeping it asks no disk
     // in the place step; the archive's place comes after the password, on
@@ -653,22 +652,6 @@ fn build(app: &adw::Application) {
         });
     }
 
-    {
-        // Look for an update, or install the one found (only on a press:
-        // owner decision, ADR 0026).
-        let (u, client, tx) = (ui.clone(), client.clone(), tx.clone());
-        ui.set.update_btn.connect_clicked(move |_| {
-            let path = if u.set.last.borrow().update_newer.is_some() {
-                "live/update/apply"
-            } else {
-                "live/update/check"
-            };
-            let (client, tx) = (client.clone(), tx.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(Msg::Done(client.post(path, &json!({}))));
-            });
-        });
-    }
     {
         let (u, client, tx) = (ui.clone(), client.clone(), tx.clone());
         let send = move || {
@@ -882,7 +865,7 @@ fn redraw_bar(ui: &Ui) {
 
 /// The lock page's clock and date (local time).
 fn show_time(ui: &LockUi) {
-    if let Ok(now) = glib::DateTime::now_local() {
+    if let Ok(now) = welcome::now() {
         if let Ok(s) = now.format("%H:%M") {
             ui.clock.set_label(&s);
         }
@@ -910,6 +893,7 @@ fn handle(ui: &Ui, m: Msg) {
             ui.idle_secs
                 .set(w["console"]["idle_lock_seconds"].as_u64().unwrap_or(300));
             *ui.zone.borrow_mut() = w["prefs"]["time_zone"].as_str().map(str::to_string);
+            welcome::set_zone(w["prefs"]["time_zone"].as_str());
             show_time(&ui.lock);
             ui.start.update(&w);
             // First start: Welcome and Network (0.2.6 order), then the
@@ -960,14 +944,16 @@ fn handle(ui: &Ui, m: Msg) {
                 }
                 *ui.gallery_url.borrow_mut() = url;
                 ui.pair.show_pending(&model::pairing::pending(&w));
-                show_settings(&ui.set, &ui.texts, &Settings::from_state(&w));
+                ui.set.about.update(&w);
+                ui.set.time.update(&w);
+                ui.set.power.update(&w);
                 ui.reminders.show(&w);
                 ui.set.phones.update(&w);
                 ui.set.account.update(&w);
                 ui.set.disk.update(&w);
                 ui.set.chain.update(&w);
                 ui.set.display.update(&w, ui.local.get());
-                show_net_time(&ui.set, &ui.texts, &w);
+                show_net(&ui.set, &ui.texts, &w);
                 let (can_install, job) = model::install::state(&w);
                 ui.set.can_install.set(can_install);
                 ui.set.advanced.set_visible(can_install);
@@ -1075,18 +1061,7 @@ fn icon_row(title: &str, icon: &str, tone: Tone) -> adw::ActionRow {
 /// The settings page: About, date and time, updates, phones, power. The
 /// way back is the top bar's Home button.
 fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, SettingsUi) {
-    let (texts, client, tx) = (&*ctx.texts, &ctx.client, &ctx.tx);
-    // One alpd action on a worker thread; its answer comes back as Done.
-    let act = |path: &'static str, body: Value| {
-        let (client, tx) = (client.clone(), tx.clone());
-        move || {
-            let (client, tx, body) = (client.clone(), tx.clone(), body.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(Msg::Done(client.post(path, &body)));
-            });
-        }
-    };
-
+    let texts = &*ctx.texts;
     // Categories as in the 0.2.6 console: a list on the left, one page on
     // the right (each a libadwaita settings page that scrolls).
     let page = |_: ()| {
@@ -1107,31 +1082,20 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     let chain = chain::ChainUi::new(ctx);
     let chain_page = chain.page.clone();
 
-    // Time & Language.
-    let time_page = page(());
-    let time = adw::PreferencesGroup::new();
-    let clock = icon_row(
-        &texts.t("set.clock"),
-        "preferences-system-time-symbolic",
-        Tone::Teal,
-    );
-    let sync = style::button("view-refresh-symbolic", &texts.t("set.sync"), &[]);
-    sync.set_valign(gtk4::Align::Center);
-    let f = act("live/clock/sync", json!({}));
-    sync.connect_clicked(move |_| f());
-    clock.add_suffix(&sync);
-    time.add(&clock);
-    let zone = icon_row(&texts.t("set.zone"), "mark-location-symbolic", Tone::Teal);
-    let zone_btn = style::button("go-next-symbolic", &texts.t("set.zone.change"), &[]);
-    zone_btn.set_valign(gtk4::Align::Center);
-    zone.add_suffix(&zone_btn);
-    time.add(&zone);
+    // Time & Language, Power and About (pages.rs).
+    let time = pages::TimeUi::new(ctx);
+    let time_page = time.page.clone();
+    let power = pages::PowerUi::new(ctx);
+    let power_page = power.page.clone();
+    let about = pages::AboutUi::new(ctx);
+    let about_page = about.page.clone();
 
     // Network: how the computer is connected, and Wi-Fi.
     let network_page = page(());
     let net_group = adw::PreferencesGroup::new();
-    let network = icon_row(
+    let network = pages::row(
         &texts.t("status.network"),
+        "",
         "network-wireless-symbolic",
         Tone::Blue,
     );
@@ -1140,64 +1104,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     network.add_suffix(&network_btn);
     net_group.add(&network);
     network_page.add(&net_group);
-    time_page.add(&time);
-
-    // Power.
-    let power_page = page(());
-    let power = adw::PreferencesGroup::new();
-    let restart_row = icon_row(
-        &texts.t("power.restart.yes"),
-        "system-reboot-symbolic",
-        Tone::Blue,
-    );
-    let restart = style::button("system-reboot-symbolic", &texts.t("power.restart.yes"), &[]);
-    restart.set_valign(gtk4::Align::Center);
-    restart_row.add_suffix(&restart);
-    let off_row = icon_row(
-        &texts.t("power.yes"),
-        "system-shutdown-symbolic",
-        Tone::Warn,
-    );
-    let off = style::button(
-        "system-shutdown-symbolic",
-        &texts.t("power.yes"),
-        &["destructive-action"],
-    );
-    off.set_valign(gtk4::Align::Center);
-    off_row.add_suffix(&off);
-    power.add(&restart_row);
-    power.add(&off_row);
-    power_page.add(&power);
-    confirm(
-        &restart,
-        &texts.t("power.restart.title"),
-        &texts.t("power.restart.sub"),
-        &texts.t("power.restart.yes"),
-        act("live/power/off", json!({"restart": true})),
-    );
-    confirm(
-        &off,
-        &texts.t("power.title"),
-        &texts.t("power.sub"),
-        &texts.t("power.yes"),
-        act("live/power/off", json!({"restart": false})),
-    );
-
-    // About: the version and updates.
-    let about_page = page(());
-    let about = adw::PreferencesGroup::new();
-    let version = icon_row(&texts.t("about.version"), "help-about-symbolic", Tone::Blue);
-    about.add(&version);
-    let update = icon_row(
-        &texts.t("upd.title"),
-        "software-update-available-symbolic",
-        Tone::Ok,
-    );
-    let update_btn = style::button("emblem-synchronizing-symbolic", "", &[]);
-    update_btn.set_valign(gtk4::Align::Center);
-    update.add_suffix(&update_btn);
-    about.add(&update);
-    about_page.add(&about);
 
     // Advanced: install on this computer (only while running from a stick).
     let adv = advanced::AdvancedUi::new(ctx);
@@ -1375,31 +1281,27 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         .build();
     b.append(&style::window(&both, 1000));
     let ui = SettingsUi {
-        version,
-        clock,
-        update,
-        update_btn,
+        about,
+        time,
+        power,
         phones,
         account,
         disk,
         display,
         chain,
         can_install: Cell::new(false),
-        last: RefCell::new(Settings::default()),
         note,
         advanced,
         adv,
         install_btn,
         network_btn,
         network,
-        zone_btn,
-        zone,
     };
     (b, ui)
 }
 
-/// Settings > Network and Time: the connection and the time zone.
-fn show_net_time(ui: &SettingsUi, t: &Texts, w: &Value) {
+/// Settings > Network: how the computer is connected.
+fn show_net(ui: &SettingsUi, t: &Texts, w: &Value) {
     use alp_screen::start::{self, Net};
     let line = match start::net(w) {
         Net::Cable => t.t("net.connected.cable"),
@@ -1407,61 +1309,7 @@ fn show_net_time(ui: &SettingsUi, t: &Texts, w: &Value) {
         Net::Waiting => t.t("net.waiting_address"),
         Net::None { .. } => t.t("hw.net.none"),
     };
-    ui.network.set_subtitle(&glib::markup_escape_text(&line));
-    if let Some(c) = start::clock(w) {
-        ui.zone.set_subtitle(&glib::markup_escape_text(&format!(
-            "{} · {}",
-            start::zone_name(c.zone.as_deref()),
-            welcome::wall(c.now as i64, c.zone.as_deref())
-        )));
-    }
-}
-
-/// Asks before switching off or restarting; [yes] runs only after "yes".
-fn confirm(button: &gtk4::Button, title: &str, body: &str, yes: &str, f: impl Fn() + 'static) {
-    let (title, body, yes) = (title.to_string(), body.to_string(), yes.to_string());
-    let f = Rc::new(f);
-    button.connect_clicked(move |b| {
-        let d = adw::AlertDialog::new(Some(&title), Some(&body));
-        d.add_responses(&[("cancel", "Cancel"), ("yes", &yes)]);
-        d.set_response_appearance("yes", adw::ResponseAppearance::Destructive);
-        d.set_default_response(Some("cancel"));
-        d.set_close_response("cancel");
-        let f = f.clone();
-        d.connect_response(None, move |_, r| {
-            if r == "yes" {
-                f();
-            }
-        });
-        d.present(Some(b));
-    });
-}
-
-fn show_settings(ui: &SettingsUi, texts: &Texts, s: &Settings) {
-    if *ui.last.borrow() == *s {
-        return;
-    }
-    ui.version.set_subtitle(
-        &[s.release.as_deref(), s.build.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · "),
-    );
-    ui.clock.set_subtitle(&match s.clock {
-        Some((_, true)) => texts.t("set.clock.synced"),
-        Some((_, false)) => texts.t("set.clock.unsure"),
-        None => String::new(),
-    });
-    ui.update.set_visible(s.update_supported);
-    ui.update
-        .set_subtitle(s.update_current.as_deref().unwrap_or_default());
-    let label = match &s.update_newer {
-        Some(v) => texts.fill("upd.install", &[("v", v)]),
-        None => texts.t("upd.check"),
-    };
-    style::set_button_text(&ui.update_btn, &label);
-    *ui.last.borrow_mut() = s.clone();
+    ui.network.set_subtitle(&line);
 }
 
 /// One home tile: a coloured icon, a small label, a value, a note.
@@ -1628,7 +1476,7 @@ impl HomeTiles {
             .last_upload
             .as_deref()
             .and_then(|s| glib::DateTime::from_iso8601(s, None).ok())
-            .and_then(|d| d.to_local().ok())
+            .and_then(|d| welcome::in_zone(&d).ok())
             .and_then(|d| d.format("%e %b %Y, %H:%M").ok())
             .map(|w| texts.fill("status.last", &[("when", w.trim())]))
             .unwrap_or_default();
@@ -1641,11 +1489,28 @@ impl HomeTiles {
         } else {
             "emblem-ok-symbolic"
         }));
+        // Where the archive is kept, and whether it is locked: the words
+        // follow the protection that was chosen (never "Locked" for an
+        // archive that is not encrypted).
+        let note = match t.protection.as_deref() {
+            Some("none") => "home.kept.note.none",
+            Some("console") => "home.kept.note.console",
+            _ => "home.kept.note",
+        };
         self.kept.set(
-            t.place.as_deref().unwrap_or("–"),
-            &texts.t("home.kept.note"),
+            &t.place.clone().unwrap_or_else(|| texts.t("home.kept.here")),
+            &texts.t(note),
             false,
         );
+        let open = matches!(t.protection.as_deref(), Some("none" | "console"));
+        self.kept.chip.set_icon_name(Some(if open {
+            "channel-insecure-symbolic"
+        } else {
+            "channel-secure-symbolic"
+        }));
+        if open {
+            Tone::Grey.apply(&self.kept.chip);
+        }
     }
 }
 
