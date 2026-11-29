@@ -686,6 +686,8 @@
  "off.final": "You can now switch off the computer and remove the stick.",
  "off.final.sub": "Everything is closed safely. If the screen stays on, hold the power button for a few seconds.",
  "phone.app.name": "Immich",
+ "install.keep.next": "Nothing is installed or erased. The stick must stay plugged in. After your password, you choose the disk for your photos.",
+ "install.go.keep": "Erase and make the archive",
  "install.small": "Small disk: room for only about 2,000 photos or a few videos. It will be full soon; use a bigger disk for your real archive.",
  "cat.phones": "Phones",
  "cat.password": "Password & Recovery",

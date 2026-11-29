@@ -693,13 +693,25 @@ impl InstallUi {
             self.system_group.add(&row);
             rows.push(row);
         }
-        let keep = adw::ActionRow::builder()
-            .title(text(t, "install.keep", "Keep running from this USB stick"))
-            .subtitle(text(
+        // In the setup, say what comes next right on the row (UX review
+        // 0.2.86: the reason under the list was off screen).
+        let keep_sub = if self.mode.get() == Mode::Setup {
+            text(
+                t,
+                "install.keep.next",
+                "Nothing is installed or erased. The stick must stay plugged in. After your password, you choose the disk for your photos.",
+            )
+        } else {
+            text(
                 t,
                 "install.keep.sub",
                 "Nothing is installed on this computer. The stick must stay plugged in.",
-            ))
+            )
+        };
+        let keep = adw::ActionRow::builder()
+            .title(text(t, "install.keep", "Keep running from this USB stick"))
+            .subtitle(keep_sub)
+            .subtitle_lines(0)
             .build();
         keep.add_prefix(&style::chip("media-removable-symbolic", Tone::Blue, 20));
         let c = radio(&keep, &first);
@@ -996,6 +1008,15 @@ impl InstallUi {
         self.go.set_sensitive(!strong);
         self.confirm_note.set_label("");
         self.next.set_sensitive(true);
+        // Keeping the stick installs nothing: the button says what it does.
+        style::set_button_text(
+            &self.go,
+            &if self.choice.borrow().system.is_none() {
+                text(t, "install.go.keep", "Erase and make the archive")
+            } else {
+                text(t, "install.go", "Erase and install")
+            },
+        );
         self.stack.set_visible_child_name("install-confirm");
     }
 

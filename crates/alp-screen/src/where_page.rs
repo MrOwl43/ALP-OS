@@ -135,12 +135,12 @@ impl WhereUi {
             .visible(false)
             .build();
         let later_note = style::Note::new("", &t.t("where.later.note"));
-        let buttons = gtk4::Box::builder()
-            .spacing(12)
-            .halign(gtk4::Align::End)
-            .build();
+        // Plain boxes: Back and Later on the left, the main button on the
+        // right (the shared setup layout's footer).
+        let buttons = gtk4::Box::builder().spacing(12).build();
         buttons.append(&back);
         buttons.append(&later);
+        buttons.append(&gtk4::Box::builder().hexpand(true).build());
         buttons.append(&create);
         stack.add_named(
             &crate::setup::page_at(
