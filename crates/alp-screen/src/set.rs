@@ -143,8 +143,10 @@ impl Account {
     /// otherwise the levels encrypted with the ALP password (3 and 4).
     /// Only then is there a recovery code (owner 2026-11-29).
     pub fn encrypted(&self) -> bool {
-        self.locked
-            .unwrap_or_else(|| matches!(self.protection.as_deref(), Some("password" | "strong")))
+        self.locked.unwrap_or(matches!(
+            self.protection.as_deref(),
+            Some("password" | "strong")
+        ))
     }
 
     /// Strong protection: the check also asks for the extra passphrase.
