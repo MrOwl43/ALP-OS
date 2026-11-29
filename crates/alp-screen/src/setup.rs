@@ -474,7 +474,7 @@ impl SetupUi {
                 &text(
                     t,
                     "setup.pool.sub",
-                    "The disks you chose are locked with a new key. This takes a few minutes; please leave the computer on.",
+                    "Your archive is being made on the disks you chose. This takes a few minutes; please leave the computer on.",
                 ),
                 &[bar.upcast_ref(), pool_line.root.upcast_ref(), pool_retry.upcast_ref()],
                 560,
