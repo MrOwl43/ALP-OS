@@ -159,6 +159,7 @@ pub struct StartUi {
     chosen: RefCell<Option<WifiNet>>,
     pw_box: gtk4::Box,
     pw_label: gtk4::Label,
+    pw_remember: gtk4::Label,
     pw: gtk4::PasswordEntry,
     join: gtk4::Button,
     later: style::Note,
@@ -253,11 +254,8 @@ impl StartUi {
             .build();
         pw_box.append(&pw_label);
         pw_box.append(&pw);
-        pw_box.append(&style::text(
-            &t.t("net.wifi.remember"),
-            &["dim-label"],
-            false,
-        ));
+        let pw_remember = style::text(&t.t("net.wifi.remember"), &["dim-label"], false);
+        pw_box.append(&pw_remember);
         pw_box.append(&join);
         let wifi_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -394,6 +392,7 @@ impl StartUi {
             chosen: RefCell::new(None),
             pw_box,
             pw_label,
+            pw_remember,
             pw: pw.clone(),
             join: join.clone(),
             later,
@@ -708,7 +707,7 @@ impl StartUi {
         let open = n.security == "open";
         self.pw_label.set_label(&if open {
             format!(
-                "{} {}",
+                "{}\n{}",
                 t.fill("net.wifi.open.title", &[("name", &n.ssid)]),
                 t.t("net.wifi.open.note")
             )
@@ -716,6 +715,7 @@ impl StartUi {
             t.fill("net.wifi.password", &[("name", &n.ssid)])
         });
         self.pw.set_visible(!open);
+        self.pw_remember.set_visible(!open);
         self.pw.set_text("");
         self.pw_box.set_visible(true);
         if !open {
