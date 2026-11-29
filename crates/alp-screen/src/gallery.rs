@@ -54,9 +54,10 @@ impl GalleryUi {
         if !gallery::allowed(url) {
             return;
         }
-        let Some(token) = client.session() else {
-            return;
-        };
+        // No session with "No password" (protection none): alpd's gate
+        // lets the gallery in without one, so the page loads without the
+        // cookie (0.2.85 field report: Photos stayed blank).
+        let token = client.session();
         let session = NetworkSession::new_ephemeral();
         let view = WebView::builder()
             .network_session(&session)
@@ -103,16 +104,20 @@ impl GalleryUi {
         session.connect_download_started(|_, d| d.cancel());
         let host = gallery::ORIGIN.trim_start_matches("http://");
         let domain = host.split(':').next().unwrap_or("127.0.0.1");
-        let mut cookie = webkit6::soup::Cookie::new(COOKIE, token.as_str(), domain, "/api/", -1);
-        cookie.set_http_only(true);
-        let (v, u) = (view.clone(), url.to_string());
-        match session.cookie_manager() {
-            Some(cm) => cm.add_cookie(&cookie, None::<&gtk4::gio::Cancellable>, move |r| {
-                if r.is_ok() {
-                    v.load_uri(&u);
-                }
-            }),
-            None => return,
+        match (token, session.cookie_manager()) {
+            (Some(token), Some(cm)) => {
+                let mut cookie =
+                    webkit6::soup::Cookie::new(COOKIE, token.as_str(), domain, "/api/", -1);
+                cookie.set_http_only(true);
+                let (v, u) = (view.clone(), url.to_string());
+                cm.add_cookie(&cookie, None::<&gtk4::gio::Cancellable>, move |r| {
+                    if r.is_ok() {
+                        v.load_uri(&u);
+                    }
+                });
+            }
+            (Some(_), None) => return,
+            (None, _) => view.load_uri(url),
         }
         self.holder.append(&view);
         *self.view.borrow_mut() = Some(view);
