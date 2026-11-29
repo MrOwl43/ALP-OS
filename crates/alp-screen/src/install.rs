@@ -682,6 +682,13 @@ impl InstallUi {
                     }
                 });
             } else {
+                // An empty place where the round button would be, so the
+                // icons of every row line up.
+                let gap = gtk4::CheckButton::new();
+                gap.set_opacity(0.0);
+                gap.set_can_target(false);
+                gap.set_focusable(false);
+                row.add_prefix(&gap);
                 row.set_sensitive(false);
             }
             self.system_group.add(&row);

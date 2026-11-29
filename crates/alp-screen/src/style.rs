@@ -763,6 +763,7 @@ pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
     let b = gtk4::Box::builder()
         .spacing(px(8))
         .halign(gtk4::Align::Center)
+        .css_classes(["steps"])
         .build();
     let dots = gtk4::Box::builder()
         .spacing(px(6))
@@ -788,6 +789,29 @@ pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
     b
 }
 
+/// The first widget under `w` that has the css class `class`.
+pub fn find_class(w: &gtk4::Widget, class: &str) -> Option<gtk4::Widget> {
+    if w.has_css_class(class) {
+        return Some(w.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        if let Some(f) = find_class(&x, class) {
+            return Some(f);
+        }
+        c = x.next_sibling();
+    }
+    None
+}
+
+/// Shows or hides the "Step n of m" line of a first-start page (it makes
+/// no sense when the page is opened from Settings).
+pub fn show_steps(page: &impl IsA<gtk4::Widget>, shown: bool) {
+    if let Some(s) = find_class(page.upcast_ref(), "steps") {
+        s.set_visible(shown);
+    }
+}
+
 /// A centred card, at most `width` wide, that holds a page's content.
 pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     let col = gtk4::Box::builder()
@@ -800,6 +824,39 @@ pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     }
     let c = clamp(width);
     c.set_child(Some(&col));
+    c.set_valign(gtk4::Align::Center);
+    c.set_margin_top(px(20));
+    c.set_margin_bottom(px(20));
+    c.set_margin_start(px(24));
+    c.set_margin_end(px(24));
+    c
+}
+
+/// Like [`panel`], but the card scrolls only `children`; `footer` (the main
+/// button or the buttons row) stays at the bottom of the card, in view.
+pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> adw::Clamp {
+    let content = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(px(16))
+        .build();
+    for c in children {
+        content.append(*c);
+    }
+    let scrolled = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .child(&content)
+        .vexpand(true)
+        .build();
+    let card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(px(16))
+        .css_classes(["panel"])
+        .build();
+    card.append(&scrolled);
+    card.append(footer);
+    let c = clamp(width);
+    c.set_child(Some(&card));
     c.set_valign(gtk4::Align::Center);
     c.set_margin_top(px(20));
     c.set_margin_bottom(px(20));
