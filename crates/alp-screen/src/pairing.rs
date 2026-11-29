@@ -581,6 +581,7 @@ impl ImmichPage {
         let stages = gtk4::Stack::builder()
             .transition_type(gtk4::StackTransitionType::Crossfade)
             .vhomogeneous(false)
+            .hhomogeneous(false)
             .build();
 
         // 1. Which app.

@@ -764,6 +764,46 @@ fn build(app: &adw::Application) {
         .css_classes(["alp"])
         .build();
     win.fullscreen();
+    // ALP_SCREEN_MEASURE=1: print the smallest width of the window and of
+    // every page, then quit without showing a window (a page wider than a
+    // 1280 px screen pushes the whole window off a small laptop screen; UX
+    // review 2026-11-29; checked by T-SCREEN-01). ALP_SCREEN_MEASURE=<page>
+    // also lists that page's widest widgets.
+    if std::env::var_os("ALP_SCREEN_MEASURE").is_some() {
+        let (min, _, _, _) = shell.measure(gtk4::Orientation::Horizontal, -1);
+        println!("MIN-WIDTH window {min}");
+        let mut c = stack.first_child();
+        while let Some(w) = c {
+            let page = stack.page(&w);
+            let (m, _, _, _) = w.measure(gtk4::Orientation::Horizontal, -1);
+            println!(
+                "MIN-WIDTH {} {m}",
+                page.name().map(|s| s.to_string()).unwrap_or_default()
+            );
+            if std::env::var("ALP_SCREEN_MEASURE").as_deref()
+                == Ok(page.name().as_deref().unwrap_or("-"))
+            {
+                fn walk(w: &gtk4::Widget, depth: usize) {
+                    let (m, _, _, _) = w.measure(gtk4::Orientation::Horizontal, -1);
+                    if m > 500 {
+                        let extra = w
+                            .downcast_ref::<gtk4::Label>()
+                            .map(|l| l.label().to_string())
+                            .unwrap_or_default();
+                        println!("{:depth$}{} {m} {extra}", "", w.type_().name());
+                        let mut c = w.first_child();
+                        while let Some(x) = c {
+                            walk(&x, depth + 1);
+                            c = x.next_sibling();
+                        }
+                    }
+                }
+                walk(&w, 0);
+            }
+            c = w.next_sibling();
+        }
+        std::process::exit(0);
+    }
     win.present();
 }
 
