@@ -14,6 +14,9 @@
 #   - once a password is set on the stick, the place is settled
 #     (setup.place "done", ADR 0029: keeping the stick asks no disk; the
 #     archive's place comes next, on the Where page);
+#   - no page is wider than a 1280 px screen (alp-screen in measure mode,
+#     no window shown; UX review 2026-11-29: one wide page pushed the whole
+#     window off a small laptop screen);
 #   - the screen is not blank (QEMU screendump, saved as t-screen-01.png
 #     next to the image or in ALP_QA_OUT).
 # Driving the pages through the accessibility tree (AT-SPI) is part 2.
@@ -64,12 +67,22 @@ echo "INSTALL-AFTER=$(curl -s -m 60 "$A/install/disks" | head -c 200)"
 echo "PLACE-AFTER=$(curl -s -m 20 "$A/state" | grep -o 'place.:.[a-z]*')"
 EOF
 )
+# Smallest width of the window and of every page, as the screen's own user
+# on cage's display (prints MIN-WIDTH lines and quits, shows nothing).
+measure=$(base64 -w0 <<'EOF'
+d=$(ls /run/alp-kiosk 2>/dev/null | grep -m1 -E '^wayland-[0-9]+$')
+runuser -u alp-kiosk -- env HOME=/run/alp-kiosk XDG_RUNTIME_DIR=/run/alp-kiosk \
+    WAYLAND_DISPLAY="$d" GTK_A11Y=none ALP_SCREEN_MEASURE=1 \
+    timeout 60 /usr/lib/alp/alp-screen 2>/dev/null | grep '^MIN-WIDTH ' | sed s/^/SCREEN-/
+EOF
+)
 # The probe waits so the screen had time to start (and to crash, if it does).
 probe="/bin/sleep 30
 -/usr/bin/sh -c 'systemctl is-active alp-screen.service | sed s/^/SCREEN-ACTIVE=/'
 -/usr/bin/sh -c 'systemctl show -p NRestarts --value alp-screen.service | sed s/^/SCREEN-RESTARTS=/'
 -/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -o place.:.[a-z]* | sed s/^/PLACE=/'
 -/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -q temperature_c && echo TEMP-KEY=yes || echo TEMP-KEY=no'
+-/usr/bin/sh -c 'echo $measure | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'echo $first | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'journalctl -b -u alp-screen.service -o cat --no-pager | tail -15 | sed s/^/SCREEN-LOG=/'
 -/usr/bin/sh -c 'journalctl -b _UID=988 -o cat --no-pager | tail -25 | sed s/^/SCREEN-USER-LOG=/'
@@ -97,6 +110,15 @@ expect "first start: the hardware check is in the state" '^HW-CHECKS=yes'
 expect "a console password can be set" '^PW-SETUP=200'
 expect "after the password: the install disk list needs a signed-in screen" '^INSTALL-AFTER=.*console\.locked'
 expect "after the password: the stick is kept (place done)" '^PLACE-AFTER=place.:.done'
+widths=$(grep -E '^SCREEN-MIN-WIDTH ' <<<"$out" | tr -d '\r' || true)
+window=$(awk '$2 == "window" {print $3}' <<<"$widths")
+if [[ $window =~ ^[0-9]+$ ]] && (( window <= 1280 )); then
+    echo "ok:   the window fits a 1280 px screen (smallest width ${window} px)"
+else
+    echo "FAIL: the window is wider than a 1280 px screen or was not measured (${window:-none})" >&2
+    awk '$3 > 1280 {print "  too wide: " $2 " " $3 " px"}' <<<"$widths" >&2
+    fail=1
+fi
 (( status == 0 )) || fail=1
 if (( fail )); then
     grep -E '^(SCREEN-|PLACE=|TEMP-KEY=|INSTALL-DISKS=|KEEP-PLAN=|PREFS=|HW-CHECKS=|PW-SETUP=|INSTALL-AFTER=|PLACE-AFTER=|TIMING:)' <<<"$out" | tr -d '\r' || true
