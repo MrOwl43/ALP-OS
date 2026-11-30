@@ -16,7 +16,7 @@ use alp_screen::api::Client;
 use alp_screen::i18n::Texts;
 use alp_screen::model::gallery;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,6 +27,24 @@ use webkit6::{NetworkSession, PolicyDecisionType, WebView};
 /// The console session cookie (alpd `COOKIE`), scoped like alpd's.
 const COOKIE: &str = "alp_console";
 
+/// Seconds between automatic tries while the photo service is starting.
+const RETRY_SECS: u32 = 5;
+
+/// What the fail page needs inside the web view's callbacks.
+#[derive(Clone)]
+struct Fail {
+    holder: gtk4::Box,
+    fail: gtk4::Box,
+    line: gtk4::Label,
+    title: gtk4::Label,
+    spin: gtk4::Spinner,
+    retry: gtk4::Button,
+    texts: Rc<Texts>,
+    opening: Rc<Cell<u64>>,
+    /// The opening this view belongs to.
+    at: u64,
+}
+
 pub struct GalleryUi {
     pub page: gtk4::Box,
     holder: gtk4::Box,
@@ -35,9 +53,14 @@ pub struct GalleryUi {
     /// "Could not connect" page): what is wrong and a way to try again.
     fail: gtk4::Box,
     fail_line: gtk4::Label,
+    fail_title: gtk4::Label,
+    spin: gtk4::Spinner,
     retry: gtk4::Button,
     texts: Rc<Texts>,
     last: RefCell<Option<(String, Arc<Client>)>>,
+    /// Changes on every opening and closing: a pending automatic try
+    /// from an older opening does nothing.
+    opening: Rc<Cell<u64>>,
 }
 
 impl GalleryUi {
@@ -58,6 +81,12 @@ impl GalleryUi {
             &["pill", "suggested-action"],
         );
         retry.set_halign(gtk4::Align::Center);
+        let fail_title = style::text(&texts.t("gallery.fail.title"), &["title-1"], true);
+        let spin = gtk4::Spinner::builder()
+            .spinning(true)
+            .visible(false)
+            .halign(gtk4::Align::Center)
+            .build();
         let fail = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .vexpand(true)
@@ -66,8 +95,9 @@ impl GalleryUi {
         fail.append(&style::scroll(&style::panel(
             &[
                 style::hero("image-x-generic-symbolic", Tone::Blue).upcast_ref(),
-                style::text(&texts.t("gallery.fail.title"), &["title-1"], true).upcast_ref(),
+                fail_title.upcast_ref(),
                 fail_line.upcast_ref(),
+                spin.upcast_ref(),
                 retry.upcast_ref(),
             ],
             560,
@@ -80,9 +110,12 @@ impl GalleryUi {
             view: RefCell::new(None),
             fail,
             fail_line,
+            fail_title,
+            spin,
             retry: retry.clone(),
             texts: texts.clone(),
             last: RefCell::new(None),
+            opening: Rc::new(Cell::new(0)),
         });
         let u = Rc::downgrade(&ui);
         retry.connect_clicked(move |_| {
@@ -96,11 +129,28 @@ impl GalleryUi {
         ui
     }
 
-    /// Shows our own page instead of the web view.
-    fn show_fail(holder: &gtk4::Box, fail: &gtk4::Box, line: &gtk4::Label, text: &str) {
-        line.set_label(text);
-        holder.set_visible(false);
-        fail.set_visible(true);
+    /// Shows our own page instead of the web view. When `again` is set
+    /// (the service is starting or slow, not refused) it tries again by
+    /// itself after a few seconds, as long as nothing else happened.
+    fn show_fail(f: &Fail, key: &str, again: bool) {
+        f.line.set_label(&f.texts.t(key));
+        f.title.set_label(&f.texts.t(if again {
+            "gallery.wait.title"
+        } else {
+            "gallery.fail.title"
+        }));
+        f.spin.set_visible(again);
+        f.holder.set_visible(false);
+        f.fail.set_visible(true);
+        if !again {
+            return;
+        }
+        let (opening, at, retry, fail) = (f.opening.clone(), f.at, f.retry.clone(), f.fail.clone());
+        gtk4::glib::timeout_add_seconds_local_once(RETRY_SECS, move || {
+            if opening.get() == at && fail.is_visible() && fail.is_mapped() {
+                retry.emit_clicked();
+            }
+        });
     }
 
     /// Opens `url` (already checked) with the console session `token`.
@@ -128,20 +178,24 @@ impl GalleryUi {
         }
         view.connect_context_menu(|_, _, _| true);
         view.connect_create(|_, _| None);
-        let texts = self.texts.clone();
-        let (holder, fail, line) = (
-            self.holder.clone(),
-            self.fail.clone(),
-            self.fail_line.clone(),
-        );
+        let f = Fail {
+            holder: self.holder.clone(),
+            fail: self.fail.clone(),
+            line: self.fail_line.clone(),
+            title: self.fail_title.clone(),
+            spin: self.spin.clone(),
+            retry: self.retry.clone(),
+            texts: self.texts.clone(),
+            opening: self.opening.clone(),
+            at: self.opening.get(),
+        };
         {
-            let (holder, fail, line, texts) =
-                (holder.clone(), fail.clone(), line.clone(), texts.clone());
+            let f = f.clone();
             view.connect_load_failed(move |_, _, _, e| {
                 if e.matches(webkit6::NetworkError::Cancelled) {
                     return false;
                 }
-                Self::show_fail(&holder, &fail, &line, &texts.t("gallery.fail.slow"));
+                Self::show_fail(&f, "gallery.wait.slow", true);
                 true
             });
         }
@@ -168,10 +222,10 @@ impl GalleryUi {
                     if status >= 400 {
                         let key = match status {
                             401 | 403 => "gallery.fail.blocked",
-                            502..=504 => "gallery.fail.starting",
-                            _ => "gallery.fail.slow",
+                            502..=504 => "gallery.wait.starting",
+                            _ => "gallery.wait.slow",
                         };
-                        Self::show_fail(&holder, &fail, &line, &texts.t(key));
+                        Self::show_fail(&f, key, !matches!(status, 401 | 403));
                         decision.ignore();
                         return true;
                     }
@@ -216,6 +270,7 @@ impl GalleryUi {
 
     /// Drops the view and its web session (cookie included).
     pub fn close(&self) {
+        self.opening.set(self.opening.get().wrapping_add(1));
         if let Some(v) = self.view.borrow_mut().take() {
             v.try_close();
             self.holder.remove(&v);
