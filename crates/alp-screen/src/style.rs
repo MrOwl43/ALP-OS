@@ -663,6 +663,11 @@ impl Note {
     pub fn say(&self, kind: &str, s: &str) {
         self.kind(kind);
         self.set(s);
+        // A problem must be seen: scroll it into view when the page is
+        // taller than the screen (it could open below the fold).
+        if matches!(kind, "bad" | "warn") && !s.is_empty() {
+            reveal(&self.root);
+        }
     }
 
     /// Shows `s` (hidden when empty).

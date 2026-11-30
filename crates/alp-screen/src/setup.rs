@@ -887,6 +887,18 @@ impl SetupUi {
             });
             let u = ui.clone();
             ui.confirm_go.connect_clicked(move |_| u.commit_words());
+            // Enter goes to the next word, and checks after the last one.
+            for i in 0..3 {
+                let u = ui.clone();
+                ui.confirm_entries[i].connect_activate(move |_| {
+                    match u.confirm_entries.get(i + 1) {
+                        Some(next) => {
+                            next.grab_focus();
+                        }
+                        None => u.commit_words(),
+                    }
+                });
+            }
             let u = ui.clone();
             confirm_again.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
             let u = ui.clone();
