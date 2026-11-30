@@ -34,6 +34,10 @@ unencrypted index. After shutdown Windows could not open the disk. The
    computer comes later with a recovery tool. An unencrypted archive disk
    is opened again on a new system disk without words (the installer
    offers it like an encrypted one; first start mounts it as it is).
+   It stays unencrypted even if an encrypted level is chosen on the new
+   system disk (owner, 2026-11-30: encryption is never forced; it is easy
+   for those who want it, and a clear warning is shown before choosing
+   open files).
 4. **Recovery step only when the files are encrypted** (0.2.7 rule
    `recoveryStep = encrypted(S)`). alpd now says so for an open archive
    (`state.archive.encrypted`: the pool record, or Live's level); before an
