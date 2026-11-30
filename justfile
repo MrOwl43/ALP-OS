@@ -91,7 +91,8 @@ _stage:
 
 # VM scenarios (docs/qa/live-alpha-test-plan.md): T-CORE (boot, verity, budget),
 # T-BOOT-03 tampered root, T-LIVE-01 hardware report and read-only disks,
-# T-LIVE-02 encrypted archive, T-API-01 console API, T-IMMICH-01 phone backup,
+# T-LIVE-02 encrypted archive, T-BOOT-05 the "older Macs" boot entry
+# (ADR 0030), T-API-01 console API, T-IMMICH-01 phone backup,
 # T-UI-01 kiosk screen, T-UI-02 second start, T-PAIR-01 phone pairing, T-TERM-01 Terminal. ALP_QA_STRICT=1 turns skips into failures.
 test-vm: test-vm-base test-vm-ui test-vm-immich test-vm-storage test-vm-update
 
@@ -103,6 +104,7 @@ test-vm-base:
     tests/vm/t-live-01.sh {{image}}
     tests/vm/t-live-02.sh {{image}}
     tests/vm/t-wifi-01.sh {{image}}
+    tests/vm/t-boot-05.sh {{image}}
 
 test-vm-ui:
     tests/vm/t-api-01.sh {{image}}
@@ -130,10 +132,12 @@ test-vm-update:
 # The installed version (ALP_PROFILE=installed, 0.2.8): T-INST-01 installs
 # onto a virtual disk next to a fake Windows disk that must stay untouched;
 # T-INST-04: no encryption (Btrfs without LUKS, opened again on a new disk);
-# T-BOOT-04: an older laptop's processor (SandyBridge).
+# T-BOOT-04: an older laptop's processor (SandyBridge);
+# T-BOOT-05: the same through the "older Macs" boot entry (ADR 0030).
 test-vm-installed:
     tests/vm/t-core.sh {{image}}
     tests/vm/t-boot-04.sh {{image}}
+    tests/vm/t-boot-05.sh {{image}}
     tests/vm/t-screen-01.sh {{image}}
     tests/vm/t-inst-01.sh {{image}}
     tests/vm/t-inst-02.sh {{image}}
