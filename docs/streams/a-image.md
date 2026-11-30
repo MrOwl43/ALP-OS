@@ -1,6 +1,19 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream A — Image and updates
 
+## Plan: "ALP-OS (older Macs)" boot entry (field bug, 2026-11-30, ADR 0030)
+
+- Research: `docs/research/macbook-uki-initrd-corrupt.md`.
+- `image/older-macs/add-entry.py` (mkosi post-output script, set in
+  `image/mkosi.conf.d/a-older-macs.conf`): UKI `.linux`/`.initrd`/`.cmdline`
+  onto the ESP plus a Type #1 `efi` entry with `initrd=`; mtools (already
+  pinned), `SOURCE_DATE_EPOCH` for reproducible file times.
+- Tests: `tests/vm/check-uki.py older-macs` in T-BOOT-01 (byte-for-byte);
+  new VM test T-BOOT-05 (boots the entry, initrd below 2 GB), in
+  `test-vm-base` and `test-vm-installed`.
+- Not refreshed by updates, not copied by the installer (ADR 0030,
+  follow-up T-MAC-1 after the Mac test).
+
 ## Plan: ALP-OS Live hardware-test image (first deliverable, ADR 0006/0007)
 
 - `crates/alp-hw/src/inspect.rs`: hardware detection and checks (std only).
