@@ -43,6 +43,16 @@ pub fn checks(w: &Value) -> (Vec<Check>, bool) {
     (list, hw["pending"].as_bool().unwrap_or(false))
 }
 
+/// A check that gets a row of its own on Welcome (UX review 0.2.86, P1
+/// setup 4): a failure, or a warning a person can act on. No security
+/// chip or Secure Boot off is normal for many home computers: it stays in
+/// the details.
+pub fn wrong(c: &Check) -> bool {
+    c.status == "bad"
+        || (c.status == "warn"
+            && !matches!(c.id.as_str(), "tpm" | "security_chip" | "secure_boot"))
+}
+
 /// Under 4 GB of memory: setup does not go on.
 pub fn too_small(checks: &[Check]) -> bool {
     checks.iter().any(|c| c.id == "memory" && c.status == "bad")
@@ -155,6 +165,14 @@ pub fn zone_name(z: Option<&str>) -> String {
     z.map_or_else(|| "UTC".to_string(), |z| z.replace('_', " "))
 }
 
+/// The city of a time zone: "Europe/Lisbon" is "Lisbon",
+/// "America/Argentina/Buenos_Aires" is "Buenos Aires"; none is "UTC".
+pub fn zone_city(z: Option<&str>) -> String {
+    z.and_then(|z| z.rsplit('/').next())
+        .filter(|c| !c.is_empty())
+        .map_or_else(|| "UTC".to_string(), |c| c.replace('_', " "))
+}
+
 /// The zone names from tzdata's `zone1970.tab` (third column), sorted.
 pub fn zones(tab: &str) -> Vec<String> {
     let mut v: Vec<String> = tab
@@ -265,6 +283,26 @@ mod tests {
         assert!(!zone_matches("Asia/Tokyo", "UTC+9", "paris"));
         assert_eq!(zone_name(None), "UTC");
         assert_eq!(zone_name(Some("America/New_York")), "America/New York");
+        assert_eq!(zone_city(None), "UTC");
+        assert_eq!(zone_city(Some("Europe/Lisbon")), "Lisbon");
+        assert_eq!(zone_city(Some("America/Argentina/Buenos_Aires")), "Buenos Aires");
+    }
+
+    #[test]
+    fn welcome_shows_a_row_only_for_what_is_wrong() {
+        let c = |id: &str, status: &str| Check {
+            id: id.into(),
+            item: String::new(),
+            status: status.into(),
+            value: String::new(),
+            advice: String::new(),
+        };
+        assert!(!wrong(&c("memory", "ok")));
+        assert!(wrong(&c("memory", "bad")));
+        assert!(wrong(&c("storage", "warn")));
+        assert!(!wrong(&c("tpm", "warn")));
+        assert!(!wrong(&c("tpm", "note")));
+        assert!(wrong(&c("tpm", "bad")));
     }
 
     #[test]

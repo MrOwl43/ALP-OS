@@ -139,13 +139,15 @@ pub struct StartUi {
     last: RefCell<Value>,
     // Welcome.
     hw_list: gtk4::ListBox,
-    hw_rows: RefCell<Vec<adw::ActionRow>>,
+    /// The check rows, and whether each sits inside Details.
+    hw_rows: RefCell<Vec<(adw::ActionRow, bool)>>,
     hw_key: RefCell<String>,
+    /// "This computer is ready", with the checks inside (Details).
+    ready: adw::ExpanderRow,
+    ready_chip: gtk4::Image,
     clock_row: adw::ActionRow,
-    zone_btn: gtk4::Button,
     net_row: adw::ActionRow,
     net_icon: gtk4::Image,
-    net_join: gtk4::Button,
     small: style::Note,
     welcome_go: gtk4::Button,
     // Network.
@@ -189,29 +191,43 @@ impl StartUi {
         stack: &gtk4::Stack,
     ) -> Rc<Self> {
         let t = &texts;
-        // Welcome.
+        // Welcome (UX review 0.2.86, P1 setup 4): one line "This computer
+        // is ready", the checks behind Details; a row of its own only for
+        // what is wrong.
         let hw_list = group_of(&[]);
+        let ready = adw::ExpanderRow::builder()
+            .title(text(t, "welcome.ready", "This computer is ready"))
+            .subtitle(text(t, "welcome.details", "Details"))
+            .build();
+        let ready_chip = style::chip("emblem-ok-symbolic", Tone::Ok, 20);
+        ready.add_prefix(&ready_chip);
         let clock_row = row(
-            &t.t("set.clock"),
+            &t.t("set.zone"),
             "preferences-system-time-symbolic",
             Tone::Teal,
         );
-        let zone_btn = button("go-next-symbolic", "UTC", false);
+        let zone_btn = button("go-next-symbolic", &t.t("set.zone.change"), false);
         clock_row.add_suffix(&zone_btn);
         let net_row = adw::ActionRow::builder()
             .title(t.t("hw.item.network"))
             .build();
         let net_icon = style::chip("network-wired-symbolic", Tone::Blue, 20);
         net_row.add_prefix(&net_icon);
-        let net_join = button("network-wireless-symbolic", &t.t("hw.net.connect"), false);
-        net_join.set_visible(false);
-        net_row.add_suffix(&net_join);
-        let facts = group_of(&[clock_row.upcast_ref(), net_row.upcast_ref()]);
+        ready.add_row(&net_row);
+        let facts = group_of(&[ready.upcast_ref(), clock_row.upcast_ref()]);
         let small = style::Note::new("bad", "");
         let welcome_go = button("go-next-symbolic", &t.t("common.continue"), true);
         welcome_go.set_halign(gtk4::Align::End);
         welcome_go.add_css_class("pin");
-        let foot = style::text(&t.t("welcome.footer"), &["dim-label"], true);
+        let foot = style::text(
+            &text(
+                t,
+                "welcome.footer.yet",
+                "Nothing on this computer has been changed yet.",
+            ),
+            &["dim-label"],
+            true,
+        );
         stack.add_named(
             &page_at(
                 t,
@@ -379,10 +395,10 @@ impl StartUi {
             hw_rows: RefCell::new(Vec::new()),
             hw_key: RefCell::new(String::new()),
             clock_row,
-            zone_btn: zone_btn.clone(),
             net_row,
             net_icon,
-            net_join: net_join.clone(),
+            ready: ready.clone(),
+            ready_chip,
             small,
             welcome_go: welcome_go.clone(),
             net_note,
@@ -419,11 +435,6 @@ impl StartUi {
         {
             let u = ui.clone();
             welcome_go.connect_clicked(move |_| {
-                u.welcomed.set(true);
-                u.open_network(false);
-            });
-            let u = ui.clone();
-            net_join.connect_clicked(move |_| {
                 u.welcomed.set(true);
                 u.open_network(false);
             });
@@ -567,14 +578,18 @@ impl StartUi {
         let (checks, pending) = start::checks(&w);
         let key = format!("{checks:?}{pending}");
         if *self.hw_key.borrow() != key {
-            for r in self.hw_rows.borrow_mut().drain(..) {
-                self.hw_list.remove(&r);
+            for (r, inside) in self.hw_rows.borrow_mut().drain(..) {
+                if inside {
+                    self.ready.remove(&r);
+                } else {
+                    self.hw_list.remove(&r);
+                }
             }
             let mut rows = self.hw_rows.borrow_mut();
             if pending {
                 let r = row(&t.t("hw.checking"), "view-refresh-symbolic", Tone::Grey);
                 self.hw_list.append(&r);
-                rows.push(r);
+                rows.push((r, false));
             }
             for c in &checks {
                 let k = format!("hw.item.{}", c.id);
@@ -587,7 +602,10 @@ impl StartUi {
                 };
                 let r = row(&name, icon, tone);
                 let mut sub = c.value.clone();
-                if c.status != "ok" {
+                let wrong = start::wrong(c);
+                // Details stay short: the advice only where something is
+                // wrong (no "security chip: none" lecture for everyone).
+                if wrong {
                     let advice = text(t, &format!("hw.note.{}", c.id), &c.advice);
                     if !advice.is_empty() {
                         if !sub.is_empty() {
@@ -597,10 +615,28 @@ impl StartUi {
                     }
                 }
                 r.set_subtitle(&glib::markup_escape_text(&sub));
-                self.hw_list.append(&r);
-                rows.push(r);
+                if wrong {
+                    self.hw_list.append(&r);
+                } else {
+                    self.ready.add_row(&r);
+                }
+                rows.push((r, !wrong));
             }
-            self.hw_list.set_visible(!rows.is_empty());
+            self.hw_list
+                .set_visible(rows.iter().any(|(_, inside)| !inside));
+            // Ready unless a check failed; the details are there either way.
+            let bad = checks.iter().any(|c| c.status == "bad");
+            self.ready.set_title(&if bad || pending {
+                text(t, "welcome.details.title", "About this computer")
+            } else {
+                text(t, "welcome.ready", "This computer is ready")
+            });
+            self.ready_chip.set_icon_name(Some(if bad || pending {
+                "computer-symbolic"
+            } else {
+                "emblem-ok-symbolic"
+            }));
+            (if bad || pending { Tone::Grey } else { Tone::Ok }).apply(&self.ready_chip);
             *self.hw_key.borrow_mut() = key;
         }
         // Too little memory (under 4 GB): nothing goes on.
@@ -618,31 +654,31 @@ impl StartUi {
             String::new()
         });
         self.welcome_go.set_sensitive(!small);
+        // The time zone as a city and its time: "Lisbon, 22:16".
         if let Some(c) = start::clock(&w) {
-            let now = wall(c.now as i64, c.zone.as_deref());
+            let time = at(c.now as i64, c.zone.as_deref())
+                .and_then(|d| d.format("%H:%M").ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let line = format!("{}, {time}", start::zone_city(c.zone.as_deref()));
             self.clock_row
                 .set_subtitle(&glib::markup_escape_text(&if c.synced {
-                    now
+                    line
                 } else {
-                    format!("{now} · {}", t.t("clock.unsure"))
+                    format!("{line} · {}", t.t("clock.unsure"))
                 }));
-            style::set_button_text(&self.zone_btn, &start::zone_name(c.zone.as_deref()));
         }
-        let (icon, value, can_join) = match start::net(&w) {
-            Net::Cable => ("network-wired-symbolic", t.t("hw.net.cable"), false),
+        let (icon, value) = match start::net(&w) {
+            Net::Cable => ("network-wired-symbolic", t.t("hw.net.cable")),
             Net::Wifi(_) => (
                 "network-wireless-symbolic",
                 format!("{} {}", t.t("hw.net.wifi"), t.t("hw.net.wifi.sub")),
-                false,
             ),
-            Net::Waiting => ("network-wired-symbolic", t.t("net.waiting_address"), false),
-            Net::None { wifi_present } => {
-                ("network-offline-symbolic", t.t("hw.net.none"), wifi_present)
-            }
+            Net::Waiting => ("network-wired-symbolic", t.t("net.waiting_address")),
+            Net::None { .. } => ("network-offline-symbolic", t.t("hw.net.none")),
         };
         self.net_row.set_subtitle(&glib::markup_escape_text(&value));
         self.net_icon.set_icon_name(Some(icon));
-        self.net_join.set_visible(can_join);
     }
 
     fn draw_network(&self) {
