@@ -94,6 +94,29 @@ pub fn net(w: &Value) -> Net {
     }
 }
 
+/// The address phones use to reach this computer (Settings > Network):
+/// alpd's server address for phones, else the computer's own address.
+pub fn phone_address(w: &Value) -> Option<String> {
+    [&w["phone"]["server_url"], &w["network"]["address"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The name of the Wi-Fi this computer is connected to, if any (also when
+/// a cable is plugged in too).
+pub fn wifi_name(w: &Value) -> Option<String> {
+    w["network"]["ports"]
+        .as_array()?
+        .iter()
+        .find(|p| p["kind"].as_str() == Some("wifi") && p["state"].as_str() == Some("connected"))
+        .and_then(|p| p["ssid"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// A Wi-Fi network from `wifi/networks`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WifiNet {
@@ -288,6 +311,23 @@ mod tests {
             zone_city(Some("America/Argentina/Buenos_Aires")),
             "Buenos Aires"
         );
+    }
+
+    #[test]
+    fn network_settings_show_the_phone_address_and_wifi() {
+        let w = json!({
+            "phone": {"server_url": "https://192.168.1.20"},
+            "network": {"address": "192.168.1.20", "ports": [
+                {"kind": "wired", "state": "connected"},
+                {"kind": "wifi", "state": "connected", "ssid": "Home-Fiber"}]}
+        });
+        assert_eq!(phone_address(&w).as_deref(), Some("https://192.168.1.20"));
+        assert_eq!(wifi_name(&w).as_deref(), Some("Home-Fiber"));
+        let w =
+            json!({"phone": {"server_url": ""}, "network": {"address": "10.0.0.5", "ports": []}});
+        assert_eq!(phone_address(&w).as_deref(), Some("10.0.0.5"));
+        assert_eq!(wifi_name(&w), None);
+        assert_eq!(phone_address(&json!({})), None);
     }
 
     #[test]

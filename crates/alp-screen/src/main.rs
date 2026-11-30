@@ -207,6 +207,9 @@ struct SettingsUi {
     /// Network: opens the Network page (welcome.rs).
     network_btn: gtk4::Button,
     network: adw::ActionRow,
+    /// The address phones use, and the Wi-Fi name (Settings > Network).
+    net_address: adw::ActionRow,
+    net_wifi: adw::ActionRow,
 }
 
 fn main() -> glib::ExitCode {
@@ -1129,6 +1132,25 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     network_btn.set_valign(gtk4::Align::Center);
     network.add_suffix(&network_btn);
     net_group.add(&network);
+    // What people look for here (UX review 0.2.86, P1 daily 3): the
+    // address phones use, and the Wi-Fi name when a cable is the main way.
+    let net_address = pages::row(
+        &crate::setup::text(texts, "set.net.address", "Address phones use"),
+        "",
+        "phone-symbolic",
+        Tone::Violet,
+    );
+    net_address.set_subtitle_selectable(true);
+    net_address.set_visible(false);
+    net_group.add(&net_address);
+    let net_wifi = pages::row(
+        &texts.t("hw.net.v.wifi"),
+        "",
+        "network-wireless-symbolic",
+        Tone::Blue,
+    );
+    net_wifi.set_visible(false);
+    net_group.add(&net_wifi);
     network_page.add(&net_group);
 
     // Advanced: install on this computer (only while running from a stick).
@@ -1322,6 +1344,8 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         install_btn,
         network_btn,
         network,
+        net_address,
+        net_wifi,
     };
     (b, ui)
 }
@@ -1336,6 +1360,17 @@ fn show_net(ui: &SettingsUi, t: &Texts, w: &Value) {
         Net::None { .. } => t.t("hw.net.none"),
     };
     ui.network.set_subtitle(&line);
+    let addr = start::phone_address(w).filter(|_| !matches!(start::net(w), Net::None { .. }));
+    ui.net_address.set_subtitle(&glib::markup_escape_text(
+        addr.as_deref().unwrap_or_default(),
+    ));
+    ui.net_address.set_visible(addr.is_some());
+    // The Wi-Fi name is in the line above when Wi-Fi is the way in.
+    let wifi = start::wifi_name(w).filter(|_| matches!(start::net(w), Net::Cable));
+    ui.net_wifi.set_subtitle(&glib::markup_escape_text(
+        wifi.as_deref().unwrap_or_default(),
+    ));
+    ui.net_wifi.set_visible(wifi.is_some());
 }
 
 /// One home tile: a coloured icon, a small label, a value, a note.

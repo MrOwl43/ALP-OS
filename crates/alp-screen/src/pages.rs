@@ -257,8 +257,14 @@ impl PowerUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = page();
         let g = adw::PreferencesGroup::new();
+        // Titles say what happens, the buttons act; no title repeats its
+        // button (UX review 0.2.86, P1 daily 3).
         let restart = row(
-            &ctx.t("set.power.restart"),
+            &crate::setup::text(
+                &ctx.texts,
+                "set.power.restart.title",
+                "Start the computer again",
+            ),
             &ctx.t("set.power.restart.d"),
             "system-reboot-symbolic",
             Tone::Blue,
@@ -267,7 +273,7 @@ impl PowerUi {
         restart_btn.set_valign(gtk4::Align::Center);
         restart.add_suffix(&restart_btn);
         let off = row(
-            &ctx.t("status.off"),
+            &crate::setup::text(&ctx.texts, "set.power.off.title", "Turn the computer off"),
             &ctx.t("set.off.d"),
             "system-shutdown-symbolic",
             Tone::Warn,
