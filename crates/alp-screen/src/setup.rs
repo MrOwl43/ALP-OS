@@ -104,6 +104,11 @@ pub struct SetupUi {
     protect_warn: gtk4::Box,
     protect_form: gtk4::Box,
     protect_go: gtk4::Button,
+    /// Back and Continue under the protect choice.
+    protect_nav: gtk4::Box,
+    /// Back from the protect step (main.rs): the place step when it is
+    /// part of this setup (`true`), else Network.
+    pub back: std::cell::RefCell<Option<Box<dyn Fn(bool)>>>,
     protect_slide: Rc<crate::dialogs::Slide>,
     // Archive being made.
     bar: gtk4::ProgressBar,
@@ -441,20 +446,24 @@ impl SetupUi {
             .selection_mode(gtk4::SelectionMode::None)
             .css_classes(["boxed-list"])
             .build();
+        // The trade-off in plain words, and the 15 words said here (UX
+        // review 0.2.86, P1 setup 6).
         choices.append(&choice(
             &protect_yes,
-            &t.t("protect.yes"),
-            &t.t("protect.yes.sub"),
-            Some(&t.t("protect.recommended")),
-        ));
-        choices.append(&choice(
-            &protect_no,
-            &t.t("protect.no"),
-            &t.t("protect.no.sub"),
+            &text(t, "protect.yes.title", "Yes, protect with a password (recommended)"),
+            &t.t("protect.yes.d"),
             None,
         ));
+        choices.append(&choice(&protect_no, &t.t("protect.no"), &t.t("protect.no.d"), None));
         let protect_go = main_button("go-next-symbolic", &t.t("common.continue"));
-        protect_go.set_halign(gtk4::Align::End);
+        let protect_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let protect_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        protect_nav.append(&protect_back);
+        protect_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        protect_nav.append(&protect_go);
         let protect_form = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(14))
@@ -495,11 +504,11 @@ impl SetupUi {
                 1,
                 ("system-lock-screen-symbolic", Tone::Blue),
                 &t.t("protect.title"),
-                &t.t("protect.sub"),
+                &t.t("protect.lead"),
                 &[
                     protect_form.upcast_ref(),
                     protect_warn.upcast_ref(),
-                    protect_go.upcast_ref(),
+                    protect_nav.upcast_ref(),
                 ],
                 560,
             ),
@@ -774,6 +783,8 @@ impl SetupUi {
             protect_warn: protect_warn.clone(),
             protect_form: protect_form.clone(),
             protect_go: protect_go.clone(),
+            protect_nav: protect_nav.clone(),
+            back: std::cell::RefCell::new(None),
             protect_slide: protect_slide.clone(),
             texts: texts.clone(),
             client,
@@ -829,7 +840,7 @@ impl SetupUi {
                     u.choose_encrypt(true);
                 } else {
                     u.protect_form.set_visible(false);
-                    u.protect_go.set_visible(false);
+                    u.protect_nav.set_visible(false);
                     u.protect_warn.set_visible(true);
                     u.protect_slide.rearm();
                 }
@@ -839,7 +850,16 @@ impl SetupUi {
                 u.protect_yes.set_active(true);
                 u.protect_warn.set_visible(false);
                 u.protect_form.set_visible(true);
-                u.protect_go.set_visible(true);
+                u.protect_nav.set_visible(true);
+            });
+            let u = ui.clone();
+            protect_back.connect_clicked(move |_| {
+                // Leaving the place step's choice open again.
+                u.kept_stick.set(false);
+                u.encrypt.set(None);
+                if let Some(f) = u.back.borrow().as_ref() {
+                    f(u.place.get());
+                }
             });
             let u = ui.clone();
             pw_none.connect_clicked(move |b| {
@@ -968,7 +988,7 @@ impl SetupUi {
         self.pw2.set_sensitive(true);
         self.protect_warn.set_visible(false);
         self.protect_form.set_visible(true);
-        self.protect_go.set_visible(true);
+        self.protect_nav.set_visible(true);
         self.stack.set_visible_child_name(PAGES[0]);
         self.pw1.grab_focus();
     }
