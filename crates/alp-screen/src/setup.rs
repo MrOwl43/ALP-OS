@@ -83,6 +83,10 @@ pub enum SetupMsg {
 /// Shows a page for a setup step (the Where page, wired in main.rs).
 pub type StepHook = Box<dyn Fn(&Step)>;
 
+/// Back from the protect step: `true` when the place step is part of this
+/// setup (wired in main.rs).
+pub type BackHook = Box<dyn Fn(bool)>;
+
 /// The pages this module adds to the stack.
 const PAGES: [&str; 8] = [
     "setup-password",
@@ -121,7 +125,7 @@ pub struct SetupUi {
     protect_nav: gtk4::Box,
     /// Back from the protect step (main.rs): the place step when it is
     /// part of this setup (`true`), else Network.
-    pub back: std::cell::RefCell<Option<Box<dyn Fn(bool)>>>,
+    pub back: std::cell::RefCell<Option<BackHook>>,
     protect_slide: Rc<crate::dialogs::Slide>,
     // Archive being made.
     bar: gtk4::ProgressBar,
