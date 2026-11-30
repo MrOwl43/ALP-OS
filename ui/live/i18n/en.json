@@ -90,6 +90,7 @@
  "common.close": "Close",
  "pair.box.title": "ALPArchive app",
  "pair.temporary": "Until the ALPArchive app is ready, the free photo app above works the temporary way below.",
+ "pair.temporary.screen": "Until the ALPArchive app is ready, connect with the free photo app: Other ways to connect.",
  "pair.qr.sub": "Scan it with the ALPArchive app. You approve the phone on this screen.",
  "pair.qr.alt": "Pairing code for the ALPArchive app",
  "pair.qr.left": "Valid for {m}:{s}",

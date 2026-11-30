@@ -234,10 +234,12 @@ fn main_button(icon: &str, s: &str) -> gtk4::Button {
     style::button(icon, s, &["suggested-action", "pill"])
 }
 
+/// "Set up later", "Done": in the pinned footer under the main button,
+/// never above it in the scrolling part.
 fn quiet_button(s: &str) -> gtk4::Button {
     gtk4::Button::builder()
         .label(s)
-        .css_classes(["flat", "pill"])
+        .css_classes(["flat", "pill", "pin"])
         .build()
 }
 
