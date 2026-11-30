@@ -49,8 +49,7 @@ pub fn checks(w: &Value) -> (Vec<Check>, bool) {
 /// the details.
 pub fn wrong(c: &Check) -> bool {
     c.status == "bad"
-        || (c.status == "warn"
-            && !matches!(c.id.as_str(), "tpm" | "security_chip" | "secure_boot"))
+        || (c.status == "warn" && !matches!(c.id.as_str(), "tpm" | "security_chip" | "secure_boot"))
 }
 
 /// Under 4 GB of memory: setup does not go on.
@@ -285,7 +284,10 @@ mod tests {
         assert_eq!(zone_name(Some("America/New_York")), "America/New York");
         assert_eq!(zone_city(None), "UTC");
         assert_eq!(zone_city(Some("Europe/Lisbon")), "Lisbon");
-        assert_eq!(zone_city(Some("America/Argentina/Buenos_Aires")), "Buenos Aires");
+        assert_eq!(
+            zone_city(Some("America/Argentina/Buenos_Aires")),
+            "Buenos Aires"
+        );
     }
 
     #[test]
