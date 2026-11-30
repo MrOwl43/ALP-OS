@@ -193,6 +193,8 @@
  "err.archive.size": "That size does not fit. Please pick another size.",
  "err.archive.exists": "This stick already has an archive.",
  "err.archive.not_open": "The archive is not open yet.",
+ "err.archive.pool_needs_encryption": "Erasing disks for the archive while running from the stick needs encryption. Nothing was changed. Choose encryption, or install ALP-OS on this computer first.",
+ "err.archive.not_ready": "ALPArchive is still checking this computer. Nothing was changed. Please try again in a moment.",
  "err.network.offline": "ALPArchive is not on your home network yet.",
  "err.immich.failed": "The gallery did not start. Please try again.",
  "err.chain.exists": "This computer already has a chain.",
