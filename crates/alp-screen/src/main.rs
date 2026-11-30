@@ -110,6 +110,8 @@ struct LockUi {
     sign_in: gtk4::Button,
     error: style::Note,
     tiles: LockTiles,
+    /// The live activity graphs (shown when chosen in Settings > Display).
+    activity: gtk4::Widget,
 }
 
 /// What the lock screen always shows (owner, 2026-11-25): temperature,
@@ -136,6 +138,8 @@ impl LockTiles {
             }
             None => self.temp.set("–", &texts.t("lock.temp.none"), false),
         }
+        // No value yet: no tile ("Not measured yet" says nothing).
+        self.temp.frame.set_visible(t.temperature_c.is_some());
         let free = if hidden("space") {
             hid.clone()
         } else {
@@ -169,6 +173,9 @@ impl LockTiles {
             (false, Some(w)) => self.backup.set(&w, "", false),
             (false, None) => self.backup.set("–", "", false),
         }
+        self.backup
+            .frame
+            .set_visible(hidden("backup") || t.last_upload.is_some());
     }
 }
 
@@ -257,19 +264,19 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
             false,
         ),
     };
-    let facts = gtk4::Grid::builder()
-        .column_spacing(style::px(16))
-        .row_spacing(style::px(16))
-        .column_homogeneous(true)
+    // The four facts in one calm row under the status, centred (0.2.7;
+    // UX review 0.2.86, P1 daily 1). A fact with no value yet is hidden.
+    let facts = gtk4::Box::builder()
+        .spacing(style::px(16))
+        .homogeneous(true)
         .css_classes(["lock-facts"])
-        .hexpand(true)
+        .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Start)
+        .margin_top(style::px(18))
         .build();
-    for (i, t) in [&tiles.temp, &tiles.disks, &tiles.phones, &tiles.backup]
-        .into_iter()
-        .enumerate()
-    {
-        facts.attach(&t.frame, (i % 2) as i32, (i / 2) as i32, 1, 1);
+    for t in [&tiles.temp, &tiles.disks, &tiles.phones, &tiles.backup] {
+        t.frame.set_width_request(style::px(250));
+        facts.append(&t.frame);
     }
     let middle = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -280,18 +287,15 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         .build();
     middle.append(&badge);
     middle.append(&status);
-    // The facts, and beside them the live network and disk activity.
+    middle.append(&facts);
+    // The live network and disk graphs: an advanced view, off unless
+    // turned on in Settings > Display ("Show live activity").
     let activity = activity::Activity::new(texts.clone());
-    activity.root.set_hexpand(true);
-    activity.root.set_valign(gtk4::Align::Start);
-    let info = gtk4::Box::builder()
-        .spacing(style::px(16))
-        .homogeneous(true)
-        .margin_top(style::px(18))
-        .build();
-    info.append(&facts);
-    info.append(&activity.root);
-    middle.append(&info);
+    activity.root.set_halign(gtk4::Align::Center);
+    activity.root.set_width_request(style::px(560));
+    activity.root.set_margin_top(style::px(16));
+    activity.root.set_visible(false);
+    middle.append(&activity.root);
     let middle = adw::Clamp::builder()
         .maximum_size(style::px(1180))
         .tightening_threshold(style::px(1180))
@@ -363,6 +367,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         sign_in,
         error,
         tiles,
+        activity: activity.root.clone().upcast(),
     };
     (page, ui)
 }
@@ -986,6 +991,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.lock
                     .tiles
                     .show(&ui.texts, &model::home::Tiles::from_state(&w));
+                ui.lock.activity.set_visible(ui.local.get().activity);
                 let (icon, tone) = if s.level.needs_user() {
                     level_look(s.level)
                 } else {
