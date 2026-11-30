@@ -203,6 +203,10 @@ pub const WARN_BITLOCKER: &str = "bitlocker";
 pub const WARN_WINDOWS: &str = "windows";
 /// An ALPArchive folder (an archive of another stick, or an old one).
 pub const WARN_ALPARCHIVE: &str = "alparchive_folder";
+/// An installed ALPArchive's archive disk (a pool member: partition
+/// `alp-data`, or a filesystem labelled `alp-pool`): its photos are lost
+/// for good (review of the unencrypted pool, ADR 0029).
+pub const WARN_ALP_POOL: &str = "alp_pool";
 /// A Linux system (root, /usr or swap partition) or another installed
 /// operating system: the disk may start a computer (review R3).
 pub const WARN_SYSTEM: &str = "system";
@@ -240,6 +244,9 @@ pub fn warnings(
         }
         if p.fs_type.eq_ignore_ascii_case("BitLocker") {
             add(WARN_BITLOCKER);
+        }
+        if archive::pool_member(p) {
+            add(WARN_ALP_POOL);
         }
     }
     w
@@ -584,6 +591,7 @@ mod tests {
             fs_type: "exfat".into(),
             fs_uuid: String::new(),
             label: String::new(),
+            part_label: String::new(),
             size_bytes: 1 << 30,
             read_only: false,
         }
@@ -665,6 +673,16 @@ mod tests {
             vec![WARN_WINDOWS, WARN_BITLOCKER, WARN_ALPARCHIVE]
         );
         assert!(warnings(&[&plain]).is_empty());
+        // An installed ALPArchive's archive disk: named before the slide.
+        let mut member = part("sdb5", "m", true);
+        member.part_label = "alp-data".into();
+        let member = (member, refused(archive::CODE_FORMAT));
+        assert_eq!(warnings(&[&member]), vec![WARN_ALP_POOL]);
+        let mut pool = part("sdb6", "q", true);
+        pool.fs_type = "btrfs".into();
+        pool.label = "alp-pool".into();
+        let pool = (pool, refused(archive::CODE_FORMAT));
+        assert_eq!(warnings(&[&pool]), vec![WARN_ALP_POOL]);
     }
 
     #[test]

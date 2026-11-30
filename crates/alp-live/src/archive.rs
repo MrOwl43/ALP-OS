@@ -216,6 +216,9 @@ pub struct Part {
     pub fs_type: String,
     pub fs_uuid: String,
     pub label: String,
+    /// GPT partition name (`alp-data` on an installed ALPArchive's archive
+    /// disk); empty without one.
+    pub part_label: String,
     pub size_bytes: u64,
     /// The disk itself is write-protected (switch or device), found before
     /// ALP-OS made it read-only.
@@ -577,6 +580,11 @@ pub fn partitions() -> Vec<Part> {
                 fs_type: udev(&devno, "ID_FS_TYPE"),
                 fs_uuid,
                 label: udev(&devno, "ID_FS_LABEL"),
+                part_label: if whole {
+                    String::new()
+                } else {
+                    udev(&devno, "ID_PART_ENTRY_NAME")
+                },
                 size_bytes: read(&node.join("size")).parse::<u64>().unwrap_or(0) * 512,
                 read_only,
                 name,
@@ -3085,6 +3093,14 @@ fn repair_marker(p: &Part) -> std::path::PathBuf {
 /// an unknown or unusable format, an unreadable or unrepairable volume.
 const PREPARABLE: [&str; 4] = [CODE_FAT32, CODE_FORMAT, CODE_UNREADABLE, CODE_REPAIR];
 
+/// A member of an installed ALPArchive's pool (partition `alp-data`, or
+/// LUKS2 or Btrfs labelled `alp-pool`): an archive that opens again on an
+/// installed system, never erased by "Prepare this disk" (review of the
+/// unencrypted pool, ADR 0029).
+pub fn pool_member(p: &Part) -> bool {
+    p.part_label == "alp-data" || p.label == alp_storage::pool::LABEL
+}
+
 /// May this disk be erased and formatted as exFAT ("Prepare this disk",
 /// ADR 0014)? `entries`: every candidate of one disk. Only an external disk
 /// (never the stick: it is never a candidate), not write-protected, with no
@@ -3095,6 +3111,7 @@ pub fn preparable(entries: &[&(Part, Result<Probe, Refusal>)]) -> bool {
         && entries.iter().all(|(p, v)| {
             p.external
                 && !p.read_only
+                && !pool_member(p)
                 && !OS_TYPES.contains(&p.type_uuid.as_str())
                 && matches!(v, Err(r) if PREPARABLE.contains(&r.code))
         })
@@ -3143,7 +3160,7 @@ pub fn prepare_decision(
     }
     if !preparable(entries) {
         return Err(PrepareRefusal::Refused(
-            "This disk cannot be prepared here: only an external disk with nothing usable on it (no operating system, no ALPArchive folder, not write-protected) can be erased.".into(),
+            "This disk cannot be prepared here: only an external disk with nothing usable on it (no operating system, no ALPArchive folder or archive disk, not write-protected) can be erased.".into(),
         ));
     }
     Ok(())
@@ -3584,6 +3601,7 @@ mod tests {
             fs_type: fs_type.into(),
             fs_uuid: "f".into(),
             label: "Backup".into(),
+            part_label: String::new(),
             size_bytes: 500_000_000_000,
             read_only: false,
         }
@@ -4099,6 +4117,15 @@ mod tests {
         assert!(!preparable(&[]));
         // The repair that did not work makes a volume preparable.
         assert!(preparable(&[&entry("sdb1", "exfat", no(CODE_REPAIR))]));
+        // An installed ALPArchive's archive disk (encrypted or not):
+        // never erased here, whatever its contents read as.
+        let mut member = unknown.clone();
+        member.0.part_label = "alp-data".into();
+        assert!(!preparable(&[&member]));
+        let mut plain_pool = unknown.clone();
+        plain_pool.0.fs_type = "btrfs".into();
+        plain_pool.0.label = "alp-pool".into();
+        assert!(!preparable(&[&plain_pool]));
     }
 
     #[test]
