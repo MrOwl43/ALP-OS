@@ -35,6 +35,9 @@ use crate::style::{self, Tone};
 /// How long the password for Advanced holds.
 const GATE: Duration = Duration::from_secs(10 * 60);
 
+/// Quiet retries (one a second) while the terminal's server starts.
+const TERM_TRIES: u32 = 8;
+
 struct ResetRun {
     bar: gtk4::ProgressBar,
     line: gtk4::Label,
@@ -340,7 +343,6 @@ impl AdvancedUi {
         });
         session.connect_download_started(|_, d| d.cancel());
         view.update_property(&[gtk4::accessible::Property::Label(&ctx.t("set.term"))]);
-        view.load_uri(url);
 
         let holder = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -351,7 +353,43 @@ impl AdvancedUi {
         note.root.set_margin_end(style::px(20));
         note.root.set_margin_bottom(style::px(8));
         holder.append(&note.root);
+        // The terminal's server can take a moment to start: never WebKit's
+        // "Could not connect" page, our line and a few quiet retries.
+        let wait = style::text(&ctx.t("term.starting"), &["lead"], true);
+        wait.set_margin_top(style::px(40));
+        wait.set_visible(false);
+        holder.append(&wait);
         holder.append(&view);
+        {
+            let tries = Rc::new(Cell::new(0u32));
+            let (w, t, u) = (wait.clone(), tries.clone(), url.to_string());
+            let fail_text = ctx.t("term.fail");
+            view.connect_load_failed(move |v, _, _, e| {
+                if e.matches(webkit6::NetworkError::Cancelled) {
+                    return false;
+                }
+                t.set(t.get() + 1);
+                v.set_visible(false);
+                w.set_visible(true);
+                if t.get() > TERM_TRIES {
+                    w.set_label(&fail_text);
+                    return true;
+                }
+                let (v, u) = (v.clone(), u.clone());
+                glib::timeout_add_local_once(Duration::from_secs(1), move || {
+                    v.load_uri(&u);
+                });
+                true
+            });
+            let w = wait.clone();
+            view.connect_load_changed(move |v, ev| {
+                if ev == webkit6::LoadEvent::Committed {
+                    w.set_visible(false);
+                    v.set_visible(true);
+                }
+            });
+        }
+        view.load_uri(url);
         let m = self.clone();
         let page = dialogs::sub_window(
             ctx,
@@ -411,8 +449,18 @@ impl AdvancedUi {
     fn reset_danger(self: &Rc<Self>, pw: Rc<Zeroizing<String>>, step: usize) {
         let ctx = &self.ctx;
         let place = self.place.borrow().clone();
+        // Never say "encrypted" or "recovery key" for open files (owner
+        // 2026-11-29, ADR 0029).
+        let locked = alp_screen::model::setup::locked_files(&self.state.borrow());
         let lose = vec![
-            ctx.fill("reset.lose.archive", &[("name", &place)]),
+            ctx.fill(
+                if locked {
+                    "reset.lose.archive"
+                } else {
+                    "reset.lose.archive.open"
+                },
+                &[("name", &place)],
+            ),
             ctx.t("reset.lose.index"),
         ];
         let keep = vec![
@@ -448,7 +496,11 @@ impl AdvancedUi {
                 lead: ctx.t("reset.2.lead"),
                 lose: vec![],
                 keep,
-                warn: Some(ctx.t("reset.2.warn")),
+                warn: Some(ctx.t(if locked {
+                    "reset.2.warn"
+                } else {
+                    "reset.2.warn.open"
+                })),
                 confirm: Confirm::Button(ctx.t("danger.continue")),
                 working: None,
                 on_cancel: cancel,
