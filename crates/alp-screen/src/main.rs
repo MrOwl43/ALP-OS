@@ -527,6 +527,15 @@ fn build(app: &adw::Application) {
         // Back from the install choice in the setup: the Network step.
         let st = start.clone();
         *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_network()));
+        // Back from the protect step: the place step, or Network.
+        let (st, i) = (start.clone(), inst.clone());
+        *ui.setup.back.borrow_mut() = Some(Box::new(move |place| {
+            if place {
+                i.open_setup();
+            } else {
+                st.back_to_network();
+            }
+        }));
         let st = start.clone();
         ui.set
             .network_btn
