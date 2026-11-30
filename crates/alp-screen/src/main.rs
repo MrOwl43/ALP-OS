@@ -905,6 +905,7 @@ fn handle(ui: &Ui, m: Msg) {
             }
             let step = model::setup::step_with(&w, ui.setup.kept_stick());
             ui.where_.note_state(&w);
+            ui.setup.note_state(&w);
             let early = matches!(
                 step,
                 Some(model::setup::Step::Place | model::setup::Step::Password)
