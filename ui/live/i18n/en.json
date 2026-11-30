@@ -854,6 +854,7 @@
  "fmt.warn.bitlocker": "BitLocker data. It is lost for good.",
  "fmt.warn.windows": "A system that can start a computer (for example Windows).",
  "fmt.warn.alparchive_folder": "An ALPArchive folder, perhaps another stick's archive.",
+ "fmt.warn.alp_pool": "An archive disk of an ALPArchive server. Every photo and video on it is lost for good.",
  "fmt.slide": "Slide to erase",
  "fmt.working": "Formatting...",
  "fmt.run.title": "Formatting {name}",
