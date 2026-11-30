@@ -82,6 +82,9 @@ impl DisplayUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
         page.set_vexpand(true);
+        // The screen first: resolution and scale (owner, 0.2.87).
+        let screen = ScreenRows::new(ctx);
+        page.add(&screen.group);
 
         // What a person who has not signed in may see.
         let lock_group = adw::PreferencesGroup::builder()
@@ -169,8 +172,6 @@ impl DisplayUi {
         pick.append(&gtk4::Label::new(Some(&ctx.t("bg.blue"))));
         bg.add_suffix(&pick);
         g.add(&bg);
-        let screen = ScreenRows::new(ctx);
-        page.add(&screen.group);
         page.add(&g);
 
         let ui = Rc::new(DisplayUi {

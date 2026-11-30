@@ -26,6 +26,8 @@ pub struct DiskUi {
     problem: style::Note,
     /// "Set up" while there is no archive (wired in main.rs).
     pub resume: gtk4::Button,
+    /// "Check disk" and "Safely remove" (the Disks page; wired in main.rs).
+    pub disks_btn: gtk4::Button,
     bar: gtk4::ProgressBar,
     used: gtk4::Label,
     space_group: adw::PreferencesGroup,
@@ -77,12 +79,36 @@ impl DiskUi {
         page.add(&enc_group);
         enc_btn.connect_clicked(move |_| account.start_encrypt());
 
+        // The disk's own actions (UX review 0.2.86, P1 daily 3): alpd's
+        // `disks/check` and `disks/eject`, on the Disks page.
+        let act_row = crate::icon_row(
+            &crate::setup::text(&ctx.texts, "disk.actions", "Check disk or safely remove"),
+            "drive-removable-media-symbolic",
+            Tone::Blue,
+        );
+        act_row.set_subtitle(&crate::setup::text(
+            &ctx.texts,
+            "disk.actions.d",
+            "Check the disk's health, or make it safe to unplug.",
+        ));
+        let disks_btn = style::button(
+            "go-next-symbolic",
+            &crate::setup::text(&ctx.texts, "disk.actions.go", "Open"),
+            &[],
+        );
+        disks_btn.set_valign(gtk4::Align::Center);
+        act_row.add_suffix(&disks_btn);
+        let act_group = adw::PreferencesGroup::new();
+        act_group.add(&act_row);
+        page.add(&act_group);
+
         Rc::new(DiskUi {
             ctx: ctx.clone(),
             page,
             place,
             problem,
             resume,
+            disks_btn,
             bar,
             used,
             space_group,

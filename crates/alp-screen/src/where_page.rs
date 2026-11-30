@@ -172,7 +172,7 @@ impl WhereUi {
                     later_note.root.upcast_ref(),
                     pool_box.upcast_ref(),
                 ],
-                720,
+                crate::style::SETUP_W,
             ),
             Some(PAGE),
         );

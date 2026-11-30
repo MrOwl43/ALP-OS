@@ -74,6 +74,11 @@ fn esc(s: &str) -> String {
 }
 
 impl AdvancedUi {
+    /// The Disks page (Check, Eject), also from Settings > Backup disk.
+    pub fn open_disks(self: &Rc<Self>) {
+        self.disks.open(None);
+    }
+
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
         page.set_vexpand(true);

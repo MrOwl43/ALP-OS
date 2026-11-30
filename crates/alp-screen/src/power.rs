@@ -97,7 +97,7 @@ impl PowerUi {
                 note.root.upcast_ref(),
                 buttons.upcast_ref(),
             ],
-            560,
+            crate::style::SETUP_W,
         ));
         stack.add_named(&page, Some(PAGE));
         let ui = Rc::new(PowerUi {
