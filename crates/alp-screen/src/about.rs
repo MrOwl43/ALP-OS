@@ -273,7 +273,7 @@ pub fn update_view(w: &Value, t: &Texts) -> Option<UpdateView> {
     let v = text(&n["version"]).unwrap_or_default();
     Some(match n["state"].as_str() {
         Some("available") => UpdateView {
-            text: t.fill("upd.available", &[("v", &v)]),
+            text: t.fill("upd.ready", &[("v", &v)]),
             action: Some((UpdateAction::Install, t.fill("upd.install", &[("v", &v)]))),
             busy: false,
         },
@@ -287,12 +287,19 @@ pub fn update_view(w: &Value, t: &Texts) -> Option<UpdateView> {
             action: check(),
             busy: false,
         },
+        // Plain words with the version (UX review 0.2.86, P1 daily 3):
+        // "You have the latest version (0.2.86)."
         _ => UpdateView {
-            text: t.t(if u["checked"].as_bool() == Some(true) {
-                "upd.none"
-            } else {
-                "upd.ask"
-            }),
+            text: {
+                let now = text(&u["current"]).unwrap_or_default();
+                let key = match (u["checked"].as_bool() == Some(true), now.is_empty()) {
+                    (true, false) => "upd.latest",
+                    (true, true) => "upd.none",
+                    (false, false) => "upd.ask.short",
+                    (false, true) => "upd.ask",
+                };
+                t.fill(key, &[("v", &now)])
+            },
             action: check(),
             busy: false,
         },
@@ -372,10 +379,24 @@ mod tests {
         assert_eq!(v.text, t.t("upd.ask"));
         w["update"]["checked"] = json!(true);
         assert_eq!(update_view(&w, &t).unwrap().text, t.t("upd.none"));
+        // With the version alpd runs: plain words with the number.
+        w["update"]["current"] = json!("0.2.86");
+        assert_eq!(
+            update_view(&w, &t).unwrap().text,
+            "You have the latest version (0.2.86)."
+        );
+        w["update"]["checked"] = json!(false);
+        assert!(
+            update_view(&w, &t)
+                .unwrap()
+                .text
+                .starts_with("You have version 0.2.86.")
+        );
+        w["update"]["checked"] = json!(true);
         w["update"]["newer"] = json!({"state": "available", "version": "0.2.90"});
         let v = update_view(&w, &t).unwrap();
         assert_eq!(v.action.as_ref().unwrap().0, UpdateAction::Install);
-        assert!(v.text.contains("0.2.90"));
+        assert!(v.text.starts_with("Version 0.2.90 is ready"));
         w["update"]["job"] = json!({"state": "running", "percent": 40});
         let v = update_view(&w, &t).unwrap();
         assert!(v.busy && v.action.is_none() && v.text.contains("40%"));

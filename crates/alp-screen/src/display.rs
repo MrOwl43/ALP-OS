@@ -130,7 +130,7 @@ impl DisplayUi {
             ))
             .build();
         activity.add_prefix(&style::chip(
-            "utilities-system-monitor-symbolic",
+            "network-transmit-receive-symbolic",
             Tone::Blue,
             20,
         ));
