@@ -76,6 +76,16 @@ runuser -u alp-kiosk -- env HOME=/run/alp-kiosk XDG_RUNTIME_DIR=/run/alp-kiosk \
     timeout 60 /usr/lib/alp/alp-screen 2>/dev/null | grep '^MIN-WIDTH ' | sed s/^/SCREEN-/
 EOF
 )
+# Every icon the screen names must exist in the image's icon themes (owner
+# report 0.2.86: some icons showed GTK's "missing image" picture).
+icons=$(grep -rhoE '"[a-z0-9-]+-symbolic"' "$here/../../crates/alp-screen/src" | tr -d '"' | sort -u | tr '\n' ' ')
+iconcheck=$(base64 -w0 <<EOF
+for i in $icons; do
+    find /usr/share/icons -name "\$i.svg" -o -name "\$i.png" 2>/dev/null | grep -q . || echo "ICON-MISSING=\$i"
+done
+echo ICON-CHECK=done
+EOF
+)
 # The probe waits so the screen had time to start (and to crash, if it does).
 probe="/bin/sleep 30
 -/usr/bin/sh -c 'systemctl is-active alp-screen.service | sed s/^/SCREEN-ACTIVE=/'
@@ -83,6 +93,7 @@ probe="/bin/sleep 30
 -/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -o place.:.[a-z]* | grep -v null | sed s/^/PLACE=/'
 -/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -q temperature_c && echo TEMP-KEY=yes || echo TEMP-KEY=no'
 -/usr/bin/sh -c 'echo $measure | base64 -d | /bin/sh'
+-/usr/bin/sh -c 'echo $iconcheck | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'echo $first | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'journalctl -b -u alp-screen.service -o cat --no-pager | tail -15 | sed s/^/SCREEN-LOG=/'
 -/usr/bin/sh -c 'journalctl -b _UID=988 -o cat --no-pager | tail -25 | sed s/^/SCREEN-USER-LOG=/'
@@ -110,6 +121,13 @@ expect "first start: the hardware check is in the state" '^HW-CHECKS=yes'
 expect "a console password can be set" '^PW-SETUP=200'
 expect "after the password: the install disk list needs a signed-in screen" '^INSTALL-AFTER=.*console\.locked'
 expect "after the password: the stick is kept (place done)" '^PLACE-AFTER=place.:.done'
+if grep -q '^ICON-CHECK=done' <<<"$out" && ! grep -q '^ICON-MISSING=' <<<"$out"; then
+    echo "ok:   every icon the screen uses is in the image"
+else
+    echo "FAIL: icons missing from the image (or not checked):" >&2
+    grep '^ICON-MISSING=' <<<"$out" | tr -d '\r' >&2 || true
+    fail=1
+fi
 widths=$(grep -E '^SCREEN-MIN-WIDTH ' <<<"$out" | tr -d '\r' || true)
 window=$(awk '$2 == "window" {print $3}' <<<"$widths")
 if [[ $window =~ ^[0-9]+$ ]] && (( window <= 1280 )); then
