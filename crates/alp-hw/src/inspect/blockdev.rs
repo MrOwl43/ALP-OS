@@ -582,6 +582,8 @@ fn is_group_fstype(f: &str) -> bool {
 pub struct Limits {
     pub system_and_data_bytes: u64,
     pub system_bytes: u64,
+    /// An archive disk must be bigger than this (owner 2026-11-29: "above
+    /// 2 GB").
     pub data_bytes: u64,
 }
 
@@ -801,7 +803,8 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     if internal && d.size_bytes >= lim.system_bytes {
         roles.push(Role::System);
     }
-    if d.size_bytes >= lim.data_bytes {
+    // Owner 2026-11-29: an archive disk must be *above* the minimum.
+    if d.size_bytes > lim.data_bytes {
         roles.push(Role::Data);
     }
     if roles.is_empty() {
@@ -1148,6 +1151,22 @@ mod tests {
         );
         // Internal 40 GB: a system disk next to data disks, not a single disk.
         assert_eq!(usable(&l, "sdg").0, vec![Role::System, Role::Data]);
+    }
+
+    #[test]
+    fn an_archive_disk_must_be_above_the_minimum() {
+        // sdf (USB, 16 GB): exactly the minimum is not enough (owner
+        // 2026-11-29: "above 2 GB"), one byte less of minimum is.
+        let at = |data_bytes: u64| {
+            let mut c = ctx(Some("sdz"));
+            c.limits.data_bytes = data_bytes;
+            discover(fixture("others"), &c).expect("fixture parses")
+        };
+        assert!(matches!(
+            reason_of(&at(16 * GB), "sdf"),
+            Reason::TooSmall { .. }
+        ));
+        assert_eq!(usable(&at(16 * GB - 1), "sdf").0, vec![Role::Data]);
     }
 
     #[test]
