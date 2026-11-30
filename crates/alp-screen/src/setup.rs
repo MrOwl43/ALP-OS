@@ -248,6 +248,43 @@ fn quiet_button(s: &str) -> gtk4::Button {
         .build()
 }
 
+/// One line of a live tick list: a grey dot until the rule is met, then a
+/// green tick.
+#[derive(Clone)]
+struct Tick {
+    root: gtk4::Box,
+    icon: gtk4::Image,
+}
+
+impl Tick {
+    fn new(s: &str) -> Self {
+        let root = gtk4::Box::builder()
+            .spacing(style::px(8))
+            .css_classes(["tick"])
+            .build();
+        let icon = style::icon("radio-symbolic", 16);
+        icon.add_css_class("dim-label");
+        root.append(&icon);
+        root.append(&style::text(s, &["dim-label"], false));
+        Tick { root, icon }
+    }
+
+    fn set(&self, met: bool) {
+        self.icon.set_icon_name(Some(if met {
+            "emblem-ok-symbolic"
+        } else {
+            "radio-symbolic"
+        }));
+        if met {
+            self.icon.remove_css_class("dim-label");
+            self.icon.add_css_class("success");
+        } else {
+            self.icon.remove_css_class("success");
+            self.icon.add_css_class("dim-label");
+        }
+    }
+}
+
 fn error_text(t: &Texts, e: &ApiError) -> String {
     t.err(&e.key, &e.message)
 }
@@ -393,9 +430,33 @@ impl SetupUi {
             .hexpand(true)
             .build();
         let pw_go = main_button("emblem-ok-symbolic", &t.t("pw.set"));
-        let pw_note = style::Note::new("", &t.t("pw.hint.rules"));
-        let pw_foot = style::Note::new("", &t.t("pw.foot"));
-        pw_foot.kind("pencil");
+        // Errors and "working" only; the rules are the live ticks below.
+        let pw_note = style::Note::new("", "");
+        // The rules as a live tick list under the fields (UX review 0.2.86,
+        // P1 setup 7): nothing is sent, only the two fields are compared.
+        let pw_len = Tick::new(&text(t, "pw.tick.length", "At least 8 characters"));
+        let pw_same = Tick::new(&text(t, "pw.tick.match", "Both match"));
+        let ticks = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(6))
+            .build();
+        ticks.append(&pw_len.root);
+        ticks.append(&pw_same.root);
+        {
+            let (a, b) = (pw1.clone(), pw2.clone());
+            let (len, same) = (pw_len.clone(), pw_same.clone());
+            let check = Rc::new(move || {
+                let (x, y) = (
+                    Zeroizing::new(a.text().to_string()),
+                    Zeroizing::new(b.text().to_string()),
+                );
+                len.set(x.chars().count() >= 8);
+                same.set(!x.is_empty() && x == y);
+            });
+            let c = check.clone();
+            pw1.connect_changed(move |_| c());
+            pw2.connect_changed(move |_| check());
+        }
         let pw_plain = style::Note::new(
             "warn",
             &format!("{} {}", t.t("pw.plain.sub"), t.t("pw.plain.warning")),
@@ -409,15 +470,19 @@ impl SetupUi {
                 1,
                 ("dialog-password-symbolic", Tone::Blue),
                 &t.t("pw.title"),
-                &t.t("pw.sub"),
+                &text(
+                    t,
+                    "pw.lead",
+                    "You type it to sign in. Write it down and keep it somewhere safe.",
+                ),
                 &[
                     pw_plain.root.upcast_ref(),
                     style::field(&t.t("pw.label"), &pw1).upcast_ref(),
                     style::field(&t.t("pw.again"), &pw2).upcast_ref(),
+                    ticks.upcast_ref(),
                     pw_note.root.upcast_ref(),
                     pw_go.upcast_ref(),
                     pw_none.upcast_ref(),
-                    pw_foot.root.upcast_ref(),
                 ],
                 560,
             ),
@@ -450,11 +515,20 @@ impl SetupUi {
         // review 0.2.86, P1 setup 6).
         choices.append(&choice(
             &protect_yes,
-            &text(t, "protect.yes.title", "Yes, protect with a password (recommended)"),
+            &text(
+                t,
+                "protect.yes.title",
+                "Yes, protect with a password (recommended)",
+            ),
             &t.t("protect.yes.d"),
             None,
         ));
-        choices.append(&choice(&protect_no, &t.t("protect.no"), &t.t("protect.no.d"), None));
+        choices.append(&choice(
+            &protect_no,
+            &t.t("protect.no"),
+            &t.t("protect.no.d"),
+            None,
+        ));
         let protect_go = main_button("go-next-symbolic", &t.t("common.continue"));
         let protect_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
         let protect_nav = gtk4::Box::builder()
