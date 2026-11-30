@@ -560,7 +560,7 @@ impl DisksUi {
         let cancel = gtk4::Button::builder()
             .label(ctx.t("common.cancel"))
             .css_classes(["flat", "pill"])
-            .halign(gtk4::Align::Center)
+            .halign(gtk4::Align::Start)
             .build();
         let hero = style::hero("drive-harddisk-symbolic", Tone::Blue);
         let title = style::text(
@@ -580,7 +580,14 @@ impl DisksUi {
             &["caption", "dim-label"],
             false,
         ));
-        let page = style::scroll(&style::panel(
+        // Cancel and Continue stay in view when the technical details
+        // open on a 720 px screen.
+        go.set_halign(gtk4::Align::End);
+        go.set_hexpand(true);
+        let foot = gtk4::Box::builder().spacing(style::px(12)).build();
+        foot.append(&cancel);
+        foot.append(&go);
+        let page = style::panel_pinned(
             &[
                 hero.upcast_ref(),
                 title.upcast_ref(),
@@ -589,11 +596,10 @@ impl DisksUi {
                 fs_box.upcast_ref(),
                 more.upcast_ref(),
                 note.root.upcast_ref(),
-                go.upcast_ref(),
-                cancel.upcast_ref(),
             ],
+            foot.upcast_ref(),
             620,
-        ));
+        );
         ctx.show_page("format", &page);
         entry.grab_focus();
         {
