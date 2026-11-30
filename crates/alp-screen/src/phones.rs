@@ -42,6 +42,28 @@ impl PhonesUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
         page.set_vexpand(true);
+        // On top: "Add a phone" as the main blue button, with what the
+        // phone needs (the free photo app, the same home network; UX
+        // review 0.2.86, P1 setup 10 and daily 4).
+        let connect_phone = style::button(
+            "list-add-symbolic",
+            &crate::setup::text(&ctx.texts, "set.addphone.go", "Add a phone"),
+            &["suggested-action", "row-main"],
+        );
+        connect_phone.set_valign(gtk4::Align::Center);
+        let add = crate::icon_row(
+            &crate::setup::text(&ctx.texts, "set.addphone.title", "What a phone needs"),
+            "phone-symbolic",
+            Tone::Violet,
+        );
+        add.set_subtitle(&glib::markup_escape_text(&crate::setup::app_note(
+            &ctx.texts,
+        )));
+        add.add_suffix(&connect_phone);
+        let top = adw::PreferencesGroup::new();
+        top.add(&add);
+        page.add(&top);
+
         let list = adw::PreferencesGroup::new();
         let empty = crate::icon_row(&ctx.t("dev.none"), "phone-symbolic", Tone::Violet);
         list.add(&empty);
@@ -52,15 +74,8 @@ impl PhonesUi {
             .subtitle(ctx.t("set.strict.d"))
             .build();
         strict.add_prefix(&style::chip("security-high-symbolic", Tone::Ok, 20));
-        let connect_phone = style::button("list-add-symbolic", &ctx.t("set.open"), &[]);
-        connect_phone.set_valign(gtk4::Align::Center);
-        style::name(&connect_phone, &ctx.t("set.addphone"));
-        let add = crate::icon_row(&ctx.t("set.addphone"), "list-add-symbolic", Tone::Violet);
-        add.set_subtitle(&ctx.t("set.addphone.d"));
-        add.add_suffix(&connect_phone);
         let more = adw::PreferencesGroup::new();
         more.add(&strict);
-        more.add(&add);
         page.add(&more);
 
         let ui = Rc::new(PhonesUi {
@@ -150,11 +165,12 @@ impl PhonesUi {
         row: &adw::ActionRow,
         call: impl Fn(&Ctx, Box<dyn FnOnce(Result<Value, alp_screen::api::ApiError>)>) + 'static,
     ) {
-        let b = style::button(
-            "user-trash-symbolic",
-            &self.ctx.t("set.dev.disconnect"),
-            &[],
-        );
+        // Quiet: plain text, red on hover; the password dialog asks
+        // before anything is removed (UX review 0.2.86, P1 daily 4).
+        let b = gtk4::Button::builder()
+            .label(self.ctx.t("set.dev.disconnect"))
+            .css_classes(["flat", "quiet-remove"])
+            .build();
         b.set_valign(gtk4::Align::Center);
         style::name(
             &b,
