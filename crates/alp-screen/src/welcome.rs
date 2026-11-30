@@ -718,6 +718,7 @@ impl StartUi {
         self.pw_remember.set_visible(!open);
         self.pw.set_text("");
         self.pw_box.set_visible(true);
+        style::reveal(&self.pw_box);
         if !open {
             self.pw.grab_focus();
         }
