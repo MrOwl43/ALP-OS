@@ -120,17 +120,23 @@ impl PairUi {
             .build();
         let qr_note = label("", &["error"]);
         let back = style::button("go-previous-symbolic", &t("common.back"), &["pill"]);
-        back.set_halign(gtk4::Align::Center);
+        back.set_halign(gtk4::Align::Start);
         // The free photo app's way (0.2.7 "Other ways to connect").
         let others = style::button("phone-symbolic", &t("phone.others"), &["pill"]);
-        others.set_halign(gtk4::Align::Center);
+        others.set_halign(gtk4::Align::End);
+        others.set_hexpand(true);
         let qr_frame = gtk4::Box::builder()
             .css_classes(["paper", "qr"])
             .halign(gtk4::Align::Center)
             .build();
         qr_frame.append(&qr);
         qr.update_property(&[gtk4::accessible::Property::Label(&t("pair.qr.alt"))]);
-        let qr_page = style::scroll(&style::panel(
+        // Back and the other way stay in view under the code (a 768 px
+        // screen cut them off).
+        let qr_foot = gtk4::Box::builder().spacing(style::px(12)).build();
+        qr_foot.append(&back);
+        qr_foot.append(&others);
+        let qr_page = style::panel_pinned(
             &[
                 style::hero("phone-symbolic", Tone::Violet).upcast_ref(),
                 label(&t("phone.title"), &["title-1"]).upcast_ref(),
@@ -139,12 +145,11 @@ impl PairUi {
                 left.upcast_ref(),
                 again.upcast_ref(),
                 qr_note.upcast_ref(),
-                label(&t("pair.temporary"), &["dim-label"]).upcast_ref(),
-                others.upcast_ref(),
-                back.upcast_ref(),
+                label(&t("pair.temporary.screen"), &["dim-label"]).upcast_ref(),
             ],
+            qr_foot.upcast_ref(),
             560,
-        ));
+        );
         stack.add_named(&qr_page, Some("pair-qr"));
         let im = ImmichPage::new(&texts, stack);
 
@@ -285,12 +290,9 @@ impl PairUi {
         self.call(move |c| PairMsg::Answered(c.post(path, &json!({ "id": id }))));
     }
 
+    /// The catalog's text, else alpd's words; never a raw key.
     fn err(&self, e: ApiError) -> String {
-        if e.message.is_empty() {
-            self.texts.t(&e.key)
-        } else {
-            e.message
-        }
+        self.texts.err(&e.key, &e.message)
     }
 
     pub fn handle(self: &Rc<Self>, m: PairMsg) {
@@ -525,6 +527,8 @@ struct ImmichPage {
     back: gtk4::Button,
     have: gtk4::Button,
     cert_next: gtk4::Button,
+    /// The last stage: back to where the phone setup was opened.
+    done: gtk4::Button,
     cert_cells: Cells,
     cert_qr: gtk4::DrawingArea,
     cert_url: gtk4::Label,
@@ -610,8 +614,7 @@ impl ImmichPage {
             &t("phone.app.have"),
             &["pill", "suggested-action"],
         );
-        have.set_halign(gtk4::Align::Center);
-        app.append(&have);
+        have.set_halign(gtk4::Align::End);
         stages.add_named(&app, Some("app"));
 
         // 2. The certificate, once.
@@ -650,8 +653,7 @@ impl ImmichPage {
             &t("phone.cert.next"),
             &["pill", "suggested-action"],
         );
-        cert_next.set_halign(gtk4::Align::Center);
-        cert.append(&cert_next);
+        cert_next.set_halign(gtk4::Align::End);
         stages.add_named(&cert, Some("cert"));
 
         // 3. Connect: the address (QR or typed), then the sign-in.
@@ -721,27 +723,64 @@ impl ImmichPage {
             &t("confirm.go"),
             &["pill", "suggested-action"],
         );
-        pw_go.set_halign(gtk4::Align::Center);
-        pwb.append(&pw_go);
+        pw_go.set_halign(gtk4::Align::End);
         stages.add_named(&pwb, Some("pw"));
 
         let back = style::button("go-previous-symbolic", &t("common.back"), &["pill"]);
-        back.set_halign(gtk4::Align::Center);
-        let page = style::scroll(&style::panel(
+        back.set_halign(gtk4::Align::Start);
+        // Back and each stage's main button stay in view under the
+        // scrolling stage (the certificate stage is taller than a 768 px
+        // screen; UX review 2026-11-29).
+        let mains = gtk4::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .hexpand(true)
+            .halign(gtk4::Align::End)
+            .build();
+        mains.add_named(&have, Some("app"));
+        mains.add_named(&cert_next, Some("cert"));
+        let done = style::button(
+            "emblem-ok-symbolic",
+            &t("common.done"),
+            &["pill", "suggested-action"],
+        );
+        done.set_halign(gtk4::Align::End);
+        mains.add_named(&done, Some("connect"));
+        mains.add_named(&pw_go, Some("pw"));
+        {
+            let mains = mains.clone();
+            stages.connect_visible_child_name_notify(move |s| {
+                if let Some(n) = s.visible_child_name() {
+                    mains.set_visible_child_name(&n);
+                    // The button, not the first copyable address, gets the
+                    // keyboard (a focused address shows all selected).
+                    if let Some(b) = mains.visible_child()
+                        && b.is::<gtk4::Button>()
+                    {
+                        b.grab_focus();
+                    }
+                }
+            });
+        }
+        let foot = gtk4::Box::builder().spacing(style::px(12)).build();
+        foot.append(&back);
+        foot.append(&mains);
+        let page = style::panel_pinned(
             &[
                 style::hero("phone-symbolic", Tone::Violet).upcast_ref(),
                 label(&t("phone.title"), &["title-1"]).upcast_ref(),
                 stages.upcast_ref(),
-                back.upcast_ref(),
             ],
+            foot.upcast_ref(),
             640,
-        ));
+        );
         stack.add_named(&page, Some("pair-immich"));
         ImmichPage {
             stages,
             back,
             have,
             cert_next,
+            done,
             cert_cells,
             cert_qr,
             cert_url,
@@ -786,6 +825,13 @@ impl ImmichPage {
                     u.open();
                 }
             }
+        });
+        let u = ui.clone();
+        self.done.connect_clicked(move |_| {
+            u.im.stop();
+            u.im.wipe();
+            let from = u.qr_from.borrow().clone();
+            u.stack.set_visible_child_name(&from);
         });
         let u = ui.clone();
         let send = move || {
