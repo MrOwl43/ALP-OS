@@ -1070,6 +1070,8 @@
  "set.lockshow.backup": "Show backup activity",
  "set.lockshow.backup.d": "The number of photos and the time of the last backup.",
  "setup.step": "Step {n} of {of}",
+ "setup.step.named": "Step {n} of {of} · {name}",
+ "setup.name.protect": "Protection",
  "setup.pool.title": "Making your archive",
  "setup.pool.sub": "Your archive is being made on the disks you chose. This takes a few minutes; please leave the computer on.",
  "setup.pool.starting": "Starting…",

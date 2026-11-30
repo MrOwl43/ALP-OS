@@ -560,9 +560,14 @@ impl StartUi {
         // Count only the steps this person will see (no place step on an
         // installed system; encryption is not chosen yet).
         let of = crate::setup::steps_total(crate::setup::place_shown(w), false);
-        for (n, name) in [(1, WELCOME), (2, NETWORK)] {
+        for (n, name, key) in [(1, WELCOME, "step.1"), (2, NETWORK, "step.2")] {
             if let Some(p) = self.stack.child_by_name(name) {
-                style::set_steps(&p, n, of, &crate::setup::step_words(&self.texts, n, of));
+                style::set_steps(
+                    &p,
+                    n,
+                    of,
+                    &crate::setup::step_words(&self.texts, n, of, key),
+                );
             }
         }
         match self.stack.visible_child_name().as_deref() {

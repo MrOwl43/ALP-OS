@@ -40,11 +40,24 @@ pub(crate) fn place_shown(w: &Value) -> bool {
         || w["setup"]["place"].as_str() == Some("choose")
 }
 
-/// "Step 2 of 7".
-pub(crate) fn step_words(t: &Texts, n: usize, of: usize) -> String {
-    text(t, "setup.step", "Step {n} of {of}")
+/// "Step 4 of 7 · Password" (UX review 0.2.86, P1 setup 1): the step's
+/// name after the count, like the 0.2.7 step bar. `name` is a text key.
+pub(crate) fn step_words(t: &Texts, n: usize, of: usize, name: &str) -> String {
+    text(t, "setup.step.named", "Step {n} of {of} · {name}")
         .replace("{n}", &n.to_string())
         .replace("{of}", &of.to_string())
+        .replace("{name}", &t.t(name))
+}
+
+/// The name of a setup page's step (a text key), see [`step_words`].
+pub(crate) fn step_name(page: &str) -> &'static str {
+    match page {
+        p if p == PAGES[7] => "setup.name.protect",
+        p if p == PAGES[0] => "step.3",
+        p if p == PAGES[1] || p == crate::where_page::PAGE => "step.4",
+        p if p == PAGES[6] || p == PAGES[2] || p == PAGES[3] => "step.5",
+        _ => "step.6",
+    }
 }
 
 /// The number of steps this person sees: no place step on an installed
@@ -1379,7 +1392,8 @@ impl SetupUi {
                 }
                 if let Some(w) = self.stack.child_by_name(crate::where_page::PAGE) {
                     let (n, of) = self.step_of(crate::where_page::PAGE);
-                    style::set_steps(&w, n, of, &step_words(&self.texts, n, of));
+                    let name = step_name(crate::where_page::PAGE);
+                    style::set_steps(&w, n, of, &step_words(&self.texts, n, of, name));
                 }
                 return true;
             }
@@ -1462,7 +1476,7 @@ impl SetupUi {
         };
         if let Some(w) = self.stack.child_by_name(want) {
             let (n, of) = self.step_of(want);
-            style::set_steps(&w, n, of, &step_words(&self.texts, n, of));
+            style::set_steps(&w, n, of, &step_words(&self.texts, n, of, step_name(want)));
         }
         if visible.as_deref() != Some(want) {
             self.stack.set_visible_child_name(want);
@@ -1622,5 +1636,48 @@ impl SetupUi {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts() -> Texts {
+        Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap()
+    }
+
+    #[test]
+    fn steps_have_their_names() {
+        let t = texts();
+        assert_eq!(
+            step_words(&t, 4, 7, step_name(PAGES[0])),
+            "Step 4 of 7 · Password"
+        );
+        assert_eq!(
+            step_words(&t, 3, 7, step_name(PAGES[7])),
+            "Step 3 of 7 · Protection"
+        );
+        assert_eq!(
+            step_words(&t, 7, 7, step_name(PAGES[4])),
+            "Step 7 of 7 · Phone"
+        );
+        assert_eq!(step_name(PAGES[2]), step_name(PAGES[3]));
+    }
+
+    #[test]
+    fn skipped_steps_are_never_counted() {
+        // An installed system has no place step; open files no recovery.
+        assert_eq!(steps_total(true, false), 8);
+        assert_eq!(steps_total(false, false), 7);
+        assert_eq!(steps_total(false, true), 6);
+    }
+
+    #[test]
+    fn the_app_is_named_in_the_phone_note() {
+        let t = texts();
+        let s = app_note(&t);
+        assert!(s.contains(&t.t("phone.app.name")));
+        assert!(!s.contains('{'));
     }
 }
