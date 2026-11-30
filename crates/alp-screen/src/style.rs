@@ -184,6 +184,15 @@ image { -gtk-icon-size: 16px; }
 .alp button.destructive-action:disabled { background-color: #eba3a9; color: #ffffff; }
 .alp button.flat { color: @ACCENT@; }
 .alp .topbar button.flat { color: #ffffff; }
+/* A quiet link ("Set up later", "Later"): plain weight, no frame */
+.alp button.quiet-link { font-weight: normal; min-height: 0; padding: 2px 10px; }
+.alp button.quiet-link:hover { text-decoration: underline; background: none; }
+.alp .caption { font-size: 10pt; }
+/* A live tick list under a password field */
+.alp .tick .success { color: #1f8a3b; }
+/* Quiet row actions that remove something: grey text, red on hover */
+.alp row button.quiet-remove { color: #5c5c66; font-weight: normal; background: none; }
+.alp row button.quiet-remove:hover { color: #c01c28; background-color: #fbe9eb; }
 /* On the wallpaper: the main button is white, the others are glass */
 .alp button.suggested-action.light-btn { background-color: #ffffff; color: @ACCENT@;
   box-shadow: none; }

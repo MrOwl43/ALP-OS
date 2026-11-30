@@ -435,6 +435,7 @@
  "where.hint.archive": "Use \"Reopen\" with your recovery key.",
  "where.reopen.short": "Reopen",
  "recovery.later.note": "Without the recovery code a lost stick cannot be fixed. Do this soon.",
+ "recovery.later.line": "Without the words, a forgotten password means lost photos.",
  "phone.needs_net": "Phones find ALPArchive through your home network.",
  "phone.needs_net.go": "Connect to the network",
  "done.partial.title": "ALPArchive is ready for the rest",
