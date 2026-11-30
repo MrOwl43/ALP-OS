@@ -296,13 +296,14 @@ impl DisksUi {
                 .label(d.title())
                 .xalign(0.0)
                 .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
                 .build(),
         );
-        head.append(&style::text(
-            &ctx.t("disks.offline"),
-            &["caption", "dim-label"],
-            false,
-        ));
+        // One short word: it must never break ("Off-line"); the name
+        // shortens instead.
+        let offline = style::text(&ctx.t("disks.offline"), &["caption", "dim-label"], false);
+        offline.set_wrap(false);
+        head.append(&offline);
         col.append(&head);
         col.append(&style::text(
             &ctx.t("disks.internal.line"),
@@ -515,20 +516,22 @@ impl DisksUi {
             .label(ctx.t("fmt.secure"))
             .build();
         let mins = est.secure_minutes().to_string();
-        let secure_line = format!(
-            "{} {}",
-            est.secure_text
-                .clone()
-                .unwrap_or_else(|| ctx.fill("fmt.secure.d", &[("n", &mins)])),
-            ctx.fill(
-                if est.secure_about {
-                    "fmt.time.about"
-                } else {
-                    "fmt.time"
-                },
-                &[("n", &mins)]
-            )
-        );
+        // alpd's text says what it does, the time line follows; the
+        // fallback text already ends with the time (never say it twice).
+        let secure_line = match est.secure_text.clone() {
+            Some(t) => format!(
+                "{t} {}",
+                ctx.fill(
+                    if est.secure_about {
+                        "fmt.time.about"
+                    } else {
+                        "fmt.time"
+                    },
+                    &[("n", &mins)]
+                )
+            ),
+            None => ctx.fill("fmt.secure.d", &[("n", &mins)]),
+        };
         let tech = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(6))
