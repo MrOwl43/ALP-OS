@@ -717,7 +717,28 @@ impl SetupUi {
         rec_keep.root.set_visible(false);
         let rec_saved = main_button("emblem-ok-symbolic", &t.t("recovery.saved"));
         rec_saved.set_visible(false);
-        let rec_later = quiet_button(&t.t("common.later"));
+        // "Set up later": a quiet link with what it means (UX review
+        // 0.2.86, P1 setup 8).
+        let rec_later = gtk4::Button::builder()
+            .label(t.t("common.later"))
+            .css_classes(["flat", "quiet-link"])
+            .halign(gtk4::Align::Center)
+            .build();
+        let rec_later_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(2))
+            .css_classes(["pin"])
+            .build();
+        rec_later_box.append(&rec_later);
+        rec_later_box.append(&style::text(
+            &text(
+                t,
+                "recovery.later.line",
+                "Without the words, a forgotten password means lost photos.",
+            ),
+            &["dim-label", "caption"],
+            true,
+        ));
         let rec_note = style::Note::new("bad", "");
         stack.add_named(
             &page(
@@ -734,7 +755,7 @@ impl SetupUi {
                     rec_keep.root.upcast_ref(),
                     rec_note.root.upcast_ref(),
                     rec_saved.upcast_ref(),
-                    rec_later.upcast_ref(),
+                    rec_later_box.upcast_ref(),
                 ],
                 680,
             ),
@@ -1151,8 +1172,20 @@ impl SetupUi {
         self.pp.set_text("");
     }
 
+    /// Does the recovery step ask for the password? Not when it was set
+    /// on this screen in this setup (UX review 0.2.86, P1 setup 8): it is
+    /// still in memory then, never written anywhere.
+    fn asks_password(&self) -> bool {
+        self.standalone.get() || self.setup_pw.borrow().is_none()
+    }
+
     fn make_recovery(&self) {
-        let pw = Zeroizing::new(self.rec_pw.text().to_string());
+        let kept = if self.asks_password() {
+            None
+        } else {
+            self.setup_pw.borrow().clone()
+        };
+        let pw = kept.unwrap_or_else(|| Zeroizing::new(self.rec_pw.text().to_string()));
         if pw.is_empty() {
             self.rec_note.say("bad", &self.texts.t("pw.label"));
             self.rec_pw.grab_focus();
@@ -1246,7 +1279,7 @@ impl SetupUi {
         self.rec_paper.set_visible(false);
         self.rec_keep.root.set_visible(false);
         self.rec_what.root.set_visible(true);
-        self.rec_ask.set_visible(true);
+        self.rec_ask.set_visible(self.asks_password());
         self.rec_make.set_visible(true);
         self.rec_saved.set_visible(false);
         for e in &self.confirm_entries {
@@ -1270,7 +1303,7 @@ impl SetupUi {
         }
         if !matches!(
             step,
-            Some(Step::Password | Step::Where { .. } | Step::Pool { .. })
+            Some(Step::Password | Step::Where { .. } | Step::Pool { .. } | Step::Recovery)
         ) {
             self.setup_pw.borrow_mut().take();
         }
@@ -1371,7 +1404,12 @@ impl SetupUi {
             }
             // The words page and the typing page belong to this step.
             Step::Recovery if visible.as_deref() == Some(PAGES[3]) => PAGES[3],
-            Step::Recovery => PAGES[2],
+            Step::Recovery => {
+                if !self.rec_paper.is_visible() {
+                    self.rec_ask.set_visible(self.asks_password());
+                }
+                PAGES[2]
+            }
             Step::Phone => {
                 self.wipe_words();
                 PAGES[4]
@@ -1393,6 +1431,9 @@ impl SetupUi {
                 }
                 w if w == PAGES[2] && self.rec_ask.is_visible() => {
                     self.rec_pw.grab_focus();
+                }
+                w if w == PAGES[2] && self.rec_make.is_visible() => {
+                    self.rec_make.grab_focus();
                 }
                 // Enter presses the page's main button, never a top-bar
                 // button that happened to have the keyboard.
@@ -1499,7 +1540,15 @@ impl SetupUi {
                         }
                         _ => self.rec_note.say("bad", &t.err("api.unreachable", "")),
                     },
-                    Err(e) => self.rec_note.say("bad", &error_text(t, &e)),
+                    Err(e) => {
+                        self.rec_note.say("bad", &error_text(t, &e));
+                        // The kept password did not do: ask for it after all.
+                        if !self.asks_password() {
+                            self.setup_pw.borrow_mut().take();
+                            self.rec_ask.set_visible(true);
+                            self.rec_pw.grab_focus();
+                        }
+                    }
                 }
             }
             SetupMsg::Committed(r) => {

@@ -337,7 +337,9 @@ impl WhereUi {
         self.note.say("", &self.texts.t("progress.step.preparing"));
         let mut body = json!({"partuuid": p.partuuid});
         let pw = if self.locked.get() {
-            self.setup_pw.borrow_mut().take()
+            // Cloned, not taken: the recovery step uses it too, so it
+            // does not ask again (setup.rs drops it when setup moves on).
+            self.setup_pw.borrow().clone()
         } else {
             None
         };
