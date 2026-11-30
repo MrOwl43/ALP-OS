@@ -227,9 +227,7 @@ pub fn create_plain(
 /// Btrfs with our label on `maps` (unless already there), mounted at
 /// `mnt`, with every subvolume. Returns the filesystem UUID.
 fn make_fs(plan: &PoolPlan, maps: &[String], mnt: &str, r: &mut dyn Run) -> Result<PoolId> {
-    let has_fs = probe(r, &maps[0], "TYPE").as_deref() == Some("btrfs")
-        && probe(r, &maps[0], "LABEL").as_deref() == Some(LABEL);
-    if !has_fs {
+    if existing_fs(maps, r)?.is_none() {
         // Fresh LUKS containers read as noise; without -f, mkfs.btrfs
         // still refuses anything it recognises.
         let mut args = owned(&[
@@ -262,6 +260,72 @@ fn make_fs(plan: &PoolPlan, maps: &[String], mnt: &str, r: &mut dyn Run) -> Resu
             code: CODE_CREATE,
             detail: "no filesystem UUID".into(),
         })
+}
+
+/// Our Btrfs already on the members (a resumed run): `Some(uuid)` only
+/// when every member holds the same one and `btrfs filesystem show`
+/// counts exactly these members; `None` when no member holds a Btrfs of
+/// ours. Anything in between (a stale pool on one member, members of two
+/// pools, a pool with more or fewer devices) is an error: never formatted,
+/// never mounted as the new pool (review of the unencrypted pool).
+fn existing_fs(maps: &[String], r: &mut dyn Run) -> Result<Option<String>> {
+    let mut uuids = Vec::with_capacity(maps.len());
+    for m in maps {
+        let ours = probe_sure(r, m, "TYPE", CODE_CREATE)?.as_deref() == Some("btrfs")
+            && probe(r, m, "LABEL").as_deref() == Some(LABEL);
+        if !ours {
+            uuids.push(None);
+            continue;
+        }
+        let uuid = probe(r, m, "UUID").ok_or_else(|| HwError {
+            code: CODE_CREATE,
+            detail: format!("{m}: our filesystem without a UUID; not formatted"),
+        })?;
+        uuids.push(Some(uuid));
+    }
+    if uuids.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let first = uuids[0].clone();
+    let Some(uuid) = first.filter(|u| uuids.iter().all(|x| x.as_deref() == Some(u.as_str())))
+    else {
+        return Err(HwError {
+            code: CODE_CREATE,
+            detail: "the disks do not hold one pool (an older pool on some of them); \
+                     nothing was formatted"
+                .into(),
+        });
+    };
+    let out = r.run("btrfs", &owned(&["filesystem", "show", &uuid]), None);
+    if !out.ok {
+        return Err(err(CODE_CREATE, "btrfs filesystem show", &out));
+    }
+    if !whole_fs(&out.stdout, maps.len()) {
+        return Err(HwError {
+            code: CODE_CREATE,
+            detail: format!(
+                "the pool on these disks does not have exactly {} disks; nothing was formatted",
+                maps.len()
+            ),
+        });
+    }
+    Ok(Some(uuid))
+}
+
+/// `btrfs filesystem show <uuid>` describes a filesystem of exactly `n`
+/// devices, all of them present: "Total devices n", `n` devid lines and no
+/// "missing" line.
+fn whole_fs(show: &str, n: usize) -> bool {
+    let total = show
+        .split("Total devices")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|t| t.parse::<usize>().ok());
+    let devids = show
+        .lines()
+        .filter(|l| l.trim_start().starts_with("devid "))
+        .count();
+    total == Some(n) && devids == n && !show.to_ascii_lowercase().contains("missing")
 }
 
 fn mount(
@@ -875,11 +939,26 @@ mod tests {
                     ok("")
                 }
                 "mkfs.btrfs" => {
-                    let first = args[6].clone();
-                    self.set(&first, "TYPE", "btrfs");
-                    self.set(&first, "LABEL", LABEL);
-                    self.set(&first, "UUID", "f00d-uuid");
+                    for dev in args[6..].to_vec() {
+                        self.set(&dev, "TYPE", "btrfs");
+                        self.set(&dev, "LABEL", LABEL);
+                        self.set(&dev, "UUID", "f00d-uuid");
+                    }
                     ok("")
+                }
+                // Every probed device with this UUID (what the scan finds).
+                "btrfs" if a(0) == "filesystem" && a(1) == "show" => {
+                    let devs: Vec<String> = self
+                        .probes
+                        .iter()
+                        .filter(|((_, t), v)| t == "UUID" && *v == a(2))
+                        .map(|((d, _), _)| d.clone())
+                        .collect();
+                    let mut s = format!("Label: 'alp-pool'  uuid: {}\n\tTotal devices {} FS bytes used 1.00MiB\n", a(2), devs.len());
+                    for (i, d) in devs.iter().enumerate() {
+                        s += &format!("\tdevid    {} size 1.00GiB used 0.00B path {d}\n", i + 1);
+                    }
+                    ok(&s)
                 }
                 "mount" => {
                     self.mounted.insert(args.last().unwrap().clone());
@@ -1253,6 +1332,58 @@ mod tests {
             CODE_OPEN
         );
         assert!(m.ran("mount").is_empty());
+    }
+
+    #[test]
+    fn a_resume_needs_one_whole_pool_on_every_member() {
+        let stale = |m: &mut Mock, dev: &str, uuid: &str| {
+            m.set(dev, "TYPE", "btrfs");
+            m.set(dev, "LABEL", LABEL);
+            m.set(dev, "UUID", uuid);
+        };
+        // An older pool on the first member only: the second would never
+        // join, so nothing is formatted or mounted.
+        let mut m = Mock::default();
+        stale(&mut m, "/dev/vdb1", "old-1");
+        let e = create_plain(&plan(2), &devs(2), MNT, &mut m).unwrap_err();
+        assert_eq!(e.code, CODE_CREATE);
+        assert!(m.ran("mkfs.btrfs").is_empty());
+        assert!(m.ran("mount").is_empty());
+        // The same on the second member only.
+        let mut m = Mock::default();
+        stale(&mut m, "/dev/vdc1", "old-1");
+        assert!(create_plain(&plan(2), &devs(2), MNT, &mut m).is_err());
+        assert!(m.ran("mkfs.btrfs").is_empty());
+        // Two different pools.
+        let mut m = Mock::default();
+        stale(&mut m, "/dev/vdb1", "old-1");
+        stale(&mut m, "/dev/vdc1", "old-2");
+        assert!(create_plain(&plan(2), &devs(2), MNT, &mut m).is_err());
+        assert!(m.ran("mkfs.btrfs").is_empty());
+        // One pool, but with a third disk that is not in the plan.
+        let mut m = Mock::default();
+        stale(&mut m, "/dev/vdb1", "old-1");
+        stale(&mut m, "/dev/vdc1", "old-1");
+        stale(&mut m, "/dev/vdd1", "old-1");
+        assert!(create_plain(&plan(2), &devs(2), MNT, &mut m).is_err());
+        assert!(m.ran("mount").is_empty());
+        // Exactly these two disks: a resumed run, not formatted again.
+        let mut m = Mock::default();
+        stale(&mut m, "/dev/vdb1", "old-1");
+        stale(&mut m, "/dev/vdc1", "old-1");
+        let id = create_plain(&plan(2), &devs(2), MNT, &mut m).unwrap();
+        assert_eq!(id, PoolId("old-1".into()));
+        assert!(m.ran("mkfs.btrfs").is_empty());
+    }
+
+    #[test]
+    fn whole_fs_counts_devices() {
+        let two = "Label: 'alp-pool'  uuid: u\n\tTotal devices 2 FS bytes used 1MiB\n\tdevid    1 size 1GiB used 0 path /dev/vdb1\n\tdevid    2 size 1GiB used 0 path /dev/vdc1\n";
+        assert!(whole_fs(two, 2));
+        assert!(!whole_fs(two, 1));
+        let gone = "Label: 'alp-pool'  uuid: u\n\tTotal devices 2 FS bytes used 1MiB\n\tdevid    1 size 1GiB used 0 path /dev/vdb1\n\t*** Some devices missing\n";
+        assert!(!whole_fs(gone, 2));
+        assert!(!whole_fs("", 2));
     }
 
     const DUMP: &str = "LUKS header information\nVersion:       \t2\n\nData segments:\n  0: crypt\n\toffset: 16777216 [bytes]\nKeyslots:\n  0: luks2\n\tKey:        512 bits\n  2: luks2\n\tKey:        512 bits\nTokens:\n  0: systemd-tpm2\n\tKeyslot:    3\nDigests:\n  0: pbkdf2\n";

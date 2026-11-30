@@ -74,6 +74,20 @@ unencrypted index. After shutdown Windows could not open the disk. The
   level from the index (the password step comes before it on the installed
   disk) and makes the unencrypted pool for `none`/`console`.
 
+- **Resuming an unencrypted pool** (review fix): Btrfs sits directly on
+  the partitions, so a stale `alp-pool` Btrfs left by an earlier install
+  could look like a half-made pool. `create_plain` (and `create`) skip
+  `mkfs.btrfs` only when every member holds our Btrfs with one and the
+  same UUID and `btrfs filesystem show <uuid>` lists exactly the planned
+  number of devices with none missing; any other mix stops with
+  `ALP-STO-008` and nothing is formatted or mounted.
+  **VERIFY:** that the installer's `systemd-repart --empty=force` run
+  removes old filesystem signatures (primary and backup Btrfs
+  superblocks) from the new `alp-data` partitions, so a fresh install
+  never meets a stale pool there; check against the systemd-repart
+  version in the image and with a VM test that installs over an old
+  unencrypted pool.
+
 ## Consequences
 
 - Unencrypted pools have no recovery code: `recovery/*` answers
