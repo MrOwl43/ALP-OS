@@ -112,6 +112,9 @@ pub struct SetupUi {
     protect_slide: Rc<crate::dialogs::Slide>,
     // Archive being made.
     bar: gtk4::ProgressBar,
+    /// Spinner and "Starting…", shown instead of the bar at 0 %.
+    pool_wait: gtk4::Box,
+    pool_spin: gtk4::Spinner,
     pool_line: style::Note,
     pool_retry: gtk4::Button,
     pool_asked: Cell<bool>,
@@ -591,6 +594,19 @@ impl SetupUi {
 
         // 2. Archive being made.
         let bar = gtk4::ProgressBar::builder().show_text(true).build();
+        // Until the first percent: a turning spinner and "Starting…", not
+        // an empty bar that looks stuck (UX review 0.2.86, P1 setup 9).
+        let pool_spin = gtk4::Spinner::builder().spinning(true).build();
+        let pool_wait = gtk4::Box::builder()
+            .spacing(style::px(10))
+            .halign(gtk4::Align::Center)
+            .build();
+        pool_wait.append(&pool_spin);
+        pool_wait.append(&style::text(
+            &text(t, "setup.pool.starting", "Starting…"),
+            &["heading"],
+            false,
+        ));
         let pool_line = style::Note::new("", "");
         let pool_retry = main_button("view-refresh-symbolic", &t.t("common.tryagain"));
         pool_retry.set_visible(false);
@@ -605,7 +621,12 @@ impl SetupUi {
                     "setup.pool.sub",
                     "Your archive is being made on the disks you chose. This takes a few minutes; please leave the computer on.",
                 ),
-                &[bar.upcast_ref(), pool_line.root.upcast_ref(), pool_retry.upcast_ref()],
+                &[
+                    pool_wait.upcast_ref(),
+                    bar.upcast_ref(),
+                    pool_line.root.upcast_ref(),
+                    pool_retry.upcast_ref(),
+                ],
                 560,
             ),
             Some(PAGES[1]),
@@ -890,6 +911,8 @@ impl SetupUi {
             pw_go,
             pw_note,
             bar,
+            pool_wait,
+            pool_spin,
             pool_line,
             pool_retry,
             pool_asked: Cell::new(false),
@@ -1353,6 +1376,10 @@ impl SetupUi {
             } => {
                 self.bar.set_fraction(f64::from(*percent) / 100.0);
                 self.bar.set_text(Some(&format!("{percent} %")));
+                let starting = *percent == 0 && failed.is_none();
+                self.pool_wait.set_visible(starting);
+                self.pool_spin.set_spinning(starting);
+                self.bar.set_visible(!starting);
                 match failed {
                     Some(why) => {
                         self.pool_line.say("bad", why);

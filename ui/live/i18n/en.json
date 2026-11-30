@@ -1066,6 +1066,7 @@
  "setup.step": "Step {n} of {of}",
  "setup.pool.title": "Making your archive",
  "setup.pool.sub": "Your archive is being made on the disks you chose. This takes a few minutes; please leave the computer on.",
+ "setup.pool.starting": "Starting…",
  "setup.recovery.keep": "These words are shown only now and never again. Write them on paper, in this order, and keep it away from this computer.",
  "install.check": "Check before erasing",
  "lock.temp": "Temperature",
