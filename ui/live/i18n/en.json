@@ -322,6 +322,8 @@
  "set.h.computer": "This computer",
  "set.addphone": "Add another phone",
  "set.addphone.d": "Connect another phone to this archive.",
+ "set.addphone.go": "Add a phone",
+ "set.addphone.title": "What a phone needs",
  "set.open": "Open",
  "set.recovery": "Recovery code",
  "set.recovery.d": "15 words that open your archive if the stick is lost. Made on {date}.",

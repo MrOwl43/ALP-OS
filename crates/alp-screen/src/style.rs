@@ -188,6 +188,8 @@ image { -gtk-icon-size: 16px; }
 .alp button.quiet-link { font-weight: normal; min-height: 0; padding: 2px 10px; }
 .alp button.quiet-link:hover { text-decoration: underline; background: none; }
 .alp .caption { font-size: 10pt; }
+/* The page's main action inside a row ("Add a phone"): full blue */
+.alp row button.suggested-action.row-main { background-color: @ACCENT@; color: #ffffff; }
 /* A live tick list under a password field */
 .alp .tick .success { color: #1f8a3b; }
 /* Quiet row actions that remove something: grey text, red on hover */
