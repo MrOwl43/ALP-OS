@@ -32,6 +32,9 @@ parity list all pass. Next, in this order of value:
   after Enter, the page does not respond); install page: a Refresh for the
   disk list, and the archive's place on its own next page (later with
   RAID when the disks allow); resolution and scale also on the first page.
+- Setup order (owner, 2026-11-30): where ALP-OS runs (system disk), then
+  the ALP-OS password, then the archive disk, and only then whether to
+  encrypt the archive.
 - MacBookPro8,1 "ZSTD-compressed data is corrupt": the kernel stub puts the
   LoadFile2 initrd above 4 GB; an "older Macs" entry using the kernel's
   own initrd= path (docs/research/macbook-uki-initrd-corrupt.md).
