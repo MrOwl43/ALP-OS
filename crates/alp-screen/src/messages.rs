@@ -112,11 +112,14 @@ impl MessagesUi {
         header.pack_start(&self.back);
         let tv = adw::ToolbarView::new();
         tv.add_top_bar(&header);
-        tv.set_content(Some(&style::scroll(&self.body)));
+        // As tall as the messages, up to 620 px: one line is a small panel.
+        let sc = style::scroll(&self.body);
+        sc.set_propagate_natural_height(true);
+        sc.set_max_content_height(style::px(620));
+        tv.set_content(Some(&sc));
         let d = adw::Dialog::builder()
             .title(self.ctx.t("errs.title"))
             .content_width(style::px(480))
-            .content_height(style::px(620))
             .child(&tv)
             .build();
         let me = self.clone();
