@@ -288,6 +288,13 @@ impl Tick {
     }
 }
 
+/// What the phone needs, in one line: the free photo app (named once,
+/// here) and the same home network as this computer. Also in Settings >
+/// Phones.
+pub(crate) fn app_note(t: &Texts) -> String {
+    t.fill("phone.app.note", &[("app", &t.t("phone.app.name"))])
+}
+
 fn error_text(t: &Texts, e: &ApiError) -> String {
     t.err(&e.key, &e.message)
 }
@@ -831,17 +838,28 @@ impl SetupUi {
         );
 
         // 4. Phone, then finish.
-        let phone_connect = main_button("phone-symbolic", &t.t("phone.title"));
-        let finish = quiet_button(&t.t("common.done"));
+        // The title and the button say the same thing; "Later" is a quiet
+        // link (UX review 0.2.86, P1 setup 10).
+        let phone_connect = main_button(
+            "phone-symbolic",
+            &text(t, "phone.step.go", "Show the code to scan"),
+        );
+        let finish = gtk4::Button::builder()
+            .label(text(t, "phone.step.later", "Later"))
+            .css_classes(["flat", "quiet-link", "pin"])
+            .halign(gtk4::Align::Center)
+            .build();
         let phone_note = style::Note::new("bad", "");
+        let phone_app = style::Note::new("", &app_note(t));
         stack.add_named(
             &page(
                 t,
                 4,
                 ("phone-symbolic", Tone::Violet),
-                &t.t("phone.title"),
+                &text(t, "phone.step.title", "Back up your phone"),
                 &t.t("phone.sub"),
                 &[
+                    phone_app.root.upcast_ref(),
                     phone_connect.upcast_ref(),
                     finish.upcast_ref(),
                     phone_note.root.upcast_ref(),
