@@ -22,14 +22,12 @@ pub const CODE_REFUSED: &str = "ALP-INST-402";
 /// The disks changed between the confirm screen and writing.
 pub const CODE_CHANGED: &str = "ALP-INST-401";
 
-/// Smallest data disk (owner decision 2026-11-29: above 2 GB, with a clear
-/// warning under [`SMALL_DATA_DISK_BYTES`]; was 32 GB from 2026-11-24). A constant
-/// until the hardware profile gets the field (contract change request in
-/// `docs/streams/d-installer.md`).
+/// Smallest data disk: a disk must be bigger than this (owner decision
+/// 2026-11-29: above 2 GB; the screen warns under 8 GB,
+/// `alp_screen::model::SMALL_DISK_BYTES`; was 32 GB from 2026-11-24). A
+/// constant until the hardware profile gets the field (contract change
+/// request in `docs/streams/d-installer.md`).
 pub const MIN_DATA_DISK_BYTES: u64 = 2_000_000_000;
-
-/// Under this size the screen warns that the archive fills up fast.
-pub const SMALL_DATA_DISK_BYTES: u64 = 8_000_000_000;
 
 /// The two ways to start (ADR 0028 decision 2).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -5,6 +5,12 @@
 
 use serde_json::Value;
 
+/// Under this size an archive disk or place gets the small-disk warning
+/// (owner 2026-11-29: archive disks above 2 GB are allowed, with a clear
+/// warning under 8 GB). The one value for the install list and the Where
+/// page; alpd and the installer refuse 2 GB or less.
+pub const SMALL_DISK_BYTES: u64 = 8_000_000_000;
+
 /// The worst alert level (ADR 0023): ok < note < action < now < critical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -192,10 +198,6 @@ pub mod install {
         pub small: bool,
     }
 
-    /// Under this size an archive disk gets a warning (the installer's
-    /// `SMALL_DATA_DISK_BYTES`).
-    pub const SMALL_BYTES: u64 = 8_000_000_000;
-
     /// The disk's kind: alpd's `kind`, else a guess from the transport.
     fn kind(d: &Value) -> String {
         match d["kind"].as_str() {
@@ -234,7 +236,7 @@ pub mod install {
                             kind: kind(d),
                             small: d["size_bytes"]
                                 .as_u64()
-                                .is_some_and(|b| b > 0 && b < SMALL_BYTES),
+                                .is_some_and(|b| b > 0 && b < super::SMALL_DISK_BYTES),
                         }
                     })
                     .collect()
@@ -528,10 +530,6 @@ pub mod setup {
 pub mod place {
     use serde_json::Value;
 
-    /// Under this size a disk or partition gets the small-disk warning
-    /// (owner 2026-11-29; alpd refuses 2 GB or less).
-    pub const SMALL_BYTES: u64 = 8_000_000_000;
-
     #[derive(Debug, Clone, PartialEq, Default)]
     pub struct Place {
         pub partuuid: String,
@@ -555,7 +553,7 @@ pub mod place {
     impl Place {
         /// The small-disk warning applies.
         pub fn small(&self) -> bool {
-            self.size_bytes < SMALL_BYTES
+            self.size_bytes < super::SMALL_DISK_BYTES
         }
     }
 
