@@ -278,7 +278,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         .margin_top(style::px(18))
         .build();
     for t in [&tiles.temp, &tiles.disks, &tiles.phones, &tiles.backup] {
-        t.frame.set_width_request(style::px(250));
+        t.frame.set_width_request(style::px(220));
         facts.append(&t.frame);
     }
     let middle = gtk4::Box::builder()
