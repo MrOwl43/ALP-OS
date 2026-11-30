@@ -511,7 +511,10 @@ impl FilesUi {
         }
         if v.skipped.get() > 0 {
             v.right.append(&style::text(
-                &ctx.fill("files.skipped", &[("n", &v.skipped.get().to_string())]),
+                &match v.skipped.get() {
+                    1 => ctx.t("files.skipped.one"),
+                    n => ctx.fill("files.skipped", &[("n", &n.to_string())]),
+                },
                 &["dim-label"],
                 false,
             ));
