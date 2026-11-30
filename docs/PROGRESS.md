@@ -20,6 +20,13 @@ parity list all pass. Next, in this order of value:
 - Backup Disk actions (Check disk, Safely remove); Time page shows the clock.
 - "Keep your files open?" as the only title on that confirm page.
 - Live keep-running plain-folder VM case (T-INST-03); VERIFY items in ADR 0029.
+- Welcome title says it is a check of this computer and the start of
+  setup (e.g. "Welcome: checking this computer and starting setup").
+- Settings > Display: resolution and scale chosen separately (like the
+  usual desktop display settings), replacing the single text-size slider;
+  the screen sometimes opens at too small a scale. alpd's auto scale
+  should round down, not up (14" 1080p panels came out at 175%).
+- Not before the beta: a tool to open the archive disk on Windows.
 
 ## 0.2.8 (decided 2026-11-24, ADR 0028)
 
