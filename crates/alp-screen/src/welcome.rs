@@ -345,7 +345,8 @@ impl StartUi {
         znav.append(&zone_cancel);
         znav.append(&gtk4::Box::builder().hexpand(true).build());
         znav.append(&zone_go);
-        let zone_page = style::scroll(&style::panel(
+        // Cancel and Confirm stay in view (a 720 px screen cut them off).
+        let zone_page = style::panel_pinned(
             &[
                 style::hero("preferences-system-time-symbolic", Tone::Teal).upcast_ref(),
                 style::text(&t.t("zone.title"), &["title-1"], true).upcast_ref(),
@@ -356,10 +357,10 @@ impl StartUi {
                 zone_prev_d.upcast_ref(),
                 base_box.upcast_ref(),
                 zone_note.root.upcast_ref(),
-                znav.upcast_ref(),
             ],
+            znav.upcast_ref(),
             640,
-        ));
+        );
         stack.add_named(&zone_page, Some(ZONE));
 
         let ui = Rc::new(StartUi {
