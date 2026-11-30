@@ -128,12 +128,14 @@ test-vm-update:
     tests/vm/t-upd-02.sh {{image}} {{out}}/next/alp-os.raw 9.9.90
 
 # The installed version (ALP_PROFILE=installed, 0.2.8): T-INST-01 installs
-# onto a virtual disk next to a fake Windows disk that must stay untouched.
+# onto a virtual disk next to a fake Windows disk that must stay untouched;
+# T-INST-04: no encryption (Btrfs without LUKS, opened again on a new disk).
 test-vm-installed:
     tests/vm/t-core.sh {{image}}
     tests/vm/t-screen-01.sh {{image}}
     tests/vm/t-inst-01.sh {{image}}
     tests/vm/t-inst-02.sh {{image}}
+    tests/vm/t-inst-04.sh {{image}}
     tests/vm/t-immich-03.sh {{image}}
 
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
