@@ -64,7 +64,7 @@ curl -s -m 20 "$A/state" | grep -q '"checks":\[{' && echo HW-CHECKS=yes
 # (review S6, 2026-11-28): no cookie here, so they must refuse.
 echo "PW-SETUP=$(curl -s -o /dev/null -w '%{http_code}' -m 180 -H "$H" -H "$J" -d '{"password":"t-screen-01-pass","protection":"console"}' "$A/password/setup")"
 echo "INSTALL-AFTER=$(curl -s -m 60 "$A/install/disks" | head -c 200)"
-echo "PLACE-AFTER=$(curl -s -m 20 "$A/state" | grep -o 'place.:.[a-z]*')"
+echo "PLACE-AFTER=$(curl -s -m 20 "$A/state" | grep -o 'place.:.[a-z]*' | grep -v null | head -1)"
 EOF
 )
 # Smallest width of the window and of every page, as the screen's own user
@@ -80,7 +80,7 @@ EOF
 probe="/bin/sleep 30
 -/usr/bin/sh -c 'systemctl is-active alp-screen.service | sed s/^/SCREEN-ACTIVE=/'
 -/usr/bin/sh -c 'systemctl show -p NRestarts --value alp-screen.service | sed s/^/SCREEN-RESTARTS=/'
--/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -o place.:.[a-z]* | sed s/^/PLACE=/'
+-/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -o place.:.[a-z]* | grep -v null | sed s/^/PLACE=/'
 -/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -q temperature_c && echo TEMP-KEY=yes || echo TEMP-KEY=no'
 -/usr/bin/sh -c 'echo $measure | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'echo $first | base64 -d | /bin/sh'
