@@ -954,7 +954,11 @@ mod tests {
                         .filter(|((_, t), v)| t == "UUID" && *v == a(2))
                         .map(|((d, _), _)| d.clone())
                         .collect();
-                    let mut s = format!("Label: 'alp-pool'  uuid: {}\n\tTotal devices {} FS bytes used 1.00MiB\n", a(2), devs.len());
+                    let mut s = format!(
+                        "Label: 'alp-pool'  uuid: {}\n\tTotal devices {} FS bytes used 1.00MiB\n",
+                        a(2),
+                        devs.len()
+                    );
                     for (i, d) in devs.iter().enumerate() {
                         s += &format!("\tdevid    {} size 1.00GiB used 0.00B path {d}\n", i + 1);
                     }

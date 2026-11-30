@@ -974,6 +974,15 @@ against the seed, makes the encrypted pool, opens it. `409 archive.busy`
 while a job runs; `400 archive.no_pool_plan` when there is no seed (state
 `pool` is not `"waiting"`). A failed job carries `ALP-INST-005` (the disks
 changed since installation) or `ALP-STO-008`; a retry resumes.
+ADR 0029: the pool is made without LUKS when the level is `none` or
+`console`; when the level cannot be read for sure the job fails with
+`ALP-STO-008` before any disk is touched. On the ALP-OS stick without
+encryption it answers `400 archive.pool_needs_encryption` (the plain folder
+is the archive there), unless the seed opens an unencrypted archive again;
+`400 archive.not_ready` while the hardware check has not said whether this
+is the stick. A seed to open an old archive whose disks are not all
+readable yet keeps `pool` at `"waiting"` (the job then fails, retryable);
+`"reopen"` only once every disk was read and the archive is encrypted.
 
 State gains `"pool": "none" | "waiting" | "reopen" | "made"`: `waiting` means setup
 skips the "where" step and calls this instead.
