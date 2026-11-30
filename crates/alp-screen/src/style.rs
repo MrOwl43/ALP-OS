@@ -150,7 +150,8 @@ image { -gtk-icon-size: 16px; }
 /* White windows: large round corners, a soft deep shadow, no frame */
 .alp .card, .panel, .window-card { background-color: #ffffff; color: #1d1d1f; border-radius: 22px;
   border: none; box-shadow: 0 1px 2px rgba(0,0,0,0.06), 0 22px 56px rgba(8,16,60,0.35); }
-.panel { padding: 32px 40px; }
+.panel { padding: 32px 40px; min-height: 440px; }
+.setup-list { min-height: 420px; }
 .window-card { padding: 0; background-color: #f7f7fa; }
 
 /* Frosted glass tiles on the wallpaper (home, sign-in) */
@@ -473,7 +474,12 @@ pub fn install(theme: &Theme) {
 }
 
 fn clamp(width: i32) -> adw::Clamp {
+    // Plain pixels: `px` already follows the scale. In the default unit
+    // (sp, which follows the font resolution set in `set_scale`) the width
+    // was scaled twice: a 640 card was 1440 pixels wide at 150% (owner,
+    // 0.2.86 test: "a wide, flat rectangle").
     let c = adw::Clamp::builder()
+        .unit(adw::LengthUnit::Px)
         .maximum_size(px(width))
         .tightening_threshold(px(width))
         .build();
@@ -483,6 +489,10 @@ fn clamp(width: i32) -> adw::Clamp {
 
 /// A light window over the wallpaper holding `child` (settings, install),
 /// at most `width` wide, filling the height.
+/// The width of every first-start card (UX review 0.2.86, P1 setup 3:
+/// one card shape on every setup page; owner 0.2.87: not a wide strip).
+pub const SETUP_W: i32 = 640;
+
 pub fn window(child: &impl IsA<gtk4::Widget>, width: i32) -> adw::Clamp {
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)

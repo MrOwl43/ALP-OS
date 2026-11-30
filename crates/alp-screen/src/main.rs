@@ -303,9 +303,11 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     activity.root.set_margin_top(style::px(16));
     activity.root.set_visible(false);
     middle.append(&activity.root);
+    // In sp (the default unit), which follows the screen scale by itself;
+    // style::px here would count the scale twice.
     let middle = adw::Clamp::builder()
-        .maximum_size(style::px(1180))
-        .tightening_threshold(style::px(1180))
+        .maximum_size(1180)
+        .tightening_threshold(1180)
         .child(&middle)
         .vexpand(true)
         .margin_start(style::px(32))
@@ -1156,6 +1158,10 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     // Advanced: install on this computer (only while running from a stick).
     let adv = advanced::AdvancedUi::new(ctx);
     let advanced_page = adv.page.clone();
+    {
+        let a = adv.clone();
+        disk.disks_btn.connect_clicked(move |_| a.open_disks());
+    }
     let install_btn = style::button("go-next-symbolic", &texts.t("set.install.go"), &[]);
     install_btn.set_valign(gtk4::Align::Center);
     let install_row = icon_row(
@@ -1451,8 +1457,9 @@ impl Tile {
     }
 }
 
-/// The home tiles in an uneven grid (owner's 0.2.7 note 6): photos large on
-/// the left, room and phones beside it, health and the disk below.
+/// The home tiles: one row of five equal tiles (UX review 0.2.86, P1
+/// daily 2; the owner's earlier uneven grid made the photos tile large and
+/// mostly empty).
 struct HomeTiles {
     grid: gtk4::Grid,
     photos: Tile,
@@ -1469,13 +1476,14 @@ impl HomeTiles {
             .row_spacing(style::px(18))
             .column_homogeneous(true)
             .row_homogeneous(true)
-            .vexpand(true)
+            .valign(gtk4::Align::Start)
+            .vexpand(false)
             .build();
         let photos = Tile::new(
             &texts.t("status.photos"),
             "image-x-generic-symbolic",
             Tone::Blue,
-            true,
+            false,
         );
         let room = Tile::new(
             &texts.t("status.room"),
@@ -1501,11 +1509,10 @@ impl HomeTiles {
             Tone::Teal,
             false,
         );
-        grid.attach(&photos.frame, 0, 0, 2, 2);
-        grid.attach(&room.frame, 2, 0, 1, 1);
-        grid.attach(&phones.frame, 2, 1, 1, 1);
-        grid.attach(&health.frame, 0, 2, 1, 1);
-        grid.attach(&kept.frame, 1, 2, 2, 1);
+        // One row of equal tiles (UX review 0.2.86, P1 daily 2).
+        for (i, t) in [&photos, &room, &phones, &health, &kept].iter().enumerate() {
+            grid.attach(&t.frame, i as i32, 0, 1, 1);
+        }
         HomeTiles {
             grid,
             photos,
@@ -1595,6 +1602,8 @@ fn home_layout(
     head.append(&home.badge);
     head.append(&home.title);
     head.append(&home.line);
+    // Status, the row of tiles, then the buttons (UX review 0.2.86, P1
+    // daily 2: the 0.2.7 order).
     let actions = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(style::px(12))
@@ -1604,7 +1613,6 @@ fn home_layout(
     for b in buttons {
         actions.append(*b);
     }
-    head.append(&actions);
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(style::px(26))
@@ -1616,10 +1624,12 @@ fn home_layout(
     page.append(&head);
     page.append(reminders);
     page.append(&tiles.grid);
+    page.append(&actions);
     style::scroll(
+        // sp: follows the screen scale by itself (see the lock page).
         &adw::Clamp::builder()
-            .maximum_size(style::px(1200))
-            .tightening_threshold(style::px(1000))
+            .maximum_size(1200)
+            .tightening_threshold(1000)
             .child(&page)
             .build(),
     )

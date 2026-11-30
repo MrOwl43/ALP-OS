@@ -511,7 +511,7 @@ impl SetupUi {
                     pw_go.upcast_ref(),
                     pw_none.upcast_ref(),
                 ],
-                560,
+                crate::style::SETUP_W,
             ),
             Some(PAGES[0]),
         );
@@ -619,7 +619,7 @@ impl SetupUi {
                     protect_nav.upcast_ref(),
                     warn_nav.upcast_ref(),
                 ],
-                560,
+                crate::style::SETUP_W,
             ),
             Some(PAGES[7]),
         );
@@ -659,7 +659,7 @@ impl SetupUi {
                     pool_line.root.upcast_ref(),
                     pool_retry.upcast_ref(),
                 ],
-                560,
+                crate::style::SETUP_W,
             ),
             Some(PAGES[1]),
         );
@@ -740,7 +740,7 @@ impl SetupUi {
                     words_go.upcast_ref(),
                     words_foot.root.upcast_ref(),
                 ],
-                680,
+                crate::style::SETUP_W,
             ),
             Some(PAGES[6]),
         );
@@ -810,7 +810,7 @@ impl SetupUi {
                     rec_saved.upcast_ref(),
                     rec_later_box.upcast_ref(),
                 ],
-                680,
+                crate::style::SETUP_W,
             ),
             Some(PAGES[2]),
         );
@@ -857,7 +857,7 @@ impl SetupUi {
                     confirm_go.upcast_ref(),
                     confirm_again.upcast_ref(),
                 ],
-                560,
+                crate::style::SETUP_W,
             ),
             Some(PAGES[3]),
         );
@@ -889,7 +889,7 @@ impl SetupUi {
                     finish.upcast_ref(),
                     phone_note.root.upcast_ref(),
                 ],
-                560,
+                crate::style::SETUP_W,
             ),
             Some(PAGES[4]),
         );
@@ -918,7 +918,7 @@ impl SetupUi {
                     .upcast_ref(),
                     restart.upcast_ref(),
                 ],
-                560,
+                crate::style::SETUP_W,
             )),
             Some(PAGES[5]),
         );

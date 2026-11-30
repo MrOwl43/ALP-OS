@@ -170,7 +170,11 @@ fn page_with(
     let title = style::text(title, &["title-2"], false);
     top.append(&title);
     b.append(&top);
+    // The same card as the other setup pages (owner, 0.2.87): centred,
+    // as tall as its list needs (at least `.setup-list`'s height), the
+    // list scrolling inside it.
     page.set_vexpand(true);
+    page.add_css_class("setup-list");
     b.append(page);
     let bar = gtk4::Box::builder()
         .spacing(style::px(12))
@@ -190,7 +194,12 @@ fn page_with(
     let outer = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    outer.append(&style::window(&b, 820));
+    let w = style::window(&b, style::SETUP_W);
+    w.set_vexpand(false);
+    w.set_valign(gtk4::Align::Center);
+    outer.set_valign(gtk4::Align::Center);
+    outer.set_vexpand(true);
+    outer.append(&w);
     (outer, title)
 }
 
@@ -348,7 +357,7 @@ impl InstallUi {
             .description(text(
                 t,
                 "install.data.sub2",
-                "Ticked disks are erased. With none ticked, your photos are kept on the ALPArchive disk. With two or more disks, every photo is kept on each of them (mirroring), so one disk can break without losing photos.",
+                "Ticked disks are erased. With none ticked, your photos stay on the ALPArchive disk. Two or more disks keep a copy on each (mirroring).",
             ))
             .visible(false)
             .build();
@@ -493,7 +502,7 @@ impl InstallUi {
                 step.upcast_ref(),
                 done.upcast_ref(),
             ],
-            600,
+            crate::style::SETUP_W,
         ));
         stack.add_named(&choose_box, Some("install"));
         stack.add_named(&confirm_box, Some("install-confirm"));

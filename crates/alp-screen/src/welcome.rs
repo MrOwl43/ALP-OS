@@ -272,7 +272,7 @@ impl StartUi {
                     foot.upcast_ref(),
                     welcome_go.upcast_ref(),
                 ],
-                640,
+                crate::style::SETUP_W,
             ),
             Some(WELCOME),
         );
@@ -329,7 +329,7 @@ impl StartUi {
                     later.root.upcast_ref(),
                     nav.upcast_ref(),
                 ],
-                640,
+                crate::style::SETUP_W,
             ),
             Some(NETWORK),
         );
@@ -392,7 +392,7 @@ impl StartUi {
                 zone_note.root.upcast_ref(),
             ],
             znav.upcast_ref(),
-            640,
+            crate::style::SETUP_W,
         );
         stack.add_named(&zone_page, Some(ZONE));
 
