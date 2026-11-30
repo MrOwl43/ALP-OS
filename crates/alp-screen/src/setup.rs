@@ -1300,6 +1300,14 @@ impl SetupUi {
                 w if w == PAGES[2] && self.rec_ask.is_visible() => {
                     self.rec_pw.grab_focus();
                 }
+                // Enter presses the page's main button, never a top-bar
+                // button that happened to have the keyboard.
+                w if w == PAGES[7] => {
+                    self.protect_go.grab_focus();
+                }
+                w if w == PAGES[4] => {
+                    self.phone_connect.grab_focus();
+                }
                 _ => {}
             }
         }
