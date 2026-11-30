@@ -1,7 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Plan: reaching the archive away from home (alpha 0.2.7, one-week trial)
 
-Status: 2026-11-16. **Paused by the owner (2026-11-16)** after trial step 1 (two programs and our own relay on
+Status: 2026-11-30. **Approach accepted (ADR 0030)**, to be built after 0.2.8 is stable, target: beta.
+ADR 0030 adds a strict nginx door for the tunnel, a sandboxed alp-tunnel, stolen-phone rules and a
+free cloud relay for the beta; it replaces the design section below where they differ.
+Earlier: paused by the owner (2026-11-16) after trial step 1 (two programs and our own relay on
 one machine). Nothing in the product yet. Open owner decisions are marked
 **DECISION**.
 
