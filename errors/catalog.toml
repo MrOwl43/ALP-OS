@@ -184,7 +184,7 @@ technician = "Confirmed::by_user refused: the plan's digest differs from the con
 severity = "action"
 title = "Your photo storage could not be set up"
 action = "Nothing on your disks was lost. Restart the server to try again; if it happens again, write down this code and ask for help."
-technician = "First-start pool creation failed (luksFormat, cryptsetup open, mkfs.btrfs, mount or subvolume create); every step resumes on the next try and nothing that exists is formatted again. Logs: journalctl -t alpd; the failing command's stderr in the detail."
+technician = "First-start pool creation failed (luksFormat, cryptsetup open, mkfs.btrfs, mount or subvolume create; or, before any disk is touched: the protection level could not be read or the index partition did not confirm it (index::files_encrypted), a disk of an archive to reopen is not readable yet, or the members hold a stale or partial pool); every step resumes on the next try and nothing that exists is formatted again. Logs: journalctl -t alpd; the failing command's stderr in the detail."
 
 # Stream A (ALP-OS Live), backup disk for the archive: 100-199.
 
