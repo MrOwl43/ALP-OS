@@ -130,7 +130,7 @@ test-vm-update:
 # The installed version (ALP_PROFILE=installed, 0.2.8): T-INST-01 installs
 # onto a virtual disk next to a fake Windows disk that must stay untouched;
 # T-INST-04: no encryption (Btrfs without LUKS, opened again on a new disk);
-# T-BOOT-04: an older laptop's processor (SandyBridge) from a USB stick.
+# T-BOOT-04: an older laptop's processor (SandyBridge).
 test-vm-installed:
     tests/vm/t-core.sh {{image}}
     tests/vm/t-boot-04.sh {{image}}
