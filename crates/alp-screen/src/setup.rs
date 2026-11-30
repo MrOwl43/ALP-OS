@@ -126,7 +126,7 @@ pub struct SetupUi {
     /// Back from the protect step (main.rs): the place step when it is
     /// part of this setup (`true`), else Network.
     pub back: std::cell::RefCell<Option<BackHook>>,
-    protect_slide: Rc<crate::dialogs::Slide>,
+    warn_nav: gtk4::Box,
     // Archive being made.
     bar: gtk4::ProgressBar,
     /// Spinner and "Starting…", shown instead of the bar at 0 %.
@@ -570,35 +570,45 @@ impl SetupUi {
             .spacing(style::px(14))
             .build();
         protect_form.append(&choices);
-        // The warning: UNPROTECTED, three lines, a slide to the end.
+        // Keeping the files open: calm and factual, a choice the owner
+        // supports for basic users (UX review 0.2.86 re-walk). One short
+        // list, then Back and a plain confirm button in the footer; no
+        // slide, because the choice can still be changed during setup.
         let protect_warn = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
             .visible(false)
             .build();
-        let warn_title = style::text(&t.t("protect.warn.title"), &["title-2", "error"], true);
-        protect_warn.append(&warn_title);
-        protect_warn.append(&style::text(&t.t("protect.warn.sub"), &["lead"], true));
-        for k in ["protect.warn.1", "protect.warn.2", "protect.warn.3"] {
-            let n = style::Note::new("warn", &t.t(k));
-            protect_warn.append(&n.root);
+        protect_warn.append(&style::text(
+            &text(t, "protect.open.title", "Keep your files open?"),
+            &["title-3"],
+            true,
+        ));
+        for (k, fallback) in [
+            (
+                "protect.open.1",
+                "Anyone who has the backup disk can see your photos.",
+            ),
+            (
+                "protect.open.2",
+                "There are no recovery words; your files stay readable on any computer.",
+            ),
+        ] {
+            protect_warn.append(&style::Note::new("", &text(t, k, fallback)).root);
         }
-        // The same drag slide as the danger pages: a tap on the track
-        // never confirms (review S3, 2026-11-28).
-        let me: Rc<std::cell::RefCell<std::rc::Weak<SetupUi>>> = Rc::default();
-        let protect_slide = {
-            let me = me.clone();
-            crate::dialogs::Slide::with_texts(t, &t.t("protect.warn.slide"), move || {
-                if let Some(u) = me.borrow().upgrade()
-                    && u.protect_warn.is_visible()
-                {
-                    u.choose_encrypt(false);
-                }
-            })
-        };
-        protect_warn.append(&protect_slide.root);
-        let warn_back = quiet_button(&t.t("protect.warn.back"));
-        protect_warn.append(&warn_back);
+        let warn_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let warn_go = gtk4::Button::builder()
+            .label(text(t, "protect.open.go", "Keep files open"))
+            .css_classes(["pill"])
+            .build();
+        let warn_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .visible(false)
+            .build();
+        warn_nav.append(&warn_back);
+        warn_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        warn_nav.append(&warn_go);
         stack.add_named(
             &page(
                 t,
@@ -610,6 +620,7 @@ impl SetupUi {
                     protect_form.upcast_ref(),
                     protect_warn.upcast_ref(),
                     protect_nav.upcast_ref(),
+                    warn_nav.upcast_ref(),
                 ],
                 560,
             ),
@@ -936,7 +947,7 @@ impl SetupUi {
             protect_go: protect_go.clone(),
             protect_nav: protect_nav.clone(),
             back: std::cell::RefCell::new(None),
-            protect_slide: protect_slide.clone(),
+            warn_nav: warn_nav.clone(),
             texts: texts.clone(),
             client,
             tx,
@@ -983,7 +994,6 @@ impl SetupUi {
             standalone: Cell::new(false),
             on_standalone_done: std::cell::RefCell::new(None),
         });
-        *me.borrow_mut() = Rc::downgrade(&ui);
         {
             let u = ui.clone();
             ui.pw_go.connect_clicked(move |_| u.set_password());
@@ -995,15 +1005,22 @@ impl SetupUi {
                     u.protect_form.set_visible(false);
                     u.protect_nav.set_visible(false);
                     u.protect_warn.set_visible(true);
-                    u.protect_slide.rearm();
+                    u.warn_nav.set_visible(true);
                 }
             });
             let u = ui.clone();
             warn_back.connect_clicked(move |_| {
                 u.protect_yes.set_active(true);
                 u.protect_warn.set_visible(false);
+                u.warn_nav.set_visible(false);
                 u.protect_form.set_visible(true);
                 u.protect_nav.set_visible(true);
+            });
+            let u = ui.clone();
+            warn_go.connect_clicked(move |_| {
+                if u.protect_warn.is_visible() {
+                    u.choose_encrypt(false);
+                }
             });
             let u = ui.clone();
             protect_back.connect_clicked(move |_| {
@@ -1140,6 +1157,7 @@ impl SetupUi {
         self.pw1.set_sensitive(true);
         self.pw2.set_sensitive(true);
         self.protect_warn.set_visible(false);
+        self.warn_nav.set_visible(false);
         self.protect_form.set_visible(true);
         self.protect_nav.set_visible(true);
         self.stack.set_visible_child_name(PAGES[0]);
