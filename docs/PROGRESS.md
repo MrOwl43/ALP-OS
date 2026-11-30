@@ -27,6 +27,14 @@ parity list all pass. Next, in this order of value:
   the screen sometimes opens at too small a scale. alpd's auto scale
   should round down, not up (14" 1080p panels came out at 175%).
 - Not before the beta: a tool to open the archive disk on Windows.
+- Owner test of 0.2.86 (2026-11-30): 2.4 GHz Wi-Fi networks seem
+  unreliable (investigate); Wi-Fi page feels buggy (the password vanishes
+  after Enter, the page does not respond); install page: a Refresh for the
+  disk list, and the archive's place on its own next page (later with
+  RAID when the disks allow); resolution and scale also on the first page.
+- MacBookPro8,1 "ZSTD-compressed data is corrupt": the kernel stub puts the
+  LoadFile2 initrd above 4 GB; an "older Macs" entry using the kernel's
+  own initrd= path (docs/research/macbook-uki-initrd-corrupt.md).
 
 ## 0.2.8 (decided 2026-11-24, ADR 0028)
 
