@@ -543,6 +543,14 @@ impl StartUi {
     /// Every state: redraw what is showing.
     pub fn update(&self, w: &Value) {
         *self.last.borrow_mut() = w.clone();
+        // Count only the steps this person will see (no place step on an
+        // installed system; encryption is not chosen yet).
+        let of = crate::setup::steps_total(crate::setup::place_shown(w), false);
+        for (n, name) in [(1, WELCOME), (2, NETWORK)] {
+            if let Some(p) = self.stack.child_by_name(name) {
+                style::set_steps(&p, n, of, &crate::setup::step_words(&self.texts, n, of));
+            }
+        }
         match self.stack.visible_child_name().as_deref() {
             Some(WELCOME) => self.draw_welcome(),
             Some(NETWORK) => self.draw_network(),

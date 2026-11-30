@@ -32,6 +32,27 @@ use crate::style::{self, Tone};
 const STEPS: usize = 8;
 /// The steps before this module's pages (welcome.rs and the install page).
 const BEFORE: usize = 3;
+/// The place step (install, or keep the stick) is only shown when running
+/// from the stick; an installed system goes on without it, and the count
+/// must not jump from step 2 to step 4 (UX review 2026-11-29).
+pub(crate) fn place_shown(w: &Value) -> bool {
+    w["hardware"]["on_stick"].as_bool() == Some(true)
+        || w["setup"]["place"].as_str() == Some("choose")
+}
+
+/// "Step 2 of 7".
+pub(crate) fn step_words(t: &Texts, n: usize, of: usize) -> String {
+    text(t, "setup.step", "Step {n} of {of}")
+        .replace("{n}", &n.to_string())
+        .replace("{of}", &of.to_string())
+}
+
+/// The number of steps this person sees: no place step on an installed
+/// system, no recovery code without encryption.
+pub(crate) fn steps_total(place: bool, open: bool) -> usize {
+    STEPS - usize::from(!place) - usize::from(open)
+}
+
 /// The words of the recovery code (ADR 0013).
 const WORDS: usize = 15;
 
@@ -75,6 +96,8 @@ pub struct SetupUi {
     /// `None` until chosen this start; `Some(false)`: files stay open and
     /// the password only guards this screen ("console", ADR 0016).
     encrypt: Cell<Option<bool>>,
+    /// The place step is shown in this setup ([`place_shown`]).
+    place: Cell<bool>,
     pw_plain: style::Note,
     pw_none: gtk4::Button,
     protect_yes: gtk4::CheckButton,
@@ -742,6 +765,7 @@ impl SetupUi {
 
         let ui = Rc::new(SetupUi {
             encrypt: Cell::new(None),
+            place: Cell::new(true),
             pw_plain,
             pw_none: pw_none.clone(),
             protect_yes: protect_yes.clone(),
@@ -1173,10 +1197,7 @@ impl SetupUi {
                 }
                 if let Some(w) = self.stack.child_by_name(crate::where_page::PAGE) {
                     let (n, of) = self.step_of(crate::where_page::PAGE);
-                    let words = text(&self.texts, "setup.step", "Step {n} of {of}")
-                        .replace("{n}", &n.to_string())
-                        .replace("{of}", &of.to_string());
-                    style::set_steps(&w, n, of, &words);
+                    style::set_steps(&w, n, of, &step_words(&self.texts, n, of));
                 }
                 return true;
             }
@@ -1250,10 +1271,7 @@ impl SetupUi {
         };
         if let Some(w) = self.stack.child_by_name(want) {
             let (n, of) = self.step_of(want);
-            let words = text(&self.texts, "setup.step", "Step {n} of {of}")
-                .replace("{n}", &n.to_string())
-                .replace("{of}", &of.to_string());
-            style::set_steps(&w, n, of, &words);
+            style::set_steps(&w, n, of, &step_words(&self.texts, n, of));
         }
         if visible.as_deref() != Some(want) {
             self.stack.set_visible_child_name(want);
@@ -1279,16 +1297,22 @@ impl SetupUi {
     /// the files stay open).
     fn step_of(&self, page: &str) -> (usize, usize) {
         let open = self.encrypt.get() == Some(false);
-        let of = if open { STEPS - 1 } else { STEPS };
+        let of = steps_total(self.place.get(), open);
+        let before = if self.place.get() { 0 } else { 1 };
         let n = match page {
-            p if p == PAGES[7] => 4,
-            p if p == PAGES[0] => 5,
-            p if p == PAGES[1] || p == crate::where_page::PAGE => 6,
-            p if p == PAGES[6] => 4,
-            p if p == PAGES[2] || p == PAGES[3] => 7,
+            p if p == PAGES[7] => 4 - before,
+            p if p == PAGES[0] => 5 - before,
+            p if p == PAGES[1] || p == crate::where_page::PAGE => 6 - before,
+            p if p == PAGES[6] => 4 - before,
+            p if p == PAGES[2] || p == PAGES[3] => 7 - before,
             _ => of,
         };
         (n, of)
+    }
+
+    /// Follows whether the place step is part of this setup.
+    pub fn note_state(&self, w: &Value) {
+        self.place.set(place_shown(w));
     }
 
     pub fn handle(&self, m: SetupMsg) {
