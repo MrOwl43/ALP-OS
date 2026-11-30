@@ -341,15 +341,20 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     let text = fs::read_to_string(SEED).map_err(|e| fail(format!("no first-boot seed: {e}")))?;
     let seed = FirstbootSeed::from_toml(&text).map_err(fail)?;
     if seed.reopen {
-        // An unencrypted archive opens without words: mounted as it is.
-        if seed_members_plain(&text, &seed) {
-            return reopen_plain(&seed, say).map_err(fail);
-        }
-        // These disks hold an archive: they are opened with the recovery
-        // words (`reopen`), never made into a new pool.
-        return Err(fail(
-            "the installation chose an archive to open with the recovery words".into(),
-        ));
+        return match seed_members(&text, &seed) {
+            // An unencrypted archive opens without words: mounted as it is.
+            SeedMembers::Plain => reopen_plain(&seed, say).map_err(fail),
+            // These disks hold an archive: they are opened with the
+            // recovery words (`reopen`), never made into a new pool.
+            SeedMembers::Encrypted => Err(fail(
+                "the installation chose an archive to open with the recovery words".into(),
+            )),
+            // Never guess which kind it is: try again once all are there.
+            SeedMembers::Waiting => Err(fail(
+                "not every archive disk is connected or readable yet; connect them all and try again"
+                    .into(),
+            )),
+        };
     }
     say("Checking your disks…");
     let _ = run("udevadm", &["settle", "--timeout=30"]);
@@ -359,7 +364,13 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     let checked = seed_check::check(&seed, &disks, &by_id_disk, 0)?;
     // "No encryption" (protection none or console, chosen in the password
     // step just before): the files are never locked (owner 2026-11-29).
-    let encrypted = !crate::index::plain();
+    // Read strictly: when unsure, stop before any disk is touched (a retry
+    // starts here again), never default to either kind.
+    let encrypted = crate::index::files_encrypted().map_err(|e| {
+        fail(format!(
+            "could not tell whether your files are to be encrypted: {e}; nothing on the disks was changed"
+        ))
+    })?;
     let devs: Vec<String> = checked
         .found
         .iter()
@@ -405,6 +416,8 @@ pub const CODE_REOPEN: &str = "ALP-STO-126";
 /// (docs/plans/0.2.8-reopen-archive.md).
 /// Only an encrypted archive needs the words: an unencrypted one (its
 /// members hold our Btrfs directly) is opened by [`create`] like a new pool.
+/// While a member is not there yet the answer is no: the pool state stays
+/// `waiting` and [`create`] asks to try again.
 pub fn seed_reopen() -> bool {
     if !seed_waiting() {
         return false;
@@ -415,37 +428,100 @@ pub fn seed_reopen() -> bool {
     let Some(seed) = FirstbootSeed::from_toml(&text).ok().filter(|s| s.reopen) else {
         return false;
     };
-    !seed_members_plain(&text, &seed)
+    seed_members(&text, &seed) == SeedMembers::Encrypted
 }
 
-/// Every member of the seed holds our Btrfs directly (an unencrypted pool
-/// to open again). Asked on every state poll: the answer is kept per seed
-/// text once all members were found (blkid's cache, no disk probe).
-fn seed_members_plain(text: &str, seed: &FirstbootSeed) -> bool {
-    static SEEN: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+/// What the members of a seed to reopen hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedMembers {
+    /// Every member holds our Btrfs directly: an unencrypted archive.
+    Plain,
+    /// Anything else, every member found: opened with the recovery words
+    /// ([`reopen`] checks each member before changing anything).
+    Encrypted,
+    /// A member is not there yet or could not be read: decide later.
+    Waiting,
+}
+
+/// [`SeedMembers`] from each member's `(TYPE, LABEL)` (`None`: not found
+/// or not readable).
+fn classify_members(tags: &[Option<(String, String)>]) -> SeedMembers {
+    if tags.is_empty() || tags.iter().any(Option::is_none) {
+        SeedMembers::Waiting
+    } else if tags
+        .iter()
+        .flatten()
+        .all(|(t, l)| t == "btrfs" && l == pool::LABEL)
+    {
+        SeedMembers::Plain
+    } else {
+        SeedMembers::Encrypted
+    }
+}
+
+/// `blkid -p -o export` output: (TYPE, LABEL), empty when absent.
+fn export_tags(out: &str) -> (String, String) {
+    let get = |k: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .unwrap_or("")
+            .to_string()
+    };
+    (get("TYPE"), get("LABEL"))
+}
+
+/// `(TYPE, LABEL)` of `dev`, probed on the disk itself (`blkid -p`, not the
+/// cache). Nothing found (exit 2, no output) is an empty answer; any other
+/// failure (an I/O error, two signatures) is `None`.
+fn member_tags(dev: &str) -> Option<(String, String)> {
+    let out = std::process::Command::new("blkid")
+        .args(["-p", "-o", "export", dev])
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    match out.status.code() {
+        Some(0) => Some(export_tags(&stdout)),
+        Some(2) if stdout.trim().is_empty() && out.stderr.is_empty() => {
+            Some((String::new(), String::new()))
+        }
+        _ => None,
+    }
+}
+
+/// What the seed's members hold. Asked on every state poll: the answer is
+/// kept per seed text once every member answered.
+fn seed_members(text: &str, seed: &FirstbootSeed) -> SeedMembers {
+    static SEEN: std::sync::Mutex<Option<(String, SeedMembers)>> = std::sync::Mutex::new(None);
     let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((t, v)) = g.as_ref()
         && t == text
     {
         return *v;
     }
-    let mut found = true;
-    let plain = seed.members.iter().all(|m| {
-        let Some(dev) = by_partuuid(&m.partition_uuid.to_ascii_lowercase()) else {
-            found = false;
-            return false;
-        };
-        let tag = |t: &str| {
-            output("blkid", &["-o", "value", "-s", t, &dev])
-                .map(|o| o.trim().to_string())
-                .unwrap_or_default()
-        };
-        tag("TYPE") == "btrfs" && tag("LABEL") == pool::LABEL
-    });
-    if found {
-        *g = Some((text.to_string(), plain));
+    let tags: Vec<Option<(String, String)>> = seed
+        .members
+        .iter()
+        .map(|m| by_partuuid(&m.partition_uuid.to_ascii_lowercase()).and_then(|d| member_tags(&d)))
+        .collect();
+    let kind = classify_members(&tags);
+    if kind != SeedMembers::Waiting {
+        *g = Some((text.to_string(), kind));
     }
-    plain
+    kind
+}
+
+/// [`reopen`] works on LUKS members only: an unencrypted member (our Btrfs
+/// directly) must never get a key written or `cryptsetup` run on it.
+fn reopen_refusal(tags: &[Option<(String, String)>]) -> Option<String> {
+    match classify_members(tags) {
+        SeedMembers::Waiting => Some("not every archive disk could be read; try again".into()),
+        SeedMembers::Plain => Some("this archive is not encrypted; it opens without words".into()),
+        SeedMembers::Encrypted => tags
+            .iter()
+            .flatten()
+            .any(|(t, _)| t != "crypto_LUKS")
+            .then(|| "these disks are not one encrypted archive; nothing was changed".into()),
+    }
 }
 
 fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
@@ -508,6 +584,10 @@ pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
         .iter()
         .map(|f| format!("/dev/{}", f.partition))
         .collect();
+    let tags: Vec<Option<(String, String)>> = devs.iter().map(|d| member_tags(d)).collect();
+    if let Some(why) = reopen_refusal(&tags) {
+        return Err(why);
+    }
     say("Checking your recovery code…");
     // Every member first: a wrong code never changes any disk.
     for d in &devs {
@@ -585,7 +665,23 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
     }
     show_archive(false)?;
     show_immich()?;
-    let rec = Record {
+    let rec = adopted_record(seed, fs_uuid, data_profile, encrypted);
+    fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;
+    write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
+    fs::remove_file(SEED).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The record of an archive opened again: the seed's members and names,
+/// what the pool itself says (UUID, profile), and whether it is encrypted
+/// (an unencrypted one opens without a key at every start).
+fn adopted_record(
+    seed: &FirstbootSeed,
+    fs_uuid: String,
+    data_profile: String,
+    encrypted: bool,
+) -> Record {
+    Record {
         fs_uuid,
         members: seed
             .members
@@ -599,11 +695,7 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
             .map(|m| disk_name(&m.by_id, m.size_bytes))
             .collect(),
         encrypted,
-    };
-    fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;
-    write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
-    fs::remove_file(SEED).map_err(|e| e.to_string())?;
-    Ok(())
+    }
 }
 
 /// Every start: open the pool (read-only if a mirrored disk is missing).
@@ -842,6 +934,94 @@ pub fn close() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tags(list: &[Option<(&str, &str)>]) -> Vec<Option<(String, String)>> {
+        list.iter()
+            .map(|t| t.map(|(a, b)| (a.to_string(), b.to_string())))
+            .collect()
+    }
+
+    #[test]
+    fn seed_members_are_plain_encrypted_or_not_all_there_yet() {
+        let btrfs = Some(("btrfs", "alp-pool"));
+        let luks = Some(("crypto_LUKS", "alp-pool"));
+        assert_eq!(classify_members(&tags(&[btrfs])), SeedMembers::Plain);
+        assert_eq!(classify_members(&tags(&[btrfs, btrfs])), SeedMembers::Plain);
+        assert_eq!(
+            classify_members(&tags(&[luks, luks])),
+            SeedMembers::Encrypted
+        );
+        // A member not found yet (or unreadable): never decided, whatever
+        // the others hold, so the words are never asked for a plain pool.
+        assert_eq!(
+            classify_members(&tags(&[btrfs, None])),
+            SeedMembers::Waiting
+        );
+        assert_eq!(classify_members(&tags(&[None, luks])), SeedMembers::Waiting);
+        assert_eq!(classify_members(&[]), SeedMembers::Waiting);
+        // A Btrfs that is not ours, or a mix: not plain (the words path
+        // then refuses it before changing anything).
+        assert_eq!(
+            classify_members(&tags(&[Some(("btrfs", "other"))])),
+            SeedMembers::Encrypted
+        );
+        assert_eq!(
+            classify_members(&tags(&[btrfs, luks])),
+            SeedMembers::Encrypted
+        );
+    }
+
+    #[test]
+    fn the_words_never_touch_a_plain_member() {
+        let btrfs = Some(("btrfs", "alp-pool"));
+        let luks = Some(("crypto_LUKS", "alp-pool"));
+        assert_eq!(reopen_refusal(&tags(&[luks, luks])), None);
+        assert!(reopen_refusal(&tags(&[btrfs])).is_some());
+        assert!(reopen_refusal(&tags(&[luks, btrfs])).is_some());
+        assert!(reopen_refusal(&tags(&[luks, None])).is_some());
+        assert!(reopen_refusal(&tags(&[Some(("", ""))])).is_some());
+    }
+
+    #[test]
+    fn blkid_export_tags() {
+        let out =
+            "DEVNAME=/dev/vdb1\nLABEL=alp-pool\nUUID=f00d\nTYPE=btrfs\nPART_ENTRY_NAME=alp-data\n";
+        assert_eq!(export_tags(out), ("btrfs".into(), "alp-pool".into()));
+        assert_eq!(
+            export_tags("PART_ENTRY_NAME=alp-data\n"),
+            (String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_plain_archive_opened_again_is_recorded_unencrypted() {
+        let seed = FirstbootSeed {
+            format_version: 1,
+            installer_version: "0.2.8".into(),
+            profile: "generic-x86_64".into(),
+            protection_tier: "standard".into(),
+            members: vec![alp_hw::firstboot::SeedMember {
+                by_id: "ata-Disk_A".into(),
+                serial: None,
+                size_bytes: 2_000_000_000_000,
+                partition_uuid: "ABCD-1".into(),
+            }],
+            data_profile: alp_hw::RaidProfile::Dup,
+            metadata_profile: alp_hw::RaidProfile::Dup,
+            usable_bytes: 1,
+            protection: alp_hw::Protection::BitRotOnly,
+            confirmed_at: "2026-11-29T00:00:00Z".into(),
+            plan_digest: [0; 32],
+            reopen: true,
+        };
+        let rec = adopted_record(&seed, "f00d".into(), "dup".into(), false);
+        assert_eq!(rec.members, ["abcd-1"]);
+        assert!(!rec.encrypted);
+        // Read back at the next start: still unencrypted (opened without a key).
+        let back = Record::from_toml(&rec.to_toml()).unwrap();
+        assert!(!back.encrypted);
+        assert!(adopted_record(&seed, "f00d".into(), "dup".into(), true).encrypted);
+    }
 
     #[test]
     fn record_round_trip_and_tolerance() {
