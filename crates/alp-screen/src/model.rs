@@ -211,6 +211,53 @@ pub mod install {
     }
 
     /// `GET install/disks`: every disk, in alpd's order.
+    /// What is on a disk, in plain words (UX review 0.2.86, P1 setup 2):
+    /// "empty", "has Windows on it", "has files on it ("PHOTOS")" instead
+    /// of `ntfs "Windows" (511 GB)`. English key words; the page asks the
+    /// catalog with these keys: `disk.has.<kind>`.
+    pub fn plain_contents(contents: &[String]) -> (&'static str, Option<String>) {
+        if contents.is_empty() {
+            return ("empty", None);
+        }
+        let mut label = None;
+        let mut kind = "files";
+        for c in contents {
+            if c.contains("ALP-OS install") {
+                return ("alp_install", None);
+            }
+            let fs = c
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_lowercase();
+            let l = c
+                .split('"')
+                .nth(1)
+                .map(str::to_string)
+                .filter(|l| !l.is_empty());
+            if l.as_deref()
+                .is_some_and(|l| l.to_lowercase().contains("windows"))
+            {
+                return ("windows", None);
+            }
+            if fs == "bitlocker" {
+                return ("bitlocker", None);
+            }
+            let k = match fs.as_str() {
+                "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" => "linux",
+                "apfs" | "hfs" | "hfsplus" => "mac",
+                _ => "files",
+            };
+            if kind == "files" {
+                kind = k;
+            }
+            if label.is_none() {
+                label = l;
+            }
+        }
+        (kind, label)
+    }
+
     pub fn disks(w: &Value) -> Vec<Disk> {
         w["disks"]
             .as_array()
@@ -963,6 +1010,25 @@ pub mod bar {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn disk_contents_in_plain_words() {
+        use install::plain_contents as p;
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(p(&[]), ("empty", None));
+        assert_eq!(
+            p(&v(&["vfat (100 MB)", "ntfs \"Windows\" (511 GB)"])),
+            ("windows", None)
+        );
+        assert_eq!(
+            p(&v(&["vfat \"PHOTOS\" (6 GB)"])),
+            ("files", Some("PHOTOS".into()))
+        );
+        assert_eq!(p(&v(&["ext4 \"backup\" (20 TB)"])).0, "linux");
+        assert_eq!(p(&v(&["apfs (1 TB)"])).0, "mac");
+        assert_eq!(p(&v(&["an unfinished ALP-OS install"])).0, "alp_install");
+        assert_eq!(p(&v(&["unknown contents (2 TB)"])), ("files", None));
+    }
 
     #[test]
     fn bar_reads_network_disk_battery_and_version() {

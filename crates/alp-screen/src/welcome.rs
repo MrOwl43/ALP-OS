@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
+use std::time::Instant;
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
@@ -146,6 +147,9 @@ pub struct StartUi {
     ready: adw::ExpanderRow,
     ready_chip: gtk4::Image,
     clock_row: adw::ActionRow,
+    /// For the Screen window (resolution and scale) from Welcome.
+    ctx: RefCell<Option<crate::dialogs::Ctx>>,
+    screen: RefCell<Option<Rc<crate::display::ScreenRows>>>,
     net_row: adw::ActionRow,
     net_icon: gtk4::Image,
     small: style::Note,
@@ -159,11 +163,15 @@ pub struct StartUi {
     wifi_note: style::Note,
     looking: Cell<bool>,
     chosen: RefCell<Option<WifiNet>>,
-    pw_box: gtk4::Box,
-    pw_label: gtk4::Label,
-    pw_remember: gtk4::Label,
-    pw: gtk4::PasswordEntry,
-    join: gtk4::Button,
+    /// The small window over the list that asks the Wi-Fi password.
+    dlg: RefCell<Option<Rc<WifiDlg>>>,
+    /// The connect this screen asked for: network and when it was sent.
+    /// Only the job started by it may move the page (UX 0.2.87: an old job
+    /// hid the form and repeated old errors at every state read).
+    attempt: RefCell<Option<(String, Instant)>>,
+    /// A cable is in: "Use Wi-Fi instead" opens the list (UX P1-5).
+    use_wifi: gtk4::Button,
+    want_wifi: Cell<bool>,
     later: style::Note,
     net_go: gtk4::Button,
     net_back: gtk4::Button,
@@ -208,13 +216,27 @@ impl StartUi {
         );
         let zone_btn = button("go-next-symbolic", &t.t("set.zone.change"), false);
         clock_row.add_suffix(&zone_btn);
+        // Resolution and scale, before anything else is read (owner,
+        // 0.2.86 test: the screen sometimes opens too small).
+        let screen_row = row(
+            &text(t, "welcome.screen", "Screen"),
+            "video-display-symbolic",
+            Tone::Blue,
+        );
+        screen_row.set_subtitle(&text(t, "welcome.screen.d", "Resolution and size of text"));
+        let screen_btn = button("go-next-symbolic", &t.t("set.zone.change"), false);
+        screen_row.add_suffix(&screen_btn);
         let net_row = adw::ActionRow::builder()
             .title(t.t("hw.item.network"))
             .build();
         let net_icon = style::chip("network-wired-symbolic", Tone::Blue, 20);
         net_row.add_prefix(&net_icon);
         ready.add_row(&net_row);
-        let facts = group_of(&[ready.upcast_ref(), clock_row.upcast_ref()]);
+        let facts = group_of(&[
+            ready.upcast_ref(),
+            clock_row.upcast_ref(),
+            screen_row.upcast_ref(),
+        ]);
         let small = style::Note::new("bad", "");
         let welcome_go = button("go-next-symbolic", &t.t("common.continue"), true);
         welcome_go.set_halign(gtk4::Align::End);
@@ -234,7 +256,13 @@ impl StartUi {
                 1,
                 ("computer-symbolic", Tone::Blue),
                 &t.t("welcome.title"),
-                &t.t("welcome.sub"),
+                // Says what this page is: a check, then the setup (owner,
+                // 0.2.87).
+                &text(
+                    t,
+                    "welcome.lead.check",
+                    "First, a quick check of this computer. Then we set things up together.",
+                ),
                 &[
                     // First: when the computer is too small, nothing else
                     // matters (and it must not sit below the fold).
@@ -255,26 +283,13 @@ impl StartUi {
         let look = button("view-refresh-symbolic", &t.t("net.wifi.look"), false);
         look.set_halign(gtk4::Align::Start);
         let wifi_note = style::Note::new("", "");
-        let pw_label = style::text("", &["heading"], false);
-        let pw = gtk4::PasswordEntry::builder()
-            .show_peek_icon(true)
-            .hexpand(true)
-            .build();
-        pw.update_property(&[gtk4::accessible::Property::Label(
-            &t.t("net.wifi.password.label"),
-        )]);
-        let join = button("network-wireless-symbolic", &t.t("net.wifi.connect"), true);
-        join.set_halign(gtk4::Align::End);
-        let pw_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(8))
-            .visible(false)
-            .build();
-        pw_box.append(&pw_label);
-        pw_box.append(&pw);
-        let pw_remember = style::text(&t.t("net.wifi.remember"), &["dim-label"], false);
-        pw_box.append(&pw_remember);
-        pw_box.append(&join);
+        let use_wifi = button(
+            "network-wireless-symbolic",
+            &text(t, "net.wifi.instead", "Use Wi-Fi instead"),
+            false,
+        );
+        use_wifi.set_halign(gtk4::Align::Start);
+        use_wifi.set_visible(false);
         let wifi_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
@@ -282,7 +297,6 @@ impl StartUi {
         wifi_box.append(&style::text(&t.t("net.wifi.choose"), &["heading"], false));
         wifi_box.append(&wifi_list);
         wifi_box.append(&look);
-        wifi_box.append(&pw_box);
         wifi_box.append(&wifi_note.root);
         let later = style::Note::new(
             "",
@@ -310,6 +324,7 @@ impl StartUi {
                 &t.t("net.sub"),
                 &[
                     net_note.root.upcast_ref(),
+                    use_wifi.upcast_ref(),
                     wifi_box.upcast_ref(),
                     later.root.upcast_ref(),
                     nav.upcast_ref(),
@@ -395,6 +410,8 @@ impl StartUi {
             hw_rows: RefCell::new(Vec::new()),
             hw_key: RefCell::new(String::new()),
             clock_row,
+            ctx: RefCell::new(None),
+            screen: RefCell::new(None),
             net_row,
             net_icon,
             ready: ready.clone(),
@@ -409,11 +426,10 @@ impl StartUi {
             wifi_note,
             looking: Cell::new(false),
             chosen: RefCell::new(None),
-            pw_box,
-            pw_label,
-            pw_remember,
-            pw: pw.clone(),
-            join: join.clone(),
+            dlg: RefCell::new(None),
+            attempt: RefCell::new(None),
+            use_wifi: use_wifi.clone(),
+            want_wifi: Cell::new(false),
             later,
             net_go: net_go.clone(),
             net_back: net_back.clone(),
@@ -441,11 +457,17 @@ impl StartUi {
             let u = ui.clone();
             zone_btn.connect_clicked(move |_| u.open_zone(false));
             let u = ui.clone();
+            screen_btn.connect_clicked(move |_| u.open_screen());
+            let u = ui.clone();
             look.connect_clicked(move |_| u.look());
             let u = ui.clone();
-            join.connect_clicked(move |_| u.join());
-            let u = ui.clone();
-            pw.connect_activate(move |_| u.join());
+            use_wifi.connect_clicked(move |_| {
+                u.want_wifi.set(true);
+                u.draw_network();
+                if u.wifi_rows.borrow().is_empty() {
+                    u.look();
+                }
+            });
             let u = ui.clone();
             net_go.connect_clicked(move |_| {
                 if u.from_settings.get() {
@@ -487,6 +509,54 @@ impl StartUi {
             zone_go.connect_clicked(move |_| u.save_zone());
         }
         ui
+    }
+
+    /// What the Screen window needs (set once Settings exist).
+    pub fn set_ctx(&self, ctx: crate::dialogs::Ctx) {
+        self.ctx.replace(Some(ctx));
+    }
+
+    /// Resolution and scale in a small window over Welcome.
+    fn open_screen(self: &Rc<Self>) {
+        let Some(ctx) = self.ctx.borrow().clone() else {
+            return;
+        };
+        let rows = crate::display::ScreenRows::new(&ctx);
+        rows.update(&self.last.borrow());
+        let done = style::button(
+            "emblem-ok-symbolic",
+            &self.texts.t("common.done"),
+            &["suggested-action", "pill"],
+        );
+        done.set_halign(gtk4::Align::End);
+        let col = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(16))
+            .margin_top(style::px(20))
+            .margin_bottom(style::px(20))
+            .margin_start(style::px(24))
+            .margin_end(style::px(24))
+            .build();
+        col.append(&rows.group);
+        col.append(&done);
+        let d = adw::Dialog::builder()
+            .title(text(&self.texts, "welcome.screen", "Screen"))
+            .content_width(style::px(620))
+            .child(&col)
+            .default_widget(&done)
+            .build();
+        let d2 = d.clone();
+        done.connect_clicked(move |_| {
+            d2.close();
+        });
+        let u = self.clone();
+        d.connect_closed(move |_| {
+            if let Ok(mut s) = u.screen.try_borrow_mut() {
+                *s = None;
+            }
+        });
+        self.screen.replace(Some(rows));
+        d.present(Some(&self.stack));
     }
 
     /// Setup steps 1 and 2 on the stick or a new installed disk: shows
@@ -547,9 +617,10 @@ impl StartUi {
         if let Some(p) = self.stack.child_by_name(NETWORK) {
             style::show_steps(&p, !from_settings);
         }
+        self.want_wifi.set(false);
         self.stack.set_visible_child_name(NETWORK);
         self.draw_network();
-        if self.wifi_rows.borrow().is_empty() {
+        if self.wifi_box.is_visible() && self.wifi_rows.borrow().is_empty() {
             self.look();
         }
     }
@@ -557,6 +628,10 @@ impl StartUi {
     /// Every state: redraw what is showing.
     pub fn update(&self, w: &Value) {
         *self.last.borrow_mut() = w.clone();
+        let screen = self.screen.borrow().clone();
+        if let Some(s) = screen {
+            s.update(w);
+        }
         // Count only the steps this person will see (no place step on an
         // installed system; encryption is not chosen yet).
         let of = crate::setup::steps_total(crate::setup::place_shown(w), false);
@@ -687,11 +762,14 @@ impl StartUi {
     }
 
     fn draw_network(&self) {
-        let w = self.last.borrow();
+        let w = self.last.borrow().clone();
         let t = &self.texts;
         let net = start::net(&w);
         let (kind, line) = match &net {
-            Net::Cable => ("ok", t.t("net.connected.cable")),
+            Net::Cable => (
+                "ok",
+                text(t, "net.cable.ok", "You're connected with a cable."),
+            ),
             Net::Wifi(name) => ("ok", t.fill("net.connected", &[("name", name)])),
             Net::Waiting => ("warn", t.t("net.waiting_address")),
             Net::None {
@@ -701,46 +779,78 @@ impl StartUi {
         };
         self.net_note.say(kind, &line);
         let wifi_present = w["network"]["wifi_present"].as_bool().unwrap_or(false);
-        self.wifi_box.set_visible(wifi_present);
+        // Cable first: the Wi-Fi list only when asked for (UX P1-5).
+        let cable = net == Net::Cable;
+        let list = wifi_present && (!cable || self.want_wifi.get());
+        self.wifi_box.set_visible(list);
+        self.use_wifi.set_visible(wifi_present && cable && !list);
         let online = matches!(net, Net::Cable | Net::Wifi(_));
         self.later
             .root
             .set_visible(!online && !self.from_settings.get());
-        if let Some((state, msg)) = start::wifi_job(&w) {
-            match state.as_str() {
-                "running" => {
-                    self.wifi_note.say("", &msg);
-                    self.join.set_sensitive(false);
+        let ours = self
+            .attempt
+            .borrow()
+            .as_ref()
+            .map(|(_, sent)| sent.elapsed().as_secs());
+        let Some(secs) = ours else {
+            return;
+        };
+        let Some((state, msg)) = start::our_wifi_job(&w, secs) else {
+            return;
+        };
+        let dlg = self.dlg.borrow().clone();
+        match state.as_str() {
+            "running" | "cancelling" => {
+                if let Some(d) = &dlg {
+                    d.busy(&msg);
                 }
-                "failed" => {
-                    self.wifi_note.say("bad", &msg);
-                    self.join.set_sensitive(true);
+            }
+            "failed" => {
+                self.attempt.replace(None);
+                match &dlg {
+                    Some(d) => d.failed(&msg),
+                    None => self.wifi_note.say("bad", &msg),
                 }
-                _ => {
-                    let mut s = t.t("net.wifi.connected");
-                    if w["network"]["wpa3_off"].as_bool() == Some(true) {
-                        s = format!("{s} {}", t.t("net.wifi.wpa2"));
-                    }
-                    self.wifi_note.say("ok", &s);
-                    self.join.set_sensitive(true);
-                    self.pw_box.set_visible(false);
+            }
+            _ => {
+                self.attempt.replace(None);
+                // Taken before close: "closed" clears the slot itself.
+                let d = self.dlg.borrow_mut().take();
+                if let Some(d) = d {
+                    d.dialog.close();
                 }
+                let mut s = t.t("net.wifi.connected");
+                if w["network"]["wpa3_off"].as_bool() == Some(true) {
+                    s = format!("{s} {}", t.t("net.wifi.wpa2"));
+                }
+                self.wifi_note.say("ok", &s);
+                // Read the list again so the joined network shows its check.
+                self.look_quiet();
             }
         }
     }
 
     fn look(&self) {
-        if self.looking.replace(true) {
+        if self.looking.get() {
             return;
         }
         self.wifi_note.say("", &self.texts.t("net.wifi.looking"));
+        self.look_quiet();
+    }
+
+    /// Reads the list again without "Looking…" (after a join).
+    fn look_quiet(&self) {
+        if self.looking.replace(true) {
+            return;
+        }
         let (c, tx) = (self.client.clone(), self.tx.clone());
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Start(StartMsg::Networks(c.get("live/wifi/networks"))));
         });
     }
 
-    fn choose(&self, i: i32) {
+    fn choose(self: &Rc<Self>, i: i32) {
         let Some(n) = self.nets.borrow().get(i as usize).cloned() else {
             return;
         };
@@ -748,49 +858,65 @@ impl StartUi {
         match n.security.as_str() {
             "8021x" => {
                 self.wifi_note.say("bad", &t.t("net.wifi.enterprise"));
-                self.pw_box.set_visible(false);
                 return;
             }
             "psk" | "open" => {}
             _ => {
                 self.wifi_note.say("bad", &t.t("net.wifi.wep"));
-                self.pw_box.set_visible(false);
                 return;
             }
         }
+        if self.attempt.borrow().is_some() {
+            // Still joining: one at a time (alpd says the same).
+            return;
+        }
         self.wifi_note.set("");
-        let open = n.security == "open";
-        self.pw_label.set_label(&if open {
-            format!(
-                "{}\n{}",
-                t.fill("net.wifi.open.title", &[("name", &n.ssid)]),
-                t.t("net.wifi.open.note")
-            )
-        } else {
-            t.fill("net.wifi.password", &[("name", &n.ssid)])
-        });
-        self.pw.set_visible(!open);
-        self.pw_remember.set_visible(!open);
-        self.pw.set_text("");
-        self.pw_box.set_visible(true);
-        style::reveal(&self.pw_box);
-        if !open {
-            self.pw.grab_focus();
+        let d = WifiDlg::new(t, &n);
+        {
+            let u = self.clone();
+            let go = move || u.join();
+            let go = Rc::new(go);
+            let g = go.clone();
+            d.go.connect_clicked(move |_| g());
+            d.entry.connect_activate(move |_| go());
+            let u = self.clone();
+            d.dialog.connect_closed(move |c| {
+                // Only this window's slot (a newer one may be open).
+                if let Ok(mut slot) = u.dlg.try_borrow_mut()
+                    && slot.as_ref().is_some_and(|x| &x.dialog == c)
+                {
+                    *slot = None;
+                }
+            });
+        }
+        d.dialog.present(Some(&self.stack));
+        if n.security != "open" {
+            d.entry.grab_focus();
         }
         *self.chosen.borrow_mut() = Some(n);
+        self.dlg.replace(Some(d));
     }
 
+    /// Connect: the typed password stays in its field (shown greyed while
+    /// alpd works) until the network is joined; on a failure it is still
+    /// there to correct.
     fn join(&self) {
         let Some(n) = self.chosen.borrow().clone() else {
             return;
         };
-        let pw = Zeroizing::new(self.pw.text().to_string());
-        self.pw.set_text("");
-        self.join.set_sensitive(false);
-        self.wifi_note.say(
-            "",
-            &self.texts.fill("net.wifi.connecting", &[("name", &n.ssid)]),
-        );
+        let Some(d) = self.dlg.borrow().clone() else {
+            return;
+        };
+        if self.attempt.borrow().is_some() {
+            return;
+        }
+        let pw = Zeroizing::new(d.entry.text().to_string());
+        if n.security != "open" && pw.is_empty() {
+            d.entry.grab_focus();
+            return;
+        }
+        d.busy(&self.texts.fill("net.wifi.connecting", &[("name", &n.ssid)]));
+        self.attempt.replace(Some((n.ssid.clone(), Instant::now())));
         let (c, tx) = (self.client.clone(), self.tx.clone());
         std::thread::spawn(move || {
             let r = c.post(
@@ -819,12 +945,14 @@ impl StartUi {
             if n.security == "open" {
                 sub = format!("{} · {sub}", t.t("net.wifi.open"));
             }
-            if n.connected {
-                sub = format!("{} · {sub}", t.fill("net.connected", &[("name", &n.ssid)]));
-            }
             r.set_subtitle(&glib::markup_escape_text(&sub));
             r.set_activatable(true);
-            if n.security != "open" {
+            if n.connected {
+                // "Connected" is said once, at the top; here a check.
+                let ok = style::chip("emblem-ok-symbolic", Tone::Ok, 16);
+                style::name(&ok, &t.fill("net.connected", &[("name", &n.ssid)]));
+                r.add_suffix(&ok);
+            } else if n.security != "open" {
                 r.add_suffix(&style::icon("system-lock-screen-symbolic", 16));
             }
             self.wifi_list.append(&r);
@@ -832,8 +960,15 @@ impl StartUi {
         }
         *self.nets.borrow_mut() = nets.to_vec();
         self.wifi_list.set_visible(!rows.is_empty());
+        let online = matches!(start::net(&self.last.borrow()), Net::Wifi(_) | Net::Cable);
         if rows.is_empty() {
             self.wifi_note.say("warn", &t.t("net.wifi.none"));
+        } else if online {
+            // Connected: the top note says so; a join's own words (such as
+            // the WPA2 note) stay.
+            if self.wifi_note.label.label() == t.t("net.wifi.looking") {
+                self.wifi_note.set("");
+            }
         } else {
             self.wifi_note.say("", &t.t("net.wifi.tap"));
         }
@@ -1019,9 +1154,13 @@ impl StartUi {
                 }
             }
             StartMsg::Joined(r) => {
+                // Accepted: the state's job tells the rest (draw_network).
                 if let Err(e) = r {
-                    self.join.set_sensitive(true);
-                    self.wifi_note.say("bad", &err(&e));
+                    self.attempt.replace(None);
+                    match self.dlg.borrow().clone() {
+                        Some(d) => d.failed(&err(&e)),
+                        None => self.wifi_note.say("bad", &err(&e)),
+                    }
                 }
             }
             StartMsg::ZoneSaved(r) => match r {
@@ -1034,6 +1173,122 @@ impl StartUi {
                     self.zone_note.say("bad", &err(&e));
                 }
             },
+        }
+    }
+}
+
+/// The Wi-Fi password, asked in a small window over the list (UX P1-5).
+struct WifiDlg {
+    dialog: adw::Dialog,
+    entry: gtk4::PasswordEntry,
+    go: gtk4::Button,
+    spin: gtk4::Spinner,
+    status: gtk4::Label,
+    work: gtk4::Box,
+    note: style::Note,
+}
+
+impl WifiDlg {
+    fn new(t: &Texts, n: &WifiNet) -> Rc<Self> {
+        let open = n.security == "open";
+        let title = t.fill("net.wifi.open.title", &[("name", &n.ssid)]);
+        let entry = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .visible(!open)
+            .build();
+        style::name(&entry, &t.t("net.wifi.password.label"));
+        let col = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .margin_top(style::px(20))
+            .margin_bottom(style::px(20))
+            .margin_start(style::px(24))
+            .margin_end(style::px(24))
+            .build();
+        col.append(&style::text(&title, &["title-3"], false));
+        if open {
+            col.append(&style::Note::new("warn", &t.t("net.wifi.open.note")).root);
+        } else {
+            col.append(&style::field(&t.t("net.wifi.password.label"), &entry));
+            col.append(&style::text(
+                &text(
+                    t,
+                    "net.wifi.remember.pc",
+                    "ALPArchive remembers the password, so next time it connects by itself.",
+                ),
+                &["dim-label"],
+                false,
+            ));
+        }
+        let spin = gtk4::Spinner::new();
+        let status = style::text("", &[], false);
+        status.set_hexpand(true);
+        let work = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .visible(false)
+            .build();
+        work.append(&spin);
+        work.append(&status);
+        col.append(&work);
+        let note = style::Note::new("bad", "");
+        col.append(&note.root);
+        let go = style::button(
+            "network-wireless-symbolic",
+            &t.t("net.wifi.connect"),
+            &["suggested-action"],
+        );
+        let cancel = gtk4::Button::builder()
+            .label(t.t("common.cancel"))
+            .css_classes(["flat"])
+            .build();
+        let buttons = gtk4::Box::builder()
+            .spacing(style::px(8))
+            .halign(gtk4::Align::End)
+            .build();
+        buttons.append(&cancel);
+        buttons.append(&go);
+        col.append(&buttons);
+        let dialog = adw::Dialog::builder()
+            .title(&title)
+            .content_width(style::px(460))
+            .child(&col)
+            .default_widget(&go)
+            .build();
+        let d = dialog.clone();
+        cancel.connect_clicked(move |_| {
+            d.close();
+        });
+        Rc::new(WifiDlg {
+            dialog,
+            entry,
+            go,
+            spin,
+            status,
+            work,
+            note,
+        })
+    }
+
+    /// alpd is joining: a spinner and its words; the form waits.
+    fn busy(&self, msg: &str) {
+        self.note.set("");
+        self.entry.set_sensitive(false);
+        self.go.set_sensitive(false);
+        self.status.set_label(msg);
+        self.spin.start();
+        self.work.set_visible(true);
+    }
+
+    /// The join failed: say why; the password is still there to correct.
+    fn failed(&self, msg: &str) {
+        self.spin.stop();
+        self.work.set_visible(false);
+        self.entry.set_sensitive(true);
+        self.go.set_sensitive(true);
+        self.note.say("bad", msg);
+        if self.entry.is_visible() {
+            self.entry.grab_focus();
         }
     }
 }

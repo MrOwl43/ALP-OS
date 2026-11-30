@@ -213,22 +213,22 @@ impl ArchiveDisk {
     }
 }
 
-/// The text size steps: smaller, default (automatic), larger, larger
-/// still, largest.
-pub const SCALE_STEPS: [Option<f64>; 5] = [Some(1.0), None, Some(1.5), Some(1.75), Some(2.0)];
-pub const SCALE_NAMES: [&str; 5] = [
-    "disp.s.smaller",
-    "disp.s.default",
-    "disp.s.larger",
-    "disp.s.larger2",
-    "disp.s.largest",
+/// The scale choices, like the usual desktop Display settings (owner,
+/// 0.2.87): Automatic first, then every step alpd accepts.
+pub const SCALE_STEPS: [Option<f64>; 6] = [
+    None,
+    Some(1.0),
+    Some(1.25),
+    Some(1.5),
+    Some(1.75),
+    Some(2.0),
 ];
 /// The lock screen's items the person can hide.
 pub const LOCK_ITEMS: [&str; 4] = ["phones", "network", "space", "backup"];
 /// The idle lock choices, in seconds ("never" is not offered).
 pub const IDLE_CHOICES: [u64; 4] = [60, 300, 900, 1800];
 
-/// The step the slider shows for the saved scale (`null` = automatic).
+/// The choice shown for the saved scale (`null` = automatic).
 pub fn scale_index(scale: Option<f64>) -> usize {
     SCALE_STEPS
         .iter()
@@ -237,7 +237,7 @@ pub fn scale_index(scale: Option<f64>) -> usize {
             (Some(a), Some(b)) => (a - b).abs() < 0.001,
             _ => false,
         })
-        .unwrap_or(1)
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1122,11 +1122,15 @@ mod tests {
 
     #[test]
     fn scale_steps_map_both_ways() {
-        assert_eq!(scale_index(None), 1);
-        assert_eq!(scale_index(Some(1.0)), 0);
-        assert_eq!(scale_index(Some(1.75)), 3);
-        assert_eq!(scale_index(Some(1.25)), 1);
-        assert_eq!(SCALE_STEPS[scale_index(Some(2.0))], Some(2.0));
+        assert_eq!(scale_index(None), 0);
+        assert_eq!(scale_index(Some(1.0)), 1);
+        assert_eq!(scale_index(Some(1.25)), 2);
+        assert_eq!(scale_index(Some(1.75)), 4);
+        // Unknown: shown as Automatic.
+        assert_eq!(scale_index(Some(1.1)), 0);
+        for s in SCALE_STEPS {
+            assert_eq!(SCALE_STEPS[scale_index(s)], s);
+        }
     }
 
     #[test]

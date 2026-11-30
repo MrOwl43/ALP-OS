@@ -21,6 +21,7 @@ mod messages;
 mod pages;
 mod pairing;
 mod phones;
+mod power;
 mod saver;
 mod setup;
 mod style;
@@ -52,8 +53,6 @@ const POLL: Duration = Duration::from_secs(2);
 enum Msg {
     State(Result<Value, ApiError>),
     SignedIn(Result<Value, ApiError>),
-    /// The answer to a settings action (sync clock, update, power).
-    Done(Result<Value, ApiError>),
     Install(install::InstallMsg),
     Pair(pairing::PairMsg),
     Setup(setup::SetupMsg),
@@ -61,6 +60,10 @@ enum Msg {
     Where(where_page::WhereMsg),
     /// Read the state now (a setup step was left).
     Refresh,
+    /// Restart (`true`) or switch off, with the progress page.
+    PowerStart(bool),
+    /// alpd's answer to `power/off`.
+    Power(Result<Value, ApiError>),
     /// The list of messages behind the (i) changed.
     ErrorsChanged,
 }
@@ -82,6 +85,7 @@ struct Ui {
     gallery: Rc<gallery::GalleryUi>,
     tiles: HomeTiles,
     inst: Rc<install::InstallUi>,
+    power: Rc<power::PowerUi>,
     where_: Rc<where_page::WhereUi>,
     pair: Rc<pairing::PairUi>,
     setup: Rc<setup::SetupUi>,
@@ -476,6 +480,7 @@ fn build(app: &adw::Application) {
         set.phones.connect_phone.connect_clicked(move |_| p.open());
     }
     let start = welcome::StartUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    start.set_ctx(ctx.clone());
     {
         let p = pair.clone();
         setup_ui.phone_connect.connect_clicked(move |_| p.open());
@@ -497,6 +502,7 @@ fn build(app: &adw::Application) {
     }
 
     let bar = topbar::TopBar::new(&texts);
+    let power = power::PowerUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     let ui = Rc::new(Ui {
         texts,
         client: client.clone(),
@@ -512,6 +518,7 @@ fn build(app: &adw::Application) {
         gallery: gallery.clone(),
         tiles,
         inst: inst.clone(),
+        power,
         where_: where_.clone(),
         pair,
         setup: setup_ui,
@@ -630,14 +637,9 @@ fn build(app: &adw::Application) {
         stack.connect_visible_child_name_notify(move |_| redraw_bar(&u));
     }
     {
-        let (client, tx) = (client.clone(), tx.clone());
+        let tx = tx.clone();
         let power = move |restart: bool| {
-            let (client, tx) = (client.clone(), tx.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(Msg::Done(
-                    client.post("live/power/off", &json!({"restart": restart})),
-                ));
-            });
+            let _ = tx.send(Msg::PowerStart(restart));
         };
         let t = ui.texts.clone();
         ui.bar.power.connect_clicked(move |b| {
@@ -894,6 +896,10 @@ fn show_time(ui: &LockUi) {
 
 fn handle(ui: &Ui, m: Msg) {
     match m {
+        Msg::State(Ok(w)) if ui.power.update(&w) => redraw_bar(ui),
+        Msg::State(Err(_)) if ui.power.active() => ui.power.gone(),
+        Msg::PowerStart(restart) => ui.power.start(restart),
+        Msg::Power(r) => ui.power.answer(r),
         Msg::State(Ok(w)) => {
             // The size of text and controls applies to every page, also
             // the first-start and sign-in pages.
@@ -1041,12 +1047,6 @@ fn handle(ui: &Ui, m: Msg) {
             let (c, tx) = (ui.client.clone(), ui.tx.clone());
             std::thread::spawn(move || {
                 let _ = tx.send(Msg::State(c.get("live/state")));
-            });
-        }
-        Msg::Done(r) => {
-            ui.set.note.set(&match r {
-                Ok(_) => String::new(),
-                Err(e) => ui.texts.err(&e.key, &e.message),
             });
         }
         Msg::SignedIn(r) => {

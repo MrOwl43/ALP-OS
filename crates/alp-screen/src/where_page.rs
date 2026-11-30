@@ -125,6 +125,14 @@ impl WhereUi {
             .build();
         pool_box.append(&style::text(&t.t("where.pool.sub"), &["dim-label"], false));
         pool_box.append(&pool_btn);
+        // The list is read again every few seconds; Refresh does it now
+        // (owner, 0.2.87).
+        let refresh = style::button(
+            "view-refresh-symbolic",
+            &crate::setup::text(t, "install.refresh", "Refresh"),
+            &["pill"],
+        );
+        refresh.set_halign(gtk4::Align::Start);
         let later = gtk4::Button::builder()
             .label(t.t("common.later"))
             .css_classes(["flat", "pill"])
@@ -156,6 +164,7 @@ impl WhereUi {
                     looking.root.upcast_ref(),
                     list.upcast_ref(),
                     more.root.upcast_ref(),
+                    refresh.upcast_ref(),
                     plain_note.root.upcast_ref(),
                     confirm.root.upcast_ref(),
                     note.root.upcast_ref(),
@@ -216,6 +225,12 @@ impl WhereUi {
             });
             let u = ui.clone();
             back.connect_clicked(move |_| u.leave());
+            let u = ui.clone();
+            refresh.connect_clicked(move |_| {
+                if !u.busy.get() {
+                    u.scan();
+                }
+            });
         }
         // Ask for the list again while the page shows.
         let weak = Rc::downgrade(&ui);
