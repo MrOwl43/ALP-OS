@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Settings > Display (0.2.7): what the lock screen shows, the photo frame,
-//! lock after, natural scrolling, text size (five steps), resolution (with
-//! the 15 second "Keep this resolution?" question) and the home
+//! lock after, natural scrolling, the screen (resolution with the 15 second
+//! "Keep this resolution?" question, and scale, chosen apart like the usual
+//! desktop Display settings; also opened from Welcome) and the home
 //! background.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use alp_screen::set::{self, DisplayPrefs, LocalPrefs, Mode};
 use gtk4::glib;
@@ -31,15 +31,10 @@ pub struct DisplayUi {
     idle_values: RefCell<Vec<u64>>,
     idle_plain: adw::ActionRow,
     natural: adw::SwitchRow,
-    size: gtk4::Scale,
-    size_now: gtk4::Label,
-    res: adw::ComboRow,
-    modes: RefCell<Vec<Mode>>,
-    modes_asked: Cell<bool>,
+    screen: Rc<ScreenRows>,
     last: RefCell<Option<(DisplayPrefs, LocalPrefs)>>,
     /// A control is being set from the state, not by the person.
     quiet: Cell<bool>,
-    commit: RefCell<Option<glib::SourceId>>,
 }
 
 /// Sets the text and control size of the whole screen: the chosen step, or
@@ -160,57 +155,6 @@ impl DisplayUi {
         natural.add_prefix(&style::chip("input-touchpad-symbolic", Tone::Grey, 20));
         g.add(&natural);
 
-        // Five marked steps; the middle one is automatic.
-        let size = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 4.0, 1.0);
-        size.set_draw_value(false);
-        size.set_round_digits(0);
-        size.set_hexpand(true);
-        // Room for the first and last mark words inside the row.
-        size.set_margin_start(style::px(36));
-        size.set_margin_end(style::px(36));
-        for (i, k) in set::SCALE_NAMES.iter().enumerate() {
-            size.add_mark(i as f64, gtk4::PositionType::Bottom, Some(&ctx.t(k)));
-        }
-        style::name(&size, &ctx.t("set.size"));
-        let size_now = gtk4::Label::builder()
-            .css_classes(["row-sub"])
-            .valign(gtk4::Align::Center)
-            .build();
-        // The title and its words on top, the slider across the whole row.
-        let head = gtk4::Box::builder().spacing(style::px(12)).build();
-        head.append(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
-        let words = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .hexpand(true)
-            .build();
-        words.append(&style::text(&ctx.t("set.size"), &["row-title"], false));
-        words.append(&style::text(&ctx.t("set.size.d"), &["row-sub"], false));
-        head.append(&words);
-        head.append(&size_now);
-        let size_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(6))
-            .margin_top(style::px(12))
-            .margin_bottom(style::px(12))
-            .margin_start(style::px(16))
-            .margin_end(style::px(16))
-            .build();
-        size_box.append(&head);
-        size_box.append(&size);
-        let size_row = adw::PreferencesRow::new();
-        size_row.set_child(Some(&size_box));
-        size_row.set_activatable(false);
-        g.add(&size_row);
-
-        let res = adw::ComboRow::builder()
-            .title(ctx.t("set.res"))
-            .subtitle(ctx.t("disp.res.loading"))
-            .model(&gtk4::StringList::new(&[]))
-            .visible(false)
-            .build();
-        res.add_prefix(&style::chip("video-display-symbolic", Tone::Blue, 20));
-        g.add(&res);
-
         let bg = crate::icon_row(
             &ctx.t("set.homebg"),
             "image-x-generic-symbolic",
@@ -225,6 +169,8 @@ impl DisplayUi {
         pick.append(&gtk4::Label::new(Some(&ctx.t("bg.blue"))));
         bg.add_suffix(&pick);
         g.add(&bg);
+        let screen = ScreenRows::new(ctx);
+        page.add(&screen.group);
         page.add(&g);
 
         let ui = Rc::new(DisplayUi {
@@ -238,14 +184,9 @@ impl DisplayUi {
             idle_values: RefCell::new(set::IDLE_CHOICES.to_vec()),
             idle_plain,
             natural,
-            size,
-            size_now,
-            res,
-            modes: RefCell::new(Vec::new()),
-            modes_asked: Cell::new(false),
+            screen,
             last: RefCell::new(None),
             quiet: Cell::new(false),
-            commit: RefCell::new(None),
         });
         ui.connect();
         ui
@@ -346,45 +287,6 @@ impl DisplayUi {
                 },
             );
         });
-        let u = self.clone();
-        self.size.connect_value_changed(move |s| {
-            let i = s.value().round() as usize;
-            u.show_size(i);
-            if u.quiet.get() {
-                return;
-            }
-            // Saved a moment after the slider rests.
-            if let Some(id) = u.commit.borrow_mut().take() {
-                id.remove();
-            }
-            let u2 = u.clone();
-            let id = glib::timeout_add_local_once(Duration::from_millis(500), move || {
-                u2.commit.borrow_mut().take();
-                let v = set::SCALE_STEPS[i.min(4)];
-                let u3 = u2.clone();
-                u2.ctx
-                    .post("live/prefs", json!({"ui_scale": v}), move |res| match res {
-                        Ok(_) => {
-                            u3.ctx.note.set("");
-                            u3.ctx.refresh();
-                        }
-                        Err(e) => u3.ctx.fail(&e),
-                    });
-            });
-            *u.commit.borrow_mut() = Some(id);
-        });
-        let u = self.clone();
-        self.res.connect_selected_notify(move |r| {
-            if u.quiet.get() {
-                return;
-            }
-            let m = u.modes.borrow().get(r.selected() as usize).cloned();
-            if let Some(m) = m
-                && !m.current
-            {
-                u.change_mode(&m);
-            }
-        });
     }
 
     fn set_quiet(&self, f: impl FnOnce()) {
@@ -393,22 +295,10 @@ impl DisplayUi {
         self.quiet.set(false);
     }
 
-    fn show_size(&self, i: usize) {
-        let t = &self.ctx;
-        let auto = self.last.borrow().as_ref().and_then(|l| l.0.auto_scale);
-        let step = set::SCALE_STEPS[i.min(4)];
-        let name = if step.is_some() {
-            t.t(set::SCALE_NAMES[i.min(4)])
-        } else {
-            t.t("disp.s.default.auto")
-        };
-        self.size_now
-            .set_label(&format!("{name} · {}%", pct(step, auto)));
-    }
-
     /// Reads the state.
     pub fn update(self: &Rc<Self>, w: &Value, local: LocalPrefs) {
         apply_scale(w);
+        self.screen.update(w);
         let p = DisplayPrefs::from_state(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), local)) {
             return;
@@ -458,15 +348,146 @@ impl DisplayUi {
             }
             self.natural.set_visible(p.natural_pref);
             self.natural.set_active(p.natural_scrolling != Some(false));
-            let i = set::scale_index(p.scale);
-            self.size.set_value(i as f64);
-            self.show_size(i);
         });
+    }
+}
+
+/// Resolution and scale, chosen apart (owner, 0.2.87): in Settings >
+/// Display and in a small window from Welcome (one per place).
+pub struct ScreenRows {
+    ctx: Ctx,
+    pub group: adw::PreferencesGroup,
+    scale: adw::ComboRow,
+    res: adw::ComboRow,
+    note: style::Note,
+    modes: RefCell<Vec<Mode>>,
+    modes_asked: Cell<bool>,
+    last: RefCell<Option<DisplayPrefs>>,
+    quiet: Cell<bool>,
+}
+
+impl ScreenRows {
+    pub fn new(ctx: &Ctx) -> Rc<Self> {
+        let t = &ctx.texts;
+        let group = adw::PreferencesGroup::builder()
+            .title(crate::setup::text(t, "disp.screen", "Screen"))
+            .build();
+        let res = adw::ComboRow::builder()
+            .title(ctx.t("set.res"))
+            .subtitle(ctx.t("disp.res.loading"))
+            .model(&gtk4::StringList::new(&[]))
+            .visible(false)
+            .build();
+        res.add_prefix(&style::chip("video-display-symbolic", Tone::Blue, 20));
+        group.add(&res);
+        let scale = adw::ComboRow::builder()
+            .title(crate::setup::text(t, "disp.scale", "Scale"))
+            .subtitle(crate::setup::text(
+                t,
+                "disp.scale.d",
+                "Makes text and controls bigger or smaller.",
+            ))
+            .model(&gtk4::StringList::new(&[]))
+            .build();
+        scale.add_prefix(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
+        group.add(&scale);
+        let note = style::Note::new("bad", "");
+        note.root.set_margin_top(style::px(8));
+        group.add(&note.root);
+        let u = Rc::new(ScreenRows {
+            ctx: ctx.clone(),
+            group,
+            scale,
+            res,
+            note,
+            modes: RefCell::new(Vec::new()),
+            modes_asked: Cell::new(false),
+            last: RefCell::new(None),
+            quiet: Cell::new(false),
+        });
+        u.fill_scales(None);
+        {
+            let v = u.clone();
+            u.scale.connect_selected_notify(move |r| {
+                if v.quiet.get() {
+                    return;
+                }
+                let want =
+                    set::SCALE_STEPS[(r.selected() as usize).min(set::SCALE_STEPS.len() - 1)];
+                if v.last.borrow().as_ref().is_some_and(|l| l.scale == want) {
+                    return;
+                }
+                let v2 = v.clone();
+                v.ctx.post(
+                    "live/prefs",
+                    json!({"ui_scale": want}),
+                    move |res| match res {
+                        Ok(_) => {
+                            v2.note.set("");
+                            v2.ctx.refresh();
+                        }
+                        Err(e) => v2.fail(&e),
+                    },
+                );
+            });
+            let v = u.clone();
+            u.res.connect_selected_notify(move |r| {
+                if v.quiet.get() {
+                    return;
+                }
+                let m = v.modes.borrow().get(r.selected() as usize).cloned();
+                if let Some(m) = m
+                    && !m.current
+                {
+                    v.change_mode(&m);
+                }
+            });
+        }
+        u
+    }
+
+    fn fail(&self, e: &alp_screen::api::ApiError) {
+        self.note.say("bad", &self.ctx.err_text(e));
+    }
+
+    /// "Automatic (150%)", "100%" … "200%".
+    fn fill_scales(&self, auto: Option<f64>) {
+        let list = gtk4::StringList::new(&[]);
+        for s in set::SCALE_STEPS {
+            list.append(&match s {
+                None => self
+                    .ctx
+                    .fill("disp.scale.auto", &[("n", &pct(None, auto).to_string())]),
+                Some(v) => format!("{}%", (v * 100.0).round() as u32),
+            });
+        }
+        self.scale.set_model(Some(&list));
+    }
+
+    pub fn update(self: &Rc<Self>, w: &Value) {
+        let p = DisplayPrefs::from_state(w);
+        if self.last.borrow().as_ref() == Some(&p) {
+            return;
+        }
+        let auto_changed = self.last.borrow().as_ref().map(|l| l.auto_scale) != Some(p.auto_scale);
+        *self.last.borrow_mut() = Some(p.clone());
+        self.quiet.set(true);
+        if auto_changed {
+            self.fill_scales(p.auto_scale);
+        }
+        self.scale.set_selected(set::scale_index(p.scale) as u32);
+        self.quiet.set(false);
         if p.modes && !self.modes_asked.get() {
             self.modes_asked.set(true);
             self.load_modes();
         }
         self.res.set_visible(p.modes);
+    }
+
+    fn set_quiet(&self, f: impl FnOnce()) {
+        self.quiet.set(true);
+        f();
+        self.quiet.set(false);
     }
 
     fn load_modes(self: &Rc<Self>) {
@@ -510,7 +531,7 @@ impl DisplayUi {
         self.ctx
             .post("live/display/mode", json!({"id": m.id}), move |r| match r {
                 Err(e) => {
-                    u.ctx.fail(&e);
+                    u.fail(&e);
                     u.load_modes();
                 }
                 Ok(v) => u.keep_question(set::revert_in(&v)),
@@ -546,7 +567,7 @@ impl DisplayUi {
                     if let Err(e) = res
                         && e.key != "display.no_pending"
                     {
-                        u2.ctx.fail(&e);
+                        u2.fail(&e);
                     }
                     u2.load_modes();
                 });

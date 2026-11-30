@@ -579,11 +579,8 @@ impl SetupUi {
             .spacing(style::px(10))
             .visible(false)
             .build();
-        protect_warn.append(&style::text(
-            &text(t, "protect.open.title", "Keep your files open?"),
-            &["title-3"],
-            true,
-        ));
+        // Its title is the page's title while it shows (owner, 0.2.87:
+        // one question on screen, not two).
         for (k, fallback) in [
             (
                 "protect.open.1",
@@ -904,7 +901,7 @@ impl SetupUi {
                 &[
                     style::hero("emblem-ok-symbolic", Tone::Ok).upcast_ref(),
                     style::text(
-                        &text(t, "setup.installed.title", "ALP-OS is installed"),
+                        &text(t, "setup.installed.title", "ALPArchive is installed"),
                         &["title-1"],
                         true,
                     )
@@ -926,13 +923,9 @@ impl SetupUi {
             Some(PAGES[5]),
         );
         {
-            let c = client.clone();
-            restart.connect_clicked(move |b| {
-                b.set_sensitive(false);
-                let c = c.clone();
-                std::thread::spawn(move || {
-                    let _ = c.post("live/power/off", &json!({"restart": true}));
-                });
+            let tx = tx.clone();
+            restart.connect_clicked(move |_| {
+                let _ = tx.send(Msg::PowerStart(true));
             });
         }
 
@@ -1002,19 +995,13 @@ impl SetupUi {
                 if u.protect_yes.is_active() {
                     u.choose_encrypt(true);
                 } else {
-                    u.protect_form.set_visible(false);
-                    u.protect_nav.set_visible(false);
-                    u.protect_warn.set_visible(true);
-                    u.warn_nav.set_visible(true);
+                    u.protect_confirm(true);
                 }
             });
             let u = ui.clone();
             warn_back.connect_clicked(move |_| {
                 u.protect_yes.set_active(true);
-                u.protect_warn.set_visible(false);
-                u.warn_nav.set_visible(false);
-                u.protect_form.set_visible(true);
-                u.protect_nav.set_visible(true);
+                u.protect_confirm(false);
             });
             let u = ui.clone();
             warn_go.connect_clicked(move |_| {
@@ -1147,6 +1134,29 @@ impl SetupUi {
         self.kept_stick.get()
     }
 
+    /// The protect page: the question, or "Keep your files open?" as the
+    /// only title with its two facts.
+    fn protect_confirm(&self, on: bool) {
+        self.protect_form.set_visible(!on);
+        self.protect_nav.set_visible(!on);
+        self.protect_warn.set_visible(on);
+        self.warn_nav.set_visible(on);
+        let Some(p) = self.stack.child_by_name(PAGES[7]) else {
+            return;
+        };
+        let t = &self.texts;
+        if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+            l.set_label(&if on {
+                text(t, "protect.open.title", "Keep your files open?")
+            } else {
+                t.t("protect.title")
+            });
+        }
+        if let Some(l) = style::find_class(&p, "lead") {
+            l.set_visible(!on);
+        }
+    }
+
     /// The protect step's answer: on to the password page.
     fn choose_encrypt(&self, yes: bool) {
         self.encrypt.set(Some(yes));
@@ -1156,10 +1166,7 @@ impl SetupUi {
         self.pw_go.set_sensitive(true);
         self.pw1.set_sensitive(true);
         self.pw2.set_sensitive(true);
-        self.protect_warn.set_visible(false);
-        self.warn_nav.set_visible(false);
-        self.protect_form.set_visible(true);
-        self.protect_nav.set_visible(true);
+        self.protect_confirm(false);
         self.stack.set_visible_child_name(PAGES[0]);
         self.pw1.grab_focus();
     }

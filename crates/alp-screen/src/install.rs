@@ -59,6 +59,17 @@ impl Choice {
     }
 }
 
+/// One question per page (UX review 0.2.86, P1 setup 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// "Where should ALPArchive run?": install, or keep the stick.
+    Place,
+    /// "Which disk should ALPArchive go on?"
+    System,
+    /// "Where should your photos be kept?"
+    Photos,
+}
+
 /// Why the disk list is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -82,6 +93,15 @@ pub struct InstallUi {
     /// Back from the pool's disk list to the Where page (main.rs).
     pub back_pool: RefCell<Option<Box<dyn Fn()>>>,
     mode: std::cell::Cell<Mode>,
+    view: std::cell::Cell<View>,
+    title: gtk4::Label,
+    refresh: gtk4::Button,
+    place_group: adw::PreferencesGroup,
+    place_install: gtk4::CheckButton,
+    place_keep: gtk4::CheckButton,
+    keep_row: adw::ActionRow,
+    /// System disk round buttons by name (to keep a choice over Refresh).
+    system_checks: RefCell<Vec<(String, gtk4::CheckButton)>>,
     cancel: gtk4::Button,
     texts: Rc<Texts>,
     client: Arc<Client>,
@@ -137,7 +157,7 @@ fn page_with(
     head: (&str, Tone, &str),
     page: &adw::PreferencesPage,
     buttons: &[&gtk4::Widget],
-) -> gtk4::Box {
+) -> (gtk4::Box, gtk4::Label) {
     let b = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
@@ -147,7 +167,8 @@ fn page_with(
         .css_classes(["window-title"])
         .build();
     top.append(&style::chip(icon, tone, 24));
-    top.append(&style::text(title, &["title-2"], false));
+    let title = style::text(title, &["title-2"], false);
+    top.append(&title);
     b.append(&top);
     page.set_vexpand(true);
     b.append(page);
@@ -155,9 +176,13 @@ fn page_with(
         .spacing(style::px(12))
         .css_classes(["footer-bar"])
         .build();
+    // A widget marked `start` sits at the left end (Refresh).
+    for w in buttons.iter().filter(|w| w.has_css_class("start")) {
+        bar.append(*w);
+    }
     let fill = gtk4::Box::builder().hexpand(true).build();
     bar.append(&fill);
-    for w in buttons {
+    for w in buttons.iter().filter(|w| !w.has_css_class("start")) {
         bar.append(*w);
     }
     b.append(&bar);
@@ -166,7 +191,7 @@ fn page_with(
         .orientation(gtk4::Orientation::Vertical)
         .build();
     outer.append(&style::window(&b, 820));
-    outer
+    (outer, title)
 }
 
 /// The disk's kind as a small badge before its name (owner, 2026-11-25:
@@ -267,28 +292,63 @@ impl InstallUi {
         let t = &texts;
         // Choose.
         let choose = adw::PreferencesPage::new();
+        // 1. Where it runs: two big choices.
+        let place_group = adw::PreferencesGroup::new();
+        let place_install = gtk4::CheckButton::new();
+        let place_keep = gtk4::CheckButton::new();
+        place_keep.set_group(Some(&place_install));
+        let install_row = adw::ActionRow::builder()
+            .title(text(
+                t,
+                "install.place.install",
+                "Install on this computer (recommended)",
+            ))
+            .subtitle(text(
+                t,
+                "install.place.install.d",
+                "ALPArchive goes on a disk inside this computer. The USB stick can be removed afterwards.",
+            ))
+            .subtitle_lines(0)
+            .build();
+        install_row.add_prefix(&style::chip("computer-symbolic", Tone::Teal, 24));
+        install_row.add_prefix(&place_install);
+        install_row.set_activatable_widget(Some(&place_install));
+        let keep_row = adw::ActionRow::builder()
+            .title(text(t, "install.keep", "Keep running from this USB stick"))
+            .subtitle_lines(0)
+            .build();
+        keep_row.add_prefix(&style::chip("media-removable-symbolic", Tone::Blue, 24));
+        keep_row.add_prefix(&place_keep);
+        keep_row.set_activatable_widget(Some(&place_keep));
+        for r in [&install_row, &keep_row] {
+            r.add_css_class("big-choice");
+            place_group.add(r);
+        }
+        // 2. The disk for ALPArchive.
         let system_group = adw::PreferencesGroup::builder()
-            .title(text(t, "install.system.title", "Where should ALP-OS live?"))
             .description(text(
                 t,
-                "install.system.sub",
-                "The chosen disk is erased. Grey disks are never touched.",
+                "install.system.sub2",
+                "This disk is erased. Grey disks hold another system or cannot be used; they are never touched.",
             ))
+            .visible(false)
             .build();
-        let data_group = adw::PreferencesGroup::builder()
-            .title(text(t, "install.data.title", "Disks for the archive"))
-            .description(text(
-                t,
-                "install.data.sub",
-                "Optional. Two or more disks keep every photo twice.",
-            ))
-            .build();
+        // 3. The photos: old archives on top, then the disks.
         let reopen_group = adw::PreferencesGroup::builder()
-            .title(text(t, "install.reopen.title", "Archives from before"))
+            .title(text(t, "install.reopen.title2", "Open your old archive"))
             .description(text(
                 t,
                 "install.reopen.sub",
                 "Tick a disk to open it again with your 15 recovery words after the restart. It is never erased.",
+            ))
+            .visible(false)
+            .build();
+        let data_group = adw::PreferencesGroup::builder()
+            .title(text(t, "install.data.title2", "New disks for your photos"))
+            .description(text(
+                t,
+                "install.data.sub2",
+                "Ticked disks are erased. With none ticked, your photos are kept on the ALPArchive disk. With two or more disks, every photo is kept on each of them (mirroring), so one disk can break without losing photos.",
             ))
             .visible(false)
             .build();
@@ -297,6 +357,7 @@ impl InstallUi {
         on_system.root.append(&on_system_help.button);
         let note_group = adw::PreferencesGroup::new();
         note_group.add(&on_system.root);
+        choose.add(&place_group);
         choose.add(&system_group);
         choose.add(&reopen_group);
         choose.add(&data_group);
@@ -315,14 +376,21 @@ impl InstallUi {
             &["suggested-action", "pill"],
         );
         next.set_sensitive(false);
-        let choose_box = page_with(
+        // Asks alpd for the disk list again (a disk plugged in late).
+        let refresh = style::button(
+            "view-refresh-symbolic",
+            &text(t, "install.refresh", "Refresh"),
+            &["pill", "start"],
+        );
+        let (choose_box, title) = page_with(
             (
                 "drive-harddisk-symbolic",
                 Tone::Teal,
-                &text(t, "install.open", "Install ALP-OS"),
+                &text(t, "install.place.title", "Where should ALPArchive run?"),
             ),
             &choose,
             &[
+                refresh.upcast_ref(),
                 choose_note.upcast_ref(),
                 cancel.upcast_ref(),
                 next.upcast_ref(),
@@ -390,7 +458,7 @@ impl InstallUi {
             &["destructive-action", "pill"],
         );
         go.set_sensitive(false);
-        let confirm_box = page_with(
+        let (confirm_box, _) = page_with(
             (
                 "dialog-warning-symbolic",
                 Tone::Warn,
@@ -416,7 +484,7 @@ impl InstallUi {
             &[
                 style::hero("drive-harddisk-symbolic", Tone::Teal).upcast_ref(),
                 style::text(
-                    &text(t, "install.progress.title", "Installing ALP-OS"),
+                    &text(t, "install.progress.title", "Installing ALPArchive"),
                     &["title-1"],
                     true,
                 )
@@ -436,6 +504,14 @@ impl InstallUi {
             on_keep: RefCell::new(None),
             back_pool: RefCell::new(None),
             mode: std::cell::Cell::new(Mode::Settings),
+            view: std::cell::Cell::new(View::Place),
+            title,
+            refresh: refresh.clone(),
+            place_group,
+            place_install: place_install.clone(),
+            place_keep: place_keep.clone(),
+            keep_row,
+            system_checks: RefCell::new(Vec::new()),
             cancel: cancel.clone(),
             texts,
             client,
@@ -473,6 +549,17 @@ impl InstallUi {
         {
             let u = ui.clone();
             cancel.connect_clicked(move |_| {
+                match (u.view.get(), u.mode.get()) {
+                    (_, Mode::Pool) | (View::Place, _) => {}
+                    (View::Photos, _) if !u.keep_running.get() => {
+                        u.show_view(View::System);
+                        return;
+                    }
+                    _ => {
+                        u.show_view(View::Place);
+                        return;
+                    }
+                }
                 let back = match u.mode.get() {
                     Mode::Setup => u.back.borrow(),
                     Mode::Pool => u.back_pool.borrow(),
@@ -492,17 +579,53 @@ impl InstallUi {
         {
             let u = ui.clone();
             next.connect_clicked(move |b| {
-                // Keeping the stick in the setup: nothing to plan or erase.
-                if u.mode.get() == Mode::Setup && u.keep_running.get() {
-                    if let Some(f) = u.on_keep.borrow().as_ref() {
-                        f();
+                match u.view.get() {
+                    // Keeping the stick in the setup: nothing to plan or
+                    // erase; the photos' disk is chosen after the password.
+                    View::Place if u.keep_running.get() && u.mode.get() == Mode::Setup => {
+                        if let Some(f) = u.on_keep.borrow().as_ref() {
+                            f();
+                        }
+                        return;
                     }
-                    return;
+                    View::Place if u.keep_running.get() => {
+                        u.show_view(View::Photos);
+                        return;
+                    }
+                    View::Place => {
+                        u.show_view(View::System);
+                        return;
+                    }
+                    View::System => {
+                        u.show_view(View::Photos);
+                        return;
+                    }
+                    View::Photos => {}
                 }
                 b.set_sensitive(false);
                 u.choose_note.set_label("");
                 let body = u.choice.borrow().json();
                 u.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+            });
+        }
+        {
+            let u = ui.clone();
+            refresh.connect_clicked(move |_| u.reload());
+            let u = ui.clone();
+            place_install.connect_toggled(move |c| {
+                if c.is_active() {
+                    u.keep_running.set(false);
+                    u.sync_next();
+                }
+            });
+            let u = ui.clone();
+            place_keep.connect_toggled(move |c| {
+                if c.is_active() {
+                    for (_, r) in u.system_checks.borrow().iter() {
+                        r.set_active(false);
+                    }
+                    u.pick_system(None);
+                }
             });
         }
         {
@@ -528,10 +651,7 @@ impl InstallUi {
                 // Finished: restart into the installed system. Failed: back
                 // to a fresh disk list.
                 if u.done.has_css_class("suggested-action") {
-                    let c = u.client.clone();
-                    std::thread::spawn(move || {
-                        let _ = c.post("live/power/off", &json!({"restart": true}));
-                    });
+                    let _ = u.tx.send(Msg::PowerStart(true));
                 } else {
                     u.load();
                 }
@@ -550,25 +670,102 @@ impl InstallUi {
     /// Opens the disk list from Settings > Advanced.
     pub fn open(self: &Rc<Self>) {
         self.mode.set(Mode::Settings);
-        style::set_button_text(&self.cancel, &text(&self.texts, "common.cancel", "Cancel"));
-        self.load();
+        self.start(View::Place);
     }
 
     /// Opens the disk list as the setup's place step (Back: the Network step).
     pub fn open_setup(self: &Rc<Self>) {
         self.mode.set(Mode::Setup);
-        self.cancel
-            .set_label(&text(&self.texts, "common.back", "Back"));
-        self.load();
+        self.start(View::Place);
     }
 
     /// Opens the disk list for a protected pool from the Where page: the
     /// stick is kept, only archive disks are chosen (Back: the Where page).
     pub fn open_pool(self: &Rc<Self>) {
         self.mode.set(Mode::Pool);
-        self.cancel
-            .set_label(&text(&self.texts, "common.back", "Back"));
+        self.start(View::Photos);
+    }
+
+    /// A fresh start of the questions at `view`.
+    fn start(self: &Rc<Self>, view: View) {
+        let t = &self.texts;
+        *self.choice.borrow_mut() = Choice::default();
+        let pool = self.mode.get() == Mode::Pool;
+        // Pool: the stick is kept; elsewhere nothing is picked yet.
+        self.place_install.set_active(false);
+        self.place_keep.set_active(false);
+        self.keep_running.set(pool);
+        self.keep_row.set_subtitle(&if self.mode.get() == Mode::Setup {
+            text(
+                t,
+                "install.keep.next",
+                "Nothing is installed or erased. The stick must stay plugged in. After your password, you choose the disk for your photos.",
+            )
+        } else {
+            text(
+                t,
+                "install.keep.sub",
+                "Nothing is installed on this computer. The stick must stay plugged in.",
+            )
+        });
+        self.show_view(view);
         self.load();
+    }
+
+    /// Shows one question of the choose page.
+    fn show_view(&self, v: View) {
+        let t = &self.texts;
+        self.view.set(v);
+        self.title.set_label(&match v {
+            View::Place => text(t, "install.place.title", "Where should ALPArchive run?"),
+            View::System => text(
+                t,
+                "install.system.title2",
+                "Which disk should ALPArchive go on?",
+            ),
+            View::Photos => text(
+                t,
+                "install.photos.title",
+                "Where should your photos be kept?",
+            ),
+        });
+        self.place_group.set_visible(v == View::Place);
+        self.system_group.set_visible(v == View::System);
+        self.data_group.set_visible(v == View::Photos);
+        let old = !self.reopen_checks.borrow().is_empty();
+        self.reopen_group
+            .set_visible(v == View::Photos && old && !self.keep_running.get());
+        self.on_system.root.set_visible(false);
+        self.refresh.set_visible(v != View::Place);
+        // The first page of the setup goes back to Network; from Settings
+        // it is Cancel; later pages go one question back.
+        let first = v == View::Place || self.mode.get() == Mode::Pool;
+        style::set_button_text(
+            &self.cancel,
+            &if first && self.mode.get() == Mode::Settings {
+                text(t, "common.cancel", "Cancel")
+            } else {
+                text(t, "common.back", "Back")
+            },
+        );
+        self.choose_note.set_label("");
+        self.sync_rows();
+        self.sync_next();
+    }
+
+    /// Next is ready when this page's question has an answer.
+    fn sync_next(&self) {
+        let Ok(ch) = self.choice.try_borrow() else {
+            return;
+        };
+        let ok = match self.view.get() {
+            View::Place => self.place_install.is_active() || self.place_keep.is_active(),
+            View::System => ch.system.is_some(),
+            // Keeping the stick needs a disk for the photos (the installer
+            // refuses without one).
+            View::Photos => !self.keep_running.get() || !ch.data.is_empty(),
+        };
+        self.next.set_sensitive(ok);
     }
 
     /// The disk list, fresh from alpd (the mode stays).
@@ -577,6 +774,12 @@ impl InstallUi {
         self.next.set_sensitive(false);
         self.stack.set_visible_child_name("install");
         self.call(|c| InstallMsg::Disks(c.get("live/install/disks")));
+    }
+
+    /// Refresh: the list again, keeping what is still there and ticked.
+    fn reload(self: &Rc<Self>) {
+        self.refresh.set_sensitive(false);
+        self.load();
     }
 
     pub fn handle(self: &Rc<Self>, m: InstallMsg) {
@@ -591,7 +794,7 @@ impl InstallUi {
             }
             InstallMsg::Plan(Ok(w)) => self.show_plan(&install::plan(&w)),
             InstallMsg::Plan(Err(e)) => {
-                self.next.set_sensitive(true);
+                self.sync_next();
                 self.choose_note.set_label(&err(e));
             }
             InstallMsg::Started(Ok(_)) => {
@@ -615,25 +818,45 @@ impl InstallUi {
                 g.downcast::<adw::PreferencesGroup>().unwrap().remove(&r);
             }
         }
-        *self.choice.borrow_mut() = Choice::default();
+        self.refresh.set_sensitive(true);
+        // Kept over a Refresh: what is still listed and still ticked.
+        let prev = std::mem::take(&mut *self.choice.borrow_mut());
         self.data_checks.borrow_mut().clear();
         self.reopen_checks.borrow_mut().clear();
-        self.keep_running.set(false);
-        self.data_group.set_visible(true);
+        self.system_checks.borrow_mut().clear();
         *self.disks.borrow_mut() = disks.to_vec();
         let t = &self.texts;
         let mut rows = self.rows.borrow_mut();
-        let mut first: Option<gtk4::CheckButton> = None;
+        // A hidden button anchors the group: the disks look round (one
+        // choice), and the choice can be cleared.
+        let first: Option<gtk4::CheckButton> = Some(gtk4::CheckButton::new());
+        // Kept alive with the rows (a nameless entry never matches a disk).
+        if let Some(a) = &first {
+            self.system_checks
+                .borrow_mut()
+                .push((String::new(), a.clone()));
+        }
+        // "512 GB · has Windows on it" (UX review 0.2.86, P1 setup 2).
         let subtitle = |d: &Disk| {
-            let mut s = d.size.clone();
-            if !d.contents.is_empty() {
-                s += &format!(
-                    " · {}: {}",
-                    text(t, "install.has", "Has"),
-                    d.contents.join(", ")
-                );
-            }
-            s
+            let (kind, label) = install::plain_contents(&d.contents);
+            let words = match kind {
+                "empty" => text(t, "disk.has.empty", "empty"),
+                "windows" => text(t, "disk.has.windows", "has Windows on it"),
+                "bitlocker" => text(t, "disk.has.bitlocker", "locked with BitLocker"),
+                "linux" => text(t, "disk.has.linux", "has Linux files on it"),
+                "mac" => text(t, "disk.has.mac", "has Mac files on it"),
+                "alp_install" => text(
+                    t,
+                    "disk.has.alp_install",
+                    "has an unfinished ALPArchive install",
+                ),
+                _ => text(t, "disk.has.files", "has files on it"),
+            };
+            let s = match label {
+                Some(l) => format!("{} · {words} (\u{201c}{l}\u{201d})", d.size),
+                None => format!("{} · {words}", d.size),
+            };
+            gtk4::glib::markup_escape_text(&s).to_string()
         };
         let title = |d: &Disk| {
             if d.model.is_empty() {
@@ -666,7 +889,12 @@ impl InstallUi {
             let row = adw::ActionRow::builder()
                 .title(title(d))
                 .subtitle(match &d.reason {
-                    Some((key, en)) => text(t, &format!("install.reason.{key}"), en),
+                    Some((key, en)) => gtk4::glib::markup_escape_text(&format!(
+                        "{} · {}",
+                        d.size,
+                        text(t, &format!("install.reason.{key}"), en)
+                    ))
+                    .to_string(),
                     None => subtitle(d),
                 })
                 .build();
@@ -674,7 +902,9 @@ impl InstallUi {
             row.add_prefix(&disk_icon(d.usb));
             if d.can_be_system {
                 let c = radio(&row, &first);
-                first.get_or_insert(c.clone());
+                self.system_checks
+                    .borrow_mut()
+                    .push((d.name.clone(), c.clone()));
                 let (u, name) = (self.clone(), d.name.clone());
                 c.connect_toggled(move |c| {
                     if c.is_active() {
@@ -694,42 +924,6 @@ impl InstallUi {
             self.system_group.add(&row);
             rows.push(row);
         }
-        // In the setup, say what comes next right on the row (UX review
-        // 0.2.86: the reason under the list was off screen).
-        let keep_sub = if self.mode.get() == Mode::Setup {
-            text(
-                t,
-                "install.keep.next",
-                "Nothing is installed or erased. The stick must stay plugged in. After your password, you choose the disk for your photos.",
-            )
-        } else {
-            text(
-                t,
-                "install.keep.sub",
-                "Nothing is installed on this computer. The stick must stay plugged in.",
-            )
-        };
-        let keep = adw::ActionRow::builder()
-            .title(text(t, "install.keep", "Keep running from this USB stick"))
-            .subtitle(keep_sub)
-            .subtitle_lines(0)
-            .build();
-        keep.add_prefix(&style::chip("media-removable-symbolic", Tone::Blue, 20));
-        let c = radio(&keep, &first);
-        let u = self.clone();
-        c.connect_toggled(move |c| {
-            if c.is_active() {
-                u.pick_system(None);
-            }
-        });
-        self.system_group.add(&keep);
-        rows.push(keep);
-        // The pool from the Where page: the stick is kept, no other choice.
-        let pool = self.mode.get() == Mode::Pool;
-        self.system_group.set_visible(!pool);
-        if pool {
-            c.set_active(true);
-        }
         // No disk at all: say so, and that a missing driver may be why
         // (owner, 2026-11-26: tell the person when the computer is not
         // supported, instead of an empty list).
@@ -737,13 +931,12 @@ impl InstallUi {
             self.choose_note.set_label(&text(
                 t,
                 "install.no_disks",
-                "No disks were found in this computer, and ALP-OS needs one for your photos. Plug in a USB disk, then press Back and Continue to look again. If this computer has a disk inside, ALP-OS may not support it yet.",
+                "No disks were found in this computer, and ALPArchive needs one for your photos. Plug in a USB disk, then press Refresh. If this computer has a disk inside, ALPArchive may not support it yet.",
             ));
         }
 
         // Old archives: open again with the recovery words, or leave alone.
         let old: Vec<&Disk> = disks.iter().filter(|d| d.reopenable).collect();
-        self.reopen_group.set_visible(!old.is_empty() && !pool);
         for d in old {
             let row = adw::ActionRow::builder()
                 .title(title(d))
@@ -753,7 +946,7 @@ impl InstallUi {
                     text(
                         t,
                         "install.reopen.row",
-                        "ALP-OS archive: can be opened again"
+                        "An ALPArchive archive from before: can be opened again"
                     )
                 ))
                 .build();
@@ -772,6 +965,7 @@ impl InstallUi {
                     }
                 }
                 u.sync_rows();
+                u.sync_next();
             });
             self.reopen_group.add(&row);
             self.reopen_checks.borrow_mut().push((row.clone(), c));
@@ -811,6 +1005,7 @@ impl InstallUi {
                     }
                 }
                 u.sync_rows();
+                u.sync_next();
             });
             self.data_group.add(&row);
             self.data_checks
@@ -818,9 +1013,24 @@ impl InstallUi {
                 .push((d.name.clone(), row.clone(), c));
             rows.push(row);
         }
-        if pool {
-            self.sync_rows();
+        drop(rows);
+        // Tick again what was ticked before a Refresh.
+        if let Some(sys) = &prev.system {
+            for (n, c) in self.system_checks.borrow().iter() {
+                if n == sys {
+                    c.set_active(true);
+                }
+            }
         }
+        for (n, _, c) in self.data_checks.borrow().iter() {
+            if prev.data.contains(n) {
+                c.set_active(true);
+            }
+        }
+        if self.keep_running.get() {
+            self.choice.borrow_mut().system = None;
+        }
+        self.show_view(self.view.get());
     }
 
     fn pick_system(&self, system: Option<String>) {
@@ -838,19 +1048,13 @@ impl InstallUi {
                 check.set_active(false);
             }
         }
-        self.keep_running.set(system.is_none());
-        self.choice.borrow_mut().system = system;
-        self.next.set_sensitive(true);
-        // Keeping the stick in the setup: its archive is chosen after the
-        // password (the Where page), not here (owner 2026-11-29).
-        let later = self.mode.get() == Mode::Setup && self.keep_running.get();
-        self.data_group.set_visible(!later);
-        if later {
-            for (_, _, check) in self.data_checks.borrow().iter() {
-                check.set_active(false);
-            }
+        if system.is_none() {
+            self.keep_running
+                .set(self.place_keep.is_active() || self.mode.get() == Mode::Pool);
         }
+        self.choice.borrow_mut().system = system;
         self.sync_rows();
+        self.sync_next();
     }
 
     /// Which rows can be ticked now: an old archive opened again and new
@@ -861,7 +1065,10 @@ impl InstallUi {
         };
         let (reopening, new_data) = (!ch.reopen.is_empty(), !ch.data.is_empty());
         for (name, row, _) in self.data_checks.borrow().iter() {
-            row.set_sensitive(!reopening && ch.system.as_deref() != Some(name.as_str()));
+            // The disk ALPArchive goes on is not offered again here.
+            let system = ch.system.as_deref() == Some(name.as_str());
+            row.set_visible(!system);
+            row.set_sensitive(!reopening && !system);
         }
         for (row, _) in self.reopen_checks.borrow().iter() {
             row.set_sensitive(!new_data && !self.keep_running.get());
@@ -878,15 +1085,13 @@ impl InstallUi {
             Some(k) if !new_data && !reopening => kind_advice(&self.texts, k),
             _ => None,
         };
-        if self.mode.get() == Mode::Setup && self.keep_running.get() {
-            self.next.set_sensitive(true);
+        if self.view.get() != View::Photos {
             self.on_system.set("");
             return;
         }
         // Keeping the stick needs a disk for the archive (the installer
         // refuses without one): say so before Next, not after.
         if self.keep_running.get() && !new_data {
-            self.next.set_sensitive(false);
             let none = self.data_checks.borrow().is_empty();
             self.on_system.say(
                 "",
@@ -894,20 +1099,17 @@ impl InstallUi {
                     text(
                         &self.texts,
                         "install.keep.no_disk",
-                        "To keep running from this USB stick, ALP-OS needs a second disk for your photos. Plug in a USB disk, then press Back and Continue to look again.",
+                        "To keep running from this USB stick, ALPArchive needs a second disk for your photos. Plug in a USB disk, then press Refresh.",
                     )
                 } else {
                     text(
                         &self.texts,
-                        "install.keep.pick",
-                        "Tick a disk below for your photos.",
+                        "install.keep.pick2",
+                        "Tick a disk for your photos.",
                     )
                 },
             );
             return;
-        }
-        if self.keep_running.get() {
-            self.next.set_sensitive(true);
         }
         match why {
             Some(why) => {
@@ -1008,7 +1210,7 @@ impl InstallUi {
         self.slide.set_value(0.0);
         self.go.set_sensitive(!strong);
         self.confirm_note.set_label("");
-        self.next.set_sensitive(true);
+        self.sync_next();
         // Keeping the stick installs nothing: the button says what it does.
         style::set_button_text(
             &self.go,
@@ -1047,7 +1249,7 @@ impl InstallUi {
                 self.step.set_label(&text(
                     t,
                     "install.done",
-                    "ALP-OS is installed. Remove the USB stick, then restart.",
+                    "ALPArchive is installed. Remove the USB stick, then restart.",
                 ));
                 self.done
                     .set_label(&text(t, "power.restart.yes", "Restart now"));

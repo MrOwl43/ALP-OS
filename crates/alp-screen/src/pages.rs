@@ -61,12 +61,8 @@ fn page() -> adw::PreferencesPage {
 
 /// Switch off or restart, through alpd.
 pub fn power_off(ctx: &Ctx, restart: bool) {
-    let c = ctx.clone();
-    ctx.post("live/power/off", json!({ "restart": restart }), move |r| {
-        if let Err(e) = r {
-            c.fail(&e);
-        }
-    });
+    // The shared progress page sends it and shows every step.
+    let _ = ctx.tx.send(crate::Msg::PowerStart(restart));
 }
 
 // ---------------------------------------------------------------- Time
@@ -493,8 +489,12 @@ impl AboutUi {
         let prot = w["lock"]["protection"]
             .as_str()
             .map(|p| t.t(&format!("about.protection.{p}")));
-        let release = w["system"]["release"].as_str().unwrap_or("ALP-OS");
-        let line = [Some(release.to_string()), prot]
+        // One product name on screen (UX review P1 daily 6).
+        let release = w["system"]["release"]
+            .as_str()
+            .unwrap_or("ALPArchive")
+            .replacen("ALP-OS", "ALPArchive", 1);
+        let line = [Some(release), prot]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
