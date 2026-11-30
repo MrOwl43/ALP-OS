@@ -894,6 +894,40 @@ pub fn scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
         .build()
 }
 
+/// Scrolls the nearest scrolled window so `w` is in view, once it has its
+/// place (a form that opens under a list must not open out of sight).
+pub fn reveal(w: &impl IsA<gtk4::Widget>) {
+    let frames = std::cell::Cell::new(0u8);
+    w.add_tick_callback(move |w, _| {
+        // The first frame lays the newly shown widget out; the second has
+        // its place.
+        frames.set(frames.get() + 1);
+        if frames.get() < 2 {
+            return gtk4::glib::ControlFlow::Continue;
+        }
+        let sw = w
+            .ancestor(gtk4::ScrolledWindow::static_type())
+            .and_downcast::<gtk4::ScrolledWindow>();
+        let content = sw.as_ref().and_then(|s| s.child()).map(|c| {
+            c.downcast_ref::<gtk4::Viewport>()
+                .and_then(|v| v.child())
+                .unwrap_or(c)
+        });
+        if let (Some(sw), Some(content)) = (sw, content)
+            && let Some(b) = w.compute_bounds(&content)
+        {
+            let adj = sw.vadjustment();
+            let (top, bottom) = (f64::from(b.y()), f64::from(b.y() + b.height()));
+            if bottom > adj.value() + adj.page_size() {
+                adj.set_value((bottom - adj.page_size()).min(top));
+            } else if top < adj.value() {
+                adj.set_value(top);
+            }
+        }
+        gtk4::glib::ControlFlow::Break
+    });
+}
+
 /// A labelled field: the label above, spoken as the field's name.
 pub fn field(label: &str, entry: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible>)) -> gtk4::Box {
     let b = gtk4::Box::builder()
