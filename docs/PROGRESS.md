@@ -2,6 +2,25 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## 0.2.87 list (2026-11-30, after the 0.2.86 test build)
+
+0.2.86 (branch head edb6775, CI run 46378061994): all VM groups green
+(the shell job fails only on two old merge commits), UX review approved,
+parity list all pass. Next, in this order of value:
+- Advanced setting (off by default): the photo app may connect over plain
+  HTTP on the home network only, for people who back up only at home and do
+  not use the ALPArchive app. Clear warning (anyone on the same network can
+  see the password and photos); never reachable from outside the home
+  network; ADR and security review before code.
+- Install page: one question per page; disk lines in plain words.
+- Network step: cable first, Wi-Fi behind "Use Wi-Fi instead".
+- A confirm button instead of the slide on desktop pages.
+- Home: status, a row of equal tiles, then the Photos button.
+- One product name on screen: ALPArchive.
+- Backup Disk actions (Check disk, Safely remove); Time page shows the clock.
+- "Keep your files open?" as the only title on that confirm page.
+- Live keep-running plain-folder VM case (T-INST-03); VERIFY items in ADR 0029.
+
 ## 0.2.8 (decided 2026-11-24, ADR 0028)
 
 - Focus moves to the installed version: boot from USB, install to a local disk or keep running from the
