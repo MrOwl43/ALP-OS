@@ -24,6 +24,7 @@ pub struct DisplayUi {
     lock_group: adw::PreferencesGroup,
     lock_rows: Vec<(&'static str, adw::SwitchRow)>,
     saver: adw::SwitchRow,
+    activity: adw::SwitchRow,
     idle: adw::ComboRow,
     /// The seconds behind each entry of the "Lock after" list (the usual
     /// choices, plus the current value when it is none of them).
@@ -116,6 +117,24 @@ impl DisplayUi {
             .build();
         saver.add_prefix(&style::chip("image-x-generic-symbolic", Tone::Violet, 20));
         g.add(&saver);
+        let activity = adw::SwitchRow::builder()
+            .title(crate::setup::text(
+                &ctx.texts,
+                "set.activity",
+                "Show live activity",
+            ))
+            .subtitle(crate::setup::text(
+                &ctx.texts,
+                "set.activity.d",
+                "Network and disk graphs on the lock screen.",
+            ))
+            .build();
+        activity.add_prefix(&style::chip(
+            "utilities-system-monitor-symbolic",
+            Tone::Blue,
+            20,
+        ));
+        g.add(&activity);
 
         let mins = gtk4::StringList::new(&[]);
         for v in set::IDLE_CHOICES {
@@ -214,6 +233,7 @@ impl DisplayUi {
             lock_group,
             lock_rows,
             saver,
+            activity,
             idle,
             idle_values: RefCell::new(set::IDLE_CHOICES.to_vec()),
             idle_plain,
@@ -264,6 +284,19 @@ impl DisplayUi {
             }
             let p = LocalPrefs {
                 saver: r.is_active(),
+                ..u.ctx.local.get()
+            };
+            u.ctx.local.set(p);
+            let _ = p.save(&set::prefs_path());
+        });
+        let u = self.clone();
+        self.activity.connect_active_notify(move |r| {
+            if u.quiet.get() {
+                return;
+            }
+            let p = LocalPrefs {
+                activity: r.is_active(),
+                ..u.ctx.local.get()
             };
             u.ctx.local.set(p);
             let _ = p.save(&set::prefs_path());
@@ -387,6 +420,7 @@ impl DisplayUi {
                 r.set_active(!p.lock_hide.iter().any(|h| h == k));
             }
             self.saver.set_active(local.saver);
+            self.activity.set_active(local.activity);
             let mins = (p.idle / 60).max(1);
             self.idle.set_visible(p.idle_pref);
             self.idle_plain.set_visible(!p.idle_pref);

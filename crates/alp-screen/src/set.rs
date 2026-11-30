@@ -985,10 +985,12 @@ pub fn needs_you(w: &Value) -> Vec<(&'static str, &'static str, String)> {
 // ------------------------------------------------------- the screen saver
 
 /// What this screen remembers by itself (alpd keeps no such setting):
-/// the photo frame on or off.
+/// the photo frame on or off, and the live activity graphs on the lock
+/// screen (off by default: an advanced view, UX review 0.2.86, P1 daily 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LocalPrefs {
     pub saver: bool,
+    pub activity: bool,
 }
 
 impl LocalPrefs {
@@ -996,11 +998,12 @@ impl LocalPrefs {
         let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         LocalPrefs {
             saver: v["saver"].as_bool().unwrap_or(false),
+            activity: v["activity"].as_bool().unwrap_or(false),
         }
     }
 
     pub fn to_text(self) -> String {
-        serde_json::json!({ "saver": self.saver }).to_string()
+        serde_json::json!({ "saver": self.saver, "activity": self.activity }).to_string()
     }
 
     pub fn load(path: &std::path::Path) -> Self {
@@ -1367,9 +1370,23 @@ mod tests {
         assert!(LocalPrefs::parse(r#"{"saver": true}"#).saver);
         let dir = std::env::temp_dir().join(format!("alp-screen-test-{}", std::process::id()));
         let file = dir.join("p").join("prefs.json");
-        LocalPrefs { saver: true }.save(&file).unwrap();
+        LocalPrefs {
+            saver: true,
+            activity: false,
+        }
+        .save(&file)
+        .unwrap();
         assert!(LocalPrefs::load(&file).saver);
         assert!(!LocalPrefs::load(&dir.join("none.json")).saver);
+        // Live activity: off unless chosen, kept beside the saver choice.
+        assert!(!LocalPrefs::load(&file).activity);
+        assert!(!LocalPrefs::parse(r#"{"saver": true}"#).activity);
+        let both = LocalPrefs {
+            saver: false,
+            activity: true,
+        };
+        both.save(&file).unwrap();
+        assert_eq!(LocalPrefs::load(&file), both);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

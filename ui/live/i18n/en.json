@@ -335,6 +335,8 @@
  "set.chain.setup": "Set up",
  "set.saver": "Photo frame",
  "set.saver.d": "Shows your photos when nobody is using the screen.",
+ "set.activity": "Show live activity",
+ "set.activity.d": "Network and disk graphs on the lock screen.",
  "set.change": "Change",
  "saver.note": "Locked. Touch the screen to sign in.",
  "set.recovery.check": "Check my code",
