@@ -29,7 +29,11 @@ pub fn checks(w: &Value) -> (Vec<Check>, bool) {
                 .map(|c| Check {
                     id: s(&c["id"]),
                     item: s(&c["item"]),
-                    status: s(&c["status"]),
+                    // alpd's `fail` (alp-hw) is the pages' `bad`.
+                    status: match c["status"].as_str() {
+                        Some("fail") => "bad".into(),
+                        _ => s(&c["status"]),
+                    },
                     value: s(&c["value"]),
                     advice: s(&c["advice"]),
                 })
@@ -37,6 +41,11 @@ pub fn checks(w: &Value) -> (Vec<Check>, bool) {
         })
         .unwrap_or_default();
     (list, hw["pending"].as_bool().unwrap_or(false))
+}
+
+/// Under 4 GB of memory: setup does not go on.
+pub fn too_small(checks: &[Check]) -> bool {
+    checks.iter().any(|c| c.id == "memory" && c.status == "bad")
 }
 
 /// How the computer is on the network now.
@@ -185,6 +194,21 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!(c[1].advice, "No chip.");
         assert!(checks(&json!({"hardware": {"checks": [], "pending": true}})).1);
+    }
+
+    /// alpd says `fail` (alp-hw `Status::Fail`); the pages know `bad`.
+    /// With `fail` unread, a 2 GB computer could go on with setup.
+    #[test]
+    fn a_failed_check_reads_as_bad() {
+        let w = json!({"hardware": {"checks": [
+            {"id": "memory", "item": "Memory", "status": "fail", "value": "2 GB"}
+        ]}});
+        assert_eq!(checks(&w).0[0].status, "bad");
+        assert!(too_small(&checks(&w).0));
+        let ok = json!({"hardware": {"checks": [
+            {"id": "memory", "item": "Memory", "status": "ok", "value": "8 GB"}
+        ]}});
+        assert!(!too_small(&checks(&ok).0));
     }
 
     #[test]
