@@ -2545,9 +2545,13 @@ impl Live {
                 "password_reopen": archive::password_reopen(),
                 "serious": (self.serious)(),
                 // Locked files (owner 2026-11-29): only then is there a
-                // recovery code. The pool says so in its record; Live's
-                // archive follows the protection level (ADR 0016).
-                "encrypted": pool::record().map_or_else(|| !index::plain(), |r| r.encrypted),
+                // recovery code. The pool says so in its record, Live's
+                // archive in its format; the level only without either.
+                "encrypted": archive_encrypted(
+                    pool::record().map(|r| r.encrypted),
+                    archive::record().map(|r| r.format),
+                    index::plain,
+                ),
             }),
             archive::Status::Missing(why) => {
                 let why = if missing.is_empty() {
@@ -2810,6 +2814,19 @@ impl Live {
                 "archive.reopen_needed",
                 "These disks hold an archive: type its 15 recovery words to open it.",
             ));
+        }
+        // Only a level that is surely encrypted counts as encrypted here:
+        // when unsure, the stick refuses and the installed system's
+        // `pool::create` stops with its own retryable error.
+        let encrypted = matches!(index::files_encrypted(), Ok(true));
+        if !encrypted {
+            let mut on_stick = lock(&self.hardware)["on_stick"].as_bool();
+            if on_stick.is_none() {
+                on_stick = hardware_json()["on_stick"].as_bool();
+            }
+            if let Some(f) = create_pool_refusal(on_stick, false, pool::seed_plain_reopen()) {
+                return Err(f);
+            }
         }
         let job = Job::start(
             "archive.create",
@@ -4507,12 +4524,58 @@ fn setup_place(st: &Value) -> &'static str {
     if st["pool"] != "none" || st["install"]["available"] != true {
         return "done";
     }
-    // A password on the stick: it was kept (installing comes before the
-    // password; later only from Settings > Advanced).
-    if st["hardware"]["on_stick"] == true && st["lock"]["state"] == "setup" {
-        "choose"
-    } else {
+    if st["hardware"]["on_stick"] != true {
+        return "done";
+    }
+    // A password on the stick (the index is open or locked): it was kept
+    // (installing comes before the password; later only from Settings >
+    // Advanced). Any other lock state still asks.
+    if matches!(st["lock"]["state"].as_str(), Some("open" | "locked")) {
         "done"
+    } else {
+        "choose"
+    }
+}
+
+/// Are the open archive's files encrypted (ADR 0029 decision 4)? The
+/// installed pool's record says so; Live's archive record by its format
+/// (the plain folder is not; the gocryptfs folder and the old LUKS file
+/// are); only without either does the protection level decide.
+fn archive_encrypted(
+    pool: Option<bool>,
+    live: Option<archive::Format>,
+    plain_level: impl FnOnce() -> bool,
+) -> bool {
+    match (pool, live) {
+        (Some(enc), _) => enc,
+        (None, Some(f)) => f != archive::Format::Plain,
+        (None, None) => !plain_level(),
+    }
+}
+
+/// `create-pool` on the stick with no encryption (ADR 0029 decision 2):
+/// the archive is the plain folder there, and a pool would erase whole
+/// disks for nothing readable on Windows, so it is refused, unless the
+/// seed opens an unencrypted archive again (nothing is erased then).
+/// `on_stick` unknown (hardware not checked yet) is never guessed.
+fn create_pool_refusal(
+    on_stick: Option<bool>,
+    encrypted: bool,
+    plain_reopen: bool,
+) -> Option<Fail> {
+    if encrypted || plain_reopen {
+        return None;
+    }
+    match on_stick {
+        Some(false) => None,
+        Some(true) => Some(Fail::new(
+            "archive.pool_needs_encryption",
+            "Without encryption the archive is a folder on your disk, so the disk stays readable on other computers. A pool of whole disks needs encryption.",
+        )),
+        None => Some(Fail::new(
+            "archive.not_ready",
+            "ALPArchive is still checking this computer. Try again in a moment.",
+        )),
     }
 }
 
@@ -5495,6 +5558,49 @@ mod tests {
         // Hardware not checked yet: never guess.
         let pending = json!({"pool": "none", "install": {"available": true}});
         assert_eq!(setup_place(&pending), "done");
+        // Only a set password settles the stick: an unknown or missing
+        // lock state still asks.
+        kept["lock"]["state"] = "odd".into();
+        assert_eq!(setup_place(&kept), "choose");
+        kept["lock"] = Value::Null;
+        assert_eq!(setup_place(&kept), "choose");
+    }
+
+    #[test]
+    fn archive_encrypted_follows_the_record_then_the_format() {
+        use archive::Format;
+        let never = || panic!("the level is not asked when a record says it");
+        assert!(!archive_encrypted(
+            Some(false),
+            Some(Format::Gocryptfs),
+            never
+        ));
+        assert!(archive_encrypted(Some(true), None, never));
+        assert!(!archive_encrypted(None, Some(Format::Plain), never));
+        assert!(archive_encrypted(None, Some(Format::Gocryptfs), never));
+        assert!(archive_encrypted(None, Some(Format::Luks), never));
+        // Live archive made encrypted, level changed later: the folder
+        // still is what it is.
+        assert!(archive_encrypted(None, Some(Format::Gocryptfs), || true));
+        assert!(!archive_encrypted(None, None, || true));
+        assert!(archive_encrypted(None, None, || false));
+    }
+
+    #[test]
+    fn no_pool_on_the_stick_without_encryption() {
+        // Stick, no encryption: refused, unless reopening a plain archive.
+        let f = create_pool_refusal(Some(true), false, false).unwrap();
+        assert_eq!(f.key, "archive.pool_needs_encryption");
+        assert!(create_pool_refusal(Some(true), false, true).is_none());
+        // Encrypted, or an installed disk: allowed.
+        assert!(create_pool_refusal(Some(true), true, false).is_none());
+        assert!(create_pool_refusal(Some(false), false, false).is_none());
+        // Not known yet: never guessed.
+        assert_eq!(
+            create_pool_refusal(None, false, false).unwrap().key,
+            "archive.not_ready"
+        );
+        assert!(create_pool_refusal(None, true, false).is_none());
     }
 
     #[test]

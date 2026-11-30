@@ -431,6 +431,18 @@ pub fn seed_reopen() -> bool {
     seed_members(&text, &seed) == SeedMembers::Encrypted
 }
 
+/// The seed opens an unencrypted archive again (every member found and
+/// holding our Btrfs): nothing is erased or encrypted.
+pub fn seed_plain_reopen() -> bool {
+    seed_waiting()
+        && fs::read_to_string(SEED).ok().is_some_and(|text| {
+            FirstbootSeed::from_toml(&text)
+                .ok()
+                .filter(|s| s.reopen)
+                .is_some_and(|seed| seed_members(&text, &seed) == SeedMembers::Plain)
+        })
+}
+
 /// What the members of a seed to reopen hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeedMembers {
