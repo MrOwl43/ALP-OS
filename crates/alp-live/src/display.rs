@@ -76,7 +76,9 @@ pub fn parse_edid(b: &[u8]) -> Option<Edid> {
 }
 
 /// The suggested UI scale (percent): about 96 effective dots per inch,
-/// rounded to the nearest offered step.
+/// rounded down to an offered step (owner, 0.2.86 test: rounding to the
+/// nearest gave 175% on a 14" 1080p panel, too large; a step down is what
+/// the usual desktop settings suggest).
 pub fn auto_scale(width_mm: Option<u32>, width_px: Option<u32>) -> u16 {
     let (Some(mm), Some(px)) = (width_mm, width_px) else {
         return 100;
@@ -86,14 +88,14 @@ pub fn auto_scale(width_mm: Option<u32>, width_px: Option<u32>) -> u16 {
     }
     let dpi = f64::from(px) * 25.4 / f64::from(mm);
     let want = dpi / 96.0 * 100.0;
-    *SCALES
+    // A hair of tolerance so an exact step (e.g. 150.0) is not lost to
+    // rounding in the millimetre figures.
+    SCALES
         .iter()
-        .min_by(|a, b| {
-            (f64::from(**a) - want)
-                .abs()
-                .total_cmp(&(f64::from(**b) - want).abs())
-        })
-        .unwrap_or(&100)
+        .copied()
+        .filter(|s| f64::from(*s) <= want + 1.0)
+        .max()
+        .unwrap_or(100)
 }
 
 /// The connected screen, from sysfs (the first connected connector).
@@ -416,9 +418,12 @@ mod tests {
 
     #[test]
     fn the_scale_aims_at_96_dpi() {
-        assert_eq!(auto_scale(Some(344), Some(1920)), 150); // 15.6" laptop
+        // Rounded down, never up (owner, 0.2.86 test).
+        assert_eq!(auto_scale(Some(309), Some(1920)), 150); // 14" laptop (was 175)
+        assert_eq!(auto_scale(Some(344), Some(1920)), 125); // 15.6" laptop
         assert_eq!(auto_scale(Some(531), Some(1920)), 100); // 24" monitor
-        assert_eq!(auto_scale(Some(597), Some(3840)), 175); // 27" 4K
+        assert_eq!(auto_scale(Some(597), Some(3840)), 150); // 27" 4K
+        assert_eq!(auto_scale(Some(600), Some(1366)), 100); // under 96 dpi
         assert_eq!(auto_scale(Some(290), Some(3840)), 200); // capped
         assert_eq!(auto_scale(None, Some(1920)), 100);
     }
