@@ -220,9 +220,11 @@ impl StartUi {
                 &t.t("welcome.title"),
                 &t.t("welcome.sub"),
                 &[
+                    // First: when the computer is too small, nothing else
+                    // matters (and it must not sit below the fold).
+                    small.root.upcast_ref(),
                     hw_list.upcast_ref(),
                     facts.upcast_ref(),
-                    small.root.upcast_ref(),
                     foot.upcast_ref(),
                     welcome_go.upcast_ref(),
                 ],
@@ -602,13 +604,16 @@ impl StartUi {
             *self.hw_key.borrow_mut() = key;
         }
         // Too little memory (under 4 GB): nothing goes on.
-        let small = checks.iter().any(|c| c.id == "memory" && c.status == "bad");
+        let small = start::too_small(&checks);
         self.small.set(&if small {
-            format!(
-                "{} {}",
-                t.t("welcome.toosmall.title"),
-                t.t("welcome.toosmall.sub")
-            )
+            // The title has no full stop of its own (it is a heading).
+            let title = t.t("welcome.toosmall.title");
+            let stop = if title.ends_with(['.', '!', '?']) {
+                ""
+            } else {
+                "."
+            };
+            format!("{title}{stop} {}", t.t("welcome.toosmall.sub"))
         } else {
             String::new()
         });
