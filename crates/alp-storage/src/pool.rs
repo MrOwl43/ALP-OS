@@ -939,10 +939,10 @@ mod tests {
                     ok("")
                 }
                 "mkfs.btrfs" => {
-                    for dev in args[6..].to_vec() {
-                        self.set(&dev, "TYPE", "btrfs");
-                        self.set(&dev, "LABEL", LABEL);
-                        self.set(&dev, "UUID", "f00d-uuid");
+                    for dev in &args[6..] {
+                        self.set(dev, "TYPE", "btrfs");
+                        self.set(dev, "LABEL", LABEL);
+                        self.set(dev, "UUID", "f00d-uuid");
                     }
                     ok("")
                 }
