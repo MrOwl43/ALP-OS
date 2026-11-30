@@ -97,7 +97,11 @@ unencrypted index. After shutdown Windows could not open the disk. The
 - New VM test cases are needed (CI only): T-INST-03 keep-running with no data disk and a plain folder;
   T-INST-01/02 and T-IMMICH-03 with protection `console` (Btrfs without
   LUKS, no recovery step, mounts after restart); reopening an unencrypted
-  archive on a new system disk.
+  archive on a new system disk. The installed cases are T-INST-04
+  (`tests/vm/t-inst-04.sh`, group `installed`): protection `console`, Btrfs
+  without LUKS, no recovery code, mounts after restart, and opened again
+  without words on a new system disk. T-INST-03 (keep running, plain
+  folder) is still to be written.
 - Not ported to the native Where page yet: reopening a Live archive folder
   made with another stick (password or words) and "Prepare (erase) this
   disk" for an unreadable disk. Both stay in alpd; tracked in
