@@ -277,7 +277,8 @@ image { -gtk-icon-size: 16px; }
 .step-dot.done { background-color: #8db6f2; }
 .step-dot.now { background-color: @ACCENT@; min-width: 24px; }
 /* A done step that can be opened again: a larger hit area round the dot */
-.step-btn { padding: 4px; margin: -4px; min-width: 0; min-height: 0; background: none; border-radius: 99px; }
+.step-btn { padding: 8px; margin: -8px; min-width: 0; min-height: 0; background: none; border-radius: 99px; }
+.step-btn:hover, .step-btn:focus-visible { background-color: alpha(@ACCENT@, 0.12); }
 .step-btn:hover .step-dot.done, .step-btn:focus-visible .step-dot.done { background-color: @ACCENT@; }
 
 /* The recovery words: a note sheet, dark on pale yellow */
@@ -831,6 +832,10 @@ fn fill_steps(b: &gtk4::Box, now: usize, of: usize, words: &str) {
     let jump = STEP_JUMP
         .with(|j| j.borrow().clone())
         .filter(|_| STEPS_OPEN.get());
+    // Clickable dots: 24 px targets that do not overlap (UX, 2026-12-01).
+    if jump.is_some() && now > 1 {
+        dots.set_spacing(px(16));
+    }
     for i in 1..=of {
         let d = gtk4::Box::builder()
             .css_classes(["step-dot"])
