@@ -168,8 +168,14 @@ fail() { echo "FAIL: T-UPD-03: $*" >&2; exit 1; }
 qemu-io -f qcow2 -c "write -q -P 0x5a $(( root_start * 512 + 1024 * 1024 )) 1M" "$work/stick-b.qcow2" >/dev/null
 expect='device-mapper: verity: [^ ]+: (data|metadata) block [0-9]+ is corrupted'
 for try in 1 2 3; do
-    ALP_OVERLAY="$work/stick-b.qcow2" ALP_EXPECT_FAIL=$expect ALP_RAM=${ALP_RAM:-2G} "$here/run-vm.sh" "$image" 300 >/dev/null \
-        || fail "try $try of the damaged version did not fail on dm-verity"
+    if ! ALP_OVERLAY="$work/stick-b.qcow2" ALP_EXPECT_FAIL=$expect ALP_RAM=${ALP_RAM:-2G} ALP_SERIAL_COPY="$work/try.log" \
+        "$here/run-vm.sh" "$image" 300 >/dev/null; then
+        # What the start did with the damaged root (CI runs of 2026-12-01
+        # waited for /dev/mapper/root and never saw the verity line).
+        grep -aE 'verity|device-mapper|dm-[0-9]|erofs|EROFS|sysroot|I/O error|Buffer I/O|systemd-boot|Linux version|Command line|roothash' "$work/try.log" 2>/dev/null \
+            | tr -d '\r' | cut -c1-240 | head -n 60 | sed 's/^/  console: /' >&2 || true
+        fail "try $try of the damaged version did not fail on dm-verity"
+    fi
     echo "ok:   try $try: the damaged version does not start (dm-verity)"
 done
 status=0
