@@ -9,7 +9,9 @@
 #   - the internal disk is bit-for-bit unchanged after the run,
 #   - the kiosk (alp-kiosk.service, cage + Chromium on tty1) is running; the text
 #     screen alp-live-screen.service is only the fallback and is NOT expected,
-#   - the wired network gets an address by DHCP and the firewall is on.
+#   - the wired network gets an address by DHCP and the firewall is on;
+#   - the DHCP client ID is the network card's address (ADR 0031) and avahi
+#     answers to alparchive.local with that address.
 #
 # Usage: tests/vm/t-live-01.sh <disk-image>
 set -euo pipefail
@@ -28,7 +30,7 @@ before=$(sha256sum "$internal" | cut -d' ' -f1)
 # shellcheck disable=SC2016  # the $(...) must reach the guest literally
 probe='/usr/sbin/blockdev --getro /dev/vdb
 -/usr/bin/dd if=/dev/zero of=/dev/vdb bs=512 count=1 oflag=direct
--/usr/bin/systemctl is-active alp-live-protect.service alp-live-report.service nftables.service systemd-networkd.service iwd.service
+-/usr/bin/systemctl is-active alp-live-protect.service alp-live-report.service nftables.service systemd-networkd.service iwd.service avahi-daemon.service
 -/usr/bin/sh -c "echo KIOSK=$(systemctl is-active alp-kiosk.service) SCREEN=$(systemctl is-active alp-live-screen.service) KIOSKTTY=$(systemctl show -p TTYPath --value alp-kiosk.service)"
 /usr/bin/cat /run/alp/hwreport.txt
 /usr/bin/mount -o ro /dev/disk/by-partlabel/ALP-REPORT /mnt
@@ -37,13 +39,15 @@ probe='/usr/sbin/blockdev --getro /dev/vdb
 /usr/bin/sh -c "ls /usr/lib/firmware/iwlwifi-*.ucode* | head -1"
 -/usr/bin/sh -c "echo DNS=$(systemctl is-active systemd-resolved.service) STUB=$(grep -c 127.0.0.53 /etc/resolv.conf) RTC=$(tail -n 1 /etc/adjtime) ZONE=$(TZ=Etc/GMT-2 date -d @0 +%z) NTPSYNC=$(test -e /run/systemd/timesync/synchronized && echo yes || echo no)"
 -/usr/bin/sh -c "echo LID=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch) SLEEP=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanSuspend)"
+-/usr/bin/sh -c "grep -h -e ^ADDRESS= -e ^CLIENTID= /run/systemd/netif/leases/* | sed s/^/LEASE-/"
+-/usr/bin/sh -c "set -- $(ip -4 route show default); i=$(cat /sys/class/net/$5/ifindex); for n in 1 2 3 4 5 6 7 8 9 10; do busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu $i 0 alparchive.local 0 0 && break; sleep 3; done | sed s/^/MDNS=/"
 -/usr/bin/sh -c "echo PROTECTRUNS=$(systemctl list-units --all --no-legend --plain alp-live-protect-disk@* | wc -l) PROTECTFAILED=$(systemctl list-units --failed --no-legend --plain alp-live-protect-disk@* | wc -l) PROTECTERR=$(journalctl -b --no-pager | grep -c could.not.make)"'
 
 probe+=$'\n'"$(qa_http_probe NETSTATE GET /api/v1/live/state)"
 
 status=0
 out=$(ALP_PROBE="$probe" ALP_PROBE_DELAY=10 \
-    ALP_QEMU_ARGS="-drive if=virtio,format=raw,file=$internal -nic user,model=virtio-net-pci" \
+    ALP_QEMU_ARGS="-drive if=virtio,format=raw,file=$internal -nic user,model=virtio-net-pci,mac=52:54:00:12:34:56" \
     "$here/run-vm.sh" "$image" 240) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-LIVE-01 (VM run failed)" >&2; exit 1; }
@@ -72,6 +76,11 @@ expect "stick is recognised" 'vda .*this stick \(ALP-OS\)'
 expect "internal disk is listed as read-only" 'vdb .*internal, read-only'
 expect "home network has an address (DHCP)" 'Home network: connected on .*address 10\.0\.2\.15|"address": ?"10\.0\.2\.15"'
 expect "firewall drops unrequested traffic" 'policy drop'
+# ADR 0031: the router sees the same client after every restart (01 =
+# Ethernet, then the card's address), and phones can use the name.
+expect "DHCP client ID is the network card's address" '^LEASE-CLIENTID=01525400123456'
+expect "alparchive.local resolves to the DHCP address (avahi)" '^MDNS=.*"alparchive\.local" 0 "10\.0\.2\.15"'
+expect "the firewall lets mDNS in from the home network" 'udp dport 5353 ip saddr .* ip daddr 224\.0\.0\.251 accept'
 # 0.2.61: names can be looked up (the time servers), the hardware clock is
 # never written (LOCAL: systemd-timesyncd then leaves it alone), and the
 # time zone rules are there for the clock correction by hand.
