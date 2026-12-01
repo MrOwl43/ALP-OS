@@ -1,28 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The gallery view: the photo service's web pages in a locked embedded
 //! viewer (ADR 0028 #5), the native twin of the web console's gallery frame.
+//! It runs in the web window process (`alp-screen --web gallery`,
+//! webproc.rs), never in the main screen: a WebKit fault ends only that
+//! window (field report 0.2.86).
 //!
 //! - Only the gallery proxy's own origin is ever loaded
 //!   (`model::gallery::allowed`); every other navigation, every new window
 //!   and every download is refused.
 //! - The view has no credential of the photo service. It carries only the
 //!   console session cookie, in a throwaway (ephemeral) web session made
-//!   for each opening; nginx asks alpd with that cookie whether the console
+//!   for this window; nginx asks alpd with that cookie whether the console
 //!   is signed in (`gallery/gate`) and adds the family key itself. Locking
-//!   the console closes the gallery at once.
+//!   the console closes the window at once (the main screen stops it).
+//! - One view per window: trying again loads the page again in the same
+//!   view, it never makes a second one.
 //! - No developer tools, no context menu.
 
-use alp_screen::api::Client;
 use alp_screen::i18n::Texts;
 use alp_screen::model::gallery;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::style::{self, Tone};
 use webkit6::prelude::*;
-use webkit6::{NetworkSession, PolicyDecisionType, WebView};
+use webkit6::{PolicyDecisionType, WebView};
 
 /// The console session cookie (alpd `COOKIE`), scoped like alpd's.
 const COOKIE: &str = "alp_console";
@@ -41,8 +44,6 @@ struct Fail {
     retry: gtk4::Button,
     texts: Rc<Texts>,
     opening: Rc<Cell<u64>>,
-    /// The opening this view belongs to.
-    at: u64,
 }
 
 pub struct GalleryUi {
@@ -57,15 +58,18 @@ pub struct GalleryUi {
     spin: gtk4::Spinner,
     retry: gtk4::Button,
     texts: Rc<Texts>,
-    last: RefCell<Option<(String, Arc<Client>)>>,
-    /// Changes on every opening and closing: a pending automatic try
-    /// from an older opening does nothing.
+    /// The address, once the view was opened.
+    last: RefCell<Option<String>>,
+    /// Changes on every try: a pending automatic try from an older one
+    /// does nothing.
     opening: Rc<Cell<u64>>,
+    /// Draw without the graphics chip (after a crash).
+    safe: bool,
 }
 
 impl GalleryUi {
     /// The way back is the top bar's Home button (main.rs).
-    pub fn new(texts: &Rc<Texts>) -> Rc<Self> {
+    pub fn new(texts: &Rc<Texts>, safe: bool) -> Rc<Self> {
         let page = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .build();
@@ -116,17 +120,26 @@ impl GalleryUi {
             texts: texts.clone(),
             last: RefCell::new(None),
             opening: Rc::new(Cell::new(0)),
+            safe,
         });
         let u = Rc::downgrade(&ui);
         retry.connect_clicked(move |_| {
             if let Some(u) = u.upgrade() {
-                let last = u.last.borrow().clone();
-                if let Some((url, c)) = last {
-                    u.open(&url, &c);
-                }
+                u.again();
             }
         });
         ui
+    }
+
+    /// Loads the page again in the same view.
+    fn again(&self) {
+        self.opening.set(self.opening.get().wrapping_add(1));
+        let (view, url) = (self.view.borrow().clone(), self.last.borrow().clone());
+        if let (Some(v), Some(u)) = (view, url) {
+            self.fail.set_visible(false);
+            self.holder.set_visible(true);
+            v.load_uri(&u);
+        }
     }
 
     /// Shows our own page instead of the web view. When `again` is set
@@ -136,6 +149,8 @@ impl GalleryUi {
         f.line.set_label(&f.texts.t(key));
         f.title.set_label(&f.texts.t(if again {
             "gallery.wait.title"
+        } else if key == "gallery.stopped" {
+            "gallery.stopped.title"
         } else {
             "gallery.fail.title"
         }));
@@ -145,7 +160,12 @@ impl GalleryUi {
         if !again {
             return;
         }
-        let (opening, at, retry, fail) = (f.opening.clone(), f.at, f.retry.clone(), f.fail.clone());
+        let (opening, at, retry, fail) = (
+            f.opening.clone(),
+            f.opening.get(),
+            f.retry.clone(),
+            f.fail.clone(),
+        );
         gtk4::glib::timeout_add_seconds_local_once(RETRY_SECS, move || {
             if opening.get() == at && fail.is_visible() && fail.is_mapped() {
                 retry.emit_clicked();
@@ -154,30 +174,18 @@ impl GalleryUi {
     }
 
     /// Opens `url` (already checked) with the console session `token`.
-    pub fn open(&self, url: &str, client: &Arc<Client>) {
-        self.close();
-        *self.last.borrow_mut() = Some((url.to_string(), client.clone()));
-        self.fail.set_visible(false);
-        self.holder.set_visible(true);
-        self.retry.grab_focus();
-        if !gallery::allowed(url) {
+    /// Once per window.
+    pub fn open(&self, url: &str, token: Option<&str>) {
+        if self.view.borrow().is_some() || !gallery::allowed(url) {
             return;
         }
+        *self.last.borrow_mut() = Some(url.to_string());
+        self.fail.set_visible(false);
+        self.holder.set_visible(true);
         // No session with "No password" (protection none): alpd's gate
         // lets the gallery in without one, so the page loads without the
         // cookie (0.2.85 field report: Photos stayed blank).
-        let token = client.session();
-        let session = NetworkSession::new_ephemeral();
-        let view = WebView::builder()
-            .network_session(&session)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-        if let Some(s) = WebViewExt::settings(&view) {
-            s.set_enable_developer_extras(false);
-        }
-        view.connect_context_menu(|_, _, _| true);
-        view.connect_create(|_, _| None);
+        let (view, session) = crate::webproc::locked_view(self.safe);
         let f = Fail {
             holder: self.holder.clone(),
             fail: self.fail.clone(),
@@ -187,16 +195,29 @@ impl GalleryUi {
             retry: self.retry.clone(),
             texts: self.texts.clone(),
             opening: self.opening.clone(),
-            at: self.opening.get(),
         };
         {
             let f = f.clone();
             view.connect_load_failed(move |_, _, _, e| {
-                if e.matches(webkit6::NetworkError::Cancelled) {
+                // Cancelled, or our own refusal of an error page in
+                // decide_policy (which already chose what to show: a 401
+                // must not turn into endless automatic tries).
+                if e.matches(webkit6::NetworkError::Cancelled)
+                    || e.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange)
+                {
                     return false;
                 }
                 Self::show_fail(&f, "gallery.wait.slow", true);
                 true
+            });
+        }
+        {
+            // The web process ended (a crash, or out of memory): our page
+            // with Try again, never a blank or frozen view.
+            let f = f.clone();
+            view.connect_web_process_terminated(move |_, why| {
+                eprintln!("alp-screen --web gallery: the web process ended ({why:?})");
+                Self::show_fail(&f, "gallery.stopped", false);
             });
         }
         view.connect_decide_policy(move |_, decision, kind| {
@@ -246,13 +267,11 @@ impl GalleryUi {
             }
             true
         });
-        session.connect_download_started(|_, d| d.cancel());
         let host = gallery::ORIGIN.trim_start_matches("http://");
         let domain = host.split(':').next().unwrap_or("127.0.0.1");
         match (token, session.cookie_manager()) {
             (Some(token), Some(cm)) => {
-                let mut cookie =
-                    webkit6::soup::Cookie::new(COOKIE, token.as_str(), domain, "/api/", -1);
+                let mut cookie = webkit6::soup::Cookie::new(COOKIE, token, domain, "/api/", -1);
                 cookie.set_http_only(true);
                 let (v, u) = (view.clone(), url.to_string());
                 cm.add_cookie(&cookie, None::<&gtk4::gio::Cancellable>, move |r| {
@@ -266,14 +285,5 @@ impl GalleryUi {
         }
         self.holder.append(&view);
         *self.view.borrow_mut() = Some(view);
-    }
-
-    /// Drops the view and its web session (cookie included).
-    pub fn close(&self) {
-        self.opening.set(self.opening.get().wrapping_add(1));
-        if let Some(v) = self.view.borrow_mut().take() {
-            v.try_close();
-            self.holder.remove(&v);
-        }
     }
 }

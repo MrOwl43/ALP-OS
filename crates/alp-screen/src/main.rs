@@ -22,11 +22,13 @@ mod messages;
 mod pages;
 mod pairing;
 mod phones;
+mod photos;
 mod power;
 mod saver;
 mod setup;
 mod style;
 mod topbar;
+mod webproc;
 mod welcome;
 mod where_page;
 
@@ -83,7 +85,7 @@ struct Ui {
     lock: LockUi,
     home: HomeUi,
     gallery_url: RefCell<Option<String>>,
-    gallery: Rc<gallery::GalleryUi>,
+    gallery: Rc<photos::PhotosUi>,
     tiles: HomeTiles,
     /// The Health page behind the Health tile.
     health: Rc<health::HealthUi>,
@@ -220,6 +222,20 @@ struct SettingsUi {
 }
 
 fn main() -> glib::ExitCode {
+    // `alp-screen --web <kind> [--safe]`: Photos or Terminal in their own
+    // window process (webproc.rs).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(alp_screen::webview::ARG) {
+        let Some(kind) = args
+            .get(1)
+            .and_then(|k| alp_screen::webview::Kind::parse(k))
+        else {
+            eprintln!("usage: alp-screen --web gallery|terminal [--safe]");
+            return glib::ExitCode::from(2);
+        };
+        let safe = args.get(2).map(String::as_str) == Some(alp_screen::webview::SAFE_ARG);
+        return webproc::main(kind, safe);
+    }
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -384,7 +400,9 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     (page, ui)
 }
 
-fn build(app: &adw::Application) {
+/// Text size, style and screen scale, before any page is built (the main
+/// screen and the web windows alike).
+pub(crate) fn prepare_look(client: &Arc<Client>) {
     // Without a desktop (cage has no settings service) GTK may report no
     // text DPI (-1); libadwaita then turns every size given in text units
     // into zero and squeezes its columns to their narrowest. Use the
@@ -395,22 +413,24 @@ fn build(app: &adw::Application) {
         st.set_gtk_xft_dpi(96 * 1024);
     }
     style::install(&style::Theme::DEFAULT);
-    let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
-    let client = Arc::new(Client::default());
     // The size of text and controls is known before the pages are built, so
     // every gap and size starts right (alpd answers at once; a slow alpd
     // is not waited for longer than a moment).
-    {
-        let (c, (stx, srx)) = (client.clone(), mpsc::channel::<Value>());
-        std::thread::spawn(move || {
-            if let Ok(w) = c.get("live/state") {
-                let _ = stx.send(w);
-            }
-        });
-        if let Ok(w) = srx.recv_timeout(Duration::from_millis(1500)) {
-            display::apply_scale(&w);
+    let (c, (stx, srx)) = (client.clone(), mpsc::channel::<Value>());
+    std::thread::spawn(move || {
+        if let Ok(w) = c.get("live/state") {
+            let _ = stx.send(w);
         }
+    });
+    if let Ok(w) = srx.recv_timeout(Duration::from_millis(1500)) {
+        display::apply_scale(&w);
     }
+}
+
+fn build(app: &adw::Application) {
+    let client = Arc::new(Client::default());
+    prepare_look(&client);
+    let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
     let (tx, rx) = mpsc::channel::<Msg>();
 
     let (lock_page, lock) = lock_page(&texts);
@@ -494,7 +514,7 @@ fn build(app: &adw::Application) {
     stack.add_named(&lock_page, Some("lock"));
     stack.add_named(&home_page, Some("home"));
     stack.add_named(&settings_page, Some("settings"));
-    let gallery = gallery::GalleryUi::new(&texts);
+    let gallery = photos::PhotosUi::new(&texts);
     stack.add_named(&gallery.page, Some("gallery"));
     let saver = saver::SaverUi::new(&texts);
     stack.add_named(&saver.page, Some("saver"));
@@ -687,6 +707,12 @@ fn build(app: &adw::Application) {
         health.connect_clicked(move |_| u.health.open());
     }
     {
+        // The gallery window's own Home button.
+        let u = ui.clone();
+        ui.gallery
+            .set_on_home(move || u.stack.set_visible_child_name("home"));
+    }
+    {
         let (u, client) = (ui.clone(), client.clone());
         ui.home.photos_btn.connect_clicked(move |_| {
             if let Some(url) = u.gallery_url.borrow().clone() {
@@ -790,7 +816,12 @@ fn build(app: &adw::Application) {
         // The photo frame starts when the screen was not used for the lock time.
         let u = ui.clone();
         glib::timeout_add_seconds_local(2, move || {
+            // Use of the Photos or Terminal window counts as use.
+            if u.gallery.take_touched() | u.set.adv.take_touched() {
+                crate::touch(&u);
+            }
             check_saver(&u);
+            test_press(&u);
             glib::ControlFlow::Continue
         });
     }
@@ -895,6 +926,31 @@ fn check_saver(ui: &Rc<Ui>) {
     });
     ui.saver.start(ui.zone.borrow().clone());
     ui.stack.set_visible_child_name("saver");
+}
+
+/// VM tests only (T-SCREEN-02): presses asked through a file, when the
+/// unit was given `ALP_SCREEN_TEST_PRESS=<file>` by a test's drop-in (the
+/// image never sets it). The same buttons a person presses.
+fn test_press(ui: &Rc<Ui>) {
+    use alp_screen::webview::{TEST_HOOK_ENV, TestPress, parse_test_press};
+    let Some(path) = std::env::var_os(TEST_HOOK_ENV) else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    match parse_test_press(&text) {
+        Some(TestPress::SignIn(pw)) => {
+            ui.lock.password.set_text(&pw);
+            ui.lock.sign_in.emit_clicked();
+        }
+        Some(TestPress::Photos) => ui.home.photos_btn.emit_clicked(),
+        Some(TestPress::Home) => ui.bar.home.emit_clicked(),
+        Some(TestPress::Terminal(pw)) => ui.set.adv.open_terminal_with(pw),
+        None => eprintln!("alp-screen: test press not understood"),
+    }
+    eprintln!("alp-screen: test press done");
 }
 
 /// Draws the top bar for the page now showing.

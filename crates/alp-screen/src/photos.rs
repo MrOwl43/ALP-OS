@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The Photos page of the main screen. The gallery itself runs in its own
+//! window process (webproc.rs, gallery.rs); this page is what lies under
+//! it: "Opening your photos…" while it starts, and our own page with Try
+//! again when it stopped by itself (field report 0.2.86: a WebKit fault
+//! used to take the whole screen down). The way back is the top bar's
+//! Home button (main.rs) or the gallery window's own Home.
+
+use alp_screen::api::Client;
+use alp_screen::i18n::Texts;
+use alp_screen::webview::{Ended, Kind};
+use gtk4::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::style::{self, Tone};
+use crate::webproc::{self, WebChild};
+
+pub struct PhotosUi {
+    pub page: gtk4::Box,
+    title: gtk4::Label,
+    line: gtk4::Label,
+    spin: gtk4::Spinner,
+    retry: gtk4::Button,
+    texts: Rc<Texts>,
+    /// The running gallery window (at most one).
+    child: RefCell<Option<WebChild>>,
+    last: RefCell<Option<(String, Arc<Client>)>>,
+    /// Goes to Home (set by main.rs).
+    on_home: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+impl PhotosUi {
+    pub fn new(texts: &Rc<Texts>) -> Rc<Self> {
+        let title = style::text(&texts.t("home.gallery"), &["title-1"], true);
+        let line = style::text(&texts.t("gallery.opening"), &["lead"], true);
+        let spin = gtk4::Spinner::builder()
+            .spinning(true)
+            .halign(gtk4::Align::Center)
+            .build();
+        let retry = style::button(
+            "view-refresh-symbolic",
+            &texts.t("gallery.retry"),
+            &["pill", "suggested-action"],
+        );
+        retry.set_halign(gtk4::Align::Center);
+        retry.set_visible(false);
+        let page = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .vexpand(true)
+            .build();
+        page.append(&style::scroll(&style::panel(
+            &[
+                style::hero("image-x-generic-symbolic", Tone::Blue).upcast_ref(),
+                title.upcast_ref(),
+                line.upcast_ref(),
+                spin.upcast_ref(),
+                retry.upcast_ref(),
+            ],
+            560,
+        )));
+        let ui = Rc::new(PhotosUi {
+            page,
+            title,
+            line,
+            spin,
+            retry: retry.clone(),
+            texts: texts.clone(),
+            child: RefCell::new(None),
+            last: RefCell::new(None),
+            on_home: RefCell::new(None),
+        });
+        let u = Rc::downgrade(&ui);
+        retry.connect_clicked(move |_| {
+            if let Some(u) = u.upgrade() {
+                let last = u.last.borrow().clone();
+                if let Some((url, c)) = last {
+                    u.open(&url, &c);
+                }
+            }
+        });
+        ui
+    }
+
+    pub fn set_on_home(&self, f: impl Fn() + 'static) {
+        *self.on_home.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Starts the gallery window for `url` (already checked) with the
+    /// console session; an older one is stopped first.
+    pub fn open(self: &Rc<Self>, url: &str, client: &Arc<Client>) {
+        self.close();
+        *self.last.borrow_mut() = Some((url.to_string(), client.clone()));
+        self.show_opening();
+        let token = client.session();
+        let u = Rc::downgrade(self);
+        let child = webproc::start(
+            Kind::Gallery,
+            url,
+            token.as_deref().map(|t| t.as_str()),
+            move |how| {
+                let Some(u) = u.upgrade() else { return };
+                u.child.borrow_mut().take();
+                match how {
+                    Ended::Home => {
+                        if let Some(f) = u.on_home.borrow().as_ref() {
+                            f();
+                        }
+                    }
+                    Ended::Stopped => u.show_stopped(),
+                }
+            },
+        );
+        if child.is_none() {
+            self.show_stopped();
+        }
+        *self.child.borrow_mut() = child;
+    }
+
+    /// Stops the gallery window (Home, Settings, locking, the photo frame).
+    pub fn close(&self) {
+        // Taken out first: dropping it stops the process.
+        let old = self.child.borrow_mut().take();
+        drop(old);
+    }
+
+    /// The person used the gallery window since the last look.
+    pub fn take_touched(&self) -> bool {
+        self.child
+            .borrow()
+            .as_ref()
+            .is_some_and(WebChild::take_touched)
+    }
+
+    fn show_opening(&self) {
+        self.title.set_label(&self.texts.t("home.gallery"));
+        self.line.set_label(&self.texts.t("gallery.opening"));
+        self.spin.set_visible(true);
+        self.retry.set_visible(false);
+    }
+
+    fn show_stopped(&self) {
+        self.title.set_label(&self.texts.t("gallery.stopped.title"));
+        self.line.set_label(&self.texts.t("gallery.stopped"));
+        self.spin.set_visible(false);
+        self.retry.set_visible(true);
+        self.retry.grab_focus();
+    }
+}
