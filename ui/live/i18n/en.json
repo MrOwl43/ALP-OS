@@ -439,6 +439,8 @@
  "pw.plain.sub": "It only keeps others off this screen. Your files stay unencrypted.",
  "pw.plain.warning": "This password does not protect the files on the disk.",
  "pw.plain.none": "No password",
+ "pw.none.go": "Use no password",
+ "pw.none.warn": "Without a password, anyone at this computer can change its settings. The maintenance login stays off until you set a password.",
  "pw.plain.working": "Preparing the stick...",
  "where.plain.note": "Not encrypted: the photos are saved as normal files in the folder ALPArchive/files.",
  "about.protection": "Protection",
