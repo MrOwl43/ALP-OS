@@ -37,6 +37,7 @@
 #                              down before booting: at least 30% CPU idle and enough
 #                              free memory for the guest (after an image build)
 #        ALP_SETTLE_SKIP=1     do not wait
+#        ALP_SERIAL_COPY=<file> copy the whole serial console there at the end
 #        ALP_FAIL_GRACE=<s>    with ALP_EXPECT_FAIL: seconds to keep watching after
 #                              the expected message before passing (default 30)
 # Prints one "TIMING:" line at the end: settle wait, boot time, peak host
@@ -111,6 +112,8 @@ cleanup() {
     # so waiting for it first hung the run after the probe (T-UI-02).
     if [[ -n $qemu_pid ]]; then kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true; fi
     if [[ -n ${swtpm_pid:-} ]]; then kill "$swtpm_pid" 2>/dev/null || true; wait "$swtpm_pid" 2>/dev/null || true; fi
+    # ALP_SERIAL_COPY=<file>: keep the whole console for the caller.
+    if [[ -n ${ALP_SERIAL_COPY:-} && -f $work/serial.log ]]; then cp "$work/serial.log" "$ALP_SERIAL_COPY" 2>/dev/null || true; fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -170,6 +173,7 @@ ExecStart=/bin/echo ALP-PROBE-BEGIN"
     )
 fi
 
+# shellcheck disable=SC2054  # QEMU options: the commas belong to one argument
 if [[ ${ALP_DISK_BUS:-virtio} == usb ]]; then
     disk=(-device qemu-xhci,id=xhci -drive if=none,id=stick,format=qcow2,file="$overlay"
           -device usb-storage,bus=xhci.0,drive=stick,removable=on)

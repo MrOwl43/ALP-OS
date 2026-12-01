@@ -86,6 +86,7 @@ facts() {
         "mem=$(cat "$cg/memory.current" 2>/dev/null) max=$(cat "$cg/memory.max" 2>/dev/null)" \
         "oom=$(awk '$1 == "oom_kill" {print $2}' "$cg/memory.events" 2>/dev/null)"
 }
+say "BOOT $(facts)"
 # The photo service is ready (up to 20 minutes on a small VM).
 ready=no
 for _ in $(seq 240); do
@@ -99,6 +100,8 @@ say "GALLERY-READY $ready"
 fin=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "Cookie: $(cat /run/qa-cookie)" -H 'Origin: http://127.0.0.1:8411' \
     -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8411/api/v1/live/setup/finish)
 say "SETUP-FINISH $fin $(curl -s -m 10 -H "Cookie: $(cat /run/qa-cookie)" http://127.0.0.1:8411/api/v1/live/state | grep -o '"finished":[a-z]*' | head -n 1)"
+sleep 10
+say "PRE $(facts)"
 # Test only: the screen takes presses from a file (main.rs test_press).
 mkdir -p /run/systemd/system/alp-screen.service.d
 printf '[Service]\nEnvironment=ALP_SCREEN_TEST_PRESS=/run/alp-kiosk/press\n' >/run/systemd/system/alp-screen.service.d/50-t-screen-02.conf
@@ -132,6 +135,13 @@ uid=$(id -u alp-kiosk)
     journalctl -b _UID="$uid" -p warning -o cat --no-pager
 } | grep -v 'test press done' | tail -n 40 | sed 's/^/SCR2 LOG /'
 journalctl -b -u alp-screen.service -o cat --no-pager | grep 'alp-screen-limits' | tail -n 3 | sed 's/^/SCR2 LIMITS /'
+# Why the screen stopped or started again, when it did (a restart before
+# the presses failed CI run 46684613746 with no line saying why).
+journalctl -b -u alp-screen.service -o short-monotonic --no-pager \
+    | grep -E 'Main process exited|Failed with|Scheduled restart|Started|Stopping|Stopped|code=|status=' \
+    | tail -n 20 | sed 's/^/SCR2 UNIT /'
+journalctl -b _UID="$uid" -o short-monotonic --no-pager | grep -E 'panicked|SIGSEGV|SIGABRT|core dumped|Gtk-CRITICAL|Gdk-CRITICAL|GLib-CRITICAL|cage' \
+    | tail -n 15 | sed 's/^/SCR2 CRASH /'
 say "SESSION-BUS-IN-SCREEN $( [ -n "$(screen_pid)" ] && tr '\0' '\n' <"/proc/$(screen_pid)/environ" | grep -c '^DBUS_SESSION_BUS_ADDRESS=')"
 say "STOPPED-BY-ITSELF $(journalctl -b _UID="$uid" -o cat --no-pager | grep -c 'stopped by itself')"
 # 4. The screen gives up: the text screen takes over and offers it back.
@@ -219,7 +229,7 @@ expect "the text screen offers the normal screen back (s and Enter)" '^SCR2 HINT
 expect "s and Enter brought the graphical screen back" 'SCR2 BACK screen=active text=(inactive|failed)'
 (( status == 0 )) || fail=1
 if (( fail )); then
-    grep -E 'SCR2 LOG|SCR2 LIMITS|SCREEN-|Last console' <<<"$out" | tr -d '\r' | tail -n 40 || true
+    grep -E 'SCR2 (BOOT|PRE|LOG|LIMITS|UNIT|CRASH)|SCREEN-|Last console' <<<"$out" | tr -d '\r' | tail -n 80 || true
     echo "FAIL: T-SCREEN-02" >&2
     exit 1
 fi
