@@ -114,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "update", "installed"]') }}
+        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "update", "installed", "installed-b"]') }}
     name: image (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -164,9 +164,9 @@ jobs:
           echo "ALP-OS alpha $VERSION" > image/extra/usr/lib/alp/release
       - run: just build-image
         env:
-          # The "installed" group builds the 0.2.8 installed version (native
+          # The "installed" groups build the 0.2.8 installed version (native
           # screen and installer); every other group the Live image.
-          ALP_PROFILE: ${{ matrix.group == 'installed' && 'installed' || 'live' }}
+          ALP_PROFILE: ${{ startsWith(matrix.group, 'installed') && 'installed' || 'live' }}
       - run: cat out/SHA256SUMS
       - name: Compress the test build
         if: inputs.test_build != '' && matrix.group == 'installed'
