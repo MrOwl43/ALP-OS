@@ -685,6 +685,18 @@ fn build(app: &adw::Application) {
             u.gallery.close();
             u.stack.set_visible_child_name("settings");
         });
+        // The status icons open their settings (owner, 2026-12-01).
+        for (btn, cat) in [
+            (&ui.bar.net_btn, "network"),
+            (&ui.bar.disk_btn, "disk"),
+            (&ui.bar.battery_btn, "power"),
+        ] {
+            let (u, c) = (ui.clone(), ctx.clone());
+            btn.connect_clicked(move |_| {
+                u.gallery.close();
+                c.back_to(cat);
+            });
+        }
         let u = ui.clone();
         stack.connect_visible_child_name_notify(move |_| redraw_bar(&u));
     }
