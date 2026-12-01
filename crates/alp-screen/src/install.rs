@@ -10,9 +10,14 @@
 //!   end are needed before Install (owner decision 2026-11-24).
 //! - Install sends the exact list of disks shown; the installer refuses if
 //!   it differs from its own plan or if any disk changed meanwhile.
+//! - Installing asks only for the system disk (ADR 0032): the photos disks
+//!   are chosen on the installed system after the password, on these
+//!   pages in their first-start form ([`InstallUi::open_first`]): no disk
+//!   ticked keeps the photos on the disk ALPArchive runs from, ticked disks
+//!   are erased after the confirm (slide when one holds files).
 //! - An old ALP-OS archive disk (plan `0.2.8-reopen-archive.md`) can be
-//!   ticked to open it again with the 15 recovery words at the first start.
-//!   It is never erased; it cannot be mixed with new archive disks.
+//!   ticked there to open it again with the 15 recovery words. It is never
+//!   erased; it cannot be mixed with new archive disks.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -44,12 +49,18 @@ struct Choice {
     data: Vec<String>,
     /// Old archive disks to open again (never erased).
     reopen: Vec<String>,
+    /// First start of the installed system (ADR 0032): only the photos
+    /// disks; none ticked keeps them on the disk ALPArchive runs from.
+    first_start: bool,
 }
 
 impl Choice {
     fn json(&self) -> Value {
         let mut v = match &self.system {
-            Some(s) => json!({"system": s, "data": self.data}),
+            _ if self.first_start => json!({"first_start": true, "data": self.data}),
+            // Installing: the system disk only; the photos disks are
+            // chosen after the restart (ADR 0032).
+            Some(s) => json!({"system": s, "data": []}),
             None => json!({"system": null, "keep_running": true, "data": self.data}),
         };
         if !self.reopen.is_empty() {
@@ -81,7 +92,25 @@ enum Mode {
     /// From the Where page with encryption: the stick is kept and whole
     /// disks are erased for a protected pool.
     Pool,
+    /// First start of the installed system (ADR 0032): where the photos
+    /// are kept (this disk, other disks, or an old archive).
+    FirstStart,
 }
+
+/// The first start's photos choice, confirmed on these pages before the
+/// password is sent (setup.rs sends it right after, `start_first`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisksPick {
+    /// The `install/plan` body.
+    pub choice: Value,
+    /// The disks the confirm page showed as erased.
+    pub erase: Vec<String>,
+    /// The plan's `confirm_token`.
+    pub token: String,
+}
+
+/// Gets the first start's answer ([`InstallUi::on_first_pick`]).
+pub type FirstPickHook = Box<dyn Fn(Option<DisksPick>)>;
 
 pub struct InstallUi {
     /// Back from the choose page during the first setup (wired in
@@ -92,6 +121,12 @@ pub struct InstallUi {
     pub on_keep: RefCell<Option<Box<dyn Fn()>>>,
     /// Back from the pool's disk list to the Where page (main.rs).
     pub back_pool: RefCell<Option<Box<dyn Fn()>>>,
+    /// The first start's answer before the password is sent (`None`:
+    /// Back to the password page). Wired in main.rs to setup.rs.
+    pub on_first_pick: RefCell<Option<FirstPickHook>>,
+    /// First start, password not sent yet: the pages only ask.
+    pre: std::cell::Cell<bool>,
+    progress_title: gtk4::Label,
     mode: std::cell::Cell<Mode>,
     view: std::cell::Cell<View>,
     title: gtk4::Label,
@@ -489,15 +524,15 @@ impl InstallUi {
             .visible(false)
             .halign(gtk4::Align::Center)
             .build();
+        let progress_title = style::text(
+            &text(t, "install.progress.title", "Installing ALPArchive"),
+            &["title-1"],
+            true,
+        );
         let progress = style::scroll(&style::panel(
             &[
                 style::hero("drive-harddisk-symbolic", Tone::Teal).upcast_ref(),
-                style::text(
-                    &text(t, "install.progress.title", "Installing ALPArchive"),
-                    &["title-1"],
-                    true,
-                )
-                .upcast_ref(),
+                progress_title.upcast_ref(),
                 bar.upcast_ref(),
                 step.upcast_ref(),
                 done.upcast_ref(),
@@ -512,6 +547,9 @@ impl InstallUi {
             back: RefCell::new(None),
             on_keep: RefCell::new(None),
             back_pool: RefCell::new(None),
+            on_first_pick: RefCell::new(None),
+            pre: std::cell::Cell::new(false),
+            progress_title,
             mode: std::cell::Cell::new(Mode::Settings),
             view: std::cell::Cell::new(View::Place),
             title,
@@ -559,6 +597,15 @@ impl InstallUi {
             let u = ui.clone();
             cancel.connect_clicked(move |_| {
                 match (u.view.get(), u.mode.get()) {
+                    (_, Mode::FirstStart) => {
+                        // Before the password is sent: back to it.
+                        if u.pre.get()
+                            && let Some(f) = u.on_first_pick.borrow().as_ref()
+                        {
+                            f(None);
+                        }
+                        return;
+                    }
                     (_, Mode::Pool) | (View::Place, _) => {}
                     (View::Photos, _) if !u.keep_running.get() => {
                         u.show_view(View::System);
@@ -572,6 +619,7 @@ impl InstallUi {
                 let back = match u.mode.get() {
                     Mode::Setup => u.back.borrow(),
                     Mode::Pool => u.back_pool.borrow(),
+                    Mode::FirstStart => return,
                     Mode::Settings => {
                         u.stack.set_visible_child_name("home");
                         return;
@@ -605,11 +653,9 @@ impl InstallUi {
                         u.show_view(View::System);
                         return;
                     }
-                    View::System => {
-                        u.show_view(View::Photos);
-                        return;
-                    }
-                    View::Photos => {}
+                    // Installing: the system disk only; the photos disks
+                    // are chosen after the restart (ADR 0032).
+                    View::System | View::Photos => {}
                 }
                 b.set_sensitive(false);
                 u.choose_note.set_label("");
@@ -646,6 +692,10 @@ impl InstallUi {
         {
             let u = ui.clone();
             go.connect_clicked(move |b| {
+                if u.mode.get() == Mode::FirstStart && u.pre.get() {
+                    u.first_picked();
+                    return;
+                }
                 b.set_sensitive(false);
                 u.confirm_note.set_label("");
                 let mut body = u.choice.borrow().json();
@@ -695,10 +745,55 @@ impl InstallUi {
         self.start(View::Photos);
     }
 
+    /// First start of the installed system (ADR 0032): where the photos
+    /// are kept. `pre`: the password is not sent yet, so the pages only
+    /// ask (the answer goes to setup.rs); else Erase starts at once.
+    pub fn open_first(self: &Rc<Self>, pre: bool) {
+        self.mode.set(Mode::FirstStart);
+        self.pre.set(pre);
+        self.start(View::Photos);
+    }
+
+    /// The first start's answer, confirmed on these pages.
+    fn first_picked(&self) {
+        let pick = DisksPick {
+            choice: self.choice.borrow().json(),
+            erase: self.shown.borrow().clone(),
+            token: self.token.borrow().clone(),
+        };
+        if let Some(f) = self.on_first_pick.borrow().as_ref() {
+            f(Some(pick));
+        }
+    }
+
+    /// After the password was sent: prepares the disks picked before it
+    /// (the installer plans again and refuses if anything changed).
+    pub fn start_first(&self, pick: &DisksPick) {
+        self.mode.set(Mode::FirstStart);
+        self.pre.set(false);
+        let mut body = pick.choice.clone();
+        body["confirm_erase"] = json!(pick.erase);
+        body["confirm_token"] = json!(pick.token);
+        self.go.set_sensitive(false);
+        self.call(move |c| InstallMsg::Started(c.post("live/install/start", &body)));
+    }
+
     /// A fresh start of the questions at `view`.
     fn start(self: &Rc<Self>, view: View) {
         let t = &self.texts;
-        *self.choice.borrow_mut() = Choice::default();
+        let first = self.mode.get() == Mode::FirstStart;
+        *self.choice.borrow_mut() = Choice {
+            first_start: first,
+            ..Choice::default()
+        };
+        if !first {
+            self.pre.set(false);
+        }
+        self.progress_title.set_label(&if first {
+            text(t, "install.progress.first", "Preparing your disks")
+        } else {
+            text(t, "install.progress.title", "Installing ALPArchive")
+        });
         let pool = self.mode.get() == Mode::Pool;
         // Pool: the stick is kept; elsewhere nothing is picked yet.
         self.place_install.set_active(false);
@@ -746,6 +841,10 @@ impl InstallUi {
             .set_visible(v == View::Photos && old && !self.keep_running.get());
         self.on_system.root.set_visible(false);
         self.refresh.set_visible(v != View::Place);
+        // The first start's page goes back to the password only before it
+        // is sent; there is nothing before it afterwards.
+        self.cancel
+            .set_visible(self.mode.get() != Mode::FirstStart || self.pre.get());
         // The first page of the setup goes back to Network; from Settings
         // it is Cancel; later pages go one question back.
         let first = v == View::Place || self.mode.get() == Mode::Pool;
@@ -770,6 +869,8 @@ impl InstallUi {
         let ok = match self.view.get() {
             View::Place => self.place_install.is_active() || self.place_keep.is_active(),
             View::System => ch.system.is_some(),
+            // First start: none ticked keeps the photos on this disk.
+            View::Photos if ch.first_start => true,
             // Keeping the stick needs a disk for the photos (the installer
             // refuses without one).
             View::Photos => !self.keep_running.get() || !ch.data.is_empty(),
@@ -1100,6 +1201,21 @@ impl InstallUi {
         }
         // Keeping the stick needs a disk for the archive (the installer
         // refuses without one): say so before Next, not after.
+        if ch.first_start {
+            if !new_data && !reopening {
+                self.on_system.say(
+                    "",
+                    &text(
+                        &self.texts,
+                        "install.first.this_disk",
+                        "No disk ticked: your photos are kept on the disk ALPArchive runs from.",
+                    ),
+                );
+            } else {
+                self.on_system.set("");
+            }
+            return;
+        }
         if self.keep_running.get() && !new_data {
             let none = self.data_checks.borrow().is_empty();
             self.on_system.say(
@@ -1137,6 +1253,23 @@ impl InstallUi {
     fn show_plan(&self, p: &Plan) {
         let t = &self.texts;
         *self.token.borrow_mut() = p.confirm_token.clone();
+        // First start with nothing erased (this disk, or an old archive):
+        // no erase to confirm.
+        if self.mode.get() == Mode::FirstStart && p.erases.is_empty() {
+            self.shown.borrow_mut().clear();
+            if self.pre.get() {
+                self.sync_next();
+                self.first_picked();
+            } else {
+                let pick = DisksPick {
+                    choice: self.choice.borrow().json(),
+                    erase: Vec::new(),
+                    token: p.confirm_token.clone(),
+                };
+                self.start_first(&pick);
+            }
+            return;
+        }
         for r in self.erase_rows.borrow_mut().drain(..) {
             if let Some(g) = r
                 .parent()
@@ -1205,11 +1338,19 @@ impl InstallUi {
                 "No protection against a broken disk. Keep a backup.",
             ),
         };
-        self.summary.set_label(&format!(
-            "{}: {}\n{protection}",
-            text(t, "install.space", "Space for photos"),
-            p.usable
-        ));
+        if p.archive_later {
+            self.summary.set_label(&text(
+                t,
+                "install.later",
+                "After the restart you choose where your photos are kept: on this disk or on other disks.",
+            ));
+        } else {
+            self.summary.set_label(&format!(
+                "{}: {}\n{protection}",
+                text(t, "install.space", "Space for photos"),
+                p.usable
+            ));
+        }
         // Files on a disk: the strong warning and the slide. Blank disks:
         // the button alone.
         let strong = p.strong_warning;
@@ -1223,7 +1364,10 @@ impl InstallUi {
         // Keeping the stick installs nothing: the button says what it does.
         style::set_button_text(
             &self.go,
-            &if self.choice.borrow().system.is_none() {
+            &if self.mode.get() == Mode::FirstStart && self.pre.get() {
+                // Erased right after the next questions (ADR 0032).
+                text(t, "install.go.first", "Erase and continue")
+            } else if self.choice.borrow().system.is_none() {
                 text(t, "install.go.keep", "Erase and make the archive")
             } else {
                 text(t, "install.go", "Erase and install")
@@ -1285,12 +1429,29 @@ mod tests {
 
     #[test]
     fn choice_to_alpd() {
+        // Installing: the system disk only (ADR 0032).
         let c = Choice {
             system: Some("sda".into()),
             data: vec!["sdb".into()],
             ..Choice::default()
         };
-        assert_eq!(c.json(), json!({"system": "sda", "data": ["sdb"]}));
+        assert_eq!(c.json(), json!({"system": "sda", "data": []}));
+        // First start: the photos disks only.
+        let c = Choice {
+            data: vec!["sdb".into()],
+            first_start: true,
+            ..Choice::default()
+        };
+        assert_eq!(c.json(), json!({"first_start": true, "data": ["sdb"]}));
+        let c = Choice {
+            reopen: vec!["sdc".into()],
+            first_start: true,
+            ..Choice::default()
+        };
+        assert_eq!(
+            c.json(),
+            json!({"first_start": true, "data": [], "reopen": ["sdc"]})
+        );
         let c = Choice {
             system: Some("sda".into()),
             reopen: vec!["sdb".into(), "sdc".into()],

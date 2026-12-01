@@ -305,6 +305,9 @@ pub mod install {
         pub confirm_token: String,
         /// Old archive disks opened again with the recovery words (kept).
         pub reopen: Vec<String>,
+        /// The photos disks are chosen after the restart (`archive`
+        /// `choose`, ADR 0032): no pool yet, so no space or protection.
+        pub archive_later: bool,
     }
 
     /// `POST install/plan`.
@@ -331,6 +334,7 @@ pub mod install {
             protection: s(&w["pool"]["protection"]),
             confirm_token: s(&w["confirm_token"]),
             reopen: lines(&w["reopen"]),
+            archive_later: w["archive"].as_str() == Some("choose"),
         }
     }
 
@@ -413,6 +417,11 @@ pub mod setup {
             /// on erased disks is offered too.
             locked: bool,
         },
+        /// Installed system, password set, the photos disks not chosen yet
+        /// (`pool` `choose`, ADR 0032): the install pages in their
+        /// first-start form (a screen restart after the password, or the
+        /// disks could not be prepared).
+        Disks,
         Recovery,
         Phone,
     }
@@ -484,6 +493,10 @@ pub mod setup {
                     )
                 }),
             });
+        }
+        // The installed system still waits for its photos disks.
+        if w["pool"].as_str() == Some("choose") {
+            return Some(Step::Disks);
         }
         let skipped = |name: &str| {
             w["setup"]["skipped"]
@@ -1255,6 +1268,9 @@ mod tests {
         assert!(p.strong_warning);
         assert_eq!(p.erases[0].3, ["x"]);
         assert!(p.reopen.is_empty());
+        assert!(!p.archive_later);
+        let p = install::plan(&json!({"erases": [], "archive": "choose", "pool": null}));
+        assert!(p.archive_later);
         let p = install::plan(&json!({"erases": [], "reopen": ["sdb", "sdc"]}));
         assert_eq!(p.reopen, ["sdb", "sdc"]);
         // A plan without the flag never skips the warning.
@@ -1510,6 +1526,23 @@ mod tests {
             "archive": {"encrypted": true}})));
         assert!(!locked_files(&json!({"lock": {"protection": "password"},
             "archive": {"encrypted": false}})));
+    }
+
+    #[test]
+    fn setup_asks_the_photos_disks_on_a_choose_seed() {
+        use setup::{Step, step};
+        // Before the password: the password page (the disks follow it).
+        let w = json!({"lock": {"state": "setup"}, "pool": "choose"});
+        assert_eq!(step(&w), Some(Step::Password));
+        // After it: the disks, never create-pool.
+        let w = json!({"lock": {"state": "open"}, "console": {"state": "open"},
+            "setup": {"finished": false}, "pool": "choose",
+            "archive": {"state": "none", "job": null}});
+        assert_eq!(step(&w), Some(Step::Disks));
+        // Chosen: the seed has members, the pool is made.
+        let mut w = w;
+        w["pool"] = json!("waiting");
+        assert!(matches!(step(&w), Some(Step::Pool { start: true, .. })));
     }
 
     #[test]

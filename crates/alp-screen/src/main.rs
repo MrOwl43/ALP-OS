@@ -619,8 +619,17 @@ fn build(app: &adw::Application) {
             // confirm (fresh plan, slide).
             Some(where_page::Pick::Pool) => i.open_pool(),
             Some(where_page::Pick::Later) => w.skip_picked(),
+            // Installed (ADR 0032): the disks confirmed before the password.
+            Some(where_page::Pick::Disks(d)) => i.start_first(&d),
             None => {}
         }));
+        // Installed, first start: where the photos are kept, on the
+        // install pages (`true`: before the password is sent).
+        let i = inst.clone();
+        *ui.setup.show_disks.borrow_mut() = Some(Box::new(move |pre| i.open_first(pre)));
+        let s = ui.setup.clone();
+        *ui.inst.on_first_pick.borrow_mut() =
+            Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
         let w = where_.clone();
         *ui.inst.back_pool.borrow_mut() = Some(Box::new(move || w.back_here()));
         let (i, u) = (inst.clone(), ui.clone());
