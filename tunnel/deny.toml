@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# cargo-deny for the tunnel workspace (ADR 0033). Same rules as the main
+# workspace's deny.toml; the only differences are the crate exceptions below,
+# each named, so a new crate with one of these licences still fails the check.
+# Owner decision 10 (docs/DECISIONS-NEEDED.md): permissive licences, all
+# compatible with AGPL-3.0, allowed for this workspace only.
+
+[graph]
+targets = ["x86_64-unknown-linux-musl"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "CC0-1.0"]
+confidence-threshold = 0.9
+exceptions = [
+    # Ed25519 and X25519 behind iroh's keys (dalek-cryptography, BSD-3-Clause).
+    { allow = ["BSD-3-Clause"], crate = "curve25519-dalek" },
+    { allow = ["BSD-3-Clause"], crate = "ed25519-dalek" },
+    # Constant-time helpers used by the dalek crates (BSD-3-Clause).
+    { allow = ["BSD-3-Clause"], crate = "subtle" },
+    # SHA-1 for the relay's WebSocket handshake (BSD-3-Clause).
+    { allow = ["BSD-3-Clause"], crate = "sha1_smol" },
+    # rustls' crypto and certificate checks (ring: Apache-2.0 AND ISC; ISC).
+    { allow = ["ISC"], crate = "ring" },
+    { allow = ["ISC"], crate = "rustls-webpki" },
+    { allow = ["ISC"], crate = "untrusted" },
+    # Hash maps and slot maps inside the QUIC stack (Zlib).
+    { allow = ["Zlib"], crate = "foldhash" },
+    { allow = ["Zlib"], crate = "slotmap" },
+    # Build-time helper of a dependency's macros (BSD-2-Clause).
+    { allow = ["BSD-2-Clause"], crate = "spez" },
+    # The public certificate authorities used to check the relay's https
+    # certificate (Mozilla's list; CDLA-Permissive-2.0, a data licence).
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+]
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

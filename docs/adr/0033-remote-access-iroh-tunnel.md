@@ -78,16 +78,18 @@ iroh pulls about 320 crates, so it must not run as root or inside alpd.
    it); connection limits keyed by the device certificate's serial (all
    tunnelled phones arrive from 127.0.0.1). nftables drops 8414 from the
    network like 8411–8413.
-7. **Keys.** The home's tunnel key (iroh Ed25519 secret) is made by alpd
-   when the index is first opened after this change, kept in the encrypted
-   index next to K_id (`/var/lib/alp-index/alp/tunnel/home.key`, 0600
-   root), and copied to `/run/alp/tunnel/home.key` (0600 `alp-tunnel`) only
-   while the switch is on. Unprotected sticks (ADR 0016 levels 1, 2) keep it
+7. **Keys.** The home's tunnel key (an Ed25519 key, the iroh secret key's
+   seed) is made by `alp-live-tls` with OpenSSL, like K_id, and kept in the
+   encrypted index next to it (`/var/lib/alp-index/alp/tls/tunnel.key`,
+   0600 root). alpd copies its 32-byte seed to `/run/alp/tunnel/home.key`
+   (0640 root:alp-tunnel) only while the switch is on; the directory and
+   the approved list are read-only to the service, which writes only its
+   status (`/run/alp-tunnel/status.json`, its own runtime directory). Unprotected sticks (ADR 0016 levels 1, 2) keep it
    in the plain index, with the other UNPROTECTED warnings.
 8. **Approved phones.** alpd writes `/run/alp/tunnel/allow` (one tunnel id
-   per line) from the device register: every device that is not revoked and
-   has a `tunnel_id`. On every change alpd runs `systemctl reload
-   alp-tunnel` (SIGHUP); alp-tunnel re-reads the list and **closes the open
+   per line) from the device register, with nginx's allowlist: every device
+   that is not revoked and has a `tunnel_id`. On every change alpd runs
+   `systemctl try-reload-or-restart alp-tunnel` (SIGHUP when it runs); alp-tunnel re-reads the list and **closes the open
    connections of every id no longer on it** (test: within 10 s). An empty
    or missing list lets nobody in.
 9. **Network.** iroh with `presets::Minimal` and `RelayMode::Custom(<the
@@ -99,21 +101,25 @@ iroh pulls about 320 crates, so it must not run as root or inside alpd.
 10. **Off by default.** One switch, "Reach my archive away from home", in
     Settings. It needs a relay address; the default relay is ours (address
     to be decided, DECISION 1), and Settings > Advanced takes a family's own
-    `iroh-relay` address. The switch and the relay address are prefs on the
-    stick (not secret); the key is in the index.
-11. **Status.** alp-tunnel writes `/run/alp/tunnel/status.json`
+    `iroh-relay` address. The switch is a pref on the stick (not secret);
+    the relay address is kept in the index (`tls/tunnel.relay`) because it
+    is signed into the identity (§13); the key is in the index.
+11. **Status.** alp-tunnel writes `/run/alp-tunnel/status.json`
     (`{state: starting|online|relay_unreachable, relay_connected, phones}`,
     counts only, no ids or addresses) at most every 5 s; alpd shows it.
 
 ### Pairing carries the tunnel details (extends ADR 0017)
 
-12. **QR:** `alparchive://pair?…` gains `tid=<home tunnel id, base32>` and,
+Tunnel ids are iroh endpoint ids (Ed25519 public keys) written as 64
+lower-case hex characters, as iroh prints them.
+
+12. **QR:** `alparchive://pair?…` gains `tid=<home tunnel id>` and,
     when a relay is set, `r=<relay URL, %-encoded, https only>`.
 13. **Identity document** gains `tunnel: {id, relay, seq, sig}`, where
     `sig` is K_id's Ed25519 signature (base64) over
-    `"alparchive-tunnel-v1\n<K_id>\n<id>\n<relay>\n<seq>\n"` (`relay` empty
-    when none). `seq` starts at 1 and grows with every change of relay or
-    key; a phone keeps the highest `seq` it has seen and refuses a lower
+    `"alparchive-tunnel-v1\n<K_id>\n<id>\n<relay>\n<seq>\n"` (`<K_id>` as in
+    the CA endorsement, `relay` empty when none), made by `alp-live-tls`.
+    `seq` starts at 1 and grows with every change of relay or key; a phone keeps the highest `seq` it has seen and refuses a lower
     one. `v` stays 1 (additive).
 14. **Pair request** gains `tunnel_id` (optional: older apps do not send
     it). The phone makes its own iroh key at pairing; it never leaves the

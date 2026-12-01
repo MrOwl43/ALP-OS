@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `alp-tunnel` (ADR 0033): accepts iroh connections from approved phones
+//! only and forwards each of their streams, byte for byte, to the tunnel
+//! door (nginx on 127.0.0.1:8414, which demands the phone's own
+//! certificate). It runs as the user `alp-tunnel` with no rights; alpd
+//! starts and stops it and writes its files:
+//!
+//!   $ALP_TUNNEL_DIR/home.key   the home's iroh secret key (32 bytes)
+//!   $ALP_TUNNEL_DIR/allow      approved phone ids, one per line
+//!   $ALP_TUNNEL_RELAY          the relay's https URL (environment)
+//!
+//! It writes `$ALP_TUNNEL_STATUS` (default `/run/alp-tunnel/status.json`,
+//! its own runtime directory; counts only). SIGHUP re-reads
+//! the approved list and closes the connections of every phone no longer on
+//! it. No secret is ever logged; phone ids are logged shortened.
+
+use std::collections::HashSet;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use alp_tunnel::{Refusal, Registry, parse_allow, status_json};
+use iroh::endpoint::{Connection, presets};
+use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
+use tokio::net::TcpStream;
+use tokio::signal::unix::{SignalKind, signal};
+
+/// Must match the phone (Alparchive-mobile `mobile/alparchive/tunnel`).
+const ALPN: &[u8] = b"alparchive/tunnel/0";
+/// The tunnel door (ADR 0033 §6).
+const TARGET: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8414));
+/// The one UDP port nftables opens to the home network (ADR 0033 §9).
+const PORT: u16 = 8415;
+const STATUS_EVERY: Duration = Duration::from_secs(5);
+
+type Reg = Arc<Mutex<Registry<EndpointId, Connection>>>;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn short(id: &EndpointId) -> String {
+    id.to_string().chars().take(10).collect()
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("alp-tunnel: {msg}");
+    std::process::exit(1)
+}
+
+fn read_key(dir: &Path) -> SecretKey {
+    let b = std::fs::read(dir.join("home.key")).unwrap_or_else(|_| fail("no home key"));
+    let b: [u8; 32] = b.try_into().unwrap_or_else(|_| fail("the home key is not 32 bytes"));
+    SecretKey::from_bytes(&b)
+}
+
+/// Read the approved list; a missing or unreadable file approves nobody.
+fn read_allow(dir: &Path) -> HashSet<EndpointId> {
+    let text = std::fs::read_to_string(dir.join("allow")).unwrap_or_default();
+    let (set, bad) = parse_allow(&text, |l| EndpointId::from_str(l).ok());
+    if bad > 0 {
+        eprintln!("alp-tunnel: {bad} line(s) of the approved list skipped");
+    }
+    set
+}
+
+fn reload(dir: &Path, reg: &Reg) {
+    let gone = lock(reg).replace_allowed(read_allow(dir));
+    let n = lock(reg).approved();
+    for c in &gone {
+        c.close(2u32.into(), b"removed");
+    }
+    eprintln!(
+        "alp-tunnel: approved list read: {n} phone(s); {} connection(s) closed",
+        gone.len()
+    );
+}
+
+#[tokio::main]
+async fn main() {
+    let dir = PathBuf::from(
+        std::env::var("ALP_TUNNEL_DIR").unwrap_or_else(|_| "/run/alp/tunnel".into()),
+    );
+    let relay = std::env::var("ALP_TUNNEL_RELAY").unwrap_or_default();
+    // Tests only (the Docker and VM tests run a plain relay): the unit never
+    // sets this, and alpd accepts only https relay addresses.
+    let plain_ok = std::env::var("ALP_TUNNEL_TEST_PLAIN_RELAY").as_deref() == Ok("1");
+    let relay = RelayUrl::from_str(&relay)
+        .ok()
+        .filter(|u| u.scheme() == "https" || (plain_ok && u.scheme() == "http"))
+        .unwrap_or_else(|| fail("ALP_TUNNEL_RELAY is not an https URL"));
+    if relay.scheme() == "http" {
+        eprintln!("alp-tunnel: TEST MODE: plain relay connection");
+    }
+    let target = std::env::var("ALP_TUNNEL_TARGET")
+        .ok()
+        .and_then(|s| SocketAddr::from_str(&s).ok())
+        .unwrap_or(TARGET);
+    let port = std::env::var("ALP_TUNNEL_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(PORT);
+
+    let status = PathBuf::from(
+        std::env::var("ALP_TUNNEL_STATUS").unwrap_or_else(|_| "/run/alp-tunnel/status.json".into()),
+    );
+    let reg: Reg = Arc::new(Mutex::new(Registry::default()));
+    reload(&dir, &reg);
+
+    // Minimal: no public n0 relays, no n0 DNS discovery; our relay only.
+    let ep = Endpoint::builder(presets::Minimal)
+        .secret_key(read_key(&dir))
+        .relay_mode(RelayMode::Custom(relay.into()))
+        .alpns(vec![ALPN.to_vec()])
+        .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+        .unwrap_or_else(|e| fail(&format!("UDP port {port}: {e}")))
+        .bind()
+        .await
+        .unwrap_or_else(|e| fail(&format!("could not start: {e}")));
+    eprintln!("alp-tunnel: home id {}", ep.id());
+
+    let mut hup = signal(SignalKind::hangup()).unwrap_or_else(|_| fail("no SIGHUP handler"));
+    {
+        let (dir, reg) = (dir.clone(), reg.clone());
+        tokio::spawn(async move {
+            while hup.recv().await.is_some() {
+                reload(&dir, &reg);
+            }
+        });
+    }
+    {
+        let (ep, reg) = (ep.clone(), reg.clone());
+        tokio::spawn(async move {
+            loop {
+                let relays = ep.home_relay_status().get();
+                let relay_up = relays.iter().any(iroh::endpoint::RelayStatus::is_connected);
+                // Until the first attempt ends: starting; then online or not.
+                let state = match (relay_up, relays.iter().any(|s| s.last_error().is_some())) {
+                    (true, _) => "online",
+                    (false, true) => "relay_unreachable",
+                    (false, false) => "starting",
+                };
+                let text = status_json(state, relay_up, lock(&reg).phones());
+                let tmp = status.with_extension("json.tmp");
+                if tokio::fs::write(&tmp, text).await.is_ok() {
+                    let _ = tokio::fs::rename(&tmp, &status).await;
+                }
+                tokio::time::sleep(STATUS_EVERY).await;
+            }
+        });
+    }
+
+    while let Some(incoming) = ep.accept().await {
+        let reg = reg.clone();
+        tokio::spawn(async move {
+            let Ok(conn) = incoming.await else { return };
+            let who = conn.remote_id();
+            let n = match lock(&reg).admit(&who, conn.clone()) {
+                Ok(n) => n,
+                Err(why) => {
+                    let (code, text): (u32, &[u8]) = match why {
+                        Refusal::NotApproved => (1, b"not approved"),
+                        Refusal::TooMany => (3, b"too many connections"),
+                    };
+                    eprintln!("alp-tunnel: refused {} ({})", short(&who), String::from_utf8_lossy(text));
+                    conn.close(code.into(), text);
+                    return;
+                }
+            };
+            eprintln!("alp-tunnel: phone {} connected", short(&who));
+            while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                tokio::spawn(async move {
+                    let Ok(Ok(tcp)) =
+                        tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(target)).await
+                    else {
+                        return;
+                    };
+                    let (mut r, mut w) = tcp.into_split();
+                    let up = tokio::io::copy(&mut recv, &mut w);
+                    let down = async {
+                        let n = tokio::io::copy(&mut r, &mut send).await;
+                        let _ = send.finish();
+                        n
+                    };
+                    let _ = tokio::join!(up, down);
+                });
+            }
+            lock(&reg).forget(&who, n);
+            eprintln!("alp-tunnel: phone {} disconnected", short(&who));
+        });
+    }
+}

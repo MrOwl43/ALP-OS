@@ -17,14 +17,18 @@ in the next spec edit.
 ## 10. Licences for the tunnel's building blocks (remote access, ADR 0033)
 
 iroh, the tunnel library, uses a few small open source parts whose licences
-are not on today's allowed list (MIT, Apache-2.0, Unicode, CC0): ISC (the
-`ring` crypto library), BSD-3-Clause (the `curve25519-dalek` /
-`ed25519-dalek` signature libraries) and possibly CDLA-Permissive-2.0 (the
-list of web certificate authorities, `webpki-roots`). All are permissive and
-fit the project's AGPL licence; none adds duties beyond keeping the notice.
+are not on today's allowed list (MIT, Apache-2.0, Unicode, CC0). Counted on
+2026-12-01: 11 of its 244 parts: ISC (the `ring` crypto library and two
+helpers), BSD-3-Clause (the `curve25519-dalek` / `ed25519-dalek` signature
+libraries and two helpers), Zlib (two data-structure helpers), BSD-2-Clause
+(one build helper) and CDLA-Permissive-2.0 (`webpki-roots`, the list of web
+certificate authorities used to check the relay's certificate). All are
+permissive and fit the project's AGPL licence; none adds duties beyond
+keeping the notice.
 
-- Option A (recommended): allow them for the tunnel program only
-  (`tunnel/deny.toml`, each with its reason). alpd's list stays as it is.
+- Option A (recommended): allow them for the tunnel program only, named
+  part by part (`tunnel/deny.toml`, each with its reason), so a new part
+  with such a licence still needs a look. alpd's list stays as it is.
 - Option B: no remote access through iroh (the licences cannot be avoided
   inside iroh).
 

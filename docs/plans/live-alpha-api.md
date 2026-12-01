@@ -7,8 +7,8 @@ listed here, newest first, before the code changes.
 - 2026-12-01 (T73, remote access, ADR 0033; additive, feature `tunnel`):
   1. Pairing: the QR URI gains `tid=<home tunnel id>` and, when a relay is
      set, `r=<relay URL>`. `pair/v1/request` takes an optional
-     `tunnel_id` (the phone's iroh endpoint id, base32 or hex as iroh
-     prints it; anything else: `pair.tunnel_id`). `state.pairing.devices[]`
+     `tunnel_id` (the phone's iroh endpoint id: 64 lower-case hex
+     characters, as iroh prints it; anything else: `pair.tunnel_id`). `state.pairing.devices[]`
      gains `remote: true|false` (a tunnel id is registered).
   2. Identity (`/.well-known/alparchive/identity` and `pair/v1/status`)
      gains `tunnel: {id, relay, seq, sig}`; `sig` is K_id's Ed25519
