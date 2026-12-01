@@ -74,6 +74,14 @@ journal):
    offers no other source for a stable generated address
    (systemd.link(5) v257: `persistent` is the machine ID, `random` and
    `none` change on every start for such adapters).
+   Privacy (review round 2): /etc/machine-id now holds the raw firmware
+   UUID, readable by every local user and recorded as `_MACHINE_ID` in
+   every journal entry; on some brands the UUID is derived from the serial
+   number. Accepted for a household appliance with no remote logins, with
+   two rules: support bundles carry plain-text journal lines only (never
+   export or JSON journal formats, which include `_MACHINE_ID`), and the
+   Immich containers must not see /etc/machine-id (to be checked in the
+   next build). Re-check the option on every systemd upgrade.
 3. **No `RequestAddress=`.** It is a fixed address in a static file;
    remembering the last lease would need a runtime drop-in and stale
    addresses on another network. With (1) the router already returns the
