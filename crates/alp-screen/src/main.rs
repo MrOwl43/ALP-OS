@@ -1556,12 +1556,25 @@ impl Tile {
         chip.set_margin_bottom(if big { 12 } else { 0 });
         let value = style::text("", &[if big { "big-number" } else { "title-3" }], false);
         let note = style::text("", &["dim-label"], false);
+        // At most two lines under the name (UX gate 0.2.87): the value and
+        // one short note, each on one line, cut with "…" (the full text is
+        // in the tooltip and the spoken label).
+        if !big {
+            for l in [&value, &note] {
+                l.set_wrap(false);
+                l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                l.set_single_line_mode(true);
+            }
+        }
         let words = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(4))
             .hexpand(true)
             .build();
-        words.append(&style::text(key, &["caption-up"], false));
+        let name = style::text(key, &["caption-up"], false);
+        name.set_wrap(false);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        words.append(&name);
         words.append(&value);
         words.append(&note);
         inner.append(&chip);
@@ -1581,6 +1594,12 @@ impl Tile {
     fn set(&self, value: &str, note: &str, alarm: bool) {
         self.value.set_label(value);
         self.note.set_label(note);
+        let tip = if note.is_empty() {
+            value.to_string()
+        } else {
+            format!("{value}\n{note}")
+        };
+        self.frame.set_tooltip_text(Some(&tip));
         self.note.set_visible(!note.is_empty());
         if alarm {
             self.value.add_css_class("warning");
@@ -1668,10 +1687,17 @@ impl HomeTiles {
             Tone::Teal,
             false,
         );
-        // One row of equal tiles (UX review 0.2.86, P1 daily 2).
+        // Three tiles, then two centred under them (UX gate 0.2.87: five
+        // in one row were too narrow at 1366 px, the values broke into
+        // three or four lines). Six columns, each tile two wide.
         let buttons = [&photos, &room, &phones, &health, &kept].map(Tile::button);
         for (i, b) in buttons.iter().enumerate() {
-            grid.attach(b, i as i32, 0, 1, 1);
+            let (col, row) = if i < 3 {
+                (i * 2, 0)
+            } else {
+                ((i - 3) * 2 + 1, 1)
+            };
+            grid.attach(b, col as i32, row, 2, 1);
         }
         HomeTiles {
             grid,
@@ -1714,7 +1740,7 @@ impl HomeTiles {
             .into_iter()
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
-            .join("\n");
+            .join(" · ");
         self.phones.set(&phones, &note, false);
         let bad = t.health != "ok";
         self.health

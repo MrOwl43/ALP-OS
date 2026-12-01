@@ -299,12 +299,28 @@ pub struct Mode {
 }
 
 impl Mode {
+    /// "1920 × 1080": no refresh rate, so it fits the row (UX gate 0.2.87).
     pub fn text(&self) -> String {
-        match self.refresh.filter(|r| *r > 0.0) {
-            Some(r) => format!("{} × {} · {} Hz", self.width, self.height, r.round() as u64),
-            None => format!("{} × {}", self.width, self.height),
+        format!("{} × {}", self.width, self.height)
+    }
+}
+
+/// One entry per size (the same size at other refresh rates is left out):
+/// the current one, else the recommended one, else the first listed.
+pub fn distinct(modes: Vec<Mode>) -> Vec<Mode> {
+    let rank = |m: &Mode| (!m.current, !m.native);
+    let mut out: Vec<Mode> = Vec::new();
+    for m in modes {
+        match out
+            .iter_mut()
+            .find(|o| (o.width, o.height) == (m.width, m.height))
+        {
+            Some(o) if rank(&m) < rank(o) => *o = m,
+            Some(_) => {}
+            None => out.push(m),
         }
     }
+    out
 }
 
 pub fn modes(v: &Value) -> Vec<Mode> {
@@ -1165,9 +1181,15 @@ mod tests {
             {"id": 2, "width": 1280, "height": 720},
             {"bad": true}]}));
         assert_eq!(m.len(), 2);
-        assert_eq!(m[0].text(), "1920 × 1080 · 60 Hz");
+        assert_eq!(m[0].text(), "1920 × 1080");
         assert_eq!(m[1].text(), "1280 × 720");
         assert!(m[0].current && m[0].native);
+        let d = distinct(modes(&json!({"modes": [
+            {"id": 1, "width": 1920, "height": 1080, "refresh": 144.0},
+            {"id": 2, "width": 1920, "height": 1080, "refresh": 60.0, "current": true},
+            {"id": 3, "width": 1280, "height": 720, "refresh": 60.0},
+            {"id": 4, "width": 1280, "height": 720, "refresh": 50.0}]})));
+        assert_eq!(d.iter().map(|m| m.id).collect::<Vec<_>>(), [2, 3]);
         assert_eq!(revert_in(&json!({"revert_in": 2})), 5);
         assert_eq!(revert_in(&json!({"revert_in": 99})), 30);
         assert_eq!(revert_in(&json!({})), 15);

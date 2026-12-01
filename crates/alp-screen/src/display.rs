@@ -496,7 +496,7 @@ impl ScreenRows {
         self.ctx.run(
             |c| c.get("live/display/modes"),
             move |r| match r {
-                Ok(v) => u.show_modes(set::modes(&v)),
+                Ok(v) => u.show_modes(set::distinct(set::modes(&v))),
                 Err(e) => {
                     u.res.set_subtitle(&u.ctx.err_text(&e));
                     u.modes_asked.set(false);
@@ -507,20 +507,22 @@ impl ScreenRows {
 
     fn show_modes(&self, modes: Vec<Mode>) {
         let list = gtk4::StringList::new(&[]);
+        // Only "1920 × 1080" in the list and the row, so nothing is cut
+        // off; the recommended size is named in the line under the title
+        // (UX gate 0.2.87).
         for m in &modes {
-            let hint = if m.native {
-                format!(" · {}", self.ctx.t("disp.res.native"))
-            } else {
-                String::new()
-            };
-            list.append(&format!("{}{hint}", m.text()));
+            list.append(&m.text());
         }
+        let sub = match modes.iter().find(|m| m.native) {
+            Some(m) => self.ctx.fill("set.res.rec", &[("res", &m.text())]),
+            None => self.ctx.t("set.res.d"),
+        };
         self.set_quiet(|| {
             self.res.set_model(Some(&list));
             if let Some(i) = modes.iter().position(|m| m.current) {
                 self.res.set_selected(i as u32);
             }
-            self.res.set_subtitle(&self.ctx.t("set.res.d"));
+            self.res.set_subtitle(&sub);
         });
         *self.modes.borrow_mut() = modes;
     }

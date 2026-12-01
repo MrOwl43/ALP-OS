@@ -197,6 +197,12 @@ fn page_with(
         .orientation(gtk4::Orientation::Vertical)
         .build();
     let (icon, tone, title) = head;
+    // "Step n of N · name" as on the centred setup pages (UX gate 0.2.87);
+    // shown only during the first setup ([`InstallUi::sync_steps`]).
+    let steps = style::steps(1, 1, "");
+    steps.set_visible(false);
+    steps.set_margin_top(style::px(18));
+    b.append(&steps);
     let top = gtk4::Box::builder()
         .spacing(style::px(14))
         .css_classes(["window-title"])
@@ -779,7 +785,36 @@ impl InstallUi {
     }
 
     /// A fresh start of the questions at `view`.
+    /// The step line on both pages: the place step on the stick's setup
+    /// (step 3 of 8), the photos step at the installed first start (step
+    /// 4 of 7, encryption not chosen yet); none from Settings or the
+    /// Where page's pool list.
+    fn sync_steps(&self) {
+        let (n, of, key) = match self.mode.get() {
+            Mode::Setup => (
+                3,
+                crate::setup::steps_total(true, false),
+                "setup.name.place",
+            ),
+            Mode::FirstStart => (4, crate::setup::steps_total(false, false), "step.4"),
+            Mode::Settings | Mode::Pool => (0, 0, ""),
+        };
+        for name in ["install", "install-confirm"] {
+            let Some(p) = self.stack.child_by_name(name) else {
+                continue;
+            };
+            if let Some(s) = style::find_class(&p, "steps") {
+                s.set_visible(n > 0);
+            }
+            if n > 0 {
+                let words = crate::setup::step_words(&self.texts, n, of, key);
+                style::set_steps(&p, n, of, &words);
+            }
+        }
+    }
+
     fn start(self: &Rc<Self>, view: View) {
+        self.sync_steps();
         let t = &self.texts;
         let first = self.mode.get() == Mode::FirstStart;
         *self.choice.borrow_mut() = Choice {
