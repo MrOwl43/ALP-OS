@@ -217,13 +217,27 @@ pub fn disks() -> Result<Value, Fail> {
 /// A first-start choice (ADR 0032) only while the installed system's seed
 /// still leaves the photos disks to be chosen.
 fn first_start_allowed(b: &Value) -> Result<(), Fail> {
-    if b["first_start"].as_bool() == Some(true) && !alp_live::pool::seed_choose() {
-        return Err(Fail::new(
+    first_start_rule(
+        b["first_start"].as_bool() == Some(true),
+        alp_live::pool::seed_choose(),
+    )
+}
+
+/// While the seed says "choose" only the first-start choice is taken (no
+/// keep-running or install plan writing another seed over it); a
+/// first-start choice only then.
+fn first_start_rule(first: bool, choose: bool) -> Result<(), Fail> {
+    match (first, choose) {
+        (true, false) => Err(Fail::new(
             "install.chosen",
             "The disks for your photos were chosen already.",
-        ));
+        )),
+        (false, true) => Err(Fail::new(
+            "install.first_start",
+            "Choose the disks for your photos in the setup.",
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// `POST install/plan`.
@@ -418,6 +432,20 @@ mod tests {
         assert!(choice_args("plan", &json!({})).is_err());
         assert!(choice_args("plan", &json!({"system": "sda", "keep_running": true})).is_err());
         assert!(choice_args("plan", &json!({"system": "sda", "data": "sdb"})).is_err());
+    }
+
+    #[test]
+    fn a_choose_seed_takes_only_the_first_start_choice() {
+        assert!(first_start_rule(true, true).is_ok());
+        assert!(first_start_rule(false, false).is_ok());
+        assert_eq!(
+            first_start_rule(true, false).unwrap_err().key,
+            "install.chosen"
+        );
+        assert_eq!(
+            first_start_rule(false, true).unwrap_err().key,
+            "install.first_start"
+        );
     }
 
     #[test]

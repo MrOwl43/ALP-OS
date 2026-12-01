@@ -192,6 +192,14 @@ fn main() -> ExitCode {
     {
         return fail("ALP-INST-402", &e);
     }
+    // An installed system still choosing its photos disks takes only the
+    // first-start path: keep-running would write another seed over it.
+    if path == StartPath::KeepRunning && archive_still_to_choose().is_ok() {
+        return fail(
+            "ALP-INST-402",
+            "this system chooses its photos disks with first-start",
+        );
+    }
     // An install with no photos disk named leaves them to the first start.
     let archive_later =
         matches!(path, StartPath::InstallTo { .. }) && data.is_empty() && reopen.is_empty();
