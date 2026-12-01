@@ -1,0 +1,73 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# Stream F (screen and console UI): notes
+
+## Plan: 0.2.87 setup order (owner approved 2026-12-01)
+
+Approved order: Welcome, Network, "Where should ALPArchive run?", then
+password, photos disk, "encrypt or keep open" (ADR 0032).
+
+Stick path (screen only, done on `ui-0287`):
+
+- Files: `crates/alp-screen/src/setup.rs` (password held in memory until
+  the encrypt answer, then `password/setup`; step numbers `page_step`),
+  `where_page.rs` (before-password form: `Pick` Folder / Pool / Later),
+  `main.rs` (wiring), `ui/live/i18n/en.json` (`protect.title2`).
+- No new crates. No alpd change: the screen still sends
+  `password/setup` and then `archive/create` (or opens the install pages'
+  pool list, which erases only after its own confirm), the same API calls
+  in the same order as 0.2.86, so the VM tests that drive the API
+  (T-UI-02, T-INST-04, T-SCREEN-01/02) need no change.
+- Tests: `setup::tests::steps_follow_the_0_2_87_order`; mock walks at
+  1366x768 and 1280x720.
+
+Install path (photos disk chosen after the restart): blocked on the
+contract change request below; the installer still asks the photos disks
+before installing.
+
+## Contract change requests
+
+### CCR-F-01: first-boot seed without archive disks ("choose at first start")
+
+Contract: `docs/contracts/firstboot-seed.md`, `alp_hw::firstboot::FirstbootSeed`
+(owners: stream D installer, stream C storage). Needed for the owner's
+approved 0.2.87 install order (ADR 0032): the photos disks are chosen on
+the installed system, after the password, not before the install.
+
+Proposed change:
+
+1. Seed: optional `archive = "choose"` (absent means today's behaviour;
+   `format_version` stays 1). With it, `members` is empty and
+   `plan_digest`, `data_profile`, `metadata_profile`, `usable_bytes`,
+   `protection` are absent; rules 2 and 3 apply only when members exist.
+   `reopen = true` and `archive = "choose"` are mutually exclusive.
+2. Installer: `install/plan` and `install/start` accept "system disk only,
+   archive chosen at first start"; the plan then erases only the system
+   disk. Today "no data disk ticked" already means "archive on the system
+   disk", so the new marker must be explicit, not inferred.
+3. alpd (installed system, `archive = "choose"`): after `password/setup`
+   a step `setup.archive = "choose"`; `GET install/disks` data-disk roles
+   (or `archive/candidates`) list the disks; a new
+   `POST archive/plan-pool {disks[], keep_on_system}` returns the erase
+   list, a fresh plan digest and a confirm token; `archive/create-pool`
+   takes `{plan_digest, confirm_token}` and then, exactly as first boot
+   does today: rediscovers every disk, runs `safety::check_member` on each,
+   recomputes the digest and requires it to match, writes
+   `LedgerEvent::OperationConfirmed { action: "create-pool", plan_digest }`
+   and only then erases. Reopening an old archive moves here too (the
+   disks found with an old `alp-pool` are offered as "Open your old
+   archive", then the 15 words).
+4. Screen: the "Where should your photos be kept?" page (this disk / other
+   disks, two or more keep a copy on each / open old archive) after the
+   password on the installed system, then the erase confirm (fresh digest,
+   slide), then encrypt or keep open, then `password/setup` and
+   `archive/create-pool`.
+
+Tests to change with it: T-INST-01 (seed with `archive = "choose"`),
+T-INST-02 (data disks chosen at first start instead of `--data`),
+T-INST-04 (open files, data disk chosen at first start), the reopen VM
+case, the T-UI/T-SCREEN setup walks, `crates/alp-hw` seed round-trip
+tests, `alp-live` pool tests.
+
+Safety guarantees kept: nothing is erased without an on-screen confirm of
+a plan computed at that moment; every disk passes `check_member`; the
+ledger records the confirmed digest before any write.

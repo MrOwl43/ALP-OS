@@ -8,7 +8,7 @@
 //! which page shows comes from alpd's state ([`model::setup::step`]), so a
 //! restart continues where setup stopped.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 
 use crate::Msg;
 use crate::style::{self, Tone};
+use crate::where_page::Pick;
 
 /// The number of first-start steps shown ("Step 4 of 8"): welcome,
 /// network, place (install or keep the stick), encrypt or not, password,
@@ -64,6 +65,22 @@ pub(crate) fn step_name(page: &str) -> &'static str {
 /// system, no recovery code without encryption.
 pub(crate) fn steps_total(place: bool, open: bool) -> usize {
     STEPS - usize::from(!place) - usize::from(open)
+}
+
+/// The step number of a setup page (0.2.87 order). On the stick: place 3,
+/// password 4, photos' place 5, encrypt 6 (the archive being made counts
+/// with it), recovery 7, phone last. Installed: password 3, encrypt 4,
+/// archive (or the old archive's words) 5, recovery 6, phone last.
+pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
+    let stick = usize::from(place);
+    match page {
+        p if p == PAGES[0] => 3 + stick,
+        p if p == crate::where_page::PAGE => 5,
+        p if p == PAGES[7] => 4 + 2 * stick,
+        p if p == PAGES[1] || p == PAGES[6] => 5 + stick,
+        p if p == PAGES[2] || p == PAGES[3] => 6 + stick,
+        _ => of,
+    }
 }
 
 /// The words of the recovery code (ADR 0013).
@@ -115,8 +132,20 @@ pub struct SetupUi {
     encrypt: Cell<Option<bool>>,
     /// The place step is shown in this setup ([`place_shown`]).
     place: Cell<bool>,
-    pw_plain: style::Note,
-    pw_none: gtk4::Button,
+    /// The password typed and checked on the password page, not sent yet
+    /// (owner's 0.2.87 order: password, photos disk, then encrypt or
+    /// keep open; `password/setup` fixes the protection, so it is sent
+    /// only after that answer). Memory only, wiped when sent or left.
+    held: RefCell<Option<Zeroizing<String>>>,
+    /// The photos' place picked on the Where page before the password is
+    /// sent (running from the stick).
+    chosen: RefCell<Option<Pick>>,
+    /// `password/setup` is out.
+    sending: Cell<bool>,
+    /// Shows the Where page in its before-password form (main.rs).
+    pub show_where_pre: RefCell<Option<Box<dyn Fn()>>>,
+    /// After the password is set: makes the picked place (main.rs).
+    pub after_password: RefCell<Option<crate::where_page::PickHook>>,
     protect_yes: gtk4::CheckButton,
     protect_warn: gtk4::Box,
     protect_form: gtk4::Box,
@@ -456,7 +485,15 @@ impl SetupUi {
             .show_peek_icon(true)
             .hexpand(true)
             .build();
-        let pw_go = main_button("object-select-symbolic", &t.t("pw.set"));
+        let pw_go = main_button("go-next-symbolic", &t.t("common.continue"));
+        let pw_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let pw_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        pw_nav.append(&pw_back);
+        pw_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        pw_nav.append(&pw_go);
         // Errors and "working" only; the rules are the live ticks below.
         let pw_note = style::Note::new("", "");
         // The rules as a live tick list under the fields (UX review 0.2.86,
@@ -484,13 +521,6 @@ impl SetupUi {
             pw1.connect_changed(move |_| c());
             pw2.connect_changed(move |_| check());
         }
-        let pw_plain = style::Note::new(
-            "warn",
-            &format!("{} {}", t.t("pw.plain.sub"), t.t("pw.plain.warning")),
-        );
-        pw_plain.root.set_visible(false);
-        let pw_none = quiet_button(&t.t("pw.plain.none"));
-        pw_none.set_visible(false);
         stack.add_named(
             &page(
                 t,
@@ -503,20 +533,19 @@ impl SetupUi {
                     "You type it to sign in. Write it down and keep it somewhere safe.",
                 ),
                 &[
-                    pw_plain.root.upcast_ref(),
                     style::field(&t.t("pw.label"), &pw1).upcast_ref(),
                     style::field(&t.t("pw.again"), &pw2).upcast_ref(),
                     ticks.upcast_ref(),
                     pw_note.root.upcast_ref(),
-                    pw_go.upcast_ref(),
-                    pw_none.upcast_ref(),
+                    pw_nav.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
             Some(PAGES[0]),
         );
 
-        // 1a. Encrypt the archive? (0.2.7 order: before the password.)
+        // 1a. Encrypt the archive? (0.2.87 order: after the password and
+        // the photos disk; owner, 2026-12-01.)
         let protect_yes = gtk4::CheckButton::new();
         let protect_no = gtk4::CheckButton::new();
         protect_no.set_group(Some(&protect_yes));
@@ -611,7 +640,7 @@ impl SetupUi {
                 t,
                 1,
                 ("system-lock-screen-symbolic", Tone::Blue),
-                &t.t("protect.title"),
+                &t.t("protect.title2"),
                 &t.t("protect.lead"),
                 &[
                     protect_form.upcast_ref(),
@@ -932,8 +961,11 @@ impl SetupUi {
         let ui = Rc::new(SetupUi {
             encrypt: Cell::new(None),
             place: Cell::new(true),
-            pw_plain,
-            pw_none: pw_none.clone(),
+            held: RefCell::new(None),
+            chosen: RefCell::new(None),
+            sending: Cell::new(false),
+            show_where_pre: RefCell::new(None),
+            after_password: RefCell::new(None),
             protect_yes: protect_yes.clone(),
             protect_warn: protect_warn.clone(),
             protect_form: protect_form.clone(),
@@ -1011,23 +1043,29 @@ impl SetupUi {
             });
             let u = ui.clone();
             protect_back.connect_clicked(move |_| {
-                // Leaving the place step's choice open again.
-                u.kept_stick.set(false);
+                // One question back: the photos' place on the stick, else
+                // the password.
                 u.encrypt.set(None);
-                if let Some(f) = u.back.borrow().as_ref() {
-                    f(u.place.get());
+                if u.place.get() {
+                    u.chosen.borrow_mut().take();
+                    if let Some(f) = u.show_where_pre.borrow().as_ref() {
+                        f();
+                    }
+                } else {
+                    u.back_to_password();
                 }
             });
             let u = ui.clone();
-            pw_none.connect_clicked(move |b| {
-                b.set_sensitive(false);
-                u.pw_note.say("", &u.texts.t("pw.plain.working"));
-                u.call(|c| {
-                    SetupMsg::Password(c.post_slow(
-                        "live/password/setup",
-                        &json!({"password": "", "protection": "none"}),
-                    ))
-                });
+            pw_back.connect_clicked(move |_| {
+                if u.sending.get() {
+                    return;
+                }
+                // Leaving the place step's choice open again.
+                u.forget_answers();
+                u.kept_stick.set(false);
+                if let Some(f) = u.back.borrow().as_ref() {
+                    f(u.place.get());
+                }
             });
             let u = ui.clone();
             ui.pw2.connect_activate(move |_| u.set_password());
@@ -1108,8 +1146,74 @@ impl SetupUi {
         }
         self.pw1.set_text("");
         self.pw2.set_text("");
+        self.pw_note.set("");
+        *self.held.borrow_mut() = Some(a);
+        self.next_question();
+    }
+
+    /// After the password: the photos' place (on the stick), then encrypt
+    /// or keep open, then the password is sent. A question answered
+    /// before (a retry after an error) is not asked again.
+    fn next_question(&self) {
+        let chosen = self.chosen.borrow().clone();
+        if self.place.get() && chosen.is_none() {
+            if let Some(f) = self.show_where_pre.borrow().as_ref() {
+                f();
+            }
+        } else if chosen == Some(Pick::Pool) {
+            // The whole disk is always encrypted: no question.
+            self.encrypt.set(Some(true));
+            self.send_password();
+        } else if self.encrypt.get().is_none() {
+            self.protect_confirm(false);
+            self.stack.set_visible_child_name(PAGES[7]);
+            self.protect_go.grab_focus();
+        } else {
+            self.send_password();
+        }
+    }
+
+    /// The Where page's answer before the password is sent (`None`: Back).
+    pub fn picked(&self, p: Option<Pick>) {
+        match p {
+            None => self.back_to_password(),
+            Some(p) => {
+                *self.chosen.borrow_mut() = Some(p);
+                self.next_question();
+            }
+        }
+    }
+
+    /// The password page again, empty.
+    fn back_to_password(&self) {
+        self.held.borrow_mut().take();
+        self.chosen.borrow_mut().take();
+        self.encrypt.set(None);
+        self.pw_note.set("");
+        self.stack.set_visible_child_name(PAGES[0]);
+        self.pw1.grab_focus();
+    }
+
+    /// Forgets every answer of this setup (Back to the place step).
+    fn forget_answers(&self) {
+        self.held.borrow_mut().take();
+        self.chosen.borrow_mut().take();
+        self.encrypt.set(None);
+    }
+
+    /// Sends the held password with the protection chosen; the password
+    /// page shows the progress (and an error, to type it again).
+    fn send_password(&self) {
+        let Some(a) = self.held.borrow_mut().take() else {
+            self.back_to_password();
+            return;
+        };
+        self.sending.set(true);
         self.pw_go.set_sensitive(false);
+        self.pw1.set_sensitive(false);
+        self.pw2.set_sensitive(false);
         self.pw_note.say("", &self.texts.t("pw.working"));
+        self.stack.set_visible_child_name(PAGES[0]);
         let body = if self.encrypt.get() == Some(false) {
             json!({"password": a.as_str(), "protection": "console"})
         } else {
@@ -1118,15 +1222,24 @@ impl SetupUi {
             *self.setup_pw.borrow_mut() = Some(a.clone());
             json!({"password": a.as_str()})
         };
-        self.call(move |c| SetupMsg::Password(c.post_slow("live/password/setup", &body)));
+        self.call(move |c| {
+            let mut body = body;
+            let r = c.post_slow("live/password/setup", &body);
+            if let Some(Value::String(s)) = body.get_mut("password") {
+                zeroize::Zeroize::zeroize(s);
+            }
+            SetupMsg::Password(r)
+        });
     }
 
     /// "Keep running from this USB stick" in the place step: on to the
-    /// protect page; nothing is installed or erased.
+    /// password page; nothing is installed or erased.
     pub fn keep_stick(&self) {
         self.kept_stick.set(true);
-        self.encrypt.set(None);
-        self.stack.set_visible_child_name(PAGES[7]);
+        self.forget_answers();
+        self.pw_note.set("");
+        self.stack.set_visible_child_name(PAGES[0]);
+        self.pw1.grab_focus();
     }
 
     /// Was the stick kept on this screen (see [`setup::step_with`])?
@@ -1149,7 +1262,7 @@ impl SetupUi {
             l.set_label(&if on {
                 text(t, "protect.open.title", "Keep your files open?")
             } else {
-                t.t("protect.title")
+                t.t("protect.title2")
             });
         }
         if let Some(l) = style::find_class(&p, "lead") {
@@ -1157,18 +1270,11 @@ impl SetupUi {
         }
     }
 
-    /// The protect step's answer: on to the password page.
+    /// The protect step's answer: the password is sent with it.
     fn choose_encrypt(&self, yes: bool) {
         self.encrypt.set(Some(yes));
-        self.pw_plain.root.set_visible(!yes);
-        self.pw_none.set_visible(!yes);
-        self.pw_none.set_sensitive(true);
-        self.pw_go.set_sensitive(true);
-        self.pw1.set_sensitive(true);
-        self.pw2.set_sensitive(true);
         self.protect_confirm(false);
-        self.stack.set_visible_child_name(PAGES[0]);
-        self.pw1.grab_focus();
+        self.send_password();
     }
 
     fn start_pool(&self) {
@@ -1378,6 +1484,13 @@ impl SetupUi {
         if !matches!(step, Some(Step::Words { .. })) {
             self.wipe_typed();
         }
+        // The held password only lives while the password step lasts.
+        // (The encrypt answer stays: it counts the steps after it.)
+        if !matches!(step, Some(Step::Password)) {
+            self.held.borrow_mut().take();
+            self.chosen.borrow_mut().take();
+            self.sending.set(false);
+        }
         if self.standalone.get() {
             if on_setup {
                 return true;
@@ -1427,6 +1540,21 @@ impl SetupUi {
                 return true;
             }
             Step::Installed => PAGES[5],
+            // Password, then (stick) the photos' place, then encrypt or
+            // keep open; the password is sent last (owner, 0.2.87).
+            Step::Password if self.sending.get() || self.held.borrow().is_none() => PAGES[0],
+            Step::Password if self.place.get() && self.chosen.borrow().is_none() => {
+                let on_where = visible.as_deref() == Some(crate::where_page::PAGE);
+                if !on_where && let Some(f) = self.show_where_pre.borrow().as_ref() {
+                    f();
+                }
+                if let Some(w) = self.stack.child_by_name(crate::where_page::PAGE) {
+                    let (n, of) = self.step_of(crate::where_page::PAGE);
+                    let name = step_name(crate::where_page::PAGE);
+                    style::set_steps(&w, n, of, &step_words(&self.texts, n, of, name));
+                }
+                return true;
+            }
             Step::Password if self.encrypt.get().is_none() => PAGES[7],
             Step::Password => PAGES[0],
             Step::Pool {
@@ -1543,16 +1671,7 @@ impl SetupUi {
     fn step_of(&self, page: &str) -> (usize, usize) {
         let open = self.encrypt.get() == Some(false);
         let of = steps_total(self.place.get(), open);
-        let before = if self.place.get() { 0 } else { 1 };
-        let n = match page {
-            p if p == PAGES[7] => 4 - before,
-            p if p == PAGES[0] => 5 - before,
-            p if p == PAGES[1] || p == crate::where_page::PAGE => 6 - before,
-            p if p == PAGES[6] => 4 - before,
-            p if p == PAGES[2] || p == PAGES[3] => 7 - before,
-            _ => of,
-        };
-        (n, of)
+        (page_step(page, self.place.get(), of), of)
     }
 
     /// Follows whether the place step is part of this setup.
@@ -1568,16 +1687,25 @@ impl SetupUi {
                     // Done: the form stays shut until the state moves on,
                     // so the password cannot be set twice.
                     Ok(_) => {
+                        self.sending.set(false);
                         self.pw_go.set_sensitive(false);
-                        self.pw_none.set_sensitive(false);
                         self.pw1.set_sensitive(false);
                         self.pw2.set_sensitive(false);
                         self.pw_note.say("ok", &t.t("pw.done"));
+                        let pick = self.chosen.borrow_mut().take();
+                        if let Some(f) = self.after_password.borrow().as_ref() {
+                            f(pick);
+                        }
                     }
+                    // Type it again; the answers given stay.
                     Err(e) => {
+                        self.sending.set(false);
+                        self.setup_pw.borrow_mut().take();
                         self.pw_go.set_sensitive(true);
-                        self.pw_none.set_sensitive(true);
+                        self.pw1.set_sensitive(true);
+                        self.pw2.set_sensitive(true);
                         self.pw_note.say("bad", &error_text(t, &e));
+                        self.pw1.grab_focus();
                     }
                 }
             }
@@ -1700,6 +1828,28 @@ mod tests {
         assert_eq!(steps_total(true, false), 8);
         assert_eq!(steps_total(false, false), 7);
         assert_eq!(steps_total(false, true), 6);
+    }
+
+    #[test]
+    fn steps_follow_the_0_2_87_order() {
+        let w = crate::where_page::PAGE;
+        // Stick: place 3, password, photos' place, encrypt, recovery, phone.
+        let stick: Vec<usize> = [PAGES[0], w, PAGES[7], PAGES[2], PAGES[4]]
+            .iter()
+            .map(|p| page_step(p, true, 8))
+            .collect();
+        assert_eq!(stick, [4, 5, 6, 7, 8]);
+        assert_eq!(page_step(PAGES[1], true, 8), 6);
+        // Installed: password, encrypt, archive (or old words), recovery,
+        // phone.
+        let inst: Vec<usize> = [PAGES[0], PAGES[7], PAGES[1], PAGES[2], PAGES[4]]
+            .iter()
+            .map(|p| page_step(p, false, 7))
+            .collect();
+        assert_eq!(inst, [3, 4, 5, 6, 7]);
+        assert_eq!(page_step(PAGES[6], false, 7), 5);
+        // Open files: no recovery step, the phone is last.
+        assert_eq!(page_step(PAGES[4], true, steps_total(true, true)), 7);
     }
 
     #[test]

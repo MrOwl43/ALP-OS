@@ -48,6 +48,25 @@ const SCAN: Duration = Duration::from_secs(4);
 /// Opens the pool's disk list; `true` when opened from Settings.
 pub type PoolHook = Box<dyn Fn(bool)>;
 
+/// The answer on this page before the password is sent (owner's 0.2.87
+/// order: password, then this page, then "encrypt or keep open"; the
+/// screen holds the typed password until then, setup.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pick {
+    /// The `ALPArchive` folder on this partition (nothing erased).
+    Folder(String),
+    /// "Use the whole disk only for ALPArchive": always encrypted, the
+    /// encrypt question is skipped; the disks are erased only after the
+    /// install pages' own confirm.
+    Pool,
+    /// "Later": no backup disk yet.
+    Later,
+}
+
+/// What the page says to setup.rs in its first-start, before-password
+/// form: a pick, or `None` for Back (to the password page).
+pub type PickHook = Box<dyn Fn(Option<Pick>)>;
+
 pub enum WhereMsg {
     Places(Result<Value, ApiError>),
     Created(Result<Value, ApiError>),
@@ -88,6 +107,11 @@ pub struct WhereUi {
     setup_pw: Rc<RefCell<Option<Zeroizing<String>>>>,
     /// Opens the install pages' disk list for a protected pool.
     pub open_pool: RefCell<Option<PoolHook>>,
+    /// The first setup before the password is sent: the page only asks,
+    /// setup.rs makes the archive afterwards ([`Pick`]).
+    pre: Cell<bool>,
+    /// Gets the answer in that form (wired in main.rs).
+    pub on_pick: RefCell<Option<PickHook>>,
     /// Back to Settings (opened from there).
     pub on_done: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -158,7 +182,11 @@ impl WhereUi {
                 t,
                 STEP,
                 ("drive-harddisk-symbolic", Tone::Teal),
-                &t.t("where.title"),
+                &crate::setup::text(
+                    t,
+                    "install.photos.title",
+                    "Where should your photos be kept?",
+                ),
                 &t.t("where.sub"),
                 &[
                     looking.root.upcast_ref(),
@@ -200,6 +228,8 @@ impl WhereUi {
             skipped: RefCell::new(Vec::new()),
             setup_pw,
             open_pool: RefCell::new(None),
+            pre: Cell::new(false),
+            on_pick: RefCell::new(None),
             on_done: RefCell::new(None),
         });
         {
@@ -207,12 +237,20 @@ impl WhereUi {
             create.connect_clicked(move |_| u.make());
             let u = ui.clone();
             pool_btn.connect_clicked(move |_| {
+                if u.pre.get() {
+                    u.picked_pre(Some(Pick::Pool));
+                    return;
+                }
                 if let Some(f) = u.open_pool.borrow().as_ref() {
                     f(u.standalone.get());
                 }
             });
             let u = ui.clone();
             later.connect_clicked(move |b| {
+                if u.pre.get() {
+                    u.picked_pre(Some(Pick::Later));
+                    return;
+                }
                 if u.standalone.get() {
                     u.leave();
                     return;
@@ -224,7 +262,13 @@ impl WhereUi {
                 });
             });
             let u = ui.clone();
-            back.connect_clicked(move |_| u.leave());
+            back.connect_clicked(move |_| {
+                if u.pre.get() {
+                    u.picked_pre(None);
+                } else {
+                    u.leave();
+                }
+            });
             let u = ui.clone();
             refresh.connect_clicked(move |_| {
                 if !u.busy.get() {
@@ -265,6 +309,7 @@ impl WhereUi {
     /// install pages opened from it (the pool) are in use.
     pub fn show_step(&self, locked: bool, failed: Option<&str>, skipped: &[String]) {
         self.standalone.set(false);
+        self.set_pre(false);
         *self.skipped.borrow_mut() = skipped.to_vec();
         self.set_locked(locked);
         let visible = self.stack.visible_child_name();
@@ -289,8 +334,58 @@ impl WhereUi {
     /// archive.
     pub fn open_standalone(&self) {
         self.standalone.set(true);
+        self.set_pre(false);
         self.note.set("");
         self.enter();
+    }
+
+    /// The first setup, password typed but not sent yet (setup.rs): the
+    /// page asks where the photos go; nothing is made or erased here.
+    pub fn show_pre(&self) {
+        self.standalone.set(false);
+        self.set_pre(true);
+        self.later.set_sensitive(true);
+        if self.stack.visible_child_name().as_deref() != Some(PAGE) {
+            self.note.set("");
+            self.enter();
+        }
+    }
+
+    /// After the password was sent: makes the folder picked before it.
+    pub fn create_picked(&self, partuuid: &str) {
+        self.set_pre(false);
+        self.make_on(partuuid.to_string());
+    }
+
+    /// After the password was sent: "Later" picked before it.
+    pub fn skip_picked(&self) {
+        self.set_pre(false);
+        self.later.set_sensitive(false);
+        let skipped = place::skip_where(&self.skipped.borrow());
+        self.call(move |c| {
+            WhereMsg::Skipped(c.post("live/setup/progress", &json!({"skipped": skipped})))
+        });
+    }
+
+    fn set_pre(&self, on: bool) {
+        self.pre.set(on);
+        style::set_button_text(
+            &self.create,
+            &if on {
+                self.texts.t("common.continue")
+            } else {
+                self.texts.t("where.create")
+            },
+        );
+        self.back.set_visible(on || self.standalone.get());
+        self.later.set_visible(!self.standalone.get());
+        self.show_locked();
+    }
+
+    fn picked_pre(&self, p: Option<Pick>) {
+        if let Some(f) = self.on_pick.borrow().as_ref() {
+            f(p);
+        }
     }
 
     /// Back from the pool's disk list: this page again, as it was opened.
@@ -313,19 +408,24 @@ impl WhereUi {
     fn enter(&self) {
         self.later.set_visible(!self.standalone.get());
         self.later.set_sensitive(true);
-        self.back.set_visible(self.standalone.get());
+        self.back
+            .set_visible(self.standalone.get() || self.pre.get());
         self.sig.borrow_mut().clear();
         self.stack.set_visible_child_name(PAGE);
         self.scan();
     }
 
     fn set_locked(&self, locked: bool) {
-        if self.locked.get() == locked && self.pool_box.is_visible() == locked {
-            return;
-        }
         self.locked.set(locked);
-        self.plain_note.root.set_visible(!locked);
-        self.pool_box.set_visible(locked);
+        self.show_locked();
+    }
+
+    /// Before the encrypt question (`pre`) both ways are offered and the
+    /// folder's note waits for that answer.
+    fn show_locked(&self) {
+        let (locked, pre) = (self.locked.get(), self.pre.get());
+        self.plain_note.root.set_visible(!locked && !pre);
+        self.pool_box.set_visible(locked || pre);
     }
 
     fn leave(&self) {
@@ -347,10 +447,18 @@ impl WhereUi {
 
     fn make(&self) {
         let Some(p) = self.picked() else { return };
+        if self.pre.get() {
+            self.picked_pre(Some(Pick::Folder(p.partuuid)));
+            return;
+        }
+        self.make_on(p.partuuid);
+    }
+
+    fn make_on(&self, partuuid: String) {
         self.busy.set(true);
         self.create.set_sensitive(false);
         self.note.say("", &self.texts.t("progress.step.preparing"));
-        let mut body = json!({"partuuid": p.partuuid});
+        let mut body = json!({"partuuid": partuuid});
         let pw = if self.locked.get() {
             // Cloned, not taken: the recovery step uses it too, so it
             // does not ask again (setup.rs drops it when setup moves on).

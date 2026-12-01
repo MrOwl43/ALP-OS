@@ -413,6 +413,7 @@
  "pw.later.note": "Without a password your archive cannot be created, because the password locks it. Phones and the backup disk wait until you set it.",
  "pw.done": "Your password is set.",
  "protect.title": "Do you want to encrypt your backup disk?",
+ "protect.title2": "Encrypt your photos, or keep them open?",
  "protect.sub": "You choose once, now.",
  "protect.yes": "Yes, encrypt it",
  "protect.yes.sub": "Your ALPArchive password locks the photos. A lost disk shows nothing.",
