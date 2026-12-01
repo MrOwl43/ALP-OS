@@ -20,7 +20,12 @@
 #     the disk-layout contract: esp, slot 1 filled (alp-os_<version> and its
 #     _verity), slot 2 _empty (root and verity), alp-state, alp-index, alp-data;
 #   - the installed disk then starts on its own (stick removed): root from
-#     slot 1, the first-boot seed on its alp-state, Windows disk unchanged.
+#     slot 1, the first-boot seed on its alp-state, Windows disk unchanged;
+#   - over both starts of the installed disk (parts 2 and 3, same network
+#     card), the DHCP client ID is the card's address and the same each time
+#     (ADR 0031: the router then gives the same address; before, it was made
+#     from the machine ID, new on every start), and avahi answers to
+#     alparchive.local with the DHCP address.
 # Until block 4's pool plan digest exists the installer refuses before any
 # write with ALP-INST-407; the script then checks that the target is unchanged too
 # and exits 3 (not ready), not 0.
@@ -159,7 +164,21 @@ probe2='-/usr/bin/sh -c "lsblk -rnso PARTLABEL /dev/mapper/root | tr -s [:space:
 -/usr/bin/sh -c "systemctl is-active alp-live-state.service | sed s/^/STATE-UNIT=/"
 -/usr/bin/sh -c "journalctl -b -u alp-live-state.service -o cat --no-pager | tail -5 | sed s/^/STATE-LOG=/"
 -/usr/bin/sh -c "ls -la /var/lib/alp | sed s/^/STATE-LS=/"'
-args2="-drive if=none,id=win,format=raw,file=$windows -device virtio-blk-pci,drive=win,serial=ALPWINDOWS01"
+# Network identity (ADR 0031), the same in parts 2 and 3. The machine ID
+# itself is never printed (machine-id(5): treat as confidential), only
+# whether it changed. The DHCP client ID is the network card's address, so
+# it is not secret.
+# shellcheck disable=SC2016  # the $(...) must reach the guest literally
+netprobe='-/usr/lib/systemd/systemd-networkd-wait-online --ipv4 --timeout=90
+-/usr/bin/sh -c "grep -h -e ^ADDRESS= -e ^CLIENTID= /run/systemd/netif/leases/* | sed s/^/LEASE-/"
+-/usr/bin/sh -c "echo MACHINEID-SUM=$(sha256sum /etc/machine-id | cut -c1-16)"
+-/usr/bin/sh -c "echo AVAHI=$(systemctl is-active avahi-daemon.service)"
+-/usr/bin/sh -c "set -- $(ip -4 route show default); i=$(cat /sys/class/net/$5/ifindex); for n in 1 2 3 4 5 6 7 8 9 10; do busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu $i 0 alparchive.local 0 0 && break; sleep 3; done | sed s/^/MDNS=/"
+-/usr/bin/sh -c "nft list chain inet alp input | grep -c dport.5353 | sed s/^/MDNS-RULES=/"'
+probe2+=$'\n'"$netprobe"
+# The same network card (fixed MAC) in both starts, as on a laptop.
+nic="-nic user,model=virtio-net-pci,mac=52:54:00:12:34:56"
+args2="-drive if=none,id=win,format=raw,file=$windows -device virtio-blk-pci,drive=win,serial=ALPWINDOWS01 $nic"
 status=0
 out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args2" ALP_OVERLAY_SIZE=64G \
     "$here/run-vm.sh" "$target" 600) || status=$?
@@ -169,6 +188,17 @@ expect "the installed disk starts on its own" 'Reached alp-healthy.target'
 expect "the root is the installed slot 1" '^ROOT-FROM=.*alp-os_[0-9.]+'
 expect "the first-boot seed is on the installed alp-state" '^SEED=yes'
 same "Windows disk" "$windows" "$windows_before"
+lease2=$(grep -E '^LEASE-(ADDRESS|CLIENTID)=' <<<"$out" | tr -d '\r' | sort -u || true)
+mid2=$(grep -m1 -o 'MACHINEID-SUM=[0-9a-f]*' <<<"$out" || true)
+network_checks() { # which start
+    # 01 = Ethernet, then the card's address (RFC 2132 option 61).
+    expect "DHCP client ID is the network card's address ($1)" '^LEASE-CLIENTID=01525400123456'
+    expect "address from DHCP ($1)" '^LEASE-ADDRESS=10\.0\.2\.15'
+    expect "avahi runs ($1)" '^AVAHI=active'
+    expect "alparchive.local resolves to the DHCP address ($1)" '^MDNS=.*"alparchive\.local" 0 "10\.0\.2\.15"'
+    expect "the firewall lets mDNS in ($1)" '^MDNS-RULES=2'
+}
+network_checks "first start"
 
 # Part 3: the stick left in after the install. The computer starts from the
 # installed disk (first in the boot order), but the stick carries the same
@@ -181,6 +211,7 @@ probe3='-/usr/bin/sh -c "test -s /var/lib/alp/firstboot-seed.toml && echo SEED=y
 -/usr/bin/sh -c "s=$(readlink -f /dev/disk/by-id/virtio-ALPSTICK01); d=$(lsblk -no PKNAME $(findmnt -no SOURCE /var/lib/alp)); test /dev/$d = $s && echo STATE-ON-STICK=yes || echo STATE-ON-STICK=no"
 -/usr/bin/sh -c "s=$(basename $(readlink -f /dev/disk/by-id/virtio-ALPSTICK01)); lsblk -rnso NAME /dev/mapper/root | grep -qx $s && echo ROOT-ON-STICK=yes || echo ROOT-ON-STICK=no"
 -/usr/bin/sh -c "bootctl status 2>/dev/null | grep -i partition | sed s/^/BOOT-FROM=/; lsblk -rno NAME,PARTUUID,PARTLABEL | sed s/^/PARTS=/"'
+probe3+=$'\n'"$netprobe"
 # The stick sits on the last PCI slot, so fresh firmware starts the installed
 # disk (a -device without addr= may get a lower slot than the main disk).
 args3="$args2 -drive if=none,id=stk,format=raw,readonly=on,file=$image -device virtio-blk-pci,drive=stk,serial=ALPSTICK01,addr=0x1e"
@@ -194,6 +225,21 @@ expect "the state is the installed disk's, not the stick's" '^STATE-ON-STICK=no'
 expect "the installed seed is used with the stick in" '^SEED=yes'
 grep -q '^ROOT-ON-STICK=yes' <<<"$out" && echo "note: the root was read from the stick (same partitions); the home screen asks to remove it (ALP-BOOT-002)"
 same "USB stick" "$image" "$image_before"
+network_checks "after the restart"
+lease3=$(grep -E '^LEASE-(ADDRESS|CLIENTID)=' <<<"$out" | tr -d '\r' | sort -u || true)
+mid3=$(grep -m1 -o 'MACHINEID-SUM=[0-9a-f]*' <<<"$out" || true)
+if [[ -n $lease2 && $lease2 == "$lease3" ]]; then
+    echo "ok:   same DHCP client ID and address after the restart"
+else
+    echo "FAIL: DHCP identity changed across the restart: [${lease2//$'\n'/ }] then [${lease3//$'\n'/ }]" >&2; fail=1
+fi
+# Evidence for ADR 0031, not a requirement: the read-only image makes a
+# new machine ID on each start unless the firmware gives the VM a UUID.
+if [[ -n $mid2 && $mid2 != "$mid3" ]]; then
+    echo "note: the machine ID changed across the restart (expected on this image; DHCP no longer uses it)"
+else
+    echo "note: the machine ID stayed the same across the restart"
+fi
 
 (( fail == 0 )) || { echo "FAIL: T-INST-01" >&2; exit 1; }
 echo "PASS: T-INST-01"
