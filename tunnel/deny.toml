@@ -10,6 +10,12 @@ targets = ["x86_64-unknown-linux-musl"]
 
 [advisories]
 yanked = "deny"
+ignore = [
+    # paste: unmaintained, no successor. A build-time macro (no runtime code)
+    # used by the netlink crates under iroh's network watcher. Review when
+    # iroh drops it.
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained build-time macro, no fix upstream" },
+]
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "Unicode-3.0", "CC0-1.0"]
