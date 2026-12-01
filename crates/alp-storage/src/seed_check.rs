@@ -48,6 +48,13 @@ pub fn check(
     resolve: &dyn Fn(&str) -> Option<String>,
     ledger_seq: u64,
 ) -> Result<Checked> {
+    // A seed that leaves the archive to be chosen at the first start (ADR
+    // 0032) names no disk: there is nothing to check or to build.
+    if seed.choose_archive || seed.members.is_empty() {
+        return Err(changed(
+            "the installation did not choose the archive disks".into(),
+        ));
+    }
     let mut found = Vec::new();
     let mut members = Vec::new();
     for m in &seed.members {
@@ -199,6 +206,7 @@ mod tests {
             confirmed_at: "2026-11-25T09:30:00Z".into(),
             plan_digest: [0; 32],
             reopen: false,
+            choose_archive: false,
         };
         // The digest the installer computed over the same plan.
         let plan = PoolPlan {
@@ -249,6 +257,20 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_seed_without_disks_is_refused() {
+        let c = FirstbootSeed::choose(
+            "0.2.87".into(),
+            "generic-x86_64".into(),
+            "standard".into(),
+            "2026-12-01T09:30:00Z".into(),
+        );
+        assert_eq!(code(check(&c, &disks(), &resolve, 1)), CODE_CHANGED);
+        let mut s = seed();
+        s.members.clear();
+        assert_eq!(code(check(&s, &disks(), &resolve, 1)), CODE_CHANGED);
     }
 
     #[test]

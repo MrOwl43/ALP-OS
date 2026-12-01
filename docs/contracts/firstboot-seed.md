@@ -11,7 +11,10 @@ mode 0600, owner alpd.
 In the beta the user confirms the pool (which disks, what protection) on the
 installer's Confirm screen, before the node identity and the ledger exist.
 The seed carries that confirmation to first boot, where `alpd` creates the
-pool.
+pool. Since 0.2.87 (ADR 0032) the screen installs the system disk only and
+the seed says `archive = "choose"`: the disks are confirmed on the installed
+system's screen after the password, and the installer program replaces the
+seed with one that has members (rule 10).
 
 ## Example
 
@@ -32,6 +35,17 @@ by_id = "nvme-Samsung_SSD_970_EVO_S4EWNX0N123456"
 serial = "S4EWNX0N123456"
 size_bytes = 500107862016
 partition_uuid = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+```
+
+## Example: archive chosen at the first start (rule 10)
+
+```toml
+format_version = 1
+installer_version = "0.2.87"
+profile = "generic-x86_64"
+protection_tier = "standard"
+archive = "choose"
+confirmed_at = "2026-12-01T09:30:00Z"
 ```
 
 ## Rules
@@ -70,6 +84,28 @@ partition_uuid = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
    format is unchanged): when every member holds Btrfs labelled
    `alp-pool` directly (no LUKS), first boot mounts it as it is, without
    recovery words, and records it with `encrypted = false`.
+
+10. Optional `archive = "choose"` (added 2026-12-01, ADR 0032, CCR-F-01;
+    `format_version` stays 1; absent means a seed with members as above):
+    the install left the archive disks to be chosen at the first start,
+    after the password. Such a seed has only `format_version`,
+    `installer_version`, `profile`, `protection_tier`, `confirmed_at` and
+    `archive`; a seed with `archive = "choose"` and any of `members`, the
+    profile fields, `usable_bytes`, `protection`, `plan_digest` or `reopen`
+    is refused, and so is any other `archive` value. Rules 2 and 3 apply
+    only to a seed with members: first boot never builds a pool from a
+    "choose" seed (`alp_storage::seed_check` refuses a seed without
+    members). On the installed system the installer program
+    (`alp-installer first-start`, run by alpd's `install/start` with
+    `first_start`, only while the seed says "choose") plans the chosen
+    disks again from a fresh discovery, checks the person's confirm token,
+    erases only those disks (never the disk the system runs from), and
+    writes a seed with members and `plan_digest` over the "choose" seed
+    (written beside it and renamed, so a power cut leaves one or the
+    other). From there rules 2 to 9 apply unchanged. "This disk": the
+    member is the system disk's own `alp-data` partition, made by the
+    install when the disk is big enough for both and still empty; the
+    system disk is never repartitioned after the install.
 
 ## The pool record (`/var/lib/alp/pool.toml`)
 
