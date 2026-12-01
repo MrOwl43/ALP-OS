@@ -605,6 +605,22 @@ fn build(app: &adw::Application) {
                 w.show_step(*locked, failed.as_deref(), skipped);
             }
         }));
+        // 0.2.87 order (owner, 2026-12-01): password, then the photos'
+        // place, then encrypt or keep open; the password is sent last and
+        // the picked place is made right after it.
+        let w = where_.clone();
+        *ui.setup.show_where_pre.borrow_mut() = Some(Box::new(move || w.show_pre()));
+        let s = ui.setup.clone();
+        *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
+        let (w, i) = (where_.clone(), inst.clone());
+        *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
+            Some(where_page::Pick::Folder(id)) => w.create_picked(&id),
+            // The disks are erased only after the install pages' own
+            // confirm (fresh plan, slide).
+            Some(where_page::Pick::Pool) => i.open_pool(),
+            Some(where_page::Pick::Later) => w.skip_picked(),
+            None => {}
+        }));
         let w = where_.clone();
         *ui.inst.back_pool.borrow_mut() = Some(Box::new(move || w.back_here()));
         let (i, u) = (inst.clone(), ui.clone());
