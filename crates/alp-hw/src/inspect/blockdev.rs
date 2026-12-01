@@ -523,6 +523,21 @@ pub fn unfinished_install(d: &Disk) -> bool {
 /// it to reopen. An unencrypted pool (Btrfs labelled `alp-pool` directly
 /// on the partition, owner decision 2026-11-29) is opened again too, without
 /// words.
+/// A photos disk prepared at the first start (or by keep-running) whose
+/// archive was never made: a GPT disk holding only `alp-data` partitions
+/// with nothing on them (ADR 0032; a power cut after partitioning and
+/// before the seed was written). It may be chosen again, with the strong
+/// warning; any file system or encryption on it keeps it greyed.
+pub fn unfinished_archive(d: &Disk) -> bool {
+    d.table == "gpt"
+        && d.fstype.is_empty()
+        && !d.mounted
+        && !d.partitions.is_empty()
+        && d.partitions.iter().all(|p| {
+            p.label == "alp-data" && p.fstype.is_empty() && !p.mounted && !is_group_member(p)
+        })
+}
+
 pub fn reopenable(d: &Disk) -> bool {
     let kind = |fstype: &str| {
         d.partitions.iter().all(|p| {
@@ -781,7 +796,7 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     if d.read_only {
         return no(Reason::ReadOnly);
     }
-    let unfinished = unfinished_install(d);
+    let unfinished = unfinished_install(d) || unfinished_archive(d);
     if !unfinished && let Some(s) = find_system(d) {
         return no(Reason::HoldsSystem(s));
     }
@@ -823,7 +838,9 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     }
     Verdict::Usable {
         roles,
-        contents: if unfinished {
+        contents: if unfinished_archive(d) {
+            Contents::Files(vec!["an unfinished ALP-OS photos disk".into()])
+        } else if unfinished {
             Contents::Files(vec!["an unfinished ALP-OS install".into()])
         } else {
             contents(d)
@@ -1093,6 +1110,25 @@ mod tests {
         assert!(!reopenable(
             &l.iter().find(|a| a.disk.name == "sda").unwrap().disk
         ));
+    }
+
+    #[test]
+    fn an_unfinished_photos_disk_can_be_chosen_again() {
+        // sdb prepared (alp-data) but never formatted: usable, with the
+        // strong confirmation.
+        let empty = fixture("alp").replacen(
+            "\"partlabel\": \"alp-data\", \"partflags\": null, \"fstype\": \"crypto_LUKS\", \"label\": null",
+            "\"partlabel\": \"alp-data\", \"partflags\": null, \"fstype\": null, \"label\": null",
+            1,
+        );
+        let l = discover(&empty, &ctx(Some("sdc"))).unwrap();
+        let sdb = l.iter().find(|a| a.disk.name == "sdb").unwrap();
+        assert!(unfinished_archive(&sdb.disk));
+        let (_, contents) = usable(&l, "sdb");
+        assert!(contents.will_erase_files(), "strong confirmation");
+        // With anything on it, it stays an archive.
+        let l = run("alp", Some("sdc"));
+        assert_eq!(reason_of(&l, "sdb"), Reason::AlpArchive);
     }
 
     #[test]

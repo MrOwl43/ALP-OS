@@ -71,8 +71,10 @@ pub struct Choice {
     pub reopen_disks: Vec<String>,
     /// `InstallTo` only: install the system disk alone and leave the
     /// archive disks to be chosen at the first start, after the password
-    /// (ADR 0032; seed `archive = "choose"`). Explicit, never inferred from
-    /// an empty disk list. The system disk still gets its `alp-data`
+    /// (ADR 0032; seed `archive = "choose"`). Explicit here; the CLI sets it
+    /// for an install with no `--data` and no `--reopen` (the old "system
+    /// and photos on one disk, chosen now" install is no longer offered
+    /// there). The system disk still gets its `alp-data`
     /// partition when it is big enough for both, so "this disk" can be
     /// chosen then without repartitioning the running disk.
     pub archive_later: bool,
@@ -341,6 +343,21 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
             // Archive chosen later: the alp-data partition is made when the
             // disk is big enough for both, else the system alone.
             let both = later && usable_for(discovery, system_disk, Role::SystemAndData).is_ok();
+            // Too small for photos too: the first start then needs another
+            // disk. Refused here, before anything is erased, when none is
+            // connected (else setup could never finish).
+            if later && !both {
+                let other = discovery.iter().any(|a| {
+                    a.disk.name != *system_disk
+                        && (matches!(&a.verdict, Verdict::Usable { roles, .. } if roles.contains(&Role::Data))
+                            || alp_hw::inspect::blockdev::reopenable(&a.disk))
+                });
+                if !other {
+                    return Err(refuse(format!(
+                        "disk {system_disk} has no room for photos too; connect a second disk for the photos first"
+                    )));
+                }
+            }
             let role = if single || both {
                 Role::SystemAndData
             } else {
@@ -694,6 +711,16 @@ mod tests {
                 layouts: vec![Layout::System]
             }
         );
+        // ...but only with another disk for the photos connected: alone,
+        // the first start could never finish (refused before erasing).
+        let alone: Vec<_> = small
+            .into_iter()
+            .filter(|a| {
+                a.disk.name == "sda"
+                    || !matches!(&a.verdict, Verdict::Usable { roles, .. } if roles.contains(&Role::Data))
+            })
+            .collect();
+        assert_eq!(code(plan(&alone, &later("sda"))), CODE_REFUSED);
         // Never mixed with disks chosen now, an old archive or a profile.
         let mut c = later("sda");
         c.data_disks = vec!["sde".into()];
