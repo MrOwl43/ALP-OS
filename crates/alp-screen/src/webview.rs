@@ -131,6 +131,16 @@ pub enum TestPress {
     Home,
     /// Settings > Advanced > Terminal, with this password.
     Terminal(String),
+    /// No press: only write what the screen shows now (the status file).
+    Status,
+}
+
+/// The status file next to the press file: what the screen showed after
+/// the last press (VM test diagnostics).
+pub fn test_status_path(press: &std::path::Path) -> std::path::PathBuf {
+    let mut p = press.as_os_str().to_owned();
+    p.push(".status");
+    p.into()
 }
 
 pub fn parse_test_press(line: &str) -> Option<TestPress> {
@@ -139,6 +149,7 @@ pub fn parse_test_press(line: &str) -> Option<TestPress> {
     match (word, rest.is_empty()) {
         ("photos", true) => Some(TestPress::Photos),
         ("home", true) => Some(TestPress::Home),
+        ("status", true) => Some(TestPress::Status),
         ("signin", false) => Some(TestPress::SignIn(rest.to_string())),
         ("terminal", false) => Some(TestPress::Terminal(rest.to_string())),
         _ => None,
@@ -207,6 +218,11 @@ mod tests {
     fn test_presses_parse() {
         assert_eq!(parse_test_press("photos\n"), Some(TestPress::Photos));
         assert_eq!(parse_test_press("home"), Some(TestPress::Home));
+        assert_eq!(parse_test_press("status"), Some(TestPress::Status));
+        assert_eq!(
+            test_status_path(std::path::Path::new("/run/alp-kiosk/press")),
+            std::path::PathBuf::from("/run/alp-kiosk/press.status")
+        );
         assert_eq!(
             parse_test_press("signin pass word"),
             Some(TestPress::SignIn("pass word".into()))

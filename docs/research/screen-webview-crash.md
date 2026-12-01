@@ -78,6 +78,16 @@ parity checks ran against a mock alpd without the real gallery.
    (systemd.service(5), v257: the default `DefaultOOMPolicy=stop` would stop
    the whole unit after a kernel OOM kill of one of its processes). The
    image ships no systemd-oomd.
+   **Does not work as meant (CI run, 2026-12-01):** the unit has
+   `PAMName=alp-kiosk` with `pam_systemd`, so logind moves cage and
+   alp-screen into the session scope (`user-<uid>.slice/session-N.scope`);
+   the unit's own cgroup held 1.6 MB (the PAM helper). The ceiling and the
+   policy must go on the session scope. Options: `pam_systemd`'s session
+   limits (`systemd.memory_max`, set with `pam_set_data` by an earlier PAM
+   module, pam_systemd(8) v257; no stock module does this), or root sets it
+   once the scope exists (`systemctl set-property --runtime session-N.scope
+   MemoryMax=...`, e.g. from an `ExecStartPost=+` script); whether a scope
+   made by logind takes `OOMPolicy=` is still to check. Open.
 5. The text screen offers the normal screen back: "To bring the normal
    screen back, type s and press Enter." (`alpctl live screen-back`:
    `systemctl reset-failed alp-screen.service`, then
