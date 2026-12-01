@@ -203,9 +203,11 @@ probe2+=$'\n'"$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/passwor
 probe2+=$'\n'"-/bin/bash -c \"echo $(base64 -w0 <"$here/../lib/choose-disks.sh") | base64 -d > /run/choose.sh; bash /run/choose.sh this\""
 probe2+=$'\n'"$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '')"
 # shellcheck disable=SC2016  # the $(...) must reach the guest literally
+# -d: only the partition itself, not the opened volume under it (that row
+# named the partition as its parent: "DATA-ON=vda vda8", CI 2026-12-01).
 probe2+=$'\n''-/bin/bash -c "for i in $(seq 150); do mountpoint -q /var/lib/alp-pool/files && break; sleep 2; done; mountpoint -q /var/lib/alp-pool/files && echo POOL-OPEN=yes || echo POOL-OPEN=no"
 -/bin/bash -c "test -e /var/lib/alp/firstboot-seed.toml && echo SEED-AFTER=yes || echo SEED-AFTER=no"
--/bin/bash -c "d=$(blkid -t PARTLABEL=alp-data -o device | head -1); echo DATA-ON=$(lsblk -no PKNAME $d) SYSTEM-ON=$(lsblk -no PKNAME $(findmnt -no SOURCE /var/lib/alp))"'
+-/bin/bash -c "d=$(blkid -t PARTLABEL=alp-data -o device | head -1); echo DATA-ON=$(lsblk -ndo PKNAME $d) SYSTEM-ON=$(lsblk -ndo PKNAME $(findmnt -no SOURCE /var/lib/alp))"'
 # The same network card (fixed MAC) and the same firmware system UUID in
 # both starts, as on a laptop. restrict=on: the guest reaches nothing
 # outside QEMU's own DHCP/DNS (nothing here needs the internet).
@@ -261,7 +263,7 @@ network_checks "first start"
 image_before=$(sha256sum "$image" | cut -d' ' -f1)
 # shellcheck disable=SC2016  # the $(...) must reach the guest literally
 probe3='-/usr/bin/sh -c "test -s /var/lib/alp/firstboot-seed.toml && echo SEED=yes || echo SEED=no"
--/usr/bin/sh -c "s=$(readlink -f /dev/disk/by-id/virtio-ALPSTICK01); d=$(lsblk -no PKNAME $(findmnt -no SOURCE /var/lib/alp)); test /dev/$d = $s && echo STATE-ON-STICK=yes || echo STATE-ON-STICK=no"
+-/usr/bin/sh -c "s=$(readlink -f /dev/disk/by-id/virtio-ALPSTICK01); d=$(lsblk -ndo PKNAME $(findmnt -no SOURCE /var/lib/alp)); test /dev/$d = $s && echo STATE-ON-STICK=yes || echo STATE-ON-STICK=no"
 -/usr/bin/sh -c "s=$(basename $(readlink -f /dev/disk/by-id/virtio-ALPSTICK01)); lsblk -rnso NAME /dev/mapper/root | grep -qx $s && echo ROOT-ON-STICK=yes || echo ROOT-ON-STICK=no"
 -/usr/bin/sh -c "bootctl status 2>/dev/null | grep -i partition | sed s/^/BOOT-FROM=/; lsblk -rno NAME,PARTUUID,PARTLABEL | sed s/^/PARTS=/"'
 probe3+=$'\n'"$netprobe"

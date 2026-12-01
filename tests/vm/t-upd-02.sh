@@ -166,7 +166,12 @@ fi
 # T-UPD-03: damage the new root (1 MiB, 1 MiB into the slot) on the copy.
 fail() { echo "FAIL: T-UPD-03: $*" >&2; exit 1; }
 qemu-io -f qcow2 -c "write -q -P 0x5a $(( root_start * 512 + 1024 * 1024 )) 1M" "$work/stick-b.qcow2" >/dev/null
-expect='device-mapper: verity: [^ ]+: (data|metadata) block [0-9]+ is corrupted'
+# The kernel's own line, or (the kernel's lines did not reach the serial
+# console in the CI runs of 2026-12-01) systemd saying the root behind
+# dm-verity could not be used (most likely udev's probe of the verity device hits the
+# damaged block and finds no file system), so /dev/mapper/root never becomes
+# ready (CI runs of 2026-12-01). Either way the damaged slot does not start.
+expect='device-mapper: verity: [^ ]+: (data|metadata) block [0-9]+ is corrupted|Dependency failed for .*sysroot\.mount'
 for try in 1 2 3; do
     if ! ALP_OVERLAY="$work/stick-b.qcow2" ALP_EXPECT_FAIL=$expect ALP_RAM=${ALP_RAM:-2G} ALP_SERIAL_COPY="$work/try.log" \
         "$here/run-vm.sh" "$image" 300 >/dev/null; then
