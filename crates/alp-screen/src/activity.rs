@@ -158,7 +158,7 @@ pub struct Activity {
 }
 
 /// The disk's name for people: its model when the kernel knows it.
-fn disk_label(texts: &Texts, name: &str) -> String {
+pub(crate) fn disk_label(texts: &Texts, name: &str) -> String {
     let sys = Path::new("/sys/block").join(name);
     let model = std::fs::read_to_string(sys.join("device/model"))
         .ok()
@@ -188,7 +188,7 @@ fn physical(port: &str) -> bool {
         .exists()
 }
 
-fn read() -> Sample {
+pub(crate) fn read() -> Sample {
     let (rx, tx) = meter::net(
         &std::fs::read_to_string("/proc/net/dev").unwrap_or_default(),
         physical,

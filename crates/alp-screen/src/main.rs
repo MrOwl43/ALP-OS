@@ -16,6 +16,7 @@ mod disks;
 mod display;
 mod files;
 mod gallery;
+mod health;
 mod install;
 mod messages;
 mod pages;
@@ -84,6 +85,8 @@ struct Ui {
     gallery_url: RefCell<Option<String>>,
     gallery: Rc<gallery::GalleryUi>,
     tiles: HomeTiles,
+    /// The Health page behind the Health tile.
+    health: Rc<health::HealthUi>,
     inst: Rc<install::InstallUi>,
     power: Rc<power::PowerUi>,
     where_: Rc<where_page::WhereUi>,
@@ -495,6 +498,7 @@ fn build(app: &adw::Application) {
     stack.add_named(&gallery.page, Some("gallery"));
     let saver = saver::SaverUi::new(&texts);
     stack.add_named(&saver.page, Some("saver"));
+    let health = health::HealthUi::new(&ctx);
     // Start on the sign-in page: the install, setup and pairing pages were
     // added first, and a stack shows its first page.
     stack.set_visible_child_name("lock");
@@ -519,6 +523,7 @@ fn build(app: &adw::Application) {
         gallery_url: RefCell::new(None),
         gallery: gallery.clone(),
         tiles,
+        health,
         inst: inst.clone(),
         power,
         where_: where_.clone(),
@@ -662,6 +667,24 @@ fn build(app: &adw::Application) {
             });
             d.present(Some(b));
         });
+    }
+    // Every home tile opens its page (owner, 0.2.87): photos the
+    // gallery, room left and kept-in the disk settings, phones the phone
+    // settings, health the Health page.
+    {
+        let [photos, room, phones, health, kept] = &ui.tiles.buttons;
+        let b = ui.home.photos_btn.clone();
+        photos.connect_clicked(move |_| {
+            if b.is_visible() {
+                b.emit_clicked();
+            }
+        });
+        for (btn, cat) in [(room, "disk"), (phones, "phones"), (kept, "disk")] {
+            let c = ctx.clone();
+            btn.connect_clicked(move |_| c.back_to(cat));
+        }
+        let u = ui.clone();
+        health.connect_clicked(move |_| u.health.open());
     }
     {
         let (u, client) = (ui.clone(), client.clone());
@@ -964,6 +987,9 @@ fn handle(ui: &Ui, m: Msg) {
                     .show(&ui.texts, &model::home::Tiles::from_state(&w));
                 let url = model::gallery::url(&w);
                 ui.home.photos_btn.set_visible(url.is_some());
+                // No gallery yet: the photos tile does nothing (same look).
+                ui.tiles.buttons[0].set_sensitive(url.is_some());
+                ui.health.note_state(&w);
                 if url.is_none() && ui.stack.visible_child_name().as_deref() == Some("gallery") {
                     ui.gallery.close();
                     ui.stack.set_visible_child_name("home");
@@ -1160,7 +1186,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     let advanced_page = adv.page.clone();
     {
         let a = adv.clone();
-        disk.disks_btn.connect_clicked(move |_| a.open_disks());
+        disk.disks_btn.connect_clicked(move |b| a.open_disks(b));
     }
     let install_btn = style::button("go-next-symbolic", &texts.t("set.install.go"), &[]);
     install_btn.set_valign(gtk4::Align::Center);
@@ -1382,6 +1408,7 @@ fn show_net(ui: &SettingsUi, t: &Texts, w: &Value) {
 /// One home tile: a coloured icon, a small label, a value, a note.
 struct Tile {
     frame: gtk4::Box,
+    key: String,
     chip: gtk4::Image,
     value: gtk4::Label,
     note: gtk4::Label,
@@ -1435,6 +1462,7 @@ impl Tile {
         frame.append(&inner);
         Tile {
             frame,
+            key: key.to_string(),
             chip,
             value,
             note,
@@ -1455,6 +1483,27 @@ impl Tile {
             self.tone.apply(&self.chip);
         }
     }
+
+    /// What a screen reader says for the tile: its label, value and note.
+    fn spoken(&self) -> String {
+        let note = self.note.label().replace('\n', ", ");
+        if note.is_empty() || !self.note.is_visible() {
+            format!("{}: {}", self.key, self.value.label())
+        } else {
+            format!("{}: {}, {}", self.key, self.value.label(), note)
+        }
+    }
+
+    /// The home tile as a real button (owner, 0.2.87: every tile opens its
+    /// page), the same glass look, with keyboard focus.
+    fn button(&self) -> gtk4::Button {
+        let b = gtk4::Button::builder()
+            .child(&self.frame)
+            .css_classes(["tile-btn"])
+            .build();
+        b.update_property(&[gtk4::accessible::Property::Label(&self.key)]);
+        b
+    }
 }
 
 /// The home tiles: one row of five equal tiles (UX review 0.2.86, P1
@@ -1462,6 +1511,9 @@ impl Tile {
 /// mostly empty).
 struct HomeTiles {
     grid: gtk4::Grid,
+    /// The tiles as buttons, in the order photos, room, phones, health,
+    /// kept.
+    buttons: [gtk4::Button; 5],
     photos: Tile,
     room: Tile,
     phones: Tile,
@@ -1510,11 +1562,13 @@ impl HomeTiles {
             false,
         );
         // One row of equal tiles (UX review 0.2.86, P1 daily 2).
-        for (i, t) in [&photos, &room, &phones, &health, &kept].iter().enumerate() {
-            grid.attach(&t.frame, i as i32, 0, 1, 1);
+        let buttons = [&photos, &room, &phones, &health, &kept].map(Tile::button);
+        for (i, b) in buttons.iter().enumerate() {
+            grid.attach(b, i as i32, 0, 1, 1);
         }
         HomeTiles {
             grid,
+            buttons,
             photos,
             room,
             phones,
@@ -1548,7 +1602,13 @@ impl HomeTiles {
             .and_then(|d| d.format("%e %b %Y, %H:%M").ok())
             .map(|w| texts.fill("status.last", &[("when", w.trim())]))
             .unwrap_or_default();
-        self.phones.set(&phones, &last, false);
+        // Which phones, then the last backup (owner, 0.2.87).
+        let note = [model::home::names_line(&t.device_names, 2), last]
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.phones.set(&phones, &note, false);
         let bad = t.health != "ok";
         self.health
             .set(&texts.t(&format!("health.{}", t.health)), "", bad);
@@ -1578,6 +1638,15 @@ impl HomeTiles {
         }));
         if open {
             Tone::Grey.apply(&self.kept.chip);
+        }
+        for (b, t) in self.buttons.iter().zip([
+            &self.photos,
+            &self.room,
+            &self.phones,
+            &self.health,
+            &self.kept,
+        ]) {
+            b.update_property(&[gtk4::accessible::Property::Label(&t.spoken())]);
         }
     }
 }

@@ -161,6 +161,15 @@ image { -gtk-icon-size: 16px; }
 .glass .caption-up, .glass .dim-label { color: rgba(255,255,255,0.82); }
 .glass .warning { color: #ffd479; }
 .glass.tile-photos { background-color: rgba(255,255,255,0.20); }
+/* Home tiles are buttons (0.2.87): no frame of their own, the glass
+   brightens on hover, a white ring on keyboard focus */
+.alp button.tile-btn { background: none; border: none; box-shadow: none; padding: 0;
+  border-radius: 20px; min-height: 0; font-weight: normal; outline-offset: 3px; }
+.alp button.tile-btn:hover .glass { background-color: rgba(255,255,255,0.22); }
+.alp button.tile-btn:active .glass { background-color: rgba(255,255,255,0.28); }
+.alp button.tile-btn:focus-visible { outline: 3px solid #ffffff; }
+.alp button.tile-btn:disabled { opacity: 1; filter: none; }
+.alp button.tile-btn:disabled .glass { background-color: rgba(255,255,255,0.14); }
 
 /* Notes: soft colour with a stripe in front */
 .note { border-radius: 14px; padding: 12px 14px; background-color: #eef4fe; color: #1d1d1f;
@@ -172,9 +181,9 @@ image { -gtk-icon-size: 16px; }
 /* Buttons: round corners; one blue main button; soft grey others */
 .alp button { min-height: 34px; padding-top: 5px; padding-bottom: 5px; border-radius: 12px; font-weight: 600; }
 .alp button.pill { border-radius: 14px; padding: 8px 26px; min-height: 32px; }
-.alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) {
+.alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
   background-color: #eceef3; color: #1d1d1f; border: none; box-shadow: none; }
-.alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #e1e4eb; }
+.alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: #e1e4eb; }
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: #e6f0fd; color: @ACCENT@; }
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: #d6e6fb; }
 .alp row button.destructive-action { background-color: #fde6e4; color: #c4000f; }

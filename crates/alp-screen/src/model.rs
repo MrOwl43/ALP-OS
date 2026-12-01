@@ -678,6 +678,9 @@ pub mod home {
         /// `ok`, `low` or `full`.
         pub space: String,
         pub phones: u64,
+        /// The connected phones' names (`phone.devices[].name`), as the
+        /// owner named them; empty names are left out.
+        pub device_names: Vec<String>,
         /// The last upload, as alpd sent it (RFC 3339).
         pub last_upload: Option<String>,
         /// `ok`, `warn` or `bad`.
@@ -721,6 +724,17 @@ pub mod home {
                 free_bytes: ar["free_bytes"].as_u64().unwrap_or(0),
                 space,
                 phones: ph["phones"].as_u64().unwrap_or(0),
+                device_names: ph["devices"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|d| d["name"].as_str())
+                            .map(str::trim)
+                            .filter(|n| !n.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 last_upload: ph["last_upload"].as_str().map(str::to_string),
                 health,
                 place: place["label"]
@@ -743,6 +757,21 @@ pub mod home {
                     .unwrap_or_default(),
             }
         }
+    }
+
+    /// The phone names for the Phones tile: the first `max`, then `+N`
+    /// for the rest (a tile is narrow).
+    pub fn names_line(names: &[String], max: usize) -> String {
+        let mut line = names
+            .iter()
+            .take(max)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if names.len() > max {
+            line.push_str(&format!(" +{}", names.len() - max));
+        }
+        line
     }
 
     /// `12,345` (English digit groups; translation comes after beta).
@@ -1079,6 +1108,23 @@ mod tests {
         let none = home::Tiles::from_state(&json!({"system": {"temperature_c": 999}}));
         assert_eq!(none.temperature_c, None);
         assert!(none.hidden.is_empty());
+    }
+
+    #[test]
+    fn tiles_list_the_phone_names() {
+        let t = home::Tiles::from_state(&json!({
+            "phone": {"devices": [
+                {"id": "a", "name": "Pixel"},
+                {"id": "b", "name": "  "},
+                {"id": "c"},
+                {"id": "d", "name": "Tablet"},
+                {"id": "e", "name": "Work phone"}
+            ]}
+        }));
+        assert_eq!(t.device_names, ["Pixel", "Tablet", "Work phone"]);
+        assert_eq!(home::names_line(&t.device_names, 2), "Pixel, Tablet +1");
+        assert_eq!(home::names_line(&t.device_names[..1], 2), "Pixel");
+        assert_eq!(home::names_line(&[], 2), "");
     }
 
     #[test]
