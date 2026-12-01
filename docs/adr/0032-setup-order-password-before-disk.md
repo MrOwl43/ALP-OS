@@ -37,9 +37,11 @@ pages' pool list, which erases only after its own confirm (fresh plan and
 slide). The API calls and their order are the same as in 0.2.86, so alpd
 does not change.
 
-The 0.2.86 "No password" link (protection `none`, shown on the password
-page after "keep open") is not in the approved flow and is no longer
-offered by the screen; alpd still accepts it.
+"No password" (owner, 2026-12-01): running from the stick, the "Keep your
+files open?" confirm also offers "Use no password" with a plain warning
+(anyone at this computer can change settings; the maintenance login stays
+off until a password is set). It sends protection `none` (no admin
+password is written, so there is no tty2 login); never with encryption.
 
 Install path (proposed): the installer installs the system disk only and
 marks the seed "archive chosen at first start"; alpd on the installed

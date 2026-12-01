@@ -83,6 +83,17 @@ pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
     }
 }
 
+/// The `password/setup` body: encrypted (no `protection`), open files
+/// with a password (`console`), or open files without one (`none`, never
+/// with encryption: no ALPArchive password and no maintenance login).
+pub(crate) fn setup_body(pw: &str, encrypt: Option<bool>, no_pw: bool) -> Value {
+    match (encrypt, no_pw) {
+        (Some(false), true) => json!({"password": "", "protection": "none"}),
+        (Some(false), false) => json!({"password": pw, "protection": "console"}),
+        _ => json!({"password": pw}),
+    }
+}
+
 /// The words of the recovery code (ADR 0013).
 const WORDS: usize = 15;
 
@@ -142,6 +153,11 @@ pub struct SetupUi {
     chosen: RefCell<Option<Pick>>,
     /// `password/setup` is out.
     sending: Cell<bool>,
+    /// "No password" on the keep-open confirm (stick only, owner
+    /// 2026-12-01): protection `none`, nothing typed is sent.
+    no_pw: Cell<bool>,
+    /// That choice and its warning (shown with the keep-open confirm).
+    nopw_box: gtk4::Box,
     /// Shows the Where page in its before-password form (main.rs).
     pub show_where_pre: RefCell<Option<Box<dyn Fn()>>>,
     /// After the password is set: makes the picked place (main.rs).
@@ -622,6 +638,31 @@ impl SetupUi {
         ] {
             protect_warn.append(&style::Note::new("", &text(t, k, fallback)).root);
         }
+        // Open files may also go without an ALPArchive password (owner,
+        // 2026-12-01): running from the stick only, never with encryption.
+        let nopw_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(6))
+            .visible(false)
+            .build();
+        nopw_box.append(
+            &style::Note::new(
+                "warn",
+                &text(
+                    t,
+                    "pw.none.warn",
+                    "Without a password, anyone at this computer can change its settings. The maintenance login stays off until you set a password.",
+                ),
+            )
+            .root,
+        );
+        let nopw_go = gtk4::Button::builder()
+            .label(text(t, "pw.none.go", "Use no password"))
+            .css_classes(["flat", "pill"])
+            .halign(gtk4::Align::Start)
+            .build();
+        nopw_box.append(&nopw_go);
+        protect_warn.append(&nopw_box);
         let warn_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
         let warn_go = gtk4::Button::builder()
             .label(text(t, "protect.open.go", "Keep files open"))
@@ -964,6 +1005,8 @@ impl SetupUi {
             held: RefCell::new(None),
             chosen: RefCell::new(None),
             sending: Cell::new(false),
+            no_pw: Cell::new(false),
+            nopw_box: nopw_box.clone(),
             show_where_pre: RefCell::new(None),
             after_password: RefCell::new(None),
             protect_yes: protect_yes.clone(),
@@ -1032,12 +1075,21 @@ impl SetupUi {
             });
             let u = ui.clone();
             warn_back.connect_clicked(move |_| {
+                u.no_pw.set(false);
                 u.protect_yes.set_active(true);
                 u.protect_confirm(false);
             });
             let u = ui.clone();
             warn_go.connect_clicked(move |_| {
                 if u.protect_warn.is_visible() {
+                    u.no_pw.set(false);
+                    u.choose_encrypt(false);
+                }
+            });
+            let u = ui.clone();
+            nopw_go.connect_clicked(move |_| {
+                if u.protect_warn.is_visible() && u.place.get() {
+                    u.no_pw.set(true);
                     u.choose_encrypt(false);
                 }
             });
@@ -1199,6 +1251,7 @@ impl SetupUi {
         self.held.borrow_mut().take();
         self.chosen.borrow_mut().take();
         self.encrypt.set(None);
+        self.no_pw.set(false);
     }
 
     /// Sends the held password with the protection chosen; the password
@@ -1214,14 +1267,12 @@ impl SetupUi {
         self.pw2.set_sensitive(false);
         self.pw_note.say("", &self.texts.t("pw.working"));
         self.stack.set_visible_child_name(PAGES[0]);
-        let body = if self.encrypt.get() == Some(false) {
-            json!({"password": a.as_str(), "protection": "console"})
-        } else {
+        let body = setup_body(&a, self.encrypt.get(), self.no_pw.get());
+        if body.get("protection").is_none() {
             // Kept for the Where page (the stick's encrypted folder can
             // then be reopened with it from another stick, ADR 0016).
             *self.setup_pw.borrow_mut() = Some(a.clone());
-            json!({"password": a.as_str()})
-        };
+        }
         self.call(move |c| {
             let mut body = body;
             let r = c.post_slow("live/password/setup", &body);
@@ -1254,6 +1305,7 @@ impl SetupUi {
         self.protect_nav.set_visible(!on);
         self.protect_warn.set_visible(on);
         self.warn_nav.set_visible(on);
+        self.nopw_box.set_visible(on && self.place.get());
         let Some(p) = self.stack.child_by_name(PAGES[7]) else {
             return;
         };
@@ -1850,6 +1902,27 @@ mod tests {
         assert_eq!(page_step(PAGES[6], false, 7), 5);
         // Open files: no recovery step, the phone is last.
         assert_eq!(page_step(PAGES[4], true, steps_total(true, true)), 7);
+    }
+
+    #[test]
+    fn no_password_only_with_open_files() {
+        assert_eq!(
+            setup_body("secret12", Some(false), true),
+            json!({"password": "", "protection": "none"})
+        );
+        assert_eq!(
+            setup_body("secret12", Some(false), false),
+            json!({"password": "secret12", "protection": "console"})
+        );
+        // Never without a password when encrypting.
+        assert_eq!(
+            setup_body("secret12", Some(true), true),
+            json!({"password": "secret12"})
+        );
+        assert_eq!(
+            setup_body("secret12", None, true),
+            json!({"password": "secret12"})
+        );
     }
 
     #[test]
