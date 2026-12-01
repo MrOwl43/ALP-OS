@@ -2,6 +2,18 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## State 2026-12-01 (0.2.87 branch, before the test build)
+
+- Done: screen fixes, Home tiles + Health page, Photos/Terminal crash fixed (hidden session
+  bus killed WebKit's D-Bus proxy; web windows now run in their own process), text screen says
+  the system runs and offers "s" to bring the screen back, stable DHCP identity + alparchive.local
+  (ADR 0031), older-Macs boot entry (ADR 0030), missing icons, new setup order on the stick,
+  "No password" with open files. Last full VM run green at 22f09fc.
+- Open: the install path of the new order (photos disks chosen after the restart, contract change;
+  unfinished patches outside the repo), "Open your old archive" on the stick, UX Lead review, the
+  0.2.87 test build. Shell CI job fails only on two old merge messages (cleared by a squash merge).
+- Next: finish and review the install-order change, CI, UX gate, test build 0.2.87.
+
 ## 0.2.87 list (2026-11-30, after the 0.2.86 test build)
 
 0.2.86 (branch head edb6775, CI run 46378061994): all VM groups green
