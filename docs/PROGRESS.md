@@ -2,6 +2,23 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## Remote access (T73, 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)
+
+- Done: ADR 0033 (iroh tunnel inside the app; one name alparchive.local; tunnel door
+  127.0.0.1:8414, always strict; UDP 8415 home network only). `tunnel/` workspace (alp-tunnel,
+  test phone alp-tunnel-sim, deny.toml), pairing fields (tid/r, tunnel_id, signed tunnel block
+  from alp-live-tls), alpd `POST tunnel` + watcher, Settings > Phones switch, unit, user, nginx,
+  nftables, CI job `tunnel`. App side: Alparchive-mobile branch `remote-access` (Rust door +
+  Kotlin wiring + cargo-ndk build).
+- Checked: tunnel tests (Mac); alp-live/alp-core tests 232 ok (x86_64 container);
+  check-live-tls and check-network (Debian container); app core-tests 45 ok (Gradle container);
+  end to end on a Mac (phone door -> local iroh-relay -> alp-tunnel, home address dead: 30 MB
+  byte for byte, revoke closes the open tunnel at once).
+- Not yet: alp-screen build (GTK), image build, VM test T-REMOTE-01/02 (not written), APK build
+  and a real phone (needs owner DECISION 11, relay host), security review findings.
+- Base commits of 0.2.87 (eedf913, 980cd21: merges naming a claude branch) fail
+  check-commit-messages.sh; not from this branch.
+
 ## State 2026-12-01 (0.2.87 branch, before the test build)
 
 - Done: screen fixes, Home tiles + Health page, Photos/Terminal crash fixed (hidden session
