@@ -3,12 +3,14 @@
 # only alp-screen (GTK 4), which talks to alpd. Replaces alp-kiosk.service
 # (Chromium) on the installed system; the frozen Live line keeps the kiosk.
 # Not part of alp-healthy.target (spec "Local console" rule 1); restarts on
-# its own; if graphics never work, the text screen takes tty1 over.
+# its own; if graphics never work, the text screen takes tty1 over. The text
+# screen brings this one back with "s" and Enter (alpctl live screen-back),
+# which starts this unit; starting it stops the text screen (Conflicts=).
 [Unit]
 Description=ALP-OS: the screen on this computer
 After=alpd.service systemd-user-sessions.service systemd-logind.service
 Wants=alpd.service
-Conflicts=getty@tty1.service alp-kiosk.service
+Conflicts=getty@tty1.service alp-kiosk.service alp-live-screen.service
 After=getty@tty1.service
 OnFailure=alp-live-screen.service
 StartLimitIntervalSec=300
@@ -46,6 +48,15 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+# Photos and Terminal run in their own window process (alp-screen --web,
+# field report 0.2.86), inside this unit. A runaway web page meets this
+# ceiling instead of the whole computer's memory (there is no swap); the
+# kernel then ends the biggest process here, a web process, and the screen
+# shows its own "Photos closed unexpectedly" page. OOMPolicy=continue keeps
+# the unit running after such a kill (the default, DefaultOOMPolicy=stop,
+# would stop the whole screen; systemd.service(5), v257).
+MemoryMax=1536M
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

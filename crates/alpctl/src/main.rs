@@ -10,6 +10,7 @@ fn main() {
     let code = match args.as_slice() {
         ["live", "report"] => live::report(),
         ["live", "screen"] => live::screen(),
+        ["live", "screen-back"] => live::screen_back(),
         ["live", "splash"] => live::splash(),
         ["live", "protect-disks"] => live::protect_disks(),
         ["live", "diag"] => live::diag(),
@@ -22,7 +23,7 @@ fn main() {
         ["live", "update", rest @ ..] => alp_live::update::cli(rest),
         _ => {
             eprintln!(
-                "usage: alpctl live report | screen | splash | protect-disks | diag | bootlog | term-logs | archive … | index … | immich … | update …"
+                "usage: alpctl live report | screen | screen-back | splash | protect-disks | diag | bootlog | term-logs | archive … | index … | immich … | update …"
             );
             2
         }
