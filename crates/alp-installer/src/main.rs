@@ -6,8 +6,17 @@
 //!   alp-installer disks                      (JSON, for alpd and the screen)
 //!   alp-installer plan --system <disk> [--data <disk>]...   (JSON; writes nothing)
 //!   alp-installer plan --keep-running [--data <disk>]...
+//!   alp-installer plan --first-start [--data <disk>]... [--reopen <disk>]...
 //!   alp-installer install --system <disk> [--data <disk>]... --confirm-erase <disk,disk,...> --confirm-token <hex>
 //!   alp-installer keep-running --data <disk>... --confirm-erase <disk,...> --confirm-token <hex>
+//!   alp-installer first-start [--data <disk>]... [--reopen <disk>]... --confirm-erase <disk,...> --confirm-token <hex>
+//!
+//! `install --system <disk>` with no `--data` and no `--reopen` installs the
+//! system disk only: the photos disks are chosen at the first start, after
+//! the password (ADR 0032; seed `archive = "choose"`). There, `first-start`
+//! prepares the chosen disks (none: the system disk's own `alp-data`
+//! partition) and writes the seed with members over the "choose" seed; it
+//! refuses on a system whose seed does not say "choose".
 //!
 //! Disk names are only looked up in the fresh discovery; `--confirm-erase`
 //! must name exactly the disks the plan erases (the scripted stand-in for
@@ -62,6 +71,30 @@ fn lsblk(r: &mut SystemRunner, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// `first-start` runs only on an installed system whose seed still leaves
+/// the photos disks to be chosen (ADR 0032): never where a pool exists or
+/// another plan was confirmed.
+fn archive_still_to_choose() -> Result<(), String> {
+    let paths = alp_core::state::paths();
+    if paths.root.join("pool.toml").exists() {
+        return Err("this system already has its archive".into());
+    }
+    let file = paths.firstboot_seed;
+    let text = std::fs::read_to_string(&file).map_err(|e| {
+        format!(
+            "{}: {e}: the photos disks were chosen already",
+            file.display()
+        )
+    })?;
+    let seed = alp_core::firstboot::FirstbootSeed::from_toml(&text)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    if seed.choose_archive {
+        Ok(())
+    } else {
+        Err("the photos disks were chosen already".into())
+    }
+}
+
 fn fail(code: &str, detail: &str) -> ExitCode {
     eprintln!("{code}: {detail}");
     println!("RESULT {code}");
@@ -110,6 +143,7 @@ fn main() -> ExitCode {
     }
     let mut system = None;
     let mut keep = false;
+    let mut first = false;
     let mut data = Vec::new();
     let mut reopen = Vec::new();
     let mut confirm = Vec::new();
@@ -118,6 +152,10 @@ fn main() -> ExitCode {
     while let Some(flag) = it.next() {
         if flag == "--keep-running" {
             keep = true;
+            continue;
+        }
+        if flag == "--first-start" {
+            first = true;
             continue;
         }
         let Some(value) = it.next() else {
@@ -138,21 +176,31 @@ fn main() -> ExitCode {
             _ => return fail("ALP-INST-402", &format!("unknown option {flag}")),
         }
     }
-    let path = match (cmd.as_str(), system, keep) {
-        ("install" | "plan", Some(s), false) => StartPath::InstallTo { system_disk: s },
-        ("keep-running", None, _) | ("plan", None, true) => StartPath::KeepRunning,
+    let path = match (cmd.as_str(), system, keep, first) {
+        ("install" | "plan", Some(s), false, false) => StartPath::InstallTo { system_disk: s },
+        ("keep-running", None, _, false) | ("plan", None, true, false) => StartPath::KeepRunning,
+        ("first-start", None, false, _) | ("plan", None, false, true) => StartPath::FirstStart,
         _ => {
             return fail(
                 "ALP-INST-402",
-                "install needs --system; keep-running takes none",
+                "install needs --system; keep-running and first-start take none",
             );
         }
     };
+    if path == StartPath::FirstStart
+        && let Err(e) = archive_still_to_choose()
+    {
+        return fail("ALP-INST-402", &e);
+    }
+    // An install with no photos disk named leaves them to the first start.
+    let archive_later =
+        matches!(path, StartPath::InstallTo { .. }) && data.is_empty() && reopen.is_empty();
     let choice = Choice {
         path,
         data_disks: data,
         profile: ProfileChoice::Auto,
         reopen_disks: reopen,
+        archive_later,
     };
     let p = match plan(&disks, &choice) {
         Ok(p) => p,
