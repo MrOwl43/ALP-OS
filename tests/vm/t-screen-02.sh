@@ -34,7 +34,7 @@ if [[ ${ALP_ALLOW_IMMICH:-0} != 1 ]]; then
     exit 0
 fi
 qa_image_has "$image" 'podman' || qa_skip "T-SCREEN-02: no podman/Immich in the image manifest yet"
-qa_image_has "$image" 'libwebkitgtk-6' || qa_skip "T-SCREEN-02: no WebKitGTK in the image (not the installed version)"
+qa_image_has "$image" 'libwebkitgtk-6\.0-[0-9]+' || qa_skip "T-SCREEN-02: no WebKitGTK in the image (not the installed version)"
 command -v socat >/dev/null || { echo "FAIL: socat is not installed (needed to type on the VM's keyboard)" >&2; exit 2; }
 
 work=$(mktemp -d -p "$(dirname "$(realpath "$image")")" t-screen-02.XXXXXX)
