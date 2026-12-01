@@ -74,9 +74,11 @@ fn esc(s: &str) -> String {
 }
 
 impl AdvancedUi {
-    /// The Disks page (Check, Eject), also from Settings > Backup disk.
-    pub fn open_disks(self: &Rc<Self>) {
-        self.disks.open(None);
+    /// The Disks page (Check, Eject), also from Settings > Backup disk and
+    /// the Home tile: behind the same password gate as Advanced.
+    pub fn open_disks(self: &Rc<Self>, parent: &impl IsA<gtk4::Widget>) {
+        let me = self.clone();
+        self.ask(parent, move || me.disks.open(None));
     }
 
     pub fn new(ctx: &Ctx) -> Rc<Self> {
