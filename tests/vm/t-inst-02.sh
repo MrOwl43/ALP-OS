@@ -95,7 +95,7 @@ $wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|luks' | tail -12 | sed s/^/DIAG-LOG=/\"
 $show
 -/bin/bash -c \"head -c 200M /dev/urandom > /var/lib/alp-pool/files/t.bin && sync && sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (first start failed)" >&2; exit 1; }
@@ -157,7 +157,7 @@ rec_probe="-/bin/bash -c \"echo $(base64 -w0 <<<"$rec_script") | base64 -d > /ru
 probe3b="$probe3
 $(post SIGNIN /api/v1/live/console/signin "{\"password\":\"$pw\"}")
 $rec_probe"
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3b" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3b" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target" 900) || status=$?
 # The words of this throw-away test pool are kept for part 5, not printed.
 words=$(sed -n 's/^REC-WORDLIST //p' <<<"$out" | tr -d '\r' | head -1)
@@ -182,7 +182,7 @@ expect "file intact after restart" "^SUM=$sum" "$out"
 probe4="$probe3
 $(post SIGNIN /api/v1/live/console/signin "{\"password\":\"$pw\"}")
 $(QA_HTTP_MAX=262144 qa_http_probe STATE GET /api/v1/live/state "$origin")"
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe4" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$one_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe4" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$one_data" \
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (start without the data disk failed)" >&2; exit 1; }
@@ -253,7 +253,7 @@ $wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'reopen|pool|ALP-STO|luks' | tail -12 | sed s/^/DIAG-LOG=/\"
 $show
 -/bin/bash -c \"sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe5" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET04 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe5" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target2" 900) || status=$?
 echo "${out//$words/<words>}"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (reopen first start failed)" >&2; exit 1; }
