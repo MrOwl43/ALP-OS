@@ -95,6 +95,26 @@ fn archive_still_to_choose() -> Result<(), String> {
     }
 }
 
+/// Why keep-running must not write a seed here: the running state already
+/// has an archive or a seed (readable or not). `None`: nothing there yet.
+fn state_settled() -> Option<String> {
+    let paths = alp_core::state::paths();
+    settled_in(&paths.root.join("pool.toml"), &paths.firstboot_seed)
+}
+
+fn settled_in(pool: &std::path::Path, seed: &std::path::Path) -> Option<String> {
+    if pool.exists() {
+        return Some("this system already has its archive".into());
+    }
+    if seed.exists() {
+        return Some(format!(
+            "{} exists: the photos disks are chosen with first-start or were chosen already",
+            seed.display()
+        ));
+    }
+    None
+}
+
 fn fail(code: &str, detail: &str) -> ExitCode {
     eprintln!("{code}: {detail}");
     println!("RESULT {code}");
@@ -192,13 +212,13 @@ fn main() -> ExitCode {
     {
         return fail("ALP-INST-402", &e);
     }
-    // An installed system still choosing its photos disks takes only the
-    // first-start path: keep-running would write another seed over it.
-    if path == StartPath::KeepRunning && archive_still_to_choose().is_ok() {
-        return fail(
-            "ALP-INST-402",
-            "this system chooses its photos disks with first-start",
-        );
+    // Keep-running writes a seed into the running system's state: never
+    // over a seed already there (an installed system's "choose" seed, or a
+    // damaged one) or over an archive (fail closed).
+    if path == StartPath::KeepRunning
+        && let Some(e) = state_settled()
+    {
+        return fail("ALP-INST-402", &e);
     }
     // An install with no photos disk named leaves them to the first start.
     let archive_later =
@@ -279,5 +299,25 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(e.code, &format!("step {}: {}", e.step, e.detail)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settled_in;
+
+    #[test]
+    fn keep_running_refuses_any_seed_or_archive() {
+        let dir = std::env::temp_dir().join(format!("alp-settled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pool, seed) = (dir.join("pool.toml"), dir.join("firstboot-seed.toml"));
+        assert!(settled_in(&pool, &seed).is_none());
+        // A damaged seed counts too (fail closed).
+        std::fs::write(&seed, "not toml [").unwrap();
+        assert!(settled_in(&pool, &seed).is_some());
+        std::fs::remove_file(&seed).unwrap();
+        std::fs::write(&pool, "").unwrap();
+        assert!(settled_in(&pool, &seed).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1790,6 +1790,15 @@ impl Live {
             "install/start" if post => self
                 .need_install()
                 .and_then(|()| body(req))
+                .and_then(|b| {
+                    // ADR 0032: the first start erases only after the
+                    // password is set (the plan may be shown before).
+                    live_install::password_first(
+                        &b,
+                        self.require_index && index::lock_state() == "setup",
+                    )?;
+                    Ok(b)
+                })
                 .and_then(|b| live_install::start(&b))
                 .map(|v| Response::json(202, &json!({"install": v}))),
             // Stage F Files (feature media_files): read only (live_media.rs).

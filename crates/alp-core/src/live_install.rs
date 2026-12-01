@@ -215,12 +215,40 @@ pub fn disks() -> Result<Value, Fail> {
 }
 
 /// A first-start choice (ADR 0032) only while the installed system's seed
-/// still leaves the photos disks to be chosen.
+/// still leaves the photos disks to be chosen; keeping the stick never once
+/// a seed or an archive exists (it would write another seed over it, even
+/// over an unreadable one).
 fn first_start_allowed(b: &Value) -> Result<(), Fail> {
     first_start_rule(
         b["first_start"].as_bool() == Some(true),
         alp_live::pool::seed_choose(),
+    )?;
+    keep_rule(
+        b["keep_running"].as_bool() == Some(true),
+        Path::new(alp_live::pool::SEED).exists() || alp_live::pool::record().is_some(),
     )
+}
+
+fn keep_rule(keep: bool, settled: bool) -> Result<(), Fail> {
+    if keep && settled {
+        return Err(Fail::new(
+            "install.chosen",
+            "The disks for your photos were chosen already.",
+        ));
+    }
+    Ok(())
+}
+
+/// `install/start` at the first start only once the password is set
+/// (`setup`: no password yet), so nothing is erased before it (ADR 0032).
+pub fn password_first(b: &Value, no_password_yet: bool) -> Result<(), Fail> {
+    if b["first_start"].as_bool() == Some(true) && no_password_yet {
+        return Err(Fail::new(
+            "install.password_first",
+            "Choose your ALPArchive password first.",
+        ));
+    }
+    Ok(())
 }
 
 /// While the seed says "choose" only the first-start choice is taken (no
@@ -432,6 +460,24 @@ mod tests {
         assert!(choice_args("plan", &json!({})).is_err());
         assert!(choice_args("plan", &json!({"system": "sda", "keep_running": true})).is_err());
         assert!(choice_args("plan", &json!({"system": "sda", "data": "sdb"})).is_err());
+    }
+
+    #[test]
+    fn keeping_the_stick_never_writes_over_a_seed_or_an_archive() {
+        assert!(keep_rule(true, false).is_ok());
+        assert!(keep_rule(false, true).is_ok());
+        assert_eq!(keep_rule(true, true).unwrap_err().key, "install.chosen");
+    }
+
+    #[test]
+    fn the_first_start_erases_only_after_the_password() {
+        let first = json!({"first_start": true});
+        assert_eq!(
+            password_first(&first, true).unwrap_err().key,
+            "install.password_first"
+        );
+        assert!(password_first(&first, false).is_ok());
+        assert!(password_first(&json!({"system": "sda"}), true).is_ok());
     }
 
     #[test]
