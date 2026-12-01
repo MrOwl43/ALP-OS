@@ -125,6 +125,16 @@ if [[ $mdns == "$expected_mdns" ]]; then
 else
     bad "firewall: the mDNS/IGMP rules differ from the reviewed three (ADR 0031): ${mdns:-none}"
 fi
+# Remote access (ADR 0033 §6, §9): the tunnel door is local only, and the
+# tunnel's UDP port is open from the home network only, nothing broader.
+tunnel=$(grep -E '8415' <<<"$active" || true)
+# shellcheck disable=SC2016  # $LAN4/$LAN6 are nft's variables, compared literally
+expected_tunnel='udp dport 8415 ip saddr $LAN4 accept
+udp dport 8415 ip6 saddr $LAN6 accept'
+check "firewall: the tunnel's UDP 8415 only from private ranges" "firewall: tunnel rules differ from the reviewed two: ${tunnel:-none}" \
+    is "$tunnel" "$expected_tunnel"
+check "firewall: the tunnel door 8414 is local only" "firewall: 8414 is not in LOCAL_ONLY_TCP" \
+    grep -qE '^define LOCAL_ONLY_TCP = \{.* 8414 \}' <<<"$active"
 check "firewall: input policy drop" "firewall: policy drop missing" \
     grep -qx 'type filter hook input priority filter; policy drop;' <<<"$active"
 

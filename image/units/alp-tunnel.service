@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Remote access (ADR 0033, feature `tunnel`): "Reach my archive away from
+# home". alp-tunnel accepts iroh connections from approved phones only and
+# forwards their streams to the tunnel door (nginx on 127.0.0.1:8414, which
+# always demands a paired phone's certificate). As the user alp-tunnel with
+# no rights; it can read only /run/alp/tunnel (written by alpd) and write
+# only its status.
+#
+# Only alpd starts it (the switch in Settings > Phones, on only while the
+# index is open), never at boot (no [Install]). Reload (SIGHUP): re-read the
+# approved list and close the tunnels of removed phones.
+[Unit]
+Description=ALPArchive remote access (started by alpd)
+After=network-online.target nftables.service nginx.service alpd.service
+Wants=network-online.target
+# A new alpd decides again (its watcher starts it when the switch is on).
+PartOf=alpd.service
+
+[Service]
+Type=simple
+# ALP_TUNNEL_RELAY: the relay's https address (alpd, 0640 root:alp-tunnel).
+EnvironmentFile=/run/alp/tunnel/env
+ExecStart=/usr/bin/alp-tunnel
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=10s
+
+User=alp-tunnel
+Group=alp-tunnel
+SupplementaryGroups=
+RuntimeDirectory=alp-tunnel
+RuntimeDirectoryMode=0750
+WorkingDirectory=/
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+UMask=0077
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallArchitectures=native
+# QUIC over UDP, TCP to the relay and to the tunnel door; AF_NETLINK: iroh
+# watches the network's links and addresses (netwatch), which needs no
+# rights to read.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# The one UDP port nftables opens to the home network (ADR 0033 §9); no TCP
+# listener at all. systemd never filters port 0 (outgoing sockets).
+SocketBindAllow=udp:8415
+SocketBindDeny=any
+# /run holds alpd's state and secrets: only its own files and the journal.
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/alp/tunnel
+BindPaths=/run/alp-tunnel /run/systemd/journal/dev-log
+# The stick's state, the index (keys, the register), the archive, Immich.
+InaccessiblePaths=-/var/lib -/var/log -/var/cache -/var/spool -/var/mail -/var/home -/srv -/mnt -/media -/boot -/efi
+
+MemoryMax=256M
+TasksMax=64

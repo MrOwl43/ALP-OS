@@ -56,6 +56,28 @@ jobs:
       - run: cargo deny check
       - run: cargo audit
 
+  # Remote access (ADR 0033): the tunnel's own workspace and lockfile.
+  tunnel:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: tunnel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup show
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-deny@0.20.2,cargo-audit@0.22.2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo deny check
+      - run: cargo audit
+      # The image's static build (ADR 0007); musl-tools for ring's C parts.
+      - run: sudo apt-get install -y --no-install-recommends musl-tools
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p alp-tunnel
+      - run: file target/x86_64-unknown-linux-musl/release/alp-tunnel | grep -q 'statically linked'
+
   shell:
     runs-on: ubuntu-24.04
     steps:

@@ -67,6 +67,11 @@ _stage:
     rm -rf target/alp-image-tree
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpctl target/alp-image-tree/usr/bin/alpctl
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpd target/alp-image-tree/usr/bin/alpd
+    # Remote access (ADR 0033): alp-tunnel from its own workspace (tunnel/,
+    # own lockfile), static like alpd; never linked into alpd.
+    cd tunnel && CARGO_PROFILE_RELEASE_STRIP=symbols RUSTFLAGS="--remap-path-prefix={{justfile_directory()}}=/alp-os --remap-path-prefix=$HOME/.cargo=/cargo" \
+        ../tests/lib/locks.sh cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p alp-tunnel
+    install -D -m 0755 tunnel/target/x86_64-unknown-linux-musl/release/alp-tunnel target/alp-image-tree/usr/bin/alp-tunnel
     # Build number for About (owner, 2026-10-30): the commit and its date (not
     # the build time, so two builds of one commit stay identical).
     mkdir -p target/alp-image-tree/usr/lib/alp
@@ -168,6 +173,14 @@ test-e2e image=(out / "alp-os.raw"):
 
 # Live UI (docs/plans/live-ui-0.2.4.md): syntax, texts, and T-UI-SMOKE over the
 # mock API in headless Chromium (needs the playwright package; CI job "ui").
+# Remote access (ADR 0033): the tunnel's own workspace (tunnel/): format,
+# lint, tests, licences and advisories (cargo-deny reads tunnel/deny.toml).
+tunnel-check:
+    cd tunnel && cargo fmt --all --check
+    cd tunnel && ../tests/lib/locks.sh cargo cargo clippy --workspace --all-targets --locked -- -D warnings
+    cd tunnel && ../tests/lib/locks.sh cargo cargo test --workspace --locked
+    cd tunnel && cargo deny check
+
 check-ui:
     for f in ui/live/*.js; do node --check "$f"; done
     python3 -I tests/ui/check-i18n.py
