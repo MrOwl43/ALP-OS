@@ -42,14 +42,14 @@ mtype -i "$esp" ::/loader/loader.conf | tr -d '\r' | grep -v '^default[[:space:]
 printf 'default %s\n' "$entry" >>"$work/loader.conf"
 mcopy -o -i "$esp" "$work/loader.conf" ::/loader/loader.conf
 
-# Run on the host once alp-healthy.target is reached: the kernel's own
-# lines about its command line and where the initrd is (serial console).
-# shellcheck disable=SC2329,SC2153  # runs as ALP_HOST_HOOK (exported); run-vm.sh sets ALP_SERIAL_LOG
-kernel_lines() { grep -a -E 'Command line:|RAMDISK:' "$ALP_SERIAL_LOG" | tr -d '\r'; }
-export -f kernel_lines
+# Read in the guest once alp-healthy.target is reached: the command line
+# the kernel got and where it put the initrd. (The serial log does not
+# carry the kernel's notices: run-vm.sh keeps them off the console.)
+probe='/bin/sh -c "echo CMDLINE: $(cat /proc/cmdline)"
+/bin/sh -c "dmesg | grep -m1 RAMDISK:"'
 status=0
 out=$(ALP_CPU=${ALP_CPU:-SandyBridge} ALP_DISK_BUS=${ALP_DISK_BUS:-virtio} ALP_RAM=${ALP_RAM:-6G} \
-    ALP_HOST_HOOK=kernel_lines \
+    ALP_PROBE=$probe \
     "$here/run-vm.sh" "$work/disk.raw" "$timeout_s" 2>&1) || status=$?
 if (( status != 0 )); then
     tail -60 <<<"$out" | tr -d '\r' >&2
@@ -57,13 +57,13 @@ if (( status != 0 )); then
     echo "FAIL: T-BOOT-05 (older-Macs entry did not reach alp-healthy.target)" >&2
     exit 1
 fi
-grep -E '^TIMING:|Command line:|RAMDISK:' <<<"$out" || true
+grep -E '^TIMING:|CMDLINE:|roothash=|RAMDISK:' <<<"$out" || true
 
 check() { # description, command...
     local what=$1; shift
     if "$@"; then echo "  ok: $what"; else echo "  FAIL: $what" >&2; status=1; fi
 }
-cmdline=$(grep -m1 -E 'Command line:' <<<"$out" || true)
+cmdline=$(grep -m1 -oE 'CMDLINE: .*' <<<"$out" | tr -d '\r' || true)
 # shellcheck disable=SC2329  # called through check
 has_word() { [[ " $cmdline " == *" $1 "* ]]; }
 check "started by the older-Macs entry ($initrd_word on the command line)" has_word "$initrd_word"
