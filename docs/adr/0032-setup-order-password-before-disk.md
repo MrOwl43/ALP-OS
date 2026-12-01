@@ -94,6 +94,14 @@ yet (contract rule 3 describes one; see Consequences).
   the old install path.
 - The installer CLI still accepts `--data`/`--reopen` at install time
   (old seeds, T-SCREEN-02, T-IMMICH-03); the screen no longer sends them.
+- Review round (2026-12-01) fixes: keep-running refuses to write over
+  any seed (readable or not) or an archive, in alpd and the installer
+  (fail closed); alpd takes `install/start` at the first start only after
+  `password/setup` (the plan may be shown before); a photos disk that was
+  partitioned but never made into an archive (power cut) is offered
+  again with the strong warning; an install leaving the photos for later
+  is refused before erasing when the system disk has no room for photos
+  and no other disk is connected for them.
 - Contract rule 3 says first boot writes `LedgerEvent::FirstBoot` and
   `OperationConfirmed` before the pool; the code never did (no ledger on
   the system yet; `seed_check` uses sequence 0). Unchanged here; reported
