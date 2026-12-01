@@ -134,12 +134,15 @@ test-vm-update:
 # onto a virtual disk next to a fake Windows disk that must stay untouched;
 # T-INST-04: no encryption (Btrfs without LUKS, opened again on a new disk);
 # T-BOOT-04: an older laptop's processor (SandyBridge);
-# T-BOOT-05: the same through the "older Macs" boot entry (ADR 0030).
+# T-BOOT-05: the same through the "older Macs" boot entry (ADR 0030);
+# T-SCREEN-02: Photos and Terminal three times each never take the screen
+# down, and the text screen brings it back with s and Enter.
 test-vm-installed:
     tests/vm/t-core.sh {{image}}
     tests/vm/t-boot-04.sh {{image}}
     tests/vm/t-boot-05.sh {{image}}
     tests/vm/t-screen-01.sh {{image}}
+    tests/vm/t-screen-02.sh {{image}}
     tests/vm/t-inst-01.sh {{image}}
     tests/vm/t-inst-02.sh {{image}}
     tests/vm/t-inst-04.sh {{image}}
