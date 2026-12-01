@@ -2489,7 +2489,7 @@ impl Live {
             "archive": self.archive_state(),
             // Installed system (ADR 0028): "waiting" until the first start
             // made the pool from the installer's choices, then "made".
-            "pool": if pool::record().is_some() { "made" } else if pool::seed_reopen() { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
+            "pool": if pool::record().is_some() { "made" } else if pool::seed_choose() { "choose" } else if pool::seed_reopen() { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
             "immich": if *lock(&self.paused) {
                 json!({"state": "paused", "error": fail_json(&Fail::new("space.full",
                     "There is no room left, so new photos are not saved for now. Make room or use a bigger disk."))})
@@ -2807,6 +2807,14 @@ impl Live {
             return Err(Fail::new(
                 "archive.no_pool_plan",
                 "There is no disk plan from the installation to set up.",
+            ));
+        }
+        // ADR 0032: the disks are chosen on the screen first
+        // (`install/start` with `first_start`), then this makes the pool.
+        if pool::seed_choose() {
+            return Err(Fail::new(
+                "archive.choose_disks",
+                "Choose the disks for your photos first.",
             ));
         }
         if pool::seed_reopen() {
