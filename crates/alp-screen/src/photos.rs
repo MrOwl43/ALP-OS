@@ -125,6 +125,11 @@ impl PhotosUi {
         drop(old);
     }
 
+    /// A gallery window is running (VM test diagnostics).
+    pub fn running(&self) -> bool {
+        self.child.borrow().is_some()
+    }
+
     /// The person used the gallery window since the last look.
     pub fn take_touched(&self) -> bool {
         self.child

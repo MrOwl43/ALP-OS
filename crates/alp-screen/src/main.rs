@@ -940,7 +940,8 @@ fn test_press(ui: &Rc<Ui>) {
         return;
     };
     let _ = std::fs::remove_file(&path);
-    match parse_test_press(&text) {
+    let press = parse_test_press(&text);
+    match press.clone() {
         Some(TestPress::SignIn(pw)) => {
             ui.lock.password.set_text(&pw);
             ui.lock.sign_in.emit_clicked();
@@ -948,8 +949,33 @@ fn test_press(ui: &Rc<Ui>) {
         Some(TestPress::Photos) => ui.home.photos_btn.emit_clicked(),
         Some(TestPress::Home) => ui.bar.home.emit_clicked(),
         Some(TestPress::Terminal(pw)) => ui.set.adv.open_terminal_with(pw),
+        Some(TestPress::Status) => {}
         None => eprintln!("alp-screen: test press not understood"),
     }
+    // What the screen shows now, for the test to print (never a password).
+    let word = match press {
+        Some(TestPress::SignIn(_)) => "signin",
+        Some(TestPress::Photos) => "photos",
+        Some(TestPress::Home) => "home",
+        Some(TestPress::Terminal(_)) => "terminal",
+        Some(TestPress::Status) => "status",
+        None => "unknown",
+    };
+    let status = format!(
+        "press={word} page={} open={} setup={} gallery-url={} photos-button={} gallery-window={} terminal-window={} terminal-answer={}\n",
+        ui.stack.visible_child_name().unwrap_or_default(),
+        ui.open.get(),
+        ui.in_setup.get(),
+        ui.gallery_url.borrow().is_some(),
+        ui.home.photos_btn.is_visible(),
+        ui.gallery.running(),
+        ui.set.adv.terminal_running(),
+        ui.set.adv.last_terminal_answer(),
+    );
+    let _ = std::fs::write(
+        alp_screen::webview::test_status_path(std::path::Path::new(&path)),
+        status,
+    );
     eprintln!("alp-screen: test press done");
 }
 

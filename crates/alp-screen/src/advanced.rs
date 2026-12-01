@@ -65,6 +65,7 @@ pub struct AdvancedUi {
     files: Rc<FilesUi>,
     reset: RefCell<Option<Rc<ResetRun>>>,
     term: RefCell<Option<Rc<Term>>>,
+    term_answer: RefCell<String>,
 }
 
 fn esc(s: &str) -> String {
@@ -161,6 +162,7 @@ impl AdvancedUi {
             files,
             reset: RefCell::new(None),
             term: RefCell::new(None),
+            term_answer: RefCell::new("none".into()),
         });
         {
             let m = me.clone();
@@ -273,6 +275,17 @@ impl AdvancedUi {
         );
     }
 
+    /// A Terminal window is running (VM test diagnostics).
+    pub fn terminal_running(&self) -> bool {
+        self.term.borrow().is_some()
+    }
+
+    /// alpd's last answer to a Terminal start, in a word or an error key
+    /// (VM test diagnostics; never the address, which is the secret).
+    pub fn last_terminal_answer(&self) -> String {
+        self.term_answer.borrow().clone()
+    }
+
     /// The person used the Terminal window since the last look.
     pub fn take_touched(&self) -> bool {
         self.term
@@ -282,6 +295,11 @@ impl AdvancedUi {
     }
 
     fn terminal_answer(self: &Rc<Self>, r: Result<Value, alp_screen::api::ApiError>) {
+        *self.term_answer.borrow_mut() = match &r {
+            Ok(v) if v["url"].as_str().is_some_and(set::terminal_url_ok) => "ok".into(),
+            Ok(_) => "url-bad".into(),
+            Err(e) => format!("error:{}", e.key),
+        };
         let ctx = &self.ctx;
         let back = {
             let c = ctx.clone();
