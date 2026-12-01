@@ -214,29 +214,21 @@ impl ArchiveDisk {
 }
 
 /// The scale choices, like the usual desktop Display settings (owner,
-/// 0.2.87): Automatic first, then every step alpd accepts.
-pub const SCALE_STEPS: [Option<f64>; 6] = [
-    None,
-    Some(1.0),
-    Some(1.25),
-    Some(1.5),
-    Some(1.75),
-    Some(2.0),
-];
+/// 0.2.87), every step alpd accepts.
+/// No "Automatic" (owner, 2026-12-01): every screen starts at 100%.
+pub const SCALE_STEPS: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 /// The lock screen's items the person can hide.
 pub const LOCK_ITEMS: [&str; 4] = ["phones", "network", "space", "backup"];
 /// The idle lock choices, in seconds ("never" is not offered).
 pub const IDLE_CHOICES: [u64; 4] = [60, 300, 900, 1800];
 
 /// The choice shown for the saved scale (`null` = automatic).
+/// The list entry for a chosen scale; none chosen is 100%.
 pub fn scale_index(scale: Option<f64>) -> usize {
+    let want = scale.unwrap_or(1.0);
     SCALE_STEPS
         .iter()
-        .position(|s| match (s, scale) {
-            (None, None) => true,
-            (Some(a), Some(b)) => (a - b).abs() < 0.001,
-            _ => false,
-        })
+        .position(|s| (s - want).abs() < 0.001)
         .unwrap_or(0)
 }
 
@@ -1138,15 +1130,17 @@ mod tests {
 
     #[test]
     fn scale_steps_map_both_ways() {
+        // Nothing chosen yet: 100% (owner, 2026-12-01).
         assert_eq!(scale_index(None), 0);
-        assert_eq!(scale_index(Some(1.0)), 1);
-        assert_eq!(scale_index(Some(1.25)), 2);
-        assert_eq!(scale_index(Some(1.75)), 4);
-        // Unknown: shown as Automatic.
+        assert_eq!(scale_index(Some(1.0)), 0);
+        assert_eq!(scale_index(Some(1.25)), 1);
+        assert_eq!(scale_index(Some(1.75)), 3);
+        // Unknown: shown as 100%.
         assert_eq!(scale_index(Some(1.1)), 0);
         for s in SCALE_STEPS {
-            assert_eq!(SCALE_STEPS[scale_index(s)], s);
+            assert_eq!(SCALE_STEPS[scale_index(Some(s))], s);
         }
+        assert_eq!(SCALE_STEPS[scale_index(None)], 1.0);
     }
 
     #[test]
