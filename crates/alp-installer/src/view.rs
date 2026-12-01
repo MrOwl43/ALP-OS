@@ -102,18 +102,24 @@ pub fn plan(p: &InstallPlan) -> Value {
         // Old archive disks opened again with the recovery words at the
         // first start; never erased.
         "reopen": p.choice.reopen_disks,
-        "pool": {
-            "members": p.pool.members,
-            "data_profile": profile(p.pool.data_profile),
-            "metadata_profile": profile(p.pool.metadata_profile),
-            "usable_bytes": p.pool.usable_bytes,
-            "usable": size_text(p.pool.usable_bytes),
-            "protection": match p.pool.protection {
+        // "choose": the photos disks are chosen at the first start, after
+        // the password (ADR 0032); "pool" is then null.
+        "archive": if p.pool.is_some() { "now" } else { "choose" },
+        // The disk ALPArchive runs from keeps the photos ("this disk", first
+        // start only).
+        "this_disk": p.steps.iter().any(|s| matches!(s, crate::plan::Step::UseSystemData { .. })),
+        "pool": p.pool.as_ref().map(|pool| json!({
+            "members": pool.members,
+            "data_profile": profile(pool.data_profile),
+            "metadata_profile": profile(pool.metadata_profile),
+            "usable_bytes": pool.usable_bytes,
+            "usable": size_text(pool.usable_bytes),
+            "protection": match pool.protection {
                 alp_hw::Protection::None => "none",
                 alp_hw::Protection::BitRotOnly => "bit_rot_only",
                 alp_hw::Protection::DiskFailure => "disk_failure",
             },
-        },
+        })),
     })
 }
 
@@ -206,6 +212,7 @@ mod tests {
                 data_disks: vec!["sdb".into(), "sde".into()],
                 profile: ProfileChoice::Auto,
                 reopen_disks: Vec::new(),
+                archive_later: false,
             },
         )
         .unwrap();
@@ -220,6 +227,29 @@ mod tests {
         assert_eq!(v["strong_warning"], true);
         assert_eq!(v["pool"]["data_profile"], "raid1");
         assert_eq!(v["pool"]["protection"], "disk_failure");
+        assert_eq!(v["archive"], "now");
+        assert_eq!(v["this_disk"], false);
+    }
+
+    #[test]
+    fn a_plan_can_leave_the_photos_disks_for_later() {
+        let p = crate::plan::plan(
+            &home(),
+            &Choice {
+                path: StartPath::InstallTo {
+                    system_disk: "sda".into(),
+                },
+                data_disks: Vec::new(),
+                profile: ProfileChoice::Auto,
+                reopen_disks: Vec::new(),
+                archive_later: true,
+            },
+        )
+        .unwrap();
+        let v = plan(&p);
+        assert_eq!(v["archive"], "choose");
+        assert_eq!(v["pool"], Value::Null);
+        assert_eq!(v["erases"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -232,6 +262,7 @@ mod tests {
             data_disks: vec!["sdb".into(), "sde".into()],
             profile: ProfileChoice::Auto,
             reopen_disks: Vec::new(),
+            archive_later: false,
         };
         let p = crate::plan::plan(&home(), &choice).unwrap();
         let ids: Vec<Identity> = ["sda", "sdb", "sde"]

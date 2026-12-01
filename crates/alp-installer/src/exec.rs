@@ -522,7 +522,61 @@ pub fn execute(
                 }
                 parts.push((disk.clone(), got));
             }
+            Step::UseSystemData { disk, partition } => {
+                // Nothing is written: the running disk's own empty
+                // alp-data partition goes into the seed (ADR 0032). Only
+                // that partition is kept, so nothing else on this disk is
+                // ever named again (the ESP relabel below skips it).
+                let dev = format!("/dev/{disk}");
+                let out = x.run(
+                    CODE_SEED,
+                    "lsblk",
+                    &owned(&["--json", "--output", "NAME,PARTUUID,PARTLABEL", &dev]),
+                    None,
+                )?;
+                let got = parse_partitions(&out).map_err(|e| x.fail(CODE_SEED, e))?;
+                let mine: Vec<NewPartition> =
+                    got.into_iter().filter(|p| p.name == *partition).collect();
+                match mine.as_slice() {
+                    [p] if p.label == "alp-data" && !p.partuuid.is_empty() => {}
+                    _ => {
+                        return Err(x.fail(
+                            CODE_SEED,
+                            format!("{partition} on {dev} is not its alp-data partition"),
+                        ));
+                    }
+                }
+                parts.push((disk.clone(), mine));
+            }
             Step::WriteSeed {
+                choose: true,
+                state_disk,
+                ..
+            } => {
+                x.say(
+                    "install.seed",
+                    "Saving your choices for the first start…".into(),
+                );
+                // Only "the archive is chosen at the first start"; no
+                // disk, no plan (ADR 0032). Always a new alp-state.
+                let text = seed::to_toml(&FirstbootSeed::choose(
+                    cfg.installer_version.clone(),
+                    cfg.profile.clone(),
+                    "standard".into(),
+                    cfg.confirmed_at.clone(),
+                ));
+                let Some(uuid) = part_of_new(&parts, state_disk, "alp-state")
+                    .filter(|_| plan.erases.iter().any(|e| e.disk == *state_disk))
+                else {
+                    return Err(x.fail(
+                        CODE_SEED,
+                        format!("no new alp-state partition on {state_disk}"),
+                    ));
+                };
+                write_seed_new_state(&mut x, &uuid, &text)?;
+            }
+            Step::WriteSeed {
+                choose: false,
                 state_disk,
                 members,
                 data_profile,
@@ -533,13 +587,10 @@ pub fn execute(
                     "install.seed",
                     "Saving your choices for the first start…".into(),
                 );
-                let part_of = |disk: &str, label: &str| {
-                    parts
-                        .iter()
-                        .find(|(d, _)| d == disk)
-                        .and_then(|(_, p)| p.iter().find(|p| p.label == label))
-                        .map(|p| p.partuuid.clone())
+                let Some(sketch) = plan.pool.as_ref() else {
+                    return Err(x.fail(CODE_SEED, "no pool in the plan".into()));
                 };
+                let part_of = |disk: &str, label: &str| part_of_new(&parts, disk, label);
                 let mut seed_members = Vec::new();
                 let mut pool_members = Vec::new();
                 for m in members {
@@ -562,8 +613,8 @@ pub fn execute(
                     members: pool_members,
                     data_profile: *data_profile,
                     metadata_profile: *metadata_profile,
-                    usable_bytes: plan.pool.usable_bytes,
-                    protection: plan.pool.protection,
+                    usable_bytes: sketch.usable_bytes,
+                    protection: sketch.protection,
                 };
                 let text = seed::to_toml(&FirstbootSeed {
                     format_version: SEED_FORMAT_VERSION,
@@ -578,6 +629,7 @@ pub fn execute(
                     confirmed_at: cfg.confirmed_at.clone(),
                     plan_digest: digester.digest(&pool),
                     reopen: *reopen,
+                    choose_archive: false,
                 });
                 if plan.erases.iter().any(|e| e.disk == *state_disk) {
                     let Some(uuid) = part_of(state_disk, "alp-state") else {
@@ -587,15 +639,23 @@ pub fn execute(
                     };
                     write_seed_new_state(&mut x, &uuid, &text)?;
                 } else {
+                    // The running alp-state (keep-running, first start):
+                    // written beside the file and renamed over it, so a
+                    // power cut leaves the old seed or the new one, never
+                    // half of one (the first start's "choose" seed is
+                    // replaced here).
                     let root = std::path::Path::new(&cfg.running_state_root);
                     let file = alp_core::state::paths_under(root, root, root).firstboot_seed;
                     let file = file.to_string_lossy().into_owned();
+                    let tmp = format!("{file}.new");
                     x.run(
                         CODE_SEED,
                         "install",
-                        &owned(&["-m", "0600", "/dev/stdin", &file]),
+                        &owned(&["-m", "0600", "/dev/stdin", &tmp]),
                         Some(text.as_bytes()),
                     )?;
+                    x.run(CODE_SEED, "sync", &owned(&["-f", &tmp]), None)?;
+                    x.run(CODE_SEED, "mv", &owned(&["-f", "-T", &tmp, &file]), None)?;
                     x.run(CODE_SEED, "sync", &owned(&["-f", &file]), None)?;
                 }
             }
@@ -620,6 +680,16 @@ pub fn execute(
     x.step = plan.steps.len();
     x.say("install.done", "ALP-OS is installed.".into());
     Ok(())
+}
+
+/// The partition UUID of the partition labelled `label` that a step found
+/// or made on `disk`.
+fn part_of_new(parts: &[(String, Vec<NewPartition>)], disk: &str, label: &str) -> Option<String> {
+    parts
+        .iter()
+        .find(|(d, _)| d == disk)
+        .and_then(|(_, p)| p.iter().find(|p| p.label == label))
+        .map(|p| p.partuuid.clone())
 }
 
 /// GPT type of the ESP.
@@ -1005,6 +1075,7 @@ mod tests {
                 data_disks: data.iter().map(|s| s.to_string()).collect(),
                 profile: ProfileChoice::Auto,
                 reopen_disks: Vec::new(),
+                archive_later: false,
             },
         )
         .unwrap()
@@ -1162,6 +1233,7 @@ mod tests {
                 data_disks: vec!["sdd".into()],
                 profile: ProfileChoice::Auto,
                 reopen_disks: Vec::new(),
+                archive_later: false,
             },
         )
         .unwrap();
@@ -1176,12 +1248,149 @@ mod tests {
                 "udevadm",
                 "lsblk",
                 "install",
+                "sync",
+                "mv",
                 "sync"
             ]
         );
         assert_eq!(m.calls[2].1.last().unwrap(), "/dev/sdd");
-        assert_eq!(m.calls[5].1[3], "/var/lib/alp/firstboot-seed.toml");
+        // Written beside the seed and renamed over it: never half a seed.
+        assert_eq!(m.calls[5].1[3], "/var/lib/alp/firstboot-seed.toml.new");
+        assert_eq!(
+            m.calls[7].1,
+            [
+                "-f",
+                "-T",
+                "/var/lib/alp/firstboot-seed.toml.new",
+                "/var/lib/alp/firstboot-seed.toml"
+            ]
+        );
         assert!(device_args(&m).iter().all(|a| !a.contains("sdc")));
+    }
+
+    /// The seed text a run wrote (the stdin of its `install` call).
+    fn seed_written(m: &Mock) -> FirstbootSeed {
+        let text = m
+            .calls
+            .iter()
+            .find_map(|(p, _, stdin)| stdin.clone().filter(|_| p == "install"))
+            .expect("a seed was written");
+        FirstbootSeed::from_toml(&text).unwrap()
+    }
+
+    #[test]
+    fn an_install_for_later_writes_a_choose_seed_on_the_new_state() {
+        let mut c = Choice {
+            path: StartPath::InstallTo {
+                system_disk: "sda".into(),
+            },
+            data_disks: Vec::new(),
+            profile: ProfileChoice::Auto,
+            reopen_disks: Vec::new(),
+            archive_later: true,
+        };
+        let p = plan(&home(), &c).unwrap();
+        let mut m = mock();
+        run_it(&p, &mut m, &TestDigest(true)).0.unwrap();
+        let seed = seed_written(&m);
+        assert!(seed.choose_archive && seed.members.is_empty());
+        // Only the system disk was named; the seed went to its new state.
+        assert!(
+            device_args(&m)
+                .iter()
+                .all(|a| !a.contains("sdd") && !a.contains("sde"))
+        );
+        assert!(programs(&m).contains(&"mount".to_string()));
+        c.archive_later = false;
+        assert_ne!(plan(&home(), &c).unwrap(), p);
+    }
+
+    /// The installed system started from `sdc`: its alp-state is mounted
+    /// and it has its own empty alp-data partition `sdc8`.
+    fn installed_mock() -> (Vec<Assessed>, Mock) {
+        let mut v: Value = serde_json::from_str(HOME).unwrap();
+        for d in v["blockdevices"].as_array_mut().unwrap() {
+            if d["name"] == "sdc" {
+                d["children"].as_array_mut().unwrap().push(serde_json::json!({
+                    "name": "sdc8", "path": "/dev/sdc8", "type": "part",
+                    "size": 20_000_000_000u64, "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+                    "partlabel": "alp-data", "fstype": null, "label": null,
+                    "mountpoints": [null]
+                }));
+            }
+        }
+        let list = v.to_string();
+        let found = discover(
+            &list,
+            &Context {
+                boot_disk: Some("sdc"),
+                limits: limits(),
+            },
+        )
+        .unwrap();
+        let mut m = mock();
+        m.list = list;
+        m.layout
+            .push(("sdc".into(), [SYSTEM, &["alp-data"]].concat()));
+        (found, m)
+    }
+
+    fn first_start(data: &[&str]) -> Choice {
+        Choice {
+            path: StartPath::FirstStart,
+            data_disks: data.iter().map(|s| s.to_string()).collect(),
+            profile: ProfileChoice::Auto,
+            reopen_disks: Vec::new(),
+            archive_later: false,
+        }
+    }
+
+    #[test]
+    fn first_start_on_this_disk_writes_nothing_but_the_seed() {
+        let (found, mut m) = installed_mock();
+        let p = plan(&found, &first_start(&[])).unwrap();
+        run_it(&p, &mut m, &TestDigest(true)).0.unwrap();
+        // Only reads, then the seed beside the old one and the rename.
+        assert_eq!(
+            programs(&m),
+            ["lsblk", "lsblk", "lsblk", "install", "sync", "mv", "sync"]
+        );
+        let seed = seed_written(&m);
+        assert!(!seed.choose_archive);
+        assert_eq!(seed.members.len(), 1);
+        assert_eq!(seed.members[0].by_id, "ata-DISK_sdc");
+        // sdc8: the 8th partition the mock reads back on sdc.
+        assert_eq!(
+            seed.members[0].partition_uuid,
+            serde_json::from_str::<Value>(&parts_json("sdc", &[SYSTEM, &["alp-data"]].concat()))
+                .unwrap()["blockdevices"][0]["children"][7]["partuuid"]
+        );
+        assert_eq!(seed.plan_digest, [1; 32]);
+    }
+
+    #[test]
+    fn first_start_erases_only_the_chosen_disks() {
+        let (found, mut m) = installed_mock();
+        let p = plan(&found, &first_start(&["sde"])).unwrap();
+        run_it(&p, &mut m, &TestDigest(true)).0.unwrap();
+        let repart: Vec<_> = m
+            .calls
+            .iter()
+            .filter(|(p, _, _)| p == "systemd-repart")
+            .map(|(_, a, _)| a.last().unwrap().clone())
+            .collect();
+        assert_eq!(repart, ["/dev/sde"]);
+        assert!(device_args(&m).iter().all(|a| !a.contains("sdc")));
+        let seed = seed_written(&m);
+        assert_eq!(seed.members.len(), 1);
+        assert_eq!(seed.members[0].by_id, "ata-DISK_sde");
+        // A wrong partition read back on this disk stops before the seed.
+        let (found, mut m) = installed_mock();
+        m.layout.retain(|(d, _)| d != "sdc");
+        let p = plan(&found, &first_start(&[])).unwrap();
+        let e = run_it(&p, &mut m, &TestDigest(true)).0.unwrap_err();
+        assert_eq!(e.code, CODE_SEED);
+        assert!(!programs(&m).contains(&"install".to_string()));
     }
 
     #[test]
