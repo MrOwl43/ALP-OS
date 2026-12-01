@@ -1,9 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Plan: reaching the archive away from home (alpha 0.2.7, one-week trial)
 
-Status: 2026-11-16. **Paused by the owner (2026-11-16)** after trial step 1 (two programs and our own relay on
-one machine). Nothing in the product yet. Open owner decisions are marked
-**DECISION**.
+Status: 2026-12-01. Resumed by the owner: product work started (T73,
+branch `claude/remote-access`). The product design below is now ADR 0033,
+which wins where they differ (one name `alparchive.local` and a local proxy
+in the app; tunnel door on 127.0.0.1:8414). Trial step 1 (2026-11-16) is
+done; step 2 (real phone, relay on the internet) waits for DECISION 1. Open
+owner decisions are marked **DECISION**.
 
 ## What the owner approved
 

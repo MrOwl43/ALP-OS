@@ -13,3 +13,32 @@ bootable USB image" / "The USB image boots into the kiosk session". Per ADR
 0006 the installer is the hybrid ISO and the USB image is ALP-OS Live. No
 work is blocked: streams follow ADR 0006. Please adjust those two sentences
 in the next spec edit.
+
+## 10. Licences for the tunnel's building blocks (remote access, ADR 0033)
+
+iroh, the tunnel library, uses a few small open source parts whose licences
+are not on today's allowed list (MIT, Apache-2.0, Unicode, CC0): ISC (the
+`ring` crypto library), BSD-3-Clause (the `curve25519-dalek` /
+`ed25519-dalek` signature libraries) and possibly CDLA-Permissive-2.0 (the
+list of web certificate authorities, `webpki-roots`). All are permissive and
+fit the project's AGPL licence; none adds duties beyond keeping the notice.
+
+- Option A (recommended): allow them for the tunnel program only
+  (`tunnel/deny.toml`, each with its reason). alpd's list stays as it is.
+- Option B: no remote access through iroh (the licences cannot be avoided
+  inside iroh).
+
+Work continues on Option A; nothing ships before the owner's OK.
+
+## 11. Where the relay runs (remote access, DECISION 1 of the plan)
+
+Away from home, phones that cannot reach the home directly go through a
+relay. It sees two internet addresses and encrypted packets, never a photo
+or a key. Needed only for the real-phone test (trial step 2) and later the
+product; development uses a relay in Docker and in CI.
+
+- Option A (recommended): one small cloud server of ours with a public
+  address and a name (a few dollars a month), running the open source
+  `iroh-relay`, allowing only ids we approve.
+- Option B: run the trial relay at home behind a forwarded port (free, but
+  tests a path real families would not have).
