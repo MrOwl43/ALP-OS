@@ -151,8 +151,22 @@ impl Record {
 }
 
 /// The installer left a seed: the first start still has to make the pool.
+/// Also true for a seed that leaves the disks to be chosen ([`seed_choose`]).
 pub fn seed_waiting() -> bool {
     Path::new(SEED).is_file() && record().is_none()
+}
+
+/// The installer left the archive disks to be chosen at the first start
+/// (seed `archive = "choose"`, ADR 0032): the person picks them on the
+/// screen after the password; the installer program prepares them and
+/// writes a seed with members over this one. An unreadable seed is not a
+/// "choose" seed (the pool step then shows the seed's error).
+pub fn seed_choose() -> bool {
+    seed_waiting()
+        && fs::read_to_string(SEED)
+            .ok()
+            .and_then(|t| FirstbootSeed::from_toml(&t).ok())
+            .is_some_and(|s| s.choose_archive)
 }
 
 pub fn record() -> Option<Record> {
@@ -340,6 +354,12 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     }
     let text = fs::read_to_string(SEED).map_err(|e| fail(format!("no first-boot seed: {e}")))?;
     let seed = FirstbootSeed::from_toml(&text).map_err(fail)?;
+    if seed.choose_archive {
+        // Nothing to make yet: the disks are chosen first (ADR 0032).
+        return Err(fail(
+            "choose the disks for your photos first; nothing was changed".into(),
+        ));
+    }
     if seed.reopen {
         return match seed_members(&text, &seed) {
             // An unencrypted archive opens without words: mounted as it is.
@@ -1025,6 +1045,7 @@ mod tests {
             confirmed_at: "2026-11-29T00:00:00Z".into(),
             plan_digest: [0; 32],
             reopen: true,
+            choose_archive: false,
         };
         let rec = adopted_record(&seed, "f00d".into(), "dup".into(), false);
         assert_eq!(rec.members, ["abcd-1"]);
