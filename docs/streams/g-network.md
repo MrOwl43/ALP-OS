@@ -1,6 +1,37 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream G — Network
 
+## Plan: stable address after a restart (0.2.87 field bug, ADR 0031)
+
+Bug: on the owner's laptop (installed 0.2.86, Wi-Fi) the home router gave
+the computer a different address after a restart; the phone app, paired
+with an address list, lost the server.
+
+Files:
+- `image/extra/usr/lib/systemd/network/80-alp-wired.network`,
+  `80-alp-wireless.network`: `[DHCPv4] ClientIdentifier=mac`,
+  `[DHCPv6] DUIDType=link-layer` (identity from the network card, not from
+  the per-boot machine ID).
+- `image/mkosi.conf.d/g-network.conf`: `avahi-daemon` (named by spec blocks
+  1, 7 and 9 for mDNS; version pinned by the image's `Snapshot=`).
+- `image/extra/etc/avahi/avahi-daemon.conf`: answers only for
+  `alparchive.local`, IPv4 only, publishes no services, no wide-area, no
+  reflector, no other mDNS stack.
+- `image/units/multi-user.target.wants/avahi-daemon.service`: started at boot.
+- `image/extra/etc/nftables.conf`: mDNS UDP 5353 to 224.0.0.251 from the
+  private IPv4 ranges; IGMP queries (so switches keep sending mDNS to us).
+- `image/extra/etc/systemd/resolved.conf.d/10-alp.conf`: comment only
+  (resolved keeps mDNS off; avahi is the one stack).
+- Tests: T-INST-01 parts 2 and 3 (two starts of the installed disk) get a
+  network card and check the DHCP client ID is the card's address and the
+  same both times, and that avahi answers for alparchive.local; T-LIVE-01
+  checks avahi and the firewall rule on the stick; `tests/ci/check-network.sh`
+  (in `just check`) checks the files without a VM.
+- Docs: ADR 0031, `docs/security/firewall-live.md`.
+No new crate, no Rust change, no contract change, no new screen.
+
+**Needs code-reviewer approval before merge (firewall change).**
+
 ## Status
 
 Minimal block 9 pieces for ALP-OS Live step 1 (done by the stream A
@@ -10,10 +41,16 @@ session, owner asked for Live network first):
 - `/etc/nftables.conf`: input policy drop; loopback, established, required
   ICMP/ICMPv6, DHCPv6 replies from the link. No services open yet.
 - T-LIVE-01 checks DHCP address and the drop policy.
+- 0.2.87: stable DHCP identity and `alparchive.local` by mDNS (ADR 0031).
 
 **Needs code-reviewer approval before merge (firewall is a sensitive area).**
 
-## Next
+## Open
 
-mDNS (avahi), HTTPS port when the UI arrives, local CA and TLS; Wi-Fi
-firmware is an owner decision (non-free firmware).
+- Two ALPArchive servers on one network: avahi renames the second one
+  (`alparchive-2.local`), which its own certificate does not name; its
+  phones fall back to the address list. A unique name per server under
+  `alparchive.local` (for example `<id>.alparchive.local`) would fit the
+  CA's existing name constraint; owner decision (ADR 0031).
+- The phone app (separate repo) must try `alparchive.local` too.
+- A fixed ("static") address setting would need a new screen: owner first.
