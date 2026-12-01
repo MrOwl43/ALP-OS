@@ -37,45 +37,12 @@ pub struct DisplayUi {
     quiet: Cell<bool>,
 }
 
-/// Sets the text and control size of the whole screen: the chosen step, or
-/// alpd's automatic choice for this screen, or 1.
+/// Sets the text and control size of the whole screen: the chosen step,
+/// else 100% (owner, 2026-12-01: always start at 100%; the person makes it
+/// bigger or smaller on the first screen or in Settings > Display).
 pub fn apply_scale(w: &Value) {
     let p = DisplayPrefs::from_state(w);
-    let scale = p.scale.or(auto_fit(p.auto_scale)).unwrap_or(1.0);
-    style::set_scale(scale);
-}
-
-/// The height in pixels of the first monitor (what the screen can use).
-fn monitor_height() -> Option<i32> {
-    let d = gtk4::gdk::Display::default()?;
-    let m = d
-        .monitors()
-        .item(0)?
-        .downcast::<gtk4::gdk::Monitor>()
-        .ok()?;
-    Some(m.geometry().height())
-}
-
-/// alpd's automatic size (about 96 dots per inch) is made smaller when it
-/// would leave less than 720 pixels of height to work in: a 14 inch
-/// full HD laptop gets 150% (a 1280 x 720 working area), not 175%. A size
-/// the owner chose is never changed.
-pub fn auto_fit(auto: Option<f64>) -> Option<f64> {
-    let auto = auto?;
-    Some(fit(auto, monitor_height()))
-}
-
-fn fit(auto: f64, height: Option<i32>) -> f64 {
-    match height {
-        Some(h) if h > 0 => auto
-            .min((f64::from(h) / 720.0 * 4.0).floor() / 4.0)
-            .max(1.0),
-        _ => auto,
-    }
-}
-
-fn pct(scale: Option<f64>, auto: Option<f64>) -> u32 {
-    (scale.or(auto_fit(auto)).unwrap_or(1.0) * 100.0).round() as u32
+    style::set_scale(p.scale.unwrap_or(1.0));
 }
 
 impl DisplayUi {
@@ -406,7 +373,7 @@ impl ScreenRows {
             last: RefCell::new(None),
             quiet: Cell::new(false),
         });
-        u.fill_scales(None);
+        u.fill_scales();
         {
             let v = u.clone();
             u.scale.connect_selected_notify(move |r| {
@@ -415,7 +382,13 @@ impl ScreenRows {
                 }
                 let want =
                     set::SCALE_STEPS[(r.selected() as usize).min(set::SCALE_STEPS.len() - 1)];
-                if v.last.borrow().as_ref().is_some_and(|l| l.scale == want) {
+                // None chosen yet reads as 100%: picking 100% then sends
+                // nothing.
+                if v.last
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|l| (l.scale.unwrap_or(1.0) - want).abs() < 0.001)
+                {
                     return;
                 }
                 let v2 = v.clone();
@@ -451,16 +424,11 @@ impl ScreenRows {
         self.note.say("bad", &self.ctx.err_text(e));
     }
 
-    /// "Automatic (150%)", "100%" … "200%".
-    fn fill_scales(&self, auto: Option<f64>) {
+    /// "100%" … "200%".
+    fn fill_scales(&self) {
         let list = gtk4::StringList::new(&[]);
-        for s in set::SCALE_STEPS {
-            list.append(&match s {
-                None => self
-                    .ctx
-                    .fill("disp.scale.auto", &[("n", &pct(None, auto).to_string())]),
-                Some(v) => format!("{}%", (v * 100.0).round() as u32),
-            });
+        for v in set::SCALE_STEPS {
+            list.append(&format!("{}%", (v * 100.0).round() as u32));
         }
         self.scale.set_model(Some(&list));
     }
@@ -470,12 +438,8 @@ impl ScreenRows {
         if self.last.borrow().as_ref() == Some(&p) {
             return;
         }
-        let auto_changed = self.last.borrow().as_ref().map(|l| l.auto_scale) != Some(p.auto_scale);
         *self.last.borrow_mut() = Some(p.clone());
         self.quiet.set(true);
-        if auto_changed {
-            self.fill_scales(p.auto_scale);
-        }
         self.scale.set_selected(set::scale_index(p.scale) as u32);
         self.quiet.set(false);
         if p.modes && !self.modes_asked.get() {
@@ -590,22 +554,5 @@ impl ScreenRows {
             glib::ControlFlow::Continue
         });
         d.present(Some(&self.res));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fit;
-
-    #[test]
-    fn the_automatic_size_leaves_room_to_work() {
-        // 14 inch full HD: alpd says 1.75, the working area would be 617 high.
-        assert_eq!(fit(1.75, Some(1080)), 1.5);
-        assert_eq!(fit(1.5, Some(1080)), 1.5);
-        // A small screen never goes below 100%.
-        assert_eq!(fit(1.5, Some(600)), 1.0);
-        // 4K keeps alpd's choice.
-        assert_eq!(fit(2.0, Some(2160)), 2.0);
-        assert_eq!(fit(1.25, None), 1.25);
     }
 }
