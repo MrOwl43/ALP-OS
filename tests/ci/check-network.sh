@@ -5,11 +5,14 @@
 #     client ID (ClientIdentifier=mac) and a link-layer DUID for DHCPv6, so
 #     the router sees the same client after every restart (the machine ID
 #     is new on every start of the read-only image);
-#   - avahi-daemon is in the image, started at boot, and its configuration
-#     answers only for alparchive.local over IPv4 and publishes nothing else;
+#   - avahi-daemon is in the image, started at boot (D-Bus alias, restart
+#     on failure), and its configuration answers only for alparchive.local
+#     over IPv4, publishes nothing else and has only reviewed settings;
+#   - the kernel command line takes the machine ID from the firmware;
 #   - systemd-resolved keeps mDNS off (one mDNS stack: avahi);
 #   - the firewall lets mDNS in only from the private IPv4 ranges (to the
-#     mDNS group, or responder to responder on 5353), and still parses (nft -c, in a throwaway network namespace
+#     mDNS group, or TTL-255 answers responder to responder on 5353), IGMP
+#     only as membership queries, and still parses (nft -c, in a throwaway network namespace
 #     when unshare and nft are available).
 #
 # Usage: tests/ci/check-network.sh [repo-root]
@@ -50,11 +53,28 @@ for f in "${files[@]}"; do
     [[ $(ini "$f" DHCPv4 Anonymize) != yes ]] || bad "$n: Anonymize=yes would hide the client ID"
 done
 
-check "avahi-daemon is in the image" "avahi-daemon missing from image/mkosi.conf.d/g-network.conf" \
-    grep -qE '^[[:space:]]+avahi-daemon[[:space:]]*$' "$root/image/mkosi.conf.d/g-network.conf"
+gconf=$root/image/mkosi.conf.d/g-network.conf
+# The package names listed under Packages= (comments and other keys skipped).
+packages=$(awk '
+    /^[[:space:]]*#/ { next }
+    /^\[/ { on = 0; next }
+    /^[A-Za-z]+=/ { on = ($0 ~ /^Packages=/); sub(/^[A-Za-z]+=/, "") }
+    on { for (i = 1; i <= NF; i++) print $i }' "$gconf")
+check "avahi-daemon is in the image" "avahi-daemon missing from Packages= in $gconf" \
+    grep -qx avahi-daemon <<<"$packages"
 want=$root/image/units/multi-user.target.wants/avahi-daemon.service
 check "avahi-daemon starts at boot" "avahi-daemon is not enabled ($want)" \
     is "$(readlink "$want" || true)" /usr/lib/systemd/system/avahi-daemon.service
+alias=$root/image/units/dbus-org.freedesktop.Avahi.service
+check "avahi's D-Bus name starts the service (alias)" "missing alias $alias -> avahi-daemon.service" \
+    is "$(readlink "$alias" || true)" avahi-daemon.service
+dropin=$root/image/units/avahi-daemon.service.d/50-alp.conf
+check "avahi restarts after a fault" "$dropin: Restart=on-failure expected" \
+    is "$(ini "$dropin" Service Restart 2>/dev/null || true)" on-failure
+# Same machine ID on every start (USB adapters without their own address).
+cmdline=$(awk '/^[[:space:]]*#/ { next } /^KernelCommandLine=/ { sub(/^KernelCommandLine=/, ""); print }' "$gconf")
+check "machine ID from the firmware's system UUID" "KernelCommandLine=systemd.machine_id=firmware missing in $gconf" \
+    grep -qw -- 'systemd.machine_id=firmware' <<<"$cmdline"
 
 if [[ -f $avahi ]]; then
     expect_avahi() { # section key value why
@@ -72,6 +92,12 @@ if [[ -f $avahi ]]; then
     expect_avahi publish publish-domain no "no browse domain"
     expect_avahi publish publish-aaaa-on-ipv4 no "IPv4 addresses only"
     expect_avahi reflector enable-reflector no "never repeat other networks' mDNS"
+    expect_avahi rlimits rlimit-core 0 "no core files"
+    expect_avahi rlimits rlimit-nproc 3 "the daemon and its helper only"
+    # Every key in the file must be one of the reviewed ones.
+    known=" host-name domain-name use-ipv4 use-ipv6 disallow-other-stacks ratelimit-interval-usec ratelimit-burst check-response-ttl enable-wide-area publish-addresses publish-hinfo publish-workstation publish-domain publish-aaaa-on-ipv4 publish-a-on-ipv6 publish-resolv-conf-dns-servers disable-user-service-publishing enable-reflector rlimit-core rlimit-nproc "
+    extra=$(grep -vE '^[[:space:]]*([#;[]|$)' "$avahi" | cut -d= -f1 | tr -d ' ' | while read -r k; do [[ $known == *" $k "* ]] || echo "$k"; done)
+    check "avahi: only reviewed settings" "avahi: settings not reviewed: $extra" is "$extra" ""
 else
     bad "missing $avahi"
 fi
@@ -85,20 +111,22 @@ fi
 check "systemd-resolved keeps mDNS off" "systemd-resolved must keep MulticastDNS=no (avahi answers)" \
     is "$(ini "$root/image/extra/etc/systemd/resolved.conf.d/10-alp.conf" Resolve MulticastDNS)" no
 
-# Active (uncommented) firewall lines about mDNS.
-mdns=$(grep -vE '^[[:space:]]*#' "$nft" | grep -E 'dport 5353' || true)
+# Active (uncommented) firewall lines, spaces squeezed, that name mDNS's
+# port, multicast or IGMP in any form: they must be exactly the reviewed
+# three (ADR 0031), nothing broader.
+active=$(sed -e 's/#.*//' -e 's/[[:space:]]\+/ /g' -e 's/^ //' -e 's/ $//' "$nft" | grep -v '^$')
+mdns=$(grep -iE '5353|igmp|224\.|ff02::fb|mdns' <<<"$active" || true)
 # shellcheck disable=SC2016  # $LAN4 is nft's variable, compared literally
-expected_mdns='        udp dport 5353 ip saddr $LAN4 ip daddr 224.0.0.251 accept
-        udp sport 5353 udp dport 5353 ip saddr $LAN4 fib daddr type local accept'
+expected_mdns='udp dport 5353 ip saddr $LAN4 ip daddr 224.0.0.251 accept
+udp sport 5353 udp dport 5353 ip saddr $LAN4 ip ttl 255 fib daddr type local accept
+ip daddr { 224.0.0.1, 224.0.0.251 } igmp type membership-query accept'
 if [[ $mdns == "$expected_mdns" ]]; then
-    ok "firewall: mDNS only from private IPv4 ranges (to the mDNS group, or 5353 to 5353 to this computer)"
+    ok "firewall: mDNS only from private IPv4 ranges (to the mDNS group, or TTL-255 answers 5353 to 5353), IGMP queries only"
 else
-    bad "firewall: the mDNS rules differ from the reviewed two (ADR 0031): ${mdns:-none}"
+    bad "firewall: the mDNS/IGMP rules differ from the reviewed three (ADR 0031): ${mdns:-none}"
 fi
-active=$(grep -vE '^[[:space:]]*#' "$nft")
-check "firewall: IGMP queries for the mDNS group are answered" "firewall: IGMP query rule missing" \
-    grep -qE '^[[:space:]]*ip protocol igmp ip daddr \{ 224\.0\.0\.1, 224\.0\.0\.251 \} accept' <<<"$active"
-check "firewall: input policy drop" "firewall: policy drop missing" grep -qE 'policy drop' <<<"$active"
+check "firewall: input policy drop" "firewall: policy drop missing" \
+    grep -qx 'type filter hook input priority filter; policy drop;' <<<"$active"
 
 if command -v nft >/dev/null && unshare -rn true 2>/dev/null; then
     if out=$(unshare -rn nft -c -f "$nft" 2>&1); then ok "firewall parses (nft -c)"; else bad "nft -c: $out"; fi
