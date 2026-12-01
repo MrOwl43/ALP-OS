@@ -30,6 +30,13 @@ pub struct TopBar {
     status: gtk4::Image,
     /// The (i) button: opens the messages (wired in main.rs).
     pub errors: gtk4::Button,
+    /// The network, backup disk and battery icons as buttons (owner,
+    /// 2026-12-01: what looks clickable must work): Settings > Network,
+    /// Backup Disk, Power (wired in main.rs). Only while signed in and
+    /// not in the first setup; else they are plain pictures.
+    pub net_btn: gtk4::Button,
+    pub disk_btn: gtk4::Button,
+    pub battery_btn: gtk4::Button,
     dot: gtk4::Box,
 }
 
@@ -104,11 +111,20 @@ impl TopBar {
         power.add_css_class("flat");
         style::name(&power, &texts.t("tray.power"));
         power.set_visible(false);
+        let stat_btn = |child: &gtk4::Widget| {
+            gtk4::Button::builder()
+                .css_classes(["flat", "stat-btn"])
+                .child(child)
+                .build()
+        };
+        let net_btn = stat_btn(net.upcast_ref());
+        let disk_btn = stat_btn(disk.upcast_ref());
+        let battery_btn = stat_btn(battery.upcast_ref());
         let end = gtk4::Box::builder().spacing(style::px(4)).build();
         for w in [
-            net.upcast_ref::<gtk4::Widget>(),
-            disk.upcast_ref(),
-            battery.upcast_ref(),
+            net_btn.upcast_ref::<gtk4::Widget>(),
+            disk_btn.upcast_ref(),
+            battery_btn.upcast_ref(),
             clock.upcast_ref(),
             errors.upcast_ref(),
             settings.upcast_ref(),
@@ -138,6 +154,9 @@ impl TopBar {
             clock,
             status,
             errors,
+            net_btn,
+            disk_btn,
+            battery_btn,
             dot,
         }
     }
@@ -172,6 +191,12 @@ impl TopBar {
         self.title.set_label(&name);
         self.tag.set_label(b.version.as_deref().unwrap_or_default());
         self.tag.set_visible(b.version.is_some() && !everyday);
+        // The status icons open their settings only when Settings can be
+        // opened (signed in, setup finished); else they only show.
+        for btn in [&self.net_btn, &self.disk_btn, &self.battery_btn] {
+            btn.set_can_target(signed_in);
+            btn.set_focusable(signed_in);
+        }
 
         // Network and the address phones use.
         let (icon, label) = match &b.net {
@@ -209,6 +234,8 @@ impl TopBar {
                 style::name(&self.net, &label);
             }
         }
+        self.net_btn
+            .set_tooltip_text(self.net.tooltip_text().as_deref());
 
         // Backup disk.
         match b.disk {
@@ -220,6 +247,7 @@ impl TopBar {
             }
             None => self.disk.set_visible(false),
         }
+        self.disk_btn.set_visible(self.disk.is_visible());
 
         // Battery.
         match b.battery {
@@ -258,6 +286,7 @@ impl TopBar {
             }
             None => self.battery.set_visible(false),
         }
+        self.battery_btn.set_visible(self.battery.is_visible());
 
         // Clock (the computer's local time).
         if let Ok(now) = crate::welcome::now()
