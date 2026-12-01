@@ -7,7 +7,10 @@
 //!   one-time address on the terminal's own local port. That address is
 //!   the session's only secret: it is held in this function's closure and
 //!   handed to the locked viewer, never kept in a field, a message or a
-//!   log. Leaving the page ends the session (alpd also ends it on lock and
+//!   log. The viewer is the web window process (`alp-screen --web
+//!   terminal`, webproc.rs; the address goes on its stdin): a WebKit fault
+//!   ends only that window, never the screen (field report 0.2.86).
+//!   Leaving the page ends the session (alpd also ends it on lock and
 //!   after a quiet time).
 //! - Reset: password, two warnings with a button, then the slide, then a
 //!   progress page that follows the `reset` job until setup starts again.
@@ -17,13 +20,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use alp_screen::set::{self, Account, ArchiveDisk};
+use alp_screen::webview::{Ended, Kind};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::{Value, json};
-use webkit6::prelude::*;
-use webkit6::{NetworkSession, PolicyDecisionType, WebView};
 use zeroize::Zeroizing;
 
 use crate::dialogs::{self, Confirm, Ctx, Danger};
@@ -35,9 +37,6 @@ use crate::style::{self, Tone};
 /// How long the password for Advanced holds.
 const GATE: Duration = Duration::from_secs(10 * 60);
 
-/// Quiet retries (one a second) while the terminal's server starts.
-const TERM_TRIES: u32 = 8;
-
 struct ResetRun {
     bar: gtk4::ProgressBar,
     line: gtk4::Label,
@@ -46,10 +45,9 @@ struct ResetRun {
     last: RefCell<String>,
 }
 
-/// An open terminal: the viewer and when it started.
+/// An open terminal: its window and when it started.
 struct Term {
-    view: WebView,
-    holder: gtk4::Box,
+    child: crate::webproc::WebChild,
     started: Instant,
     seen_on: Cell<bool>,
 }
@@ -260,13 +258,27 @@ impl AdvancedUi {
     fn start_terminal(self: &Rc<Self>) {
         let me = self.clone();
         dialogs::ask_password(&self.ctx, &self.page, "term.pw", move |pw| {
-            let secret = Zeroizing::new(pw.as_str().to_string());
-            let m = me.clone();
-            me.ctx.run(
-                move |c| c.post("live/terminal/start", &json!({"password": secret.as_str()})),
-                move |r| m.terminal_answer(r),
-            );
+            me.open_terminal_with(pw.as_str().to_string());
         });
+    }
+
+    /// Asks alpd for a terminal with this password (after the password
+    /// question; VM tests call it directly, main.rs `test_press`).
+    pub fn open_terminal_with(self: &Rc<Self>, pw: String) {
+        let secret = Zeroizing::new(pw);
+        let m = self.clone();
+        self.ctx.run(
+            move |c| c.post("live/terminal/start", &json!({"password": secret.as_str()})),
+            move |r| m.terminal_answer(r),
+        );
+    }
+
+    /// The person used the Terminal window since the last look.
+    pub fn take_touched(&self) -> bool {
+        self.term
+            .borrow()
+            .as_ref()
+            .is_some_and(|t| t.child.take_touched())
     }
 
     fn terminal_answer(self: &Rc<Self>, r: Result<Value, alp_screen::api::ApiError>) {
@@ -315,88 +327,43 @@ impl AdvancedUi {
         }
     }
 
-    /// The terminal in a locked viewer: only its own local address, no new
-    /// windows, no downloads, no developer tools.
+    /// The terminal in its own window (a locked viewer: only its own local
+    /// address, no new windows, no downloads, no developer tools). This
+    /// screen shows "Opening the Terminal…" underneath.
     fn show_terminal(self: &Rc<Self>, url: &str) {
         let ctx = &self.ctx;
         self.end_terminal();
-        let session = NetworkSession::new_ephemeral();
-        let view = WebView::builder()
-            .network_session(&session)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-        if let Some(s) = WebViewExt::settings(&view) {
-            s.set_enable_developer_extras(false);
-        }
-        view.connect_context_menu(|_, _, _| true);
-        view.connect_create(|_, _| None);
-        view.connect_decide_policy(|_, decision, kind| {
-            if kind != PolicyDecisionType::NavigationAction {
-                return false;
+        let m = self.clone();
+        let child = crate::webproc::start(Kind::Terminal, url, None, move |how| {
+            m.end_terminal();
+            match how {
+                Ended::Home => m.ctx.back_to("advanced"),
+                Ended::Stopped => {
+                    let c = m.ctx.clone();
+                    dialogs::done_page(
+                        &m.ctx,
+                        &m.ctx.t("term.stopped"),
+                        None,
+                        Some(&m.ctx.t("common.back")),
+                        move || c.back_to("advanced"),
+                    );
+                }
             }
-            let uri = decision
-                .downcast_ref::<webkit6::NavigationPolicyDecision>()
-                .and_then(|d| d.navigation_action())
-                .and_then(|a| a.request())
-                .and_then(|r| r.uri())
-                .map(|u| u.to_string());
-            if uri.as_deref().is_some_and(set::terminal_url_ok) {
-                decision.use_();
-            } else {
-                decision.ignore();
-            }
-            true
         });
-        session.connect_download_started(|_, d| d.cancel());
-        view.update_property(&[gtk4::accessible::Property::Label(&ctx.t("set.term"))]);
-
-        let holder = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .vexpand(true)
-            .build();
-        let note = style::Note::new("", &ctx.t("term.logged"));
-        note.root.set_margin_start(style::px(20));
-        note.root.set_margin_end(style::px(20));
-        note.root.set_margin_bottom(style::px(8));
-        holder.append(&note.root);
-        // The terminal's server can take a moment to start: never WebKit's
-        // "Could not connect" page, our line and a few quiet retries.
-        let wait = style::text(&ctx.t("term.starting"), &["lead"], true);
+        let Some(child) = child else {
+            ctx.post("live/terminal/stop", json!({}), |_| {});
+            let c = ctx.clone();
+            dialogs::done_page(
+                ctx,
+                &ctx.t("term.fail"),
+                None,
+                Some(&ctx.t("common.back")),
+                move || c.back_to("advanced"),
+            );
+            return;
+        };
+        let wait = style::text(&ctx.t("term.opening"), &["lead"], true);
         wait.set_margin_top(style::px(40));
-        wait.set_visible(false);
-        holder.append(&wait);
-        holder.append(&view);
-        {
-            let tries = Rc::new(Cell::new(0u32));
-            let (w, t, u) = (wait.clone(), tries.clone(), url.to_string());
-            let fail_text = ctx.t("term.fail");
-            view.connect_load_failed(move |v, _, _, e| {
-                if e.matches(webkit6::NetworkError::Cancelled) {
-                    return false;
-                }
-                t.set(t.get() + 1);
-                v.set_visible(false);
-                w.set_visible(true);
-                if t.get() > TERM_TRIES {
-                    w.set_label(&fail_text);
-                    return true;
-                }
-                let (v, u) = (v.clone(), u.clone());
-                glib::timeout_add_local_once(Duration::from_secs(1), move || {
-                    v.load_uri(&u);
-                });
-                true
-            });
-            let w = wait.clone();
-            view.connect_load_changed(move |v, ev| {
-                if ev == webkit6::LoadEvent::Committed {
-                    w.set_visible(false);
-                    v.set_visible(true);
-                }
-            });
-        }
-        view.load_uri(url);
         let m = self.clone();
         let page = dialogs::sub_window(
             ctx,
@@ -407,23 +374,22 @@ impl AdvancedUi {
                 m.end_terminal();
                 m.ctx.back_to("advanced");
             },
-            &holder,
+            &wait,
         );
         *self.term.borrow_mut() = Some(Rc::new(Term {
-            view: view.clone(),
-            holder: holder.clone(),
+            child,
             started: Instant::now(),
             seen_on: Cell::new(false),
         }));
         ctx.show_page("terminal", &page);
-        view.grab_focus();
     }
 
-    /// Closes the viewer and ends the session on alpd.
+    /// Closes the window and ends the session on alpd.
     fn end_terminal(&self) {
-        if let Some(t) = self.term.borrow_mut().take() {
-            t.view.try_close();
-            t.holder.remove(&t.view);
+        // Taken out first: dropping the window's handle stops it.
+        let old = self.term.borrow_mut().take();
+        if old.is_some() {
+            drop(old);
             self.ctx.post("live/terminal/stop", json!({}), |_| {});
         }
     }
