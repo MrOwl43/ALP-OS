@@ -7,18 +7,24 @@
 # 40 GiB files in this script's own work directory (never a disk of this
 # machine): ALPTARGET01 system disk; ALPDATA02 and ALPDATA03 dedicated data
 # disks (with dedicated data disks the system disk is not in the pool).
-# 1. The installer image installs with --system <target> --data <a> --data <b>.
+# 1. The installer image installs the system disk only (--system <target>;
+#    the photos disks are chosen at the first start, ADR 0032).
 # 2. The installed disk starts (stick out) with both data disks and a TPM;
-#    password chosen through the API, then archive/create-pool. Passes when
+#    password chosen through the API, then the two data disks are chosen
+#    and prepared (install/plan and install/start with first_start, as the
+#    screen does; a wrong confirm token is refused first and erases
+#    nothing), then archive/create-pool. Passes when
 #    the pool is RAID1 for data and metadata, the seed is gone, the record is
 #    written, and a 200 MB test file lands in the archive.
 # 3. Restart: the index opens with the TPM, the pool opens by itself, the
 #    file is intact.
 # 4. Restart without the second data disk: read-only (degraded),
 #    the file is still readable.
-# 5. The system disk is lost: install on a new blank disk with --reopen,
-#    a wrong code is refused, the recovery words from part 3 open the old
-#    archive and the file is intact.
+# 5. The system disk is lost: install on a new blank disk (system only);
+#    at the first start the two data disks are chosen as the old archive
+#    to open (first_start with reopen, never erased), a wrong code is
+#    refused, the recovery words from part 3 open the old archive and the
+#    file is intact.
 # Test data stays under 1 GB (owner rule until the beta).
 #
 # Usage: tests/vm/t-inst-02.sh <disk-image>
@@ -49,14 +55,25 @@ expect() { # label, ERE, output
 args="-drive if=none,id=tgt,format=raw,file=$target -device virtio-blk-pci,drive=tgt,serial=ALPTARGET01"
 args+=" -drive if=none,id=dat,format=raw,file=$data -device virtio-blk-pci,drive=dat,serial=ALPDATA02"
 args+=" -drive if=none,id=da2,format=raw,file=$data2 -device virtio-blk-pci,drive=da2,serial=ALPDATA03"
-probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET01); a=$(n ALPDATA02); b=$(n ALPDATA03); tok=$(/usr/bin/alp-installer plan --system $t --data $a --data $b | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --data $a --data $b --confirm-erase $t,$a,$b --confirm-token $tok"'
+probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET01); tok=$(/usr/bin/alp-installer plan --system $t | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --confirm-erase $t --confirm-token $tok"'
+data_before=$(sha256sum "$data" | cut -d' ' -f1)
+data2_before=$(sha256sum "$data2" | cut -d' ' -f1)
 status=0
 out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 ALP_QEMU_ARGS="$args" \
     "$here/run-vm.sh" "$image" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (installer VM run failed)" >&2; exit 1; }
 expect "installer finished" '^RESULT ok' "$out"
+# Installing the system disk erases nothing else.
+if [[ $(sha256sum "$data" | cut -d' ' -f1) == "$data_before" && $(sha256sum "$data2" | cut -d' ' -f1) == "$data2_before" ]]; then
+    echo "ok:   the data disks are untouched by the install"
+else
+    echo "FAIL: a data disk changed during the install" >&2; fail=1
+fi
 (( fail == 0 )) || { echo "FAIL: T-INST-02" >&2; exit 1; }
+choose() { # this | data <serial>... | reopen <serial>...: one probe line
+    printf '%s' "-/bin/bash -c \"echo $(base64 -w0 <"$here/../lib/choose-disks.sh") | base64 -d > /run/choose.sh; bash /run/choose.sh $*\""
+}
 
 # Parts 2-4 boot the installed disk; its overlay and the TPM state are kept.
 export ALP_OVERLAY="$work/installed.qcow2" ALP_OVERLAY_SIZE=40G ALP_TPM=1 ALP_TPM_STATE="$work/tpm"
@@ -72,6 +89,7 @@ show='-/bin/bash -c "btrfs filesystem df /run/alp/pool | sed s/^/DF=/"
 
 # Part 2: first start.
 probe2="$(QA_HTTP_TIMEOUT=90 post SETUP /api/v1/live/password/setup "{\"password\":\"$pw\"}")
+$(choose data ALPDATA02 ALPDATA03)
 $(QA_HTTP_TIMEOUT=30 post POOL /api/v1/live/archive/create-pool '')
 $wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|luks' | tail -12 | sed s/^/DIAG-LOG=/\"
@@ -81,6 +99,12 @@ out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (first start failed)" >&2; exit 1; }
+expect "the first start waits for the photos disks" '^CHOOSE-POOL-BEFORE "pool":"choose"' "$out"
+expect "the plan erases the two data disks only" '^CHOOSE-PLAN .*"erases":\[\{"contents":\[\][^]]*\},\{"contents":\[\][^]]*\}\]' "$out"
+expect "a plan the person did not confirm is refused" '^CHOOSE-STALE "result":"ALP-INST-401"' "$out"
+expect "the disks were prepared" '^CHOOSE-RESULT "result":"ok"' "$out"
+expect "the pool is made from the new seed" '^CHOOSE-POOL-AFTER "pool":"waiting"' "$out"
+expect "chosen once only" '^CHOOSE-AGAIN .*install\.chosen' "$out"
 expect "create-pool accepted" '"job"' "$(sed -n '/POOL-BEGIN/,/POOL-END/p' <<<"$out")"
 expect "pool opened" '^POOL-OPEN=yes' "$out"
 expect "data is RAID1" '^DF=Data, RAID1' "$out"
@@ -179,12 +203,11 @@ expect "the home screen alert is ALP-STO-001" '"code":"ALP-STO-001"' "$state"
 target2="$work/target2.raw"
 truncate -s 40G "$target2"
 args="-drive if=none,id=tgt,format=raw,file=$target2 -device virtio-blk-pci,drive=tgt,serial=ALPTARGET04 $with_data"
-probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET04); a=$(n ALPDATA02); b=$(n ALPDATA03); /usr/bin/alp-installer plan --system $t --reopen $a --reopen $b | tee /run/plan.json | grep -o .reopen.:[^]]*] | sed s/^/PLAN-REOPEN=/; tok=$(grep -o confirm_token.:.[0-9a-f]* /run/plan.json | cut -c17-); /usr/bin/alp-installer install --system $t --reopen $a --reopen $b --confirm-erase $t --confirm-token $tok"'
+probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET04); tok=$(/usr/bin/alp-installer plan --system $t | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --confirm-erase $t --confirm-token $tok"'
 out=$(ALP_OVERLAY='' ALP_OVERLAY_SIZE='' ALP_TPM='' ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 ALP_QEMU_ARGS="$args" \
     "$here/run-vm.sh" "$image" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (reopen install failed)" >&2; exit 1; }
-expect "the plan opens both data disks again" '^PLAN-REOPEN=.reopen.:\["vd[a-z]+","vd[a-z]+"' "$out"
 expect "reopen install finished" '^RESULT ok' "$out"
 (( fail == 0 )) || { echo "FAIL: T-INST-02" >&2; exit 1; }
 
@@ -224,6 +247,7 @@ echo "REO-SLOTS-AFTER $(slots)"
 SH
 export ALP_OVERLAY="$work/installed2.qcow2" ALP_TPM_STATE="$work/tpm2"
 probe5="$(QA_HTTP_TIMEOUT=90 post SETUP /api/v1/live/password/setup "{\"password\":\"$pw\"}")
+$(choose reopen ALPDATA02 ALPDATA03)
 -/bin/bash -c \"echo $(base64 -w0 <<<"$reo_script") | base64 -d > /run/t-reo.sh; bash /run/t-reo.sh '$words'\"
 $wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'reopen|pool|ALP-STO|luks' | tail -12 | sed s/^/DIAG-LOG=/\"
@@ -233,6 +257,8 @@ out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe5" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS
     "$here/run-vm.sh" "$target2" 900) || status=$?
 echo "${out//$words/<words>}"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (reopen first start failed)" >&2; exit 1; }
+expect "the plan opens both data disks again, erasing none" '^CHOOSE-PLAN .*"erases":\[\].*"reopen":\["vd[a-z]+","vd[a-z]+"' "$out"
+expect "the old archive's disks were found" '^CHOOSE-RESULT "result":"ok"' "$out"
 expect "the first start asks for the recovery words" '^REO-POOL "pool":"reopen"' "$out"
 expect "a wrong code is refused" '^REO-WRONG=refused' "$out"
 before=$(sed -n 's/^REO-SLOTS-BEFORE //p' <<<"$out" | tr -d '\r')
