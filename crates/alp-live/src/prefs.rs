@@ -64,6 +64,10 @@ pub struct Prefs {
     /// What the lock screen leaves out, from [`LOCK_ITEMS`]; alpd then does
     /// not send it to a locked console at all.
     pub lock_hide: Vec<&'static str>,
+    /// "Reach my archive away from home" (ADR 0033 §10), off by default.
+    /// Set only through `POST tunnel` (which starts or stops the service),
+    /// never through `POST prefs`; shown in `state.tunnel`.
+    pub remote_access: bool,
 }
 
 impl Default for Prefs {
@@ -77,6 +81,7 @@ impl Default for Prefs {
             time_zone: None,
             clock_local: false,
             lock_hide: Vec::new(),
+            remote_access: false,
         }
     }
 }
@@ -188,6 +193,10 @@ impl Prefs {
                 .get("lock_hide")
                 .and_then(lock_hide_of)
                 .unwrap_or(d.lock_hide),
+            remote_access: v
+                .get("remote_access")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.remote_access),
         }
     }
 
@@ -212,6 +221,7 @@ impl Prefs {
                 "refresh_mhz": m.refresh_mhz, "screen": screen}),
             None => Value::Null,
         };
+        v["remote_access"] = self.remote_access.into();
         v
     }
 

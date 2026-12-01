@@ -33,6 +33,7 @@ fn main() {
     live.watch_display();
     live.watch_certificate();
     live.watch_immich();
+    live.watch_tunnel();
     live.auto_unlock();
     let server = Arc::new(Server {
         // ALP_UI_DIR: a UI checkout for development (`ui/`).

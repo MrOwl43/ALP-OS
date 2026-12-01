@@ -42,6 +42,19 @@ pub struct Paired {
     pub serial: String,
     pub name: String,
     pub model: String,
+    /// It can use remote access (its app sent a tunnel id, ADR 0033).
+    pub remote: bool,
+}
+
+/// Remote access (feature `tunnel`, ADR 0033): the switch and its status.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Remote {
+    pub on: bool,
+    /// The family's own relay ("" when ALPArchive's).
+    pub relay: String,
+    /// `off`, `starting`, `online` or `relay_unreachable`.
+    pub status: String,
+    pub phones: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -50,6 +63,8 @@ pub struct Phones {
     pub paired: Vec<Paired>,
     /// "Only paired phones".
     pub strict: bool,
+    /// `None` when the image has no remote access.
+    pub remote: Option<Remote>,
 }
 
 impl Phones {
@@ -80,6 +95,7 @@ impl Phones {
                             serial: s(&d["serial"])?,
                             name: s(&d["name"]).unwrap_or_default(),
                             model: s(&d["model"]).unwrap_or_default(),
+                            remote: d["remote"].as_bool().unwrap_or(false),
                         })
                     })
                     .collect()
@@ -89,6 +105,12 @@ impl Phones {
             devices,
             paired,
             strict: w["pairing"]["strict"].as_bool().unwrap_or(false),
+            remote: has(w, "tunnel").then(|| Remote {
+                on: w["tunnel"]["on"].as_bool().unwrap_or(false),
+                relay: s(&w["tunnel"]["relay"]).unwrap_or_default(),
+                status: s(&w["tunnel"]["status"]).unwrap_or_else(|| "off".into()),
+                phones: w["tunnel"]["phones"].as_u64().unwrap_or(0),
+            }),
         }
     }
 }
@@ -1055,6 +1077,26 @@ mod tests {
         assert!(has(&w, "disks"));
         assert!(!has(&w, "terminal"));
         assert!(!has(&json!({}), "disks"));
+    }
+
+    #[test]
+    fn remote_access_is_read_only_with_the_feature() {
+        let w = json!({"tunnel": {"on": true, "relay": "https://r.example/", "status": "online", "phones": 2},
+                       "pairing": {"devices": [{"serial": "1", "remote": true}, {"serial": "2"}]}});
+        let p = Phones::from_state(&w);
+        assert_eq!(p.remote, None);
+        assert!(p.paired[0].remote && !p.paired[1].remote);
+        let mut w = w;
+        w["features"] = json!(["tunnel"]);
+        let r = Phones::from_state(&w).remote.unwrap();
+        assert!(r.on);
+        assert_eq!(
+            (r.relay.as_str(), r.status.as_str(), r.phones),
+            ("https://r.example/", "online", 2)
+        );
+        w["tunnel"] = json!({"on": false, "status": "off"});
+        let r = Phones::from_state(&w).remote.unwrap();
+        assert_eq!((r.on, r.relay.as_str(), r.phones), (false, "", 0));
     }
 
     #[test]

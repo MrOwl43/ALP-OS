@@ -52,7 +52,9 @@ fn fail(msg: &str) -> ! {
 
 fn read_key(dir: &Path) -> SecretKey {
     let b = std::fs::read(dir.join("home.key")).unwrap_or_else(|_| fail("no home key"));
-    let b: [u8; 32] = b.try_into().unwrap_or_else(|_| fail("the home key is not 32 bytes"));
+    let b: [u8; 32] = b
+        .try_into()
+        .unwrap_or_else(|_| fail("the home key is not 32 bytes"));
     SecretKey::from_bytes(&b)
 }
 
@@ -80,9 +82,8 @@ fn reload(dir: &Path, reg: &Reg) {
 
 #[tokio::main]
 async fn main() {
-    let dir = PathBuf::from(
-        std::env::var("ALP_TUNNEL_DIR").unwrap_or_else(|_| "/run/alp/tunnel".into()),
-    );
+    let dir =
+        PathBuf::from(std::env::var("ALP_TUNNEL_DIR").unwrap_or_else(|_| "/run/alp/tunnel".into()));
     let relay = std::env::var("ALP_TUNNEL_RELAY").unwrap_or_default();
     // Tests only (the Docker and VM tests run a plain relay): the unit never
     // sets this, and alpd accepts only https relay addresses.
@@ -164,7 +165,11 @@ async fn main() {
                         Refusal::NotApproved => (1, b"not approved"),
                         Refusal::TooMany => (3, b"too many connections"),
                     };
-                    eprintln!("alp-tunnel: refused {} ({})", short(&who), String::from_utf8_lossy(text));
+                    eprintln!(
+                        "alp-tunnel: refused {} ({})",
+                        short(&who),
+                        String::from_utf8_lossy(text)
+                    );
                     conn.close(code.into(), text);
                     return;
                 }
@@ -173,7 +178,8 @@ async fn main() {
             while let Ok((mut send, mut recv)) = conn.accept_bi().await {
                 tokio::spawn(async move {
                     let Ok(Ok(tcp)) =
-                        tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(target)).await
+                        tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(target))
+                            .await
                     else {
                         return;
                     };

@@ -40,6 +40,10 @@ pub const DEVICE_DAYS: &str = "825";
 pub const DEVICES_MAP: &str = "/run/alp/devices-map.conf";
 /// Strict mode for nginx (ADR 0017 §3): only paired devices on the API.
 pub const STRICT_CONF: &str = "/run/alp/pairing-mode.conf";
+/// Remote access (ADR 0033 §8): what alp-tunnel reads, read-only to it.
+pub const TUNNEL_RUN: &str = "/run/alp/tunnel";
+/// The group of the `alp-tunnel` user (image/extra/usr/lib/sysusers.d).
+pub const TUNNEL_GID: u32 = 58414;
 
 /// The register of paired devices, inside the index.
 fn register_path() -> PathBuf {
@@ -58,6 +62,47 @@ pub struct Identity {
     pub seq: Option<u64>,
     pub endorsement2: Option<String>,
     pub ca_cert: String,
+    /// Remote access (ADR 0033 §13): the K_id-signed tunnel block made by
+    /// `alp-live-tls`. `None` before the first run after this change.
+    pub tunnel: Option<Tunnel>,
+}
+
+/// The tunnel block: the home's tunnel id, the relay ("" when none), its
+/// sequence number and K_id's signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tunnel {
+    pub id: String,
+    pub relay: String,
+    pub seq: u64,
+    pub sig: String,
+}
+
+impl Tunnel {
+    pub fn json(&self) -> Value {
+        json!({"id": self.id, "relay": self.relay, "seq": self.seq, "sig": self.sig})
+    }
+}
+
+/// `tunnel.json` as `alp-live-tls` wrote it; a block that does not parse,
+/// or whose id is not 64 hex characters, counts as none.
+pub fn tunnel_block() -> Option<Tunnel> {
+    let v: Value =
+        serde_json::from_str(&fs::read_to_string(Path::new(TLS_DIR).join("tunnel.json")).ok()?)
+            .ok()?;
+    let t = Tunnel {
+        id: v["id"].as_str()?.to_string(),
+        relay: v["relay"].as_str()?.to_string(),
+        seq: v["seq"].as_u64()?,
+        sig: v["sig"].as_str()?.to_string(),
+    };
+    tunnel_id_ok(&t.id).then_some(t)
+}
+
+/// A tunnel id as iroh prints it: 64 lower-case hex characters.
+pub fn tunnel_id_ok(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub fn identity() -> Option<Identity> {
@@ -72,6 +117,7 @@ pub fn identity() -> Option<Identity> {
         seq: v["seq"].as_u64(),
         endorsement2: s("endorsement2"),
         ca_cert: s("ca_cert")?,
+        tunnel: tunnel_block(),
     })
 }
 
@@ -128,8 +174,17 @@ pub fn pair_uri(id: &Identity, token: &str, addresses: &[String], name: &str, ex
     // e= (T45, owner D2 2026-11-03): the family login, so the app fills it
     // in and the user types only the ALP password. Never the admin account
     // (security review P3): the family user is made without admin rights.
+    // tid= and r= (ADR 0033 §12): the home's tunnel id and, once set, the
+    // relay, so a phone paired at home can reach it away from home.
+    let mut tunnel = String::new();
+    if let Some(t) = &id.tunnel {
+        tunnel = format!("&tid={}", t.id);
+        if !t.relay.is_empty() {
+            tunnel.push_str(&format!("&r={}", enc(&t.relay)));
+        }
+    }
     format!(
-        "alparchive://pair?v=1&id={}&ca={}&t={token}&a={}&p=443&n={}&e={}&exp={exp}",
+        "alparchive://pair?v=1&id={}&ca={}&t={token}&a={}&p=443&n={}&e={}{tunnel}&exp={exp}",
         id.id.to_ascii_lowercase(),
         id.ca,
         enc(&addresses.join(",")),
@@ -153,6 +208,8 @@ pub struct Request {
     pub os: String,
     pub code: String,
     csr: String,
+    /// The phone's own tunnel id (ADR 0033 §14), if its app sent one.
+    tunnel_id: Option<String>,
     created: Instant,
     pub state: RequestState,
 }
@@ -250,6 +307,7 @@ impl Pairing {
         w.used = true;
         let csr = body["csr"].as_str().unwrap_or("").to_string();
         check_csr(&csr)?;
+        let tunnel_id = phone_tunnel_id(body)?;
         let req = Request {
             id: base32(&random::<10>()?),
             name: device_text(body, "name", 60),
@@ -257,6 +315,7 @@ impl Pairing {
             os: device_text(body, "os", 40),
             code: format!("{:04}", u16::from_le_bytes(random::<2>()?) % 10000),
             csr,
+            tunnel_id,
             created: Instant::now(),
             state: RequestState::Pending,
         };
@@ -300,7 +359,8 @@ impl Pairing {
                         "state": "approved", "certificate": cert,
                         "ca_cert": ident.as_ref().map(|i| i.ca_cert.clone()),
                         "identity": ident.map(|i| json!({"id": i.id, "ca": i.ca, "endorsement": i.endorsement,
-                            "seq": i.seq, "endorsement2": i.endorsement2})),
+                            "seq": i.seq, "endorsement2": i.endorsement2,
+                            "tunnel": i.tunnel.as_ref().map(Tunnel::json)})),
                     })
                 }
             },
@@ -329,6 +389,7 @@ impl Pairing {
             os: r.os.clone(),
             added: now.to_string(),
             revoked: false,
+            tunnel_id: r.tunnel_id.clone(),
         };
         register_append(&dev)?;
         write_map()?;
@@ -500,12 +561,43 @@ pub struct Device {
     pub os: String,
     pub added: String,
     pub revoked: bool,
+    /// The phone's tunnel id (ADR 0033 §14); `None` for phones paired
+    /// without one (older app, or before remote access).
+    pub tunnel_id: Option<String>,
 }
 
 impl Device {
+    /// For the console: never the tunnel id, only whether there is one.
     pub fn json(&self) -> Value {
         json!({"serial": self.serial, "name": self.name, "model": self.model, "os": self.os,
-               "added": self.added, "revoked": self.revoked})
+               "added": self.added, "revoked": self.revoked, "remote": self.tunnel_id.is_some()})
+    }
+
+    /// A register line's entry (signed into the chain). `tunnel_id` only
+    /// when there is one, so lines of phones without it look as before.
+    pub fn entry(&self) -> Value {
+        let mut e = json!({"serial": self.serial, "name": self.name, "model": self.model,
+                           "os": self.os, "added": self.added, "revoked": self.revoked});
+        if let Some(t) = &self.tunnel_id {
+            e["tunnel_id"] = t.as_str().into();
+        }
+        e
+    }
+}
+
+/// `tunnel_id` of a pair request: absent, null or "" is none; anything
+/// else must be an iroh id (64 hex characters; upper case is accepted).
+fn phone_tunnel_id(body: &Value) -> Result<Option<String>, Fail> {
+    match &body["tunnel_id"] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.is_empty() => Ok(None),
+        Value::String(s) if tunnel_id_ok(&s.to_ascii_lowercase()) => {
+            Ok(Some(s.to_ascii_lowercase()))
+        }
+        _ => Err(Fail::new(
+            "pair.tunnel_id",
+            "This phone sent a remote-access key ALPArchive cannot use. Update the app and scan again.",
+        )),
     }
 }
 
@@ -559,7 +651,7 @@ fn register_lines() -> Vec<Value> {
 
 fn register_append(d: &Device) -> Result<(), Fail> {
     let _w = write_lock();
-    register_append_entry(&d.json())
+    register_append_entry(&d.entry())
 }
 
 /// One writer at a time for the register, the signing files and the
@@ -613,6 +705,10 @@ pub fn devices() -> Vec<Device> {
             os: s("os"),
             added: s("added"),
             revoked: e["revoked"].as_bool().unwrap_or(false),
+            tunnel_id: e["tunnel_id"]
+                .as_str()
+                .filter(|t| tunnel_id_ok(t))
+                .map(str::to_string),
         };
         if d.serial.is_empty() {
             continue;
@@ -634,6 +730,51 @@ pub fn map_text(devs: &[Device]) -> String {
         .collect()
 }
 
+/// alp-tunnel's approved list (ADR 0033 §8): the tunnel ids of devices not
+/// revoked. An empty list lets nobody in.
+pub fn allow_text(devs: &[Device]) -> String {
+    let mut out = String::from("# Approved phones (written by alpd from the device register)\n");
+    for d in devs.iter().filter(|d| !d.revoked) {
+        if let Some(t) = d.tunnel_id.as_deref().filter(|t| tunnel_id_ok(t)) {
+            out.push_str(t);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Write a file alp-tunnel may read but not change: 0640 root:alp-tunnel,
+/// in `/run/alp/tunnel` (0750 root:alp-tunnel), atomically.
+pub fn write_tunnel_file(name: &str, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, chown};
+    let dir = Path::new(TUNNEL_RUN);
+    if !dir.is_dir() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o750))?;
+    chown(dir, Some(0), Some(TUNNEL_GID))?;
+    let tmp = dir.join(format!(".{name}.new"));
+    let _ = fs::remove_file(&tmp);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o640)
+        .open(&tmp)?;
+    chown(&tmp, Some(0), Some(TUNNEL_GID))?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    fs::rename(&tmp, dir.join(name))
+}
+
+/// Tell a running alp-tunnel that its approved list changed (it closes the
+/// tunnels of removed phones at once). Nothing happens when it is off.
+pub fn reload_tunnel() {
+    let _ = Command::new("systemctl")
+        .args(["--no-block", "try-reload-or-restart", "alp-tunnel.service"])
+        .status();
+}
+
 /// Write the allowlist and the mode for nginx (also at start, from the
 /// register).
 pub fn write_map() -> Result<(), Fail> {
@@ -650,9 +791,18 @@ fn write_map_locked() -> Result<(), Fail> {
     };
     let _ = fs::create_dir_all("/run/alp");
     // Not *.conf: nginx's include pattern must never see a half-written file.
+    let devs = devices();
     let tmp = format!("{DEVICES_MAP}.new");
-    fs::write(&tmp, map_text(&devices())).map_err(|e| failed(e.to_string()))?;
+    fs::write(&tmp, map_text(&devs)).map_err(|e| failed(e.to_string()))?;
     fs::rename(&tmp, DEVICES_MAP).map_err(|e| failed(e.to_string()))?;
+    // Fail closed: a list that cannot be written must not leave a removed
+    // phone with a running tunnel.
+    write_tunnel_file("allow", allow_text(&devs).as_bytes()).map_err(|e| {
+        let _ = Command::new("systemctl")
+            .args(["--no-block", "stop", "alp-tunnel.service"])
+            .status();
+        failed(e.to_string())
+    })?;
     let mode = if strict() {
         "set $alp_strict 1;\n"
     } else {
@@ -706,7 +856,7 @@ pub fn revoke(serial: &str, now: &str) -> Result<(), Fail> {
     };
     let mut gone = d;
     gone.revoked = true;
-    let mut e = gone.json();
+    let mut e = gone.entry();
     e["revoked_at"] = now.into();
     {
         let _w = write_lock();
@@ -716,6 +866,7 @@ pub fn revoke(serial: &str, now: &str) -> Result<(), Fail> {
     let _ = Command::new("systemctl")
         .args(["reload", "nginx.service"])
         .status();
+    reload_tunnel();
     Ok(())
 }
 
@@ -785,6 +936,7 @@ mod tests {
             seq: Some(1),
             endorsement2: None,
             ca_cert: String::new(),
+            tunnel: None,
         };
         let u = pair_uri(
             &id,
@@ -808,11 +960,104 @@ mod tests {
             os: String::new(),
             added: String::new(),
             revoked: r,
+            tunnel_id: None,
         };
         assert_eq!(
             map_text(&[d("1A", false), d("2B", true), d("x;", false)]),
             "1A 1;\n"
         );
+    }
+
+    const TID: &str = "713677d37cdbb26519e804eab03c848a7e7a3b1616d80ecf40f9440b43391bdb";
+
+    #[test]
+    fn uri_carries_the_tunnel_and_relay_when_known() {
+        let mut id = Identity {
+            id: "ABC".into(),
+            ca: "00ff".into(),
+            endorsement: String::new(),
+            seq: Some(1),
+            endorsement2: None,
+            ca_cert: String::new(),
+            tunnel: Some(Tunnel {
+                id: TID.into(),
+                relay: String::new(),
+                seq: 1,
+                sig: "s".into(),
+            }),
+        };
+        let u = pair_uri(&id, "tok", &["192.168.1.2".into()], "H", 99);
+        assert!(
+            u.ends_with(&format!("&e=family%40alparchive.local&tid={TID}&exp=99")),
+            "{u}"
+        );
+        id.tunnel.as_mut().unwrap().relay = "https://relay.example.org/".into();
+        let u = pair_uri(&id, "tok", &["192.168.1.2".into()], "H", 99);
+        assert!(
+            u.ends_with(&format!(
+                "&tid={TID}&r=https%3A%2F%2Frelay.example.org%2F&exp=99"
+            )),
+            "{u}"
+        );
+    }
+
+    #[test]
+    fn tunnel_ids_are_64_hex() {
+        assert!(tunnel_id_ok(TID));
+        assert!(!tunnel_id_ok(&TID.to_ascii_uppercase()));
+        assert!(!tunnel_id_ok(&TID[1..]));
+        assert!(!tunnel_id_ok(&format!("{}g", &TID[1..])));
+        let t = |v: Value| phone_tunnel_id(&json!({"tunnel_id": v}));
+        assert_eq!(t(Value::Null).unwrap(), None);
+        assert_eq!(phone_tunnel_id(&json!({})).unwrap(), None);
+        assert_eq!(t(json!("")).unwrap(), None);
+        assert_eq!(
+            t(json!(TID.to_ascii_uppercase())).unwrap().as_deref(),
+            Some(TID)
+        );
+        assert_eq!(t(json!("abc")).unwrap_err().key, "pair.tunnel_id");
+        assert_eq!(t(json!(5)).unwrap_err().key, "pair.tunnel_id");
+    }
+
+    #[test]
+    fn the_tunnel_list_has_live_phones_with_an_id_only() {
+        let d = |s: &str, r, t: Option<&str>| Device {
+            serial: s.into(),
+            name: String::new(),
+            model: String::new(),
+            os: String::new(),
+            added: String::new(),
+            revoked: r,
+            tunnel_id: t.map(str::to_string),
+        };
+        let other = "a".repeat(64);
+        let text = allow_text(&[
+            d("1A", false, Some(TID)),
+            d("2B", true, Some(other.as_str())),
+            d("3C", false, None),
+            d("4D", false, Some("bogus")),
+        ]);
+        let ids: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(ids, vec![TID]);
+    }
+
+    #[test]
+    fn register_entries_keep_their_old_shape_without_a_tunnel() {
+        let mut d = Device {
+            serial: "1A".into(),
+            name: "P".into(),
+            model: String::new(),
+            os: String::new(),
+            added: "t".into(),
+            revoked: false,
+            tunnel_id: None,
+        };
+        assert!(d.entry().get("tunnel_id").is_none());
+        assert_eq!(d.json()["remote"], false);
+        d.tunnel_id = Some(TID.into());
+        assert_eq!(d.entry()["tunnel_id"], TID);
+        assert_eq!(d.json()["remote"], true);
+        assert!(d.json().get("tunnel_id").is_none());
     }
 
     #[test]

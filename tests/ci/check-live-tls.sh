@@ -67,5 +67,32 @@ touch "$w/synced"
 out=$(run 192.168.1.5) && [[ $out == changed && $(sha ca.crt) != "$ca" ]] && ok "a future CA is replaced once the clock is set" || bad "future CA not replaced: $out $(cat "$w/err")"
 openssl verify -CAfile ca.crt server.crt >/dev/null && ok "and the server certificate verifies" || bad "verify after CA replace"
 
+# Remote access (ADR 0033 §7, §13): the tunnel key and its K_id-signed block.
+tun() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['tunnel'][sys.argv[2]])" "$ALP_TLS_PUB/identity.json" "$1"; }
+tunsig() { # <relay>: does the published block verify under K_id?
+    printf 'alparchive-tunnel-v1\n%s\n%s\n%s\n%s\n' "$(python3 -c "import json;print(json.load(open('$ALP_TLS_PUB/identity.json'))['id'])")" \
+        "$(tun id)" "$1" "$(tun seq)" >"$w/t.msg"
+    tun sig | base64 -d >"$w/t.sig"
+    openssl pkey -in kid.key -pubout -out "$w/kid.pub" 2>/dev/null
+    openssl pkeyutl -verify -pubin -inkey "$w/kid.pub" -rawin -in "$w/t.msg" -sigfile "$w/t.sig" >/dev/null 2>&1
+}
+run 192.168.1.5 >/dev/null || bad "run for the tunnel block: $(cat "$w/err")"
+[[ -s tunnel.key && $(stat -c %a tunnel.key) == 600 ]] && ok "tunnel key made, 0600" || bad "tunnel key missing or open"
+tid=$(openssl pkey -in tunnel.key -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+[[ $(tun id) == "$tid" && ${#tid} == 64 ]] && ok "the identity names the tunnel id (64 hex)" || bad "tunnel id: $(tun id)"
+[[ $(tun relay) == "" && $(tun seq) == 1 ]] && tunsig "" && ok "block without a relay, seq 1, signed by K_id" || bad "first block"
+run 192.168.1.5 >/dev/null; [[ $(tun seq) == 1 ]] && ok "same key and relay: same seq" || bad "seq moved: $(tun seq)"
+echo "https://relay.example.org/" >tunnel.relay
+run 192.168.1.5 >/dev/null; [[ $(tun relay) == https://relay.example.org/ && $(tun seq) == 2 ]] && tunsig https://relay.example.org/ &&
+    ok "a new relay: seq 2, signed" || bad "relay change: $(tun relay) $(tun seq)"
+echo 'http://plain.example.org/' >tunnel.relay
+run 192.168.1.5 >/dev/null; [[ $(tun relay) == "" && $(tun seq) == 3 ]] && tunsig "" && ok "a non-https relay is never signed" || bad "http relay: $(tun relay)"
+echo 'https://x.example.org/"evil' >tunnel.relay
+run 192.168.1.5 >/dev/null; [[ $(tun relay) == "" ]] && python3 -c "import json;json.load(open('$ALP_TLS_PUB/identity.json'))" &&
+    ok "a relay with odd characters is dropped; the identity stays valid JSON" || bad "odd relay: $(tun relay)"
+[[ $(python3 -c "import json;print(json.load(open('$ALP_TLS_PUB/identity.json'))['seq'])") =~ ^[0-9]+$ ]] &&
+    ok "the CA endorsement fields stay in the published identity" || bad "published identity lost its fields"
+cd - >/dev/null
+
 (( fail == 0 )) || { echo "FAIL: alp-live-tls clock checks" >&2; exit 1; }
 echo "PASS: alp-live-tls clock checks"

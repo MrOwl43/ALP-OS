@@ -28,7 +28,11 @@
 #   identity.json          {v, alg, id, ca, endorsement (base64), seq,
 #                          endorsement2 (base64), ca_cert},
 #                          published at /run/alp/tls/identity.json for
-#                          /.well-known/alparchive/identity.
+#                          /.well-known/alparchive/identity, with "tunnel".
+#   tunnel.key             the home's tunnel key for remote access (ADR 0033,
+#                          Ed25519, made once); tunnel.relay (written by
+#                          alpd), tunnel.seq and tunnel.json {id, relay, seq,
+#                          sig}: the K_id-signed block the identity carries.
 #
 # Usage: alp-live-tls [IPv4 address...]
 # ALP_TLS_DIR, ALP_TLS_PUB, ALP_TLS_FLOOR and ALP_TLS_SYNCED move its files
@@ -245,11 +249,63 @@ if ! [ -s identity.json ] || ! grep -q "\"ca\": \"$ca\"" identity.json || ! grep
 fi
 rm -f endorse.msg
 
+# Remote access (ADR 0033 §7, §13): the home's tunnel key (once, Ed25519 like
+# K_id; its 32-byte seed is iroh's secret key) and the tunnel block: the
+# tunnel id (64 hex characters, as iroh prints it), the relay address alpd
+# keeps in tunnel.relay ("" when none) and a sequence number, signed by K_id
+# over "alparchive-tunnel-v1\n<K_id>\n<tunnel id>\n<relay>\n<seq>\n". The
+# number grows with every change of key or relay; a phone keeps the highest
+# it has seen. tunnel.seq holds "<number> <tunnel id> <relay>".
+if ! [ -s tunnel.key ]; then
+    openssl genpkey -algorithm ed25519 -out tunnel.key.tmp 2>/dev/null
+    sync tunnel.key.tmp
+    mv tunnel.key.tmp tunnel.key
+fi
+tid=$(openssl pkey -in tunnel.key -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+relay=
+[ -s tunnel.relay ] && read -r relay <tunnel.relay || true
+# alpd writes only https addresses; anything else is dropped, never signed.
+case $relay in
+    https://*) ;;
+    *) relay= ;;
+esac
+case $relay in
+    *[!A-Za-z0-9.:/_-]*) relay= ;;
+esac
+tseq=1
+if [ -s tunnel.seq ]; then
+    read -r n was_tid was_relay <tunnel.seq || true
+    case $n in
+        ''|*[!0-9]*) n=0 ;;
+    esac
+    if [ "$was_tid" = "$tid" ] && [ "${was_relay:-}" = "$relay" ] && [ "$n" -ge 1 ]; then tseq=$n; else tseq=$((n + 1)); fi
+fi
+tline=$(printf '%s %s %s' "$tseq" "$tid" "$relay")
+if ! [ -s tunnel.json ] || ! [ -s tunnel.seq ] || [ "$(cat tunnel.seq)" != "$tline" ]; then
+    printf '%s\n' "$tline" >tunnel.seq.tmp
+    sync tunnel.seq.tmp
+    mv tunnel.seq.tmp tunnel.seq
+    printf 'alparchive-tunnel-v1\n%s\n%s\n%s\n%s\n' "$id" "$tid" "$relay" "$tseq" >tunnel.msg
+    tsig=$(openssl pkeyutl -sign -inkey kid.key -rawin -in tunnel.msg | base64 -w0)
+    rm -f tunnel.msg
+    printf '{"id": "%s", "relay": "%s", "seq": %s, "sig": "%s"}\n' "$tid" "$relay" "$tseq" "$tsig" >tunnel.json.tmp
+    sync tunnel.json.tmp
+    mv tunnel.json.tmp tunnel.json
+fi
+
 openssl x509 -in ca.crt -noout -fingerprint -sha256 | cut -d= -f2 >ca.sha256.tmp
 mv ca.sha256.tmp ca.sha256
 [ -d "${pub%/*}" ] || mkdir -m 0755 "${pub%/*}"
 [ -d "$pub" ] || mkdir -m 0755 "$pub"
-install -m 0644 identity.json "$pub/identity.json.tmp"
+# The published identity carries the tunnel block (one JSON line: the
+# identity without its closing brace, then "tunnel").
+{
+    sed 's/}$//' identity.json | tr -d '\n'
+    printf ', "tunnel": '
+    tr -d '\n' <tunnel.json
+    printf '}\n'
+} >"$pub/identity.json.tmp"
+chmod 0644 "$pub/identity.json.tmp"
 mv "$pub/identity.json.tmp" "$pub/identity.json"
 install -m 0644 ca.crt "$pub/alparchive.crt.tmp"
 mv "$pub/alparchive.crt.tmp" "$pub/alparchive.crt"

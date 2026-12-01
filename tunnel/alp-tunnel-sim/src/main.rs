@@ -53,9 +53,13 @@ async fn proxy(keyf: &str, home: &str, relay: &str, listen: &str, direct: Option
     if std::env::var("RELAY_ONLY").is_ok() {
         b = b.clear_ip_transports();
     }
-    let ep = b.bind().await.unwrap_or_else(|e| fail(&format!("bind: {e}")));
-    let mut addr = EndpointAddr::new(EndpointId::from_str(home).unwrap_or_else(|_| fail("home id")))
-        .with_relay_url(relay);
+    let ep = b
+        .bind()
+        .await
+        .unwrap_or_else(|e| fail(&format!("bind: {e}")));
+    let mut addr =
+        EndpointAddr::new(EndpointId::from_str(home).unwrap_or_else(|_| fail("home id")))
+            .with_relay_url(relay);
     if let Some(d) = direct {
         addr = addr.with_ip_addr(SocketAddr::from_str(d).unwrap_or_else(|_| fail("home ip:port")));
     }
@@ -77,10 +81,14 @@ async fn proxy(keyf: &str, home: &str, relay: &str, listen: &str, direct: Option
         std::process::exit(3);
     });
     loop {
-        let Ok((tcp, _)) = l.accept().await else { continue };
+        let Ok((tcp, _)) = l.accept().await else {
+            continue;
+        };
         let conn = conn.clone();
         tokio::spawn(async move {
-            let Ok((mut send, mut recv)) = conn.open_bi().await else { return };
+            let Ok((mut send, mut recv)) = conn.open_bi().await else {
+                return;
+            };
             let (mut r, mut w) = tcp.into_split();
             let up = async {
                 let n = tokio::io::copy(&mut r, &mut send).await;
