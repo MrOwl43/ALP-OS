@@ -61,6 +61,10 @@ pub enum Pick {
     Pool,
     /// "Later": no backup disk yet.
     Later,
+    /// Installed system, first start (ADR 0032): the photos disks picked
+    /// and confirmed on the install pages; prepared right after the
+    /// password is sent.
+    Disks(crate::install::DisksPick),
 }
 
 /// What the page says to setup.rs in its first-start, before-password

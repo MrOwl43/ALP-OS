@@ -67,17 +67,17 @@ pub(crate) fn steps_total(place: bool, open: bool) -> usize {
     STEPS - usize::from(!place) - usize::from(open)
 }
 
-/// The step number of a setup page (0.2.87 order). On the stick: place 3,
-/// password 4, photos' place 5, encrypt 6 (the archive being made counts
-/// with it), recovery 7, phone last. Installed: password 3, encrypt 4,
-/// archive (or the old archive's words) 5, recovery 6, phone last.
+/// The step number of a setup page (0.2.87 order, both paths): password,
+/// photos' place (the Where page on the stick, the install pages on an
+/// installed system), encrypt (the archive being made, or the old
+/// archive's words, count with it), recovery, phone last. The stick has
+/// the place step before the password.
 pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
     let stick = usize::from(place);
     match page {
         p if p == PAGES[0] => 3 + stick,
-        p if p == crate::where_page::PAGE => 5,
-        p if p == PAGES[7] => 4 + 2 * stick,
-        p if p == PAGES[1] || p == PAGES[6] => 5 + stick,
+        p if p == crate::where_page::PAGE || p == "install" => 4 + stick,
+        p if p == PAGES[7] || p == PAGES[1] || p == PAGES[6] => 5 + stick,
         p if p == PAGES[2] || p == PAGES[3] => 6 + stick,
         _ => of,
     }
@@ -114,6 +114,10 @@ pub type StepHook = Box<dyn Fn(&Step)>;
 /// Back from the protect step: `true` when the place step is part of this
 /// setup (wired in main.rs).
 pub type BackHook = Box<dyn Fn(bool)>;
+
+/// Opens the install pages for the first start's photos disks: `true`
+/// before the password is sent (wired in main.rs).
+pub type DisksHook = Box<dyn Fn(bool)>;
 
 /// The pages this module adds to the stack.
 const PAGES: [&str; 8] = [
@@ -160,6 +164,12 @@ pub struct SetupUi {
     nopw_box: gtk4::Box,
     /// Shows the Where page in its before-password form (main.rs).
     pub show_where_pre: RefCell<Option<Box<dyn Fn()>>>,
+    /// Installed system whose seed leaves the photos disks to be chosen
+    /// (`pool` `choose`, ADR 0032).
+    choose: Cell<bool>,
+    /// The install pages in their first-start form: `true` before the
+    /// password is sent (main.rs).
+    pub show_disks: RefCell<Option<DisksHook>>,
     /// After the password is set: makes the picked place (main.rs).
     pub after_password: RefCell<Option<crate::where_page::PickHook>>,
     protect_yes: gtk4::CheckButton,
@@ -1008,6 +1018,8 @@ impl SetupUi {
             no_pw: Cell::new(false),
             nopw_box: nopw_box.clone(),
             show_where_pre: RefCell::new(None),
+            choose: Cell::new(false),
+            show_disks: RefCell::new(None),
             after_password: RefCell::new(None),
             protect_yes: protect_yes.clone(),
             protect_warn: protect_warn.clone(),
@@ -1088,7 +1100,7 @@ impl SetupUi {
             });
             let u = ui.clone();
             nopw_go.connect_clicked(move |_| {
-                if u.protect_warn.is_visible() && u.place.get() {
+                if u.protect_warn.is_visible() {
                     u.no_pw.set(true);
                     u.choose_encrypt(false);
                 }
@@ -1102,6 +1114,11 @@ impl SetupUi {
                     u.chosen.borrow_mut().take();
                     if let Some(f) = u.show_where_pre.borrow().as_ref() {
                         f();
+                    }
+                } else if u.choose.get() {
+                    u.chosen.borrow_mut().take();
+                    if let Some(f) = u.show_disks.borrow().as_ref() {
+                        f(true);
                     }
                 } else {
                     u.back_to_password();
@@ -1212,6 +1229,11 @@ impl SetupUi {
             if let Some(f) = self.show_where_pre.borrow().as_ref() {
                 f();
             }
+        } else if self.choose.get() && chosen.is_none() {
+            // Installed: where the photos are kept (ADR 0032).
+            if let Some(f) = self.show_disks.borrow().as_ref() {
+                f(true);
+            }
         } else if chosen == Some(Pick::Pool) {
             // The whole disk is always encrypted: no question.
             self.encrypt.set(Some(true));
@@ -1305,7 +1327,8 @@ impl SetupUi {
         self.protect_nav.set_visible(!on);
         self.protect_warn.set_visible(on);
         self.warn_nav.set_visible(on);
-        self.nopw_box.set_visible(on && self.place.get());
+        // Both paths (owner, 2026-12-01); only with open files.
+        self.nopw_box.set_visible(on);
         let Some(p) = self.stack.child_by_name(PAGES[7]) else {
             return;
         };
@@ -1551,7 +1574,13 @@ impl SetupUi {
         }
         if !matches!(
             step,
-            Some(Step::Password | Step::Where { .. } | Step::Pool { .. } | Step::Recovery)
+            Some(
+                Step::Password
+                    | Step::Where { .. }
+                    | Step::Disks
+                    | Step::Pool { .. }
+                    | Step::Recovery
+            )
         ) {
             self.setup_pw.borrow_mut().take();
         }
@@ -1592,6 +1621,18 @@ impl SetupUi {
                 return true;
             }
             Step::Installed => PAGES[5],
+            // Password set, disks not chosen yet (a restart in between, or
+            // they could not be prepared): the install pages, which stay
+            // while in use (their progress page too).
+            Step::Disks => {
+                let on_install = visible
+                    .as_deref()
+                    .is_some_and(|v| v == "install" || v.starts_with("install-"));
+                if !on_install && let Some(f) = self.show_disks.borrow().as_ref() {
+                    f(false);
+                }
+                return true;
+            }
             // Password, then (stick) the photos' place, then encrypt or
             // keep open; the password is sent last (owner, 0.2.87).
             Step::Password if self.sending.get() || self.held.borrow().is_none() => PAGES[0],
@@ -1604,6 +1645,16 @@ impl SetupUi {
                     let (n, of) = self.step_of(crate::where_page::PAGE);
                     let name = step_name(crate::where_page::PAGE);
                     style::set_steps(&w, n, of, &step_words(&self.texts, n, of, name));
+                }
+                return true;
+            }
+            // Installed (ADR 0032): the photos disks on the install pages.
+            Step::Password if self.choose.get() && self.chosen.borrow().is_none() => {
+                let on_install = visible
+                    .as_deref()
+                    .is_some_and(|v| v == "install" || v.starts_with("install-"));
+                if !on_install && let Some(f) = self.show_disks.borrow().as_ref() {
+                    f(true);
                 }
                 return true;
             }
@@ -1729,6 +1780,7 @@ impl SetupUi {
     /// Follows whether the place step is part of this setup.
     pub fn note_state(&self, w: &Value) {
         self.place.set(place_shown(w));
+        self.choose.set(w["pool"].as_str() == Some("choose"));
     }
 
     pub fn handle(&self, m: SetupMsg) {
@@ -1892,14 +1944,15 @@ mod tests {
             .collect();
         assert_eq!(stick, [4, 5, 6, 7, 8]);
         assert_eq!(page_step(PAGES[1], true, 8), 6);
-        // Installed: password, encrypt, archive (or old words), recovery,
-        // phone.
-        let inst: Vec<usize> = [PAGES[0], PAGES[7], PAGES[1], PAGES[2], PAGES[4]]
+        // Installed (ADR 0032): password, photos disks, encrypt (archive or
+        // old words with it), recovery, phone.
+        let inst: Vec<usize> = [PAGES[0], "install", PAGES[7], PAGES[2], PAGES[4]]
             .iter()
             .map(|p| page_step(p, false, 7))
             .collect();
         assert_eq!(inst, [3, 4, 5, 6, 7]);
         assert_eq!(page_step(PAGES[6], false, 7), 5);
+        assert_eq!(page_step(PAGES[1], false, 7), 5);
         // Open files: no recovery step, the phone is last.
         assert_eq!(page_step(PAGES[4], true, steps_total(true, true)), 7);
     }
