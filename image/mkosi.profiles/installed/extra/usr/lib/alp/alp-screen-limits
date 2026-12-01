@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# alp-screen.service ExecStartPost (as root): the screen's memory ceiling on
+# its logind session scope. pam_systemd moves cage, alp-screen and the
+# Photos/Terminal window processes there, out of the unit, so the unit's own
+# MemoryMax= would not reach them (T-SCREEN-02, 2026-12-01). logind makes
+# the scope with OOMPolicy=continue: a web process killed for memory ends
+# only its window. Never fails the unit (ExecStartPost=-).
+max=1536M
+pid=${MAINPID:-$(systemctl show -p MainPID --value alp-screen.service)}
+cg=
+# The session scope appears once PAM has set the session up (a moment
+# after the start).
+i=0
+while [ "$i" -lt 50 ]; do
+    cg=$(cut -d: -f3 "/proc/$pid/cgroup" 2>/dev/null)
+    case $cg in
+        */session-*.scope) break ;;
+    esac
+    i=$((i + 1))
+    sleep 0.2
+done
+scope=${cg##*/}
+case $scope in
+    session-*.scope) ;;
+    *)
+        echo "alp-screen-limits: the screen is not in a session scope (${cg:-none}); no memory ceiling" >&2
+        exit 0
+        ;;
+esac
+if systemctl set-property --runtime "$scope" MemoryMax="$max"; then
+    echo "alp-screen-limits: memory ceiling $max on $scope"
+else
+    echo "alp-screen-limits: could not set the memory ceiling on $scope" >&2
+fi
+exit 0

@@ -48,15 +48,22 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-# Photos and Terminal run in their own window process (alp-screen --web,
-# field report 0.2.86), inside this unit. A runaway web page meets this
-# ceiling instead of the whole computer's memory (there is no swap); the
-# kernel then ends the biggest process here, a web process, and the screen
-# shows its own "Photos closed unexpectedly" page. OOMPolicy=continue keeps
-# the unit running after such a kill (the default, DefaultOOMPolicy=stop,
-# would stop the whole screen; systemd.service(5), v257).
-MemoryMax=1536M
-OOMPolicy=continue
+# pam_systemd (PAMName=) moves cage, alp-screen and its Photos/Terminal
+# window processes out of this unit into the logind session scope
+# (user-<uid>.slice/session-N.scope): limits set here would not reach them
+# (T-SCREEN-02, 2026-12-01: this unit's own cgroup held 1.6 MB). The helper
+# puts the memory ceiling on that scope once it exists, so a runaway web
+# page meets it instead of the whole computer's memory (there is no swap).
+# logind makes session scopes with OOMPolicy=continue (logind-dbus.c,
+# v257): a web process killed for memory ends only that window, and the
+# screen shows its own "Photos closed unexpectedly" page.
+ExecStartPost=-+/usr/lib/alp/alp-screen-limits
+# The session bus pam_systemd names (/run/user/<uid>/bus) is hidden by
+# ProtectHome=yes; WebKit's sandbox then fails to start its D-Bus proxy and
+# ends the web window (SIGTRAP, the 0.2.86 field crash). Nothing here uses
+# the session bus. UnsetEnvironment= also undoes what PAM sets
+# (systemd.exec(5), v257).
+UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS
 
 [Install]
 WantedBy=multi-user.target
