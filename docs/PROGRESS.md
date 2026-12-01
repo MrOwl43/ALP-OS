@@ -10,12 +10,14 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   from alp-live-tls), alpd `POST tunnel` + watcher, Settings > Phones switch, unit, user, nginx,
   nftables, CI job `tunnel`. App side: Alparchive-mobile branch `remote-access` (Rust door +
   Kotlin wiring + cargo-ndk build).
-- Checked: tunnel tests (Mac); alp-live/alp-core tests 232 ok (x86_64 container);
-  check-live-tls and check-network (Debian container); app core-tests 45 ok (Gradle container);
+- Checked: alp-screen builds (GTK container); tunnel tests (Mac); alp-live/alp-core tests 233 ok (x86_64 container);
+  check-live-tls and check-network (Debian container); T-REMOTE-01 14/14 (tests/ci, image
+  nginx + dev relay + alp-tunnel + test phones); app core-tests 48 ok (Gradle container);
   end to end on a Mac (phone door -> local iroh-relay -> alp-tunnel, home address dead: 30 MB
-  byte for byte, revoke closes the open tunnel at once).
-- Not yet: alp-screen build (GTK), image build, VM test T-REMOTE-01/02 (not written), APK build
-  and a real phone (needs owner DECISION 11, relay host), security review findings.
+  byte for byte, revoke closes the open tunnel at once). Review round 1 fixed, round 2: merge
+  (notes in ADR 0033 "Review round 2").
+- Not yet: image build, VM test with the real firewall and unit (T-REMOTE-02), APK build
+  (manual Android CI) and a real phone (needs owner DECISION 11, relay host).
 - Base commits of 0.2.87 (eedf913, 980cd21: merges naming a claude branch) fail
   check-commit-messages.sh; not from this branch.
 

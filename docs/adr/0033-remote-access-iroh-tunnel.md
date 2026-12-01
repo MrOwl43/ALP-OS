@@ -2,7 +2,8 @@
 # 0033 — Reaching the archive away from home: an iroh tunnel inside the app
 
 - **Status:** proposed 2026-12-01 (owner approved the plan; code review round 1
-  done 2026-12-01, fixes applied, see "Review round 1")
+  done 2026-12-01, fixes applied; round 2 checked the fixes: no blocker,
+  see "Review round 2")
 - **Date:** 2026-12-01
 - **Spec reference:** overview ("no access from outside the home network" in
   v1), block 9 (out of scope: relay client), `docs/spec/future.md` (relay and
@@ -180,6 +181,19 @@ tunnel block means no remote access instead of a failed pairing; licence
 and advisory checks and a pinned rustup for the app's library. Notes taken:
 duplicate tunnel ids are not registered twice; separate TLS session cache
 for the door; failed starts back off (1 to 30 minutes).
+
+### Review round 2 (2026-12-01)
+
+All round-1 blockers and should-fix items checked as fixed (T-REMOTE-01 run
+again end to end; the firewall rules loaded and tried as uid 58414: only
+127.0.0.1:8414 and the DNS stub answer, IPv6 loopback and the computer's own
+addresses are refused). Verdict: merge. Notes kept as follow-ups:
+a duplicate phone tunnel id pairs the phone without remote access and says so
+only in alpd's log (show it on the phone's row); without the app's door,
+HttpURLConnection users look the name up through the system resolver (TLS
+and K_id still protect them); any TLS error on the home path, not only a
+wrong certificate, sends traffic to the tunnel for 60 s; T-REMOTE-01 does not
+run the real firewall rules or the unit (static check only in CI).
 
 ## Evidence
 
