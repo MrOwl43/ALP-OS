@@ -147,6 +147,11 @@ test-vm-installed:
     tests/vm/t-screen-01.sh {{image}}
     tests/vm/t-screen-02.sh {{image}}
     tests/vm/t-inst-01.sh {{image}}
+
+# The rest of the installed version's scenarios on a runner of their own:
+# with T-INST-01/02/04 passing, one group ran past the hour (CI 2026-12-01:
+# 17 min build, 39 min of tests before T-IMMICH-03).
+test-vm-installed-b:
     tests/vm/t-inst-02.sh {{image}}
     tests/vm/t-inst-04.sh {{image}}
     tests/vm/t-immich-03.sh {{image}}
