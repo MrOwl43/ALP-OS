@@ -35,6 +35,11 @@ tens of TB, VERIFY status).
 
 ## Status
 
+- 0.2.87 CCR-F-01 (2026-12-01, branch `contract-archive-choose`): steps
+  1-5 of the plan above done; unit tests pass locally; T-INST-01/02/04
+  updated, CI only (no KVM here). Open: contract rule 3's ledger events are
+  not written by any first start (sequence 0 evidence), reported.
+
 - Done: `alp_hw::inspect::blockdev` parses `lsblk --json` (and
   `blkid -p -o export`), lists every disk with its roles or one reason,
   greys out disks with an operating system, never offers the start stick.

@@ -28,6 +28,15 @@ before installing.
 
 ### CCR-F-01: first-boot seed without archive disks ("choose at first start")
 
+Status: done 2026-12-01 as a `contract:` change (branch
+`contract-archive-choose`; contract rule 10, ADR 0032 accepted). Differences
+from the proposal below: no new `archive/plan-pool` route; the disks are
+planned and prepared by `install/plan` and `install/start` with
+`{"first_start": true, "data"|"reopen"}` (alp-installer `first-start`,
+the keep-running code path with its confirm token), and `create-pool`
+then runs unchanged from the seed with members. The erase confirm comes
+right after the photos page, before the encrypt question.
+
 Contract: `docs/contracts/firstboot-seed.md`, `alp_hw::firstboot::FirstbootSeed`
 (owners: stream D installer, stream C storage). Needed for the owner's
 approved 0.2.87 install order (ADR 0032): the photos disks are chosen on
