@@ -930,7 +930,15 @@ impl InstallUi {
         }
         self.refresh.set_sensitive(true);
         // Kept over a Refresh: what is still listed and still ticked.
-        let prev = std::mem::take(&mut *self.choice.borrow_mut());
+        // The disks are picked again; which question this is stays (the
+        // first start must never turn into a keep-running plan).
+        let prev = std::mem::replace(
+            &mut *self.choice.borrow_mut(),
+            Choice {
+                first_start: self.mode.get() == Mode::FirstStart,
+                ..Choice::default()
+            },
+        );
         self.data_checks.borrow_mut().clear();
         self.reopen_checks.borrow_mut().clear();
         self.system_checks.borrow_mut().clear();
@@ -1201,6 +1209,8 @@ impl InstallUi {
         }
         // Keeping the stick needs a disk for the archive (the installer
         // refuses without one): say so before Next, not after.
+        // The "?" only where there is a reason to explain (below).
+        self.on_system_help.button.set_visible(why.is_some());
         if ch.first_start {
             if !new_data && !reopening {
                 self.on_system.say(

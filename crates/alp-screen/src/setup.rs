@@ -157,7 +157,7 @@ pub struct SetupUi {
     chosen: RefCell<Option<Pick>>,
     /// `password/setup` is out.
     sending: Cell<bool>,
-    /// "No password" on the keep-open confirm (stick only, owner
+    /// "No password" on the keep-open confirm (both paths, owner
     /// 2026-12-01): protection `none`, nothing typed is sent.
     no_pw: Cell<bool>,
     /// That choice and its warning (shown with the keep-open confirm).
@@ -649,7 +649,8 @@ impl SetupUi {
             protect_warn.append(&style::Note::new("", &text(t, k, fallback)).root);
         }
         // Open files may also go without an ALPArchive password (owner,
-        // 2026-12-01): running from the stick only, never with encryption.
+        // 2026-12-01): on the stick and on an installed system, never with
+        // encryption.
         let nopw_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(6))
