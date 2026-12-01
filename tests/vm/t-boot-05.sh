@@ -45,7 +45,8 @@ mcopy -o -i "$esp" "$work/loader.conf" ::/loader/loader.conf
 # Read in the guest once alp-healthy.target is reached: the command line
 # the kernel got and where it put the initrd. (The serial log does not
 # carry the kernel's notices: run-vm.sh keeps them off the console.)
-probe='/bin/sh -c "echo CMDLINE: $(cat /proc/cmdline)"
+# sed, not sh's echo: dash's echo turns the "\a" of "\alp-os-mac" into a bell.
+probe='/usr/bin/sed "s/^/CMDLINE: /" /proc/cmdline
 /bin/sh -c "dmesg | grep -m1 RAMDISK:"'
 status=0
 out=$(ALP_CPU=${ALP_CPU:-SandyBridge} ALP_DISK_BUS=${ALP_DISK_BUS:-virtio} ALP_RAM=${ALP_RAM:-6G} \
