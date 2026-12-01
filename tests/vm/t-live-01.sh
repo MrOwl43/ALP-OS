@@ -41,7 +41,7 @@ probe='/usr/sbin/blockdev --getro /dev/vdb
 -/usr/bin/sh -c "echo LID=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch) SLEEP=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanSuspend)"
 -/usr/bin/sh -c "grep -h -e ^ADDRESS= -e ^CLIENTID= /run/systemd/netif/leases/* | sed s/^/LEASE-/"
 -/usr/bin/sh -c "echo AVAHI-SERVICES=$(ls -A /etc/avahi/services | wc -l) AVAHI-ALIAS=$(systemctl show -p Id --value dbus-org.freedesktop.Avahi.service)"
--/usr/bin/sh -c "set -- $(ip -4 route show default); i=$(cat /sys/class/net/$5/ifindex); for n in 1 2 3 4 5 6 7 8 9 10; do busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu $i 0 alparchive.local 0 0 && break; sleep 3; done | sed s/^/MDNS=/"
+-/usr/bin/sh -c "for n in 1 2 3 4 5 6 7 8 9 10; do busctl call -- org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu -1 0 alparchive.local 0 0 && break; sleep 3; done | sed s/^/MDNS=/"
 -/usr/bin/sh -c "echo PROTECTRUNS=$(systemctl list-units --all --no-legend --plain alp-live-protect-disk@* | wc -l) PROTECTFAILED=$(systemctl list-units --failed --no-legend --plain alp-live-protect-disk@* | wc -l) PROTECTERR=$(journalctl -b --no-pager | grep -c could.not.make)"'
 
 probe+=$'\n'"$(qa_http_probe NETSTATE GET /api/v1/live/state)"

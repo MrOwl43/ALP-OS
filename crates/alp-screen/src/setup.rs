@@ -291,7 +291,7 @@ impl Tick {
 
     fn set(&self, met: bool) {
         self.icon.set_icon_name(Some(if met {
-            "emblem-ok-symbolic"
+            "object-select-symbolic"
         } else {
             "radio-symbolic"
         }));
@@ -456,7 +456,7 @@ impl SetupUi {
             .show_peek_icon(true)
             .hexpand(true)
             .build();
-        let pw_go = main_button("emblem-ok-symbolic", &t.t("pw.set"));
+        let pw_go = main_button("object-select-symbolic", &t.t("pw.set"));
         // Errors and "working" only; the rules are the live ticks below.
         let pw_note = style::Note::new("", "");
         // The rules as a live tick list under the fields (UX review 0.2.86,
@@ -768,7 +768,7 @@ impl SetupUi {
             ),
         );
         rec_keep.root.set_visible(false);
-        let rec_saved = main_button("emblem-ok-symbolic", &t.t("recovery.saved"));
+        let rec_saved = main_button("object-select-symbolic", &t.t("recovery.saved"));
         rec_saved.set_visible(false);
         // "Set up later": a quiet link with what it means (UX review
         // 0.2.86, P1 setup 8).
@@ -829,7 +829,7 @@ impl SetupUi {
                 .input_hints(gtk4::InputHints::NO_SPELLCHECK | gtk4::InputHints::LOWERCASE)
                 .build()
         });
-        let confirm_go = main_button("emblem-ok-symbolic", &t.t("recovery.confirm.go"));
+        let confirm_go = main_button("object-select-symbolic", &t.t("recovery.confirm.go"));
         let confirm_again = quiet_button(&t.t("recovery.confirm.again"));
         let confirm_note = style::Note::new("bad", "");
         let grid = gtk4::Grid::builder()
@@ -899,7 +899,7 @@ impl SetupUi {
         stack.add_named(
             &style::scroll(&style::panel(
                 &[
-                    style::hero("emblem-ok-symbolic", Tone::Ok).upcast_ref(),
+                    style::hero("object-select-symbolic", Tone::Ok).upcast_ref(),
                     style::text(
                         &text(t, "setup.installed.title", "ALPArchive is installed"),
                         &["title-1"],

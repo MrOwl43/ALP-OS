@@ -112,7 +112,7 @@ impl WhereUi {
         let confirm = style::Note::new("", "");
         let note = style::Note::new("bad", "");
         let create = style::button(
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             &t.t("where.create"),
             &["suggested-action", "pill"],
         );

@@ -207,7 +207,7 @@ impl StartUi {
             .title(text(t, "welcome.ready", "This computer is ready"))
             .subtitle(text(t, "welcome.details", "Details"))
             .build();
-        let ready_chip = style::chip("emblem-ok-symbolic", Tone::Ok, 20);
+        let ready_chip = style::chip("object-select-symbolic", Tone::Ok, 20);
         ready.add_prefix(&ready_chip);
         let clock_row = row(
             &t.t("set.zone"),
@@ -373,7 +373,7 @@ impl StartUi {
         base_box.append(&style::text(&t.t("zone.neither.d"), &["dim-label"], false));
         let zone_note = style::Note::new("bad", "");
         let zone_cancel = button("go-previous-symbolic", &t.t("common.cancel"), false);
-        let zone_go = button("emblem-ok-symbolic", &t.t("zone.confirm"), true);
+        let zone_go = button("object-select-symbolic", &t.t("zone.confirm"), true);
         let znav = gtk4::Box::builder().spacing(style::px(12)).build();
         znav.append(&zone_cancel);
         znav.append(&gtk4::Box::builder().hexpand(true).build());
@@ -524,7 +524,7 @@ impl StartUi {
         let rows = crate::display::ScreenRows::new(&ctx);
         rows.update(&self.last.borrow());
         let done = style::button(
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             &self.texts.t("common.done"),
             &["suggested-action", "pill"],
         );
@@ -675,7 +675,7 @@ impl StartUi {
                 let k = format!("hw.item.{}", c.id);
                 let name = text(t, &k, &c.item);
                 let (icon, tone) = match c.status.as_str() {
-                    "ok" => ("emblem-ok-symbolic", Tone::Ok),
+                    "ok" => ("object-select-symbolic", Tone::Ok),
                     "warn" => ("dialog-warning-symbolic", Tone::Warn),
                     "bad" => ("dialog-error-symbolic", Tone::Bad),
                     _ => ("dialog-information-symbolic", Tone::Blue),
@@ -714,7 +714,7 @@ impl StartUi {
             self.ready_chip.set_icon_name(Some(if bad || pending {
                 "computer-symbolic"
             } else {
-                "emblem-ok-symbolic"
+                "object-select-symbolic"
             }));
             (if bad || pending { Tone::Grey } else { Tone::Ok }).apply(&self.ready_chip);
             *self.hw_key.borrow_mut() = key;
@@ -949,7 +949,7 @@ impl StartUi {
             r.set_activatable(true);
             if n.connected {
                 // "Connected" is said once, at the top; here a check.
-                let ok = style::chip("emblem-ok-symbolic", Tone::Ok, 16);
+                let ok = style::chip("object-select-symbolic", Tone::Ok, 16);
                 style::name(&ok, &t.fill("net.connected", &[("name", &n.ssid)]));
                 r.add_suffix(&ok);
             } else if n.security != "open" {

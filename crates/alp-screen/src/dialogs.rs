@@ -160,7 +160,7 @@ pub fn ask_password(
     style::name(&entry, &ctx.t("pw.label"));
     let note = style::Note::new("bad", "");
     let go = style::button(
-        "emblem-ok-symbolic",
+        "object-select-symbolic",
         &ctx.t("confirm.go"),
         &["suggested-action"],
     );
@@ -554,7 +554,7 @@ fn list_box(ctx: &Ctx, title_key: &str, items: &[String], lose: bool) -> gtk4::B
         let (icon, tone) = if lose {
             ("window-close-symbolic", Tone::Bad)
         } else {
-            ("emblem-ok-symbolic", Tone::Ok)
+            ("object-select-symbolic", Tone::Ok)
         };
         row.append(&style::chip(icon, tone, 14));
         let l = style::text(it, &[], false);
@@ -670,7 +670,7 @@ pub fn done_page(
     );
     go.set_halign(gtk4::Align::Center);
     go.connect_clicked(move |_| next());
-    let hero = style::hero("emblem-ok-symbolic", Tone::Ok);
+    let hero = style::hero("object-select-symbolic", Tone::Ok);
     let title = style::text(message, &["title-1"], true);
     let mut kids: Vec<&gtk4::Widget> = vec![hero.upcast_ref(), title.upcast_ref()];
     let subl = sub.map(|s| style::text(s, &["lead"], true));

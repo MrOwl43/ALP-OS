@@ -96,7 +96,7 @@ impl DisplayUi {
             ("phones", "phone-symbolic"),
             ("network", "network-wireless-symbolic"),
             ("space", "drive-harddisk-symbolic"),
-            ("backup", "emblem-ok-symbolic"),
+            ("backup", "object-select-symbolic"),
         ] {
             let r = adw::SwitchRow::builder()
                 .title(ctx.t(&format!("set.lockshow.{k}")))

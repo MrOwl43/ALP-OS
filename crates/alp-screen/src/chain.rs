@@ -50,7 +50,7 @@ impl ChainUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
         page.set_vexpand(true);
-        let row = crate::icon_row(&ctx.t("set.chain"), "emblem-shared-symbolic", Tone::Warn);
+        let row = crate::icon_row(&ctx.t("set.chain"), "send-to-symbolic", Tone::Warn);
         let suffix = |text: &str, icon: &str| {
             let b = style::button(icon, text, &[]);
             b.set_valign(gtk4::Align::Center);
@@ -112,14 +112,14 @@ impl ChainUi {
             .build();
         qr_frame.append(&seed_qr);
         let seed_done = style::button(
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             &ctx.t("chain.seed.done"),
             &["suggested-action", "pill"],
         );
         seed_done.set_halign(gtk4::Align::Center);
         let seed_page = style::scroll(&style::panel(
             &[
-                style::hero("emblem-shared-symbolic", Tone::Warn).upcast_ref(),
+                style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),
                 style::text(&ctx.t("chain.seed.title"), &["title-1"], true).upcast_ref(),
                 style::text(&ctx.t("chain.seed.sub"), &["lead"], true).upcast_ref(),
                 style::text(&ctx.t("chain.seed.write"), &[], false).upcast_ref(),
@@ -164,7 +164,7 @@ impl ChainUi {
         let join_back = flat(&ctx.t("common.back"));
         let join_page = style::scroll(&style::panel(
             &[
-                style::hero("emblem-shared-symbolic", Tone::Warn).upcast_ref(),
+                style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),
                 style::text(&ctx.t("chain.join.title"), &["title-1"], true).upcast_ref(),
                 style::text(&ctx.t("chain.join.sub2"), &["lead"], true).upcast_ref(),
                 grid.upcast_ref(),
@@ -188,7 +188,7 @@ impl ChainUi {
             .subtitle(ctx.t("chain.join.sub"))
             .activatable(true)
             .build();
-        join.add_prefix(&style::chip("emblem-shared-symbolic", Tone::Warn, 20));
+        join.add_prefix(&style::chip("send-to-symbolic", Tone::Warn, 20));
         let choose_list = gtk4::ListBox::builder()
             .css_classes(["boxed-list"])
             .selection_mode(gtk4::SelectionMode::None)
@@ -199,7 +199,7 @@ impl ChainUi {
         let choose_back = flat(&ctx.t("common.back"));
         let choose_page = style::scroll(&style::panel(
             &[
-                style::hero("emblem-shared-symbolic", Tone::Warn).upcast_ref(),
+                style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),
                 style::text(&ctx.t("chain.title"), &["title-1"], true).upcast_ref(),
                 style::text(&ctx.t("chain.sub"), &["lead"], true).upcast_ref(),
                 choose_list.upcast_ref(),
