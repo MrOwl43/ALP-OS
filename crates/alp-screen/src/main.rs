@@ -685,6 +685,21 @@ fn build(app: &adw::Application) {
             u.gallery.close();
             u.stack.set_visible_child_name("settings");
         });
+        // A done step's dot opens that step again (owner, 2026-12-01),
+        // only while nothing is saved or erased ([`style::set_steps_open`]).
+        let u = ui.clone();
+        style::set_step_jump(
+            Rc::new(move |n| {
+                use setup::Jump;
+                match u.setup.jump(n) {
+                    Some(Jump::Welcome) => u.start.back_to_welcome(),
+                    Some(Jump::Network) => u.start.back_to_network(),
+                    Some(Jump::Place) => u.inst.open_setup(),
+                    None => {}
+                }
+            }),
+            &ui.texts.t("setup.step.back"),
+        );
         // The status icons open their settings (owner, 2026-12-01).
         for (btn, cat) in [
             (&ui.bar.net_btn, "network"),
@@ -1069,6 +1084,14 @@ fn handle(ui: &Ui, m: Msg) {
                 // Locked by alpd (idle time): the recovery pages from
                 // Settings must not stay over the lock page.
                 ui.setup.close_standalone();
+            }
+            // Done steps open again only before the password is set and
+            // while no install or keep-running job exists (nothing saved
+            // or erased yet).
+            let steps_open = w["lock"]["state"].as_str() == Some("setup")
+                && model::install::state(&w).1.is_none();
+            if style::set_steps_open(steps_open) {
+                ui.start.update(&w);
             }
             let step = model::setup::step_with(&w, ui.setup.kept_stick());
             ui.where_.note_state(&w);

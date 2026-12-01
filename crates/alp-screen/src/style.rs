@@ -28,6 +28,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// A colour set and background. Only [`Theme::DEFAULT`] exists in 0.2.8.
 pub struct Theme {
@@ -275,6 +276,9 @@ image { -gtk-icon-size: 16px; }
 .step-dot { min-width: 8px; min-height: 8px; border-radius: 99px; background-color: #d5d7de; }
 .step-dot.done { background-color: #8db6f2; }
 .step-dot.now { background-color: @ACCENT@; min-width: 24px; }
+/* A done step that can be opened again: a larger hit area round the dot */
+.step-btn { padding: 4px; margin: -4px; min-width: 0; min-height: 0; background: none; border-radius: 99px; }
+.step-btn:hover .step-dot.done, .step-btn:focus-visible .step-dot.done { background-color: @ACCENT@; }
 
 /* The recovery words: a note sheet, dark on pale yellow */
 .paper { background-color: #fffbe8; color: #1d1d1f; border-radius: 18px; padding: 22px 28px;
@@ -353,7 +357,16 @@ image { -gtk-icon-size: 16px; }
 .saver-note { color: rgba(255,255,255,0.85); font-size: 13pt; text-shadow: 0 1px 6px rgba(0,0,0,0.5); }
 "#;
 
+/// Opens a done setup step again (main.rs), with the words for its
+/// tooltip ("Back to step {n}").
+pub type StepJump = Rc<dyn Fn(usize)>;
+
 thread_local! {
+    /// A click on a done step's dot (owner, 2026-12-01): set by main.rs;
+    /// `None` (or [`set_steps_open`] false) leaves the dots as pictures.
+    static STEP_JUMP: RefCell<Option<(StepJump, String)>> = const { RefCell::new(None) };
+    /// Done steps can be opened again only while nothing is saved yet.
+    static STEPS_OPEN: Cell<bool> = const { Cell::new(false) };
     /// The text and control size chosen for this screen (1.0 = 96 dpi).
     static SCALE: Cell<f64> = const { Cell::new(1.0) };
     static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
@@ -815,14 +828,35 @@ fn fill_steps(b: &gtk4::Box, now: usize, of: usize, words: &str) {
         .valign(gtk4::Align::Center)
         .build();
     dots.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    let jump = STEP_JUMP
+        .with(|j| j.borrow().clone())
+        .filter(|_| STEPS_OPEN.get());
     for i in 1..=of {
-        let d = gtk4::Box::builder().css_classes(["step-dot"]).build();
+        let d = gtk4::Box::builder()
+            .css_classes(["step-dot"])
+            .valign(gtk4::Align::Center)
+            .build();
         if i < now {
             d.add_css_class("done");
         } else if i == now {
             d.add_css_class("now");
         }
-        dots.append(&d);
+        match &jump {
+            Some((f, tip)) if i < now => {
+                let tip = tip.replace("{n}", &i.to_string());
+                let b = gtk4::Button::builder()
+                    .css_classes(["flat", "step-btn"])
+                    .child(&d)
+                    .tooltip_text(&tip)
+                    .valign(gtk4::Align::Center)
+                    .build();
+                b.update_property(&[gtk4::accessible::Property::Label(&tip)]);
+                let f = f.clone();
+                b.connect_clicked(move |_| f(i));
+                dots.append(&b);
+            }
+            _ => dots.append(&d),
+        }
     }
     b.append(&dots);
     b.append(
@@ -831,6 +865,17 @@ fn fill_steps(b: &gtk4::Box, now: usize, of: usize, words: &str) {
             .css_classes(["caption-up"])
             .build(),
     );
+}
+
+/// What a click on a done step does, and its tooltip ("Back to step {n}").
+pub fn set_step_jump(f: StepJump, tip: &str) {
+    STEP_JUMP.with(|j| *j.borrow_mut() = Some((f, tip.to_string())));
+}
+
+/// Done steps can be opened again (nothing saved or erased yet). Returns
+/// whether it changed, so the pages' step lines are drawn again.
+pub fn set_steps_open(open: bool) -> bool {
+    STEPS_OPEN.replace(open) != open
 }
 
 /// Sets the step line of a first-start page again (the number of steps
