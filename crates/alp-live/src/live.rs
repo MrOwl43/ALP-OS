@@ -204,9 +204,54 @@ pub fn report() -> i32 {
     0
 }
 
+/// The installed version's graphical screen (alp-screen.service). When it
+/// stopped for good (too many restarts), this text screen took tty1 over.
+const SCREEN_UNIT: &str = "alp-screen.service";
+const SCREEN_UNIT_FILE: &str = "/usr/lib/systemd/system/alp-screen.service";
+
+/// The line that offers the normal screen back (installed version only;
+/// the frozen Live version has no such unit).
+pub fn screen_back_hint(installed: bool) -> &'static str {
+    if installed {
+        " To bring the normal screen back, type s and press Enter.\n"
+    } else {
+        ""
+    }
+}
+
+/// The systemctl calls that bring the normal screen back: forget its past
+/// failures (it gave up after too many restarts), then start it without
+/// waiting. Starting it stops this text screen (alp-screen.service has
+/// Conflicts=alp-live-screen.service), so nobody has to sign in.
+pub fn screen_back_calls() -> [&'static [&'static str]; 2] {
+    [
+        &["reset-failed", SCREEN_UNIT],
+        &["--no-block", "start", SCREEN_UNIT],
+    ]
+}
+
+/// `alpctl live screen-back` (and "s" on the text screen): see
+/// [`screen_back_calls`]. 0 when the start was asked.
+pub fn screen_back() -> i32 {
+    let [reset, start] = screen_back_calls();
+    let _ = Command::new("systemctl").args(reset).status();
+    match Command::new("systemctl").args(start).status() {
+        Ok(s) if s.success() => 0,
+        Ok(s) => {
+            eprintln!("alpctl live screen-back: systemctl answered {s}");
+            1
+        }
+        Err(e) => {
+            eprintln!("alpctl live screen-back: {e}");
+            1
+        }
+    }
+}
+
 /// `alpctl live screen`: draw the saved report on tty1 and keep the home
 /// network line current (cable, address). Runs until the computer stops.
 pub fn screen() -> i32 {
+    let installed = Path::new(SCREEN_UNIT_FILE).exists();
     let report = fs::read_to_string(SCREEN_FILE)
         .unwrap_or_else(|_| " Hardware report not available.\n".into());
     // Lines typed on the keyboard arrive through a channel, so the screen
@@ -229,6 +274,7 @@ pub fn screen() -> i32 {
                 wifi_hint += " To connect to Wi-Fi, type w and press Enter.\n";
             }
             wifi_hint += &archive_line();
+            wifi_hint += screen_back_hint(installed);
             print!(
                 "\x1b[H\x1b[2J\x1b[?25l{report}\n{net}\n{wifi_hint} Nothing on this computer's disks is deleted or formatted.\n To finish, press the power button briefly; the computer turns off.\n"
             );
@@ -241,6 +287,15 @@ pub fn screen() -> i32 {
                     crate::wifi::setup(&mut || rx.recv().unwrap_or_default())
                 }
                 "a" | "A" => crate::archive::setup(&mut || rx.recv().unwrap_or_default()),
+                "s" | "S" if installed => {
+                    println!(" Bringing the normal screen back...");
+                    let _ = std::io::stdout().flush();
+                    if screen_back() != 0 {
+                        println!(" The normal screen could not be started. Restart the computer.");
+                        let _ = std::io::stdout().flush();
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                    }
+                }
                 _ => {}
             }
             last.clear();
@@ -1128,6 +1183,38 @@ mod tests {
             (4_000_000_000, 64_000_000_000)
         );
         assert!(minimums("name = 'x'").is_err());
+    }
+
+    #[test]
+    fn the_text_screen_offers_the_normal_screen_back() {
+        // Installed version: one key, plain words.
+        let hint = screen_back_hint(true);
+        assert!(hint.contains("type s and press Enter"), "{hint}");
+        assert!(hint.contains("normal screen back"), "{hint}");
+        assert!(hint.ends_with('\n'));
+        // Live (no alp-screen unit): nothing offered.
+        assert_eq!(screen_back_hint(false), "");
+        // Forget the failures first (it stopped after too many restarts),
+        // then start it without waiting: starting it stops this screen.
+        let [reset, start] = screen_back_calls();
+        assert_eq!(reset, ["reset-failed", "alp-screen.service"]);
+        assert_eq!(start, ["--no-block", "start", "alp-screen.service"]);
+    }
+
+    #[test]
+    fn the_screen_unit_conflicts_with_the_text_screen() {
+        // "s" relies on it: starting the normal screen ends the text one.
+        let unit = include_str!(
+            "../../../image/mkosi.profiles/installed/extra/usr/lib/systemd/system/alp-screen.service"
+        );
+        let conflicts = unit
+            .lines()
+            .find(|l| l.starts_with("Conflicts="))
+            .unwrap_or("");
+        assert!(conflicts.contains("alp-live-screen.service"), "{conflicts}");
+        // A web page killed for memory must not stop the whole screen.
+        assert!(unit.lines().any(|l| l == "OOMPolicy=continue"));
+        assert!(unit.lines().any(|l| l.starts_with("MemoryMax=")));
     }
 
     #[test]
