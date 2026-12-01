@@ -86,7 +86,7 @@ $show
 $(state_probe)
 $(QA_HTTP_TIMEOUT=30 post REC /api/v1/live/recovery/create "{\"password\":\"$pw\"}")
 -/bin/bash -c \"head -c 100M /dev/urandom > /var/lib/alp-pool/files/t.bin && sync && sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-04 (first start failed)" >&2; exit 1; }
@@ -113,7 +113,7 @@ if [[ -n $sum ]]; then echo "ok:   test file written"; else echo "FAIL: test fil
 probe3="$wait_open
 $show
 -/bin/bash -c \"sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-04 (restart failed)" >&2; exit 1; }
@@ -146,7 +146,7 @@ $wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'reopen|pool|ALP-STO' | tail -12 | sed s/^/DIAG-LOG=/\"
 $show
 -/bin/bash -c \"sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe5" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET04 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe5" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target2" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-04 (reopen first start failed)" >&2; exit 1; }

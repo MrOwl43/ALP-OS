@@ -173,6 +173,11 @@ fi
 if [[ ${ALP_DISK_BUS:-virtio} == usb ]]; then
     disk=(-device qemu-xhci,id=xhci -drive if=none,id=stick,format=qcow2,file="$overlay"
           -device usb-storage,bus=xhci.0,drive=stick,removable=on)
+elif [[ -n ${ALP_DISK_SERIAL:-} ]]; then
+    # A serial gives the disk a /dev/disk/by-id name, as every real disk
+    # has (the installer refuses a disk without one, ALP-INST-403).
+    disk=(-drive if=none,id=boot,format=qcow2,file="$overlay"
+          -device virtio-blk-pci,drive=boot,serial="$ALP_DISK_SERIAL")
 else
     disk=(-drive if=virtio,format=qcow2,file="$overlay")
 fi

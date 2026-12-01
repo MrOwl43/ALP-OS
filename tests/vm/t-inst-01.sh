@@ -212,7 +212,7 @@ probe2+=$'\n''-/bin/bash -c "for i in $(seq 150); do mountpoint -q /var/lib/alp-
 nic="-nic user,restrict=on,model=virtio-net-pci,mac=52:54:00:12:34:56 -uuid 6a1c3e1e-0031-4031-8031-000000000031"
 args2="-drive if=none,id=win,format=raw,file=$windows -device virtio-blk-pci,drive=win,serial=ALPWINDOWS01 $nic"
 status=0
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args2" ALP_OVERLAY_SIZE=64G \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args2" ALP_OVERLAY_SIZE=64G \
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-01 (the installed disk did not start)" >&2; exit 1; }
@@ -269,7 +269,7 @@ probe3+=$'\n'"$netprobe"
 # disk (a -device without addr= may get a lower slot than the main disk).
 args3="$args2 -drive if=none,id=stk,format=raw,readonly=on,file=$image -device virtio-blk-pci,drive=stk,serial=ALPSTICK01,addr=0x1e"
 status=0
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args3" ALP_OVERLAY_SIZE=64G \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args3" ALP_OVERLAY_SIZE=64G \
     "$here/run-vm.sh" "$target" 600) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-01 (start with the stick still in failed)" >&2; exit 1; }
