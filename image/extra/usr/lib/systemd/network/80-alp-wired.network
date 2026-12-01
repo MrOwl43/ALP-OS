@@ -13,3 +13,14 @@ LinkLocalAddressing=yes
 [DHCPv4]
 # Show up in the router's device list under the computer's own name.
 SendHostname=yes
+# The same client to the router after every restart and update (ADR 0031):
+# the client ID is this network card's own address. The default (a DUID
+# made from /etc/machine-id) changed on every start, because the read-only
+# image gets a new machine ID each time, and the router then handed out a
+# new address (0.2.86 field bug). networkd also asks for the address it
+# still has, so a quick reconnect keeps it too.
+ClientIdentifier=mac
+
+[DHCPv6]
+# The same for DHCPv6 (only used when the router asks for it).
+DUIDType=link-layer
