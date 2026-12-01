@@ -50,6 +50,14 @@ parity list all pass. Next, in this order of value:
 - MacBookPro8,1 "ZSTD-compressed data is corrupt": the kernel stub puts the
   LoadFile2 initrd above 4 GB; an "older Macs" entry using the kernel's
   own initrd= path (docs/research/macbook-uki-initrd-corrupt.md).
+- Universal start (owner, 2026-12-01; with T72, target 0.2.88): people never
+  pick a special entry. The "older Macs" entry is a test aid only. Once the
+  MacBook test shows which way works, one default entry works on every
+  computer: the initrd= way for all if it passes the VM tests, the ASUS and
+  the Mac, else the start menu picks the way by the computer's model
+  (SMBIOS). Drivers load by themselves for the hardware found (udev, as in
+  Ubuntu); T72 adds the missing ones to the start files. Safe graphics and
+  "show start errors" move into a hidden advanced part of the menu.
 
 ## 0.2.8 (decided 2026-11-24, ADR 0028)
 
