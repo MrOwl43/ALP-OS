@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0033 — Reaching the archive away from home: an iroh tunnel inside the app
 
-- **Status:** proposed 2026-12-01 (owner approved the plan; needs code review:
-  pairing, firewall, nginx, a new service)
+- **Status:** proposed 2026-12-01 (owner approved the plan; code review round 1
+  done 2026-12-01, fixes applied, see "Review round 1")
 - **Date:** 2026-12-01
 - **Spec reference:** overview ("no access from outside the home network" in
   v1), block 9 (out of scope: relay client), `docs/spec/future.md` (relay and
@@ -55,10 +55,15 @@ iroh pulls about 320 crates, so it must not run as root or inside alpd.
    HttpURLConnection users (downloads, the home-screen widget) could not
    send one reliably.
 3. For each connection the proxy tries the home addresses it was given
-   (plain TCP to port 443, 1.5 s, last good address first); if none
-   answers and the tunnel is known, it opens one stream through iroh to the
-   home's tunnel id. When the phone's network changes, the app tells the
-   proxy and drops its pooled connections.
+   (plain TCP to port 443, all at once, the first to answer within 1.5 s
+   wins); if none answers and the tunnel is known, it opens one stream
+   through iroh to the home's tunnel id, and goes straight to the tunnel for
+   60 s or until the network changes. When the app's TLS check fails on a
+   home-network connection (another machine answers at the home's address,
+   e.g. on a friend's network), the app tells the proxy, which then uses the
+   tunnel. When the phone's network changes, the app tells the proxy and
+   drops its pooled connections. If the library cannot load or start, the
+   app connects to the stored home addresses directly (home network only).
 4. TLS runs between the app and nginx inside that byte stream: the pinned
    K_id check and the device certificate are unchanged. The proxy and the
    relay see only encrypted bytes.
@@ -69,7 +74,10 @@ iroh pulls about 320 crates, so it must not run as root or inside alpd.
    licence check), never linked into alpd. Runs as the system user
    `alp-tunnel` (fixed uid/gid 58414) with no capabilities, under
    `alp-tunnel.service` (hardened like `alp-terminal.service`). It can read
-   only `/run/alp/tunnel/` and reach only the tunnel door.
+   only `/run/alp/tunnel/` (and the DNS stub's `stub-resolv.conf`). On this
+   computer nftables lets it open only the tunnel door (127.0.0.1:8414) and
+   the DNS stub (127.0.0.53:53); every other new connection over loopback or
+   to this computer's own addresses is rejected (review B1).
 6. **Tunnel door: nginx on `127.0.0.1:8414`**, a second server block with
    the same certificate: the device certificate is always required
    (`ssl_verify_client on` plus the device allowlist), whatever the home
@@ -94,12 +102,18 @@ iroh pulls about 320 crates, so it must not run as root or inside alpd.
    or missing list lets nobody in.
 9. **Network.** iroh with `presets::Minimal` and `RelayMode::Custom(<the
    family's relay>)`: no public n0 relays, no n0 DNS discovery, no port
-   mapping (no UPnP, NAT-PMP or PCP). One fixed UDP port, **8415**, which
-   nftables accepts from private source ranges only, so a phone at home can
-   take the direct path; away from home iroh punches through the router
-   from the inside or uses the relay. Output stays open (alpha).
+   mapping (no UPnP, NAT-PMP or PCP: built without iroh's `portmapper`
+   feature). Names are looked up through the system's own DNS only, never
+   iroh's public fallback resolvers (spec rule 9; on the phone the app hands
+   iroh its context so Android's DNS servers can be read). One fixed UDP
+   port, **8415**, on IPv4 and IPv6 (IPv4 alone when the computer has no
+   IPv6), which nftables accepts from private source ranges only, so a phone
+   at home can take the direct path; away from home iroh punches through the
+   router from the inside or uses the relay. Outgoing traffic to the internet
+   stays open (alpha); locally see §5.
 10. **Off by default.** One switch, "Reach my archive away from home", in
-    Settings. It needs a relay address; the default relay is ours (address
+    Settings; every request that turns it on (or changes the relay while
+    on) carries the ALP password, which alpd checks itself. It needs a relay address; the default relay is ours (address
     to be decided, DECISION 1), and Settings > Advanced takes a family's own
     `iroh-relay` address. The switch is a pref on the stick (not secret);
     the relay address is kept in the index (`tls/tunnel.relay`) because it
@@ -130,6 +144,42 @@ lower-case hex characters, as iroh prints them.
     re-reads the identity document and takes a newer, correctly signed
     `tunnel` (new relay, new key). A phone paired before this change, or
     without `tunnel_id`, re-pairs once to use remote access (alpha).
+
+### Key handling
+
+The home's tunnel key is made by `alp-live-tls` with OpenSSL, as K_id is; alpd
+only copies its 32-byte seed to `/run/alp/tunnel/home.key` (checked to be
+exactly an Ed25519 PKCS#8 v1 key, buffers wiped). This is the same exception
+to spec rule 6 that K_id's signing in `pairing.rs` already takes: no new
+cryptography, OpenSSL does the key work. On the phone the seed is sealed at
+rest (AndroidKeyStore AES-GCM) but is in plain memory while the app runs
+(passed to the library as JSON); a key that cannot be opened is never
+replaced silently: remote access stays off until the phone pairs again.
+
+### Owner decisions
+
+- Decision 10 (2026-12-01): yes. The 11 dependencies under ISC,
+  BSD-2/3-Clause, Zlib and CDLA-Permissive-2.0 are allowed for the tunnel
+  code only, each named in `tunnel/deny.toml` and the app's
+  `mobile/alparchive/tunnel/deny.toml`.
+- Decision 11 (relay host): still open.
+
+### Review round 1 (2026-12-01)
+
+Blockers fixed: alp-tunnel's local reach (nftables output rule, §5);
+DNS without public fallback and the stub visible in the sandbox (§9);
+T-REMOTE-01 (`tests/ci/t-remote-01.sh`, CI job `tunnel`). Should-fix done:
+the tunnel block is signed before its number is written and signed again
+when it does not match; a newly approved phone reloads the tunnel; the
+server checks the password (§10); the seed is read exactly; test switches
+only with the cargo feature `test-switches`; the phone's key is never
+replaced silently; a failed TLS check on the home path switches to the
+tunnel (§3); no panic crosses into the app and a missing library falls
+back to the home network; the tunnel number is kept per home; a malformed
+tunnel block means no remote access instead of a failed pairing; licence
+and advisory checks and a pinned rustup for the app's library. Notes taken:
+duplicate tunnel ids are not registered twice; separate TLS session cache
+for the door; failed starts back off (1 to 30 minutes).
 
 ## Evidence
 

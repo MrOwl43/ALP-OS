@@ -8,6 +8,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Only for the tests (tests/ci/t-remote-01.sh): a plain relay, other paths and
+# ports from the environment. Never in the image build (justfile _stage).
+test-switches = []
+
 [dependencies]
 iroh.workspace = true
 tokio.workspace = true

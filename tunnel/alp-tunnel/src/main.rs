@@ -15,14 +15,15 @@
 //! it. No secret is ever logged; phone ids are logged shortened.
 
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alp_tunnel::{Refusal, Registry, parse_allow, status_json};
-use iroh::endpoint::{Connection, presets};
+use iroh::dns::DnsResolver;
+use iroh::endpoint::{Builder, Connection, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
 use tokio::net::TcpStream;
 use tokio::signal::unix::{SignalKind, signal};
@@ -80,14 +81,47 @@ fn reload(dir: &Path, reg: &Reg) {
     );
 }
 
+/// A setting only the tests may change (feature `test-switches`, never in
+/// the image build): the product reads none of these.
+fn test_env(name: &str) -> Option<String> {
+    if cfg!(feature = "test-switches") {
+        std::env::var(name).ok()
+    } else {
+        None
+    }
+}
+
+/// Our relay only, the system's own DNS only (no public fallback
+/// resolvers, spec rule 9), the one UDP port on IPv4 and, when the computer
+/// has it, IPv6.
+fn builder(key: SecretKey, relay: &RelayUrl, port: u16, v6: bool) -> Builder {
+    let dns = DnsResolver::builder()
+        .with_system_defaults()
+        .disable_fallback()
+        .build();
+    // Minimal: no public n0 relays, no n0 DNS discovery.
+    let b = Endpoint::builder(presets::Minimal)
+        .secret_key(key)
+        .relay_mode(RelayMode::Custom(relay.clone().into()))
+        .dns_resolver(dns)
+        .alpns(vec![ALPN.to_vec()])
+        .clear_ip_transports()
+        .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+        .unwrap_or_else(|e| fail(&format!("UDP port {port}: {e}")));
+    if v6 {
+        b.bind_addr(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))
+            .unwrap_or_else(|e| fail(&format!("UDP port {port} (IPv6): {e}")))
+    } else {
+        b
+    }
+}
+
 #[tokio::main]
 async fn main() {
-    let dir =
-        PathBuf::from(std::env::var("ALP_TUNNEL_DIR").unwrap_or_else(|_| "/run/alp/tunnel".into()));
+    let dir = PathBuf::from(test_env("ALP_TUNNEL_DIR").unwrap_or_else(|| "/run/alp/tunnel".into()));
     let relay = std::env::var("ALP_TUNNEL_RELAY").unwrap_or_default();
-    // Tests only (the Docker and VM tests run a plain relay): the unit never
-    // sets this, and alpd accepts only https relay addresses.
-    let plain_ok = std::env::var("ALP_TUNNEL_TEST_PLAIN_RELAY").as_deref() == Ok("1");
+    // Tests only: a plain relay (the CI test runs one in dev mode).
+    let plain_ok = test_env("ALP_TUNNEL_TEST_PLAIN_RELAY").as_deref() == Some("1");
     let relay = RelayUrl::from_str(&relay)
         .ok()
         .filter(|u| u.scheme() == "https" || (plain_ok && u.scheme() == "http"))
@@ -95,31 +129,30 @@ async fn main() {
     if relay.scheme() == "http" {
         eprintln!("alp-tunnel: TEST MODE: plain relay connection");
     }
-    let target = std::env::var("ALP_TUNNEL_TARGET")
-        .ok()
+    let target = test_env("ALP_TUNNEL_TARGET")
         .and_then(|s| SocketAddr::from_str(&s).ok())
         .unwrap_or(TARGET);
-    let port = std::env::var("ALP_TUNNEL_PORT")
-        .ok()
+    let port = test_env("ALP_TUNNEL_PORT")
         .and_then(|s| s.parse().ok())
         .unwrap_or(PORT);
-
     let status = PathBuf::from(
-        std::env::var("ALP_TUNNEL_STATUS").unwrap_or_else(|_| "/run/alp-tunnel/status.json".into()),
+        test_env("ALP_TUNNEL_STATUS").unwrap_or_else(|| "/run/alp-tunnel/status.json".into()),
     );
     let reg: Reg = Arc::new(Mutex::new(Registry::default()));
     reload(&dir, &reg);
 
-    // Minimal: no public n0 relays, no n0 DNS discovery; our relay only.
-    let ep = Endpoint::builder(presets::Minimal)
-        .secret_key(read_key(&dir))
-        .relay_mode(RelayMode::Custom(relay.into()))
-        .alpns(vec![ALPN.to_vec()])
-        .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
-        .unwrap_or_else(|e| fail(&format!("UDP port {port}: {e}")))
-        .bind()
-        .await
-        .unwrap_or_else(|e| fail(&format!("could not start: {e}")));
+    let key = read_key(&dir);
+    let ep = match builder(key.clone(), &relay, port, true).bind().await {
+        Ok(ep) => ep,
+        Err(e) => {
+            // A computer without IPv6: IPv4 alone.
+            eprintln!("alp-tunnel: IPv6 not used: {e}");
+            builder(key, &relay, port, false)
+                .bind()
+                .await
+                .unwrap_or_else(|e| fail(&format!("could not start: {e}")))
+        }
+    };
     eprintln!("alp-tunnel: home id {}", ep.id());
 
     let mut hup = signal(SignalKind::hangup()).unwrap_or_else(|_| fail("no SIGHUP handler"));

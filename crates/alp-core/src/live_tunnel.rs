@@ -99,9 +99,16 @@ pub fn set_relay(url: &str, addresses: &[String]) -> Result<(), Fail> {
     alp_live::immich::certificate_for(addresses).map_err(|e| Fail::new("tunnel.failed", e.message))
 }
 
-/// The 32-byte seed of the home's tunnel key, read by OpenSSL from its
-/// PKCS#8 file (the last 32 bytes of an Ed25519 private key's DER).
-fn home_seed() -> Result<Vec<u8>, Fail> {
+/// PKCS#8 v1 of an Ed25519 private key is exactly this 16-byte header and
+/// the 32-byte seed (RFC 8410 section 7); anything else is refused.
+const ED25519_PKCS8_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
+
+/// The 32-byte seed of the home's tunnel key, from OpenSSL's DER of the key
+/// file (`alp-live-tls` makes it, like K_id; alpd only copies the seed to the
+/// service, ADR 0033 §7). Every copy is wiped when dropped.
+fn home_seed() -> Result<zeroize::Zeroizing<Vec<u8>>, Fail> {
     let failed = || Fail::new("tunnel.failed", "Remote access could not start.");
     let out = Command::new("openssl")
         .args(["pkey", "-outform", "DER", "-in"])
@@ -110,11 +117,16 @@ fn home_seed() -> Result<Vec<u8>, Fail> {
         .stderr(Stdio::null())
         .output()
         .map_err(|_| failed())?;
-    if !out.status.success() || out.stdout.len() < 48 {
+    let der = zeroize::Zeroizing::new(out.stdout);
+    seed_of(out.status.success(), &der).ok_or_else(|| {
         eprintln!("alpd: tunnel: the tunnel key cannot be read");
-        return Err(failed());
-    }
-    Ok(out.stdout[out.stdout.len() - 32..].to_vec())
+        failed()
+    })
+}
+
+fn seed_of(ok: bool, der: &[u8]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    (ok && der.len() == 48 && der[..16] == ED25519_PKCS8_PREFIX)
+        .then(|| zeroize::Zeroizing::new(der[16..].to_vec()))
 }
 
 /// Start the service with its files (the switch is on and the index open).
@@ -129,10 +141,9 @@ pub fn start() -> Result<(), Fail> {
         eprintln!("alpd: tunnel: {what}: {}", e.kind());
         Fail::new("tunnel.failed", "Remote access could not start.")
     };
-    let mut seed = home_seed()?;
-    let w = pairing::write_tunnel_file("home.key", &seed);
-    seed.fill(0);
-    w.map_err(|e| failed("key", e))?;
+    let seed = home_seed()?;
+    pairing::write_tunnel_file("home.key", &seed).map_err(|e| failed("key", e))?;
+    drop(seed);
     pairing::write_map().map_err(|e| Fail::new("tunnel.failed", e.message))?;
     pairing::write_tunnel_file("env", format!("ALP_TUNNEL_RELAY={relay}\n").as_bytes())
         .map_err(|e| failed("env", e))?;
@@ -171,14 +182,28 @@ fn stop_locked() {
 /// Keep the service in line with the switch and the index (alpd's watcher,
 /// every few seconds): on only with the switch on and the index open.
 pub fn reconcile(switch_on: bool, index_open: bool) {
+    // After a failed start, wait before trying again (1, 2, 4 ... 30 minutes)
+    // instead of restarting the unit every 10 s.
+    static BACKOFF: Mutex<(Option<Instant>, u32)> = Mutex::new((None, 0));
     if !available() {
         return;
     }
     let want = switch_on && index_open && relay().is_some();
     let active = unit_active();
     if want && !active {
+        let mut b = BACKOFF
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if b.0.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
         if let Err(e) = start() {
             eprintln!("alpd: tunnel: {}", e.message);
+            let minutes = 1u64 << b.1.min(5);
+            b.0 = Some(Instant::now() + Duration::from_secs(60 * minutes.min(30)));
+            b.1 += 1;
+        } else {
+            *b = (None, 0);
         }
     } else if !want && active {
         stop();
@@ -289,6 +314,24 @@ mod tests {
         assert!(!relay_ok("https://x.example.org/ a"));
         assert!(!relay_ok("https://x.example.org/\na"));
         assert!(!relay_ok(&format!("https://{}", "a".repeat(RELAY_MAX))));
+    }
+
+    #[test]
+    fn only_a_plain_ed25519_key_gives_a_seed() {
+        let mut der = ED25519_PKCS8_PREFIX.to_vec();
+        der.extend(1..=32u8);
+        assert_eq!(
+            seed_of(true, &der).unwrap().as_slice(),
+            (1..=32u8).collect::<Vec<_>>()
+        );
+        assert!(seed_of(false, &der).is_none());
+        // PKCS#8 v2 (with the public key appended) or another key type: refused.
+        let mut longer = der.clone();
+        longer.extend([0u8; 35]);
+        assert!(seed_of(true, &longer).is_none());
+        let mut other = der.clone();
+        other[11] = 0x71; // Ed448's OID ends 0x71
+        assert!(seed_of(true, &other).is_none());
     }
 
     #[test]

@@ -430,7 +430,7 @@ fn status_for(key: &str) -> u16 {
         "phone.reset_gone" => 410,
         "terminal.running" | "terminal.no_password" => 409,
         "tunnel.relay" => 422,
-        "tunnel.no_relay" | "tunnel.not_ready" => 409,
+        "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
         "terminal.failed" => 500,
         "index.missing" => 404,
@@ -957,11 +957,25 @@ impl Live {
         c.token.is_some() && c.last.is_some_and(|t| t.elapsed() < idle)
     }
 
-    /// `POST tunnel {on, relay?}` (ADR 0033, feature `tunnel`): the switch
-    /// "Reach my archive away from home" and the family's own relay
+    /// `POST tunnel {on, relay?, password?}` (ADR 0033, feature `tunnel`): the
+    /// switch "Reach my archive away from home" and the family's own relay
     /// (`""`: ours). Turning it on starts `alp-tunnel.service`; off stops it.
+    /// Every call with `on: true` needs the ALP password (review should-fix
+    /// 3): it opens the archive to the internet, as the Terminal opens a shell.
     fn tunnel_set(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        if b["on"].as_bool() == Some(true) {
+            if self.require_index
+                && (index::lock_state() == "setup" || index::protection() == "none")
+            {
+                return Err(Fail::new(
+                    "tunnel.no_password",
+                    "Choose an ALPArchive password first to reach your archive away from home.",
+                ));
+            }
+            let pw = password_field(req)?;
+            self.check_password(&pw)?;
+        }
         if self.require_index && !index::is_open() {
             return Err(Fail::new(
                 "tunnel.not_ready",

@@ -36,3 +36,7 @@ Licenses are taken from each package's Debian copyright file or GitHub's license
 | uidmap, dbus-user-session | 1:4.17.4-2, Debian trixie (VERIFY) | snapshot | uidmap (shadow) BSD-3-Clause and GPL-2.0-or-later; dbus AFL-2.1 OR GPL-2.0-or-later (VERIFY) | rootless ID ranges, the immich user's D-Bus |
 | nginx | 1.26.3-3+deb13u7 | snapshot | BSD-2-Clause (Debian copyright) | HTTPS proxy for the phone app, certificate page (ADR 0015) |
 | openssl | 3.5.7 (Debian trixie, VERIFY in the manifest) | snapshot | Apache-2.0 | device CA and server certificate (`alp-live-tls`) |
+| iroh, iroh-base, iroh-relay (crates) | =1.4.1 | `tunnel/Cargo.toml` + `tunnel/Cargo.lock` (own workspace) | MIT OR Apache-2.0; 11 dependencies under ISC, BSD-2/3-Clause, Zlib, CDLA-Permissive-2.0, each named in `tunnel/deny.toml` (owner decision 10, 2026-12-01) | remote access: alp-tunnel (ADR 0033); never linked into alpd |
+| tokio (crate, tunnel workspace) | =1.54.1 | `tunnel/Cargo.toml` + lockfile | MIT | alp-tunnel's runtime (ADR 0033) |
+| iroh-relay (program, tests only) | 1.4.1 | `cargo install --locked` in CI (T-REMOTE-01) | MIT OR Apache-2.0 | dev-mode relay for the remote-access test; not in the image |
+| musl-tools | 1.2.5-3build1 | `tests/ci/build-tools.lock` | MIT | musl-gcc for alp-tunnel's static build (ring's C parts) |

@@ -77,6 +77,12 @@ jobs:
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p alp-tunnel
       - run: file target/x86_64-unknown-linux-musl/release/alp-tunnel | grep -q 'statically linked'
+      # T-REMOTE-01: the image's nginx.conf, a dev-mode relay, alp-tunnel with
+      # its test switches, test phones (tests/ci/t-remote-01.sh).
+      - run: sudo apt-get install -y --no-install-recommends nginx
+      - run: cargo install iroh-relay --version =1.4.1 --features server --locked --root "$RUNNER_TEMP/relay"
+      - run: cargo build --locked --features alp-tunnel/test-switches
+      - run: TUNNEL_BIN="$PWD/target/debug" IROH_RELAY="$RUNNER_TEMP/relay/bin/iroh-relay" ../tests/ci/t-remote-01.sh
 
   shell:
     runs-on: ubuntu-24.04

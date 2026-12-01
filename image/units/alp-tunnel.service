@@ -4,7 +4,8 @@
 # forwards their streams to the tunnel door (nginx on 127.0.0.1:8414, which
 # always demands a paired phone's certificate). As the user alp-tunnel with
 # no rights; it can read only /run/alp/tunnel (written by alpd) and write
-# only its status.
+# only its status. nftables lets it open, on this computer, only the tunnel
+# door and the DNS stub (etc/nftables.conf, output chain).
 #
 # Only alpd starts it (the switch in Settings > Phones, on only while the
 # index is open), never at boot (no [Install]). Reload (SIGHUP): re-read the
@@ -71,6 +72,10 @@ SocketBindDeny=any
 TemporaryFileSystem=/run:ro
 BindReadOnlyPaths=/run/alp/tunnel
 BindPaths=/run/alp-tunnel /run/systemd/journal/dev-log
+# The relay's name is looked up through the system's DNS stub only
+# (/etc/resolv.conf points here; review B2): without it iroh would fall back
+# to public resolvers, which it is also built not to do.
+BindReadOnlyPaths=/run/systemd/resolve/stub-resolv.conf
 # The stick's state, the index (keys, the register), the archive, Immich.
 InaccessiblePaths=-/var/lib -/var/log -/var/cache -/var/spool -/var/mail -/var/home -/srv -/mnt -/media -/boot -/efi
 

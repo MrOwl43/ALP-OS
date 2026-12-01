@@ -90,6 +90,14 @@ run 192.168.1.5 >/dev/null; [[ $(tun relay) == "" && $(tun seq) == 3 ]] && tunsi
 echo 'https://x.example.org/"evil' >tunnel.relay
 run 192.168.1.5 >/dev/null; [[ $(tun relay) == "" ]] && python3 -c "import json;json.load(open('$ALP_TLS_PUB/identity.json'))" &&
     ok "a relay with odd characters is dropped; the identity stays valid JSON" || bad "odd relay: $(tun relay)"
+echo 'https://' >tunnel.relay
+run 192.168.1.5 >/dev/null; [[ $(tun relay) == "" ]] && ok "an https:// without a host is never signed" || bad "empty host signed: $(tun relay)"
+# A leftover from a failed signing or a power cut: the number already says the
+# new relay, the signed block still the old one. The next run signs again.
+echo "https://new.example.org/" >tunnel.relay
+read -r n _ <tunnel.seq; printf '%s %s %s\n' "$((n + 1))" "$tid" "https://new.example.org/" >tunnel.seq
+run 192.168.1.5 >/dev/null; [[ $(tun relay) == https://new.example.org/ ]] && tunsig https://new.example.org/ &&
+    ok "a block left behind by an interrupted signing is signed again" || bad "stale block kept: $(tun relay)"
 [[ $(python3 -c "import json;print(json.load(open('$ALP_TLS_PUB/identity.json'))['seq'])") =~ ^[0-9]+$ ]] &&
     ok "the CA endorsement fields stay in the published identity" || bad "published identity lost its fields"
 cd - >/dev/null

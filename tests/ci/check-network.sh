@@ -133,6 +133,18 @@ expected_tunnel='udp dport 8415 ip saddr $LAN4 accept
 udp dport 8415 ip6 saddr $LAN6 accept'
 check "firewall: the tunnel's UDP 8415 only from private ranges" "firewall: tunnel rules differ from the reviewed two: ${tunnel:-none}" \
     is "$tunnel" "$expected_tunnel"
+# alp-tunnel may open only the tunnel door and the DNS stub on this computer
+# (security review B1): exactly these three output lines for its user.
+tunnel_out=$(grep -F 'ALP_TUNNEL_UID' <<<"$active" | grep -v '^define' || true)
+# shellcheck disable=SC2016  # $ALP_TUNNEL_UID is nft's variable, compared literally
+expected_tunnel_out='oifname "lo" meta skuid $ALP_TUNNEL_UID ip daddr 127.0.0.1 tcp dport 8414 accept
+oifname "lo" meta skuid $ALP_TUNNEL_UID ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
+oifname "lo" meta skuid $ALP_TUNNEL_UID ct state new counter reject'
+check "firewall: alp-tunnel reaches only the tunnel door and the DNS stub locally" \
+    "firewall: alp-tunnel's output rules differ from the reviewed three: ${tunnel_out:-none}" \
+    is "$tunnel_out" "$expected_tunnel_out"
+check "firewall: alp-tunnel's uid is 58414" "firewall: ALP_TUNNEL_UID is not 58414" \
+    grep -qx 'define ALP_TUNNEL_UID = 58414' <<<"$active"
 check "firewall: the tunnel door 8414 is local only" "firewall: 8414 is not in LOCAL_ONLY_TCP" \
     grep -qE '^define LOCAL_ONLY_TCP = \{.* 8414 \}' <<<"$active"
 check "firewall: input policy drop" "firewall: policy drop missing" \

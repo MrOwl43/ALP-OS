@@ -380,6 +380,15 @@ impl Pairing {
                     "This phone's request is not waiting any more.",
                 )
             })?;
+        // A tunnel id another device already holds (even a removed one) is
+        // never registered twice: the approved list stays one id per phone.
+        let tunnel_id = r
+            .tunnel_id
+            .clone()
+            .filter(|t| !devices().iter().any(|d| d.tunnel_id.as_deref() == Some(t)));
+        if r.tunnel_id.is_some() && tunnel_id.is_none() {
+            eprintln!("alpd: pairing: a remote-access key already in use was not registered");
+        }
         let serial = serial_hex(random::<16>()?);
         let cert = sign_device(&r.csr, &serial)?;
         let dev = Device {
@@ -389,10 +398,12 @@ impl Pairing {
             os: r.os.clone(),
             added: now.to_string(),
             revoked: false,
-            tunnel_id: r.tunnel_id.clone(),
+            tunnel_id,
         };
         register_append(&dev)?;
         write_map()?;
+        // A running tunnel lets the new phone in at once (review should-fix 2).
+        reload_tunnel();
         r.state = RequestState::Approved { cert };
         // The phone has 5 minutes from now to fetch it.
         r.created = Instant::now();

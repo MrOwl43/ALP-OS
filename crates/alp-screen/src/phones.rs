@@ -131,7 +131,19 @@ impl PhonesUi {
         let u = ui.clone();
         ui.relay.connect_apply(move |e| {
             let on = u.remote.is_active();
-            u.post_tunnel(json!({"on": on, "relay": e.text().trim()}), on);
+            let relay = e.text().trim().to_string();
+            if !on {
+                u.post_tunnel(json!({"on": false, "relay": relay}), false);
+                return;
+            }
+            // While on, a new relay restarts remote access: password again.
+            let me = u.clone();
+            dialogs::ask_password(&u.ctx, e, "confirm.remoteon", move |pw| {
+                me.post_tunnel(
+                    json!({"on": true, "relay": relay.clone(), "password": pw.as_str()}),
+                    true,
+                );
+            });
         });
         ui
     }
@@ -226,8 +238,8 @@ impl PhonesUi {
         }
         self.reset_remote(false);
         let me = self.clone();
-        dialogs::ask_password(&self.ctx, &self.remote, "confirm.remoteon", move |_pw| {
-            me.post_tunnel(json!({"on": true}), false);
+        dialogs::ask_password(&self.ctx, &self.remote, "confirm.remoteon", move |pw| {
+            me.post_tunnel(json!({"on": true, "password": pw.as_str()}), false);
         });
     }
 

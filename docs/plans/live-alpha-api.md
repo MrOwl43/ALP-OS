@@ -18,7 +18,9 @@ listed here, newest first, before the code changes.
   3. `state.tunnel`: `{on, relay, status, phones}`; `status` is `off`,
      `starting`, `online` or `relay_unreachable`; `phones` is the number of
      phones connected now. Locked view: `{on, status}` only.
-  4. `POST tunnel {on, relay?}` → `{tunnel}`. `relay` is an `https://` URL
+  4. `POST tunnel {on, relay?, password?}` → `{tunnel}`; `password` (the
+     ALP password) is required whenever `on` is true (`password.wrong`,
+     `password.wait`; `tunnel.no_password` when no password was chosen). `relay` is an `https://` URL
      or `""` for our default relay; errors `tunnel.relay` (not a valid
      https URL), `tunnel.no_relay` (on, but no relay known),
      `tunnel.not_ready` (index not open). Turning it on starts

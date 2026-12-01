@@ -264,14 +264,17 @@ fi
 tid=$(openssl pkey -in tunnel.key -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
 relay=
 [ -s tunnel.relay ] && read -r relay <tunnel.relay || true
-# alpd writes only https addresses; anything else is dropped, never signed.
+# alpd writes only https addresses (live_tunnel::relay_ok); the same rules
+# here, so nothing else is ever signed: https://, a host that does not start
+# with a dot, plain characters, at most 200 characters.
 case $relay in
-    https://*) ;;
+    https://[A-Za-z0-9]*) ;;
     *) relay= ;;
 esac
 case $relay in
     *[!A-Za-z0-9.:/_-]*) relay= ;;
 esac
+[ ${#relay} -le 200 ] || relay=
 tseq=1
 if [ -s tunnel.seq ]; then
     read -r n was_tid was_relay <tunnel.seq || true
@@ -281,16 +284,23 @@ if [ -s tunnel.seq ]; then
     if [ "$was_tid" = "$tid" ] && [ "${was_relay:-}" = "$relay" ] && [ "$n" -ge 1 ]; then tseq=$n; else tseq=$((n + 1)); fi
 fi
 tline=$(printf '%s %s %s' "$tseq" "$tid" "$relay")
-if ! [ -s tunnel.json ] || ! [ -s tunnel.seq ] || [ "$(cat tunnel.seq)" != "$tline" ]; then
-    printf '%s\n' "$tline" >tunnel.seq.tmp
-    sync tunnel.seq.tmp
-    mv tunnel.seq.tmp tunnel.seq
+# Signed when the published block does not say exactly this (review: a block
+# left over from a failed signing or a power cut is made again). The signed
+# file first, the number last: a cut in between signs once more, never less.
+tprefix=$(printf '{"id": "%s", "relay": "%s", "seq": %s, "sig": "' "$tid" "$relay" "$tseq")
+if ! [ -s tunnel.json ] || [ "$(head -c ${#tprefix} tunnel.json)" != "$tprefix" ]; then
     printf 'alparchive-tunnel-v1\n%s\n%s\n%s\n%s\n' "$id" "$tid" "$relay" "$tseq" >tunnel.msg
     tsig=$(openssl pkeyutl -sign -inkey kid.key -rawin -in tunnel.msg | base64 -w0)
     rm -f tunnel.msg
-    printf '{"id": "%s", "relay": "%s", "seq": %s, "sig": "%s"}\n' "$tid" "$relay" "$tseq" "$tsig" >tunnel.json.tmp
+    [ -n "$tsig" ] || { echo "alp-live-tls: the tunnel block could not be signed" >&2; exit 1; }
+    printf '%s%s"}\n' "$tprefix" "$tsig" >tunnel.json.tmp
     sync tunnel.json.tmp
     mv tunnel.json.tmp tunnel.json
+fi
+if ! [ -s tunnel.seq ] || [ "$(cat tunnel.seq)" != "$tline" ]; then
+    printf '%s\n' "$tline" >tunnel.seq.tmp
+    sync tunnel.seq.tmp
+    mv tunnel.seq.tmp tunnel.seq
 fi
 
 openssl x509 -in ca.crt -noout -fingerprint -sha256 | cut -d= -f2 >ca.sha256.tmp
