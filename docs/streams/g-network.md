@@ -30,6 +30,13 @@ Files:
 - Docs: ADR 0031, `docs/security/firewall-live.md`.
 No new crate, no Rust change, no contract change, no new screen.
 
+Review round 1 (applied): TTL 255 on direct mDNS answers; IGMP membership
+queries only; spec departures recorded; avahi restart drop-in, D-Bus alias,
+rlimits; `systemd.machine_id=firmware` (USB-Ethernet adapters without their
+own address); T-NET-01 (mDNS on the wire via `-netdev dgram`,
+`tests/lib/mdns-probe.py`); `restrict=on` for test VMs; avahi in
+`docs/components.md`.
+
 **Needs code-reviewer approval before merge (firewall change).**
 
 ## Status
