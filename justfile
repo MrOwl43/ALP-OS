@@ -26,6 +26,7 @@ check:
     tests/e2e/t-e2e-01.sh --self-test
     tests/ci/check-snapshot-epoch.sh image/mkosi.conf
     tests/ci/check-network.sh
+    python3 -I tests/lib/mdns-probe.py --self-test
     ALP_LOCK_SKIP='^(qemu-system-x86|qemu-utils|ovmf|swtpm|socat|ffmpeg|libheif-examples|libheif-plugin-x265)$' tests/ci/check-build-tools.sh tests/ci/build-tools.lock
 
 # Build the OS disk image into out/ and write out/SHA256SUMS
@@ -94,7 +95,8 @@ _stage:
 # T-BOOT-03 tampered root, T-LIVE-01 hardware report and read-only disks,
 # T-LIVE-02 encrypted archive, T-BOOT-05 the "older Macs" boot entry
 # (ADR 0030), T-API-01 console API, T-IMMICH-01 phone backup,
-# T-UI-01 kiosk screen, T-UI-02 second start, T-PAIR-01 phone pairing, T-TERM-01 Terminal. ALP_QA_STRICT=1 turns skips into failures.
+# T-UI-01 kiosk screen, T-UI-02 second start, T-PAIR-01 phone pairing, T-TERM-01 Terminal,
+# T-NET-01 alparchive.local on the wire (mDNS from the home network only). ALP_QA_STRICT=1 turns skips into failures.
 test-vm: test-vm-base test-vm-ui test-vm-immich test-vm-storage test-vm-update
 
 # The same scenarios in three groups that each fit CI's hour (they run as
@@ -106,6 +108,7 @@ test-vm-base:
     tests/vm/t-live-02.sh {{image}}
     tests/vm/t-wifi-01.sh {{image}}
     tests/vm/t-boot-05.sh {{image}}
+    tests/vm/t-net-01.sh {{image}}
 
 test-vm-ui:
     tests/vm/t-api-01.sh {{image}}

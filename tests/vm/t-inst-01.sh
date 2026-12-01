@@ -24,8 +24,9 @@
 #   - over both starts of the installed disk (parts 2 and 3, same network
 #     card), the DHCP client ID is the card's address and the same each time
 #     (ADR 0031: the router then gives the same address; before, it was made
-#     from the machine ID, new on every start), and avahi answers to
-#     alparchive.local with the DHCP address.
+#     from the machine ID, new on every start), the machine ID is the same
+#     (taken from the firmware UUID), and avahi answers to alparchive.local
+#     with the DHCP address and announces no services.
 # Until block 4's pool plan digest exists the installer refuses before any
 # write with ALP-INST-407; the script then checks that the target is unchanged too
 # and exits 3 (not ready), not 0.
@@ -174,10 +175,14 @@ netprobe='-/usr/lib/systemd/systemd-networkd-wait-online --ipv4 --timeout=90
 -/usr/bin/sh -c "echo MACHINEID-SUM=$(sha256sum /etc/machine-id | cut -c1-16)"
 -/usr/bin/sh -c "echo AVAHI=$(systemctl is-active avahi-daemon.service)"
 -/usr/bin/sh -c "set -- $(ip -4 route show default); i=$(cat /sys/class/net/$5/ifindex); for n in 1 2 3 4 5 6 7 8 9 10; do busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu $i 0 alparchive.local 0 0 && break; sleep 3; done | sed s/^/MDNS=/"
--/usr/bin/sh -c "nft list chain inet alp input | grep -c dport.5353 | sed s/^/MDNS-RULES=/"'
+-/usr/bin/sh -c "nft list chain inet alp input | grep -c dport.5353 | sed s/^/MDNS-RULES=/"
+-/usr/bin/sh -c "echo AVAHI-SERVICES=$(ls -A /etc/avahi/services | wc -l) AVAHI-ALIAS=$(systemctl show -p Id --value dbus-org.freedesktop.Avahi.service)"
+-/usr/bin/sh -c "grep -qw systemd.machine_id=firmware /proc/cmdline && echo MID-FIRMWARE=yes || echo MID-FIRMWARE=no"'
 probe2+=$'\n'"$netprobe"
-# The same network card (fixed MAC) in both starts, as on a laptop.
-nic="-nic user,model=virtio-net-pci,mac=52:54:00:12:34:56"
+# The same network card (fixed MAC) and the same firmware system UUID in
+# both starts, as on a laptop. restrict=on: the guest reaches nothing
+# outside QEMU's own DHCP/DNS (nothing here needs the internet).
+nic="-nic user,restrict=on,model=virtio-net-pci,mac=52:54:00:12:34:56 -uuid 6a1c3e1e-0031-4031-8031-000000000031"
 args2="-drive if=none,id=win,format=raw,file=$windows -device virtio-blk-pci,drive=win,serial=ALPWINDOWS01 $nic"
 status=0
 out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args2" ALP_OVERLAY_SIZE=64G \
@@ -191,9 +196,15 @@ same "Windows disk" "$windows" "$windows_before"
 lease2=$(grep -E '^LEASE-(ADDRESS|CLIENTID)=' <<<"$out" | tr -d '\r' | sort -u || true)
 mid2=$(grep -m1 -o 'MACHINEID-SUM=[0-9a-f]*' <<<"$out" || true)
 network_checks() { # which start
-    # 01 = Ethernet, then the card's address (RFC 2132 option 61).
+    # The client ID is the real assertion: QEMU's user network hands out
+    # 10.0.2.15 to any client, so the address alone proves nothing. A home
+    # router keys its leases on this ID: 01 = Ethernet, then the card's
+    # address (RFC 2132 option 61).
     expect "DHCP client ID is the network card's address ($1)" '^LEASE-CLIENTID=01525400123456'
     expect "address from DHCP ($1)" '^LEASE-ADDRESS=10\.0\.2\.15'
+    expect "avahi announces no services ($1)" 'AVAHI-SERVICES=0 '
+    expect "avahi's D-Bus name is an alias of its service ($1)" 'AVAHI-ALIAS=avahi-daemon\.service'
+    expect "the machine ID comes from the firmware's system UUID ($1)" '^MID-FIRMWARE=yes'
     expect "avahi runs ($1)" '^AVAHI=active'
     expect "alparchive.local resolves to the DHCP address ($1)" '^MDNS=.*"alparchive\.local" 0 "10\.0\.2\.15"'
     expect "the firewall lets mDNS in ($1)" '^MDNS-RULES=2'
@@ -233,12 +244,13 @@ if [[ -n $lease2 && $lease2 == "$lease3" ]]; then
 else
     echo "FAIL: DHCP identity changed across the restart: [${lease2//$'\n'/ }] then [${lease3//$'\n'/ }]" >&2; fail=1
 fi
-# Evidence for ADR 0031, not a requirement: the read-only image makes a
-# new machine ID on each start unless the firmware gives the VM a UUID.
-if [[ -n $mid2 && $mid2 != "$mid3" ]]; then
-    echo "note: the machine ID changed across the restart (expected on this image; DHCP no longer uses it)"
+# systemd.machine_id=firmware (ADR 0031): the same firmware UUID gives the
+# same machine ID. (In a VM systemd would use the UUID anyway; the kernel
+# command line check above covers the laptop case.)
+if [[ -n $mid2 && $mid2 == "$mid3" ]]; then
+    echo "ok:   same machine ID after the restart"
 else
-    echo "note: the machine ID stayed the same across the restart"
+    echo "FAIL: the machine ID changed across the restart (${mid2:-none} then ${mid3:-none}, hashes)" >&2; fail=1
 fi
 
 (( fail == 0 )) || { echo "FAIL: T-INST-01" >&2; exit 1; }
