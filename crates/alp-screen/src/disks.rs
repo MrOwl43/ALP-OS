@@ -370,7 +370,7 @@ impl DisksUi {
             group.add(&info_row(
                 &ctx.t("disks.health"),
                 &label,
-                "emblem-favorite-symbolic",
+                "starred-symbolic",
             ));
         }
         if let Some(t) = d.temperature_c {
@@ -413,7 +413,7 @@ impl DisksUi {
             acts.append(&b);
         }
         if self.has("disk_check") && d.kind == "external" && d.lock.is_none() {
-            let b = style::button("emblem-system-symbolic", &ctx.t("disks.check"), &[]);
+            let b = style::button("preferences-system-symbolic", &ctx.t("disks.check"), &[]);
             let (me, d2, r, v) = (self.clone(), d.clone(), res.clone(), view.clone());
             b.connect_clicked(move |_| me.check(&v, &d2, &r));
             acts.append(&b);
@@ -841,7 +841,7 @@ impl DisksUi {
             acts.append(&b);
         }
         let done = style::button(
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             &ctx.t("common.done"),
             &["suggested-action", "pill"],
         );

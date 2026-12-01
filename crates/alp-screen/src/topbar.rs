@@ -81,7 +81,7 @@ impl TopBar {
         let clock = gtk4::Label::builder().css_classes(["stat"]).build();
         // (i): the overall status; pressing it opens the messages. A small
         // dot says something new happened (orange: needs you, red: broken).
-        let status = style::icon("emblem-ok-symbolic", 20);
+        let status = style::icon("object-select-symbolic", 20);
         status.add_css_class("stat");
         let dot = gtk4::Box::builder()
             .css_classes(["errdot"])
@@ -96,7 +96,7 @@ impl TopBar {
             .css_classes(["flat"])
             .child(&overlay)
             .build();
-        let settings = gtk4::Button::from_icon_name("emblem-system-symbolic");
+        let settings = gtk4::Button::from_icon_name("preferences-system-symbolic");
         settings.add_css_class("flat");
         style::name(&settings, &texts.t("home.settings"));
         settings.set_visible(false);
@@ -268,7 +268,7 @@ impl TopBar {
 
         // Overall status: icon, colour and words together.
         let (icon, tone) = match b.level {
-            Level::Ok | Level::Note => ("emblem-ok-symbolic", Tone::Ok),
+            Level::Ok | Level::Note => ("object-select-symbolic", Tone::Ok),
             Level::Action => ("dialog-warning-symbolic", Tone::Warn),
             Level::Now | Level::Critical => ("dialog-error-symbolic", Tone::Bad),
         };

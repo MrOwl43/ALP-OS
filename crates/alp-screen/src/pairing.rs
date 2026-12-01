@@ -740,7 +740,7 @@ impl ImmichPage {
         mains.add_named(&have, Some("app"));
         mains.add_named(&cert_next, Some("cert"));
         let done = style::button(
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             &t("common.done"),
             &["pill", "suggested-action"],
         );

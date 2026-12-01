@@ -174,7 +174,7 @@ netprobe='-/usr/lib/systemd/systemd-networkd-wait-online --ipv4 --timeout=90
 -/usr/bin/sh -c "grep -h -e ^ADDRESS= -e ^CLIENTID= /run/systemd/netif/leases/* | sed s/^/LEASE-/"
 -/usr/bin/sh -c "echo MACHINEID-SUM=$(sha256sum /etc/machine-id | cut -c1-16)"
 -/usr/bin/sh -c "echo AVAHI=$(systemctl is-active avahi-daemon.service)"
--/usr/bin/sh -c "set -- $(ip -4 route show default); i=$(cat /sys/class/net/$5/ifindex); for n in 1 2 3 4 5 6 7 8 9 10; do busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu $i 0 alparchive.local 0 0 && break; sleep 3; done | sed s/^/MDNS=/"
+-/usr/bin/sh -c "for n in 1 2 3 4 5 6 7 8 9 10; do busctl call -- org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu -1 0 alparchive.local 0 0 && break; sleep 3; done | sed s/^/MDNS=/"
 -/usr/bin/sh -c "nft list chain inet alp input | grep -c dport.5353 | sed s/^/MDNS-RULES=/"
 -/usr/bin/sh -c "echo AVAHI-SERVICES=$(ls -A /etc/avahi/services | wc -l) AVAHI-ALIAS=$(systemctl show -p Id --value dbus-org.freedesktop.Avahi.service)"
 -/usr/bin/sh -c "grep -qw systemd.machine_id=firmware /proc/cmdline && echo MID-FIRMWARE=yes || echo MID-FIRMWARE=no"'

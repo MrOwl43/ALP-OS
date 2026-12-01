@@ -679,7 +679,7 @@ impl Note {
             "warn" => ("dialog-warning-symbolic", Tone::Warn),
             "bad" => ("dialog-error-symbolic", Tone::Bad),
             "pencil" => ("document-edit-symbolic", Tone::Blue),
-            "ok" => ("emblem-ok-symbolic", Tone::Ok),
+            "ok" => ("object-select-symbolic", Tone::Ok),
             _ => ("dialog-information-symbolic", Tone::Blue),
         };
         if matches!(kind, "warn" | "bad") {

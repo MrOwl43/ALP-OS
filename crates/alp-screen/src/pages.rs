@@ -390,7 +390,7 @@ impl AboutUi {
             Tone::Ok,
         );
         update.set_visible(false);
-        let update_btn = style::button("emblem-synchronizing-symbolic", &ctx.t("upd.check"), &[]);
+        let update_btn = style::button("view-refresh-symbolic", &ctx.t("upd.check"), &[]);
         update_btn.set_valign(gtk4::Align::Center);
         let update_spin = gtk4::Spinner::builder()
             .valign(gtk4::Align::Center)

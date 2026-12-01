@@ -93,7 +93,7 @@ impl HealthUi {
             .build();
         let (state, state_chip) = row_chip(
             &text(t, "health.state", "System"),
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             Tone::Ok,
         );
         let temp = row(&t.t("lock.temp"), "computer-symbolic", Tone::Teal);
@@ -122,7 +122,7 @@ impl HealthUi {
             .build();
         let none = row(
             &text(t, "health.events.none", "Nothing to report."),
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             Tone::Ok,
         );
         events.add(&none);
@@ -135,7 +135,7 @@ impl HealthUi {
             .spacing(style::px(14))
             .css_classes(["window-title"])
             .build();
-        let head_chip = style::chip("emblem-ok-symbolic", Tone::Ok, 24);
+        let head_chip = style::chip("object-select-symbolic", Tone::Ok, 24);
         top.append(&head_chip);
         top.append(&style::text(
             &text(t, "health.title", "Health"),
@@ -225,7 +225,7 @@ impl HealthUi {
             chip.set_icon_name(Some(if bad {
                 "dialog-warning-symbolic"
             } else {
-                "emblem-ok-symbolic"
+                "object-select-symbolic"
             }));
             if bad { Tone::Warn } else { Tone::Ok }.apply(chip);
         }
@@ -272,7 +272,7 @@ impl HealthUi {
         let mut rows = self.event_rows.borrow_mut();
         for m in list.into_iter().take(EVENTS) {
             let (icon, tone) = match (m.resolved, m.level) {
-                (true, _) => ("emblem-ok-symbolic", Tone::Grey),
+                (true, _) => ("object-select-symbolic", Tone::Grey),
                 (_, Lv::Bad) => ("dialog-error-symbolic", Tone::Bad),
                 (_, Lv::Warn) => ("dialog-warning-symbolic", Tone::Warn),
                 _ => ("dialog-information-symbolic", Tone::Blue),

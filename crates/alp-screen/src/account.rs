@@ -116,7 +116,7 @@ impl AccountUi {
             "channel-secure-symbolic",
             Tone::Warn,
         );
-        let rec_check = suffix(&ctx.t("set.recovery.check"), "emblem-ok-symbolic");
+        let rec_check = suffix(&ctx.t("set.recovery.check"), "object-select-symbolic");
         let rec_replace = suffix(&ctx.t("set.recovery.replace"), "view-refresh-symbolic");
         let rec_make = suffix(&ctx.t("set.recovery.make"), "list-add-symbolic");
         rec_row.add_suffix(&rec_check);
@@ -133,7 +133,7 @@ impl AccountUi {
         let run_bar = gtk4::ProgressBar::builder().show_text(true).build();
         let run_line = style::Note::new("", "");
         let run_done = style::button(
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             &ctx.t("common.done"),
             &["suggested-action", "pill"],
         );
@@ -361,7 +361,7 @@ impl AccountUi {
         let pp = pw_entry(ctx, &ctx.t("where.reopen.pp"));
         let note = Rc::new(style::Note::new("", ""));
         let go = style::button(
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             &ctx.t("rcheck.go"),
             &["suggested-action"],
         );

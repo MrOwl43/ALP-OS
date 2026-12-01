@@ -244,7 +244,7 @@ fn kind_advice(t: &Texts, kind: &str) -> Option<String> {
 fn advice(t: &Texts, kind: &str) -> Option<gtk4::Box> {
     let (icon, tone, short, more) = match kind {
         "hdd" => (
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             Tone::Ok,
             text(t, "install.kind.good", "Recommended"),
             text(

@@ -261,7 +261,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     top.append(&date);
 
     // The middle: the status disc and words, then the facts.
-    let badge = style::hero("emblem-ok-symbolic", Tone::Ok);
+    let badge = style::hero("object-select-symbolic", Tone::Ok);
     badge.add_css_class("ring");
     let status = style::text("", &["title-1", "lock-status"], true);
     let tiles = LockTiles {
@@ -285,7 +285,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         ),
         backup: Tile::new(
             &texts.t("lock.last"),
-            "emblem-synchronizing-symbolic",
+            "view-refresh-symbolic",
             Tone::Blue,
             false,
         ),
@@ -437,7 +437,7 @@ fn build(app: &adw::Application) {
 
     // Home page.
     let home = HomeUi {
-        badge: style::hero("emblem-ok-symbolic", Tone::Ok),
+        badge: style::hero("object-select-symbolic", Tone::Ok),
         title: style::text("", &["title-1"], false),
         line: style::text("", &["lead"], false),
         photos_btn: style::button(
@@ -458,7 +458,7 @@ fn build(app: &adw::Application) {
         &["pill", "glass-btn"],
     );
     let settings_btn = style::button(
-        "emblem-system-symbolic",
+        "preferences-system-symbolic",
         &texts.t("home.settings"),
         &["pill", "glass-btn"],
     );
@@ -1088,7 +1088,7 @@ fn handle(ui: &Ui, m: Msg) {
                 let (icon, tone) = if s.level.needs_user() {
                     level_look(s.level)
                 } else {
-                    ("emblem-ok-symbolic", Tone::Ok)
+                    ("object-select-symbolic", Tone::Ok)
                 };
                 ui.lock.badge.set_icon_name(Some(icon));
                 tone.apply(&ui.lock.badge);
@@ -1158,7 +1158,7 @@ fn handle(ui: &Ui, m: Msg) {
 /// The icon and colour for an overall level (never colour alone).
 fn level_look(level: model::Level) -> (&'static str, Tone) {
     match model::bar::Tone::of(level) {
-        model::bar::Tone::Ok => ("emblem-ok-symbolic", Tone::Ok),
+        model::bar::Tone::Ok => ("object-select-symbolic", Tone::Ok),
         model::bar::Tone::Warn => ("dialog-warning-symbolic", Tone::Warn),
         model::bar::Tone::Bad => ("dialog-error-symbolic", Tone::Bad),
     }
@@ -1281,7 +1281,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
             &password_page,
         ),
         ("disk", "drive-harddisk-symbolic", Tone::Ok, &disk_page),
-        ("chain", "emblem-shared-symbolic", Tone::Warn, &chain_page),
+        ("chain", "send-to-symbolic", Tone::Warn, &chain_page),
         (
             "network",
             "network-wireless-symbolic",
@@ -1607,7 +1607,7 @@ impl HomeTiles {
         );
         let health = Tile::new(
             &texts.t("lock.health"),
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             Tone::Ok,
             false,
         );
@@ -1671,7 +1671,7 @@ impl HomeTiles {
         self.health.chip.set_icon_name(Some(if bad {
             "dialog-warning-symbolic"
         } else {
-            "emblem-ok-symbolic"
+            "object-select-symbolic"
         }));
         // Where the archive is kept, and whether it is locked: the words
         // follow the protection that was chosen (never "Locked" for an
