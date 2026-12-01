@@ -17,17 +17,23 @@ VM; the image has nftables 1.1.3 and uses no newer syntax).
    from the link (needed for IPv6 multicast/mDNS), DHCPv6 from the link.
 6. TCP 443 (nginx) only from RFC 1918 (`10/8`, `172.16/12`, `192.168/16`),
    `fc00::/7` and `fe80::/10`.
-7. mDNS UDP 5353 (224.0.0.251 / ff02::fb, from private / link-local
-   sources): two lines, commented out. The lead uncomments them in the same
-   change that adds avahi-daemon.
+7. mDNS UDP 5353 for `alparchive.local` (avahi-daemon, ADR 0031), from the
+   RFC 1918 ranges only: to the mDNS group 224.0.0.251, or from port 5353
+   to port 5353 on one of this computer's own addresses (direct answers
+   from another responder, how avahi notices a second "alparchive"). The
+   IPv6 line (ff02::fb) stays commented out: avahi runs IPv4 only.
+8. IGMP to 224.0.0.1 (general query) and 224.0.0.251 (mDNS group query):
+   without it, switches that track multicast members stop forwarding mDNS
+   queries to this computer after a few minutes. IGMP stays on the link.
 
 Forward: drop. Output: accept (alpha).
 
 ## Notes
 
-- Phones reach the server by its IPv4 address (shown on the screen). A home
-  network with only public IPv6 addresses (no ULA) will not reach 443 over
-  IPv6; this is intended.
+- Phones reach the server by its IPv4 address (shown on the screen) or by
+  the name `alparchive.local` (mDNS, ADR 0031). A home network with only
+  public IPv6 addresses (no ULA) will not reach 443 over IPv6; this is
+  intended, and why avahi announces no IPv6 address.
 - `flush ruleset` removes every other table. Rootless Podman (pasta) does not
   use nftables, so nothing is lost; if rootful netavark is ever used, change
   to deleting only `table inet alp`.
