@@ -1212,9 +1212,23 @@ mod tests {
             .find(|l| l.starts_with("Conflicts="))
             .unwrap_or("");
         assert!(conflicts.contains("alp-live-screen.service"), "{conflicts}");
-        // A web page killed for memory must not stop the whole screen.
-        assert!(unit.lines().any(|l| l == "OOMPolicy=continue"));
-        assert!(unit.lines().any(|l| l.starts_with("MemoryMax=")));
+        // The memory ceiling goes on the logind session scope, where
+        // pam_systemd moves the screen (the unit's own cgroup is empty).
+        assert!(
+            unit.lines()
+                .any(|l| l == "ExecStartPost=-+/usr/lib/alp/alp-screen-limits")
+        );
+        let helper = include_str!(
+            "../../../image/mkosi.profiles/installed/extra/usr/lib/alp/alp-screen-limits"
+        );
+        assert!(helper.contains("set-property --runtime \"$scope\" MemoryMax="));
+        assert!(!unit.lines().any(|l| l.starts_with("MemoryMax=")));
+        // The hidden session bus made WebKit's sandbox end every web
+        // window (0.2.86 field crash): it must not reach the screen.
+        assert!(
+            unit.lines()
+                .any(|l| l == "UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS")
+        );
     }
 
     #[test]

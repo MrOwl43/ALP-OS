@@ -1,7 +1,39 @@
 # The screen goes away on Photos or Terminal (field report 0.2.86)
 
-Status: fixed in 0.2.87 by design (web pages in their own process); the exact
-trigger on the laptop is not proven yet. Date: 2026-12-01.
+Status: cause found and reproduced (2026-12-01, see "The cause"); fixed in
+0.2.87. Date: 2026-12-01.
+
+## The cause (reproduced)
+
+T-SCREEN-02 on the installed image (WebKitGTK 2.54.0-1~deb13u2) killed every
+web window with SIGTRAP (audit `ANOM_ABEND ... sig=5`), Photos and Terminal
+alike, safe drawing mode or not. Reproduced on the dev VM (WebKitGTK 2.52)
+by giving the web window an unreachable session bus address:
+
+    bwrap: Can't find source path /nonexistent: No such file or directory
+    ** (alp-screen): ERROR **: Failed to fully launch dbus-proxy: Child process exited with code 1
+    exit 133 (128 + SIGTRAP)
+
+- `pam_systemd` (the unit's `PAMName=alp-kiosk`) sets
+  `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<uid>/bus`.
+- The unit has `ProtectHome=yes`, which hides `/run/user`.
+- WebKit's sandbox starts `xdg-dbus-proxy` under bubblewrap for that bus
+  (`XDGDBusProxy::dbusSessionProxy`, webkitglib/2.54); bubblewrap cannot
+  bind the hidden path and exits; WebKit then calls
+  `g_error("Failed to fully launch dbus-proxy")` (`waitUntilSyncedOrDie`),
+  which ends the process hosting WebKit.
+- In 0.2.86 that process was the screen itself: the whole screen went away.
+  Local runs never had a session bus address, so they never crashed.
+
+Fix: `UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS` in alp-screen.service
+(systemd.exec(5) v257: applied last, also to what PAM sets) and the web
+window is started without it (webproc.rs). The screen uses no session bus;
+WebKit then makes no D-Bus proxy (no a11y bus address either). The sandbox
+itself stays on. The message was in the journal but the test filtered it out:
+GLib writes straight to the journal, without the program name in front.
+
+Which of the guesses below applied: the first one (a sandbox helper that
+does not start), not drawing and not memory.
 
 ## What the owner saw
 
@@ -74,20 +106,15 @@ parity checks ran against a mock alpd without the real gallery.
    the 2.52 library's strings), hardware acceleration policy `NEVER` and
    WebGL off (WebKitSettings API, webkit6 0.6.1).
 3. A crashed web page inside the window shows our own page, never a blank.
-4. `alp-screen.service`: `MemoryMax=1536M` and `OOMPolicy=continue`
-   (systemd.service(5), v257: the default `DefaultOOMPolicy=stop` would stop
-   the whole unit after a kernel OOM kill of one of its processes). The
-   image ships no systemd-oomd.
-   **Does not work as meant (CI run, 2026-12-01):** the unit has
-   `PAMName=alp-kiosk` with `pam_systemd`, so logind moves cage and
-   alp-screen into the session scope (`user-<uid>.slice/session-N.scope`);
-   the unit's own cgroup held 1.6 MB (the PAM helper). The ceiling and the
-   policy must go on the session scope. Options: `pam_systemd`'s session
-   limits (`systemd.memory_max`, set with `pam_set_data` by an earlier PAM
-   module, pam_systemd(8) v257; no stock module does this), or root sets it
-   once the scope exists (`systemctl set-property --runtime session-N.scope
-   MemoryMax=...`, e.g. from an `ExecStartPost=+` script); whether a scope
-   made by logind takes `OOMPolicy=` is still to check. Open.
+4. Memory ceiling. The unit has `PAMName=alp-kiosk` with `pam_systemd`, so
+   logind moves cage, alp-screen and the web windows into the session
+   scope (`user-<uid>.slice/session-N.scope`); the unit's own cgroup held
+   1.6 MB (the PAM helper), so `MemoryMax=` on the unit did nothing (first
+   try, removed). Now `ExecStartPost=-+/usr/lib/alp/alp-screen-limits`
+   waits for that scope and runs `systemctl set-property --runtime
+   session-N.scope MemoryMax=1536M`. logind creates session scopes with
+   `OOMPolicy=continue` (logind-dbus.c, v257): a web process killed for
+   memory ends only its window. The image ships no systemd-oomd.
 5. The text screen offers the normal screen back: "To bring the normal
    screen back, type s and press Enter." (`alpctl live screen-back`:
    `systemctl reset-failed alp-screen.service`, then

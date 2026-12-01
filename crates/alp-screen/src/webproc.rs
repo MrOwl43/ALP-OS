@@ -90,6 +90,13 @@ pub fn start(
     let l = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_PIPE,
     );
+    // No session bus: pam_systemd names /run/user/<uid>/bus, which this
+    // unit hides (ProtectHome=yes). WebKit then starts xdg-dbus-proxy in
+    // its sandbox for that address, bubblewrap cannot find the path, and
+    // WebKit ends the whole window with g_error ("Failed to fully launch
+    // dbus-proxy", SIGTRAP; T-SCREEN-02, the 0.2.86 field crash). The
+    // screen uses no session bus. The unit unsets it too.
+    l.unsetenv("DBUS_SESSION_BUS_ADDRESS");
     if safe {
         for (k, v) in webview::SAFE_ENV {
             l.setenv(k, v, true);

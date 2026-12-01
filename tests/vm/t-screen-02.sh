@@ -123,7 +123,16 @@ for i in 1 2 3; do
 done
 # The screen's own lines land under its user (the session scope), not the unit.
 uid=$(id -u alp-kiosk)
-journalctl -b _UID="$uid" -o cat --no-pager | grep -E 'alp-screen|web process|WebKit|Gdk|Gtk-CRITICAL' | tail -n 30 | sed 's/^/SCR2 LOG /'
+# GLib writes its messages straight to the journal (no "alp-screen:" in
+# front): every warning or worse of the screen's user is shown, so a fatal
+# WebKit line ("Failed to fully launch dbus-proxy", "Unable to spawn...")
+# is never filtered out again (CI run of 2026-12-01 hid it).
+{
+    journalctl -b _UID="$uid" -o cat --no-pager | grep -E 'alp-screen|web process|bwrap|dbus-proxy'
+    journalctl -b _UID="$uid" -p warning -o cat --no-pager
+} | grep -v 'test press done' | tail -n 40 | sed 's/^/SCR2 LOG /'
+journalctl -b -u alp-screen.service -o cat --no-pager | grep 'alp-screen-limits' | tail -n 3 | sed 's/^/SCR2 LIMITS /'
+say "SESSION-BUS-IN-SCREEN $( [ -n "$(screen_pid)" ] && tr '\0' '\n' <"/proc/$(screen_pid)/environ" | grep -c '^DBUS_SESSION_BUS_ADDRESS=')"
 say "STOPPED-BY-ITSELF $(journalctl -b _UID="$uid" -o cat --no-pager | grep -c 'stopped by itself')"
 # 4. The screen gives up: the text screen takes over and offers it back.
 rm -f /run/systemd/system/alp-screen.service.d/50-t-screen-02.conf
@@ -196,21 +205,21 @@ for i in 1 2 3; do
         "^SCR2 TERM $i .*active=active pid=$pid restarts=0 api=200"
     expect "Terminal $i, then Home: no web window left" "^SCR2 TERM-HOME $i windows=0 active=active pid=$pid restarts=0"
 done
-# Memory: nothing of the screen was killed for memory. Its ceiling is
-# printed (max=); the unit's MemoryMax does not reach the session scope
-# (see docs/research/screen-webview-crash.md), so it is not asserted yet.
-if grep -E '^SCR2 (PHOTOS|TERM) ' <<<"$out" | grep -qvE 'oom=0'; then
-    echo "FAIL: a process of the screen was killed for memory" >&2; fail=1
+# Memory: the ceiling is on the session scope the screen really runs in
+# (alp-screen-limits, 1536M) and nothing was killed for memory.
+if grep -E '^SCR2 (PHOTOS|TERM) ' <<<"$out" | grep -qvE 'max=1610612736 oom=0'; then
+    echo "FAIL: the screen's session has no 1536M memory ceiling, or a process was killed for memory" >&2; fail=1
 else
-    echo "ok:   no process of the screen was killed for memory ($(grep -m1 -o 'mem=[0-9]* max=[0-9a-z]*' <<<"$out" | tail -n 1))"
+    echo "ok:   the screen's session has its memory ceiling and nothing was killed for memory"
 fi
+expect "the screen has no session bus address (WebKit's sandbox died on it)" '^SCR2 SESSION-BUS-IN-SCREEN 0'
 expect "no web window stopped by itself" '^SCR2 STOPPED-BY-ITSELF 0'
 expect "after giving up, the text screen took over" '^SCR2 GAVE-UP screen=(failed|inactive) text=active'
 expect "the text screen offers the normal screen back (s and Enter)" '^SCR2 HINT yes'
 expect "s and Enter brought the graphical screen back" 'SCR2 BACK screen=active text=(inactive|failed)'
 (( status == 0 )) || fail=1
 if (( fail )); then
-    grep -E 'SCR2 LOG|SCREEN-|Last console' <<<"$out" | tr -d '\r' | tail -n 40 || true
+    grep -E 'SCR2 LOG|SCR2 LIMITS|SCREEN-|Last console' <<<"$out" | tr -d '\r' | tail -n 40 || true
     echo "FAIL: T-SCREEN-02" >&2
     exit 1
 fi
