@@ -595,6 +595,14 @@ impl StartUi {
         }
     }
 
+    /// A click on the Welcome step's dot: Welcome again, then Network.
+    pub fn back_to_welcome(&self) {
+        self.welcomed.set(false);
+        self.net_done.set(false);
+        self.from_settings.set(false);
+        self.stack.set_visible_child_name(WELCOME);
+    }
+
     /// Back from the install choice to the Network step.
     pub fn back_to_network(&self) {
         self.net_done.set(false);

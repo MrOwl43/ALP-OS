@@ -108,6 +108,15 @@ pub enum SetupMsg {
     Saved(Result<Value, ApiError>),
 }
 
+/// Where a click on a done step leads when it is not one of this module's
+/// pages ([`SetupUi::jump`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Jump {
+    Welcome,
+    Network,
+    Place,
+}
+
 /// Shows a page for a setup step (the Where page, wired in main.rs).
 pub type StepHook = Box<dyn Fn(&Step)>;
 
@@ -1267,6 +1276,38 @@ impl SetupUi {
         self.pw_note.set("");
         self.stack.set_visible_child_name(PAGES[0]);
         self.pw1.grab_focus();
+    }
+
+    /// A click on a done step's dot (owner, 2026-12-01), while nothing is
+    /// saved yet: the answers from that step on are asked again (the
+    /// typed password too, from the password step back). Returns the page
+    /// the caller opens: [`Jump::Early`] (Welcome, Network or the place
+    /// step, main.rs), or `None` when this module showed it.
+    pub fn jump(&self, n: usize) -> Option<Jump> {
+        if self.sending.get() {
+            return None;
+        }
+        let stick = self.place.get();
+        let password = 3 + usize::from(stick);
+        if n < password {
+            self.forget_answers();
+            self.kept_stick.set(false);
+            return Some(match n {
+                1 => Jump::Welcome,
+                2 => Jump::Network,
+                _ => Jump::Place,
+            });
+        }
+        if n == password {
+            self.back_to_password();
+        } else if n == password + 1 && self.held.borrow().is_some() {
+            // The photos' place again; the password stays typed.
+            self.chosen.borrow_mut().take();
+            self.encrypt.set(None);
+            self.no_pw.set(false);
+            self.next_question();
+        }
+        None
     }
 
     /// Forgets every answer of this setup (Back to the place step).
