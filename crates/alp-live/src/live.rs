@@ -209,11 +209,18 @@ pub fn report() -> i32 {
 const SCREEN_UNIT: &str = "alp-screen.service";
 const SCREEN_UNIT_FILE: &str = "/usr/lib/systemd/system/alp-screen.service";
 
-/// The line that offers the normal screen back (installed version only;
-/// the frozen Live version has no such unit).
+/// The lines that open the text screen on the installed version (owner,
+/// 2026-12-01): the system still runs and the files are safe; only the
+/// picture screen is hidden; one key brings it back. Empty on the frozen
+/// Live version, which has no such unit.
 pub fn screen_back_hint(installed: bool) -> &'static str {
     if installed {
-        " To bring the normal screen back, type s and press Enter.\n"
+        concat!(
+            "\n ALPArchive is running. Your files are safe.\n",
+            " Only the picture screen is hidden: to save power, or because of a fault.\n",
+            " Phones keep backing up as usual.\n\n",
+            " To bring the normal screen back, type s and press Enter.\n\n",
+        )
     } else {
         ""
     }
@@ -252,8 +259,15 @@ pub fn screen_back() -> i32 {
 /// network line current (cable, address). Runs until the computer stops.
 pub fn screen() -> i32 {
     let installed = Path::new(SCREEN_UNIT_FILE).exists();
-    let report = fs::read_to_string(SCREEN_FILE)
-        .unwrap_or_else(|_| " Hardware report not available.\n".into());
+    // The installed version opens with what matters (screen_back_hint);
+    // a missing hardware report is not news there.
+    let report = fs::read_to_string(SCREEN_FILE).unwrap_or_else(|_| {
+        if installed {
+            String::new()
+        } else {
+            " Hardware report not available.\n".into()
+        }
+    });
     // Lines typed on the keyboard arrive through a channel, so the screen
     // keeps updating while it waits for Enter.
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -274,10 +288,13 @@ pub fn screen() -> i32 {
                 wifi_hint += " To connect to Wi-Fi, type w and press Enter.\n";
             }
             wifi_hint += &archive_line();
-            wifi_hint += screen_back_hint(installed);
-            print!(
-                "\x1b[H\x1b[2J\x1b[?25l{report}\n{net}\n{wifi_hint} Nothing on this computer's disks is deleted or formatted.\n To finish, press the power button briefly; the computer turns off.\n"
-            );
+            let top = screen_back_hint(installed);
+            let end = if installed {
+                " To switch the computer off, press the power button briefly.\n"
+            } else {
+                " Nothing on this computer's disks is deleted or formatted.\n To finish, press the power button briefly; the computer turns off.\n"
+            };
+            print!("\x1b[H\x1b[2J\x1b[?25l{top}{report}\n{net}\n{wifi_hint}{end}");
             let _ = std::io::stdout().flush();
             last = net;
         }
