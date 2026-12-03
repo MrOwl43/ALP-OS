@@ -4191,6 +4191,17 @@ mod tests {
     }
 
     #[test]
+    fn ext4_prepare_uses_linux_partition_types() {
+        let (args, script) = sfdisk_plan_for("/dev/sdb", MBR_MAX, true);
+        assert_eq!(args[6], "dos");
+        assert_eq!(script, "type=83\n");
+        let (args, script) = sfdisk_plan_for("/dev/sdb", MBR_MAX + 1, true);
+        assert_eq!(args[6], "gpt");
+        assert_eq!(script, "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n");
+        assert_eq!(args[..6], sfdisk_plan("/dev/sdb", MBR_MAX + 1).0[..6]);
+    }
+
+    #[test]
     fn reset_deletes_only_our_own_files() {
         let root = tmp("reset");
         let _ = fs::remove_dir_all(&root);
