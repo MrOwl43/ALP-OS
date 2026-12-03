@@ -50,6 +50,13 @@ parity list all pass. Next, in this order of value:
 - MacBookPro8,1 "ZSTD-compressed data is corrupt": the kernel stub puts the
   LoadFile2 initrd above 4 GB; an "older Macs" entry using the kernel's
   own initrd= path (docs/research/macbook-uki-initrd-corrupt.md).
+- Setup order v2 (owner, 2026-12-03; replaces ADR 0032's "photos disks after
+  the restart"; flow sent for approval, not built): every choice first
+  (place, system disk, password, photos disks, encrypt or open), then one
+  loading screen (install the system if chosen, then prepare the archive,
+  still from the stick, so the password never crosses the restart), then
+  the 15 words (encrypt only), restart, "All ready! Connect a phone?" with
+  Skip. Home's phone card gets an X to hide it. Needs a new ADR.
 - Universal start (owner, 2026-12-01; with T72, target 0.2.88): people never
   pick a special entry. The "older Macs" entry is a test aid only. Once the
   MacBook test shows which way works, one default entry works on every
