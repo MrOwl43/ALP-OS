@@ -638,6 +638,8 @@
  "phone.step.title": "Back up your phone",
  "phone.step.go": "Show the code to scan",
  "phone.step.later": "Later",
+ "phone.step.done": "Finish",
+ "phone.step.kept": "{done} photos are kept here so far.",
  "phone.app.note": "On the phone you use the free {app} app for now. The phone must be on the same home network (Wi-Fi) as this computer.",
  "phone.sub.more": "Every phone in the family connects the same way.",
  "phone.app.title": "1. Install the free photo app we use for now",
