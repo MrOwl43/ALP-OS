@@ -42,6 +42,9 @@ pub struct Paired {
     pub serial: String,
     pub name: String,
     pub model: String,
+    /// When it was paired (RFC 3339, alpd's `added`): tells apart phones
+    /// of the same name, such as one phone paired twice.
+    pub added: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -80,6 +83,7 @@ impl Phones {
                             serial: s(&d["serial"])?,
                             name: s(&d["name"]).unwrap_or_default(),
                             model: s(&d["model"]).unwrap_or_default(),
+                            added: s(&d["added"]).filter(|a| !a.is_empty()),
                         })
                     })
                     .collect()
@@ -1073,7 +1077,8 @@ mod tests {
                 {"name": "no id"}]},
             "pairing": {"strict": true, "devices": [
                 {"serial": "1", "name": "Old", "revoked": true},
-                {"serial": "2", "name": "Pixel", "model": "Pixel 8"}]}
+                {"serial": "2", "name": "Pixel", "model": "Pixel 8", "added": "2026-12-05T02:08:00Z"},
+                {"serial": "3", "name": "Pixel", "added": ""}]}
         });
         let p = Phones::from_state(&w);
         assert_eq!(p.devices.len(), 1);
@@ -1081,8 +1086,10 @@ mod tests {
             p.devices[0].last_seen.as_deref(),
             Some("2026-11-20T10:00:00Z")
         );
-        assert_eq!(p.paired.len(), 1);
+        assert_eq!(p.paired.len(), 2);
         assert_eq!(p.paired[0].serial, "2");
+        assert_eq!(p.paired[0].added.as_deref(), Some("2026-12-05T02:08:00Z"));
+        assert_eq!(p.paired[1].added, None);
         assert!(p.strict);
         assert_eq!(device_line("", "", "A device"), "A device");
         assert_eq!(device_line("Dana", "iOS", "A device"), "Dana · iOS");

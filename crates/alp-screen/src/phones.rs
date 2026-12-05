@@ -145,7 +145,15 @@ impl PhonesUi {
                 "phone-symbolic",
                 Tone::Violet,
             );
-            r.set_subtitle(&glib::markup_escape_text(&t.t("pair.dev.paired")));
+            // The day and time it was paired: the same phone paired twice
+            // shows twice, and only the newest still works.
+            let sub = d
+                .added
+                .as_deref()
+                .and_then(|a| dialogs::when(a, zone.as_deref()))
+                .map(|when| t.fill("pair.dev.paired.at", &[("when", &when)]))
+                .unwrap_or_else(|| t.t("pair.dev.paired"));
+            r.set_subtitle(&glib::markup_escape_text(&sub));
             let serial = d.serial.clone();
             self.disconnect_button(&r, move |c, then| {
                 c.post("live/pair/revoke", json!({ "serial": serial }), then)
