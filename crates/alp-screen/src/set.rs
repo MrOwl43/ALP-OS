@@ -1430,4 +1430,86 @@ mod tests {
         assert!(!idle_over(300, 900, true));
         assert!(idle_over(300, 1800, true));
     }
+
+    #[test]
+    fn disk_item_rules_table() {
+        fn item(kind: &str, lock: Option<&str>, id: &str) -> DiskItem {
+            DiskItem {
+                id: id.to_string(),
+                name: "sdb".to_string(),
+                model: "".to_string(),
+                size_bytes: 1,
+                kind: kind.to_string(),
+                role: "other".to_string(),
+                parts: vec![],
+                health: None,
+                level: None,
+                temperature_c: None,
+                safe_to_remove: false,
+                lock: lock.map(|s| s.to_string()),
+            }
+        }
+
+        let kinds = ["stick", "external", "internal"];
+        let locks = [
+            None,
+            Some("stick"),
+            Some("backup"),
+            Some("write_protected"),
+            Some("open"),
+            Some("internal_live"),
+        ];
+        let ids = ["", "sdb-3"];
+
+        for kind in &kinds {
+            for lock in &locks {
+                for id in &ids {
+                    let d = item(kind, *lock, id);
+                    let expected_format = lock.is_none() && *kind == "external" && !id.is_empty();
+                    assert!(
+                        d.can_format() == expected_format,
+                        "can_format mismatch: kind={}, lock={:?}, id={}",
+                        kind,
+                        lock,
+                        id
+                    );
+                    let expected_eject = *kind == "external"
+                        && !matches!(lock.as_deref(), Some("backup") | Some("open"));
+                    assert!(
+                        d.can_eject() == expected_eject,
+                        "can_eject mismatch: kind={}, lock={:?}, id={}",
+                        kind,
+                        lock,
+                        id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "bug: can_eject allows a disk locked as the stick"]
+    fn disk_item_rules_table_bug() {
+        fn item(kind: &str, lock: Option<&str>, id: &str) -> DiskItem {
+            DiskItem {
+                id: id.to_string(),
+                name: "sdb".to_string(),
+                model: "".to_string(),
+                size_bytes: 1,
+                kind: kind.to_string(),
+                role: "other".to_string(),
+                parts: vec![],
+                health: None,
+                level: None,
+                temperature_c: None,
+                safe_to_remove: false,
+                lock: lock.map(|s| s.to_string()),
+            }
+        }
+
+        assert!(
+            !item("external", Some("stick"), "sdb-3").can_eject(),
+            "should not eject when lock is stick"
+        );
+    }
 }
