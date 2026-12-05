@@ -242,6 +242,11 @@ pub struct SetupUi {
     /// new archive (shared with it); forgotten when setup moves on.
     pub setup_pw: Rc<std::cell::RefCell<Option<Zeroizing<String>>>>,
     phone_note: style::Note,
+    /// "Your phone is connected" (a paired or backing-up phone): then
+    /// Finish replaces "Show the code to scan" and "Later".
+    phone_ok: style::Note,
+    phone_done: gtk4::Button,
+    phone_later: gtk4::Button,
     /// The recovery pages were opened from Settings (a code made or
     /// replaced later), not by first-start setup.
     standalone: Cell<bool>,
@@ -372,6 +377,25 @@ impl Tick {
 /// What the phone needs, in one line: the free photo app (named once,
 /// here) and the same home network as this computer. Also in Settings >
 /// Phones.
+/// The phone step's line once a phone is connected: its name, then how
+/// many photos are kept (or the reminder to turn on backup in the app).
+pub(crate) fn phone_line(t: &Texts, name: &str, photos: u64) -> String {
+    let first = if name.is_empty() {
+        t.t("phone.connected")
+    } else {
+        t.fill("phone.connected.dev", &[("name", name)])
+    };
+    let then = if photos > 0 {
+        t.fill(
+            "phone.step.kept",
+            &[("done", &alp_screen::model::home::number(photos))],
+        )
+    } else {
+        t.t("phone.autobackup")
+    };
+    format!("{first} {then}")
+}
+
 pub(crate) fn app_note(t: &Texts) -> String {
     t.fill("phone.app.note", &[("app", &t.t("phone.app.name"))])
 }
@@ -966,6 +990,12 @@ impl SetupUi {
             .build();
         let phone_note = style::Note::new("bad", "");
         let phone_app = style::Note::new("", &app_note(t));
+        let phone_ok = style::Note::new("ok", "");
+        let phone_done = main_button(
+            "object-select-symbolic",
+            &text(t, "phone.step.done", "Finish"),
+        );
+        phone_done.set_visible(false);
         stack.add_named(
             &page(
                 t,
@@ -975,7 +1005,9 @@ impl SetupUi {
                 &t.t("phone.sub"),
                 &[
                     phone_app.root.upcast_ref(),
+                    phone_ok.root.upcast_ref(),
                     phone_connect.upcast_ref(),
+                    phone_done.upcast_ref(),
                     finish.upcast_ref(),
                     phone_note.root.upcast_ref(),
                 ],
@@ -1077,6 +1109,9 @@ impl SetupUi {
             confirm_note,
             phone_connect,
             phone_note,
+            phone_ok,
+            phone_done,
+            phone_later: finish.clone(),
             open_install: std::cell::RefCell::new(None),
             show_where: std::cell::RefCell::new(None),
             kept_stick: Cell::new(false),
@@ -1197,6 +1232,10 @@ impl SetupUi {
             confirm_again.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
             let u = ui.clone();
             finish.connect_clicked(move |_| {
+                u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
+            });
+            let u = ui.clone();
+            ui.phone_done.connect_clicked(move |_| {
                 u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
             });
         }
@@ -1801,6 +1840,9 @@ impl SetupUi {
                 w if w == PAGES[7] => {
                     self.protect_go.grab_focus();
                 }
+                w if w == PAGES[4] && self.phone_done.is_visible() => {
+                    self.phone_done.grab_focus();
+                }
                 w if w == PAGES[4] => {
                     self.phone_connect.grab_focus();
                 }
@@ -1823,6 +1865,25 @@ impl SetupUi {
     pub fn note_state(&self, w: &Value) {
         self.place.set(place_shown(w));
         self.choose.set(w["pool"].as_str() == Some("choose"));
+        // A phone paired on the pairing pages (or backing up the temporary
+        // way) ends the phone step: say so and offer Finish.
+        let line = setup::connected_phone(w).map(|name| {
+            phone_line(
+                &self.texts,
+                &name,
+                w["phone"]["photos"].as_u64().unwrap_or(0),
+            )
+        });
+        let on = line.is_some();
+        self.phone_ok.set(&line.unwrap_or_default());
+        if self.phone_done.is_visible() != on {
+            self.phone_done.set_visible(on);
+            self.phone_connect.set_visible(!on);
+            self.phone_later.set_visible(!on);
+            if on && self.stack.visible_child_name().as_deref() == Some(PAGES[4]) {
+                self.phone_done.grab_focus();
+            }
+        }
     }
 
     pub fn handle(&self, m: SetupMsg) {
@@ -2026,5 +2087,17 @@ mod tests {
         let s = app_note(&t);
         assert!(s.contains(&t.t("phone.app.name")));
         assert!(!s.contains('{'));
+    }
+
+    #[test]
+    fn a_connected_phone_is_named_with_its_photos() {
+        let t = texts();
+        let s = phone_line(&t, "SM-S911N", 1234);
+        assert!(s.starts_with("Connected: SM-S911N."), "{s}");
+        assert!(s.contains("1,234") || s.contains("1234"), "{s}");
+        assert!(!s.contains('{'), "{s}");
+        let s = phone_line(&t, "", 0);
+        assert!(s.starts_with(&t.t("phone.connected")), "{s}");
+        assert!(s.ends_with(&t.t("phone.autobackup")), "{s}");
     }
 }
