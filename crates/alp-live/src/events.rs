@@ -139,4 +139,74 @@ mod tests {
                 .starts_with("ALP-EVENT disk.format failed disk=")
         );
     }
+
+    #[test]
+    fn event_line_and_json_forms() {
+        // Case 1: all Options are None
+        let ev1 = Event {
+            at: 5,
+            kind: "disk.eject",
+            disk: "sdb".into(),
+            size_bytes: 0,
+            mode: None,
+            fs: None,
+            result: "done",
+            code: None,
+        };
+        let expected_line1 = "ALP-EVENT disk.eject done disk=\"sdb\" size=0 mode=- fs=- code=-";
+        assert_eq!(ev1.line(), expected_line1);
+        let expected_json1 = serde_json::json!({
+            "at": 5,
+            "kind": "disk.eject",
+            "disk": "sdb",
+            "size_bytes": 0,
+            "mode": null,
+            "fs": null,
+            "result": "done",
+            "code": null
+        });
+        assert_eq!(ev1.json(), expected_json1);
+
+        // Case 2: all Options are Some
+        let ev2 = Event {
+            at: 7,
+            kind: "disk.format",
+            disk: "sdc".into(),
+            size_bytes: 1000,
+            mode: Some("secure"),
+            fs: Some("ext4"),
+            result: "failed",
+            code: Some("ALP-STO-200".into()),
+        };
+        let expected_line2 = "ALP-EVENT disk.format failed disk=\"sdc\" size=1000 mode=secure fs=ext4 code=ALP-STO-200";
+        assert_eq!(ev2.line(), expected_line2);
+        let expected_json2 = serde_json::json!({
+            "at": 7,
+            "kind": "disk.format",
+            "disk": "sdc",
+            "size_bytes": 1000,
+            "mode": "secure",
+            "fs": "ext4",
+            "result": "failed",
+            "code": "ALP-STO-200"
+        });
+        assert_eq!(ev2.json(), expected_json2);
+
+        // Disk text record: ensure no newlines and exactly one pair of double quotes in the line
+        use crate::fail::display_safe;
+        let disk = display_safe("a\nb\"c", 64).replace('"', "'");
+        let ev3 = Event {
+            at: 0,
+            kind: "foo",
+            disk: disk.clone(),
+            size_bytes: 0,
+            mode: None,
+            fs: None,
+            result: "bar",
+            code: None,
+        };
+        let line3 = ev3.line();
+        assert!(!line3.contains('\n'));
+        assert!(line3.matches('"').count() == 2);
+    }
 }
