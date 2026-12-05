@@ -731,4 +731,81 @@ mod tests {
         assert_eq!(health_level(Some("failing"), false), Some("now"));
         assert_eq!(health_level(Some("failing"), true), Some("critical"));
     }
+
+    #[test]
+    fn classes_in_edge_cases() {
+        use DiskTransport::*;
+
+        // Build a report from given disks and an optional root disk
+        let report = |disks: Vec<DiskInfo>, root_disk: Option<&str>| -> alp_hw::inspect::HwReport {
+            alp_hw::inspect::HwReport {
+                machine: String::new(),
+                cpu: alp_hw::inspect::Cpu {
+                    model: String::new(),
+                    threads: 1,
+                    is_64bit: true,
+                },
+                ram_bytes: 0,
+                uefi: true,
+                secure_boot: None,
+                tpm_version: None,
+                disks,
+                root_elsewhere: true,
+                root_disk: root_disk.map(str::to_string),
+                nics: vec![],
+                gpus: vec![],
+            }
+        };
+
+        // Convert the output of `classes_in` into a vector of (&str, Class)
+        fn as_vec(r: &alp_hw::inspect::HwReport) -> Vec<(&str, Class)> {
+            classes_in(r)
+                .into_iter()
+                .map(|(d, c)| (d.id.0.as_str(), c))
+                .collect()
+        }
+
+        // Common disk list used in the first three cases
+        let disks = vec![
+            disk("nvme0n1", Nvme, true),
+            disk("sda", Usb, false),
+            disk("sdb", Usb, false),
+        ];
+
+        // Case 1: no root disk specified
+        let r1 = report(disks.clone(), None);
+        let got1 = as_vec(&r1);
+        assert_eq!(
+            got1,
+            vec![
+                ("nvme0n1", Class::Stick),
+                ("sda", Class::External),
+                ("sdb", Class::External)
+            ]
+        );
+
+        // Case 2: root disk is the system disk itself
+        let r2 = report(disks.clone(), Some("nvme0n1"));
+        assert_eq!(as_vec(&r2), got1);
+
+        // Case 3: root disk not present in the list
+        let r3 = report(disks, Some("sdz"));
+        assert_eq!(as_vec(&r3), got1);
+
+        // Case 4: no system disk, root disk is one of the USB disks
+        let disks_no_stick = vec![
+            disk("nvme0n1", Nvme, false),
+            disk("sda", Usb, false),
+            disk("sdb", Usb, false),
+        ];
+        let r4 = report(disks_no_stick, Some("sda"));
+        assert_eq!(
+            as_vec(&r4),
+            vec![
+                ("nvme0n1", Class::Internal),
+                ("sda", Class::Stick),
+                ("sdb", Class::Internal)
+            ]
+        );
+    }
 }
