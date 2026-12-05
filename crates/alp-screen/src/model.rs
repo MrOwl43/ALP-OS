@@ -583,6 +583,33 @@ pub mod setup {
             _ => None,
         }
     }
+
+    /// The phone step's "connected" line: a phone paired with the
+    /// ALPArchive app (`pairing.devices`, not revoked) or one backing up
+    /// the temporary way (`phone.phones`). The name, empty when it has
+    /// none; `None` while no phone is connected.
+    pub fn connected_phone(w: &Value) -> Option<String> {
+        let name = |d: &Value| {
+            ["name", "model"]
+                .iter()
+                .filter_map(|k| d[*k].as_str())
+                .map(str::trim)
+                .find(|n| !n.is_empty())
+                .unwrap_or_default()
+                .to_string()
+        };
+        let paired = w["pairing"]["devices"].as_array().and_then(|a| {
+            a.iter()
+                .find(|d| !d["revoked"].as_bool().unwrap_or(false) && d["serial"].is_string())
+        });
+        if let Some(d) = paired {
+            return Some(name(d));
+        }
+        if w["phone"]["phones"].as_u64().unwrap_or(0) > 0 {
+            return Some(w["phone"]["devices"].get(0).map(name).unwrap_or_default());
+        }
+        None
+    }
 }
 
 /// The places for the archive on the Where page (alpd's
@@ -1695,5 +1722,26 @@ mod tests {
         assert_eq!(asked(&json!({"check": [2, 9, 14]})), Some([2, 9, 14]));
         assert_eq!(asked(&json!({"check": [0, 9, 14]})), None);
         assert_eq!(asked(&json!({"check": [2, 9]})), None);
+    }
+
+    #[test]
+    fn a_paired_or_backing_up_phone_ends_the_phone_step() {
+        use super::setup::connected_phone;
+        // Paired with the ALPArchive app: its name, else its model.
+        let app = json!({"pairing": {"devices": [
+            {"serial": "10CD", "name": "Old", "revoked": true},
+            {"serial": "10AB", "name": " ", "model": "SM-S911N"}
+        ]}});
+        assert_eq!(connected_phone(&app).as_deref(), Some("SM-S911N"));
+        // Only revoked phones, or an entry without a serial: none yet.
+        let gone = json!({"pairing": {"devices": [{"serial": "1", "name": "A", "revoked": true}, {"name": "B"}]}});
+        assert_eq!(connected_phone(&gone), None);
+        // The temporary way (the free photo app): counted by alpd.
+        let temp = json!({"phone": {"phones": 1, "devices": [{"name": "Pixel"}]}});
+        assert_eq!(connected_phone(&temp).as_deref(), Some("Pixel"));
+        let unnamed = json!({"phone": {"phones": 2}});
+        assert_eq!(connected_phone(&unnamed).as_deref(), Some(""));
+        assert_eq!(connected_phone(&json!({"phone": {"phones": 0}})), None);
+        assert_eq!(connected_phone(&json!({})), None);
     }
 }
