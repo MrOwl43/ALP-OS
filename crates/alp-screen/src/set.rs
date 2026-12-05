@@ -1512,4 +1512,125 @@ mod tests {
             "should not eject when lock is stick"
         );
     }
+
+    #[test]
+    fn label_ok_and_start_label_edges() {
+        // label_ok edge cases
+        assert!(!label_ok(""), "empty string");
+        assert!(label_ok("A"), "single character");
+        assert!(label_ok("ABCDEFGHIJK"), "11 characters");
+        assert!(!label_ok("ABCDEFGHIJKL"), "12 characters");
+        assert!(label_ok("My Disk"), "\"My Disk\"");
+        assert!(label_ok("a_b-c"), "\"a_b-c\"");
+        assert!(!label_ok("\u{e9}"), "non‑ASCII letter");
+        assert!(!label_ok("a\tb"), "tab character");
+        assert!(!label_ok("\u{1F600}"), "emoji");
+        assert!(!label_ok("a.b"), "dot");
+        assert!(!label_ok("a/b"), "slash");
+        assert!(label_ok(&" ".repeat(11)), "11 spaces");
+
+        // start_label with no parts
+        let disk0 = DiskItem {
+            id: "sdb-0".into(),
+            name: "sdb".into(),
+            model: "".into(),
+            size_bytes: 1,
+            kind: "external".into(),
+            role: "other".into(),
+            parts: vec![],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        assert_eq!(disk0.start_label(), "", "no parts");
+
+        // start_label with first part label valid
+        let disk1 = DiskItem {
+            id: "sdb-1".into(),
+            name: "sdb".into(),
+            model: "".into(),
+            size_bytes: 1,
+            kind: "external".into(),
+            role: "other".into(),
+            parts: vec![
+                Part {
+                    partuuid: "p1".into(),
+                    label: "Backup".into(),
+                    name: "p1".into(),
+                    fs: "ext4".into(),
+                    size_bytes: 1,
+                },
+                Part {
+                    partuuid: "p2".into(),
+                    label: "Other".into(),
+                    name: "p2".into(),
+                    fs: "ext4".into(),
+                    size_bytes: 1,
+                },
+            ],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        assert_eq!(disk1.start_label(), "Backup", "first valid label");
+
+        // start_label with first label invalid, second valid
+        let disk2 = DiskItem {
+            id: "sdb-2".into(),
+            name: "sdb".into(),
+            model: "".into(),
+            size_bytes: 1,
+            kind: "external".into(),
+            role: "other".into(),
+            parts: vec![
+                Part {
+                    partuuid: "p1".into(),
+                    label: "my.disk".into(),
+                    name: "p1".into(),
+                    fs: "ext4".into(),
+                    size_bytes: 1,
+                },
+                Part {
+                    partuuid: "p2".into(),
+                    label: "Backup".into(),
+                    name: "p2".into(),
+                    fs: "ext4".into(),
+                    size_bytes: 1,
+                },
+            ],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        assert_eq!(disk2.start_label(), "", "first invalid label, second valid");
+
+        // start_label with first label empty
+        let disk3 = DiskItem {
+            id: "sdb-3".into(),
+            name: "sdb".into(),
+            model: "".into(),
+            size_bytes: 1,
+            kind: "external".into(),
+            role: "other".into(),
+            parts: vec![Part {
+                partuuid: "p1".into(),
+                label: "".into(),
+                name: "p1".into(),
+                fs: "ext4".into(),
+                size_bytes: 1,
+            }],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        assert_eq!(disk3.start_label(), "", "first empty label");
+    }
 }
