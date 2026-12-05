@@ -308,7 +308,7 @@ pub struct SetupUi {
     pub setup_pw: Rc<std::cell::RefCell<Option<Zeroizing<String>>>>,
     phone_note: style::Note,
     /// "Your phone is connected" (a paired or backing-up phone): then
-    /// Finish replaces "Show the code to scan" and "Later".
+    /// Finish replaces "Connect" and "Skip".
     phone_ok: style::Note,
     phone_done: gtk4::Button,
     phone_later: gtk4::Button,
@@ -1153,14 +1153,11 @@ impl SetupUi {
         );
 
         // 4. Phone, then finish.
-        // The title and the button say the same thing; "Later" is a quiet
-        // link (UX review 0.2.86, P1 setup 10).
-        let phone_connect = main_button(
-            "phone-symbolic",
-            &text(t, "phone.step.go", "Show the code to scan"),
-        );
+        // "All ready! Connect a phone?" with Connect, and Skip as a quiet
+        // link (setup v3, ADR 0034; UX review 0.2.86, P1 setup 10).
+        let phone_connect = main_button("phone-symbolic", &text(t, "phone.step.go", "Connect"));
         let finish = gtk4::Button::builder()
-            .label(text(t, "phone.step.later", "Later"))
+            .label(text(t, "phone.step.later", "Skip"))
             .css_classes(["flat", "quiet-link", "pin"])
             .halign(gtk4::Align::Center)
             .build();
@@ -1177,7 +1174,7 @@ impl SetupUi {
                 t,
                 4,
                 ("phone-symbolic", Tone::Violet),
-                &text(t, "phone.step.title", "Back up your phone"),
+                &text(t, "phone.step.title", "All ready! Connect a phone?"),
                 &t.t("phone.sub"),
                 &[
                     phone_app.root.upcast_ref(),
@@ -2819,6 +2816,15 @@ mod tests {
         assert_eq!(page_step(PAGES[1], false, 8), 6);
         // Open files: no recovery step, the phone is last.
         assert_eq!(page_step(PAGES[4], true, steps_total(true, true)), 8);
+    }
+
+    #[test]
+    fn the_last_step_asks_for_a_phone() {
+        // Setup v3 (ADR 0034): "All ready! Connect a phone?", Connect or Skip.
+        let t = texts();
+        assert_eq!(t.t("phone.step.title"), "All ready! Connect a phone?");
+        assert_eq!(t.t("phone.step.go"), "Connect");
+        assert_eq!(t.t("phone.step.later"), "Skip");
     }
 
     #[test]
