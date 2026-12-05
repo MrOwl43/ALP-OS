@@ -45,6 +45,15 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The screen's GUI code (feature gui) is otherwise only compiled inside
+      # the image build: lint and test it here too. Host-only headers from
+      # Ubuntu 24.04 (GTK 4.14, libadwaita 1.5, WebKitGTK 6.0), as the
+      # crate's v4_14 / v1_5 features expect.
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
+      - run: cargo clippy -p alp-screen --features gui --all-targets --locked -- -D warnings
+      - run: cargo test -p alp-screen --features gui --locked
 
   supply-chain:
     runs-on: ubuntu-24.04
