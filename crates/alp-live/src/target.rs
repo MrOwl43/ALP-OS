@@ -178,21 +178,8 @@ pub(crate) fn split_secrets(text: &str) -> (Zeroizing<String>, Option<Zeroizing<
 }
 
 /// The installer's seed on the installed disk is one this step can make an
-/// archive from: members, not "choose", not an old archive to open; and
-/// nothing was prepared yet (no pool record, no index set up).
-pub(crate) fn seed_ready(
-    seed_text: Option<&str>,
-    has_record: bool,
-    has_index: bool,
-) -> Result<FirstbootSeed, Failed> {
-    if has_record {
-        return Err(not_ready("the installed disk has its archive already"));
-    }
-    if has_index {
-        return Err(not_ready(
-            "a password was set on the installed disk already",
-        ));
-    }
+/// archive from: members, not "choose", not an old archive to open.
+fn seed_ok(seed_text: Option<&str>) -> Result<FirstbootSeed, Failed> {
     let text = seed_text.ok_or_else(|| not_ready("the installed disk has no first-start seed"))?;
     let seed = FirstbootSeed::from_toml(text).map_err(|e| not_ready(format!("seed: {e}")))?;
     if seed.choose_archive || seed.members.is_empty() {
@@ -204,6 +191,64 @@ pub(crate) fn seed_ready(
         ));
     }
     Ok(seed)
+}
+
+/// Where a `prepare` starts (a stopped one goes on; review should-fix 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resume {
+    /// Nothing there yet: the index, then the pool.
+    Fresh,
+    /// The index exists: open it, then the pool (from the seed).
+    Index,
+    /// The pool exists too: open both (the recovery code, if any, next).
+    Pool,
+}
+
+/// What `prepare` does on the installed disk: from its seed, whether it has
+/// a pool record, and the index's protection when one was set up
+/// ([`crate::index::protection`]: `password` / `strong` / `console` /
+/// `none`). Never with another protection than the one set up.
+pub(crate) fn plan_prepare(
+    seed_text: Option<&str>,
+    has_record: bool,
+    index_level: Option<&str>,
+    want: Protection,
+) -> Result<Resume, Failed> {
+    let Some(level) = index_level else {
+        if has_record {
+            return Err(not_ready(
+                "the installed disk has an archive but no index; install again",
+            ));
+        }
+        seed_ok(seed_text)?;
+        return Ok(Resume::Fresh);
+    };
+    let same = match want {
+        Protection::Password => matches!(level, "password" | "strong"),
+        Protection::Console => level == "console",
+        Protection::None => level == "none",
+    };
+    if !same {
+        return Err(not_ready(
+            "the installed disk was prepared with another protection; install again",
+        ));
+    }
+    if has_record {
+        return Ok(Resume::Pool);
+    }
+    seed_ok(seed_text)?;
+    Ok(Resume::Index)
+}
+
+/// A step's result once its run closed what it opened: a close that fails
+/// after the step succeeded is only logged (its private mounts end with the
+/// helper; `finish` closes any LUKS mapping left), never a failed step.
+fn closed_after(r: Result<(), Failed>, closed: Result<(), String>) -> Result<(), Failed> {
+    r?;
+    if let Err(e) = closed {
+        eprintln!("closing the installed disk (finish closes what is left): {e}");
+    }
+    Ok(())
 }
 
 /// Copy the carried files from the stick's state (`from`) to the installed
@@ -431,9 +476,7 @@ pub fn prepare(
     say("Checking the installed disk…");
     enter(disk, true)?;
     let r = prepare_inside(protection, password, secret, say);
-    let closed = leave();
-    r?;
-    closed.map_err(|e| failed(format!("closing the installed disk: {e}")))
+    closed_after(r, leave())
 }
 
 fn prepare_inside(
@@ -443,18 +486,39 @@ fn prepare_inside(
     say: &mut dyn FnMut(&str),
 ) -> Result<(), Failed> {
     let seed_text = fs::read_to_string(crate::pool::SEED).ok();
-    seed_ready(
+    let level = crate::index::configured().map(|_| crate::index::protection());
+    let resume = plan_prepare(
         seed_text.as_deref(),
         crate::pool::record().is_some(),
-        crate::index::configured().is_some(),
+        level,
+        protection,
     )?;
     let index_failed = |e: crate::fail::Fail| failed(format!("the index: {}", e.message));
-    match protection {
-        Protection::Password => crate::index::setup(password, say).map_err(index_failed)?,
-        Protection::Console => {
+    match (resume, protection) {
+        (Resume::Fresh, Protection::Password) => {
+            crate::index::setup(password, say).map_err(index_failed)?
+        }
+        (Resume::Fresh, Protection::Console) => {
             crate::index::setup_plain(Some(password), say).map_err(index_failed)?
         }
-        Protection::None => crate::index::setup_plain(None, say).map_err(index_failed)?,
+        (Resume::Fresh, Protection::None) => {
+            crate::index::setup_plain(None, say).map_err(index_failed)?
+        }
+        // Stopped before: open what was made and go on.
+        (_, Protection::None) => {
+            say("Opening what was prepared before…");
+            if !crate::index::is_open() {
+                crate::index::tpm_unlock().map_err(|e| failed(format!("the index: {e}")))?;
+            }
+        }
+        (_, Protection::Password | Protection::Console) => {
+            say("Opening what was prepared before…");
+            crate::index::unlock(password).map_err(index_failed)?;
+            if protection == Protection::Password {
+                // The TPM slot may not have been made yet.
+                crate::index::tpm_refresh(password);
+            }
+        }
     }
     if protection != Protection::None {
         crate::admin::set_password(password)
@@ -487,9 +551,7 @@ pub fn bind(disk: &str, password: &str, secret: &str) -> Result<(), Failed> {
         crate::pool::open().map_err(|e| failed(format!("the archive: {e}")))?;
         crate::pool::recovery_bind(secret).map_err(|e| failed(format!("the recovery code: {e}")))
     });
-    let closed = leave();
-    r?;
-    closed.map_err(failed)
+    closed_after(r, leave())
 }
 
 /// `commit`: the words were typed back; the pending code stays.
@@ -498,18 +560,14 @@ pub fn commit(disk: &str, password: &str) -> Result<(), Failed> {
     let r = open_index(password).and_then(|()| {
         crate::pool::recovery_commit().map_err(|e| failed(format!("the recovery code: {e}")))
     });
-    let closed = leave();
-    r?;
-    closed.map_err(failed)
+    closed_after(r, leave())
 }
 
 /// `cancel`: forget a code that was not confirmed.
 pub fn cancel(disk: &str, password: &str) -> Result<(), Failed> {
     enter(disk, false)?;
     let r = open_index(password).map(|()| crate::pool::recovery_cancel());
-    let closed = leave();
-    r?;
-    closed.map_err(failed)
+    closed_after(r, leave())
 }
 
 /// LUKS mappings a run may have left (a crash in the middle).
@@ -685,28 +743,81 @@ mod tests {
     #[test]
     fn only_a_fresh_install_with_disks_is_prepared() {
         let s = members_seed();
-        assert!(seed_ready(Some(&s), false, false).is_ok());
-        for (seed, record, index) in [
-            (Some(s.as_str()), true, false),
-            (Some(s.as_str()), false, true),
-            (None, false, false),
-        ] {
-            assert_eq!(
-                seed_ready(seed, record, index).unwrap_err().code,
-                CODE_NOT_READY
-            );
-        }
+        let pw = Protection::Password;
+        assert_eq!(plan_prepare(Some(&s), false, None, pw), Ok(Resume::Fresh));
+        assert_eq!(
+            plan_prepare(None, false, None, pw).unwrap_err().code,
+            CODE_NOT_READY
+        );
         let choose = "format_version = 1\ninstaller_version = \"0.2.87\"\nprofile = \"generic-x86_64\"\n\
                       protection_tier = \"standard\"\narchive = \"choose\"\nconfirmed_at = \"2026-12-01T09:30:00Z\"\n";
         assert_eq!(
-            seed_ready(Some(choose), false, false).unwrap_err().code,
+            plan_prepare(Some(choose), false, None, pw)
+                .unwrap_err()
+                .code,
             CODE_NOT_READY
         );
         let reopen = format!("reopen = true\n{s}");
         assert_eq!(
-            seed_ready(Some(&reopen), false, false).unwrap_err().code,
+            plan_prepare(Some(&reopen), false, None, pw)
+                .unwrap_err()
+                .code,
             CODE_NOT_READY
         );
+    }
+
+    #[test]
+    fn a_stopped_prepare_resumes_where_it_stopped() {
+        // Review should-fix 4: preparing again after a failure goes on
+        // with what is there (the index, then the pool), never refuses.
+        let s = members_seed();
+        let p = Protection::Password;
+        assert_eq!(
+            plan_prepare(Some(&s), false, Some("password"), p),
+            Ok(Resume::Index)
+        );
+        // The pool exists (the seed is gone): only the recovery code and
+        // the closing are left.
+        assert_eq!(
+            plan_prepare(None, true, Some("password"), p),
+            Ok(Resume::Pool)
+        );
+        assert_eq!(
+            plan_prepare(None, true, Some("none"), Protection::None),
+            Ok(Resume::Pool)
+        );
+        assert_eq!(
+            plan_prepare(Some(&s), false, Some("console"), Protection::Console),
+            Ok(Resume::Index)
+        );
+        // Never with another protection than the one already set up.
+        for (level, want) in [
+            ("password", Protection::Console),
+            ("none", Protection::Password),
+            ("console", Protection::None),
+        ] {
+            assert_eq!(
+                plan_prepare(Some(&s), false, Some(level), want)
+                    .unwrap_err()
+                    .code,
+                CODE_NOT_READY,
+                "{level}"
+            );
+        }
+        // A pool record without an index is not ours to touch.
+        assert_eq!(
+            plan_prepare(None, true, None, p).unwrap_err().code,
+            CODE_NOT_READY
+        );
+    }
+
+    #[test]
+    fn closing_after_success_never_fails_the_step() {
+        // The private mounts go with the helper; finish closes mappings.
+        assert_eq!(closed_after(Ok(()), Err("busy".into())), Ok(()));
+        assert_eq!(closed_after(Ok(()), Ok(())), Ok(()));
+        let e = failed("the archive: x");
+        assert_eq!(closed_after(Err(e.clone()), Err("busy".into())), Err(e));
     }
 
     #[test]
