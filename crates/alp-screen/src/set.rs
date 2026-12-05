@@ -412,7 +412,10 @@ fn all_reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
         r.push(("phone", "rem.phone"));
     }
     let acc = Account::from_state(w);
-    if open && acc.protection.as_deref() == Some("strong") && !acc.recovery_set {
+    // Every encrypted archive without its words (not only "strong"): a
+    // power cut between preparing an installed archive and typing the
+    // words back leaves none (review should-fix 5). Never hideable.
+    if open && acc.encrypted() && !acc.recovery_set {
         r.push(("recovery", "rem.recovery"));
     }
     if open && acc.protection.as_deref() == Some("password") && !acc.password_reopen {
@@ -1197,6 +1200,26 @@ mod tests {
     }
 
     #[test]
+    fn an_encrypted_archive_without_recovery_words_stays_on_home() {
+        // Review should-fix 5: power cut between preparing the installed
+        // archive and typing the words back: encrypted, no recovery code,
+        // setup done. Home says so and it cannot be hidden.
+        let w = json!({"network": {"online": true}, "archive": {"state": "open",
+            "encrypted": true, "recovery": "none"}, "pool": "made",
+            "lock": {"state": "open", "protection": "password"},
+            "phone": {"paired": true}, "prefs": {"home_hide": ["recovery"]}});
+        let steps: Vec<&str> = reminders(&w).iter().map(|(s, _)| *s).collect();
+        assert!(steps.contains(&"recovery"), "{steps:?}");
+        assert!(!note_hideable("recovery"));
+        let mut done = w.clone();
+        done["archive"]["recovery"] = json!("set");
+        assert!(!reminders(&done).iter().any(|(s, _)| *s == "recovery"));
+        let mut open_files = w.clone();
+        open_files["archive"]["encrypted"] = json!(false);
+        assert!(!reminders(&open_files).iter().any(|(s, _)| *s == "recovery"));
+    }
+
+    #[test]
     fn information_notices_can_be_hidden_problems_cannot() {
         let w = json!({"network": {"online": false}, "archive": {"state": "open"},
             "phone": {"paired": false, "server_url": null}, "prefs": {"home_hide": []}});
@@ -1285,7 +1308,9 @@ mod tests {
             "archive": {"state": "open", "password_reopen": false},
             "phone": {"paired": true}
         });
-        assert_eq!(reminders(&reopen)[0].0, "pwreopen");
+        // No words yet on an encrypted archive: recovery first, then this.
+        let r: Vec<&str> = reminders(&reopen).iter().map(|x| x.0).collect();
+        assert_eq!(r, ["recovery", "pwreopen"]);
         // Recovery is listed by needs_you on its own, not twice.
         let n = needs_you(&w);
         assert!(n.iter().all(|x| x.2 != "recovery") || w["lock"]["protection"] == "strong");
