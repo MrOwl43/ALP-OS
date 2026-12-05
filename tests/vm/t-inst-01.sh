@@ -13,23 +13,23 @@
 #   alp-installer install ... --confirm-token <wrong>  (must refuse: ALP-INST-401)
 #   alp-installer plan --system <target>   (prints confirm_token)
 #   alp-installer install --system <target> --confirm-erase <target> --confirm-token <token>
-# The system disk only: the photos disks are chosen at the first start
-# (ADR 0032, seed archive = "choose").
+# No --data: the photos stay on the system disk ("this disk"; setup v3,
+# ADR 0034: an install never leaves them for later).
 # Passes when:
 #   - the Windows disk is listed as not usable (holds_windows),
 #   - the Windows disk is bit-for-bit unchanged afterwards,
 #   - the installer reports RESULT ok and the target holds exactly the partitions of
 #     the disk-layout contract: esp, slot 1 filled (alp-os_<version> and its
 #     _verity), slot 2 _empty (root and verity), alp-state, alp-index, alp-data;
-#   - the seed on the target's alp-state says archive = "choose" and names
-#     no disk;
+#   - the seed on the target's alp-state names the system disk's own
+#     alp-data partition as the one member, with a plan digest (never
+#     archive = "choose");
 #   - the installed disk then starts on its own (stick removed): root from
 #     slot 1, the first-boot seed on its alp-state, Windows disk unchanged;
-#   - first start, "this disk" (ADR 0032): password, then through the API
-#     the photos are kept on the system disk's own alp-data partition
-#     (install/plan and install/start with first_start; a wrong confirm
-#     token is refused first), then create-pool; the pool opens on that
-#     partition, the seed is gone, the Windows disk is unchanged;
+#   - first start of this CLI install (the screen prepares the archive
+#     from the stick, T-INST-02/04): password, then create-pool; the pool
+#     opens on the system disk's alp-data, the seed is gone, the Windows
+#     disk is unchanged;
 #   - over both starts of the installed disk (parts 2 and 3, same network
 #     card), the DHCP client ID is the card's address and the same each time
 #     (ADR 0031: the router then gives the same address; before, it was made
@@ -148,10 +148,10 @@ else
     fail=1
 fi
 seed=$(debugfs -R "cat /firstboot-seed.toml" "$work/state.img" 2>/dev/null || true)
-if grep -qx 'archive = "choose"' <<<"$seed" && ! grep -q 'members\|plan_digest' <<<"$seed"; then
-    echo "ok:   the seed leaves the photos disks to the first start"
+if ! grep -q '^archive' <<<"$seed" && [[ $(grep -c '^\[\[members\]\]' <<<"$seed") == 1 ]] && grep -q '^plan_digest' <<<"$seed"; then
+    echo "ok:   the seed names the system disk's photos partition"
 else
-    echo "FAIL: the seed does not say archive = \"choose\": $seed" >&2; fail=1
+    echo "FAIL: the seed is not a one-member seed: $seed" >&2; fail=1
 fi
 rm -f "$work/state.img"
 
@@ -194,13 +194,12 @@ netprobe='-/usr/lib/systemd/systemd-networkd-wait-online --ipv4 --timeout=90
 -/usr/bin/sh -c "echo AVAHI-SERVICES=$(ls -A /etc/avahi/services | wc -l) AVAHI-ALIAS=$(systemctl show -p Id --value dbus-org.freedesktop.Avahi.service)"
 -/usr/bin/sh -c "grep -qw systemd.machine_id=firmware /proc/cmdline && echo MID-FIRMWARE=yes || echo MID-FIRMWARE=no"'
 probe2+=$'\n'"$netprobe"
-# First start, "this disk": password, the photos on the system disk's own
-# alp-data partition (chosen through the API as the screen does), the pool.
+# First start, "this disk": password, then the pool on the system disk's
+# own alp-data partition (chosen at the install).
 # shellcheck disable=SC1091
 . "$here/../lib/qa.sh"
 origin=http://127.0.0.1:8411
 probe2+=$'\n'"$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" '{"password":"alpha-test-password-1"}')"
-probe2+=$'\n'"-/bin/bash -c \"echo $(base64 -w0 <"$here/../lib/choose-disks.sh") | base64 -d > /run/choose.sh; bash /run/choose.sh this\""
 probe2+=$'\n'"$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '')"
 # shellcheck disable=SC2016  # the $(...) must reach the guest literally
 # -d: only the partition itself, not the opened volume under it (that row
@@ -221,14 +220,7 @@ echo "$out"
 expect "the installed disk starts on its own" 'Reached alp-healthy.target'
 expect "the root is the installed slot 1" '^ROOT-FROM=.*alp-os_[0-9.]+'
 expect "the first-boot seed is on the installed alp-state" '^SEED=yes'
-expect "the first start waits for the photos disks" '^CHOOSE-POOL-BEFORE "pool":"choose"'
-expect "a plan the person did not confirm is refused" '^CHOOSE-STALE "result":"ALP-INST-401"'
-expect "nothing changed after the refusal" '^CHOOSE-POOL-AFTER-STALE "pool":"choose"'
-expect "this disk: nothing is erased" '^CHOOSE-PLAN .*"erases":\[\]'
-expect "this disk: the system disk keeps the photos" '^CHOOSE-PLAN .*"this_disk":true'
-expect "the disks were prepared" '^CHOOSE-RESULT "result":"ok"'
-expect "the pool is made from the new seed" '^CHOOSE-POOL-AFTER "pool":"waiting"'
-expect "chosen once only" '^CHOOSE-AGAIN .*install\.chosen'
+expect "create-pool accepted" '"job"'
 expect "the pool opened" '^POOL-OPEN=yes'
 expect "seed removed" '^SEED-AFTER=no'
 if grep -qE '^DATA-ON=([a-z0-9]+) SYSTEM-ON=\1' <<<"$out"; then

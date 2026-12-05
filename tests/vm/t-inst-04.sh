@@ -5,24 +5,25 @@
 # T-INST-04: install with no encryption (ADR 0029 decision 3). CI only. Two
 # sparse 40 GiB files in this script's own work directory (never a disk of
 # this machine): ALPTARGET01 system disk, ALPDATA02 a dedicated data disk.
-# 1. The installer image installs the system disk only (--system <target>;
-#    the photos disk is chosen at the first start, ADR 0032).
-# 2. First start: password with protection "console" (the files are not
-#    encrypted), then the data disk is chosen and prepared through the API
-#    (first_start, as the screen does), then archive/create-pool. Passes
-#    when the alp-data
-#    partition holds Btrfs labelled alp-pool directly (no LUKS header, no
-#    /dev/mapper/alp-pool-*), the record says encrypted = false, the seed is
-#    gone, state.archive.encrypted is false, recovery/create answers
+# 1. Setup v3 (ADR 0034) on the installer stick, through alpd's API as the
+#    screen's loading page does (tests/lib/setup-v3.sh): plan system and
+#    data disk, a stale token refused, install, then install/prepare with
+#    protection "console" (the files are not encrypted) still from the
+#    stick, no words, install/finish (every mapping closed, the stick keeps
+#    no password).
+# 2. First start of the installed disk (no network, as every VM run): no
+#    question; passes when the alp-data partition holds Btrfs labelled
+#    alp-pool directly (no LUKS header, no /dev/mapper/alp-pool-*), the
+#    record says encrypted = false, the seed is gone,
+#    state.archive.encrypted is false, recovery/create answers
 #    recovery.not_encrypted (no recovery step), and a test file lands in
 #    the archive.
 # 3. Restart: the pool opens by itself without a key; the file is intact.
-# 4. The system disk is lost: install on a new blank disk (system only);
-#    at the first start the data disk is chosen as the old archive to open
-#    (first_start with reopen, never erased). The first start never asks
-#    for recovery words (state pool is not "reopen"); create-pool mounts
-#    the old archive as it is, the record says encrypted = false and the
-#    file is intact.
+# 4. The system disk is lost: install on a new blank disk with the data
+#    disk as the old archive to open (--reopen, never erased). The first
+#    start never asks for recovery words (state pool is not "reopen");
+#    create-pool mounts the old archive as it is, the record says
+#    encrypted = false and the file is intact.
 # Test data stays under 1 GB (owner rule until the beta).
 #
 # Usage: tests/vm/t-inst-04.sh <disk-image>
@@ -52,17 +53,27 @@ expect() { # label, ERE, output
 # Part 1: install.
 args="-drive if=none,id=tgt,format=raw,file=$target -device virtio-blk-pci,drive=tgt,serial=ALPTARGET01"
 args+=" -drive if=none,id=dat,format=raw,file=$data -device virtio-blk-pci,drive=dat,serial=ALPDATA02"
-probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET01); tok=$(/usr/bin/alp-installer plan --system $t | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --confirm-erase $t --confirm-token $tok"'
+setup3() { # protection password serial...: one probe line
+    printf '%s' "-/bin/bash -c \"echo $(base64 -w0 <"$here/../lib/setup-v3.sh") | base64 -d > /run/setup3.sh; bash /run/setup3.sh $*\""
+}
+probe="$(setup3 console "$pw" ALPTARGET01 ALPDATA02)"
 status=0
 out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 ALP_QEMU_ARGS="$args" \
-    "$here/run-vm.sh" "$image" 900) || status=$?
+    "$here/run-vm.sh" "$image" 1200) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-04 (installer VM run failed)" >&2; exit 1; }
-expect "installer finished" '^RESULT ok' "$out"
+expect "setup starts at the place step" '^SETUP3-PLACE-BEFORE "place":"choose"' "$out"
+expect "the plan erases the system and the data disk" '^SETUP3-PLAN .*"erases":\[\{.*\},\{' "$out"
+expect "a plan the person did not confirm is refused" '^SETUP3-STALE "result":"ALP-INST-401"' "$out"
+expect "installed" '^SETUP3-INSTALLED "result":"ok"' "$out"
+expect "then the archive is prepared, still from the stick" '^SETUP3-PLACE-INSTALLED "place":"preparing"' "$out"
+expect "prepared without words (open files)" '^SETUP3-TARGET ready' "$out"
+expect "closed" '^SETUP3-FINISH \{\}' "$out"
+expect "restart next" '^SETUP3-PLACE-AFTER "place":"installed"' "$out"
+expect "no mapping left open before the restart" '^SETUP3-MAPPERS 0' "$out"
+expect "the stick itself keeps no password" '^SETUP3-STICK-LOCK "state":"setup"' "$out"
+if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
 (( fail == 0 )) || { echo "FAIL: T-INST-04" >&2; exit 1; }
-choose() { # this | data <serial>... | reopen <serial>...: one probe line
-    printf '%s' "-/bin/bash -c \"echo $(base64 -w0 <"$here/../lib/choose-disks.sh") | base64 -d > /run/choose.sh; bash /run/choose.sh $*\""
-}
 
 # Parts 2-3 boot the installed disk; its overlay and the TPM state are kept.
 export ALP_OVERLAY="$work/installed.qcow2" ALP_OVERLAY_SIZE=40G ALP_TPM=1 ALP_TPM_STATE="$work/tpm"
@@ -76,11 +87,8 @@ show='-/bin/bash -c "d=$(blkid -t PARTLABEL=alp-data -o device | head -1); echo 
 -/bin/bash -c "test -e /var/lib/alp/firstboot-seed.toml && echo SEED=yes || echo SEED=no"
 -/bin/bash -c "sed -n s/^encrypted/RECORD-ENCRYPTED/p /var/lib/alp/pool.toml"'
 
-# Part 2: first start, protection "console".
-probe2="$(QA_HTTP_TIMEOUT=90 post SETUP /api/v1/live/password/setup "{\"password\":\"$pw\",\"protection\":\"console\"}")
-$(choose data ALPDATA02)
-$(QA_HTTP_TIMEOUT=30 post POOL /api/v1/live/archive/create-pool '')
-$wait_open
+# Part 2: first start of the installed disk: nothing is asked.
+probe2="$wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO' | tail -12 | sed s/^/DIAG-LOG=/\"
 $show
 $(state_probe)
@@ -90,10 +98,6 @@ out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-04 (first start failed)" >&2; exit 1; }
-expect "the first start waits for the photos disk" '^CHOOSE-POOL-BEFORE "pool":"choose"' "$out"
-expect "a plan the person did not confirm is refused" '^CHOOSE-STALE "result":"ALP-INST-401"' "$out"
-expect "the data disk was prepared" '^CHOOSE-RESULT "result":"ok"' "$out"
-expect "create-pool accepted" '"job"' "$(sed -n '/POOL-BEGIN/,/POOL-END/p' <<<"$out")"
 expect "pool opened" '^POOL-OPEN=yes' "$out"
 expect "the member holds our Btrfs directly" '^MEMBER=btrfs/alp-pool' "$out"
 expect "no LUKS header on the member" '^MEMBER-LUKS=no' "$out"
@@ -129,7 +133,7 @@ expect "file intact after restart" "^SUM=$sum" "$out"
 target2="$work/target2.raw"
 truncate -s 40G "$target2"
 args="-drive if=none,id=tgt,format=raw,file=$target2 -device virtio-blk-pci,drive=tgt,serial=ALPTARGET04 $with_data"
-probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET04); tok=$(/usr/bin/alp-installer plan --system $t | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --confirm-erase $t --confirm-token $tok"'
+probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET04); d=$(n ALPDATA02); tok=$(/usr/bin/alp-installer plan --system $t --reopen $d | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --reopen $d --confirm-erase $t --confirm-token $tok"'
 out=$(ALP_OVERLAY='' ALP_OVERLAY_SIZE='' ALP_TPM='' ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 ALP_QEMU_ARGS="$args" \
     "$here/run-vm.sh" "$image" 900) || status=$?
 echo "$out"
@@ -139,7 +143,6 @@ expect "reopen install finished" '^RESULT ok' "$out"
 
 export ALP_OVERLAY="$work/installed2.qcow2" ALP_TPM_STATE="$work/tpm2"
 probe5="$(QA_HTTP_TIMEOUT=90 post SETUP /api/v1/live/password/setup "{\"password\":\"$pw\",\"protection\":\"console\"}")
-$(choose reopen ALPDATA02)
 $(state_probe)
 $(QA_HTTP_TIMEOUT=30 post POOL /api/v1/live/archive/create-pool '')
 $wait_open
@@ -150,8 +153,6 @@ out=$(ALP_DISK_SERIAL=ALPTARGET04 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe5" ALP
     "$here/run-vm.sh" "$target2" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-04 (reopen first start failed)" >&2; exit 1; }
-expect "the plan opens the data disk again, erasing none" '^CHOOSE-PLAN .*"erases":\[\].*"reopen":\["vd[a-z]+"' "$out"
-expect "the old archive's disk was found" '^CHOOSE-RESULT "result":"ok"' "$out"
 state=$(sed -n '/STATE-BEGIN/,/STATE-END/p' <<<"$out")
 expect "no recovery words asked for an unencrypted archive" '"pool":"waiting"' "$state"
 expect "create-pool accepted" '"job"' "$(sed -n '/POOL-BEGIN/,/POOL-END/p' <<<"$out")"
