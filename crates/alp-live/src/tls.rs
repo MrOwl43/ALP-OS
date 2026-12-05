@@ -404,4 +404,93 @@ mod tests {
         let none = Served { sha256: None, ..s };
         assert!(!none.ok(None));
     }
+
+    #[test]
+    fn tls_parser_edges() {
+        // Helper to build a string with 32 colon‑separated hex pairs.
+        let build_fp = || {
+            let pairs: Vec<String> = (0..32)
+                .map(|i| if i % 2 == 0 { "AB".into() } else { "CD".into() })
+                .collect();
+            let fp = pairs.join(":");
+            let fp_input = format!("sha256 Fingerprint={}\n", fp.clone());
+            (fp, fp_input)
+        };
+
+        // --- is_ipv4 -------------------------------------------------------
+        assert!(is_ipv4("192.168.0.1"));
+        assert!(is_ipv4("0.0.0.0"));
+        assert!(is_ipv4("255.255.255.255"));
+        // leading zeros are allowed (by current implementation)
+        assert!(is_ipv4("01.2.3.4")); // <-- pin behavior
+
+        assert!(!is_ipv4("256.1.1.1"));
+        assert!(!is_ipv4("1.2.3"));
+        assert!(!is_ipv4("1.2.3.4.5"));
+        assert!(!is_ipv4("0001.2.3.4")); // 4 digits
+        assert!(!is_ipv4(" 1.2.3.4"));
+        assert!(!is_ipv4("1.2.3.4 "));
+        assert!(!is_ipv4("::1"));
+        assert!(!is_ipv4(""));
+        assert!(!is_ipv4("1..3.4"));
+        assert!(!is_ipv4("+1.2.3.4"));
+
+        // --- first_pem -------------------------------------------------------
+        // two certificates, only first returned
+        let text_two = concat!(
+            "noise",
+            "-----BEGIN CERTIFICATE-----",
+            "AAA",
+            "-----END CERTIFICATE-----",
+            "noise",
+            "-----BEGIN CERTIFICATE-----",
+            "BBB",
+            "-----END CERTIFICATE-----"
+        );
+        let expected_first = "-----BEGIN CERTIFICATE-----AAA-----END CERTIFICATE-----\n";
+        assert_eq!(first_pem(text_two), Some(expected_first.to_string()));
+
+        // BEGIN without END
+        let text_no_end = "-----BEGIN CERTIFICATE-----AAA";
+        assert_eq!(first_pem(text_no_end), None);
+
+        // No BEGIN
+        let text_no_begin = "some text";
+        assert_eq!(first_pem(text_no_begin), None);
+
+        // CRLF input
+        let crlf_input = "-----BEGIN CERTIFICATE-----\r\nAAA\r\n-----END CERTIFICATE-----\r\n";
+        let crlf_slice = "-----BEGIN CERTIFICATE-----\r\nAAA\r\n-----END CERTIFICATE-----";
+        let crlf_expected = format!("{}\n", crlf_slice);
+        assert_eq!(first_pem(crlf_input), Some(crlf_expected));
+
+        // --- parse_names ------------------------------------------------------
+        let names_output = "X509v3 Subject Alternative Name: \n    DNS:alparchive.local, IP Address:192.168.0.12\n";
+        let expected_names = vec![
+            "DNS:alparchive.local".to_string(),
+            "IP Address:192.168.0.12".to_string(),
+        ];
+        assert_eq!(parse_names(names_output), expected_names);
+
+        // empty string
+        assert_eq!(parse_names(""), Vec::<String>::new());
+
+        // garbage without header
+        assert_eq!(parse_names("garbage\n"), Vec::<String>::new());
+
+        // header but nothing after
+        assert_eq!(
+            parse_names("X509v3 Subject Alternative Name: \n"),
+            Vec::<String>::new()
+        );
+
+        // --- parse_fingerprint -----------------------------------------------
+        let (fp_string, fp_input) = build_fp();
+        let fp_expected = fp_string.to_ascii_uppercase();
+        assert_eq!(parse_fingerprint(&fp_input), Some(fp_expected));
+
+        // garbage
+        assert_eq!(parse_fingerprint("hello"), None);
+        assert_eq!(parse_fingerprint(""), None);
+    }
 }
