@@ -767,7 +767,8 @@ fn build(app: &adw::Application) {
     {
         let (u, client) = (ui.clone(), client.clone());
         ui.home.photos_btn.connect_clicked(move |_| {
-            if let Some(url) = u.gallery_url.borrow().clone() {
+            let url = u.gallery_url.borrow().clone();
+            if let Some(url) = url {
                 u.gallery.open(&url, &client);
                 u.stack.set_visible_child_name("gallery");
             }

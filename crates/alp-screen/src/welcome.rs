@@ -1165,7 +1165,8 @@ impl StartUi {
                 // Accepted: the state's job tells the rest (draw_network).
                 if let Err(e) = r {
                     self.attempt.replace(None);
-                    match self.dlg.borrow().clone() {
+                    let dlg = self.dlg.borrow().clone();
+                    match dlg {
                         Some(d) => d.failed(&err(&e)),
                         None => self.wifi_note.say("bad", &err(&e)),
                     }
