@@ -50,12 +50,26 @@ struct Job {
     /// `ok`, or the `ALP-INST-*` code it stopped with.
     result: Option<String>,
     detail: String,
+    /// The disk ALP-OS is being installed on (kernel name), for preparing
+    /// its archive from the stick afterwards (setup v3, ADR 0034).
+    system: Option<String>,
 }
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 
 fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The disk this boot installed ALP-OS on, once the install finished well
+/// (setup v3: its archive is prepared next, from the stick).
+pub fn installed_disk() -> Option<String> {
+    installed_of(job().as_ref())
+}
+
+fn installed_of(j: Option<&Job>) -> Option<String> {
+    j.filter(|j| !j.running && j.result.as_deref() == Some("ok"))
+        .and_then(|j| j.system.clone())
 }
 
 /// `state.install`.
@@ -71,6 +85,7 @@ pub fn state_json() -> Value {
             "result": j.result,
             "detail": j.detail,
         })),
+        "target": crate::live_target::state_json(),
     })
 }
 
@@ -332,6 +347,10 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
             running: true,
             key: "install.start".into(),
             message: "Starting…".into(),
+            system: (b["keep_running"].as_bool() != Some(true)
+                && b["first_start"].as_bool() != Some(true))
+            .then(|| disk_name(&b["system"]).ok())
+            .flatten(),
             ..Job::default()
         });
     }
@@ -400,6 +419,24 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_finished_install_names_its_disk() {
+        let mut j = Job {
+            running: true,
+            system: Some("vdb".into()),
+            ..Job::default()
+        };
+        assert_eq!(installed_of(Some(&j)), None);
+        j.running = false;
+        j.result = Some("ALP-INST-401".into());
+        assert_eq!(installed_of(Some(&j)), None);
+        j.result = Some("ok".into());
+        assert_eq!(installed_of(Some(&j)).as_deref(), Some("vdb"));
+        j.system = None;
+        assert_eq!(installed_of(Some(&j)), None);
+        assert_eq!(installed_of(None), None);
+    }
 
     #[test]
     fn only_kernel_disk_names_reach_the_installer() {
