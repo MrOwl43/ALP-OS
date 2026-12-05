@@ -392,4 +392,224 @@ mod tests {
         assert_eq!(Prefs::load_from(&f), p);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn prefs_parse_apply_round_trip() {
+        // ---------- helpers ----------
+        let parse = |s: &str| Prefs::parse(s);
+        let apply = |prefs: &mut Prefs, body: &Value| prefs.apply(body);
+
+        // ---------- parsing tests ----------
+        // unknown keys are ignored
+        let prefs = parse(r#"{"natural_scrolling": false, "x": 1}"#);
+        assert!(
+            !prefs.natural_scrolling,
+            "parse unknown key ignored: natural_scrolling false"
+        );
+        assert_eq!(
+            prefs.ui_scale, None,
+            "parse unknown key ignored: ui_scale default"
+        );
+        assert_eq!(
+            prefs.home_background, BACKGROUNDS[0],
+            "parse unknown key ignored: home_background default"
+        );
+        assert_eq!(
+            prefs.idle_lock_seconds, IDLE_LOCK_DEFAULT,
+            "parse unknown key ignored: idle_lock_seconds default"
+        );
+        assert_eq!(
+            prefs.time_zone, None,
+            "parse unknown key ignored: time_zone default"
+        );
+        assert!(
+            !prefs.clock_local,
+            "parse unknown key ignored: clock_local default"
+        );
+        assert_eq!(
+            prefs.lock_hide,
+            Vec::<&str>::new(),
+            "parse unknown key ignored: lock_hide default"
+        );
+
+        // duplicate keys – last value wins
+        let prefs = parse(r#"{"clock_local": false, "clock_local": true}"#);
+        assert!(prefs.clock_local, "parse duplicate keys: clock_local true");
+
+        // CRLF whitespace is fine
+        let prefs = parse("{\r\n\"clock_local\": true\r\n}");
+        assert!(prefs.clock_local, "parse CRLF: clock_local true");
+
+        // empty text -> default
+        assert_eq!(parse(""), Prefs::default(), "parse empty string -> default");
+
+        // array -> default
+        assert_eq!(parse("[]"), Prefs::default(), "parse array -> default");
+
+        // time_zone "../etc" is dropped
+        let prefs = parse(r#"{"time_zone": "../etc"}"#);
+        assert_eq!(prefs.time_zone, None, "parse invalid time_zone -> None");
+
+        // time_zone "Europe/Lisbon" kept
+        let prefs = parse(r#"{"time_zone": "Europe/Lisbon"}"#);
+        assert_eq!(
+            prefs.time_zone,
+            Some("Europe/Lisbon".to_string()),
+            "parse valid time_zone"
+        );
+
+        // lock_hide ["backup","phones"] reordered
+        let prefs = parse(r#"{"lock_hide": ["backup", "phones"]}"#);
+        assert_eq!(
+            prefs.lock_hide,
+            vec!["phones", "backup"],
+            "parse lock_hide reordered"
+        );
+
+        // lock_hide with unknown name -> empty
+        let prefs = parse(r#"{"lock_hide": ["backup", "unknown"]}"#);
+        assert_eq!(
+            prefs.lock_hide,
+            Vec::<&str>::new(),
+            "parse lock_hide unknown -> empty"
+        );
+
+        // ---------- round‑trip tests ----------
+        // create a temporary directory
+        let dir = std::env::temp_dir().join(format!("alp-prefs-rt-{}", std::process::id()));
+        let path = dir.join("prefs.json");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // prefs to round‑trip
+        let round_prefs = Prefs {
+            natural_scrolling: false,
+            ui_scale: Some(150),
+            idle_lock_seconds: 900,
+            time_zone: Some("Europe/Lisbon".to_string()),
+            clock_local: true,
+            lock_hide: vec!["network"],
+            ..Prefs::default()
+        };
+
+        // save and load
+        round_prefs.save_to(&path).expect("save prefs");
+        let loaded = Prefs::load_from(&path);
+        assert_eq!(round_prefs, loaded, "round‑trip: loaded prefs match");
+
+        // file > 4096 bytes -> default
+        let big_path = dir.join("big.json");
+        let mut f = std::fs::File::create(&big_path).expect("create big file");
+        f.write_all(&[b'a'; 4097]).expect("write big file");
+        let big_prefs = Prefs::load_from(&big_path);
+        assert_eq!(big_prefs, Prefs::default(), "load_from > 4096 -> default");
+
+        // clean up
+        std::fs::remove_dir_all(&dir).expect("remove temp dir");
+
+        // ---------- apply tests ----------
+        // helper to compare unchanged prefs
+        let unchanged = |prefs: &Prefs, orig: &Prefs| {
+            assert_eq!(prefs, orig, "prefs unchanged after bad apply")
+        };
+
+        // wrong type for natural_scrolling
+        let mut prefs = Prefs::default();
+        let body = json!({"natural_scrolling": "yes"});
+        let err = apply(&mut prefs, &body).is_err();
+        assert!(err, "apply: natural_scrolling wrong type");
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong type for ui_scale
+        let mut prefs = Prefs::default();
+        let body = json!({"ui_scale": "big"});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: ui_scale wrong type (string)"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        let mut prefs = Prefs::default();
+        let body = json!({"ui_scale": 3});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: ui_scale wrong type (int)"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong idle_lock_seconds
+        let mut prefs = Prefs::default();
+        let body = json!({"idle_lock_seconds": -1});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: idle_lock_seconds negative"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        let mut prefs = Prefs::default();
+        let body = json!({"idle_lock_seconds": 61});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: idle_lock_seconds invalid"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong time_zone
+        let mut prefs = Prefs::default();
+        let body = json!({"time_zone": 5});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: time_zone wrong type"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong lock_hide
+        let mut prefs = Prefs::default();
+        let body = json!({"lock_hide": "phones"});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: lock_hide wrong type"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong home_background
+        let mut prefs = Prefs::default();
+        let body = json!({"home_background": 1});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: home_background wrong type"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // unknown key
+        let mut prefs = Prefs::default();
+        let body = json!({"nope": true});
+        assert!(apply(&mut prefs, &body).is_err(), "apply: unknown key");
+        unchanged(&prefs, &Prefs::default());
+
+        // non‑object body
+        let mut prefs = Prefs::default();
+        let body = json!([1]);
+        assert!(apply(&mut prefs, &body).is_err(), "apply: non‑object body");
+        unchanged(&prefs, &Prefs::default());
+
+        // one key wrong among many
+        let mut prefs = Prefs::default();
+        let body = json!({"natural_scrolling": false, "ui_scale": "big"});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: mixed good & bad keys"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // ok case
+        let mut prefs = Prefs::default();
+        let body = json!({"idle_lock_seconds": 60, "ui_scale": null});
+        assert!(
+            apply(&mut prefs, &body).is_ok(),
+            "apply: ok with idle_lock_seconds & null ui_scale"
+        );
+        assert_eq!(prefs.idle_lock_seconds, 60, "apply: idle_lock_seconds set");
+        assert_eq!(prefs.ui_scale, None, "apply: ui_scale set to None");
+        assert!(!prefs.clock_local, "apply: other fields unchanged");
+    }
 }
