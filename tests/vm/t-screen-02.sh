@@ -204,16 +204,22 @@ if grep -q '^SCR2 PRESS-NOT-TAKEN' <<<"$out"; then echo "FAIL: the screen did no
 expect "signed in on the screen" '^SCR2 SCREEN-STATUS press=status page=home open=true setup=false gallery-url=true'
 start=$(grep -m1 '^SCR2 START ' <<<"$out" | tr -d '\r' || true)
 pid=$(grep -o 'pid=[0-9]*' <<<"$start" | head -1 | cut -d= -f2)
+# Restarts counted from the test's own restart of the unit (with the
+# drop-in): a start that needed systemd's retry while the previous session
+# let go of the seat (CI 2026-12-05: two, before any press) is not a crash
+# during Photos or Terminal. From START on, the count must not move.
+base=$(grep -o 'restarts=[0-9]*' <<<"$start" | head -1 | cut -d= -f2)
+base=${base:-0}
 expect "the screen runs with the test drop-in" '^SCR2 START active=active pid=[1-9]'
 for i in 1 2 3; do
     expect "Photos $i: one gallery window, talking to the gallery" "^SCR2 PHOTOS $i windows=1 gallery-conns=[1-9]"
     expect "Photos $i: the main screen is the same process (pid $pid), never restarted, alpd answers" \
-        "^SCR2 PHOTOS $i .*active=active pid=$pid restarts=0 api=200"
-    expect "Photos $i, then Home: no web window left" "^SCR2 PHOTOS-HOME $i windows=0 active=active pid=$pid restarts=0"
+        "^SCR2 PHOTOS $i .*active=active pid=$pid restarts=$base api=200"
+    expect "Photos $i, then Home: no web window left" "^SCR2 PHOTOS-HOME $i windows=0 active=active pid=$pid restarts=$base"
     expect "Terminal $i: one terminal window, talking to the terminal" "^SCR2 TERM $i windows=1 term-conns=[1-9]"
     expect "Terminal $i: the main screen is the same process, never restarted" \
-        "^SCR2 TERM $i .*active=active pid=$pid restarts=0 api=200"
-    expect "Terminal $i, then Home: no web window left" "^SCR2 TERM-HOME $i windows=0 active=active pid=$pid restarts=0"
+        "^SCR2 TERM $i .*active=active pid=$pid restarts=$base api=200"
+    expect "Terminal $i, then Home: no web window left" "^SCR2 TERM-HOME $i windows=0 active=active pid=$pid restarts=$base"
 done
 # Memory: the ceiling is on the session scope the screen really runs in
 # (alp-screen-limits, 1536M) and nothing was killed for memory.

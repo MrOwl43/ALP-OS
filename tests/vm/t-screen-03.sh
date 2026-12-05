@@ -104,7 +104,9 @@ st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S3-STATE /'
 journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S3-LOG /'
 GUEST
 args="-drive if=none,id=dat,format=raw,file=$data -device virtio-blk-pci,drive=dat,serial=ALPDATA03"
-out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_RAM=${ALP_RAM:-2G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+# The stick needs a by-id name too: keeping it writes the seed onto its
+# own state (ALP-INST-403 without one, CI 2026-12-05).
+out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_DISK_SERIAL=ALPSTICK01 ALP_RAM=${ALP_RAM:-2G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
     ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest_b") | base64 -d | bash\"" \
     "$here/run-vm.sh" "$image" 1200) || status=$?
 grep -E '^S3-' <<<"$out" | tr -d '\r' || true
