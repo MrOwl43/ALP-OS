@@ -9,5 +9,6 @@ pub mod firstboot;
 pub mod live_api;
 pub mod live_install;
 pub mod live_media;
+pub mod live_target;
 pub mod live_terminal;
 pub mod state;

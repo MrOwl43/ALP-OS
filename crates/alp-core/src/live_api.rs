@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::console::{Request, Response};
 use crate::live_install;
 use crate::live_media;
+use crate::live_target;
 use crate::live_terminal;
 
 const PREFIX: &str = "/api/v1/live/";
@@ -224,6 +225,21 @@ const ARCHIVE_RECOVERY: RecoveryStore = RecoveryStore {
     commit: recovery::commit,
     cancel: recovery::cancel,
 };
+
+/// `POST install/words`: the words waiting to be written down (setup v3,
+/// encrypting only), in the shape of `recovery/create`'s answer.
+fn install_words() -> Result<Response, Fail> {
+    live_target::words(|code, ask| {
+        let phrase = code.phrase();
+        let qr_text = code.qr_text();
+        Response::json(
+            200,
+            &json!({"words": code.words(), "recovery_key": phrase.as_str(),
+                    "qr_text": qr_text.as_str(), "qr_svg": qr::svg(&qr_text),
+                    "check": ask}),
+        )
+    })
+}
 
 /// Three different positions out of 15 (kernel randomness), in order.
 fn recovery_positions() -> Result<[usize; 3], Fail> {
@@ -1058,6 +1074,100 @@ impl Live {
         ))
     }
 
+    /// `POST install/prepare {protection, password}` (setup v3, ADR 0034):
+    /// once this boot's install finished, prepare the installed disks'
+    /// archive from the stick. `password` (encrypted index and pool, with
+    /// the 15 words), `console` (a password for the system; files open) or
+    /// `none` (no password; files open). Only while the stick itself has
+    /// no password (its index would use the same names).
+    fn install_prepare(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        if self.require_index && index::lock_state() != "setup" {
+            return Err(Fail::new(
+                "install.stick_set_up",
+                "This stick is set up to keep running. Restart from a fresh ALP-OS stick to install.",
+            ));
+        }
+        let disk = live_install::installed_disk()
+            .ok_or_else(|| Fail::new("install.not_ready", "Install ALP-OS on a disk first."))?;
+        let protection = match b.get("protection").and_then(Value::as_str) {
+            Some("password") => "password",
+            Some("console") => "console",
+            Some("none") => "none",
+            _ => {
+                return Err(Fail::new(
+                    "request.json",
+                    "\"protection\" must be password, console or none.",
+                ));
+            }
+        };
+        let pw = zeroize::Zeroizing::new(match b.get("password") {
+            None | Some(Value::Null) if protection == "none" => String::new(),
+            Some(Value::String(p)) if protection == "none" && p.is_empty() => String::new(),
+            Some(Value::String(_)) if protection == "none" => {
+                return Err(Fail::new(
+                    "request.json",
+                    "No password goes with \"protection\": \"none\".",
+                ));
+            }
+            Some(Value::String(p)) => p.clone(),
+            _ => {
+                return Err(Fail::new(
+                    "request.json",
+                    "The request misses \"password\".",
+                ));
+            }
+        });
+        if protection != "none" {
+            index::check_password(&pw)?;
+        }
+        let code = if protection == "password" {
+            Some((recovery::generate()?, recovery_positions()?))
+        } else {
+            None
+        };
+        live_target::begin(disk, protection, pw, code)?;
+        Ok(Response::json(
+            202,
+            &json!({"install": live_install::state_json()}),
+        ))
+    }
+
+    /// `POST install/words/commit {words: {"<position>": "<word>", …}}`:
+    /// the three words asked for are typed back; then the new code stays.
+    /// After too many wrong tries new words replace them (show them again).
+    fn install_words_commit(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let typed = b
+            .get("words")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?
+            .clone();
+        let right = live_target::words(|code, ask| {
+            ask.iter().fold(true, |ok, &i| {
+                let w = typed
+                    .get(&i.to_string())
+                    .and_then(Value::as_str)
+                    .map(|w| w.trim().to_lowercase())
+                    .unwrap_or_default();
+                ct_eq(&w, &code.words()[i - 1]) & ok
+            })
+        })?;
+        match live_target::check(right, RECOVERY_COMMIT_TRIES, || {
+            Ok((recovery::generate()?, recovery_positions()?))
+        })? {
+            live_target::Checked::Right => Ok(Response::json(200, &json!({}))),
+            live_target::Checked::Wrong => Err(Fail::new(
+                "recovery.commit_wrong",
+                "These words do not match. Please check them against what you wrote down.",
+            )),
+            live_target::Checked::Replaced => Err(Fail::new(
+                "recovery.commit_gone",
+                "Too many wrong words, so new words were made. Please write down the new words.",
+            )),
+        }
+    }
+
     /// `POST recovery/commit {words: {"<position>": "<word>", …}}` (T42):
     /// the three words asked for by `recovery/create` are typed back; then
     /// the new code replaces the old one. Wrong words keep the old code;
@@ -1840,6 +1950,21 @@ impl Live {
                 })
                 .and_then(|b| live_install::start(&b))
                 .map(|v| Response::json(202, &json!({"install": v}))),
+            // Setup v3 (ADR 0034): the installed disks' archive, prepared
+            // from the stick before the restart (live_target.rs).
+            "install/prepare" if post => self.need_install().and_then(|()| self.install_prepare(req)),
+            "install/words" if post => self
+                .need_install()
+                .and_then(|()| body(req))
+                .and_then(|_| install_words()),
+            "install/words/commit" if post => self
+                .need_install()
+                .and_then(|()| self.install_words_commit(req)),
+            "install/finish" if post => self
+                .need_install()
+                .and_then(|()| body(req))
+                .and_then(|_| live_target::finish())
+                .map(|()| Response::json(200, &json!({}))),
             // Stage F Files (feature media_files): read only (live_media.rs).
             "media/open" if post => body(req).and_then(|b| live_media::open(&b)),
             "media/list" if post => body(req).and_then(|b| live_media::list(&b)),
@@ -2001,6 +2126,10 @@ impl Live {
             | "install/disks"
             | "install/plan"
             | "install/start"
+            | "install/prepare"
+            | "install/words"
+            | "install/words/commit"
+            | "install/finish"
             | "media/open"
             | "media/list"
             | "media/file"
@@ -4575,10 +4704,14 @@ fn uploads_pause(on: bool) -> bool {
 fn setup_place(st: &Value) -> &'static str {
     let job = &st["install"]["job"];
     if job["result"] == "ok" && job["running"] == false {
-        return if st["pool"] == "none" {
+        // Setup v3 (ADR 0034): the archive on the installed disks is
+        // prepared next, still from the stick; "Restart" once it is closed.
+        return if st["pool"] != "none" {
+            "done"
+        } else if st["install"]["target"]["state"] == "done" {
             "installed"
         } else {
-            "done"
+            "preparing"
         };
     }
     if st["pool"] != "none" || st["install"]["available"] != true {
@@ -5641,7 +5774,14 @@ mod tests {
         assert_eq!(setup_place(&st(&disk, "none", Value::Null)), "done");
         assert_eq!(setup_place(&st(&stick, "waiting", Value::Null)), "done");
         let ok = json!({"running": false, "result": "ok"});
-        assert_eq!(setup_place(&st(&stick, "none", ok.clone())), "installed");
+        // Setup v3 (ADR 0034): installed, the archive is prepared next,
+        // still from the stick; "Restart" only once that is closed.
+        assert_eq!(setup_place(&st(&stick, "none", ok.clone())), "preparing");
+        let mut closed = st(&stick, "none", ok.clone());
+        closed["install"]["target"] = json!({"state": "done"});
+        assert_eq!(setup_place(&closed), "installed");
+        closed["install"]["target"] = json!({"state": "words"});
+        assert_eq!(setup_place(&closed), "preparing");
         assert_eq!(
             setup_place(&st(&stick, "waiting", ok)),
             "done",
