@@ -343,6 +343,9 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
                 "ALP-OS is already being installed.",
             ));
         }
+        // Setup v3: never while the archive on the last installed disk is
+        // being prepared or waits for its words (review blocker 1).
+        crate::live_target::claim_for_install()?;
         *g = Some(Job {
             running: true,
             key: "install.start".into(),
