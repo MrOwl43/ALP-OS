@@ -176,9 +176,9 @@ mod tests {
             mode: Some("secure"),
             fs: Some("ext4"),
             result: "failed",
-            code: Some("ALP-STO-200".into()),
+            code: Some("ALP-STO-124".into()),
         };
-        let expected_line2 = "ALP-EVENT disk.format failed disk=\"sdc\" size=1000 mode=secure fs=ext4 code=ALP-STO-200";
+        let expected_line2 = "ALP-EVENT disk.format failed disk=\"sdc\" size=1000 mode=secure fs=ext4 code=ALP-STO-124";
         assert_eq!(ev2.line(), expected_line2);
         let expected_json2 = serde_json::json!({
             "at": 7,
@@ -188,7 +188,7 @@ mod tests {
             "mode": "secure",
             "fs": "ext4",
             "result": "failed",
-            "code": "ALP-STO-200"
+            "code": "ALP-STO-124"
         });
         assert_eq!(ev2.json(), expected_json2);
 
