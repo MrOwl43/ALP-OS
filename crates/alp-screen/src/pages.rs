@@ -168,7 +168,10 @@ impl TimeUi {
 
     fn say(&self, s: &str) {
         *self.extra.borrow_mut() = s.to_string();
-        if let Some(w) = self.last.borrow().clone() {
+        // Clone first: `update` writes `last`, and an `if let` scrutinee
+        // keeps its borrow alive through the block (0.2.87 "Sync now" crash).
+        let last = self.last.borrow().clone();
+        if let Some(w) = last {
             self.update(&w);
         }
     }
