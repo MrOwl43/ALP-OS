@@ -4469,6 +4469,7 @@ const FEATURES: &[&str] = &[
     "clock_sync",
     "clock_base",
     "lock_hide",
+    "home_hide",
     "update",
     "restore_ask",
 ];
@@ -6155,7 +6156,7 @@ mod tests {
         let l = live("clockbase");
         let _ = std::fs::remove_file(&l.prefs_file);
         let f = l.state(true)["features"].clone();
-        for name in ["clock_sync", "clock_base", "lock_hide"] {
+        for name in ["clock_sync", "clock_base", "lock_hide", "home_hide"] {
             assert!(f.as_array().unwrap().contains(&json!(name)), "{name}");
         }
         assert_eq!(call(&l, "GET", "clock/base", "").0, 405);
