@@ -635,4 +635,125 @@ mod tests {
             "update.failed"
         );
     }
+
+    #[test]
+    fn update_parser_edges() {
+        // sortable
+        assert_eq!(sortable(""), None, "sortable: empty string");
+        assert_eq!(sortable(" 0.2.7"), None, "sortable: leading space");
+        assert_eq!(sortable("0.2.7 "), None, "sortable: trailing space");
+        assert_eq!(
+            sortable("0.2"),
+            Some("0.2.00".to_string()),
+            "sortable: missing third part"
+        );
+        assert_eq!(sortable("0.2.7.1"), None, "sortable: too many parts");
+        assert_eq!(sortable("1"), None, "sortable: single part");
+        assert_eq!(
+            sortable(&format!("1.2.{}", "9".repeat(300))),
+            None,
+            "sortable: too long third part"
+        );
+        assert_eq!(
+            sortable("123456789.987654321.5"),
+            Some("123456789.987654321.50".to_string()),
+            "sortable: normal long version"
+        );
+
+        // display
+        assert_eq!(display(""), "".to_string(), "display: empty string");
+        assert_eq!(
+            display("0.2.7"),
+            "0.2.7".to_string(),
+            "display: short third part"
+        );
+        assert_eq!(
+            display("garbage"),
+            "garbage".to_string(),
+            "display: non‑numeric"
+        );
+
+        // newer
+        assert!(!newer("", ""), "newer: empty vs empty");
+        assert!(newer("0.2.70", ""), "newer: numeric vs empty");
+        assert!(!newer("", "0.2.70"), "newer: empty vs numeric");
+        assert!(!newer("0.2.70", "0.2.70.1"), "newer: shorter list");
+        assert!(newer("0.10.00", "0.9.00"), "newer: larger second part");
+        assert!(
+            !newer(&format!("1.{}", "9".repeat(30)), "0.1"),
+            "newer: overflow to u64"
+        );
+
+        // os_release_version
+        assert_eq!(os_release_version(""), None, "os_release_version: empty");
+        assert_eq!(
+            os_release_version("IMAGE_VERSION="),
+            None,
+            "os_release_version: no value"
+        );
+        assert_eq!(
+            os_release_version("IMAGE_VERSION=\"0.2.88\"\n"),
+            Some("0.2.88".to_string()),
+            "os_release_version: quoted value"
+        );
+        assert_eq!(
+            os_release_version("IMAGE_VERSION= 0.2.88 "),
+            Some("0.2.88".to_string()),
+            "os_release_version: spaces around value"
+        );
+        assert_eq!(
+            os_release_version("NAME=x"),
+            None,
+            "os_release_version: unrelated line"
+        );
+
+        // percent_of
+        assert_eq!(percent_of("Got 0% of x"), Some(0u8), "percent_of: zero");
+        assert_eq!(
+            percent_of("  Got 100% of x"),
+            Some(100u8),
+            "percent_of: leading space"
+        );
+        assert_eq!(
+            percent_of("Got 300% of x"),
+            None,
+            "percent_of: out of u8 range"
+        );
+        assert_eq!(percent_of("Got x% of y"), None, "percent_of: non‑numeric");
+        assert_eq!(
+            percent_of("got 5% of x"),
+            None,
+            "percent_of: case sensitivity"
+        );
+        assert_eq!(percent_of(""), None, "percent_of: empty");
+
+        // part_of
+        assert_eq!(part_of(""), None, "part_of: empty");
+        assert_eq!(
+            part_of("a.root.raw.efi"),
+            Some(0),
+            "part_of: root matches first"
+        );
+        assert_eq!(part_of("x.verity.raw"), Some(1), "part_of: verity");
+        assert_eq!(part_of("x.EFI"), None, "part_of: case sensitivity");
+
+        // parse_list
+        assert_eq!(parse_list(""), None, "parse_list: empty");
+        assert_eq!(parse_list("{}"), None, "parse_list: no all key");
+        assert_eq!(
+            parse_list("{\"all\": []}"),
+            Some(vec![]),
+            "parse_list: empty array"
+        );
+        assert_eq!(
+            parse_list("noise\n{\"all\":[\"0.2.80\", 5, \"0.2.70\"]}"),
+            Some(vec!["0.2.80".to_string(), "0.2.70".to_string()]),
+            "parse_list: mixed types, non‑strings skipped"
+        );
+        assert_eq!(
+            parse_list("{\"all\":[\"1\"]}\n{\"all\":[\"2\"]}"),
+            Some(vec!["2".to_string()]),
+            "parse_list: last JSON line wins"
+        );
+    }
 }
