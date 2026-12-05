@@ -673,4 +673,55 @@ mod tests {
             Join::Joined
         );
     }
+
+    #[test]
+    fn wifi_file_name_and_bars() {
+        // Helper to test iwd_file_name
+        let test_name = |ssid: &str, sec: &str, expected: &str| {
+            assert_eq!(
+                iwd_file_name(ssid, sec),
+                expected,
+                "iwd_file_name({:?}, {:?})",
+                ssid,
+                sec
+            );
+        };
+
+        // iwd_file_name test cases
+        test_name("Home", "psk", "Home.psk");
+        test_name("My Net-2_a", "open", "My Net-2_a.open");
+        test_name("Home", "8021x", "Home.8021x");
+        test_name("a/b", "psk", "=612f62.psk");
+        test_name("caf\u{e9}", "psk", "=636166c3a9.psk");
+        test_name("\u{1F600}", "open", "=f09f9880.open");
+        test_name("", "psk", "=.psk");
+
+        // Bars monotonicity: as d increases, bars never decreases
+        for d in -100..=-20 {
+            let prev = bars(d);
+            let next = bars(d + 1);
+            assert!(prev <= next, "bars({}) should not decrease", d);
+        }
+
+        // Specific bars values
+        assert_eq!(bars(-100), 0, "bars(-100)");
+        assert_eq!(bars(-20), 4, "bars(-20)");
+        assert_eq!(bars(-60), 4, "bars(-60)");
+        assert_eq!(bars(-61), 3, "bars(-61)");
+        assert_eq!(bars(-67), 3, "bars(-67)");
+        assert_eq!(bars(-68), 2, "bars(-68)");
+        assert_eq!(bars(-75), 2, "bars(-75)");
+        assert_eq!(bars(-76), 1, "bars(-76)");
+        assert_eq!(bars(-85), 1, "bars(-85)");
+        assert_eq!(bars(-86), 0, "bars(-86)");
+
+        // Hundredths form
+        assert_eq!(bars(-6000), 4, "bars(-6000)");
+        assert_eq!(bars(-8600), 0, "bars(-8600)");
+
+        // Clamped cases
+        assert_eq!(bars(0), 4, "bars(0)");
+        assert_eq!(bars(-200), 0, "bars(-200)");
+        assert_eq!(bars(-20000), 0, "bars(-20000)");
+    }
 }
