@@ -87,11 +87,14 @@ show='-/bin/bash -c "d=$(blkid -t PARTLABEL=alp-data -o device | head -1); echo 
 -/bin/bash -c "test -e /var/lib/alp/firstboot-seed.toml && echo SEED=yes || echo SEED=no"
 -/bin/bash -c "sed -n s/^encrypted/RECORD-ENCRYPTED/p /var/lib/alp/pool.toml"'
 
-# Part 2: first start of the installed disk: nothing is asked.
+# Part 2: first start of the installed disk: nothing is asked. The
+# password was set on the stick (setup v3), so this boot signs in first,
+# as the screen does, before asking for a recovery code.
 probe2="$wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO' | tail -12 | sed s/^/DIAG-LOG=/\"
 $show
 $(state_probe)
+$(post SIGNIN /api/v1/live/console/signin "{\"password\":\"$pw\"}")
 $(QA_HTTP_TIMEOUT=30 post REC /api/v1/live/recovery/create "{\"password\":\"$pw\"}")
 -/bin/bash -c \"head -c 100M /dev/urandom > /var/lib/alp-pool/files/t.bin && sync && sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
 out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
