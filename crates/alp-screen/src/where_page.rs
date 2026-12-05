@@ -40,8 +40,8 @@ use crate::style::{self, Tone};
 
 /// The stack page's name.
 pub const PAGE: &str = "where";
-/// The first-start step shown ("Step 6 of 8": the archive's step).
-const STEP: usize = 6;
+/// The first-start step shown ("Step 7 of 9": the archive's step).
+const STEP: usize = 7;
 /// How often the list is asked again while the page shows.
 const SCAN: Duration = Duration::from_secs(4);
 

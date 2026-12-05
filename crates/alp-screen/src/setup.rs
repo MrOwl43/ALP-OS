@@ -26,13 +26,16 @@ use crate::Msg;
 use crate::style::{self, Tone};
 use crate::where_page::Pick;
 
-/// The number of first-start steps shown ("Step 4 of 8"): welcome,
-/// network, place (install or keep the stick), encrypt or not, password,
-/// archive, recovery code, phone (0.2.6 order, owner 2026-11-26). Without
-/// encryption there is no recovery code: seven steps, see [`step_of`].
-const STEPS: usize = 8;
+/// The number of first-start steps shown ("Step 5 of 9"): welcome,
+/// network, time zone (its own page, setup v3), place (install or keep the
+/// stick), password, photos' place, encrypt or not, recovery code, phone
+/// (ADR 0034). Without encryption there is no recovery code, see
+/// [`steps_total`].
+const STEPS: usize = 9;
 /// The steps before this module's pages (welcome.rs and the install page).
-const BEFORE: usize = 3;
+const BEFORE: usize = 4;
+/// The time zone's step (welcome.rs), right after Network.
+pub(crate) const ZONE_STEP: usize = 3;
 /// The place step (install, or keep the stick) is only shown when running
 /// from the stick; an installed system goes on without it, and the count
 /// must not jump from step 2 to step 4 (UX review 2026-11-29).
@@ -75,10 +78,10 @@ pub(crate) fn steps_total(place: bool, open: bool) -> usize {
 pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
     let stick = usize::from(place);
     match page {
-        p if p == PAGES[0] => 3 + stick,
-        p if p == crate::where_page::PAGE || p == "install" => 4 + stick,
-        p if p == PAGES[7] || p == PAGES[1] || p == PAGES[6] => 5 + stick,
-        p if p == PAGES[2] || p == PAGES[3] => 6 + stick,
+        p if p == PAGES[0] => 4 + stick,
+        p if p == crate::where_page::PAGE || p == "install" => 5 + stick,
+        p if p == PAGES[7] || p == PAGES[1] || p == PAGES[6] => 6 + stick,
+        p if p == PAGES[2] || p == PAGES[3] => 7 + stick,
         _ => of,
     }
 }
@@ -118,7 +121,18 @@ pub enum SetupMsg {
 pub enum Jump {
     Welcome,
     Network,
+    Zone,
     Place,
+}
+
+/// The page of a done step's dot before the password.
+pub(crate) fn early_jump(n: usize) -> Jump {
+    match n {
+        1 => Jump::Welcome,
+        2 => Jump::Network,
+        ZONE_STEP => Jump::Zone,
+        _ => Jump::Place,
+    }
 }
 
 /// Shows a page for a setup step (the Where page, wired in main.rs).
@@ -131,6 +145,13 @@ pub type BackHook = Box<dyn Fn(bool)>;
 /// Opens the install pages for the first start's photos disks: `true`
 /// before the password is sent (wired in main.rs).
 pub type DisksHook = Box<dyn Fn(bool)>;
+
+/// A hook taken out of its cell before the call (no borrow held while it
+/// runs): a disk's name.
+pub type NameHook = Rc<dyn Fn(String)>;
+
+/// A hook taken out of its cell before the call: a yes or no.
+pub type FlagHook = Rc<dyn Fn(bool)>;
 
 /// The pages this module adds to the stack.
 const PAGES: [&str; 8] = [
@@ -192,11 +213,11 @@ pub struct SetupUi {
     /// page's button goes back instead of retrying the pool.
     install_back: Cell<bool>,
     /// Setup v3: the install pages' photos question for the picked disk.
-    pub show_install_photos: RefCell<Option<Rc<dyn Fn(String)>>>,
+    pub show_install_photos: RefCell<Option<NameHook>>,
     /// Setup v3: back to "Which disk?" (keeping it), from the password page.
     pub back_to_system: RefCell<Option<Rc<dyn Fn()>>>,
     /// Shows the Where page in its before-password form (main.rs).
-    pub show_where_pre: RefCell<Option<Rc<dyn Fn(bool)>>>,
+    pub show_where_pre: RefCell<Option<FlagHook>>,
     /// Installed system whose seed leaves the photos disks to be chosen
     /// (`pool` `choose`, ADR 0032).
     choose: Cell<bool>,
@@ -1649,22 +1670,18 @@ impl SetupUi {
     /// A click on a done step's dot (owner, 2026-12-01), while nothing is
     /// saved yet: the answers from that step on are asked again (the
     /// typed password too, from the password step back). Returns the page
-    /// the caller opens: [`Jump::Early`] (Welcome, Network or the place
+    /// the caller opens (Welcome, Network, the time zone or the place
     /// step, main.rs), or `None` when this module showed it.
     pub fn jump(&self, n: usize) -> Option<Jump> {
         if self.sending.get() {
             return None;
         }
         let stick = self.place.get();
-        let password = 3 + usize::from(stick);
+        let password = BEFORE + usize::from(stick);
         if n < password {
             self.forget_answers();
             self.kept_stick.set(false);
-            return Some(match n {
-                1 => Jump::Welcome,
-                2 => Jump::Network,
-                _ => Jump::Place,
-            });
+            return Some(early_jump(n));
         }
         if n == password {
             self.back_to_password();
@@ -2775,32 +2792,46 @@ mod tests {
     #[test]
     fn skipped_steps_are_never_counted() {
         // An installed system has no place step; open files no recovery.
-        assert_eq!(steps_total(true, false), 8);
-        assert_eq!(steps_total(false, false), 7);
-        assert_eq!(steps_total(false, true), 6);
+        assert_eq!(steps_total(true, false), 9);
+        assert_eq!(steps_total(false, false), 8);
+        assert_eq!(steps_total(false, true), 7);
     }
 
     #[test]
-    fn steps_follow_the_0_2_87_order() {
+    fn steps_follow_the_setup_v3_order() {
         let w = crate::where_page::PAGE;
-        // Stick: place 3, password, photos' place, encrypt, recovery, phone.
+        // Welcome 1, Network 2, Time zone 3 (its own page, setup v3), place
+        // 4, password, photos' place, encrypt, recovery, phone.
         let stick: Vec<usize> = [PAGES[0], w, PAGES[7], PAGES[2], PAGES[4]]
             .iter()
-            .map(|p| page_step(p, true, 8))
+            .map(|p| page_step(p, true, 9))
             .collect();
-        assert_eq!(stick, [4, 5, 6, 7, 8]);
-        assert_eq!(page_step(PAGES[1], true, 8), 6);
+        assert_eq!(stick, [5, 6, 7, 8, 9]);
+        assert_eq!(page_step(PAGES[1], true, 9), 7);
         // Installed (ADR 0032): password, photos disks, encrypt (archive or
         // old words with it), recovery, phone.
         let inst: Vec<usize> = [PAGES[0], "install", PAGES[7], PAGES[2], PAGES[4]]
             .iter()
-            .map(|p| page_step(p, false, 7))
+            .map(|p| page_step(p, false, 8))
             .collect();
-        assert_eq!(inst, [3, 4, 5, 6, 7]);
-        assert_eq!(page_step(PAGES[6], false, 7), 5);
-        assert_eq!(page_step(PAGES[1], false, 7), 5);
+        assert_eq!(inst, [4, 5, 6, 7, 8]);
+        assert_eq!(page_step(PAGES[6], false, 8), 6);
+        assert_eq!(page_step(PAGES[1], false, 8), 6);
         // Open files: no recovery step, the phone is last.
-        assert_eq!(page_step(PAGES[4], true, steps_total(true, true)), 7);
+        assert_eq!(page_step(PAGES[4], true, steps_total(true, true)), 8);
+    }
+
+    #[test]
+    fn early_dots_open_their_pages() {
+        assert_eq!(early_jump(1), Jump::Welcome);
+        assert_eq!(early_jump(2), Jump::Network);
+        assert_eq!(early_jump(ZONE_STEP), Jump::Zone);
+        assert_eq!(early_jump(4), Jump::Place);
+        let t = texts();
+        assert_eq!(
+            step_words(&t, ZONE_STEP, 9, "setup.name.zone"),
+            "Step 3 of 9 · Time zone"
+        );
     }
 
     #[test]
