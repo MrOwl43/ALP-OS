@@ -368,6 +368,18 @@ fn no_archive_for_phones() -> Fail {
     )
 }
 
+/// `need_install`'s rule, pure: with an index, the first-start "setup"
+/// state (no password yet) or an open index; a password that exists but
+/// is not typed ("locked") is refused (review 0.2.88: the pre-password
+/// disk list must never answer once a password exists).
+fn setup_or_open(require_index: bool, lock_state: &str) -> Result<(), Fail> {
+    if !require_index || matches!(lock_state, "setup" | "open") {
+        Ok(())
+    } else {
+        Err(locked())
+    }
+}
+
 fn locked() -> Fail {
     Fail::new(
         "locked",
@@ -1537,10 +1549,12 @@ impl Live {
     /// with yet; the installer checks the disks again before writing. The
     /// Where page's read-only list (`archive/candidates`) uses it too.
     fn need_install(&self) -> Result<(), Fail> {
-        if self.require_index && index::lock_state() == "setup" {
-            return Ok(());
-        }
-        self.need_open()
+        let state = if self.require_index {
+            index::lock_state()
+        } else {
+            "open"
+        };
+        setup_or_open(self.require_index, state)
     }
 
     /// Phones connect to the photo service, which (with nginx) starts
@@ -4904,6 +4918,17 @@ mod tests {
         assert!(v["candidates"].is_array(), "{v}");
         let (s, v) = call(&l, "POST", "archive/create", r#"{"partuuid":"x"}"#);
         assert_eq!((s, v["error"]["key"].as_str()), (409, Some("locked")));
+    }
+
+    #[test]
+    fn install_lists_answer_only_in_setup_or_when_open() {
+        assert!(setup_or_open(true, "setup").is_ok());
+        assert!(setup_or_open(true, "open").is_ok());
+        assert_eq!(setup_or_open(true, "locked").unwrap_err().key, "locked");
+        assert!(
+            setup_or_open(false, "locked").is_ok(),
+            "no index: tests and dev"
+        );
     }
 
     /// No pairing QR without an open archive: nothing would answer the

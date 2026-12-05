@@ -1132,8 +1132,10 @@ fn handle(ui: &Ui, m: Msg) {
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
                 // page that says why and opens the gallery once it is ready.
-                let why = model::gallery::why_not(&w)
-                    .unwrap_or_else(|| ui.texts.t("home.gallery.starting"));
+                let why = match model::gallery::why_not(&w) {
+                    model::gallery::Why::Key(k) => ui.texts.t(k),
+                    model::gallery::Why::Words(s) => s,
+                };
                 *ui.gallery_why.borrow_mut() = why.clone();
                 ui.health.note_state(&w);
                 let on_photos = ui.stack.visible_child_name().as_deref() == Some("gallery");
