@@ -596,6 +596,15 @@ fn build(app: &adw::Application) {
     {
         let s = ui.setup.clone();
         *ui.inst.on_keep.borrow_mut() = Some(Box::new(move || s.keep_stick()));
+        // Setup v3 (ADR 0034): installing; every question is asked before
+        // anything is erased (system disk, password, photos, encrypt).
+        let s = ui.setup.clone();
+        *ui.inst.on_system_pick.borrow_mut() = Some(Box::new(move |d| s.install_picked(d)));
+        let i = inst.clone();
+        *ui.setup.show_install_photos.borrow_mut() =
+            Some(Box::new(move |d| i.open_setup_photos(d)));
+        let i = inst.clone();
+        *ui.setup.back_to_system.borrow_mut() = Some(Box::new(move || i.back_to_system()));
         let w = where_.clone();
         *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
             if let model::setup::Step::Where {

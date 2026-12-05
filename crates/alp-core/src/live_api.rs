@@ -4706,9 +4706,10 @@ fn setup_place(st: &Value) -> &'static str {
     if job["result"] == "ok" && job["running"] == false {
         // Setup v3 (ADR 0034): the archive on the installed disks is
         // prepared next, still from the stick; "Restart" once it is closed.
+        // Settings > Advanced (a password on the stick) has no such step.
         return if st["pool"] != "none" {
             "done"
-        } else if st["install"]["target"]["state"] == "done" {
+        } else if st["install"]["target"]["state"] == "done" || st["lock"]["state"] != "setup" {
             "installed"
         } else {
             "preparing"
@@ -4719,6 +4720,10 @@ fn setup_place(st: &Value) -> &'static str {
     }
     if st["hardware"]["on_stick"] != true {
         return "done";
+    }
+    // Setup v3: the installer runs from the setup's loading page.
+    if job["running"] == true && st["lock"]["state"] == "setup" {
+        return "preparing";
     }
     // A password on the stick (the index is open or locked): it was kept
     // (installing comes before the password; later only from Settings >
@@ -5782,6 +5787,9 @@ mod tests {
         assert_eq!(setup_place(&closed), "installed");
         closed["install"]["target"] = json!({"state": "words"});
         assert_eq!(setup_place(&closed), "preparing");
+        let mut adv_done = st(&stick, "none", ok.clone());
+        adv_done["lock"]["state"] = "open".into();
+        assert_eq!(setup_place(&adv_done), "installed", "Settings > Advanced");
         assert_eq!(
             setup_place(&st(&stick, "waiting", ok)),
             "done",
@@ -5789,6 +5797,16 @@ mod tests {
         );
         let failed = json!({"running": false, "result": "ALP-INST-405"});
         assert_eq!(setup_place(&st(&stick, "none", failed)), "choose");
+        // The installer runs from the setup (no password on the stick):
+        // the loading page.
+        let running = json!({"running": true});
+        assert_eq!(
+            setup_place(&st(&stick, "none", running.clone())),
+            "preparing"
+        );
+        let mut adv = st(&stick, "none", running);
+        adv["lock"]["state"] = "open".into();
+        assert_eq!(setup_place(&adv), "done", "Settings > Advanced");
         // Kept on the stick without a disk (owner 2026-11-29): the
         // password was set there, so the place is settled; the archive's
         // place is asked next.

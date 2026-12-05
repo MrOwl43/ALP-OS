@@ -15,7 +15,7 @@ use std::sync::mpsc;
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
-use alp_screen::model::setup::{self, PwAnswers, PwPage, Step};
+use alp_screen::model::setup::{self, Prep, PwAnswers, PwPage, Step};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -106,6 +106,10 @@ pub enum SetupMsg {
     Committed(Result<Value, ApiError>),
     /// Skip (recovery) or finish: the answer only matters when it failed.
     Saved(Result<Value, ApiError>),
+    /// Setup v3: `install/start` answered (the job then shows in the state).
+    InstallStarted(Result<Value, ApiError>),
+    /// Setup v3: `install/prepare` answered.
+    Prepared(Result<Value, ApiError>),
 }
 
 /// Where a click on a done step leads when it is not one of this module's
@@ -172,6 +176,25 @@ pub struct SetupUi {
     no_pw: Cell<bool>,
     /// That choice and its warning (shown with the keep-open confirm).
     nopw_box: gtk4::Box,
+    /// Setup v3 (ADR 0034): the disk ALPArchive is installed on, picked
+    /// in the place step on this screen (nothing erased yet).
+    system: RefCell<Option<String>>,
+    /// Setup v3: `install/start` was sent from the loading page.
+    installing: Cell<bool>,
+    /// Setup v3: `install/prepare` was sent.
+    prep_sent: Cell<bool>,
+    /// Setup v3: `install/finish` was sent.
+    finish_sent: Cell<bool>,
+    /// Setup v3: the words page shows the installed archive's words
+    /// (`install/words`), not a code made with `recovery/create`.
+    install_words: Cell<bool>,
+    /// Setup v3: the install stopped or preparing failed; the loading
+    /// page's button goes back instead of retrying the pool.
+    install_back: Cell<bool>,
+    /// Setup v3: the install pages' photos question for the picked disk.
+    pub show_install_photos: RefCell<Option<Box<dyn Fn(String)>>>,
+    /// Setup v3: back to "Which disk?" (keeping it), from the password page.
+    pub back_to_system: RefCell<Option<Box<dyn Fn()>>>,
     /// Shows the Where page in its before-password form (main.rs).
     pub show_where_pre: RefCell<Option<Box<dyn Fn()>>>,
     /// Installed system whose seed leaves the photos disks to be chosen
@@ -1082,6 +1105,14 @@ impl SetupUi {
             sending: Cell::new(false),
             no_pw: Cell::new(false),
             nopw_box: nopw_box.clone(),
+            system: RefCell::new(None),
+            installing: Cell::new(false),
+            prep_sent: Cell::new(false),
+            finish_sent: Cell::new(false),
+            install_words: Cell::new(false),
+            install_back: Cell::new(false),
+            show_install_photos: RefCell::new(None),
+            back_to_system: RefCell::new(None),
             show_where_pre: RefCell::new(None),
             choose: Cell::new(false),
             show_disks: RefCell::new(None),
@@ -1202,6 +1233,13 @@ impl SetupUi {
                 // Leaving the place step's choice open again.
                 u.forget_answers();
                 u.kept_stick.set(false);
+                // Setup v3: installing, back to "Which disk?" (kept).
+                if u.system.borrow().is_some()
+                    && let Some(f) = u.back_to_system.borrow().as_ref()
+                {
+                    f();
+                    return;
+                }
                 if let Some(f) = u.back.borrow().as_ref() {
                     f(u.place.get());
                 }
@@ -1211,7 +1249,11 @@ impl SetupUi {
             let u = ui.clone();
             ui.pool_retry.connect_clicked(move |_| {
                 u.pool_retry.set_visible(false);
-                u.start_pool();
+                if u.install_back.replace(false) {
+                    u.install_retry();
+                } else {
+                    u.start_pool();
+                }
             });
             let u = ui.clone();
             ui.words_go.connect_clicked(move |_| u.reopen());
@@ -1299,7 +1341,14 @@ impl SetupUi {
     /// before (a retry after an error) is not asked again.
     fn next_question(&self) {
         let chosen = self.chosen.borrow().clone();
-        if self.place.get() && chosen.is_none() {
+        let system = self.system.borrow().clone();
+        if let (Some(sys), None) = (system, &chosen) {
+            // Setup v3: where the photos are kept on the installed system
+            // (the install pages; nothing is erased there).
+            if let Some(f) = self.show_install_photos.borrow().as_ref() {
+                f(sys);
+            }
+        } else if self.place.get() && chosen.is_none() {
             if let Some(f) = self.show_where_pre.borrow().as_ref() {
                 f();
             }
@@ -1386,6 +1435,10 @@ impl SetupUi {
             self.back_to_password();
             return;
         };
+        if self.system.borrow().is_some() {
+            self.start_install(a);
+            return;
+        }
         self.sending.set(true);
         self.pw_go.set_sensitive(false);
         self.pw_note.set("");
@@ -1406,9 +1459,219 @@ impl SetupUi {
         });
     }
 
+    /// Setup v3 (ADR 0034): the disk ALPArchive goes on was picked in the
+    /// place step; on to the password page. Nothing is erased yet.
+    pub fn install_picked(&self, system: String) {
+        let same = self.system.borrow().as_deref() == Some(system.as_str());
+        if !same {
+            // Another disk: the photos (and their plan) are asked again;
+            // the password and the encrypt answer stay.
+            self.chosen.borrow_mut().take();
+        }
+        *self.system.borrow_mut() = Some(system);
+        self.kept_stick.set(true);
+        self.pw_note.set("");
+        if self.held.borrow().is_some() || self.no_pw.get() {
+            // "System password already set": straight on (Change is on the
+            // password page, reached with Back).
+            self.next_question();
+        } else {
+            self.show_page(PwPage::Password);
+        }
+    }
+
+    /// Setup v3, the loading page: the installer erases the confirmed
+    /// disks (it plans again and refuses if anything changed); then the
+    /// archive is prepared with the held password (still from the stick).
+    fn start_install(&self, pw: Zeroizing<String>) {
+        let Some(Pick::Disks(d)) = self.chosen.borrow().clone() else {
+            *self.held.borrow_mut() = Some(pw);
+            self.next_question();
+            return;
+        };
+        *self.setup_pw.borrow_mut() = Some(pw);
+        self.sending.set(true);
+        self.installing.set(true);
+        self.prep_sent.set(false);
+        self.finish_sent.set(false);
+        self.install_back.set(false);
+        self.show_loading(
+            &text(&self.texts, "setup.installing", "Installing ALPArchive…"),
+            &text(
+                &self.texts,
+                "setup.installing.sub",
+                "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
+            ),
+        );
+        let mut body = d.choice.clone();
+        body["confirm_erase"] = json!(d.erase);
+        body["confirm_token"] = json!(d.token);
+        self.call(move |c| SetupMsg::InstallStarted(c.post("live/install/start", &body)));
+    }
+
+    /// The loading page (the pool page) with this title and lead line.
+    fn show_loading(&self, title: &str, lead: &str) {
+        if let Some(p) = self.stack.child_by_name(PAGES[1]) {
+            if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+                l.set_label(title);
+            }
+            if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
+                l.set_label(lead);
+            }
+        }
+        self.stack.set_visible_child_name(PAGES[1]);
+    }
+
+    /// Setup v3: the install stopped before anything was prepared (the
+    /// disks changed, or it could not start): the photos question again
+    /// with every other answer kept.
+    fn install_stopped(&self, why: &str) {
+        self.installing.set(false);
+        self.sending.set(false);
+        // The password stays held (setup_pw) until Back.
+        self.chosen.borrow_mut().take();
+        self.pool_line.say("bad", why);
+        style::set_button_text(&self.pool_retry, &text(&self.texts, "common.back", "Back"));
+        self.install_back.set(true);
+        self.pool_retry.set_visible(true);
+    }
+
+    /// The loading page's Back after a stop: the photos question again
+    /// (the install stopped), or the place step (preparing failed: the
+    /// install is done again from the start, after the same checks).
+    fn install_retry(&self) {
+        style::set_button_text(&self.pool_retry, &self.texts.t("common.tryagain"));
+        self.pool_line.set("");
+        let kept = (!self.prep_sent.get())
+            .then(|| self.setup_pw.borrow_mut().take())
+            .flatten();
+        if let Some(pw) = kept {
+            *self.held.borrow_mut() = Some(pw);
+            self.next_question();
+        } else {
+            self.forget_answers();
+            self.system.borrow_mut().take();
+            self.kept_stick.set(false);
+            self.prep_sent.set(false);
+            if let Some(f) = self.open_install.borrow().as_ref() {
+                f();
+            }
+        }
+    }
+
+    /// Setup v3: installed; prepare the archive with the held password and
+    /// the protection chosen (sent once; the password then lives in alpd
+    /// for the words and is wiped by `install/finish`).
+    fn send_prepare(&self) {
+        let Some(pw) = self.setup_pw.borrow_mut().take() else {
+            return;
+        };
+        self.prep_sent.set(true);
+        let body = setup_body(&pw, self.encrypt.get(), self.no_pw.get());
+        let mut body = body;
+        if body.get("protection").is_none() {
+            body["protection"] = json!("password");
+        }
+        self.call(move |c| {
+            let mut body = body;
+            let r = c.post("live/install/prepare", &body);
+            if let Some(Value::String(s)) = body.get_mut("password") {
+                zeroize::Zeroize::zeroize(s);
+            }
+            SetupMsg::Prepared(r)
+        });
+    }
+
+    /// Setup v3: the loading page for alpd's install and install session.
+    fn show_prep(&self, prep: &setup::Prep) -> &'static str {
+        use setup::Prep;
+        let t = &self.texts;
+        let preparing = (
+            text(t, "setup.preparing", "Preparing your archive…"),
+            text(
+                t,
+                "setup.preparing.sub",
+                "Your photos' disks are being made ready, still from the USB stick. Please leave the computer on.",
+            ),
+        );
+        match prep {
+            Prep::Installing { percent, message } => {
+                self.show_loading(
+                    &text(t, "setup.installing", "Installing ALPArchive…"),
+                    &text(
+                        t,
+                        "setup.installing.sub",
+                        "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
+                    ),
+                );
+                let starting = *percent == 0;
+                self.pool_wait.set_visible(starting);
+                self.pool_spin.set_spinning(starting);
+                self.bar.set_visible(!starting);
+                self.bar.set_fraction(f64::from(*percent) / 100.0);
+                self.bar.set_text(Some(&format!("{percent} %")));
+                self.pool_line.say("", message);
+            }
+            Prep::Start | Prep::Running(_) | Prep::Ready => {
+                self.show_loading(&preparing.0, &preparing.1);
+                self.bar.set_visible(false);
+                self.pool_wait.set_visible(true);
+                self.pool_spin.set_spinning(true);
+                match prep {
+                    Prep::Running(m) => self.pool_line.say("", m),
+                    _ => self.pool_line.set(""),
+                }
+                if *prep == Prep::Start && !self.prep_sent.get() {
+                    if self.setup_pw.borrow().is_some() {
+                        self.send_prepare();
+                    } else {
+                        // The screen restarted after the install: the
+                        // password is gone (it is never written down).
+                        self.pool_wait.set_visible(false);
+                        self.pool_line.say(
+                            "bad",
+                            &text(
+                                t,
+                                "setup.prep.lost",
+                                "Setup was interrupted before your archive was prepared. Please install again; the same disks are erased again first.",
+                            ),
+                        );
+                        style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
+                        self.install_back.set(true);
+                        self.pool_retry.set_visible(true);
+                    }
+                }
+                if *prep == Prep::Ready && !self.finish_sent.get() {
+                    self.finish_sent.set(true);
+                    self.call(|c| SetupMsg::Saved(c.post("live/install/finish", &json!({}))));
+                }
+            }
+            Prep::Failed(why) => {
+                self.show_loading(&preparing.0, &preparing.1);
+                self.pool_wait.set_visible(false);
+                self.bar.set_visible(false);
+                self.pool_line.say("bad", why);
+                if !self.pool_retry.is_visible() {
+                    style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
+                    self.install_back.set(true);
+                    self.pool_retry.set_visible(true);
+                }
+            }
+            Prep::Words => {
+                self.install_words.set(true);
+                if !self.rec_paper.is_visible() && self.rec_make.is_sensitive() {
+                    self.make_recovery();
+                }
+                return PAGES[2];
+            }
+        }
+        PAGES[1]
+    }
+
     /// "Keep running from this USB stick" in the place step: on to the
     /// password page; nothing is installed or erased.
     pub fn keep_stick(&self) {
+        self.system.borrow_mut().take();
         self.kept_stick.set(true);
         self.forget_answers();
         self.pw_note.set("");
@@ -1505,8 +1768,19 @@ impl SetupUi {
                 self.pw1.grab_focus();
             }
             PwPage::Where => {
-                if let Some(f) = self.show_where_pre.borrow().as_ref() {
-                    f();
+                let system = self.system.borrow().clone();
+                match system {
+                    // Setup v3: installing; the install pages ask.
+                    Some(sys) => {
+                        if let Some(f) = self.show_install_photos.borrow().as_ref() {
+                            f(sys);
+                        }
+                    }
+                    None => {
+                        if let Some(f) = self.show_where_pre.borrow().as_ref() {
+                            f();
+                        }
+                    }
                 }
             }
             PwPage::Protect => {
@@ -1621,10 +1895,20 @@ impl SetupUi {
     /// on this screen in this setup (UX review 0.2.86, P1 setup 8): it is
     /// still in memory then, never written anywhere.
     fn asks_password(&self) -> bool {
+        // Setup v3: alpd holds the installed archive's words already.
+        if self.install_words.get() && !self.standalone.get() {
+            return false;
+        }
         self.standalone.get() || self.setup_pw.borrow().is_none()
     }
 
     fn make_recovery(&self) {
+        if self.install_words.get() && !self.standalone.get() {
+            self.rec_make.set_sensitive(false);
+            self.rec_note.say("", &self.texts.t("recovery.making"));
+            self.call(|c| SetupMsg::RecoveryMade(c.post("live/install/words", &json!({}))));
+            return;
+        }
         let kept = if self.asks_password() {
             None
         } else {
@@ -1672,7 +1956,12 @@ impl SetupUi {
         self.confirm_note
             .say("", &self.texts.t("recovery.confirming"));
         let body = json!({ "words": words });
-        self.call(move |c| SetupMsg::Committed(c.post_slow("live/recovery/commit", &body)));
+        let path = if self.install_words.get() && !self.standalone.get() {
+            "live/install/words/commit"
+        } else {
+            "live/recovery/commit"
+        };
+        self.call(move |c| SetupMsg::Committed(c.post_slow(path, &body)));
     }
 
     /// Settings > Password: the recovery pages, outside first-start setup.
@@ -1766,6 +2055,7 @@ impl SetupUi {
                     | Step::Disks
                     | Step::Pool { .. }
                     | Step::Recovery
+                    | Step::Preparing(_)
             )
         ) {
             self.setup_pw.borrow_mut().take();
@@ -1779,6 +2069,11 @@ impl SetupUi {
         };
         // Pairing pages opened from the phone step stay until they close.
         if visible.as_deref().is_some_and(|v| v.starts_with("pair-")) {
+            return true;
+        }
+        // Setup v3: the install stopped; its loading page with the reason
+        // stays until Back (alpd says Password again meanwhile).
+        if self.install_back.get() && matches!(step, Step::Password) {
             return true;
         }
         let want = match step {
@@ -1811,7 +2106,13 @@ impl SetupUi {
                 }
                 return true;
             }
-            Step::Installed => PAGES[5],
+            Step::Installed => {
+                self.install_words.set(false);
+                PAGES[5]
+            }
+            // Setup v3: installing and preparing, still from the stick.
+            Step::Preparing(Prep::Words) if visible.as_deref() == Some(PAGES[3]) => PAGES[3],
+            Step::Preparing(prep) => self.show_prep(prep),
             // Password set, disks not chosen yet (a restart in between, or
             // they could not be prepared): the install pages, which stay
             // while in use (their progress page too).
@@ -1847,7 +2148,12 @@ impl SetupUi {
             Step::Password => match setup::password_page(self.answers()) {
                 PwPage::Password => PAGES[0],
                 PwPage::Where => {
-                    let on_where = visible.as_deref() == Some(crate::where_page::PAGE);
+                    let installing = self.system.borrow().is_some();
+                    let on_where = visible.as_deref() == Some(crate::where_page::PAGE)
+                        || (installing
+                            && visible
+                                .as_deref()
+                                .is_some_and(|v| v == "install" || v.starts_with("install-")));
                     if !on_where {
                         self.show_page(PwPage::Where);
                     }
@@ -1987,6 +2293,23 @@ impl SetupUi {
     /// Follows whether the place step is part of this setup.
     pub fn note_state(&self, w: &Value) {
         self.place.set(place_shown(w));
+        // Setup v3: the install started here stopped (ALP-INST-401: the
+        // disks changed): the photos question again, answers kept.
+        let job = &w["install"]["job"];
+        if self.installing.get()
+            && job["running"].as_bool() == Some(false)
+            && let Some(code) = job["result"].as_str()
+            && code != "ok"
+        {
+            let detail = job["detail"].as_str().unwrap_or_default();
+            self.install_stopped(&format!(
+                "{} {detail} ({code})",
+                text(&self.texts, "install.failed", "The install stopped.")
+            ));
+        }
+        if job["result"].as_str() == Some("ok") {
+            self.installing.set(false);
+        }
         self.choose.set(w["pool"].as_str() == Some("choose"));
         // A phone paired on the pairing pages (or backing up the temporary
         // way) ends the phone step: say so and offer Finish.
@@ -2105,17 +2428,48 @@ impl SetupUi {
                 match r {
                     // The state now says the code is set: the phone step.
                     Ok(_) if self.standalone.get() => self.leave_standalone(false),
+                    // Setup v3: the state moves on (ready, then restart).
+                    Ok(_) if self.install_words.get() => {
+                        self.wipe_words();
+                        self.stack.set_visible_child_name(PAGES[1]);
+                    }
                     Ok(_) => {
                         self.wipe_words();
                         self.stack.set_visible_child_name(PAGES[4]);
                     }
                     Err(e) => {
                         self.confirm_note.say("bad", &error_text(t, &e));
-                        if matches!(e.key.as_str(), "recovery.commit_gone" | "recovery.expired") {
+                        if e.key == "recovery.commit_gone" && self.install_words.get() {
+                            // New words were made: show them.
+                            self.wipe_words();
+                            self.stack.set_visible_child_name(PAGES[2]);
+                            self.rec_note.say("bad", &error_text(t, &e));
+                            self.make_recovery();
+                        } else if matches!(
+                            e.key.as_str(),
+                            "recovery.commit_gone" | "recovery.expired"
+                        ) {
                             self.wipe_words();
                             self.stack.set_visible_child_name(PAGES[2]);
                             self.rec_note.say("bad", &error_text(t, &e));
                         }
+                    }
+                }
+            }
+            SetupMsg::InstallStarted(r) => {
+                if let Err(e) = r {
+                    self.install_stopped(&error_text(t, &e));
+                }
+            }
+            SetupMsg::Prepared(r) => {
+                if let Err(e) = r {
+                    // install.busy / install.prepared: the state shows it.
+                    if !matches!(e.key.as_str(), "install.busy" | "install.prepared") {
+                        self.pool_wait.set_visible(false);
+                        self.pool_line.say("bad", &error_text(t, &e));
+                        style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
+                        self.install_back.set(true);
+                        self.pool_retry.set_visible(true);
                     }
                 }
             }
