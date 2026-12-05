@@ -3576,6 +3576,20 @@ mod tests {
             allowed_on("sdc sdc-4", "sdc", "sdc-4").as_deref(),
             Some("sdc")
         );
+        // The id now matches, but the allowance names another disk.
+        assert_eq!(allowed_on("sdb1 sdb-17", "sdc", "sdb-17"), None);
+        // Kernel names are lower case only.
+        assert_eq!(parse_allowance("SDB1 sdb-17"), None);
+        assert_eq!(parse_allowance("sdb1 SDB-17"), None);
+    }
+
+    #[test]
+    fn disk_ids_are_a_kernel_name_and_a_sequence_number() {
+        assert_eq!(disk_of_id("sdb-17"), Some("sdb"));
+        assert_eq!(disk_of_id("nvme0n1-3"), Some("nvme0n1"));
+        assert_eq!(disk_of_id("-17"), None);
+        assert_eq!(disk_of_id("sdb-"), None);
+        assert_eq!(disk_of_id("sdb-1a"), None);
     }
 
     #[test]
@@ -4188,6 +4202,17 @@ mod tests {
         assert_eq!(args[6], "gpt");
         assert_eq!(script, "type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n");
         assert_eq!(sfdisk_plan("/dev/sdb", MBR_MAX).0[6], "dos");
+    }
+
+    #[test]
+    fn ext4_prepare_uses_linux_partition_types() {
+        let (args, script) = sfdisk_plan_for("/dev/sdb", MBR_MAX, true);
+        assert_eq!(args[6], "dos");
+        assert_eq!(script, "type=83\n");
+        let (args, script) = sfdisk_plan_for("/dev/sdb", MBR_MAX + 1, true);
+        assert_eq!(args[6], "gpt");
+        assert_eq!(script, "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n");
+        assert_eq!(args[..6], sfdisk_plan("/dev/sdb", MBR_MAX + 1).0[..6]);
     }
 
     #[test]
