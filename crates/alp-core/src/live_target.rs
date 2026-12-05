@@ -95,6 +95,44 @@ pub fn done() -> bool {
     session().as_ref().is_some_and(|s| s.phase == Phase::Done)
 }
 
+/// May a new install start? Not while the helper holds the installed
+/// disk (running), or the archive on it waits for the words or the
+/// finish: a new install would repartition a disk with open mappings and
+/// mounts, or change the disk under the session (review, setup v3).
+fn install_allowed(phase: Option<Phase>) -> bool {
+    matches!(phase, None | Some(Phase::Failed) | Some(Phase::Done))
+}
+
+/// Called by `install/start` before it starts the installer: refuses while
+/// a session holds the installed disk, else forgets the old session (the
+/// new install gets a new one).
+pub fn claim_for_install() -> Result<(), Fail> {
+    let mut g = session();
+    if !install_allowed(g.as_ref().map(|s| s.phase)) {
+        return Err(Fail::new(
+            "install.busy",
+            "Your archive on the installed disk is being prepared. Finish it, or restart, first.",
+        ));
+    }
+    *g = None;
+    Ok(())
+}
+
+#[cfg(test)]
+fn set_phase_for_test(phase: Option<Phase>) {
+    *session() = phase.map(|phase| Session {
+        disk: "vdb".into(),
+        protection: "console",
+        password: Zeroizing::new(String::new()),
+        code: None,
+        ask: [0; 3],
+        tries: 0,
+        phase,
+        message: String::new(),
+        error: None,
+    });
+}
+
 /// The helper's command line: no secret, ever (they go to stdin).
 pub fn helper_args(args: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = [
@@ -418,6 +456,25 @@ mod tests {
             (None, Some("ALP-INST-410"))
         );
         assert_eq!(helper_line("other"), (None, None));
+    }
+
+    #[test]
+    fn no_new_install_while_a_session_holds_the_disk() {
+        // The helper may hold LUKS mappings and mounts on the installed
+        // disk, or the words wait: a new install must not repartition it.
+        for p in [Phase::Running, Phase::Words, Phase::Ready] {
+            assert!(!install_allowed(Some(p)), "{p:?}");
+        }
+        for p in [None, Some(Phase::Failed), Some(Phase::Done)] {
+            assert!(install_allowed(p), "{p:?}");
+        }
+        // A new install starts a new session (the old one is forgotten).
+        set_phase_for_test(Some(Phase::Words));
+        assert_eq!(claim_for_install().unwrap_err().key, "install.busy");
+        assert_eq!(state_json()["state"], "words");
+        set_phase_for_test(Some(Phase::Failed));
+        claim_for_install().unwrap();
+        assert_eq!(state_json(), Value::Null);
     }
 
     #[test]
