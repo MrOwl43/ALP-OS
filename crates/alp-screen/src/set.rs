@@ -456,7 +456,8 @@ impl DiskItem {
 
     /// Eject: an external disk that is not the archive's.
     pub fn can_eject(&self) -> bool {
-        self.kind == "external" && !matches!(self.lock.as_deref(), Some("backup" | "open"))
+        self.kind == "external"
+            && !matches!(self.lock.as_deref(), Some("stick" | "backup" | "open"))
     }
 
     /// The label to start with: the first partition's, if it is valid.
@@ -1474,7 +1475,10 @@ mod tests {
                         id
                     );
                     let expected_eject = *kind == "external"
-                        && !matches!(lock.as_deref(), Some("backup") | Some("open"));
+                        && !matches!(
+                            lock.as_deref(),
+                            Some("stick") | Some("backup") | Some("open")
+                        );
                     assert!(
                         d.can_eject() == expected_eject,
                         "can_eject mismatch: kind={}, lock={:?}, id={}",
@@ -1488,7 +1492,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: can_eject allows a disk locked as the stick"]
     fn disk_item_rules_table_bug() {
         fn item(kind: &str, lock: Option<&str>, id: &str) -> DiskItem {
             DiskItem {
