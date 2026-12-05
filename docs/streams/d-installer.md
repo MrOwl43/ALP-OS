@@ -69,6 +69,18 @@ tens of TB, VERIFY status).
 
 ## Contract change requests
 
+- **CCR-D-0034: firstboot-seed rule 10 (setup v3, ADR 0034, owner
+  2026-12-05).** Installers no longer write `archive = "choose"` (every
+  choice is made before installing; `install --system X` with no `--data`
+  keeps the photos on the system disk). Readers keep accepting a "choose"
+  seed for one release (0.2.87 installs), so `FirstbootSeed` and
+  `alp-installer first-start` stay unchanged. New: on an install the seed
+  with members is consumed from the stick before the restart (`alpctl live
+  target prepare`), so the installed system normally starts with a pool
+  record and no seed; rules 2 to 9 apply unchanged to that run. Users to
+  update: none in code (the format is unchanged). Applied in the same
+  branch with the lead's approval (coordinator, 2026-12-05).
+
 - **Hardware profile: data disk minimum** (owner set 32 GB on 2026-11-24).
   Change: add `pub min_data_disk_bytes: u64` to `HardwareProfile`
   (`crates/alp-hw/src/profile.rs`) and `min_data_disk_bytes =

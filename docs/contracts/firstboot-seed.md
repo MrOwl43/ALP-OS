@@ -11,10 +11,11 @@ mode 0600, owner alpd.
 In the beta the user confirms the pool (which disks, what protection) on the
 installer's Confirm screen, before the node identity and the ledger exist.
 The seed carries that confirmation to first boot, where `alpd` creates the
-pool. Since 0.2.87 (ADR 0032) the screen installs the system disk only and
-the seed says `archive = "choose"`: the disks are confirmed on the installed
-system's screen after the password, and the installer program replaces the
-seed with one that has members (rule 10).
+pool. Since 0.2.88 (setup v3, ADR 0034) every choice is made before
+installing: the seed always has members, and on an install it is consumed
+from the stick before the restart (rule 11). 0.2.87 (ADR 0032) wrote seeds
+that say `archive = "choose"`; they are still read for one release
+(rule 10).
 
 ## Example
 
@@ -106,6 +107,19 @@ confirmed_at = "2026-12-01T09:30:00Z"
     member is the system disk's own `alp-data` partition, made by the
     install when the disk is big enough for both and still empty; the
     system disk is never repartitioned after the install.
+
+11. Setup v3 (added 2026-12-05, ADR 0034, CCR-D-0034; the format is
+    unchanged): installers no longer write `archive = "choose"`. Right
+    after the install, still running from the stick, `alpctl live target
+    prepare` (started by alpd in its own mount namespace) mounts the
+    installed disk's `alp-state` over `/var/lib/alp` and runs the first
+    boot of rules 2 to 9 there: it rediscovers the members, runs
+    `safety::check_member`, recomputes the digest, makes the pool and the
+    pool record, and deletes the seed (rule 4). It refuses a seed that says
+    "choose" or `reopen` (an old archive is opened after the restart, as
+    before), and a disk that already has a pool record or an index. A
+    power cut in the middle leaves the seed, and the installed system's
+    first boot resumes from it as before.
 
 ## The pool record (`/var/lib/alp/pool.toml`)
 

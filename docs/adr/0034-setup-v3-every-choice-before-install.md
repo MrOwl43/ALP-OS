@@ -1,9 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0034 — Setup v3: every choice before installing, archive prepared from the stick
 
-- **Status:** Proposed (2026-12-05). Owner approved the screen flow on
-  2026-12-05; the technical design below waits for owner review, for a
-  spec edit (see "Conflicts with the spec") and for code review.
+- **Status:** Accepted 2026-12-05 (owner approved the flow, the spec edit
+  for blocks 5 and 7, and the four recommendations below).
 - **Date:** 2026-12-05
 - **Supersedes:** ADR 0032's install path ("photos disks chosen after the
   restart", CCR-F-01). ADR 0032's stick path stays, only re-ordered.
@@ -45,7 +44,7 @@ restarts into a finished system ("All ready! Connect a phone?").
    members** and `plan_digest`. Seeds with `archive = "choose"` are no
    longer written; the reader keeps accepting them for one release.
 4. **Prepare from the stick.** Still on the stick, a new alpd helper
-   (`alpd target ...`) runs in a private mount namespace (`unshare
+   (`alpctl live target ...`) runs in a private mount namespace (`unshare
    --mount`, util-linux) with the installed disk's `state` partition
    mounted at `/var/lib/alp` and its index partition (already made by
    `45-index.conf`) as the index. Inside, today's code runs unchanged:
@@ -82,11 +81,34 @@ restarts into a finished system ("All ready! Connect a phone?").
 - Contract `firstboot-seed.md` rule 10 needs a "Contract change request"
   (CCR-D-0034): installers stop writing "choose"; readers still accept it.
 
-## Conflicts with the spec (owner decision needed)
+## Conflicts with the spec (resolved 2026-12-05)
 
-- Spec block 5 ("all generated on first boot") and block 7 ("First boot.
-  Generates keys, creates the pool, creates the recovery key") place key,
-  pool and recovery creation at first boot. v3 does them from the stick
-  before the restart. The spec text needs an edit, or this ADR is wrong.
+- Spec blocks 5 and 7 said keys, pool and recovery key are made at first
+  boot. The owner approved the edit: on an install they are made from the
+  stick before the restart (spec text now points here).
 - Contract rule 3 (ledger entries at first boot) is still not implemented
   (reported in ADR 0032); unchanged here.
+
+## Owner decisions (2026-12-05)
+
+1. Keys, archive and words are made before the restart (spec edit above).
+2. Two photos disks on the stick need the pool, so "Keep open" is greyed
+   there with the reason (ADR 0029 stays).
+3. The Wi-Fi networks remembered during setup are copied to the installed
+   system (with the screen preferences: time zone, scale).
+4. No password: the Encrypt page is shown with Encrypt greyed and the
+   reason "Encryption needs a system password".
+
+## Implementation notes
+
+- Helper: `alpctl live target prepare|bind|commit|cancel|finish`
+  (`crates/alp-live/src/target.rs`), started by alpd as `unshare --mount
+  --propagation private`; it refuses outside its own mount namespace and
+  never takes the running disk. alpd: `install/prepare`, `install/words`,
+  `install/words/commit`, `install/finish`
+  (`crates/alp-core/src/live_target.rs`); `setup.place` is `preparing`
+  between the install and `install/finish`, then `installed`.
+- A failure while preparing is `ALP-INST-409`; a disk not in the state the
+  step needs is `ALP-INST-410`. Preparing again after a failure past the
+  index step is refused (the index exists): the person installs again,
+  which erases the same disks after the same checks.
