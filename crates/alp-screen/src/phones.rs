@@ -194,10 +194,17 @@ impl PhonesUi {
                 "phone-symbolic",
                 Tone::Violet,
             );
+            // Paired with the app before remote access: pair again for it.
+            // Otherwise the day and time it was paired: the same phone
+            // paired twice shows twice, and only the newest still works.
             let sub = if p.remote.is_some() && !d.remote {
                 t.t("remote.repair")
             } else {
-                t.t("pair.dev.paired")
+                d.added
+                    .as_deref()
+                    .and_then(|a| dialogs::when(a, zone.as_deref()))
+                    .map(|when| t.fill("pair.dev.paired.at", &[("when", &when)]))
+                    .unwrap_or_else(|| t.t("pair.dev.paired"))
             };
             r.set_subtitle(&glib::markup_escape_text(&sub));
             let serial = d.serial.clone();
