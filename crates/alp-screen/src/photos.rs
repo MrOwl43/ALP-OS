@@ -138,6 +138,17 @@ impl PhotosUi {
             .is_some_and(WebChild::take_touched)
     }
 
+    /// The gallery is not ready yet: says why and waits (0.2.87 report:
+    /// the Photos button used to stay hidden with no word). main.rs opens
+    /// the gallery by itself once alpd gives its address.
+    pub fn show_waiting(&self, why: &str) {
+        self.close();
+        self.title.set_label(&self.texts.t("gallery.wait.title"));
+        self.line.set_label(why);
+        self.spin.set_visible(true);
+        self.retry.set_visible(false);
+    }
+
     fn show_opening(&self) {
         self.title.set_label(&self.texts.t("home.gallery"));
         self.line.set_label(&self.texts.t("gallery.opening"));
