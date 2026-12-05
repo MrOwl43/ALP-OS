@@ -31,10 +31,12 @@ P0 bugs (fix first, each with a test):
    cause (Immich not ready on that run). Fix: Photos always visible, greyed with the reason ("The
    gallery is starting..."); QR page always shows the reason when no code. Ask owner for the report
    file to see why Immich was not ready.
-4. Old Mac Wi-Fi not found: MacBookPro8,1 has a Broadcom BCM4331 (b43 driver). Its firmware is not
-   in firmware-brcm80211; Debian only has firmware-b43-installer (contrib, cuts it from Broadcom's
-   driver) or broadcom-sta (wl, non-free, DKMS). Licence/redistribution check before shipping
-   (VERIFY), then T72 "not supported yet" message for unknown Wi-Fi chips. Cable works meanwhile.
+4. Old Mac Wi-Fi not found: MacBookPro8,1 has a Broadcom BCM4331 (kernel b43 driver: 2.4 GHz
+   only, slow). Its firmware is Broadcom's alone, with no redistribution licence (only cut locally
+   from Broadcom's driver by firmware-b43-installer, contrib); broadcom-sta (wl) is non-free, taints
+   the kernel and needs a rebuild per kernel. Research 2026-12-05: do not ship either in the public
+   image. 0.2.88: say "This Wi-Fi chip is not supported yet. Use a cable." (T72); later maybe an
+   opt-in download over a cable. VERIFY trixie CONFIG_B43/BCMA and the licence text before an ADR.
 5. exFAT USB disk not listed: not reproduced; owner retests on another laptop. Add a VM case with an
    exFAT stick (T-DISK) to rule out our side.
 
