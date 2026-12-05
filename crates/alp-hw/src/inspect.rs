@@ -909,6 +909,11 @@ mod tests {
             .collect();
         assert_eq!(system, ["nvme0n1"]);
         assert!(r.root_elsewhere);
+        assert_eq!(
+            r.root_disk.as_deref(),
+            Some(r.disks[1].id.0.as_str()),
+            "the disk behind root is named even when another one started"
+        );
         // A variable that is not a partition GUID: root decides.
         let mut var = vec![7u8, 0, 0, 0];
         for u in "aaaa".encode_utf16() {

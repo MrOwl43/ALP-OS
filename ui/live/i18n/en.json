@@ -319,6 +319,8 @@
  "health.events.none": "Nothing to report.",
  "health.events.fixed": "Solved",
  "home.gallery": "Photos",
+ "home.gallery.noarchive": "Your photos appear here once the disk for your photos is set up and open.",
+ "home.gallery.restore": "Your old gallery was found on the disk. Choose on Home whether to bring it back.",
  "pair.qr.making": "Making a code for your phone…",
  "pair.qr.none": "The code could not be made. Press Try again.",
  "home.settings": "Settings",

@@ -74,8 +74,10 @@ pub fn protect_disks() -> i32 {
     // an external (USB) disk.
     let mut status = 0;
     // Every disk but the stick (ADR 0022); without the stick found, every
-    // disk, and none counts as external.
-    for (d, class) in crate::disks::classes_in(&report) {
+    // disk, and none counts as external. Plain `classes`, not `classes_in`:
+    // a start stick left in after an install (root read from it) is
+    // protected too, it must never be written (review 0.2.88).
+    for (d, class) in crate::disks::classes(&report.disks) {
         if known && class == crate::disks::Class::Stick {
             continue;
         }

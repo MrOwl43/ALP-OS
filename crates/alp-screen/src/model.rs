@@ -943,16 +943,32 @@ pub mod gallery {
             .map(str::to_string)
     }
 
-    /// Why there is no gallery yet, in alpd's words (`immich.detail`, else
-    /// `immich.error.message`); None when alpd says nothing.
-    pub fn why_not(w: &Value) -> Option<String> {
+    /// Why there is no gallery yet: a text key of ours, or alpd's words.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Why {
+        Key(&'static str),
+        Words(String),
+    }
+
+    /// No archive open yet, the old gallery waiting for an answer, else
+    /// alpd's words (`immich.detail`, else `immich.error.message`), else
+    /// "starting" (review 0.2.88: never spin on "starting" for ever).
+    pub fn why_not(w: &Value) -> Why {
         let i = &w["immich"];
+        if w["archive"]["state"].as_str().is_some_and(|s| s != "open") {
+            return Why::Key("home.gallery.noarchive");
+        }
+        if i["restore_ask"].as_bool() == Some(true) {
+            return Why::Key("home.gallery.restore");
+        }
         [i["detail"].as_str(), i["error"]["message"].as_str()]
             .into_iter()
             .flatten()
             .map(str::trim)
             .find(|s| !s.is_empty())
-            .map(str::to_string)
+            .map_or(Why::Key("home.gallery.starting"), |s| {
+                Why::Words(s.to_string())
+            })
     }
 
     /// May the view load `uri`? Only pages of [`ORIGIN`] (no other host,
@@ -1457,18 +1473,27 @@ mod tests {
 
     #[test]
     fn why_no_gallery_uses_alpds_words() {
-        use super::gallery::why_not;
-        assert_eq!(why_not(&json!({})), None);
-        assert_eq!(why_not(&json!({"immich": {"detail": "  "}})), None);
+        use super::gallery::{Why, why_not};
+        let starting = Why::Key("home.gallery.starting");
+        assert_eq!(why_not(&json!({})), starting);
+        assert_eq!(why_not(&json!({"immich": {"detail": "  "}})), starting);
         assert_eq!(
-            why_not(&json!({"immich": {"detail": "Starting, 40 s"}})).as_deref(),
-            Some("Starting, 40 s")
+            why_not(&json!({"immich": {"detail": "Starting, 40 s"}})),
+            Why::Words("Starting, 40 s".into())
         );
         assert_eq!(
             why_not(&json!({"immich": {"detail": null,
-                "error": {"key": "immich.failed", "message": "Postgres did not start."}}}))
-            .as_deref(),
-            Some("Postgres did not start.")
+                "error": {"key": "immich.failed", "message": "Postgres did not start."}}})),
+            Why::Words("Postgres did not start.".into())
+        );
+        assert_eq!(
+            why_not(&json!({"archive": {"state": "none"}, "immich": {"state": "off"}})),
+            Why::Key("home.gallery.noarchive")
+        );
+        assert_eq!(
+            why_not(&json!({"archive": {"state": "open"},
+                "immich": {"restore_ask": true, "detail": "This backup disk holds a gallery"}})),
+            Why::Key("home.gallery.restore")
         );
     }
 
