@@ -352,9 +352,48 @@ pub fn chain_member(w: &Value) -> bool {
     w["chain"]["state"].as_str() == Some("member")
 }
 
+/// The home notices that only inform and can be closed with an X (alpd's
+/// `HOME_NOTES`); a problem's notice always stays.
+pub fn note_hideable(step: &str) -> bool {
+    step == "phone"
+}
+
+/// `prefs.home_hide` after closing `step`'s notice (alpd keeps it).
+pub fn home_hide_after(current: &[String], step: &str) -> Vec<String> {
+    let mut next: Vec<String> = current
+        .iter()
+        .filter(|c| note_hideable(c))
+        .cloned()
+        .collect();
+    if note_hideable(step) && !next.iter().any(|c| c == step) {
+        next.push(step.to_string());
+    }
+    next
+}
+
+/// `prefs.home_hide` from the state.
+pub fn home_hidden(w: &Value) -> Vec<String> {
+    w["prefs"]["home_hide"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A skipped or open setup step that shows on home ("Do it now").
-/// `(step, text key)`, in the order of setup.
+/// `(step, text key)`, in the order of setup; information notices the
+/// person closed are left out.
 pub fn reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
+    let hidden = home_hidden(w);
+    let mut r = all_reminders(w);
+    r.retain(|(s, _)| !(note_hideable(s) && hidden.iter().any(|h| h == s)));
+    r
+}
+
+fn all_reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
     let mut r = Vec::new();
     let a = &w["archive"]["state"];
     let a = a.as_str().unwrap_or("none");
@@ -1155,6 +1194,26 @@ mod tests {
             assert_eq!(SCALE_STEPS[scale_index(Some(s))], s);
         }
         assert_eq!(SCALE_STEPS[scale_index(None)], 1.0);
+    }
+
+    #[test]
+    fn information_notices_can_be_hidden_problems_cannot() {
+        let w = json!({"network": {"online": false}, "archive": {"state": "open"},
+            "phone": {"paired": false, "server_url": null}, "prefs": {"home_hide": []}});
+        let steps: Vec<&str> = reminders(&w).iter().map(|(s, _)| *s).collect();
+        assert_eq!(steps, ["network", "phone"]);
+        assert!(note_hideable("phone"));
+        for s in ["network", "password", "where", "recovery", "pwreopen"] {
+            assert!(!note_hideable(s), "{s}");
+        }
+        assert_eq!(home_hide_after(&[], "phone"), ["phone"]);
+        assert_eq!(home_hide_after(&["phone".into()], "phone"), ["phone"]);
+        // Hidden: gone from home; a problem stays even if listed.
+        let w2 = json!({"network": {"online": false}, "archive": {"state": "open"},
+            "phone": {"paired": false, "server_url": null},
+            "prefs": {"home_hide": ["phone", "network"]}});
+        let steps: Vec<&str> = reminders(&w2).iter().map(|(s, _)| *s).collect();
+        assert_eq!(steps, ["network"]);
     }
 
     #[test]

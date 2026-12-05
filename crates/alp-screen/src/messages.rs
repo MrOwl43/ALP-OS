@@ -328,12 +328,16 @@ impl MessagesUi {
     }
 }
 
-/// Skipped setup steps on home, each with a button ("Set up").
+/// Skipped setup steps on home, each with a button ("Set up"). A notice
+/// that only informs also has an X that hides it for good (kept by alpd in
+/// `prefs.home_hide`); a problem's notice has none.
 pub struct Reminders {
     pub root: gtk4::Box,
     list: gtk4::ListBox,
     ctx: Ctx,
     shown: RefCell<Vec<&'static str>>,
+    /// `prefs.home_hide` from the last state.
+    hidden: RefCell<Vec<String>>,
 }
 
 impl Reminders {
@@ -354,10 +358,12 @@ impl Reminders {
             list,
             ctx: ctx.clone(),
             shown: RefCell::new(Vec::new()),
+            hidden: RefCell::new(Vec::new()),
         })
     }
 
     pub fn show(self: &Rc<Self>, w: &Value) {
+        *self.hidden.borrow_mut() = set::home_hidden(w);
         let steps = set::reminders(w);
         let keys: Vec<&'static str> = steps.iter().map(|(_, k)| *k).collect();
         if *self.shown.borrow() == keys {
@@ -379,7 +385,12 @@ impl Reminders {
             if more != format!("{key}.d") {
                 r.set_subtitle(&gtk4::glib::markup_escape_text(&more));
             }
-            r.add_prefix(&style::chip("dialog-information-symbolic", Tone::Warn, 20));
+            let info = set::note_hideable(step);
+            r.add_prefix(&style::chip(
+                "dialog-information-symbolic",
+                if info { Tone::Blue } else { Tone::Warn },
+                20,
+            ));
             let b = style::button("go-next-symbolic", &ctx.t("home.rem.do"), &[]);
             b.set_valign(gtk4::Align::Center);
             style::name(&b, &format!("{}: {}", ctx.t(key), ctx.t("home.rem.do")));
@@ -389,8 +400,39 @@ impl Reminders {
                 c.open_cat(place_of(step));
             });
             r.add_suffix(&b);
+            if info {
+                let x = gtk4::Button::builder()
+                    .icon_name("window-close-symbolic")
+                    .css_classes(["flat", "circular"])
+                    .valign(gtk4::Align::Center)
+                    .tooltip_text(ctx.t("common.hide"))
+                    .build();
+                style::name(&x, &format!("{}: {}", ctx.t("common.hide"), ctx.t(key)));
+                let (u, row) = (self.clone(), r.clone());
+                x.connect_clicked(move |_| u.hide(step, &row));
+                r.add_suffix(&x);
+            }
             self.list.append(&r);
         }
+    }
+
+    /// The X of an information notice: gone now, and kept hidden by alpd.
+    fn hide(self: &Rc<Self>, step: &'static str, row: &adw::ActionRow) {
+        let cur = self.hidden.borrow().clone();
+        let next = set::home_hide_after(&cur, step);
+        row.set_visible(false);
+        let (c, row) = (self.ctx.clone(), row.clone());
+        self.ctx.post(
+            "live/prefs",
+            json!({"home_hide": next}),
+            move |res| match res {
+                Ok(_) => c.refresh(),
+                Err(e) => {
+                    row.set_visible(true);
+                    c.fail(&e);
+                }
+            },
+        );
     }
 }
 

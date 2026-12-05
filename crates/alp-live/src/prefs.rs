@@ -65,6 +65,9 @@ pub struct Prefs {
     /// What the lock screen leaves out, from [`LOCK_ITEMS`]; alpd then does
     /// not send it to a locked console at all.
     pub lock_hide: Vec<&'static str>,
+    /// The home screen's information notices the person closed, from
+    /// [`HOME_NOTES`]. A problem's notice can never be hidden.
+    pub home_hide: Vec<&'static str>,
 }
 
 impl Default for Prefs {
@@ -78,6 +81,7 @@ impl Default for Prefs {
             time_zone: None,
             clock_local: false,
             lock_hide: Vec::new(),
+            home_hide: Vec::new(),
         }
     }
 }
@@ -87,24 +91,34 @@ impl Default for Prefs {
 /// the time of the last backup).
 pub const LOCK_ITEMS: [&str; 4] = ["phones", "network", "space", "backup"];
 
-/// `lock_hide` from JSON: a list of [`LOCK_ITEMS`], kept in their order.
-fn lock_hide_of(v: &Value) -> Option<Vec<&'static str>> {
+/// The home notices that only inform (setup v3, Phase 3): "Connect a
+/// phone". No network, no backup disk, no recovery code and the other
+/// problems are not listed, so they can never be hidden.
+pub const HOME_NOTES: [&str; 1] = ["phone"];
+
+/// A list of names from `allowed`, kept in its order; None when one is not.
+fn names_of(v: &Value, allowed: &[&'static str]) -> Option<Vec<&'static str>> {
     let list = v.as_array()?;
     let mut names = Vec::new();
     for x in list {
         let s = x.as_str()?;
-        if !LOCK_ITEMS.contains(&s) {
+        if !allowed.contains(&s) {
             return None;
         }
         names.push(s);
     }
     Some(
-        LOCK_ITEMS
+        allowed
             .iter()
             .filter(|i| names.contains(*i))
             .copied()
             .collect(),
     )
+}
+
+/// `lock_hide` from JSON: a list of [`LOCK_ITEMS`], kept in their order.
+fn lock_hide_of(v: &Value) -> Option<Vec<&'static str>> {
+    names_of(v, &LOCK_ITEMS)
 }
 
 /// `time_zone` from JSON: null is UTC, else a tz database name by its shape
@@ -189,6 +203,10 @@ impl Prefs {
                 .get("lock_hide")
                 .and_then(lock_hide_of)
                 .unwrap_or(d.lock_hide),
+            home_hide: v
+                .get("home_hide")
+                .and_then(|h| names_of(h, &HOME_NOTES))
+                .unwrap_or(d.home_hide),
         }
     }
 
@@ -202,6 +220,7 @@ impl Prefs {
             "time_zone": self.time_zone,
             "clock_local": self.clock_local,
             "lock_hide": self.lock_hide,
+            "home_hide": self.home_hide,
         })
     }
 
@@ -248,6 +267,10 @@ impl Prefs {
                     next.lock_hide = lock_hide_of(v)
                         .ok_or("\"lock_hide\" must be a list of lock screen items.")?;
                 }
+                "home_hide" => {
+                    next.home_hide = names_of(v, &HOME_NOTES)
+                        .ok_or("\"home_hide\" must be a list of home notices that only inform.")?;
+                }
                 _ => return Err("The request has a setting that does not exist.".into()),
             }
         }
@@ -290,13 +313,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_information_notices_can_be_hidden() {
+        let mut p = Prefs::default();
+        p.apply(&json!({"home_hide": ["phone"]})).unwrap();
+        assert_eq!(p.home_hide, ["phone"]);
+        assert_eq!(p.json()["home_hide"], json!(["phone"]));
+        assert_eq!(
+            Prefs::parse(&p.file_json().to_string()).home_hide,
+            ["phone"]
+        );
+        // A problem (no network, no backup disk, no recovery code) never.
+        for bad in ["network", "where", "recovery", "password", "pwreopen"] {
+            assert!(p.apply(&json!({"home_hide": [bad]})).is_err(), "{bad}");
+        }
+        assert!(p.apply(&json!({"home_hide": "phone"})).is_err());
+        assert_eq!(
+            Prefs::parse(r#"{"home_hide": ["where"]}"#).home_hide,
+            Vec::<&str>::new()
+        );
+        p.apply(&json!({"home_hide": []})).unwrap();
+        assert!(p.home_hide.is_empty());
+    }
+
+    #[test]
     fn only_listed_values_are_taken() {
         let mut p = Prefs::default();
         assert_eq!(
             p.json(),
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
-                   "lock_hide": []})
+                   "lock_hide": [], "home_hide": []})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))
