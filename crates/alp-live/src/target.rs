@@ -435,6 +435,10 @@ fn enter(target: &str, carry: bool) -> Result<(), Failed> {
         ],
     )
     .map_err(failed)?;
+    // The installed disk's state is new: the folders the stick's own state
+    // has (live/ for the index config, the console and admin passwords).
+    fs::create_dir_all(Path::new(TARGET_STATE).join("live"))
+        .map_err(|e| failed(format!("the installed disk's state: {e}")))?;
     if carry {
         carry_over(Path::new(STATE_DIR), Path::new(TARGET_STATE))
             .map_err(|e| failed(format!("carrying the settings over: {e}")))?;

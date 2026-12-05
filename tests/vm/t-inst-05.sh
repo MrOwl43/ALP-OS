@@ -31,7 +31,9 @@ image=${1:?usage: t-inst-05.sh <disk-image>}
 work=$(mktemp -d -p "$(dirname "$(realpath "$image")")" t-inst-05.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 target="$work/target.raw" data="$work/data.raw"
-truncate -s 40G "$target"
+# "This disk" holds the system and the photos: at least 64 GB
+# (profiles/generic-x86_64.toml min_single_disk_bytes).
+truncate -s 80G "$target"
 truncate -s 40G "$data"
 
 origin=http://127.0.0.1:8411
@@ -74,7 +76,7 @@ expect "no mapping left open before the restart" '^SETUP3-MAPPERS 0' "$out"
 (( fail == 0 )) || { echo "FAIL: T-INST-05" >&2; exit 1; }
 
 # Part 2: first start of the installed disk, alone, no network.
-export ALP_OVERLAY="$work/installed.qcow2" ALP_OVERLAY_SIZE=40G ALP_TPM=1 ALP_TPM_STATE="$work/tpm"
+export ALP_OVERLAY="$work/installed.qcow2" ALP_OVERLAY_SIZE=80G ALP_TPM=1 ALP_TPM_STATE="$work/tpm"
 probe2='-/bin/bash -c "for i in $(seq 150); do mountpoint -q /var/lib/alp-pool/files && break; sleep 2; done; mountpoint -q /var/lib/alp-pool/files && echo POOL-OPEN=yes || echo POOL-OPEN=no"
 -/bin/bash -c "journalctl -b -o cat --no-pager | grep -i pool | tail -12 | sed s/^/DIAG-LOG=/"
 -/bin/bash -c "d=$(blkid -t PARTLABEL=alp-data -o device | head -1); echo MEMBER-DISK=$(lsblk -no PKNAME $d)"

@@ -1278,6 +1278,10 @@ pub fn space_level(size: u64, free: u64, low_percent: u64) -> &'static str {
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
+    // A fresh state (the installed disk's, setup v3) has no live/ yet.
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let tmp = path.with_extension("tmp");
     // 0600: also the console hash and the phone password (review of T35).
     let mut f = fs::OpenOptions::new()
@@ -1366,6 +1370,19 @@ mod tests {
         let salt = super::crypt_salt(&h).unwrap();
         assert_eq!(super::crypt("correct horse", Some(salt)).unwrap(), h);
         assert_ne!(super::crypt("correct horsf", Some(salt)).unwrap(), h);
+    }
+
+    #[test]
+    fn the_config_is_written_into_a_fresh_state_too() {
+        // CI 2026-12-05: on an installed disk's new alp-state there is no
+        // live/ folder yet (setup v3 helper): the index config must still
+        // be written ("No such file or directory" before).
+        let dir = std::env::temp_dir().join(format!("alp-index-wa-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let f = dir.join("live/index.toml");
+        super::write_atomic(&f, "x = 1\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "x = 1\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
