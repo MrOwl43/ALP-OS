@@ -1720,4 +1720,207 @@ mod tests {
         };
         assert_eq!(disk3.start_label(), "", "first empty label");
     }
+
+    #[test]
+    fn account_and_device_helpers_edges() {
+        use serde_json::json;
+
+        // ---------- has() edge cases ----------
+        assert!(!has(&json!({}), "clock_sync"), "missing features");
+        assert!(
+            !has(&json!({"features": true}), "clock_sync"),
+            "features true"
+        );
+        assert!(
+            !has(&json!({"features": "disks"}), "clock_sync"),
+            "features string"
+        );
+        assert!(
+            !has(&json!({"features": {"disks": true}}), "clock_sync"),
+            "features object"
+        );
+        assert!(
+            !has(&json!({"features": [true, 1, null]}), "true"),
+            "non-string true"
+        );
+        assert!(
+            !has(&json!({"features": [true, 1, null]}), "1"),
+            "non-string 1"
+        );
+        assert!(
+            !has(&json!({"features": ["Disks"]}), "disks"),
+            "case mismatch"
+        );
+        assert!(has(&json!({"features": ["disks"]}), "disks"), "exact match");
+        assert!(!has(&json!({"features": ["disks"]}), ""), "empty feature");
+
+        // ---------- device_line() edge cases ----------
+        assert_eq!(
+            device_line("", "Android", "Phone"),
+            "Phone · Android",
+            "empty name uses unknown, os appended"
+        );
+        assert_eq!(
+            device_line("Phone", "", "Unknown"),
+            "Phone",
+            "empty os returns name"
+        );
+        assert_eq!(
+            device_line("", "", "Unknown"),
+            "Unknown",
+            "both empty uses unknown"
+        );
+        let long_name = "x".repeat(500);
+        let expected = format!("{long_name} · Android");
+        assert_eq!(
+            device_line(&long_name, "Android", ""),
+            expected,
+            "very long name with os"
+        );
+        assert_eq!(device_line("", "", ""), "", "all empty strings");
+
+        // ---------- Account helper edge cases ----------
+        let none = Account {
+            protection: None,
+            ..Account::default()
+        };
+        assert!(!none.encrypted(), "none encrypted");
+        assert!(!none.strong(), "none strong");
+        // Unknown protection (before the password is chosen): not offered.
+        assert!(!none.can_encrypt_later(), "none can_encrypt_later");
+        assert_eq!(
+            none.protection_key(),
+            "about.protection.none",
+            "none protection_key"
+        );
+
+        let none_locked_false = Account {
+            protection: None,
+            locked: Some(false),
+            ..Account::default()
+        };
+        assert!(
+            !none_locked_false.encrypted(),
+            "none locked false encrypted"
+        );
+
+        let none_locked_true = Account {
+            protection: None,
+            locked: Some(true),
+            ..Account::default()
+        };
+        assert!(none_locked_true.encrypted(), "none locked true encrypted");
+
+        let none_prot = Account {
+            protection: Some("none".into()),
+            ..Account::default()
+        };
+        assert!(!none_prot.encrypted(), "none protection encrypted");
+        assert!(!none_prot.strong(), "none protection strong");
+        assert!(
+            none_prot.can_encrypt_later(),
+            "none protection can_encrypt_later"
+        );
+        assert_eq!(
+            none_prot.protection_key(),
+            "about.protection.none",
+            "none protection_key"
+        );
+
+        let console = Account {
+            protection: Some("console".into()),
+            ..Account::default()
+        };
+        assert!(!console.encrypted(), "console encrypted");
+        assert!(!console.strong(), "console strong");
+        assert!(console.can_encrypt_later(), "console can_encrypt_later");
+        assert_eq!(
+            console.protection_key(),
+            "about.protection.console",
+            "console protection_key"
+        );
+
+        let password = Account {
+            protection: Some("password".into()),
+            ..Account::default()
+        };
+        assert!(password.encrypted(), "password encrypted");
+        assert!(!password.strong(), "password strong");
+        assert!(!password.can_encrypt_later(), "password can_encrypt_later");
+        assert_eq!(
+            password.protection_key(),
+            "about.protection.password",
+            "password protection_key"
+        );
+
+        let strong = Account {
+            protection: Some("strong".into()),
+            ..Account::default()
+        };
+        assert!(strong.encrypted(), "strong encrypted");
+        assert!(strong.strong(), "strong strong");
+        assert!(!strong.can_encrypt_later(), "strong can_encrypt_later");
+        assert_eq!(
+            strong.protection_key(),
+            "about.protection.strong",
+            "strong protection_key"
+        );
+
+        let weird = Account {
+            protection: Some("weird".into()),
+            ..Account::default()
+        };
+        assert!(!weird.encrypted(), "weird encrypted");
+        assert!(!weird.strong(), "weird strong");
+        assert!(!weird.can_encrypt_later(), "weird can_encrypt_later");
+        assert_eq!(
+            weird.protection_key(),
+            "about.protection.weird",
+            "weird protection_key"
+        );
+
+        let strong_locked_false = Account {
+            protection: Some("strong".into()),
+            locked: Some(false),
+            ..Account::default()
+        };
+        assert!(
+            !strong_locked_false.encrypted(),
+            "strong locked false encrypted"
+        );
+
+        let none_locked_true = Account {
+            protection: Some("none".into()),
+            locked: Some(true),
+            ..Account::default()
+        };
+        assert!(none_locked_true.encrypted(), "none locked true encrypted");
+
+        let none_serious_true = Account {
+            protection: Some("none".into()),
+            serious: true,
+            ..Account::default()
+        };
+        assert!(none_serious_true.strong(), "none serious true strong");
+
+        let none_on_pool_true = Account {
+            protection: Some("none".into()),
+            on_pool: true,
+            ..Account::default()
+        };
+        assert!(
+            !none_on_pool_true.can_encrypt_later(),
+            "none on_pool true can_encrypt_later"
+        );
+
+        let console_on_pool_true = Account {
+            protection: Some("console".into()),
+            on_pool: true,
+            ..Account::default()
+        };
+        assert!(
+            !console_on_pool_true.can_encrypt_later(),
+            "console on_pool true can_encrypt_later"
+        );
+    }
 }
