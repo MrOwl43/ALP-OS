@@ -808,4 +808,30 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn lock_reason_full_table() {
+        let classes = [Class::Stick, Class::External, Class::Internal];
+        for &class in &classes {
+            for i in 0..8 {
+                let backup = i & 1 != 0;
+                let write_protected = i & 2 != 0;
+                let open = i & 4 != 0;
+                let expected = match class {
+                    Class::Stick => Some("stick"),
+                    Class::Internal => Some("internal_live"),
+                    Class::External if backup => Some("backup"),
+                    Class::External if write_protected => Some("write_protected"),
+                    Class::External if open => Some("open"),
+                    Class::External => None,
+                };
+                let actual = lock_reason(class, backup, write_protected, open);
+                assert_eq!(
+                    actual, expected,
+                    "class={:?}, backup={}, write_protected={}, open={}",
+                    class, backup, write_protected, open
+                );
+            }
+        }
+    }
 }
