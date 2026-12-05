@@ -131,7 +131,7 @@ pub struct InstallUi {
     pub on_first_pick: RefCell<Option<FirstPickHook>>,
     /// Setup v3: the disk ALPArchive goes on was picked (nothing is
     /// planned or erased yet; the password page comes next). main.rs.
-    pub on_system_pick: RefCell<Option<Box<dyn Fn(String)>>>,
+    pub on_system_pick: RefCell<Option<Rc<dyn Fn(String)>>>,
     /// Setup v3: the system disk picked in the setup, for the photos page.
     setup_system: RefCell<Option<String>>,
     /// First start, password not sent yet: the pages only ask.
@@ -676,7 +676,8 @@ impl InstallUi {
                     // everything is erased on the loading page.
                     View::System if u.mode.get() == Mode::Setup => {
                         let picked = u.choice.borrow().system.clone();
-                        if let (Some(sys), Some(f)) = (picked, u.on_system_pick.borrow().as_ref()) {
+                        let hook = u.on_system_pick.borrow().clone();
+                        if let (Some(sys), Some(f)) = (picked, hook) {
                             f(sys);
                         }
                         return;
