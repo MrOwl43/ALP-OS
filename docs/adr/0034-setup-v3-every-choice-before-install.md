@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# 0033 — Setup v3: every choice before installing, archive prepared from the stick
+# 0034 — Setup v3: every choice before installing, archive prepared from the stick
 
 - **Status:** Proposed (2026-12-05). Owner approved the screen flow on
   2026-12-05; the technical design below waits for owner review, for a
@@ -80,7 +80,7 @@ restarts into a finished system ("All ready! Connect a phone?").
   `choose` pool state and the installed-system photos pages become dead
   code; removed in the release after 0.2.88.
 - Contract `firstboot-seed.md` rule 10 needs a "Contract change request"
-  (CCR-D-0033): installers stop writing "choose"; readers still accept it.
+  (CCR-D-0034): installers stop writing "choose"; readers still accept it.
 
 ## Conflicts with the spec (owner decision needed)
 
