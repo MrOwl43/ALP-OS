@@ -1,0 +1,677 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Setup v3 (ADR 0034): the archive of a system just installed from the
+//! stick is prepared while still running from the stick, so the password
+//! never crosses the restart.
+//!
+//! `alpctl live target ...` is started by alpd under `unshare --mount
+//! --propagation private`: in that private mount namespace the installed
+//! disk's `alp-state` partition is mounted over `/var/lib/alp`, and the
+//! installed disk stands in for "the system disk" ([`system_disk`]), so the
+//! existing code runs unchanged on the installed disk: the index on its
+//! `alp-index` partition (with the password, or plain), the TPM key slot
+//! (PCR 7, ADR 0012), `pool::create` from the installer's seed (rediscovery,
+//! `safety::check_member`, plan digest), the pool record, and the recovery
+//! code's key slot. Every run closes what it opened (mounts and LUKS
+//! mappings) before it ends; nothing stays open into the restart.
+//!
+//! Secrets (the password, the recovery secret) come on stdin only, one per
+//! line, and are never written to argv, the environment or a log.
+
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::process::Command;
+use std::sync::OnceLock;
+
+use alp_hw::DiskInfo;
+use alp_hw::firstboot::FirstbootSeed;
+use alp_hw::inspect;
+use zeroize::Zeroizing;
+
+use crate::archive::{FILES_MNT, STATE_DIR, STATE_LABEL};
+
+/// Something in the preparing failed (catalog).
+pub const CODE_FAILED: &str = "ALP-INST-409";
+/// The installed disk is not in the state this step needs (catalog).
+pub const CODE_NOT_READY: &str = "ALP-INST-410";
+
+/// Where the installed disk's `alp-state` is mounted first (inside the
+/// helper's own mount namespace), before it is bound over [`STATE_DIR`].
+const TARGET_STATE: &str = "/run/alp/target-state";
+/// Label of the index partition the install made (`45-index.conf`).
+const INDEX_LABEL: &str = "alp-index";
+/// What is carried from the stick to the installed system (no archive
+/// data): the screen's preferences (time zone, scale) and the remembered
+/// Wi-Fi networks (owner, 2026-12-05).
+const CARRY_FILE: &str = "live/prefs.json";
+const CARRY_DIR: &str = "iwd";
+
+static DISK: OnceLock<String> = OnceLock::new();
+
+/// The installed disk this helper works on (kernel name), once set.
+pub fn disk() -> Option<&'static str> {
+    DISK.get().map(String::as_str)
+}
+
+/// "The system disk" for the index and the state partition: the disk ALP-OS
+/// runs from, or in the helper the installed disk (never the running one).
+pub(crate) fn system_disk(disks: &[DiskInfo]) -> Option<&DiskInfo> {
+    pick_system(disks, disk())
+}
+
+fn pick_system<'a>(disks: &'a [DiskInfo], target: Option<&str>) -> Option<&'a DiskInfo> {
+    match target {
+        None => disks.iter().find(|d| d.is_system_disk),
+        Some(n) => disks.iter().find(|d| d.id.0 == n && !d.is_system_disk),
+    }
+}
+
+/// The protection chosen in setup (ADR 0016 levels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    /// Encrypted index and encrypted pool (the 15 words).
+    Password,
+    /// A password for the system only; files open (ADR 0029).
+    Console,
+    /// No password; files open.
+    None,
+}
+
+impl Protection {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "password" => Some(Self::Password),
+            "console" => Some(Self::Console),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Console => "console",
+            Self::None => "none",
+        }
+    }
+}
+
+/// A refusal or failure with its catalog code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub code: &'static str,
+    pub detail: String,
+}
+
+fn not_ready(detail: impl Into<String>) -> Failed {
+    Failed {
+        code: CODE_NOT_READY,
+        detail: detail.into(),
+    }
+}
+
+fn failed(detail: impl Into<String>) -> Failed {
+    Failed {
+        code: CODE_FAILED,
+        detail: detail.into(),
+    }
+}
+
+/// The secrets on stdin: the password (line 1, may be empty) and the
+/// recovery secret (line 2, optional). Never more than two lines.
+pub(crate) fn split_secrets(text: &str) -> (Zeroizing<String>, Option<Zeroizing<String>>) {
+    let mut lines = text.splitn(3, '\n');
+    let pw = Zeroizing::new(
+        lines
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('\r')
+            .to_string(),
+    );
+    let secret = lines
+        .next()
+        .map(|s| s.trim_end_matches('\r'))
+        .filter(|s| !s.is_empty())
+        .map(|s| Zeroizing::new(s.to_string()));
+    (pw, secret)
+}
+
+/// The installer's seed on the installed disk is one this step can make an
+/// archive from: members, not "choose", not an old archive to open; and
+/// nothing was prepared yet (no pool record, no index set up).
+pub(crate) fn seed_ready(
+    seed_text: Option<&str>,
+    has_record: bool,
+    has_index: bool,
+) -> Result<FirstbootSeed, Failed> {
+    if has_record {
+        return Err(not_ready("the installed disk has its archive already"));
+    }
+    if has_index {
+        return Err(not_ready(
+            "a password was set on the installed disk already",
+        ));
+    }
+    let text = seed_text.ok_or_else(|| not_ready("the installed disk has no first-start seed"))?;
+    let seed = FirstbootSeed::from_toml(text).map_err(|e| not_ready(format!("seed: {e}")))?;
+    if seed.choose_archive || seed.members.is_empty() {
+        return Err(not_ready("the seed names no disks for the photos"));
+    }
+    if seed.reopen {
+        return Err(not_ready(
+            "the seed opens an old archive; that is done after the restart",
+        ));
+    }
+    Ok(seed)
+}
+
+/// Copy the carried files from the stick's state (`from`) to the installed
+/// disk's (`to`): mode 0600, regular files only, never their contents in a
+/// message. A missing source is skipped.
+pub(crate) fn carry_over(from: &Path, to: &Path) -> Result<(), String> {
+    let copy = |src: &Path, dst: &Path| -> Result<(), String> {
+        let body = Zeroizing::new(fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?);
+        if let Some(dir) = dst.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(dst)
+            .map_err(|e| format!("{}: {e}", dst.display()))?;
+        std::io::Write::write_all(&mut f, &body)
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("{}: {e}", dst.display()))
+    };
+    let file = from.join(CARRY_FILE);
+    if file.is_file() {
+        copy(&file, &to.join(CARRY_FILE))?;
+    }
+    let dir = from.join(CARRY_DIR);
+    if let Ok(entries) = fs::read_dir(&dir) {
+        let out = to.join(CARRY_DIR);
+        fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        for e in entries.flatten() {
+            let p = e.path();
+            if e.file_type().is_ok_and(|t| t.is_file()) {
+                copy(&p, &out.join(e.file_name()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
+    let o = Command::new(cmd)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{cmd}: {e}"))?;
+    if o.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{cmd} failed: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ))
+    }
+}
+
+fn mounted(at: &str) -> bool {
+    fs::read_to_string("/proc/self/mountinfo")
+        .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
+}
+
+/// This process has its own mount namespace (never the machine's): binding
+/// the installed disk's state over `/var/lib/alp` must not hide the stick's
+/// state from alpd. Fail closed when it cannot be read.
+fn private_mounts() -> bool {
+    match (
+        fs::read_link("/proc/self/ns/mnt"),
+        fs::read_link("/proc/1/ns/mnt"),
+    ) {
+        (Ok(me), Ok(init)) => me != init,
+        _ => false,
+    }
+}
+
+/// Mount the installed disk's state over [`STATE_DIR`] (after copying the
+/// carried files when `carry`). Checks the disk first.
+fn enter(disk: &str, carry: bool) -> Result<(), Failed> {
+    if !private_mounts() {
+        return Err(not_ready(
+            "the helper must run in its own mount namespace (unshare --mount)",
+        ));
+    }
+    let ok_name = !disk.is_empty()
+        && disk.len() <= 32
+        && disk
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if !ok_name {
+        return Err(not_ready("that is not a disk name"));
+    }
+    match DISK.get() {
+        Some(d) if d != disk => {
+            return Err(not_ready("another installed disk was named already"));
+        }
+        Some(_) => {}
+        None => {
+            let _ = DISK.set(disk.to_string());
+        }
+    }
+    let _ = run("udevadm", &["settle", "--timeout=30"]);
+    let report = inspect::inspect(&inspect::Roots::system());
+    if report
+        .disks
+        .iter()
+        .any(|d| d.id.0 == disk && d.is_system_disk)
+    {
+        return Err(not_ready("that is the disk ALP-OS is running from"));
+    }
+    let d =
+        system_disk(&report.disks).ok_or_else(|| not_ready("the installed disk was not found"))?;
+    let part = |label: &str| {
+        d.partitions
+            .iter()
+            .find(|p| p.label == label && !p.name.is_empty())
+            .map(|p| p.name.clone())
+    };
+    let state =
+        part(STATE_LABEL).ok_or_else(|| not_ready("the installed disk has no alp-state"))?;
+    part(INDEX_LABEL).ok_or_else(|| not_ready("the installed disk has no alp-index"))?;
+    fs::create_dir_all(TARGET_STATE).map_err(|e| failed(e.to_string()))?;
+    run(
+        "mount",
+        &[
+            "-t",
+            "ext4",
+            "-o",
+            "nosuid,nodev,noexec",
+            &format!("/dev/{state}"),
+            TARGET_STATE,
+        ],
+    )
+    .map_err(failed)?;
+    if carry {
+        carry_over(Path::new(STATE_DIR), Path::new(TARGET_STATE))
+            .map_err(|e| failed(format!("carrying the settings over: {e}")))?;
+    }
+    run("mount", &["--bind", TARGET_STATE, STATE_DIR]).map_err(failed)?;
+    Ok(())
+}
+
+/// Close everything this run opened, the archive views first, then any
+/// LUKS mapping of ours (also one a failed step left). Best effort on every
+/// step; the first error is returned. alpd runs the helper only while the
+/// stick itself has no index or pool (setup not done on the stick).
+fn leave() -> Result<(), String> {
+    let mut first: Option<String> = None;
+    let mut note = |r: Result<(), String>| {
+        if let Err(e) = r
+            && first.is_none()
+        {
+            first = Some(e);
+        }
+    };
+    for at in [
+        crate::immich::DATA,
+        FILES_MNT,
+        crate::pool::TOP_MNT,
+        crate::index::MNT,
+        STATE_DIR,
+        TARGET_STATE,
+    ] {
+        if mounted(at) {
+            note(run("umount", &[at]));
+        }
+    }
+    for m in leftover_mappers(&mapper_names()) {
+        note(run("cryptsetup", &["close", &m]));
+    }
+    let _ = Command::new("sync").status();
+    first.map_or(Ok(()), Err)
+}
+
+fn mapper_names() -> Vec<String> {
+    fs::read_dir("/dev/mapper")
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `prepare`: the index (with the password, or plain), the TPM slot, the
+/// pool from the seed, the pool record; with `secret` also the recovery
+/// code's pending key slot (confirmed later with [`commit`]).
+pub fn prepare(
+    disk: &str,
+    protection: Protection,
+    password: &str,
+    secret: Option<&str>,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), Failed> {
+    match (protection, password.is_empty(), secret.is_some()) {
+        (Protection::None, false, _) => return Err(not_ready("no password goes with none")),
+        (Protection::Password | Protection::Console, true, _) => {
+            return Err(not_ready("this protection needs the password"));
+        }
+        (Protection::Console | Protection::None, _, true) => {
+            return Err(not_ready("open files get no recovery code"));
+        }
+        _ => {}
+    }
+    say("Checking the installed disk…");
+    enter(disk, true)?;
+    let r = prepare_inside(protection, password, secret, say);
+    let closed = leave();
+    r?;
+    closed.map_err(|e| failed(format!("closing the installed disk: {e}")))
+}
+
+fn prepare_inside(
+    protection: Protection,
+    password: &str,
+    secret: Option<&str>,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), Failed> {
+    let seed_text = fs::read_to_string(crate::pool::SEED).ok();
+    seed_ready(
+        seed_text.as_deref(),
+        crate::pool::record().is_some(),
+        crate::index::configured().is_some(),
+    )?;
+    let index_failed = |e: crate::fail::Fail| failed(format!("the index: {}", e.message));
+    match protection {
+        Protection::Password => crate::index::setup(password, say).map_err(index_failed)?,
+        Protection::Console => {
+            crate::index::setup_plain(Some(password), say).map_err(index_failed)?
+        }
+        Protection::None => crate::index::setup_plain(None, say).map_err(index_failed)?,
+    }
+    if protection != Protection::None {
+        crate::admin::set_password(password)
+            .map_err(|e| failed(format!("the maintenance login: {e}")))?;
+    }
+    crate::pool::create(say).map_err(|e| Failed {
+        code: if e.code == "ALP-INST-005" {
+            "ALP-INST-005"
+        } else {
+            CODE_FAILED
+        },
+        detail: format!("the archive: {}", e.detail),
+    })?;
+    if let Some(s) = secret {
+        say("Adding your recovery code…");
+        crate::pool::recovery_bind(s).map_err(|e| failed(format!("the recovery code: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Open the installed index with the password (encrypted level only).
+fn open_index(password: &str) -> Result<(), Failed> {
+    crate::index::unlock(password).map_err(|e| failed(format!("the index: {}", e.message)))
+}
+
+/// `bind`: a new recovery code's pending key slot (after a [`cancel`]).
+pub fn bind(disk: &str, password: &str, secret: &str) -> Result<(), Failed> {
+    enter(disk, false)?;
+    let r = open_index(password).and_then(|()| {
+        crate::pool::open().map_err(|e| failed(format!("the archive: {e}")))?;
+        crate::pool::recovery_bind(secret).map_err(|e| failed(format!("the recovery code: {e}")))
+    });
+    let closed = leave();
+    r?;
+    closed.map_err(failed)
+}
+
+/// `commit`: the words were typed back; the pending code stays.
+pub fn commit(disk: &str, password: &str) -> Result<(), Failed> {
+    enter(disk, false)?;
+    let r = open_index(password).and_then(|()| {
+        crate::pool::recovery_commit().map_err(|e| failed(format!("the recovery code: {e}")))
+    });
+    let closed = leave();
+    r?;
+    closed.map_err(failed)
+}
+
+/// `cancel`: forget a code that was not confirmed.
+pub fn cancel(disk: &str, password: &str) -> Result<(), Failed> {
+    enter(disk, false)?;
+    let r = open_index(password).map(|()| crate::pool::recovery_cancel());
+    let closed = leave();
+    r?;
+    closed.map_err(failed)
+}
+
+/// LUKS mappings a run may have left (a crash in the middle).
+fn leftover_mappers(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|n| n.as_str() == "alp-index" || n.starts_with("alp-pool-"))
+        .cloned()
+        .collect()
+}
+
+/// `finish`: before the restart, close any mapping a cut-off run left.
+/// alpd calls it only when the stick itself has no index or pool open.
+pub fn finish() -> Result<(), Failed> {
+    for m in leftover_mappers(&mapper_names()) {
+        run("cryptsetup", &["close", &m]).map_err(failed)?;
+    }
+    if mounted(FILES_MNT) {
+        return Err(failed("an archive is still open"));
+    }
+    Ok(())
+}
+
+fn read_stdin() -> Zeroizing<String> {
+    let mut s = Zeroizing::new(String::new());
+    let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut s);
+    s
+}
+
+/// `alpctl live target prepare <disk> <password|console|none> | bind <disk>
+/// | commit <disk> | cancel <disk> | finish`. Prints `PROGRESS <text>`
+/// lines and `RESULT ok` or `RESULT <code>` (the detail on stderr).
+pub fn cli(args: &[&str]) -> i32 {
+    let mut say = |m: &str| println!("PROGRESS {m}");
+    let r = match args {
+        ["prepare", disk, level] => match Protection::parse(level) {
+            Some(p) => {
+                let input = read_stdin();
+                let (pw, secret) = split_secrets(&input);
+                prepare(
+                    disk,
+                    p,
+                    &pw,
+                    secret.as_deref().map(String::as_str),
+                    &mut say,
+                )
+            }
+            None => Err(not_ready("unknown protection")),
+        },
+        ["bind", disk] => {
+            let input = read_stdin();
+            match split_secrets(&input) {
+                (pw, Some(secret)) => bind(disk, &pw, &secret),
+                _ => Err(not_ready("bind needs the password and the code")),
+            }
+        }
+        ["commit", disk] => commit(disk, &split_secrets(&read_stdin()).0),
+        ["cancel", disk] => cancel(disk, &split_secrets(&read_stdin()).0),
+        ["finish"] => finish(),
+        _ => {
+            eprintln!(
+                "usage: alpctl live target prepare <disk> <password|console|none> | bind <disk> | commit <disk> | cancel <disk> | finish"
+            );
+            return 2;
+        }
+    };
+    match r {
+        Ok(()) => {
+            println!("RESULT ok");
+            0
+        }
+        Err(f) => {
+            eprintln!("{}: {}", f.code, f.detail);
+            println!("RESULT {}", f.code);
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alp_hw::{DiskId, DiskTransport, PartitionInfo};
+
+    fn disk(name: &str, system: bool) -> DiskInfo {
+        DiskInfo {
+            id: DiskId(name.into()),
+            model: String::new(),
+            serial: None,
+            size_bytes: 1 << 36,
+            transport: DiskTransport::Virtio,
+            rotational: false,
+            removable: false,
+            is_system_disk: system,
+            partitions: vec![PartitionInfo {
+                name: format!("{name}6"),
+                partition_uuid: "u".into(),
+                type_uuid: "t".into(),
+                label: STATE_LABEL.into(),
+                size_bytes: 1 << 31,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_installed_disk_stands_in_for_the_system_disk_never_the_stick() {
+        let disks = vec![disk("sda", true), disk("vdb", false)];
+        // Not in the helper: the disk ALP-OS runs from.
+        assert_eq!(pick_system(&disks, None).unwrap().id.0, "sda");
+        // In the helper: only the named installed disk.
+        assert_eq!(pick_system(&disks, Some("vdb")).unwrap().id.0, "vdb");
+        // Naming the running stick finds nothing (fail closed).
+        assert!(pick_system(&disks, Some("sda")).is_none());
+        assert!(pick_system(&disks, Some("vdc")).is_none());
+    }
+
+    #[test]
+    fn secrets_come_one_per_line() {
+        let (pw, s) = split_secrets("pass word\nsecret-x\n");
+        assert_eq!(pw.as_str(), "pass word");
+        assert_eq!(s.as_deref().map(String::as_str), Some("secret-x"));
+        let (pw, s) = split_secrets("");
+        assert!(pw.is_empty() && s.is_none());
+        let (pw, s) = split_secrets("pw\n\n");
+        assert_eq!(pw.as_str(), "pw");
+        assert!(s.is_none());
+    }
+
+    fn members_seed() -> String {
+        "format_version = 1\ninstaller_version = \"0.2.88\"\nprofile = \"generic-x86_64\"\n\
+         protection_tier = \"standard\"\ndata_profile = \"dup\"\nmetadata_profile = \"dup\"\n\
+         usable_bytes = 1000\nprotection = \"bit-rot-only\"\nconfirmed_at = \"2026-12-05T09:30:00Z\"\n\
+         plan_digest = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\n\
+         [[members]]\nby_id = \"virtio-ALPDATA02\"\nserial = \"ALPDATA02\"\nsize_bytes = 1000\n\
+         partition_uuid = \"1b4e28ba-2fa1-11d2-883f-0016d3cca427\"\n"
+            .into()
+    }
+
+    #[test]
+    fn only_a_fresh_install_with_disks_is_prepared() {
+        let s = members_seed();
+        assert!(seed_ready(Some(&s), false, false).is_ok());
+        for (seed, record, index) in [
+            (Some(s.as_str()), true, false),
+            (Some(s.as_str()), false, true),
+            (None, false, false),
+        ] {
+            assert_eq!(
+                seed_ready(seed, record, index).unwrap_err().code,
+                CODE_NOT_READY
+            );
+        }
+        let choose = "format_version = 1\ninstaller_version = \"0.2.87\"\nprofile = \"generic-x86_64\"\n\
+                      protection_tier = \"standard\"\narchive = \"choose\"\nconfirmed_at = \"2026-12-01T09:30:00Z\"\n";
+        assert_eq!(
+            seed_ready(Some(choose), false, false).unwrap_err().code,
+            CODE_NOT_READY
+        );
+        let reopen = format!("reopen = true\n{s}");
+        assert_eq!(
+            seed_ready(Some(&reopen), false, false).unwrap_err().code,
+            CODE_NOT_READY
+        );
+    }
+
+    #[test]
+    fn the_secrets_match_the_protection() {
+        let mut say = |_: &str| {};
+        // Refused before anything is touched (no namespace needed).
+        for (p, pw, secret) in [
+            (Protection::None, "pw", None),
+            (Protection::Password, "", None),
+            (Protection::Console, "", None),
+            (Protection::Console, "pw", Some("s")),
+            (Protection::None, "", Some("s")),
+        ] {
+            let e = prepare("vdb", p, pw, secret, &mut say).unwrap_err();
+            assert_eq!(e.code, CODE_NOT_READY, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn settings_and_wifi_are_carried_over_private() {
+        let base = std::env::temp_dir().join(format!("alp-carry-{}", std::process::id()));
+        let (from, to) = (base.join("from"), base.join("to"));
+        fs::create_dir_all(from.join("live")).unwrap();
+        fs::create_dir_all(from.join("iwd/sub")).unwrap();
+        fs::write(from.join("live/prefs.json"), "{\"time_zone\":\"UTC\"}").unwrap();
+        fs::write(from.join("iwd/Home.psk"), "[Security]\n").unwrap();
+        fs::write(from.join("live/admin.pwd"), "not carried").unwrap();
+        carry_over(&from, &to).unwrap();
+        assert_eq!(
+            fs::read_to_string(to.join("live/prefs.json")).unwrap(),
+            "{\"time_zone\":\"UTC\"}"
+        );
+        let psk = to.join("iwd/Home.psk");
+        assert_eq!(
+            fs::metadata(&psk).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!to.join("live/admin.pwd").exists());
+        assert!(!to.join("iwd/sub").exists());
+        // Nothing to carry is fine.
+        carry_over(&base.join("none"), &base.join("to2")).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_our_mappings_are_closed() {
+        let names = ["alp-index", "alp-pool-0", "alp-pool-1", "other", "control"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            leftover_mappers(&names),
+            ["alp-index", "alp-pool-0", "alp-pool-1"]
+        );
+    }
+
+    #[test]
+    fn the_helper_refuses_outside_its_own_mount_namespace() {
+        // The test runner shares the machine's namespace (or cannot read
+        // /proc/1): either way enter refuses before mounting anything.
+        if !private_mounts() {
+            assert_eq!(enter("vdb", false).unwrap_err().code, CODE_NOT_READY);
+        }
+    }
+}
