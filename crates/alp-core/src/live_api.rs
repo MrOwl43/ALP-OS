@@ -396,6 +396,28 @@ fn setup_or_open(require_index: bool, lock_state: &str) -> Result<(), Fail> {
     }
 }
 
+/// Setup v3's install-target calls (live_target.rs): the helper they run
+/// closes every alp-index / alp-pool-* mapping on the machine.
+const INSTALL_TARGET: [&str; 4] = [
+    "install/prepare",
+    "install/words",
+    "install/words/commit",
+    "install/finish",
+];
+
+/// [`INSTALL_TARGET`]'s rule, pure: with an index, only while the stick is
+/// still in setup (no password, no index or pool of its own).
+fn stick_in_setup(require_index: bool, lock_state: &str) -> Result<(), Fail> {
+    if !require_index || lock_state == "setup" {
+        Ok(())
+    } else {
+        Err(Fail::new(
+            "install.stick_set_up",
+            "This stick is set up to keep running. Restart from a fresh ALP-OS stick to install.",
+        ))
+    }
+}
+
 fn locked() -> Fail {
     Fail::new(
         "locked",
@@ -1082,12 +1104,6 @@ impl Live {
     /// no password (its index would use the same names).
     fn install_prepare(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        if self.require_index && index::lock_state() != "setup" {
-            return Err(Fail::new(
-                "install.stick_set_up",
-                "This stick is set up to keep running. Restart from a fresh ALP-OS stick to install.",
-            ));
-        }
         let disk = live_install::installed_disk()
             .ok_or_else(|| Fail::new("install.not_ready", "Install ALP-OS on a disk first."))?;
         let protection = match b.get("protection").and_then(Value::as_str) {
@@ -1131,6 +1147,18 @@ impl Live {
             202,
             &json!({"install": live_install::state_json()}),
         ))
+    }
+
+    /// One of [`INSTALL_TARGET`], after [`Self::need_stick_setup`].
+    fn install_target(&self, path: &str, req: &Request) -> Result<Response, Fail> {
+        match path {
+            "install/prepare" => self.install_prepare(req),
+            "install/words" => body(req).and_then(|_| install_words()),
+            "install/words/commit" => self.install_words_commit(req),
+            _ => body(req)
+                .and_then(|_| live_target::finish())
+                .map(|()| Response::json(200, &json!({}))),
+        }
     }
 
     /// `POST install/words/commit {words: {"<position>": "<word>", …}}`:
@@ -1658,6 +1686,16 @@ impl Live {
     /// Same rule as `console_open`: in "setup" there is nothing to sign in
     /// with yet; the installer checks the disks again before writing. The
     /// Where page's read-only list (`archive/candidates`) uses it too.
+    /// Every [`INSTALL_TARGET`] call: [`stick_in_setup`] for this stick.
+    fn need_stick_setup(&self) -> Result<(), Fail> {
+        let state = if self.require_index {
+            index::lock_state()
+        } else {
+            "setup"
+        };
+        stick_in_setup(self.require_index, state)
+    }
+
     fn need_install(&self) -> Result<(), Fail> {
         let state = if self.require_index {
             index::lock_state()
@@ -1952,19 +1990,11 @@ impl Live {
                 .map(|v| Response::json(202, &json!({"install": v}))),
             // Setup v3 (ADR 0034): the installed disks' archive, prepared
             // from the stick before the restart (live_target.rs).
-            "install/prepare" if post => self.need_install().and_then(|()| self.install_prepare(req)),
-            "install/words" if post => self
-                .need_install()
-                .and_then(|()| body(req))
-                .and_then(|_| install_words()),
-            "install/words/commit" if post => self
-                .need_install()
-                .and_then(|()| self.install_words_commit(req)),
-            "install/finish" if post => self
-                .need_install()
-                .and_then(|()| body(req))
-                .and_then(|_| live_target::finish())
-                .map(|()| Response::json(200, &json!({}))),
+            // Every one of them only while this stick is still in setup
+            // (INSTALL_TARGET, review blocker 2).
+            p if post && INSTALL_TARGET.contains(&p) => self
+                .need_stick_setup()
+                .and_then(|()| self.install_target(p, req)),
             // Stage F Files (feature media_files): read only (live_media.rs).
             "media/open" if post => body(req).and_then(|b| live_media::open(&b)),
             "media/list" if post => body(req).and_then(|b| live_media::list(&b)),
@@ -5066,6 +5096,33 @@ mod tests {
         assert_eq!(setup_or_open(true, "locked").unwrap_err().key, "locked");
         assert!(
             setup_or_open(false, "locked").is_ok(),
+            "no index: tests and dev"
+        );
+    }
+
+    /// Setup v3: the helper closes every alp-index / alp-pool-* mapping,
+    /// so every install-target call needs the stick still in setup (no
+    /// password of its own); locked or open is refused (review blocker 2).
+    #[test]
+    fn install_target_calls_only_while_the_stick_is_in_setup() {
+        for path in [
+            "install/prepare",
+            "install/words",
+            "install/words/commit",
+            "install/finish",
+        ] {
+            assert!(INSTALL_TARGET.contains(&path), "{path}");
+        }
+        assert!(stick_in_setup(true, "setup").is_ok());
+        for st in ["locked", "open"] {
+            assert_eq!(
+                stick_in_setup(true, st).unwrap_err().key,
+                "install.stick_set_up",
+                "{st}"
+            );
+        }
+        assert!(
+            stick_in_setup(false, "open").is_ok(),
             "no index: tests and dev"
         );
     }

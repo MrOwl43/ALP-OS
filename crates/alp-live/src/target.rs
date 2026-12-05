@@ -238,6 +238,31 @@ fn private_mounts() -> bool {
     }
 }
 
+/// The stick itself has no index, no pool record and no open archive: only
+/// then may the helper close every `alp-index` / `alp-pool-*` mapping
+/// (review blocker 2; alpd also checks the stick is still in setup).
+fn stick_clear(has_index: bool, has_record: bool, archive_open: bool) -> Result<(), Failed> {
+    if has_index || has_record || archive_open {
+        return Err(not_ready(
+            "this stick has its own password or archive; install from a fresh stick",
+        ));
+    }
+    Ok(())
+}
+
+/// [`stick_clear`] for the running stick. Called before the installed
+/// disk's state is bound over [`STATE_DIR`], so it reads the stick's own.
+fn check_stick() -> Result<(), Failed> {
+    if mounted(STATE_DIR) && mounted(TARGET_STATE) {
+        return Err(not_ready("the installed disk's state is mounted already"));
+    }
+    stick_clear(
+        crate::index::configured().is_some(),
+        crate::pool::record().is_some(),
+        mounted(FILES_MNT),
+    )
+}
+
 /// Mount the installed disk's state over [`STATE_DIR`] (after copying the
 /// carried files when `carry`). Checks the disk first.
 fn enter(disk: &str, carry: bool) -> Result<(), Failed> {
@@ -254,6 +279,7 @@ fn enter(disk: &str, carry: bool) -> Result<(), Failed> {
     if !ok_name {
         return Err(not_ready("that is not a disk name"));
     }
+    check_stick()?;
     match DISK.get() {
         Some(d) if d != disk => {
             return Err(not_ready("another installed disk was named already"));
@@ -306,8 +332,9 @@ fn enter(disk: &str, carry: bool) -> Result<(), Failed> {
 
 /// Close everything this run opened, the archive views first, then any
 /// LUKS mapping of ours (also one a failed step left). Best effort on every
-/// step; the first error is returned. alpd runs the helper only while the
-/// stick itself has no index or pool (setup not done on the stick).
+/// step; the first error is returned. Only after [`check_stick`] (the stick
+/// itself has no index or pool), and alpd runs the helper only while the
+/// stick is still in setup.
 fn leave() -> Result<(), String> {
     let mut first: Option<String> = None;
     let mut note = |r: Result<(), String>| {
@@ -462,6 +489,12 @@ fn leftover_mappers(names: &[String]) -> Vec<String> {
 /// `finish`: before the restart, close any mapping a cut-off run left.
 /// alpd calls it only when the stick itself has no index or pool open.
 pub fn finish() -> Result<(), Failed> {
+    if !private_mounts() {
+        return Err(not_ready(
+            "the helper must run in its own mount namespace (unshare --mount)",
+        ));
+    }
+    check_stick()?;
     for m in leftover_mappers(&mapper_names()) {
         run("cryptsetup", &["close", &m]).map_err(failed)?;
     }
@@ -653,6 +686,20 @@ mod tests {
         // Nothing to carry is fine.
         carry_over(&base.join("none"), &base.join("to2")).unwrap();
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn never_while_the_stick_has_its_own_archive_or_password() {
+        // The helper closes every alp-index / alp-pool-* mapping: only
+        // while the stick itself has no index, no pool and no open archive.
+        assert!(stick_clear(false, false, false).is_ok());
+        for (i, r, o) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert_eq!(stick_clear(i, r, o).unwrap_err().code, CODE_NOT_READY);
+        }
     }
 
     #[test]
