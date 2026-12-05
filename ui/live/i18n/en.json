@@ -103,6 +103,7 @@
  "pair.approve.slide": "Slide to approve",
  "pair.approve.no": "Not my phone: refuse",
  "pair.dev.paired": "Paired with the ALPArchive app",
+ "pair.dev.paired.at": "Paired with the ALPArchive app on {when}",
  "pair.strict": "Only paired phones",
  "pair.strict.d": "Only phones you approved on this screen can back up. Recommended.",
  "confirm.strictoff": "Let phones without the ALPArchive app in again",
