@@ -24,6 +24,7 @@ check:
     python3 -I tests/ui/check-i18n.py
     tests/contracts/check-install-layout.sh
     tests/contracts/check-update-version.sh
+    tests/ci/check-refcell-if-let.sh
     tests/e2e/t-e2e-01.sh --self-test
     tests/ci/check-snapshot-epoch.sh image/mkosi.conf
     tests/ci/check-network.sh
