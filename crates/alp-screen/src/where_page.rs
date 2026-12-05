@@ -67,6 +67,9 @@ pub enum Pick {
 /// form: a pick, or `None` for Back (to the password page).
 pub type PickHook = Box<dyn Fn(Option<Pick>)>;
 
+/// Told whether the answer picked before the password was applied.
+pub type AppliedHook = Box<dyn Fn(bool)>;
+
 pub enum WhereMsg {
     Places(Result<Value, ApiError>),
     Created(Result<Value, ApiError>),
@@ -82,7 +85,9 @@ pub struct WhereUi {
     /// Usable rows and their radio buttons, by partition UUID.
     picks: RefCell<Vec<(String, gtk4::CheckButton)>>,
     places: RefCell<Vec<Place>>,
-    sig: RefCell<String>,
+    /// The list last drawn; `None` until one is drawn on this visit (an
+    /// empty list must still replace "Looking…" or an error).
+    sig: RefCell<Option<String>>,
     looking: style::Note,
     plain_note: style::Note,
     confirm: style::Note,
@@ -112,6 +117,12 @@ pub struct WhereUi {
     pre: Cell<bool>,
     /// Gets the answer in that form (wired in main.rs).
     pub on_pick: RefCell<Option<PickHook>>,
+    /// The answer picked before the password is being applied
+    /// ([`Self::create_picked`], [`Self::skip_picked`]).
+    applying: Cell<bool>,
+    /// Told whether that worked (wired in main.rs to setup.rs, which
+    /// shows "please wait" until then).
+    pub on_applied: RefCell<Option<AppliedHook>>,
     /// Back to Settings (opened from there).
     pub on_done: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -212,7 +223,7 @@ impl WhereUi {
             list,
             picks: RefCell::new(Vec::new()),
             places: RefCell::new(Vec::new()),
-            sig: RefCell::new(String::new()),
+            sig: RefCell::new(None),
             looking,
             plain_note,
             confirm,
@@ -230,6 +241,8 @@ impl WhereUi {
             open_pool: RefCell::new(None),
             pre: Cell::new(false),
             on_pick: RefCell::new(None),
+            applying: Cell::new(false),
+            on_applied: RefCell::new(None),
             on_done: RefCell::new(None),
         });
         {
@@ -272,6 +285,9 @@ impl WhereUi {
             let u = ui.clone();
             refresh.connect_clicked(move |_| {
                 if !u.busy.get() {
+                    // Drawn again even when nothing changed, so a press
+                    // always shows the latest answer.
+                    u.sig.borrow_mut().take();
                     u.scan();
                 }
             });
@@ -352,14 +368,21 @@ impl WhereUi {
     }
 
     /// After the password was sent: makes the folder picked before it.
+    /// With encryption chosen (the password kept for it) the folder is
+    /// encrypted; the state read before the password does not say so yet.
     pub fn create_picked(&self, partuuid: &str) {
         self.set_pre(false);
+        if self.setup_pw.borrow().is_some() {
+            self.set_locked(true);
+        }
+        self.applying.set(true);
         self.make_on(partuuid.to_string());
     }
 
     /// After the password was sent: "Later" picked before it.
     pub fn skip_picked(&self) {
         self.set_pre(false);
+        self.applying.set(true);
         self.later.set_sensitive(false);
         let skipped = place::skip_where(&self.skipped.borrow());
         self.call(move |c| {
@@ -410,7 +433,7 @@ impl WhereUi {
         self.later.set_sensitive(true);
         self.back
             .set_visible(self.standalone.get() || self.pre.get());
-        self.sig.borrow_mut().clear();
+        self.sig.borrow_mut().take();
         self.stack.set_visible_child_name(PAGE);
         self.scan();
     }
@@ -506,10 +529,10 @@ impl WhereUi {
 
     fn show_places(self: &Rc<Self>, places: Vec<Place>) {
         let sig = place::signature(&places);
-        if *self.sig.borrow() == sig {
+        if self.sig.borrow().as_deref() == Some(sig.as_str()) {
             return;
         }
-        *self.sig.borrow_mut() = sig;
+        *self.sig.borrow_mut() = Some(sig);
         let was = self.picked().map(|p| p.partuuid);
         while let Some(r) = self.list.first_child() {
             self.list.remove(&r);
@@ -603,6 +626,15 @@ impl WhereUi {
         self.explain();
     }
 
+    /// Tells setup.rs how the answer picked before the password went.
+    fn applied(&self, ok: bool) {
+        if self.applying.replace(false)
+            && let Some(f) = self.on_applied.borrow().as_ref()
+        {
+            f(ok);
+        }
+    }
+
     pub fn handle(self: &Rc<Self>, m: WhereMsg) {
         let err = |e: &ApiError| {
             if e.message.is_empty() {
@@ -615,7 +647,7 @@ impl WhereUi {
             WhereMsg::Places(Ok(v)) => self.show_places(place::list(&v)),
             WhereMsg::Places(Err(e)) => {
                 // archive.busy: it is being made; the state shows it.
-                if e.key != "archive.busy" && self.sig.borrow().is_empty() {
+                if e.key != "archive.busy" && self.sig.borrow().is_none() {
                     self.looking.say("bad", &err(&e));
                 }
             }
@@ -626,6 +658,7 @@ impl WhereUi {
                     // the disk row says it is being made.
                     Ok(_) => {
                         self.note.set("");
+                        self.applied(true);
                         if self.standalone.get() {
                             self.leave();
                         }
@@ -633,11 +666,13 @@ impl WhereUi {
                     Err(e) => {
                         self.note.say("bad", &err(&e));
                         self.explain();
+                        self.applied(false);
                     }
                 }
             }
             WhereMsg::Skipped(r) => {
                 self.later.set_sensitive(true);
+                self.applied(r.is_ok());
                 if let Err(e) = r {
                     self.note.say("bad", &err(&e));
                 }

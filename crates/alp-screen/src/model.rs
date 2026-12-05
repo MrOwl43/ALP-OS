@@ -554,7 +554,79 @@ pub mod setup {
         {
             return Some(Step::Recovery);
         }
+        // Phones connect to the photo service, which starts only once the
+        // archive is open (laptop report 0.2.88: after "Later" the phone
+        // step showed a code no phone could use). No archive yet: setup
+        // waits on the home screen, and comes back to the phone step once
+        // an archive is made from Settings.
+        if !phones_can_connect(w) {
+            return None;
+        }
         Some(Step::Phone)
+    }
+
+    /// The archive is open, so the photo service a phone talks to runs
+    /// (alpd refuses `pair/open` otherwise, `pair.no_archive`).
+    pub fn phones_can_connect(w: &Value) -> bool {
+        w["archive"]["state"].as_str() == Some("open")
+    }
+
+    /// The page the password step shows (owner's 0.2.87 order: password,
+    /// then the photos' disk on the stick, then encrypt or keep open; the
+    /// password is sent last). alpd says `Password` until it is saved, so
+    /// this comes from what was answered on the screen, never from a
+    /// state read alone (laptop report 0.2.88: an empty password form came
+    /// back while the password was being saved, then setup moved on by
+    /// itself).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PwPage {
+        /// Type the password (twice).
+        Password,
+        /// Where the photos are kept (the Where page, before-password form).
+        Where,
+        /// Encrypt the photos, or keep them open.
+        Protect,
+        /// The password is being saved, or its disk answer applied: a
+        /// "please wait" line, no form.
+        Saving,
+    }
+
+    /// What the screen holds for [`password_page`].
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct PwAnswers {
+        /// The password was typed and checked, not sent yet.
+        pub held: bool,
+        /// `password/setup` is out, or it was accepted and the disk answer
+        /// is still being applied.
+        pub saving: bool,
+        /// The disk question is part of this setup (running from the stick).
+        pub place: bool,
+        /// The disk question was answered (a disk, the whole disk, or Later).
+        pub chosen: bool,
+        /// Encrypt or keep open was answered.
+        pub encrypt: bool,
+    }
+
+    pub fn password_page(a: PwAnswers) -> PwPage {
+        if a.saving {
+            PwPage::Saving
+        } else if !a.held {
+            PwPage::Password
+        } else if a.place && !a.chosen {
+            PwPage::Where
+        } else {
+            // All answered but not sent cannot happen (the last answer
+            // sends it); the question again is the safe page.
+            PwPage::Protect
+        }
+    }
+
+    /// While the password is saved ([`PwAnswers::saving`]), a state read
+    /// that still says `Password` (not saved yet) or `Where` (saved, the
+    /// disk answer not applied yet) keeps the "please wait" page: the
+    /// answers given stay, nothing is asked twice.
+    pub fn saving_holds(step: &Step) -> bool {
+        matches!(step, Step::Password | Step::Where { .. })
     }
 
     /// The three word positions `recovery/create` asks to type back.
@@ -1448,10 +1520,11 @@ mod tests {
             step(&at("none", "none", none.clone(), json!([]))),
             where_(None, &[])
         );
-        // Put off with "Later": the phone step.
+        // Put off with "Later": no archive, so no phone step either (a
+        // phone could not connect); setup waits on the home screen.
         assert_eq!(
             step(&at("none", "none", none.clone(), json!(["where"]))),
-            Some(Step::Phone)
+            None
         );
         // Installed system (not on the stick): never the where page.
         let mut w = at("none", "none", none.clone(), json!([]));
@@ -1510,6 +1583,73 @@ mod tests {
             "archive": {"encrypted": true}})));
         assert!(!locked_files(&json!({"lock": {"protection": "password"},
             "archive": {"encrypted": false}})));
+    }
+
+    /// Laptop report 0.2.88 (stick, first start): password, disk step,
+    /// "Later", encrypt. The password is asked once, the answers survive
+    /// every state read while it is saved, and nothing moves on by itself
+    /// before it is saved.
+    #[test]
+    fn the_password_is_asked_once_and_setup_waits_for_it() {
+        use super::setup::{PwAnswers, PwPage, Step, password_page, saving_holds, step_with};
+        let stick = PwAnswers {
+            place: true,
+            ..PwAnswers::default()
+        };
+        // Nothing typed yet: the password form.
+        assert_eq!(password_page(stick), PwPage::Password);
+        // Typed: the disk question, then encrypt or keep open.
+        let typed = PwAnswers {
+            held: true,
+            ..stick
+        };
+        assert_eq!(password_page(typed), PwPage::Where);
+        let later = PwAnswers {
+            chosen: true,
+            ..typed
+        };
+        assert_eq!(password_page(later), PwPage::Protect);
+        // Answered: the password is being saved. "Please wait", never the
+        // empty password form again (the typed password is no longer
+        // held: it went out with the call).
+        let saving = PwAnswers {
+            held: false,
+            saving: true,
+            encrypt: true,
+            ..later
+        };
+        assert_eq!(password_page(saving), PwPage::Saving);
+        // An installed system has no disk question.
+        let installed = PwAnswers {
+            held: true,
+            ..PwAnswers::default()
+        };
+        assert_eq!(password_page(installed), PwPage::Protect);
+        // While it is saved, alpd still says Password (not saved yet) or
+        // Where (saved, "Later" not sent yet): the wait page holds.
+        let w = json!({"setup": {"place": "choose"}, "lock": {"state": "setup"},
+            "hardware": {"on_stick": true}, "pool": "none",
+            "console": {"state": "open"}, "archive": {"state": "none", "job": null}});
+        let s = step_with(&w, true).unwrap();
+        assert_eq!(s, Step::Password);
+        assert!(saving_holds(&s));
+        assert!(saving_holds(&Step::Where {
+            failed: None,
+            skipped: vec![],
+            locked: true
+        }));
+        // Once alpd moves on, the wait ends.
+        assert!(!saving_holds(&Step::Phone));
+        assert!(!saving_holds(&Step::Recovery));
+        // No password saved yet: always the password step, whatever else
+        // the state says (no jump to the phone step while idle).
+        for skipped in [json!([]), json!(["where", "recovery"])] {
+            let mut w = w.clone();
+            w["setup"]["place"] = "done".into();
+            w["setup"]["skipped"] = skipped;
+            assert_eq!(step_with(&w, false), Some(Step::Password));
+            assert_eq!(step_with(&w, true), Some(Step::Password));
+        }
     }
 
     #[test]
