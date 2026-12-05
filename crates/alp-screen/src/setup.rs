@@ -206,6 +206,23 @@ pub struct SetupUi {
     /// After the password is set: makes the picked place (main.rs).
     pub after_password: RefCell<Option<crate::where_page::PickHook>>,
     protect_yes: gtk4::CheckButton,
+    protect_no: gtk4::CheckButton,
+    /// "Encryption needs a system password" (no password chosen).
+    protect_reason: style::Note,
+    /// Encrypting: the system password typed again.
+    protect_pw: gtk4::PasswordEntry,
+    protect_pw_box: gtk4::Box,
+    protect_note: style::Note,
+    /// The encrypt answer counts only at the slide's end.
+    protect_slide: gtk4::Scale,
+    /// The password fields (hidden while "already set" shows).
+    pw_form: gtk4::Box,
+    /// "System password already set" (or none chosen) and Change.
+    pw_set_box: gtk4::Box,
+    pw_set_label: style::Note,
+    /// "Continue without a password?" with its slide.
+    pw_none_box: gtk4::Box,
+    pw_none_slide: gtk4::Scale,
     protect_warn: gtk4::Box,
     protect_form: gtk4::Box,
     protect_go: gtk4::Button,
@@ -607,6 +624,71 @@ impl SetupUi {
             pw1.connect_changed(move |_| c());
             pw2.connect_changed(move |_| check());
         }
+        // Setup v3 (owner 2026-12-05): the fields in one box, so that
+        // coming back shows "System password already set" instead, and
+        // "Continue without a password" behind a confirm with a slide.
+        let pw_form = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .build();
+        pw_form.append(&style::field(&t.t("pw.label"), &pw1));
+        pw_form.append(&style::field(&t.t("pw.again"), &pw2));
+        pw_form.append(&ticks);
+        let pw_none_ask = gtk4::Button::builder()
+            .label(text(t, "pw.none.ask", "Continue without a password"))
+            .css_classes(["flat", "pill"])
+            .halign(gtk4::Align::Start)
+            .build();
+        pw_form.append(&pw_none_ask);
+        let pw_set_label = style::Note::new("ok", "");
+        let pw_change = gtk4::Button::builder()
+            .label(text(t, "pw.change", "Change"))
+            .css_classes(["pill"])
+            .halign(gtk4::Align::Start)
+            .build();
+        let pw_set_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .visible(false)
+            .build();
+        pw_set_box.append(&pw_set_label.root);
+        pw_set_box.append(&pw_change);
+        let pw_none_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        pw_none_slide.set_draw_value(false);
+        let pw_none_go = gtk4::Button::builder()
+            .label(text(t, "pw.none.ask", "Continue without a password"))
+            .css_classes(["pill", "destructive-action"])
+            .sensitive(false)
+            .build();
+        let pw_none_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let pw_none_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .visible(false)
+            .build();
+        for (k, fallback) in [
+            (
+                "pw.none.warn",
+                "Without a password, anyone at this computer can change its settings. The maintenance login stays off until you set a password.",
+            ),
+            (
+                "pw.none.no_encrypt",
+                "Without a password your archive cannot be encrypted: your files stay plain and readable on another computer.",
+            ),
+        ] {
+            pw_none_box.append(&style::Note::new("warn", &text(t, k, fallback)).root);
+        }
+        pw_none_box.append(&style::text(
+            &text(t, "pw.none.slide", "Slide to the end to confirm."),
+            &["dim-label"],
+            false,
+        ));
+        pw_none_box.append(&pw_none_slide);
+        let pw_none_nav = gtk4::Box::builder().spacing(style::px(12)).build();
+        pw_none_nav.append(&pw_none_back);
+        pw_none_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        pw_none_nav.append(&pw_none_go);
+        pw_none_box.append(&pw_none_nav);
         stack.add_named(
             &page(
                 t,
@@ -619,9 +701,9 @@ impl SetupUi {
                     "You type it to sign in. Write it down and keep it somewhere safe.",
                 ),
                 &[
-                    style::field(&t.t("pw.label"), &pw1).upcast_ref(),
-                    style::field(&t.t("pw.again"), &pw2).upcast_ref(),
-                    ticks.upcast_ref(),
+                    pw_form.upcast_ref(),
+                    pw_set_box.upcast_ref(),
+                    pw_none_box.upcast_ref(),
                     pw_note.root.upcast_ref(),
                     pw_nav.upcast_ref(),
                 ],
@@ -685,6 +767,33 @@ impl SetupUi {
             .spacing(style::px(14))
             .build();
         protect_form.append(&choices);
+        // Setup v3 (owner 2026-12-05): no password, no encryption (said
+        // here); encrypting asks the password again; a slide confirms.
+        let protect_reason = style::Note::new(
+            "",
+            &text(t, "protect.needs_pw", "Encryption needs a system password."),
+        );
+        protect_reason.root.set_visible(false);
+        protect_form.append(&protect_reason.root);
+        let protect_pw = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let protect_pw_box = style::field(
+            &text(t, "protect.retype", "Type your system password again"),
+            &protect_pw,
+        );
+        protect_form.append(&protect_pw_box);
+        let protect_note = style::Note::new("", "");
+        protect_form.append(&protect_note.root);
+        protect_form.append(&style::text(
+            &text(t, "pw.none.slide", "Slide to the end to confirm."),
+            &["dim-label"],
+            false,
+        ));
+        let protect_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        protect_slide.set_draw_value(false);
+        protect_form.append(&protect_slide);
         // Keeping the files open: calm and factual, a choice the owner
         // supports for basic users (UX review 0.2.86 re-walk). One short
         // list, then Back and a plain confirm button in the footer; no
@@ -1120,6 +1229,17 @@ impl SetupUi {
             protect_yes: protect_yes.clone(),
             protect_warn: protect_warn.clone(),
             protect_form: protect_form.clone(),
+            protect_no: protect_no.clone(),
+            protect_reason,
+            protect_pw: protect_pw.clone(),
+            protect_pw_box: protect_pw_box.clone(),
+            protect_note,
+            protect_slide: protect_slide.clone(),
+            pw_form: pw_form.clone(),
+            pw_set_box: pw_set_box.clone(),
+            pw_set_label,
+            pw_none_box: pw_none_box.clone(),
+            pw_none_slide: pw_none_slide.clone(),
             protect_go: protect_go.clone(),
             protect_nav: protect_nav.clone(),
             protect_wait,
@@ -1177,13 +1297,60 @@ impl SetupUi {
         });
         {
             let u = ui.clone();
-            ui.pw_go.connect_clicked(move |_| u.set_password());
+            ui.pw_go.connect_clicked(move |_| {
+                if setup::password_set(u.pw_choice()) {
+                    // "Already set": on with the answers given.
+                    u.next_question();
+                } else {
+                    u.set_password();
+                }
+            });
+            let u = ui.clone();
+            pw_change.connect_clicked(move |_| {
+                u.held.borrow_mut().take();
+                u.no_pw.set(false);
+                u.sync_pw_page();
+                u.pw1.grab_focus();
+            });
+            let u = ui.clone();
+            pw_none_ask.connect_clicked(move |_| {
+                u.pw_none_slide.set_value(0.0);
+                u.pw_form.set_visible(false);
+                u.pw_none_box.set_visible(true);
+            });
+            let u = ui.clone();
+            pw_none_back.connect_clicked(move |_| u.sync_pw_page());
+            let go = pw_none_go.clone();
+            pw_none_slide.connect_value_changed(move |sl| go.set_sensitive(sl.value() >= 100.0));
+            let u = ui.clone();
+            pw_none_go.connect_clicked(move |_| u.choose_no_password());
+            let go = protect_go.clone();
+            protect_slide.connect_value_changed(move |sl| go.set_sensitive(sl.value() >= 100.0));
+            let u = ui.clone();
+            protect_yes.connect_toggled(move |c| u.protect_pw_box.set_visible(c.is_active()));
             let u = ui.clone();
             protect_go.connect_clicked(move |_| {
                 if u.protect_yes.is_active() {
+                    // The password typed again must be the one held.
+                    let typed = Zeroizing::new(u.protect_pw.text().to_string());
+                    let same = u
+                        .held
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|h| !h.is_empty() && h.as_str() == typed.as_str());
+                    u.protect_pw.set_text("");
+                    if !same {
+                        u.protect_note.say("bad", &u.texts.t("pw.mismatch"));
+                        u.protect_slide.set_value(0.0);
+                        u.protect_pw.grab_focus();
+                        return;
+                    }
+                    u.protect_note.set("");
                     u.choose_encrypt(true);
                 } else {
-                    u.protect_confirm(true);
+                    // Setup v3: the slide was the confirm; the facts are
+                    // in the choice's own line.
+                    u.choose_encrypt(false);
                 }
             });
             let u = ui.clone();
@@ -1211,6 +1378,12 @@ impl SetupUi {
                 // One question back: the photos' place on the stick, else
                 // the password.
                 u.encrypt.set(None);
+                // Setup v3, installing: the install pages' photos question.
+                if u.system.borrow().is_some() {
+                    u.chosen.borrow_mut().take();
+                    u.next_question();
+                    return;
+                }
                 if u.place.get() {
                     u.chosen.borrow_mut().take();
                     if let Some(f) = u.show_where_pre.borrow().as_ref() {
@@ -1333,6 +1506,7 @@ impl SetupUi {
         self.pw2.set_text("");
         self.pw_note.set("");
         *self.held.borrow_mut() = Some(a);
+        self.no_pw.set(false);
         self.next_question();
     }
 
@@ -1379,13 +1553,78 @@ impl SetupUi {
         }
     }
 
-    /// The password page again, empty.
+    /// The password page again (Back): the password answer stays and
+    /// shows as "already set" with Change (setup v3); the photos are asked
+    /// again after it (their plan must be fresh).
     fn back_to_password(&self) {
-        self.held.borrow_mut().take();
         self.chosen.borrow_mut().take();
-        self.encrypt.set(None);
         self.pw_note.set("");
         self.show_page(PwPage::Password);
+    }
+
+    /// The password answer on this screen.
+    fn pw_choice(&self) -> setup::PwChoice {
+        if self.no_pw.get() {
+            setup::PwChoice::NoPassword
+        } else if self.held.borrow().as_ref().is_some_and(|h| !h.is_empty()) {
+            setup::PwChoice::Set
+        } else {
+            setup::PwChoice::Unset
+        }
+    }
+
+    /// The password page for the answer given: the fields, or "already
+    /// set" (or none chosen) with Change.
+    fn sync_pw_page(&self) {
+        let pw = self.pw_choice();
+        let set = setup::password_set(pw);
+        self.pw_none_box.set_visible(false);
+        self.pw_form.set_visible(!set);
+        self.pw_set_box.set_visible(set);
+        let t = &self.texts;
+        if pw == setup::PwChoice::NoPassword {
+            self.pw_set_label.say(
+                "warn",
+                &text(t, "pw.none.chosen", "No system password (chosen)"),
+            );
+        } else {
+            self.pw_set_label.say(
+                "ok",
+                &text(t, "pw.set.title", "System password already set"),
+            );
+        }
+        self.pw_go.set_sensitive(true);
+    }
+
+    /// "Continue without a password", confirmed with the slide: on with
+    /// open files (encryption needs a password; an "encrypt" answer is
+    /// cleared and the encrypt page says why).
+    fn choose_no_password(&self) {
+        self.no_pw.set(true);
+        *self.held.borrow_mut() = Some(Zeroizing::new(String::new()));
+        self.encrypt.set(setup::encrypt_after(
+            setup::PwChoice::NoPassword,
+            self.encrypt.get(),
+        ));
+        self.sync_pw_page();
+        self.next_question();
+    }
+
+    /// The encrypt page for the password answer: Encrypt greyed with the
+    /// reason when there is no password; the slide back at the start.
+    fn sync_protect(&self) {
+        let can = setup::can_encrypt(self.pw_choice());
+        self.protect_yes.set_sensitive(can);
+        self.protect_reason.root.set_visible(!can);
+        if !can {
+            self.protect_no.set_active(true);
+        }
+        self.protect_pw_box
+            .set_visible(can && self.protect_yes.is_active());
+        self.protect_pw.set_text("");
+        self.protect_note.set("");
+        self.protect_slide.set_value(0.0);
+        self.protect_go.set_sensitive(false);
     }
 
     /// A click on a done step's dot (owner, 2026-12-01), while nothing is
@@ -1763,7 +2002,7 @@ impl SetupUi {
         match page {
             PwPage::Password => {
                 self.show_saving(false);
-                self.pw_go.set_sensitive(true);
+                self.sync_pw_page();
                 self.stack.set_visible_child_name(PAGES[0]);
                 self.pw1.grab_focus();
             }
@@ -1785,6 +2024,7 @@ impl SetupUi {
             }
             PwPage::Protect => {
                 self.protect_confirm(false);
+                self.sync_protect();
                 self.stack.set_visible_child_name(PAGES[7]);
                 self.protect_go.grab_focus();
             }
