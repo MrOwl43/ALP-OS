@@ -58,9 +58,10 @@ impl Choice {
     fn json(&self) -> Value {
         let mut v = match &self.system {
             _ if self.first_start => json!({"first_start": true, "data": self.data}),
-            // Installing: the system disk only; the photos disks are
-            // chosen after the restart (ADR 0032).
-            Some(s) => json!({"system": s, "data": []}),
+            // Installing: the system disk and the photos disks, all
+            // chosen before installing (setup v3, ADR 0034); none ticked
+            // keeps the photos on the system disk.
+            Some(s) => json!({"system": s, "data": self.data}),
             None => json!({"system": null, "keep_running": true, "data": self.data}),
         };
         if !self.reopen.is_empty() {
@@ -95,6 +96,10 @@ enum Mode {
     /// First start of the installed system (ADR 0032): where the photos
     /// are kept (this disk, other disks, or an old archive).
     FirstStart,
+    /// Setup v3 (ADR 0034): installing from the setup, after the password:
+    /// where the photos are kept (this disk or other disks). The pages
+    /// only ask; the disks are erased on the loading page (setup.rs).
+    SetupPhotos,
 }
 
 /// The first start's photos choice, confirmed on these pages before the
@@ -124,6 +129,11 @@ pub struct InstallUi {
     /// The first start's answer before the password is sent (`None`:
     /// Back to the password page). Wired in main.rs to setup.rs.
     pub on_first_pick: RefCell<Option<FirstPickHook>>,
+    /// Setup v3: the disk ALPArchive goes on was picked (nothing is
+    /// planned or erased yet; the password page comes next). main.rs.
+    pub on_system_pick: RefCell<Option<Box<dyn Fn(String)>>>,
+    /// Setup v3: the system disk picked in the setup, for the photos page.
+    setup_system: RefCell<Option<String>>,
     /// First start, password not sent yet: the pages only ask.
     pre: std::cell::Cell<bool>,
     progress_title: gtk4::Label,
@@ -554,6 +564,8 @@ impl InstallUi {
             on_keep: RefCell::new(None),
             back_pool: RefCell::new(None),
             on_first_pick: RefCell::new(None),
+            on_system_pick: RefCell::new(None),
+            setup_system: RefCell::new(None),
             pre: std::cell::Cell::new(false),
             progress_title,
             mode: std::cell::Cell::new(Mode::Settings),
@@ -603,7 +615,7 @@ impl InstallUi {
             let u = ui.clone();
             cancel.connect_clicked(move |_| {
                 match (u.view.get(), u.mode.get()) {
-                    (_, Mode::FirstStart) => {
+                    (_, Mode::FirstStart | Mode::SetupPhotos) => {
                         // Before the password is sent: back to it.
                         if u.pre.get()
                             && let Some(f) = u.on_first_pick.borrow().as_ref()
@@ -625,7 +637,7 @@ impl InstallUi {
                 let back = match u.mode.get() {
                     Mode::Setup => u.back.borrow(),
                     Mode::Pool => u.back_pool.borrow(),
-                    Mode::FirstStart => return,
+                    Mode::FirstStart | Mode::SetupPhotos => return,
                     Mode::Settings => {
                         u.stack.set_visible_child_name("home");
                         return;
@@ -659,8 +671,16 @@ impl InstallUi {
                         u.show_view(View::System);
                         return;
                     }
-                    // Installing: the system disk only; the photos disks
-                    // are chosen after the restart (ADR 0032).
+                    // Setup v3 (ADR 0034): the system disk is only picked
+                    // here; the password and the photos come next, and
+                    // everything is erased on the loading page.
+                    View::System if u.mode.get() == Mode::Setup => {
+                        let picked = u.choice.borrow().system.clone();
+                        if let (Some(sys), Some(f)) = (picked, u.on_system_pick.borrow().as_ref()) {
+                            f(sys);
+                        }
+                        return;
+                    }
                     View::System | View::Photos => {}
                 }
                 b.set_sensitive(false);
@@ -698,7 +718,7 @@ impl InstallUi {
         {
             let u = ui.clone();
             go.connect_clicked(move |b| {
-                if u.mode.get() == Mode::FirstStart && u.pre.get() {
+                if matches!(u.mode.get(), Mode::FirstStart | Mode::SetupPhotos) && u.pre.get() {
                     u.first_picked();
                     return;
                 }
@@ -760,6 +780,28 @@ impl InstallUi {
         self.start(View::Photos);
     }
 
+    /// Setup v3: back to "Which disk?" from the password page, keeping the
+    /// disk picked.
+    pub fn back_to_system(self: &Rc<Self>) {
+        self.mode.set(Mode::Setup);
+        self.pre.set(false);
+        self.sync_steps();
+        self.keep_running.set(false);
+        self.place_install.set_active(true);
+        self.show_view(View::System);
+        self.load();
+    }
+
+    /// Setup v3: where the photos are kept, for an install on `system`
+    /// (after the password). The pages only ask; the answer (with the
+    /// plan's confirm token over every erased disk) goes to setup.rs.
+    pub fn open_setup_photos(self: &Rc<Self>, system: String) {
+        *self.setup_system.borrow_mut() = Some(system);
+        self.mode.set(Mode::SetupPhotos);
+        self.start(View::Photos);
+        self.pre.set(true);
+    }
+
     /// The first start's answer, confirmed on these pages.
     fn first_picked(&self) {
         let pick = DisksPick {
@@ -784,6 +826,14 @@ impl InstallUi {
         self.call(move |c| InstallMsg::Started(c.post("live/install/start", &body)));
     }
 
+    /// Setup v3's photos page: the system disk picked before (kept over a
+    /// Refresh); `None` in every other mode.
+    fn photos_system(&self) -> Option<String> {
+        (self.mode.get() == Mode::SetupPhotos)
+            .then(|| self.setup_system.borrow().clone())
+            .flatten()
+    }
+
     /// A fresh start of the questions at `view`.
     /// The step line on both pages: the place step on the stick's setup
     /// (step 3 of 8), the photos step at the installed first start (step
@@ -797,7 +847,7 @@ impl InstallUi {
                 "setup.name.place",
             ),
             Mode::FirstStart => (4, crate::setup::steps_total(false, false), "step.4"),
-            Mode::Settings | Mode::Pool => (0, 0, ""),
+            Mode::SetupPhotos | Mode::Settings | Mode::Pool => (0, 0, ""),
         };
         for name in ["install", "install-confirm"] {
             let Some(p) = self.stack.child_by_name(name) else {
@@ -819,6 +869,7 @@ impl InstallUi {
         let first = self.mode.get() == Mode::FirstStart;
         *self.choice.borrow_mut() = Choice {
             first_start: first,
+            system: self.photos_system(),
             ..Choice::default()
         };
         if !first {
@@ -904,8 +955,9 @@ impl InstallUi {
         let ok = match self.view.get() {
             View::Place => self.place_install.is_active() || self.place_keep.is_active(),
             View::System => ch.system.is_some(),
-            // First start: none ticked keeps the photos on this disk.
-            View::Photos if ch.first_start => true,
+            // First start, or installing (setup v3): none ticked keeps the
+            // photos on the system disk.
+            View::Photos if ch.first_start || self.mode.get() == Mode::SetupPhotos => true,
             // Keeping the stick needs a disk for the photos (the installer
             // refuses without one).
             View::Photos => !self.keep_running.get() || !ch.data.is_empty(),
@@ -971,6 +1023,7 @@ impl InstallUi {
             &mut *self.choice.borrow_mut(),
             Choice {
                 first_start: self.mode.get() == Mode::FirstStart,
+                system: self.photos_system(),
                 ..Choice::default()
             },
         );
@@ -1409,7 +1462,11 @@ impl InstallUi {
         // Keeping the stick installs nothing: the button says what it does.
         style::set_button_text(
             &self.go,
-            &if self.mode.get() == Mode::FirstStart && self.pre.get() {
+            &if self.mode.get() == Mode::SetupPhotos {
+                // Setup v3: erased on the loading page, after the last
+                // question (encrypt or keep open).
+                text(t, "install.go.v3", "Continue")
+            } else if self.mode.get() == Mode::FirstStart && self.pre.get() {
                 // Erased right after the next questions (ADR 0032).
                 text(t, "install.go.first", "Erase and continue")
             } else if self.choice.borrow().system.is_none() {
@@ -1424,6 +1481,11 @@ impl InstallUi {
     /// Progress from `state.install` (polled with the rest of the state).
     pub fn show_job(&self, job: &Option<Job>) {
         let Some(j) = job else { return };
+        // Setup v3: an install started by the setup shows on its loading
+        // page (setup.rs), never here.
+        if self.mode.get() == Mode::SetupPhotos {
+            return;
+        }
         if self.stack.visible_child_name().as_deref() != Some("install-progress") {
             if !j.running {
                 return;

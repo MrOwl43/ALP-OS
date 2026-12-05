@@ -424,6 +424,53 @@ pub mod setup {
         Disks,
         Recovery,
         Phone,
+        /// Setup v3 (ADR 0034): installed from this stick, the archive on
+        /// the installed disks is being prepared still from the stick
+        /// (`setup.place` `preparing`).
+        Preparing(Prep),
+    }
+
+    /// Where installing and preparing are (`install.job`, `install.target`).
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Prep {
+        /// The installer runs.
+        Installing { percent: u8, message: String },
+        /// Installed; `install/prepare` is not sent yet.
+        Start,
+        /// The archive is being prepared (alpd's progress line).
+        Running(String),
+        /// Preparing stopped (alpd's words and code).
+        Failed(String),
+        /// Encrypting: the 15 words wait to be written down.
+        Words,
+        /// Done; `install/finish` closes everything.
+        Ready,
+    }
+
+    /// [`Prep`] from alpd's state.
+    pub fn prep_of(w: &Value) -> Prep {
+        let job = &w["install"]["job"];
+        if job["running"].as_bool() == Some(true) {
+            return Prep::Installing {
+                percent: job["percent"].as_u64().unwrap_or(0).min(100) as u8,
+                message: job["message"].as_str().unwrap_or_default().to_string(),
+            };
+        }
+        let t = &w["install"]["target"];
+        match t["state"].as_str() {
+            Some("running") => Prep::Running(t["message"].as_str().unwrap_or_default().to_string()),
+            Some("failed") => {
+                let e = &t["error"];
+                Prep::Failed(format!(
+                    "{} ({})",
+                    e["message"].as_str().unwrap_or_default(),
+                    e["code"].as_str().unwrap_or_default()
+                ))
+            }
+            Some("words") => Prep::Words,
+            Some("ready" | "done") => Prep::Ready,
+            _ => Prep::Start,
+        }
     }
 
     /// The archive's files are locked (owner 2026-11-29): only then is
@@ -453,6 +500,7 @@ pub mod setup {
         match w["setup"]["place"].as_str() {
             Some("choose") if !kept_stick => return Some(Step::Place),
             Some("installed") => return Some(Step::Installed),
+            Some("preparing") => return Some(Step::Preparing(prep_of(w))),
             _ => {}
         }
         if w["lock"]["state"].as_str() == Some("setup") {
@@ -1764,6 +1812,59 @@ mod tests {
         let mut w = w;
         w["pool"] = json!("waiting");
         assert!(matches!(step(&w), Some(Step::Pool { start: true, .. })));
+    }
+
+    /// Setup v3 (ADR 0034): installed from the stick, the archive is
+    /// prepared still from the stick; the loading page follows alpd's
+    /// install job, then its install session (`install.target`).
+    #[test]
+    fn setup_v3_prepares_the_archive_before_the_restart() {
+        use super::setup::{Prep, Step, step};
+        let at = |job: serde_json::Value, target: serde_json::Value| {
+            json!({"setup": {"place": "preparing"}, "lock": {"state": "setup"},
+                "install": {"available": true, "job": job, "target": target}})
+        };
+        let running = json!({"running": true, "percent": 40, "message": "Copying…"});
+        assert_eq!(
+            step(&at(running, Value::Null)),
+            Some(Step::Preparing(Prep::Installing {
+                percent: 40,
+                message: "Copying…".into()
+            }))
+        );
+        let ok = json!({"running": false, "result": "ok", "percent": 100});
+        assert_eq!(
+            step(&at(ok.clone(), Value::Null)),
+            Some(Step::Preparing(Prep::Start))
+        );
+        assert_eq!(
+            step(&at(
+                ok.clone(),
+                json!({"state": "running", "message": "Locking…"})
+            )),
+            Some(Step::Preparing(Prep::Running("Locking…".into())))
+        );
+        assert_eq!(
+            step(&at(
+                ok.clone(),
+                json!({"state": "failed", "error": {"code": "ALP-INST-409", "message": "the index"}})
+            )),
+            Some(Step::Preparing(Prep::Failed(
+                "the index (ALP-INST-409)".into()
+            )))
+        );
+        assert_eq!(
+            step(&at(ok.clone(), json!({"state": "words"}))),
+            Some(Step::Preparing(Prep::Words))
+        );
+        assert_eq!(
+            step(&at(ok.clone(), json!({"state": "ready"}))),
+            Some(Step::Preparing(Prep::Ready))
+        );
+        // Closed: alpd says installed, the restart page.
+        let mut done = at(ok, json!({"state": "done"}));
+        done["setup"]["place"] = "installed".into();
+        assert_eq!(step(&done), Some(Step::Installed));
     }
 
     #[test]
