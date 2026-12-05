@@ -96,6 +96,9 @@ if [[ $t == words ]]; then
     check=$(grep -o '"check":\[[0-9,]*\]' <<<"$w" | grep -o '[0-9]\+' | paste -sd' ' -)
     list=$(grep -o '"words":\[[^]]*\]' <<<"$w" | sed 's/^"words":\[//; s/\]$//' | tr -d '"' | tr ',' ' ')
     read -r -a all <<<"$list"
+    # For the test's later checks (recovery/check on the installed system);
+    # encoded, so a plain-text search of the output still finds a leak.
+    echo "SETUP3-WORDS-B64 $(printf '%s' "$list" | base64 -w0)"
     right="" wrong=""
     for n in $check; do
         right+="${right:+,}\"$n\":\"${all[$((n - 1))]}\""
@@ -108,4 +111,18 @@ fi
 echo "SETUP3-FINISH $(req POST install/finish '{}' | head -c 100)"
 echo "SETUP3-PLACE-AFTER $(place)"
 echo "SETUP3-MAPPERS $(ls /dev/mapper | grep -c '^alp-')"
+# The password and the words never reach the journal: not the password,
+# not the phrase, and no line with three or more of the words.
+journalctl -b -o cat --no-pager >/run/setup3-journal.txt 2>/dev/null
+leak=no
+[[ ${#pw} -ge 8 ]] && grep -qF -- "$pw" /run/setup3-journal.txt && leak=password
+if [[ -n ${list:-} ]]; then
+    grep -qF -- "$list" /run/setup3-journal.txt && leak=words
+    awk -v w="$list" 'BEGIN { n = split(w, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 }
+        { delete seen; c = 0; m = split(tolower($0), t, /[^a-z]+/)
+          for (i = 1; i <= m; i++) if ((t[i] in s) && !(t[i] in seen)) { seen[t[i]] = 1; c++ }
+          if (c >= 3) f = 1 }
+        END { exit !f }' /run/setup3-journal.txt && leak=words
+fi
+echo "SETUP3-JOURNAL-SECRETS $leak"
 echo "SETUP3-STICK-LOCK $(state | grep -o '"lock":{[^}]*' | grep -o '"state":"[a-z]*"' | head -n 1)"

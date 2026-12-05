@@ -76,7 +76,13 @@ expect "closed" '^SETUP3-FINISH \{\}' "$out"
 expect "restart next" '^SETUP3-PLACE-AFTER "place":"installed"' "$out"
 expect "no mapping left open before the restart" '^SETUP3-MAPPERS 0' "$out"
 expect "the stick itself keeps no password" '^SETUP3-STICK-LOCK "state":"setup"' "$out"
+expect "no password or words in the stick's journal" '^SETUP3-JOURNAL-SECRETS no' "$out"
 if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+# The words made on the stick, for recovery/check on the installed system.
+stick_words=$(sed -n 's/^SETUP3-WORDS-B64 //p' <<<"$out" | tr -d '\r' | tail -1)
+if [[ -n $stick_words ]] && grep -qF -- "$(base64 -d <<<"$stick_words")" <<<"$out"; then
+    echo "FAIL: the recovery words showed in the output" >&2; fail=1
+fi
 (( fail == 0 )) || { echo "FAIL: T-INST-02" >&2; exit 1; }
 
 # Parts 2-4 boot the installed disk; its overlay and the TPM state are kept.
@@ -136,6 +142,10 @@ slots() { for m in /dev/mapper/alp-pool-*; do
     d=$(cryptsetup status "${m##*/}" | sed -n 's/^ *device: *//p')
     echo "REC-SLOTS $(cryptsetup luksDump "$d" | sed -n '/^Keyslots:/,/^[A-Z]/p' | grep -cE '^  [0-9]+: luks2')"
 done; }
+# The words made on the stick open the installed pool, before anything
+# replaces them (review should-fix 6).
+sw=$(base64 -d <<<"$2")
+echo "REC-CHECK-STICK $(req POST recovery/check "{\"recovery_key\":\"$sw\"}")"
 r=$(req POST recovery/create "{\"password\":\"$1\",\"replace\":true}")
 read -r -a w <<<"$(grep -o '"words":\[[^]]*\]' <<<"$r" | sed 's/^"words"://' | grep -o '"[a-z]*"' | tr -d '"' | tr '\n' ' ')"
 echo "REC-WORDS ${#w[@]}"
@@ -148,8 +158,22 @@ slots | sed 's/^REC-SLOTS/REC-SLOTS-PENDING/'
 echo "REC-COMMIT $(req POST recovery/commit "{\"words\":{$body}}")"
 slots
 echo "REC-CHECK $(req POST recovery/check "{\"recovery_key\":\"${w[*]}\"}")"
+# Never in the installed system's journal: the password, either phrase, or
+# a line with three or more words of a phrase.
+journalctl -o cat --no-pager >/run/t-rec-journal.txt 2>/dev/null
+leak=no
+grep -qF -- "$1" /run/t-rec-journal.txt && leak=password
+for list in "$sw" "${w[*]}"; do
+    grep -qF -- "$list" /run/t-rec-journal.txt && leak=words
+    awk -v w="$list" 'BEGIN { n = split(w, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 }
+        { delete seen; c = 0; m = split(tolower($0), t, /[^a-z]+/)
+          for (i = 1; i <= m; i++) if ((t[i] in s) && !(t[i] in seen)) { seen[t[i]] = 1; c++ }
+          if (c >= 3) f = 1 }
+        END { exit !f }' /run/t-rec-journal.txt && leak=words
+done
+echo "REC-JOURNAL-SECRETS $leak"
 SH
-rec_probe="-/bin/bash -c \"echo $(base64 -w0 <<<"$rec_script") | base64 -d > /run/t-rec.sh; bash /run/t-rec.sh $pw\""
+rec_probe="-/bin/bash -c \"echo $(base64 -w0 <<<"$rec_script") | base64 -d > /run/t-rec.sh; bash /run/t-rec.sh $pw $stick_words\""
 probe3b="$probe3
 $(post SIGNIN /api/v1/live/console/signin "{\"password\":\"$pw\"}")
 $rec_probe"
@@ -168,7 +192,9 @@ if [[ $(grep -c '^REC-SLOTS 2$' <<<"$out") == 2 ]]; then
 else
     echo "FAIL: recovery slots per member: $(grep '^REC-SLOTS' <<<"$out" | tr '\n' ' ')" >&2; fail=1
 fi
+expect "the words made on the stick open the installed pool" '^REC-CHECK-STICK .*"opens":true' "$out"
 expect "the recovery words open the pool" '^REC-CHECK .*"opens":true' "$out"
+expect "no password or words in the installed system's journal" '^REC-JOURNAL-SECRETS no' "$out"
 expect "pool opened after restart" '^POOL-OPEN=yes' "$out"
 expect "read-write with both disks" '^POOL-RO=no' "$out"
 expect "file intact after restart" "^SUM=$sum" "$out"
