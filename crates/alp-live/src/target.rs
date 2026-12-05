@@ -67,6 +67,46 @@ fn pick_system<'a>(disks: &'a [DiskInfo], target: Option<&str>) -> Option<&'a Di
     }
 }
 
+/// A GPT partition UUID's shape (36 characters, hex and dashes).
+pub fn uuid_shape(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// The `alp-state` partition UUID of the disk just installed (`name`, the
+/// installer's kernel name): alpd reads it right after the install, so the
+/// helper finds the same disk later even if kernel names changed (review).
+/// Never the disk ALP-OS runs from.
+pub fn state_partuuid(disks: &[DiskInfo], name: &str) -> Option<String> {
+    disks
+        .iter()
+        .find(|d| d.id.0 == name && !d.is_system_disk)?
+        .partitions
+        .iter()
+        .find(|p| p.label == STATE_LABEL && uuid_shape(&p.partition_uuid))
+        .map(|p| p.partition_uuid.to_ascii_lowercase())
+}
+
+/// The installed disk by its `alp-state` partition UUID; never the disk
+/// ALP-OS runs from.
+pub fn disk_of_state<'a>(disks: &'a [DiskInfo], partuuid: &str) -> Option<&'a DiskInfo> {
+    if !uuid_shape(partuuid) {
+        return None;
+    }
+    disks.iter().find(|d| {
+        !d.is_system_disk
+            && d.partitions
+                .iter()
+                .any(|p| p.label == STATE_LABEL && p.partition_uuid.eq_ignore_ascii_case(partuuid))
+    })
+}
+
 /// The protection chosen in setup (ADR 0016 levels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
@@ -264,39 +304,33 @@ fn check_stick() -> Result<(), Failed> {
 }
 
 /// Mount the installed disk's state over [`STATE_DIR`] (after copying the
-/// carried files when `carry`). Checks the disk first.
-fn enter(disk: &str, carry: bool) -> Result<(), Failed> {
+/// carried files when `carry`). `target`: the installed disk's `alp-state`
+/// partition UUID ([`state_partuuid`]). Checks the disk first.
+fn enter(target: &str, carry: bool) -> Result<(), Failed> {
     if !private_mounts() {
         return Err(not_ready(
             "the helper must run in its own mount namespace (unshare --mount)",
         ));
     }
-    let ok_name = !disk.is_empty()
-        && disk.len() <= 32
-        && disk
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    if !ok_name {
-        return Err(not_ready("that is not a disk name"));
+    if !uuid_shape(target) {
+        return Err(not_ready(
+            "that is not the installed disk's state partition",
+        ));
     }
     check_stick()?;
+    let _ = run("udevadm", &["settle", "--timeout=30"]);
+    let report = inspect::inspect(&inspect::Roots::system());
+    let found = disk_of_state(&report.disks, target)
+        .ok_or_else(|| not_ready("the installed disk was not found"))?;
+    let name = found.id.0.clone();
     match DISK.get() {
-        Some(d) if d != disk => {
+        Some(d) if *d != name => {
             return Err(not_ready("another installed disk was named already"));
         }
         Some(_) => {}
         None => {
-            let _ = DISK.set(disk.to_string());
+            let _ = DISK.set(name);
         }
-    }
-    let _ = run("udevadm", &["settle", "--timeout=30"]);
-    let report = inspect::inspect(&inspect::Roots::system());
-    if report
-        .disks
-        .iter()
-        .any(|d| d.id.0 == disk && d.is_system_disk)
-    {
-        return Err(not_ready("that is the disk ALP-OS is running from"));
     }
     let d =
         system_disk(&report.disks).ok_or_else(|| not_ready("the installed disk was not found"))?;
@@ -306,8 +340,9 @@ fn enter(disk: &str, carry: bool) -> Result<(), Failed> {
             .find(|p| p.label == label && !p.name.is_empty())
             .map(|p| p.name.clone())
     };
-    let state =
-        part(STATE_LABEL).ok_or_else(|| not_ready("the installed disk has no alp-state"))?;
+    // The state partition by the UUID it was pinned with, never by a
+    // kernel name that may have moved.
+    let state = format!("/dev/disk/by-partuuid/{}", target.to_ascii_lowercase());
     part(INDEX_LABEL).ok_or_else(|| not_ready("the installed disk has no alp-index"))?;
     fs::create_dir_all(TARGET_STATE).map_err(|e| failed(e.to_string()))?;
     run(
@@ -317,7 +352,7 @@ fn enter(disk: &str, carry: bool) -> Result<(), Failed> {
             "ext4",
             "-o",
             "nosuid,nodev,noexec",
-            &format!("/dev/{state}"),
+            &state,
             TARGET_STATE,
         ],
     )
@@ -373,7 +408,7 @@ fn mapper_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `prepare`: the index (with the password, or plain), the TPM slot, the
+/// `prepare` (`disk`: the installed disk's `alp-state` partition UUID): the index (with the password, or plain), the TPM slot, the
 /// pool from the seed, the pool record; with `secret` also the recovery
 /// code's pending key slot (confirmed later with [`commit`]).
 pub fn prepare(
@@ -510,8 +545,8 @@ fn read_stdin() -> Zeroizing<String> {
     s
 }
 
-/// `alpctl live target prepare <disk> <password|console|none> | bind <disk>
-/// | commit <disk> | cancel <disk> | finish`. Prints `PROGRESS <text>`
+/// `alpctl live target prepare <state-partuuid> <password|console|none> | bind <state-partuuid>
+/// | commit <state-partuuid> | cancel <state-partuuid> | finish`. Prints `PROGRESS <text>`
 /// lines and `RESULT ok` or `RESULT <code>` (the detail on stderr).
 pub fn cli(args: &[&str]) -> i32 {
     let mut say = |m: &str| println!("PROGRESS {m}");
@@ -542,7 +577,7 @@ pub fn cli(args: &[&str]) -> i32 {
         ["finish"] => finish(),
         _ => {
             eprintln!(
-                "usage: alpctl live target prepare <disk> <password|console|none> | bind <disk> | commit <disk> | cancel <disk> | finish"
+                "usage: alpctl live target prepare <state-partuuid> <password|console|none> | bind <state-partuuid> | commit <state-partuuid> | cancel <state-partuuid> | finish"
             );
             return 2;
         }
@@ -565,6 +600,11 @@ mod tests {
     use super::*;
     use alp_hw::{DiskId, DiskTransport, PartitionInfo};
 
+    fn uuid_of(name: &str) -> String {
+        let n: u32 = name.bytes().map(u32::from).sum();
+        format!("{n:08x}-0000-4000-8000-000000000006")
+    }
+
     fn disk(name: &str, system: bool) -> DiskInfo {
         DiskInfo {
             id: DiskId(name.into()),
@@ -577,7 +617,7 @@ mod tests {
             is_system_disk: system,
             partitions: vec![PartitionInfo {
                 name: format!("{name}6"),
-                partition_uuid: "u".into(),
+                partition_uuid: uuid_of(name),
                 type_uuid: "t".into(),
                 label: STATE_LABEL.into(),
                 size_bytes: 1 << 31,
@@ -595,6 +635,29 @@ mod tests {
         // Naming the running stick finds nothing (fail closed).
         assert!(pick_system(&disks, Some("sda")).is_none());
         assert!(pick_system(&disks, Some("vdc")).is_none());
+    }
+
+    #[test]
+    fn the_installed_disk_is_pinned_by_its_state_partition() {
+        // Review: a kernel name can change (a disk plugged in or out); the
+        // alp-state partition's UUID, read right after the install, cannot.
+        let disks = vec![disk("sda", true), disk("vdb", false), disk("vdc", false)];
+        let u = state_partuuid(&disks, "vdb").unwrap();
+        assert_eq!(u, uuid_of("vdb"));
+        assert_eq!(disk_of_state(&disks, &u).unwrap().id.0, "vdb");
+        assert_eq!(
+            disk_of_state(&disks, &u.to_uppercase()).unwrap().id.0,
+            "vdb"
+        );
+        // Never the running stick, by name or by its state partition.
+        assert_eq!(state_partuuid(&disks, "sda"), None);
+        let stick = state_partuuid(&[disk("sda", false)], "sda").unwrap();
+        assert!(disk_of_state(&disks, &stick).is_none());
+        assert!(disk_of_state(&disks, "not-a-uuid").is_none());
+        assert!(uuid_shape(&u));
+        for bad in ["", "vdb", "../../x", "0000-0000", &format!("{u}0")] {
+            assert!(!uuid_shape(bad), "{bad}");
+        }
     }
 
     #[test]
