@@ -567,7 +567,7 @@ fn build(app: &adw::Application) {
     // Settings > Advanced, for testing (owner, 2026-11-25).
     {
         let i = inst.clone();
-        *ui.setup.open_install.borrow_mut() = Some(Box::new(move || i.open_setup()));
+        *ui.setup.open_install.borrow_mut() = Some(Rc::new(move || i.open_setup()));
         // Back from the install choice in the setup: the Network step.
         let st = start.clone();
         *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_network()));
@@ -599,12 +599,11 @@ fn build(app: &adw::Application) {
         // Setup v3 (ADR 0034): installing; every question is asked before
         // anything is erased (system disk, password, photos, encrypt).
         let s = ui.setup.clone();
-        *ui.inst.on_system_pick.borrow_mut() = Some(Box::new(move |d| s.install_picked(d)));
+        *ui.inst.on_system_pick.borrow_mut() = Some(Rc::new(move |d| s.install_picked(d)));
         let i = inst.clone();
-        *ui.setup.show_install_photos.borrow_mut() =
-            Some(Box::new(move |d| i.open_setup_photos(d)));
+        *ui.setup.show_install_photos.borrow_mut() = Some(Rc::new(move |d| i.open_setup_photos(d)));
         let i = inst.clone();
-        *ui.setup.back_to_system.borrow_mut() = Some(Box::new(move || i.back_to_system()));
+        *ui.setup.back_to_system.borrow_mut() = Some(Rc::new(move || i.back_to_system()));
         let w = where_.clone();
         *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
             if let model::setup::Step::Where {
@@ -620,7 +619,7 @@ fn build(app: &adw::Application) {
         // place, then encrypt or keep open; the password is sent last and
         // the picked place is made right after it.
         let w = where_.clone();
-        *ui.setup.show_where_pre.borrow_mut() = Some(Box::new(move || w.show_pre()));
+        *ui.setup.show_where_pre.borrow_mut() = Some(Rc::new(move || w.show_pre()));
         let s = ui.setup.clone();
         *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
         let s = ui.setup.clone();

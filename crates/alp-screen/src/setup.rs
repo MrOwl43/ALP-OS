@@ -192,11 +192,11 @@ pub struct SetupUi {
     /// page's button goes back instead of retrying the pool.
     install_back: Cell<bool>,
     /// Setup v3: the install pages' photos question for the picked disk.
-    pub show_install_photos: RefCell<Option<Box<dyn Fn(String)>>>,
+    pub show_install_photos: RefCell<Option<Rc<dyn Fn(String)>>>,
     /// Setup v3: back to "Which disk?" (keeping it), from the password page.
-    pub back_to_system: RefCell<Option<Box<dyn Fn()>>>,
+    pub back_to_system: RefCell<Option<Rc<dyn Fn()>>>,
     /// Shows the Where page in its before-password form (main.rs).
-    pub show_where_pre: RefCell<Option<Box<dyn Fn()>>>,
+    pub show_where_pre: RefCell<Option<Rc<dyn Fn()>>>,
     /// Installed system whose seed leaves the photos disks to be chosen
     /// (`pool` `choose`, ADR 0032).
     choose: Cell<bool>,
@@ -275,7 +275,7 @@ pub struct SetupUi {
     /// Opens the pairing pages (wired in main.rs).
     pub phone_connect: gtk4::Button,
     /// Opens the install pages (wired in main.rs): the place step.
-    pub open_install: std::cell::RefCell<Option<Box<dyn Fn()>>>,
+    pub open_install: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
     /// Shows the Where page for its step (wired in main.rs, `where_page`).
     pub show_where: std::cell::RefCell<Option<StepHook>>,
     /// "Keep running from this USB stick" was picked in the place step on
@@ -1386,7 +1386,8 @@ impl SetupUi {
                 }
                 if u.place.get() {
                     u.chosen.borrow_mut().take();
-                    if let Some(f) = u.show_where_pre.borrow().as_ref() {
+                    let hook = u.show_where_pre.borrow().clone();
+                    if let Some(f) = hook {
                         f();
                     }
                 } else if u.choose.get() {
@@ -1403,16 +1404,19 @@ impl SetupUi {
                 if u.sending.get() {
                     return;
                 }
-                // Leaving the place step's choice open again.
-                u.forget_answers();
-                u.kept_stick.set(false);
-                // Setup v3: installing, back to "Which disk?" (kept).
-                if u.system.borrow().is_some()
-                    && let Some(f) = u.back_to_system.borrow().as_ref()
-                {
+                // Setup v3: installing, back to "Which disk?" with every
+                // answer kept (the password shows as "already set").
+                let installing = u.system.borrow().is_some();
+                let to_system = u.back_to_system.borrow().clone();
+                if installing && let Some(f) = to_system {
+                    u.chosen.borrow_mut().take();
+                    u.kept_stick.set(false);
                     f();
                     return;
                 }
+                // Leaving the place step's choice open again.
+                u.forget_answers();
+                u.kept_stick.set(false);
                 if let Some(f) = u.back.borrow().as_ref() {
                     f(u.place.get());
                 }
@@ -1519,11 +1523,13 @@ impl SetupUi {
         if let (Some(sys), None) = (system, &chosen) {
             // Setup v3: where the photos are kept on the installed system
             // (the install pages; nothing is erased there).
-            if let Some(f) = self.show_install_photos.borrow().as_ref() {
+            let hook = self.show_install_photos.borrow().clone();
+            if let Some(f) = hook {
                 f(sys);
             }
         } else if self.place.get() && chosen.is_none() {
-            if let Some(f) = self.show_where_pre.borrow().as_ref() {
+            let hook = self.show_where_pre.borrow().clone();
+            if let Some(f) = hook {
                 f();
             }
         } else if self.choose.get() && chosen.is_none() {
@@ -1792,7 +1798,8 @@ impl SetupUi {
             self.system.borrow_mut().take();
             self.kept_stick.set(false);
             self.prep_sent.set(false);
-            if let Some(f) = self.open_install.borrow().as_ref() {
+            let hook = self.open_install.borrow().clone();
+            if let Some(f) = hook {
                 f();
             }
         }
@@ -2011,12 +2018,14 @@ impl SetupUi {
                 match system {
                     // Setup v3: installing; the install pages ask.
                     Some(sys) => {
-                        if let Some(f) = self.show_install_photos.borrow().as_ref() {
+                        let hook = self.show_install_photos.borrow().clone();
+                        if let Some(f) = hook {
                             f(sys);
                         }
                     }
                     None => {
-                        if let Some(f) = self.show_where_pre.borrow().as_ref() {
+                        let hook = self.show_where_pre.borrow().clone();
+                        if let Some(f) = hook {
                             f();
                         }
                     }
@@ -2323,7 +2332,8 @@ impl SetupUi {
                 let on_install = visible
                     .as_deref()
                     .is_some_and(|v| v == "install" || v.starts_with("install-"));
-                if !on_install && let Some(f) = self.open_install.borrow().as_ref() {
+                let open = self.open_install.borrow().clone();
+                if !on_install && let Some(f) = open {
                     f();
                 }
                 return true;
