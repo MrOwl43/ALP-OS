@@ -145,6 +145,19 @@ lower-case hex characters, as iroh prints them.
     re-reads the identity document and takes a newer, correctly signed
     `tunnel` (new relay, new key). A phone paired before this change, or
     without `tunnel_id`, re-pairs once to use remote access (alpha).
+16. **The same phone paired again** (found on the first real phone,
+    2026-12-05: three failed tries left three dead entries that looked
+    the same as the working one). The pair request gains `phone_ref`
+    (optional): SHA-256 of `"alparchive-phone-ref-v1\n<K_id, 64 hex>\n<ANDROID_ID, lower case>"`
+    in lower-case hex. ANDROID_ID is Android's code for this app on this
+    phone (same app signing key, same user), kept when the app is
+    installed again; mixed with K_id it means nothing to another home or
+    app. The register entry stores it (signed, never shown). Approving a
+    request whose `phone_ref` a listed phone already has removes that
+    entry the way Disconnect does; the approval page says so first
+    (`pending[].again`). A phone without `phone_ref` (older app) is never
+    matched: no guessing by name or model, which two family members' phones
+    can share.
 
 ### Key handling
 

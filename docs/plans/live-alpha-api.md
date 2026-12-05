@@ -4,6 +4,13 @@
 Status: contract for UX and QA, 2026-10-19 (lead developer). Changes are
 listed here, newest first, before the code changes.
 
+- 2026-12-05 (ADR 0033 §16, same phone paired again; additive):
+  `pair/v1/request` takes an optional `phone_ref` (64 hex characters,
+  upper case accepted; anything else: `pair.phone_ref`). Approving such a
+  request removes listed phones with the same `phone_ref`, as
+  `pair/revoke` does. `state.pairing.pending[]` gains `again: true|false`
+  (a listed phone has this request's `phone_ref`). `state.pairing.devices[].added`
+  (RFC 3339, already sent) is now shown on the Phones page.
 - 2026-12-01 (T73, remote access, ADR 0033; additive, feature `tunnel`):
   1. Pairing: the QR URI gains `tid=<home tunnel id>` and, when a relay is
      set, `r=<relay URL>`. `pair/v1/request` takes an optional

@@ -2511,6 +2511,8 @@ impl Live {
             "window_seconds": p.window_left(),
             "pending": p.pending().iter().map(|r| json!({
                 "id": r.id, "name": r.name, "model": r.model, "os": r.os, "code": r.code,
+                // ADR 0033 §16: approving replaces this phone's old entry.
+                "again": open && r.paired_before(),
             })).collect::<Vec<_>>(),
             "devices": if open { pairing::devices().iter().map(pairing::Device::json).collect() } else { vec![] },
             "strict": open && pairing::strict(),

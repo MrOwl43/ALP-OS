@@ -882,6 +882,9 @@ pub mod pairing {
         pub name: String,
         /// The code the phone shows too.
         pub code: String,
+        /// This phone was paired before: approving replaces its old entry
+        /// (`again`, ADR 0033 §16).
+        pub again: bool,
     }
 
     pub fn pending(w: &Value) -> Vec<Pending> {
@@ -898,7 +901,13 @@ pub mod pairing {
                         let name = Some(s("name"))
                             .filter(|n| !n.is_empty())
                             .unwrap_or_else(|| s("model"));
-                        Some(Pending { id, name, code })
+                        let again = p["again"].as_bool().unwrap_or(false);
+                        Some(Pending {
+                            id,
+                            name,
+                            code,
+                            again,
+                        })
                     })
                     .collect()
             })
@@ -1360,7 +1369,7 @@ mod tests {
         use super::pairing::{left, pending, qr};
         let p = pending(&json!({"pairing": {"pending": [
             {"id": "r1", "name": "", "model": "Pixel 8", "code": "123 456"},
-            {"id": "r2", "name": "Dana's phone", "code": "999 000"},
+            {"id": "r2", "name": "Dana's phone", "code": "999 000", "again": true},
             {"id": "", "code": "1"},
             {"id": "r3"}
         ]}}));
@@ -1370,6 +1379,9 @@ mod tests {
             ("Pixel 8", "123 456")
         );
         assert_eq!(p[1].name, "Dana's phone");
+        // Paired before: the approval page says its old entry goes.
+        assert!(!p[0].again);
+        assert!(p[1].again);
         assert!(pending(&json!({})).is_empty());
         // Version 2 for a short address, as alpd's SVG (25 modules).
         let (n, cells) = qr("https://192.168.1.23").unwrap();

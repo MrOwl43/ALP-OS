@@ -80,6 +80,8 @@ pub struct PairUi {
     code: gtk4::Label,
     slide: Rc<crate::dialogs::Slide>,
     approve_note: gtk4::Label,
+    /// "This phone was paired before" (ADR 0033 §16).
+    before_note: style::Note,
     /// The page the QR page was opened from (setup or Settings).
     qr_from: RefCell<String>,
     im: ImmichPage,
@@ -172,6 +174,7 @@ impl PairUi {
             .halign(gtk4::Align::Center)
             .build();
         let approve_note = label("", &["error"]);
+        let before_note = style::Note::new("", "");
         let code_box = gtk4::Box::builder()
             .css_classes(["paper"])
             .halign(gtk4::Align::Center)
@@ -187,6 +190,7 @@ impl PairUi {
                 title.upcast_ref(),
                 label(&t("pair.approve.sub"), &["lead"]).upcast_ref(),
                 code_box.upcast_ref(),
+                before_note.root.upcast_ref(),
                 slide.root.upcast_ref(),
                 approve_note.upcast_ref(),
                 refuse.upcast_ref(),
@@ -211,6 +215,7 @@ impl PairUi {
             code,
             slide: slide.clone(),
             approve_note,
+            before_note,
             qr_from: RefCell::new("settings".into()),
             im,
             current: RefCell::new(None),
@@ -384,6 +389,11 @@ impl PairUi {
                     .set_label(&self.texts.fill("pair.approve.title", &[("name", &name)]));
                 self.code.set_label(&p.code);
                 self.approve_note.set_label("");
+                self.before_note.set(&if p.again {
+                    self.texts.t("pair.approve.again")
+                } else {
+                    String::new()
+                });
                 self.slide.rearm();
                 *self.current.borrow_mut() = Some(p);
                 self.stack.set_visible_child_name("pair-approve");

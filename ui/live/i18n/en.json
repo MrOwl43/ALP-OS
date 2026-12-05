@@ -104,6 +104,7 @@
  "pair.approve.no": "Not my phone: refuse",
  "pair.dev.paired": "Paired with the ALPArchive app",
  "pair.dev.paired.at": "Paired with the ALPArchive app on {when}",
+ "pair.approve.again": "This phone was connected before. Approving it replaces its old entry in the list of phones.",
  "pair.strict": "Only paired phones",
  "pair.strict.d": "Only phones you approved on this screen can back up. Recommended.",
  "confirm.strictoff": "Let phones without the ALPArchive app in again",

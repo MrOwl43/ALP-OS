@@ -210,6 +210,8 @@ pub struct Request {
     csr: String,
     /// The phone's own tunnel id (ADR 0033 §14), if its app sent one.
     tunnel_id: Option<String>,
+    /// The same-phone code (ADR 0033 §16), if its app sent one.
+    phone_ref: Option<String>,
     created: Instant,
     pub state: RequestState,
 }
@@ -237,6 +239,18 @@ fn device_text(v: &Value, k: &str, max: usize) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+impl Request {
+    /// This phone was paired here before and is still listed (same
+    /// `phone_ref`): approving replaces that entry (ADR 0033 §16).
+    pub fn paired_before(&self) -> bool {
+        self.phone_ref.as_ref().is_some_and(|p| {
+            devices()
+                .iter()
+                .any(|d| !d.revoked && d.phone_ref.as_ref() == Some(p))
+        })
+    }
 }
 
 impl Pairing {
@@ -308,6 +322,7 @@ impl Pairing {
         let csr = body["csr"].as_str().unwrap_or("").to_string();
         check_csr(&csr)?;
         let tunnel_id = phone_tunnel_id(body)?;
+        let phone_ref = phone_ref(body)?;
         let req = Request {
             id: base32(&random::<10>()?),
             name: device_text(body, "name", 60),
@@ -316,6 +331,7 @@ impl Pairing {
             code: format!("{:04}", u16::from_le_bytes(random::<2>()?) % 10000),
             csr,
             tunnel_id,
+            phone_ref,
             created: Instant::now(),
             state: RequestState::Pending,
         };
@@ -399,11 +415,32 @@ impl Pairing {
             added: now.to_string(),
             revoked: false,
             tunnel_id,
+            phone_ref: r.phone_ref.clone(),
+        };
+        // This phone's earlier pairings (ADR 0033 §16): their keys are gone
+        // with the old app data, so they only clutter the list.
+        let older: Vec<String> = match &dev.phone_ref {
+            Some(p) => devices()
+                .into_iter()
+                .filter(|d| !d.revoked && d.phone_ref.as_ref() == Some(p))
+                .map(|d| d.serial)
+                .collect(),
+            None => Vec::new(),
         };
         register_append(&dev)?;
         write_map()?;
         // A running tunnel lets the new phone in at once (review should-fix 2).
         reload_tunnel();
+        for serial in older {
+            // The new phone is in already; a failed removal leaves an old
+            // entry the owner can still remove by hand.
+            if let Err(e) = revoke(&serial, now) {
+                eprintln!(
+                    "alpd: pairing: an earlier entry of this phone stayed: {}",
+                    e.key
+                );
+            }
+        }
         r.state = RequestState::Approved { cert };
         // The phone has 5 minutes from now to fetch it.
         r.created = Instant::now();
@@ -575,6 +612,9 @@ pub struct Device {
     /// The phone's tunnel id (ADR 0033 §14); `None` for phones paired
     /// without one (older app, or before remote access).
     pub tunnel_id: Option<String>,
+    /// The same-phone code (ADR 0033 §16): equal for one phone and app
+    /// at one home, also after the app is installed again. Never shown.
+    pub phone_ref: Option<String>,
 }
 
 impl Device {
@@ -592,6 +632,9 @@ impl Device {
         if let Some(t) = &self.tunnel_id {
             e["tunnel_id"] = t.as_str().into();
         }
+        if let Some(p) = &self.phone_ref {
+            e["phone_ref"] = p.as_str().into();
+        }
         e
     }
 }
@@ -608,6 +651,22 @@ fn phone_tunnel_id(body: &Value) -> Result<Option<String>, Fail> {
         _ => Err(Fail::new(
             "pair.tunnel_id",
             "This phone sent a remote-access key ALPArchive cannot use. Update the app and scan again.",
+        )),
+    }
+}
+
+/// `phone_ref` of a pair request (ADR 0033 §16): absent, null or "" is
+/// none; else 64 hex (a SHA-256), lower-cased.
+fn phone_ref(body: &Value) -> Result<Option<String>, Fail> {
+    match &body["phone_ref"] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.is_empty() => Ok(None),
+        Value::String(s) if tunnel_id_ok(&s.to_ascii_lowercase()) => {
+            Ok(Some(s.to_ascii_lowercase()))
+        }
+        _ => Err(Fail::new(
+            "pair.phone_ref",
+            "This phone sent something ALPArchive cannot use. Update the app and scan again.",
         )),
     }
 }
@@ -717,6 +776,10 @@ pub fn devices() -> Vec<Device> {
             added: s("added"),
             revoked: e["revoked"].as_bool().unwrap_or(false),
             tunnel_id: e["tunnel_id"]
+                .as_str()
+                .filter(|t| tunnel_id_ok(t))
+                .map(str::to_string),
+            phone_ref: e["phone_ref"]
                 .as_str()
                 .filter(|t| tunnel_id_ok(t))
                 .map(str::to_string),
@@ -972,6 +1035,7 @@ mod tests {
             added: String::new(),
             revoked: r,
             tunnel_id: None,
+            phone_ref: None,
         };
         assert_eq!(
             map_text(&[d("1A", false), d("2B", true), d("x;", false)]),
@@ -1040,6 +1104,7 @@ mod tests {
             added: String::new(),
             revoked: r,
             tunnel_id: t.map(str::to_string),
+            phone_ref: None,
         };
         let other = "a".repeat(64);
         let text = allow_text(&[
@@ -1062,13 +1127,33 @@ mod tests {
             added: "t".into(),
             revoked: false,
             tunnel_id: None,
+            phone_ref: None,
         };
         assert!(d.entry().get("tunnel_id").is_none());
+        assert!(d.entry().get("phone_ref").is_none());
         assert_eq!(d.json()["remote"], false);
         d.tunnel_id = Some(TID.into());
         assert_eq!(d.entry()["tunnel_id"], TID);
         assert_eq!(d.json()["remote"], true);
         assert!(d.json().get("tunnel_id").is_none());
+        // The same-phone code is signed into the register, never shown.
+        d.phone_ref = Some("b".repeat(64));
+        assert_eq!(d.entry()["phone_ref"], "b".repeat(64));
+        assert!(d.json().get("phone_ref").is_none());
+    }
+
+    #[test]
+    fn the_same_phone_code_is_64_hex_or_none() {
+        let r = |v: Value| phone_ref(&json!({"phone_ref": v}));
+        assert_eq!(phone_ref(&json!({})).unwrap(), None);
+        assert_eq!(r(Value::Null).unwrap(), None);
+        assert_eq!(r(json!("")).unwrap(), None);
+        assert_eq!(
+            r(json!(TID.to_ascii_uppercase())).unwrap().as_deref(),
+            Some(TID)
+        );
+        assert_eq!(r(json!("abc")).unwrap_err().key, "pair.phone_ref");
+        assert_eq!(r(json!(7)).unwrap_err().key, "pair.phone_ref");
     }
 
     #[test]
