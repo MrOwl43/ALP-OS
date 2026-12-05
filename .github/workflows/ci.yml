@@ -76,7 +76,7 @@ jobs:
       # The image's static build (ADR 0007); musl-tools for ring's C parts.
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p alp-tunnel
-      - run: file target/x86_64-unknown-linux-musl/release/alp-tunnel | grep -q 'statically linked'
+      - run: file target/x86_64-unknown-linux-musl/release/alp-tunnel | grep -qE 'statically linked|static-pie linked'
       # T-REMOTE-01: the image's nginx.conf, a dev-mode relay, alp-tunnel with
       # its test switches, test phones (tests/ci/t-remote-01.sh).
       - run: sudo apt-get install -y --no-install-recommends nginx
