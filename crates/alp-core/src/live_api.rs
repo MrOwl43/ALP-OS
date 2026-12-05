@@ -1103,37 +1103,40 @@ impl Live {
     /// `none` (no password; files open). Only while the stick itself has
     /// no password (its index would use the same names).
     fn install_prepare(&self, req: &Request) -> Result<Response, Fail> {
-        let b = body(req)?;
+        let mut b = body(req)?;
+        // The password out of the parsed body first; wiped below before
+        // any answer, refusals included.
+        let mut given = b.as_object_mut().and_then(|o| o.remove("password"));
+        let protection = match b.get("protection").and_then(Value::as_str) {
+            Some("password") => Ok("password"),
+            Some("console") => Ok("console"),
+            Some("none") => Ok("none"),
+            _ => Err(Fail::new(
+                "request.json",
+                "\"protection\" must be password, console or none.",
+            )),
+        };
+        let pw = match (&given, protection.as_ref().ok().copied()) {
+            (_, None) => Ok(String::new()),
+            (None | Some(Value::Null), Some("none")) => Ok(String::new()),
+            (Some(Value::String(p)), Some("none")) if p.is_empty() => Ok(String::new()),
+            (Some(Value::String(_)), Some("none")) => Err(Fail::new(
+                "request.json",
+                "No password goes with \"protection\": \"none\".",
+            )),
+            (Some(Value::String(p)), Some(_)) => Ok(p.clone()),
+            _ => Err(Fail::new(
+                "request.json",
+                "The request misses \"password\".",
+            )),
+        };
+        if let Some(Value::String(s)) = given.as_mut() {
+            zeroize::Zeroize::zeroize(s);
+        }
+        let protection = protection?;
+        let pw = zeroize::Zeroizing::new(pw?);
         let disk = live_install::installed_disk()
             .ok_or_else(|| Fail::new("install.not_ready", "Install ALP-OS on a disk first."))?;
-        let protection = match b.get("protection").and_then(Value::as_str) {
-            Some("password") => "password",
-            Some("console") => "console",
-            Some("none") => "none",
-            _ => {
-                return Err(Fail::new(
-                    "request.json",
-                    "\"protection\" must be password, console or none.",
-                ));
-            }
-        };
-        let pw = zeroize::Zeroizing::new(match b.get("password") {
-            None | Some(Value::Null) if protection == "none" => String::new(),
-            Some(Value::String(p)) if protection == "none" && p.is_empty() => String::new(),
-            Some(Value::String(_)) if protection == "none" => {
-                return Err(Fail::new(
-                    "request.json",
-                    "No password goes with \"protection\": \"none\".",
-                ));
-            }
-            Some(Value::String(p)) => p.clone(),
-            _ => {
-                return Err(Fail::new(
-                    "request.json",
-                    "The request misses \"password\".",
-                ));
-            }
-        });
         if protection != "none" {
             index::check_password(&pw)?;
         }
