@@ -724,4 +724,81 @@ mod tests {
         assert_eq!(bars(-200), 0, "bars(-200)");
         assert_eq!(bars(-20000), 0, "bars(-20000)");
     }
+
+    #[test]
+    fn wifi_check_request_keys() {
+        let key = |s: &str, p: &str| check_request(s, p).err().map(|f| f.key);
+
+        // open network: should be ok regardless of password
+        assert_eq!(key("open", ""), None, "open with empty password");
+        assert_eq!(
+            key("open", "anything"),
+            None,
+            "open with non-empty password"
+        );
+
+        // psk with length issues
+        assert_eq!(
+            key("psk", "abcdefg"),
+            Some("wifi.password_length"),
+            "psk 7 chars"
+        );
+        assert_eq!(key("psk", "abcdefgh"), None, "psk 8 chars");
+        assert_eq!(key("psk", &"a".repeat(63)), None, "psk 63 chars");
+        assert_eq!(
+            key("psk", &"a".repeat(65)),
+            Some("wifi.password_length"),
+            "psk 65 chars"
+        );
+
+        // 64 hex characters: code counts characters and fails length
+        let hex64 = "a".repeat(64);
+        assert_eq!(
+            key("psk", &hex64),
+            Some("wifi.password_length"),
+            "psk 64 hex chars (refused)"
+        );
+
+        // 64 non-hex characters: also fails length
+        let nonhex64 = "b".repeat(64);
+        assert_eq!(
+            key("psk", &nonhex64),
+            Some("wifi.password_length"),
+            "psk 64 non-hex chars"
+        );
+
+        // non-ASCII characters counted by character count
+        let non_ascii8 = "\u{e9}".repeat(8);
+        assert_eq!(key("psk", &non_ascii8), None, "psk 8 non-ASCII chars");
+        let non_ascii7 = "\u{e9}".repeat(7);
+        assert_eq!(
+            key("psk", &non_ascii7),
+            Some("wifi.password_length"),
+            "psk 7 non-ASCII chars"
+        );
+
+        // passwords containing newline or carriage return
+        assert_eq!(
+            key("psk", "abcd\nefgh"),
+            Some("wifi.password_length"),
+            "psk with newline"
+        );
+        assert_eq!(
+            key("psk", "abcd\refgh"),
+            Some("wifi.password_length"),
+            "psk with carriage return"
+        );
+
+        // 8021x network
+        assert_eq!(
+            key("8021x", "any"),
+            Some("wifi.enterprise"),
+            "8021x network"
+        );
+
+        // wep network or unknown security
+        assert_eq!(key("wep", ""), Some("wifi.wep"), "wep network");
+        assert_eq!(key("", "abcdefgh"), Some("wifi.wep"), "unknown security");
+        // A 64-hex raw key is refused today (only 8 to 63 characters pass).
+    }
 }
