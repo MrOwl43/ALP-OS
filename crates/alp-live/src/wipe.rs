@@ -310,4 +310,92 @@ mod tests {
         assert!(Method::Full { discarded: true }.complete());
         assert!(Method::Quick { discarded: false }.complete());
     }
+
+    #[test]
+    fn wipe_edges_estimate_describe() {
+        // Helper for small totals with exact expected vectors
+        let test_edges_small = |total: u64, expected: Vec<(u64, u64)>| {
+            let res = edges(total);
+            assert_eq!(res, expected, "edges({})", total);
+        };
+
+        test_edges_small(0, vec![(0, 0)]);
+        test_edges_small(1, vec![(0, 1)]);
+        test_edges_small(EDGE, vec![(0, EDGE)]);
+        test_edges_small(2 * EDGE, vec![(0, 2 * EDGE)]);
+        test_edges_small(2 * EDGE + 1, vec![(0, EDGE), (EDGE + 1, EDGE)]);
+
+        // Helper for large totals where we check properties
+        let test_edges_large = |total: u64| {
+            let res = edges(total);
+            assert_eq!(res.len(), 2, "edges({}) should return two ranges", total);
+            let (a_start, a_len) = res[0];
+            let (b_start, b_len) = res[1];
+            assert!(
+                a_start + a_len <= b_start,
+                "first range ends after second starts for total {}",
+                total
+            );
+            assert_eq!(
+                b_start
+                    .checked_add(b_len)
+                    .expect("overflow adding second range"),
+                total,
+                "second range does not end at total {}",
+                total
+            );
+        };
+
+        test_edges_large(2 * EDGE + 1);
+        test_edges_large(3 * EDGE);
+        test_edges_large(1 << 40);
+        test_edges_large(u64::MAX);
+
+        // Helper for estimate_secs with exact expected values
+        let test_estimate = |size: u64, bps: u64, expected: u64| {
+            let res = estimate_secs(size, bps);
+            assert_eq!(res, expected, "estimate_secs({}, {})", size, bps);
+        };
+
+        test_estimate(0, 0, 60);
+        test_estimate(1, 0, 60);
+        test_estimate(0, 10, 60);
+        test_estimate(60, 1, 60);
+        test_estimate(61, 1, 120);
+
+        // Test Method::describe for all variants
+        let variants = [
+            Method::Quick { discarded: true },
+            Method::Quick { discarded: false },
+            Method::Full { discarded: true },
+            Method::Full { discarded: false },
+            Method::Edges { discarded: true },
+        ];
+
+        let mut descriptions = Vec::new();
+        for variant in &variants {
+            let desc = variant.describe();
+            assert!(!desc.is_empty(), "description empty for {:?}", variant);
+            descriptions.push(desc);
+        }
+
+        let mut deduped = descriptions.clone();
+        deduped.sort();
+        deduped.dedup();
+        assert_eq!(
+            deduped.len(),
+            5,
+            "descriptions are not distinct: {:?}",
+            deduped
+        );
+    }
+
+    #[test]
+    #[ignore = "bug: estimate_secs overflows for a huge size (panic in debug, wraps in release)"]
+    fn wipe_estimate_does_not_overflow_bug() {
+        let secs = std::panic::catch_unwind(|| estimate_secs(u64::MAX, 1))
+            .expect("estimate_secs(u64::MAX, 1) must not panic");
+        assert_eq!(secs % 60, 0, "whole minutes");
+        assert!(secs >= u64::MAX - 59, "saturates near u64::MAX, got {secs}");
+    }
 }
