@@ -756,6 +756,7 @@
  "install.go.keep": "Erase and make the archive",
  "install.go.first": "Erase and continue",
  "install.go.v3": "Continue",
+ "where.pool.needs_pw": "Using the whole disk always encrypts it, and encryption needs a system password. Go back to set one, or keep your photos in a folder.",
  "pw.none.ask": "Continue without a password",
  "pw.none.no_encrypt": "Without a password your archive cannot be encrypted: your files stay plain and readable on another computer.",
  "pw.none.slide": "Slide to the end to confirm.",

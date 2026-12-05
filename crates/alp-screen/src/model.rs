@@ -463,6 +463,12 @@ pub mod setup {
         pw == PwChoice::Set
     }
 
+    /// The whole disk on the stick (a pool, also a mirror of two) is always
+    /// encrypted (ADR 0029), so it needs a system password.
+    pub fn whole_disk_allowed(pw: PwChoice) -> bool {
+        can_encrypt(pw)
+    }
+
     /// The encrypt answer after the password answer changed: "encrypt" is
     /// cleared when there is no password any more (the only answer an
     /// earlier change can make impossible); every other answer stays.
@@ -1864,6 +1870,10 @@ mod tests {
         );
         assert_eq!(encrypt_after(PwChoice::Set, Some(true)), Some(true));
         assert_eq!(encrypt_after(PwChoice::Set, None), None);
+        // The whole disk on the stick is always encrypted (ADR 0029): never
+        // without a password.
+        assert!(super::setup::whole_disk_allowed(PwChoice::Set));
+        assert!(!super::setup::whole_disk_allowed(PwChoice::NoPassword));
         // Coming back to the password page: "already set", not empty.
         assert!(password_set(PwChoice::Set));
         assert!(password_set(PwChoice::NoPassword));
