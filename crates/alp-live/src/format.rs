@@ -287,7 +287,9 @@ pub fn estimate(disk_id: &str, shown: &[String]) -> Result<Estimate, PrepareRefu
 /// Progress text during the overwrite, e.g. "Overwriting with zeros… 42%
 /// (about 7 min left)".
 pub fn overwrite_text(done: u64, total: u64, bps: u64) -> (String, u8) {
-    let pct = done.saturating_mul(100) / total.max(1);
+    // Never above 100 %, also if a size estimate was low (and the 5..85 %
+    // step range below cannot overflow).
+    let pct = (done.saturating_mul(100) / total.max(1)).min(100);
     let left = total.saturating_sub(done) / bps.max(1);
     (
         format!(
@@ -686,6 +688,35 @@ mod tests {
     }
 
     #[test]
+    fn bytes_used_counts_only_what_could_be_read() {
+        let entry = |size, free: Option<u64>| {
+            let mut p = part("sdb1", "x", true);
+            p.size_bytes = size;
+            let v = match free {
+                Some(free_bytes) => Ok(archive::Probe {
+                    free_bytes,
+                    ..Default::default()
+                }),
+                None => Err(archive::Refusal {
+                    code: archive::CODE_OS,
+                    reason: String::new(),
+                }),
+            };
+            (p, v)
+        };
+        let (a, b) = (entry(100, Some(30)), entry(200, Some(50)));
+        assert_eq!(bytes_used(&[&a, &b]), Some(220));
+        // More free than the size (a stale look): 0, not a wrap.
+        assert_eq!(bytes_used(&[&entry(50, Some(100)), &b]), Some(150));
+        // A refused partition adds nothing.
+        let refused = entry(500, None);
+        assert_eq!(bytes_used(&[&a, &refused]), Some(70));
+        assert_eq!(bytes_used(&[&refused]), None);
+        assert_eq!(bytes_used(&[]), None);
+        assert_eq!(bytes_used(&[&entry(100, Some(100))]), Some(0));
+    }
+
+    #[test]
     fn the_allowance_names_one_plug_in_of_one_disk() {
         assert!(allowance_matches("sdb-17\n", "sdb-17"));
         // Same name, plugged in later (new diskseq): not allowed.
@@ -719,6 +750,12 @@ mod tests {
         assert_eq!(p, 5);
         assert!(t.contains("about 27 min left"), "{t}");
         assert_eq!(overwrite_text(100, 100, 0).1, 85);
+        for (done, total) in [(100, 100), (150, 100), (315, 100), (123, 0), (u64::MAX, 1)] {
+            let (t, p) = overwrite_text(done, total, 1);
+            assert_eq!(p, 85, "{done}/{total}");
+            assert!(t.contains("100% (about 1 min left)"), "{t}");
+        }
+        assert_eq!(overwrite_text(0, 0, 0).1, 5);
     }
 
     #[test]

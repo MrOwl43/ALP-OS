@@ -119,6 +119,19 @@ mod tests {
             "Home?[2J?x"
         );
         assert_eq!(super::display_safe("abcdef", 3), "abc");
+        // Every end of every replaced range, a newline and a tab.
+        assert_eq!(
+            super::display_safe(
+                "\u{200B}\u{200F}\u{202A}\u{202E}\u{2066}\u{2069}\u{FEFF}\n\t",
+                20
+            ),
+            "?????????"
+        );
+        // Just outside the ranges, and letters beyond ASCII, stay.
+        let kept = "\u{200A}\u{2010}\u{2029}\u{202F}\u{2065}\u{206A}\u{e9}\u{df}";
+        assert_eq!(super::display_safe(kept, 20), kept);
+        // The limit counts characters, not bytes.
+        assert_eq!(super::display_safe("\u{e9}\u{df}\u{e9}", 2), "\u{e9}\u{df}");
     }
 
     #[test]
