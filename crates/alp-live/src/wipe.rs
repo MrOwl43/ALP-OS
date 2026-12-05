@@ -195,7 +195,11 @@ pub fn edges(total: u64) -> Vec<(u64, u64)> {
 /// (rounded up to a whole minute; at least one minute).
 pub fn estimate_secs(size: u64, bytes_per_second: u64) -> u64 {
     let secs = size.div_ceil(bytes_per_second.max(1));
-    secs.div_ceil(60).max(1) * 60
+    // Whole minutes; a size too big to count stays at the largest whole minute.
+    secs.div_ceil(60)
+        .max(1)
+        .checked_mul(60)
+        .unwrap_or(u64::MAX / 60 * 60)
 }
 
 /// Write speed assumed before a secure wipe starts, from a 64 MiB
@@ -391,7 +395,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug: estimate_secs overflows for a huge size (panic in debug, wraps in release)"]
     fn wipe_estimate_does_not_overflow_bug() {
         let secs = std::panic::catch_unwind(|| estimate_secs(u64::MAX, 1))
             .expect("estimate_secs(u64::MAX, 1) must not panic");

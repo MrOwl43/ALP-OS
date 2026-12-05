@@ -90,11 +90,14 @@ fn from_entropy(entropy: &[u8]) -> Result<Code, Fail> {
 }
 
 /// Split typed or scanned text into lowercase words: spaces, commas and
-/// dashes separate; the QR prefix is dropped.
+/// dashes separate; the QR prefix is dropped. Numbers written in front of
+/// the words ("1. abandon 2) ability", as on a numbered paper sheet) are
+/// dropped too: no list word has a digit (local-model test, 0.2.88).
 pub fn split_words(text: &str) -> Vec<String> {
     let t = text.trim();
     let t = t.strip_prefix(QR_PREFIX).unwrap_or(t);
     t.split(|c: char| c.is_whitespace() || c == '-' || c == ',')
+        .map(|w| w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')'))
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect()
@@ -325,12 +328,11 @@ mod tests {
             vec!["abandon".to_string(), "zoo".to_string()]
         );
         assert_eq!(
-            split_words("1. abandon 2. zoo"),
+            split_words("1. abandon 2) zoo 3.ability"),
             vec![
-                "1.".to_string(),
                 "abandon".to_string(),
-                "2.".to_string(),
-                "zoo".to_string()
+                "zoo".to_string(),
+                "ability".to_string()
             ]
         );
         assert_eq!(split_words("abandon."), vec!["abandon.".to_string()]);
@@ -396,17 +398,18 @@ mod tests {
         let code2 = res.unwrap();
         assert_eq!(code2.words(), &v0_lower, "parsed words differ from V0");
 
-        // numbered input
-        let num_str = (1..=15)
-            .map(|i| format!("{}. abandon", i))
+        // numbered input, as written on a numbered paper sheet
+        let num_str = v0_lower
+            .iter()
+            .enumerate()
+            .map(|(i, word)| format!("{}. {word}", i + 1))
             .collect::<Vec<_>>()
             .join(" ");
         let res = parse(&w(&num_str));
-        assert!(!res.is_ok(), "numbered input should fail");
-        let err = res.unwrap_err();
         assert_eq!(
-            err.key, "recovery.word_count",
-            "wrong key for numbered input"
+            res.expect("numbered input parses").words(),
+            &v0_lower,
+            "numbers in front of the words are dropped"
         );
 
         // round trip: generate -> words -> join -> parse
