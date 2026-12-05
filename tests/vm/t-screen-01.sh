@@ -8,7 +8,8 @@
 #   - the lock screen facts are in the state (system.temperature_c key);
 #   - first start with no network set up and no password (owner rule
 #     2026-11-26, laptop report 0.2.81): the install disk list answers
-#     (not "type your password first"), keeping the stick without an
+#     (not "type your password first"), the photos' disk list answers
+#     too (laptop report 0.2.88), keeping the stick without an
 #     archive disk is refused with a reason (not "locked"), the time zone
 #     can be chosen, and the hardware check is in the state;
 #   - once a password is set on the stick, the place is settled
@@ -57,6 +58,10 @@ A=http://127.0.0.1:8411/api/v1/live
 H='Origin: http://127.0.0.1:8411'
 J='Content-Type: application/json'
 echo "INSTALL-DISKS=$(curl -s -o /dev/null -w '%{http_code}' -m 60 "$A/install/disks")"
+# The photos' disk step comes after the password is typed but before it is
+# sent (0.2.87 order): its list must answer (laptop report 0.2.88).
+c=$(curl -s -m 60 -w '\n%{http_code}' "$A/archive/candidates")
+echo "WHERE-DISKS=$(printf '%s\n' "$c" | tail -n 1) $(printf '%s' "$c" | head -c 150 | tr -d '\n')"
 echo "KEEP-PLAN=$(curl -s -m 60 -H "$H" -H "$J" -d '{"system":null,"keep_running":true}' "$A/install/plan" | head -c 300)"
 echo "PREFS=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "$H" -H "$J" -d '{"time_zone":"Europe/Paris"}' "$A/prefs")"
 curl -s -m 20 "$A/state" | grep -q '"checks":\[{' && echo HW-CHECKS=yes
@@ -114,6 +119,8 @@ expect "the native screen did not restart" '^SCREEN-RESTARTS=0'
 expect "the first setup step is the place" '^PLACE=place.:.choose'
 expect "the lock screen facts are in the state" '^TEMP-KEY=yes'
 expect "first start: the install disk list answers before a password" '^INSTALL-DISKS=200'
+expect "first start: the photos' disk list answers before a password" '^WHERE-DISKS=200 .*candidates'
+if grep -qE '^WHERE-DISKS=.*"locked"' <<<"$out"; then echo "FAIL: first start: the photos' disk list asked for a password" >&2; fail=1; fi
 expect "first start: keeping the stick without an archive disk says why" '^KEEP-PLAN=.*(data disk|archive disk)'
 if grep -qE '^KEEP-PLAN=.*"locked"' <<<"$out"; then echo "FAIL: first start: install/plan asked for a password" >&2; fail=1; fi
 expect "first start: the time zone can be chosen before a password" '^PREFS=200'
@@ -139,7 +146,7 @@ else
 fi
 (( status == 0 )) || fail=1
 if (( fail )); then
-    grep -E '^(SCREEN-|PLACE=|TEMP-KEY=|INSTALL-DISKS=|KEEP-PLAN=|PREFS=|HW-CHECKS=|PW-SETUP=|INSTALL-AFTER=|PLACE-AFTER=|TIMING:)' <<<"$out" | tr -d '\r' || true
+    grep -E '^(SCREEN-|PLACE=|TEMP-KEY=|INSTALL-DISKS=|WHERE-DISKS=|KEEP-PLAN=|PREFS=|HW-CHECKS=|PW-SETUP=|INSTALL-AFTER=|PLACE-AFTER=|TIMING:)' <<<"$out" | tr -d '\r' || true
     echo "FAIL: T-SCREEN-01" >&2
     exit 1
 fi
