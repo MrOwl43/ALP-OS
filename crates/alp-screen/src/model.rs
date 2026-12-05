@@ -447,6 +447,39 @@ pub mod setup {
         Ready,
     }
 
+    /// The password answer on this screen (setup v3).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PwChoice {
+        /// Not answered yet.
+        Unset,
+        /// Typed and checked (held in memory, not sent).
+        Set,
+        /// "Continue without a password", confirmed with the slide.
+        NoPassword,
+    }
+
+    /// Encryption needs a system password (owner 2026-12-05).
+    pub fn can_encrypt(pw: PwChoice) -> bool {
+        pw == PwChoice::Set
+    }
+
+    /// The encrypt answer after the password answer changed: "encrypt" is
+    /// cleared when there is no password any more (the only answer an
+    /// earlier change can make impossible); every other answer stays.
+    pub fn encrypt_after(pw: PwChoice, encrypt: Option<bool>) -> Option<bool> {
+        match encrypt {
+            Some(true) if !can_encrypt(pw) => None,
+            e => e,
+        }
+    }
+
+    /// Coming back to the password page shows "System password already
+    /// set" (or no password chosen) with a Change button, never empty
+    /// fields.
+    pub fn password_set(pw: PwChoice) -> bool {
+        pw != PwChoice::Unset
+    }
+
     /// [`Prep`] from alpd's state.
     pub fn prep_of(w: &Value) -> Prep {
         let job = &w["install"]["job"];
@@ -1812,6 +1845,29 @@ mod tests {
         let mut w = w;
         w["pool"] = json!("waiting");
         assert!(matches!(step(&w), Some(Step::Pool { start: true, .. })));
+    }
+
+    /// Setup v3 (owner 2026-12-05): going back never loses an answer; a
+    /// later answer is cleared only when an earlier one makes it
+    /// impossible (no password: no encryption), and the page says so.
+    #[test]
+    fn setup_v3_answers_survive_going_back() {
+        use super::setup::{PwChoice, can_encrypt, encrypt_after, password_set};
+        assert!(can_encrypt(PwChoice::Set));
+        assert!(!can_encrypt(PwChoice::NoPassword));
+        assert!(!can_encrypt(PwChoice::Unset));
+        // No password clears "encrypt", and only that.
+        assert_eq!(encrypt_after(PwChoice::NoPassword, Some(true)), None);
+        assert_eq!(
+            encrypt_after(PwChoice::NoPassword, Some(false)),
+            Some(false)
+        );
+        assert_eq!(encrypt_after(PwChoice::Set, Some(true)), Some(true));
+        assert_eq!(encrypt_after(PwChoice::Set, None), None);
+        // Coming back to the password page: "already set", not empty.
+        assert!(password_set(PwChoice::Set));
+        assert!(password_set(PwChoice::NoPassword));
+        assert!(!password_set(PwChoice::Unset));
     }
 
     /// Setup v3 (ADR 0034): installed from the stick, the archive is
