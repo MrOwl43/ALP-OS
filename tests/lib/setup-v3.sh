@@ -44,6 +44,31 @@ wait_job() {
     done
     printf '%s' "$j"
 }
+if [[ -n ${SETUP3_DROP:-} ]]; then
+    # T-INST-05: the disk SETUP3_DROP goes away after the plan (as if
+    # unplugged; the guest removes its PCI device). The plan's token must be
+    # refused and nothing erased; then the plan is made again without it.
+    gone=$(name "$SETUP3_DROP")
+    echo 1 >"$(dirname "$(readlink -f "/sys/block/$gone/device")")/remove"
+    sleep 3
+    echo "SETUP3-DROPPED $gone $([ -e "/sys/block/$gone" ] && echo still-there || echo gone)"
+    echo "SETUP3-DROP-ANSWER $(start "$tok" | head -c 300)"
+    sleep 2
+    for _ in $(seq 150); do
+        state | grep -o '"install":{"available":[a-z]*,"job":{[^}]*}' | grep -q '"running":false' && break
+        sleep 2
+    done
+    echo "SETUP3-DROP-START $(state | grep -o '"install":{"available":[a-z]*,"job":{[^}]*}' | grep -o '"result":"[^"]*"')"
+    echo "SETUP3-SYS-AFTER-DROP $(blkid -p "/dev/$sys" >/dev/null 2>&1 && echo written || echo blank)"
+    data=""
+    for s in "$@"; do [[ $s == "$SETUP3_DROP" ]] || data+="${data:+,}\"$(name "$s")\""; done
+    body="{\"system\":\"$sys\",\"data\":[$data]}"
+    plan=$(req POST install/plan "$body")
+    echo "SETUP3-PLAN-AGAIN $(head -c 600 <<<"$plan")"
+    tok=$(grep -o '"confirm_token":"[0-9a-f]*"' <<<"$plan" | cut -d'"' -f4)
+    erase=$(grep -o '"name":"[a-z0-9]*"' <<<"$plan" | cut -d'"' -f4 | sed 's/.*/"&"/' | paste -sd, -)
+    echo "SETUP3-PLAN-AGAIN-TOKEN $([[ -n $tok ]] && echo yes || echo no) erase=$erase"
+fi
 start 0000000000000000000000000000000000000000000000000000000000000000 >/dev/null
 echo "SETUP3-STALE $(wait_job | grep -o '"result":"[^"]*"')"
 echo "SETUP3-START $(start "$tok" | head -c 200 | grep -o '"running":[a-z]*')"

@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# T-SCREEN-03: the two ways of keeping ALPArchive on the USB stick (setup v3,
+# ADR 0034, ADR 0029), driven through alpd's API in the order the screen
+# sends them. CI only (installed version). Each part boots the stick with a
+# fresh overlay; the disks are files in this script's work directory (never
+# a disk of this machine).
+# A. Keep on the stick, files kept open (a password for the console only):
+#    password/setup with protection "console", then archive/create on an
+#    existing ext4 partition (a plain folder, nothing erased). Passes when
+#    the folder's id file is on the disk, the archive is mounted, the
+#    partition is still ext4 (not LUKS, not erased) and the state says
+#    not encrypted.
+# B. Keep on the stick, encrypted: password/setup (encrypted), then the
+#    whole disk as a pool: install/plan {"system": null, "keep_running":
+#    true, "data": [disk]}, install/start with the plan's token, then
+#    archive/create-pool. Passes when the pool is mounted, its member is
+#    LUKS with a /dev/mapper/alp-pool-* mapping, and the state says
+#    encrypted.
+# The password never shows in the output.
+#
+# Usage: tests/vm/t-screen-03.sh <disk-image>
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+# shellcheck disable=SC1091
+. "$here/../lib/qa.sh"
+image=${1:?usage: t-screen-03.sh <disk-image>}
+[[ -f $image ]] || { echo "FAIL: image not found: $image" >&2; exit 2; }
+
+work=$(mktemp -d -p "$(dirname "$(realpath "$image")")" t-screen-03.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+pw=alpha-test-password-s3
+
+fail=0
+expect() { # label, ERE, output
+    if grep -qE -- "$2" <<<"$3"; then echo "ok:   $1"; else echo "FAIL: $1" >&2; fail=1; fi
+}
+
+# Guest side, as root: a cookie jar so the calls after the password are
+# signed in, as the screen is.
+common='set -u
+A=http://127.0.0.1:8411/api/v1/live
+c() { curl -s -m 600 -b /run/s3-jar -c /run/s3-jar -H "Origin: http://127.0.0.1:8411" -H "Content-Type: application/json" "$@"; }
+st() { c -m 30 "$A/state"; }
+wait_files() {
+    for _ in $(seq 120); do mountpoint -q /var/lib/alp-pool/files && break; sleep 5; done
+    mountpoint -q /var/lib/alp-pool/files && echo "S3-FILES yes" || echo "S3-FILES no"
+}'
+
+# Part A: a plain folder on an existing partition.
+disk="$work/external.raw"
+part=$(qa_make_disk "$disk")
+read -r -d '' guest_a <<GUEST || true
+$common
+echo "S3-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw","protection":"console"}')"
+echo "S3-CREATE \$(c -X POST "\$A/archive/create" -d '{"partuuid":"$part"}' | head -c 200)"
+for _ in \$(seq 90); do [ -f /run/alp/host/ALPArchive/plain-id.txt ] && break; sleep 5; done
+[ -f /run/alp/host/ALPArchive/plain-id.txt ] && echo "S3-FOLDER yes" || echo "S3-FOLDER no"
+wait_files
+d=\$(blkid -t PARTUUID=$part -o device | head -1)
+echo "S3-PART \$(blkid -p -o value -s TYPE "\$d")"
+cryptsetup isLuks "\$d" && echo "S3-LUKS yes" || echo "S3-LUKS no"
+st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S3-STATE /'
+journalctl -b -o cat --no-pager | grep -iE 'archive|ALP-STO' | tail -8 | sed 's/^/S3-LOG /'
+GUEST
+args="-drive if=none,id=ext,format=raw,file=$disk -device qemu-xhci -device usb-storage,drive=ext"
+status=0
+out=$(ALP_OVERLAY="$work/stick-a.qcow2" ALP_RAM=${ALP_RAM:-2G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest_a") | base64 -d | bash\"" \
+    "$here/run-vm.sh" "$image" 900) || status=$?
+grep -E '^S3-' <<<"$out" | tr -d '\r' || true
+(( status == 0 )) || { echo "FAIL: T-SCREEN-03 (part A VM run failed)" >&2; exit 1; }
+expect "A: a console password is set on the stick" '^S3-PW 200' "$out"
+expect "A: the folder is made on the disk" '^S3-FOLDER yes' "$out"
+expect "A: the archive is mounted" '^S3-FILES yes' "$out"
+expect "A: the partition is still ext4 (nothing erased)" '^S3-PART ext4' "$out"
+expect "A: no encryption" '^S3-LUKS no' "$out"
+expect "A: the state says not encrypted" '^S3-STATE "encrypted":false' "$out"
+
+# Part B: the whole disk as an encrypted pool, still on the stick.
+data="$work/data.raw"
+truncate -s 24G "$data"
+read -r -d '' guest_b <<GUEST || true
+$common
+echo "S3-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
+d=\$(basename "\$(readlink -f /dev/disk/by-id/virtio-ALPDATA03)")
+plan=\$(c -X POST "\$A/install/plan" -d "{\"system\":null,\"keep_running\":true,\"data\":[\"\$d\"]}")
+echo "S3-PLAN \$(head -c 300 <<<"\$plan")"
+tok=\$(grep -o '"confirm_token":"[0-9a-f]*"' <<<"\$plan" | cut -d'"' -f4)
+echo "S3-START \$(c -X POST "\$A/install/start" -d "{\"system\":null,\"keep_running\":true,\"data\":[\"\$d\"],\"confirm_erase\":[\"\$d\"],\"confirm_token\":\"\$tok\"}" | head -c 200)"
+j=
+for _ in \$(seq 150); do
+    j=\$(st | grep -o '"install":{"available":[a-z]*,"job":{[^}]*}' | head -1)
+    grep -q '"running":false' <<<"\$j" && break
+    sleep 2
+done
+echo "S3-JOB \$(grep -o '"result":"[^"]*"' <<<"\$j")"
+echo "S3-POOL-START \$(c -X POST "\$A/archive/create-pool" -d '{}' | head -c 200)"
+wait_files
+m=\$(blkid -t PARTLABEL=alp-data -o device | head -1)
+cryptsetup isLuks "\$m" && echo "S3-LUKS yes" || echo "S3-LUKS no"
+ls /dev/mapper/alp-pool-* >/dev/null 2>&1 && echo "S3-MAPPER yes" || echo "S3-MAPPER no"
+st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S3-STATE /'
+journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S3-LOG /'
+GUEST
+args="-drive if=none,id=dat,format=raw,file=$data -device virtio-blk-pci,drive=dat,serial=ALPDATA03"
+out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_RAM=${ALP_RAM:-2G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest_b") | base64 -d | bash\"" \
+    "$here/run-vm.sh" "$image" 1200) || status=$?
+grep -E '^S3-' <<<"$out" | tr -d '\r' || true
+(( status == 0 )) || { echo "FAIL: T-SCREEN-03 (part B VM run failed)" >&2; exit 1; }
+expect "B: an encrypting password is set on the stick" '^S3-PW 200' "$out"
+expect "B: the plan erases the photos disk" '^S3-PLAN .*"erases"' "$out"
+expect "B: the disk is prepared for the pool" '^S3-JOB "result":"ok"' "$out"
+expect "B: the pool is mounted" '^S3-FILES yes' "$out"
+expect "B: the member is encrypted (LUKS)" '^S3-LUKS yes' "$out"
+expect "B: the pool's mapping is open" '^S3-MAPPER yes' "$out"
+expect "B: the state says encrypted" '^S3-STATE "encrypted":true' "$out"
+
+if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+(( fail == 0 )) || { echo "FAIL: T-SCREEN-03" >&2; exit 1; }
+echo "PASS: T-SCREEN-03"
