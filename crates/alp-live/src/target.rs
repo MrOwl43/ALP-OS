@@ -107,6 +107,16 @@ pub fn disk_of_state<'a>(disks: &'a [DiskInfo], partuuid: &str) -> Option<&'a Di
     })
 }
 
+/// The installed disk has its index partition: our label and our type UUID
+/// (as the stick's own index is found, review note).
+fn has_index_partition(d: &DiskInfo) -> bool {
+    d.partitions.iter().any(|p| {
+        p.label == INDEX_LABEL
+            && !p.name.is_empty()
+            && p.type_uuid.eq_ignore_ascii_case(crate::index::TYPE_UUID)
+    })
+}
+
 /// The protection chosen in setup (ADR 0016 levels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
@@ -191,6 +201,25 @@ fn seed_ok(seed_text: Option<&str>) -> Result<FirstbootSeed, Failed> {
         ));
     }
     Ok(seed)
+}
+
+/// No member of the seed's pool is a partition of the disk ALP-OS runs
+/// from (in the helper: the stick).
+fn members_off_stick(seed: &FirstbootSeed, disks: &[DiskInfo]) -> Result<(), Failed> {
+    let on_stick = seed.members.iter().any(|m| {
+        disks.iter().any(|d| {
+            d.is_system_disk
+                && d.partitions
+                    .iter()
+                    .any(|p| p.partition_uuid.eq_ignore_ascii_case(&m.partition_uuid))
+        })
+    });
+    if on_stick {
+        return Err(not_ready(
+            "the seed names a partition of the disk ALP-OS runs from",
+        ));
+    }
+    Ok(())
 }
 
 /// Where a `prepare` starts (a stopped one goes on; review should-fix 4).
@@ -387,16 +416,12 @@ fn enter(target: &str, carry: bool) -> Result<(), Failed> {
     }
     let d =
         system_disk(&report.disks).ok_or_else(|| not_ready("the installed disk was not found"))?;
-    let part = |label: &str| {
-        d.partitions
-            .iter()
-            .find(|p| p.label == label && !p.name.is_empty())
-            .map(|p| p.name.clone())
-    };
     // The state partition by the UUID it was pinned with, never by a
     // kernel name that may have moved.
     let state = format!("/dev/disk/by-partuuid/{}", target.to_ascii_lowercase());
-    part(INDEX_LABEL).ok_or_else(|| not_ready("the installed disk has no alp-index"))?;
+    if !has_index_partition(d) {
+        return Err(not_ready("the installed disk has no alp-index"));
+    }
     fs::create_dir_all(TARGET_STATE).map_err(|e| failed(e.to_string()))?;
     run(
         "mount",
@@ -501,6 +526,12 @@ fn prepare_inside(
         level,
         protection,
     )?;
+    if resume != Resume::Pool
+        && let Ok(seed) = seed_ok(seed_text.as_deref())
+    {
+        let disks = inspect::inspect(&inspect::Roots::system()).disks;
+        members_off_stick(&seed, &disks)?;
+    }
     let index_failed = |e: crate::fail::Fail| failed(format!("the index: {}", e.message));
     match (resume, protection) {
         (Resume::Fresh, Protection::Password) => {
@@ -724,6 +755,45 @@ mod tests {
         for bad in ["", "vdb", "../../x", "0000-0000", &format!("{u}0")] {
             assert!(!uuid_shape(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_index_partition_is_known_by_label_and_type() {
+        let mut d = disk("vdb", false);
+        let idx = |t: &str| PartitionInfo {
+            name: "vdb5".into(),
+            partition_uuid: uuid_of("vdb5"),
+            type_uuid: t.into(),
+            label: INDEX_LABEL.into(),
+            size_bytes: 1 << 30,
+        };
+        assert!(!has_index_partition(&d));
+        d.partitions
+            .push(idx("0FC63DAF-8483-4772-8E79-3D69D8477DE4"));
+        assert!(!has_index_partition(&d), "a label alone is not enough");
+        d.partitions
+            .push(idx(&crate::index::TYPE_UUID.to_lowercase()));
+        assert!(has_index_partition(&d));
+    }
+
+    #[test]
+    fn no_member_of_the_new_pool_is_on_the_running_stick() {
+        // Review note: in the helper the stick is "the system disk"; a seed
+        // member there is refused (the installed system's own alp-data
+        // partition stays a valid member on the installed disk).
+        let seed = FirstbootSeed::from_toml(&members_seed()).unwrap();
+        let u = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+        let mut target = disk("vdb", false);
+        target.partitions[0].partition_uuid = u.to_uppercase();
+        assert!(members_off_stick(&seed, &[disk("sda", true), target.clone()]).is_ok());
+        let mut stick = disk("sda", true);
+        stick.partitions[0].partition_uuid = u.into();
+        assert_eq!(
+            members_off_stick(&seed, &[stick, disk("vdb", false)])
+                .unwrap_err()
+                .code,
+            CODE_NOT_READY
+        );
     }
 
     #[test]
