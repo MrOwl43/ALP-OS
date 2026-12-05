@@ -857,11 +857,9 @@ pub(crate) type StickPart = (String, String, String);
 /// The stick (system disk) and its partitions.
 pub(crate) fn stick() -> Result<(String, Vec<StickPart>), String> {
     let r = inspect::inspect(&inspect::Roots::system());
-    let d = r
-        .disks
-        .iter()
-        .find(|d| d.is_system_disk)
-        .ok_or("the ALP-OS stick was not found")?;
+    // The disk ALP-OS runs from, or the installed disk in the setup v3
+    // helper (crate::target, ADR 0034).
+    let d = crate::target::system_disk(&r.disks).ok_or("the ALP-OS stick was not found")?;
     Ok((
         d.id.0.clone(),
         d.partitions

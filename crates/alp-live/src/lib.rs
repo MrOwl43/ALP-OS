@@ -23,6 +23,7 @@ pub mod pool;
 pub mod prefs;
 pub mod qr;
 pub mod recovery;
+pub mod target;
 pub mod tls;
 pub mod update;
 pub mod vault;

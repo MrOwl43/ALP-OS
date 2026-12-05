@@ -673,9 +673,9 @@ fn dev_of(path: &str) -> Option<String> {
 /// its kernel name.
 fn state_partition() -> Result<String, String> {
     let r = inspect::inspect(&inspect::Roots::system());
-    r.disks
-        .iter()
-        .filter(|d| d.is_system_disk)
+    // The installed disk in the setup v3 helper (crate::target, ADR 0034).
+    crate::target::system_disk(&r.disks)
+        .into_iter()
         .flat_map(|d| &d.partitions)
         .find(|p| p.label == STATE_LABEL && !p.name.is_empty())
         .map(|p| p.name.clone())
