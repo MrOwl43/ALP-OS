@@ -53,6 +53,9 @@ struct Job {
     /// The disk ALP-OS is being installed on (kernel name), for preparing
     /// its archive from the stick afterwards (setup v3, ADR 0034).
     system: Option<String>,
+    /// After a good install: the installed disk's `alp-state` partition
+    /// UUID, which pins that disk for the helper (kernel names can move).
+    target: Option<String>,
 }
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
@@ -62,14 +65,15 @@ fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
 }
 
 /// The disk this boot installed ALP-OS on, once the install finished well
-/// (setup v3: its archive is prepared next, from the stick).
+/// (setup v3: its archive is prepared next, from the stick): its
+/// `alp-state` partition UUID, never a kernel name.
 pub fn installed_disk() -> Option<String> {
     installed_of(job().as_ref())
 }
 
 fn installed_of(j: Option<&Job>) -> Option<String> {
     j.filter(|j| !j.running && j.result.as_deref() == Some("ok"))
-        .and_then(|j| j.system.clone())
+        .and_then(|j| j.target.clone())
 }
 
 /// `state.install`.
@@ -399,10 +403,30 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
         }
         let status = child.wait();
         let last = err.join().unwrap_or_default();
+        // Pin the installed disk now, while its kernel name is the one the
+        // installer just used (setup v3, review).
+        let good = status.as_ref().is_ok_and(|s| s.success())
+            && job().as_ref().and_then(|j| j.result.as_deref()) == Some("ok");
+        let system = job().as_ref().and_then(|j| j.system.clone());
+        let target = match system {
+            Some(name) if good => {
+                let _ = Command::new("udevadm")
+                    .args(["settle", "--timeout=30"])
+                    .status();
+                let report = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+                let t = alp_live::target::state_partuuid(&report.disks, &name);
+                if t.is_none() {
+                    eprintln!("alpd: install: the installed disk's alp-state was not found");
+                }
+                t
+            }
+            _ => None,
+        };
         let mut g = job();
         if let Some(j) = g.as_mut() {
             j.running = false;
             let ok = status.map(|s| s.success()).unwrap_or(false);
+            j.target = target;
             match (&j.result, ok) {
                 (Some(r), true) if r == "ok" => j.percent = 100,
                 _ => {
@@ -425,9 +449,13 @@ mod tests {
 
     #[test]
     fn only_a_finished_install_names_its_disk() {
+        // Named by its alp-state partition UUID, read right after the
+        // install (review: kernel names can move).
+        let u = "0a0b0c0d-0000-4000-8000-000000000006";
         let mut j = Job {
             running: true,
             system: Some("vdb".into()),
+            target: Some(u.into()),
             ..Job::default()
         };
         assert_eq!(installed_of(Some(&j)), None);
@@ -435,9 +463,9 @@ mod tests {
         j.result = Some("ALP-INST-401".into());
         assert_eq!(installed_of(Some(&j)), None);
         j.result = Some("ok".into());
-        assert_eq!(installed_of(Some(&j)).as_deref(), Some("vdb"));
-        j.system = None;
-        assert_eq!(installed_of(Some(&j)), None);
+        assert_eq!(installed_of(Some(&j)).as_deref(), Some(u));
+        j.target = None;
+        assert_eq!(installed_of(Some(&j)), None, "never the kernel name");
         assert_eq!(installed_of(None), None);
     }
 
