@@ -93,7 +93,8 @@ pub fn auto_scale(width_mm: Option<u32>, width_px: Option<u32>) -> u16 {
     SCALES
         .iter()
         .copied()
-        .filter(|s| f64::from(*s) <= want + 1.0)
+        // Never below 100% on its own: the smaller steps are a choice.
+        .filter(|s| *s >= 100 && f64::from(*s) <= want + 1.0)
         .max()
         .unwrap_or(100)
 }
@@ -424,6 +425,7 @@ mod tests {
         assert_eq!(auto_scale(Some(531), Some(1920)), 100); // 24" monitor
         assert_eq!(auto_scale(Some(597), Some(3840)), 150); // 27" 4K
         assert_eq!(auto_scale(Some(600), Some(1366)), 100); // under 96 dpi
+        assert_eq!(auto_scale(Some(1200), Some(1366)), 100); // never below 100%
         assert_eq!(auto_scale(Some(290), Some(3840)), 200); // capped
         assert_eq!(auto_scale(None, Some(1920)), 100);
     }

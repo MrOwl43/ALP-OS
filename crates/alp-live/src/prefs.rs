@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 /// Where the preferences are kept (the stick's plain state).
 pub const PATH: &str = "/var/lib/alp/live/prefs.json";
 
-/// The UI scales offered, in percent (`ui_scale` 1, 1.25 … 2).
-pub const SCALES: [u16; 5] = [100, 125, 150, 175, 200];
+/// The UI scales offered, in percent (`ui_scale` 0.5, 0.75 … 2; from 50%:
+/// owner, Phase 3 of setup v3).
+pub const SCALES: [u16; 7] = [50, 75, 100, 125, 150, 175, 200];
 
 /// "Lock after" choices in seconds (no "never": Security, 2026-11-08).
 pub const IDLE_LOCKS: [u32; 4] = [60, 300, 900, 1800];
@@ -228,8 +229,8 @@ impl Prefs {
                         .ok_or("\"natural_scrolling\" must be true or false.")?;
                 }
                 "ui_scale" => {
-                    next.ui_scale =
-                        scale_of(v).ok_or("\"ui_scale\" must be 1, 1.25, 1.5, 1.75, 2 or null.")?;
+                    next.ui_scale = scale_of(v)
+                        .ok_or("\"ui_scale\" must be 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2 or null.")?;
                 }
                 "home_background" => {
                     next.home_background = background_of(v)
@@ -326,6 +327,16 @@ mod tests {
         p.apply(&json!({"ui_scale": 1.5})).unwrap();
         assert_eq!(p.ui_scale, Some(150));
         assert_eq!(p.json()["ui_scale"], 1.5);
+        // Smaller than 100% too (owner, Phase 3 of setup v3).
+        p.apply(&json!({"ui_scale": 0.5})).unwrap();
+        assert_eq!(p.ui_scale, Some(50));
+        p.apply(&json!({"ui_scale": 0.75})).unwrap();
+        assert_eq!(
+            (p.ui_scale, p.json()["ui_scale"].clone()),
+            (Some(75), json!(0.75))
+        );
+        assert!(p.apply(&json!({"ui_scale": 0.25})).is_err());
+        p.apply(&json!({"ui_scale": 1.5})).unwrap();
         // One wrong value changes nothing.
         assert!(
             p.apply(&json!({"natural_scrolling": false, "ui_scale": 3}))

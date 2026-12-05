@@ -220,7 +220,10 @@ impl ArchiveDisk {
 /// The scale choices, like the usual desktop Display settings (owner,
 /// 0.2.87), every step alpd accepts.
 /// No "Automatic" (owner, 2026-12-01): every screen starts at 100%.
-pub const SCALE_STEPS: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+/// From 50% (owner, Phase 3 of setup v3).
+pub const SCALE_STEPS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// The entry of 100% in [`SCALE_STEPS`].
+const SCALE_100: usize = 2;
 /// The lock screen's items the person can hide.
 pub const LOCK_ITEMS: [&str; 4] = ["phones", "network", "space", "backup"];
 /// The idle lock choices, in seconds ("never" is not offered).
@@ -233,7 +236,7 @@ pub fn scale_index(scale: Option<f64>) -> usize {
     SCALE_STEPS
         .iter()
         .position(|s| (s - want).abs() < 0.001)
-        .unwrap_or(0)
+        .unwrap_or(SCALE_100)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1138,12 +1141,15 @@ mod tests {
     #[test]
     fn scale_steps_map_both_ways() {
         // Nothing chosen yet: 100% (owner, 2026-12-01).
-        assert_eq!(scale_index(None), 0);
-        assert_eq!(scale_index(Some(1.0)), 0);
-        assert_eq!(scale_index(Some(1.25)), 1);
-        assert_eq!(scale_index(Some(1.75)), 3);
+        assert_eq!(scale_index(None), 2);
+        assert_eq!(scale_index(Some(1.0)), 2);
+        assert_eq!(scale_index(Some(1.25)), 3);
+        assert_eq!(scale_index(Some(1.75)), 5);
+        // From 50% (owner, Phase 3 of setup v3).
+        assert_eq!(SCALE_STEPS[0], 0.5);
+        assert_eq!(scale_index(Some(0.75)), 1);
         // Unknown: shown as 100%.
-        assert_eq!(scale_index(Some(1.1)), 0);
+        assert_eq!(scale_index(Some(1.1)), 2);
         for s in SCALE_STEPS {
             assert_eq!(SCALE_STEPS[scale_index(Some(s))], s);
         }

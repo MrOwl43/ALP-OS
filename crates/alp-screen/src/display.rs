@@ -424,7 +424,7 @@ impl ScreenRows {
         self.note.say("bad", &self.ctx.err_text(e));
     }
 
-    /// "100%" … "200%".
+    /// "50%" … "200%".
     fn fill_scales(&self) {
         let list = gtk4::StringList::new(&[]);
         for v in set::SCALE_STEPS {
