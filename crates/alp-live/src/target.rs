@@ -363,6 +363,14 @@ fn enter(target: &str, carry: bool) -> Result<(), Failed> {
         ));
     }
     check_stick()?;
+    // A run that was killed (power, OOM, alpd stopped) left its LUKS
+    // mappings open (its mounts ended with it): close them first, so a
+    // resumed prepare can open or make them again. Only ours, and only
+    // because the stick has none of its own (check_stick).
+    for m in leftover_mappers(&mapper_names()) {
+        run("cryptsetup", &["close", &m])
+            .map_err(|e| failed(format!("closing what a stopped run left: {e}")))?;
+    }
     let _ = run("udevadm", &["settle", "--timeout=30"]);
     let report = inspect::inspect(&inspect::Roots::system());
     let found = disk_of_state(&report.disks, target)
