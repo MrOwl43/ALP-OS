@@ -361,6 +361,13 @@ impl Tries {
     }
 }
 
+fn no_archive_for_phones() -> Fail {
+    Fail::new(
+        "pair.no_archive",
+        "Choose the disk for your photos first. Phones can connect once your archive is set up and open.",
+    )
+}
+
 fn locked() -> Fail {
     Fail::new(
         "locked",
@@ -427,7 +434,7 @@ fn status_for(key: &str) -> u16 {
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
         "phone.reset_gone" => 410,
-        "terminal.running" | "terminal.no_password" => 409,
+        "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
         "terminal.failed" => 500,
         "index.missing" => 404,
         "index.failed" => 500,
@@ -1527,12 +1534,23 @@ impl Live {
     /// the stick") comes before the password, so the disk list must answer
     /// then (laptop report 0.2.81: an empty list asking for a password).
     /// Same rule as `console_open`: in "setup" there is nothing to sign in
-    /// with yet; the installer checks the disks again before writing.
+    /// with yet; the installer checks the disks again before writing. The
+    /// Where page's read-only list (`archive/candidates`) uses it too.
     fn need_install(&self) -> Result<(), Fail> {
         if self.require_index && index::lock_state() == "setup" {
             return Ok(());
         }
         self.need_open()
+    }
+
+    /// Phones connect to the photo service, which (with nginx) starts
+    /// only once the archive is open.
+    fn need_archive_for_phones(&self) -> Result<(), Fail> {
+        if self.archive_state()["state"] == "open" {
+            Ok(())
+        } else {
+            Err(no_archive_for_phones())
+        }
     }
 
     fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
@@ -1727,7 +1745,14 @@ impl Live {
             "wifi/connect" if post => self.wifi_connect(req),
             "password/setup" if post => self.password_setup(req),
             "unlock" if post => self.unlock(req),
-            "archive/candidates" if get => self.need_open().and_then(|()| {
+            // The Where page asks for this list right after the password
+            // is typed and before it is sent (0.2.87 order: password, the
+            // photos' disk, then encrypt or keep open), so in "setup" it
+            // answers like the install disk list (laptop report 0.2.88:
+            // "type your password first" on the disk step, and a USB disk
+            // that never showed). Read-only; `archive/create` still needs
+            // the password.
+            "archive/candidates" if get => self.need_install().and_then(|()| {
                 // Looking mounts the disks read-only: never while one is
                 // being written.
                 if Job::running(&lock(&self.archive_job)) {
@@ -1828,6 +1853,10 @@ impl Live {
                 Response::json(200, &lock(&self.pairing).status(id))
             }),
             "pair/open" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
+                // No QR before the archive is open: the photo service and
+                // its web server start only then, so a phone that scanned
+                // it could never connect (laptop report 0.2.88).
+                self.need_archive_for_phones()?;
                 let addrs = live::addresses(&live::ports());
                 if addrs.is_empty() {
                     return Err(Fail::new(
@@ -4857,6 +4886,37 @@ mod tests {
             ..Request::default()
         });
         (r.status, serde_json::from_slice(&r.body).unwrap())
+    }
+
+    /// First start, password typed but not sent yet (0.2.87 order): the
+    /// Where page's disk list answers, like the install disk list, while
+    /// making the archive still needs the password (laptop report 0.2.88:
+    /// "type your password first" on the disk step).
+    #[test]
+    fn the_disk_list_answers_before_the_password_is_set() {
+        let d = std::env::temp_dir().join(format!("alpd-chain-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let l = Arc::new(Live::new(chain::Store::new(d)));
+        // No password on the test machine: alpd's own first-start state.
+        assert_eq!(index::lock_state(), "setup");
+        let (s, v) = call(&l, "GET", "archive/candidates", "");
+        assert_eq!(s, 200, "{v}");
+        assert!(v["candidates"].is_array(), "{v}");
+        let (s, v) = call(&l, "POST", "archive/create", r#"{"partuuid":"x"}"#);
+        assert_eq!((s, v["error"]["key"].as_str()), (409, Some("locked")));
+    }
+
+    /// No pairing QR without an open archive: nothing would answer the
+    /// phone (laptop report 0.2.88).
+    #[test]
+    fn no_pairing_code_without_an_open_archive() {
+        let l = live("pair-no-archive");
+        let (s, v) = call(&l, "POST", "pair/open", "{}");
+        assert_eq!(
+            (s, v["error"]["key"].as_str()),
+            (409, Some("pair.no_archive")),
+            "{v}"
+        );
     }
 
     /// The gallery proxy's question: never answered to a browser (it sends
