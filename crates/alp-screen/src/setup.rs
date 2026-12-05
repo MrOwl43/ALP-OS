@@ -15,7 +15,7 @@ use std::sync::mpsc;
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
-use alp_screen::model::setup::{self, Step};
+use alp_screen::model::setup::{self, PwAnswers, PwPage, Step};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -164,7 +164,8 @@ pub struct SetupUi {
     /// The photos' place picked on the Where page before the password is
     /// sent (running from the stick).
     chosen: RefCell<Option<Pick>>,
-    /// `password/setup` is out.
+    /// `password/setup` is out, or it was accepted and "Later" on the
+    /// disk step is still being sent ([`PwAnswers::saving`]).
     sending: Cell<bool>,
     /// "No password" on the keep-open confirm (both paths, owner
     /// 2026-12-01): protection `none`, nothing typed is sent.
@@ -187,6 +188,9 @@ pub struct SetupUi {
     protect_go: gtk4::Button,
     /// Back and Continue under the protect choice.
     protect_nav: gtk4::Box,
+    /// "Saving your password…" on the protect page ([`PwPage::Saving`]).
+    protect_wait: gtk4::Box,
+    protect_spin: gtk4::Spinner,
     /// Back from the protect step (main.rs): the place step when it is
     /// part of this setup (`true`), else Network.
     pub back: std::cell::RefCell<Option<BackHook>>,
@@ -720,6 +724,24 @@ impl SetupUi {
         warn_nav.append(&warn_back);
         warn_nav.append(&gtk4::Box::builder().hexpand(true).build());
         warn_nav.append(&warn_go);
+        // While the password is saved (it can take 30 seconds): a calm
+        // wait on this page, not the empty password form again (laptop
+        // report 0.2.88: it looked like the password was asked twice).
+        let protect_spin = gtk4::Spinner::new();
+        let protect_wait = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .visible(false)
+            .build();
+        protect_wait.append(&protect_spin);
+        protect_wait.append(&style::text(
+            &text(
+                t,
+                "setup.saving",
+                "Saving your password and your choices. This can take up to 30 seconds; setup goes on by itself.",
+            ),
+            &["dim-label"],
+            false,
+        ));
         stack.add_named(
             &page(
                 t,
@@ -730,6 +752,7 @@ impl SetupUi {
                 &[
                     protect_form.upcast_ref(),
                     protect_warn.upcast_ref(),
+                    protect_wait.upcast_ref(),
                     protect_nav.upcast_ref(),
                     warn_nav.upcast_ref(),
                 ],
@@ -1068,6 +1091,8 @@ impl SetupUi {
             protect_form: protect_form.clone(),
             protect_go: protect_go.clone(),
             protect_nav: protect_nav.clone(),
+            protect_wait,
+            protect_spin,
             back: std::cell::RefCell::new(None),
             warn_nav: warn_nav.clone(),
             texts: texts.clone(),
@@ -1288,9 +1313,7 @@ impl SetupUi {
             self.encrypt.set(Some(true));
             self.send_password();
         } else if self.encrypt.get().is_none() {
-            self.protect_confirm(false);
-            self.stack.set_visible_child_name(PAGES[7]);
-            self.protect_go.grab_focus();
+            self.show_page(PwPage::Protect);
         } else {
             self.send_password();
         }
@@ -1313,8 +1336,7 @@ impl SetupUi {
         self.chosen.borrow_mut().take();
         self.encrypt.set(None);
         self.pw_note.set("");
-        self.stack.set_visible_child_name(PAGES[0]);
-        self.pw1.grab_focus();
+        self.show_page(PwPage::Password);
     }
 
     /// A click on a done step's dot (owner, 2026-12-01), while nothing is
@@ -1366,10 +1388,8 @@ impl SetupUi {
         };
         self.sending.set(true);
         self.pw_go.set_sensitive(false);
-        self.pw1.set_sensitive(false);
-        self.pw2.set_sensitive(false);
-        self.pw_note.say("", &self.texts.t("pw.working"));
-        self.stack.set_visible_child_name(PAGES[0]);
+        self.pw_note.set("");
+        self.show_page(PwPage::Saving);
         let body = setup_body(&a, self.encrypt.get(), self.no_pw.get());
         if body.get("protection").is_none() {
             // Kept for the Where page (the stick's encrypted folder can
@@ -1404,6 +1424,7 @@ impl SetupUi {
     /// The protect page: the question, or "Keep your files open?" as the
     /// only title with its two facts.
     fn protect_confirm(&self, on: bool) {
+        self.show_saving(false);
         self.protect_form.set_visible(!on);
         self.protect_nav.set_visible(!on);
         self.protect_warn.set_visible(on);
@@ -1431,6 +1452,85 @@ impl SetupUi {
         self.encrypt.set(Some(yes));
         self.protect_confirm(false);
         self.send_password();
+    }
+
+    /// What was answered on this screen, for [`setup::password_page`].
+    fn answers(&self) -> PwAnswers {
+        PwAnswers {
+            held: self.held.borrow().is_some(),
+            saving: self.sending.get(),
+            place: self.place.get(),
+            chosen: self.chosen.borrow().is_some(),
+            encrypt: self.encrypt.get().is_some(),
+        }
+    }
+
+    /// The protect page as "please wait" (`on`), or back to its question.
+    fn show_saving(&self, on: bool) {
+        self.protect_wait.set_visible(on);
+        self.protect_spin.set_spinning(on);
+        if !on {
+            return;
+        }
+        for b in [
+            &self.protect_form,
+            &self.protect_warn,
+            &self.protect_nav,
+            &self.warn_nav,
+        ] {
+            b.set_visible(false);
+        }
+        let Some(p) = self.stack.child_by_name(PAGES[7]) else {
+            return;
+        };
+        if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+            l.set_label(&text(
+                &self.texts,
+                "setup.saving.title",
+                "One moment, please",
+            ));
+        }
+        if let Some(l) = style::find_class(&p, "lead") {
+            l.set_visible(false);
+        }
+    }
+
+    /// Shows a page of the password step, set up for it.
+    fn show_page(&self, page: PwPage) {
+        match page {
+            PwPage::Password => {
+                self.show_saving(false);
+                self.pw_go.set_sensitive(true);
+                self.stack.set_visible_child_name(PAGES[0]);
+                self.pw1.grab_focus();
+            }
+            PwPage::Where => {
+                if let Some(f) = self.show_where_pre.borrow().as_ref() {
+                    f();
+                }
+            }
+            PwPage::Protect => {
+                self.protect_confirm(false);
+                self.stack.set_visible_child_name(PAGES[7]);
+                self.protect_go.grab_focus();
+            }
+            PwPage::Saving => {
+                self.show_saving(true);
+                self.stack.set_visible_child_name(PAGES[7]);
+            }
+        }
+    }
+
+    /// The Where page's answer to the disk picked before the password
+    /// (made, or "Later" sent), see `where_page::WhereUi::on_applied`.
+    /// Done: the wait lasts until alpd's state moves on (the archive being
+    /// made, or the next step). Failed: the Where page shows why.
+    pub fn pick_applied(&self, ok: bool) {
+        if !ok {
+            self.sending.set(false);
+            self.show_saving(false);
+            let _ = self.tx.send(Msg::Refresh);
+        }
     }
 
     fn start_pool(&self) {
@@ -1641,11 +1741,16 @@ impl SetupUi {
             self.wipe_typed();
         }
         // The held password only lives while the password step lasts.
-        // (The encrypt answer stays: it counts the steps after it.)
-        if !matches!(step, Some(Step::Password)) {
+        // (The encrypt answer stays: it counts the steps after it.) While
+        // it is saved, a state read that has not caught up changes nothing
+        // (laptop report 0.2.88).
+        let holding = self.sending.get() && step.is_some_and(setup::saving_holds);
+        if !holding && !matches!(step, Some(Step::Password)) {
             self.held.borrow_mut().take();
             self.chosen.borrow_mut().take();
-            self.sending.set(false);
+            if self.sending.replace(false) {
+                self.show_saving(false);
+            }
         }
         if self.standalone.get() {
             if on_setup {
@@ -1688,6 +1793,11 @@ impl SetupUi {
                 }
                 return true;
             }
+            // Saved, and the disk answered before it is being applied.
+            Step::Where { .. } if holding => {
+                self.show_saving(true);
+                PAGES[7]
+            }
             // Running from the stick, no archive yet: the Where page (its
             // module); the install pages opened from it stay while in use.
             Step::Where { .. } => {
@@ -1715,22 +1825,17 @@ impl SetupUi {
                 return true;
             }
             // Password, then (stick) the photos' place, then encrypt or
-            // keep open; the password is sent last (owner, 0.2.87).
-            Step::Password if self.sending.get() || self.held.borrow().is_none() => PAGES[0],
-            Step::Password if self.place.get() && self.chosen.borrow().is_none() => {
-                let on_where = visible.as_deref() == Some(crate::where_page::PAGE);
-                if !on_where && let Some(f) = self.show_where_pre.borrow().as_ref() {
-                    f();
-                }
-                if let Some(w) = self.stack.child_by_name(crate::where_page::PAGE) {
-                    let (n, of) = self.step_of(crate::where_page::PAGE);
-                    let name = step_name(crate::where_page::PAGE);
-                    style::set_steps(&w, n, of, &step_words(&self.texts, n, of, name));
-                }
-                return true;
-            }
-            // Installed (ADR 0032): the photos disks on the install pages.
-            Step::Password if self.choose.get() && self.chosen.borrow().is_none() => {
+            // keep open; the password is sent last (owner, 0.2.87). The
+            // page comes from the answers on this screen, never from the
+            // state alone ([`setup::password_page`]).
+            // Installed with a 0.2.87 "choose" seed (ADR 0032, read for one
+            // more release): the photos disks on the install pages.
+            Step::Password
+                if self.choose.get()
+                    && !self.sending.get()
+                    && self.held.borrow().is_some()
+                    && self.chosen.borrow().is_none() =>
+            {
                 let on_install = visible
                     .as_deref()
                     .is_some_and(|v| v == "install" || v.starts_with("install-"));
@@ -1739,8 +1844,26 @@ impl SetupUi {
                 }
                 return true;
             }
-            Step::Password if self.encrypt.get().is_none() => PAGES[7],
-            Step::Password => PAGES[0],
+            Step::Password => match setup::password_page(self.answers()) {
+                PwPage::Password => PAGES[0],
+                PwPage::Where => {
+                    let on_where = visible.as_deref() == Some(crate::where_page::PAGE);
+                    if !on_where {
+                        self.show_page(PwPage::Where);
+                    }
+                    if let Some(w) = self.stack.child_by_name(crate::where_page::PAGE) {
+                        let (n, of) = self.step_of(crate::where_page::PAGE);
+                        let name = step_name(crate::where_page::PAGE);
+                        style::set_steps(&w, n, of, &step_words(&self.texts, n, of, name));
+                    }
+                    return true;
+                }
+                PwPage::Protect => PAGES[7],
+                PwPage::Saving => {
+                    self.show_saving(true);
+                    PAGES[7]
+                }
+            },
             Step::Pool {
                 start,
                 percent,
@@ -1891,15 +2014,20 @@ impl SetupUi {
         match m {
             SetupMsg::Password(r) => {
                 match r {
-                    // Done: the form stays shut until the state moves on,
-                    // so the password cannot be set twice.
+                    // Saved (the form stays shut, so the password cannot be
+                    // set twice). The wait stays until alpd's state moves on
+                    // (a state read that has not caught up must not show
+                    // the password form or the disk list again), except
+                    // for the whole disk: the install pages' own confirm
+                    // comes next.
                     Ok(_) => {
-                        self.sending.set(false);
                         self.pw_go.set_sensitive(false);
-                        self.pw1.set_sensitive(false);
-                        self.pw2.set_sensitive(false);
                         self.pw_note.say("ok", &t.t("pw.done"));
                         let pick = self.chosen.borrow_mut().take();
+                        if pick == Some(Pick::Pool) {
+                            self.sending.set(false);
+                            self.show_saving(false);
+                        }
                         if let Some(f) = self.after_password.borrow().as_ref() {
                             f(pick);
                         }
@@ -1909,10 +2037,8 @@ impl SetupUi {
                         self.sending.set(false);
                         self.setup_pw.borrow_mut().take();
                         self.pw_go.set_sensitive(true);
-                        self.pw1.set_sensitive(true);
-                        self.pw2.set_sensitive(true);
+                        self.show_page(PwPage::Password);
                         self.pw_note.say("bad", &error_text(t, &e));
-                        self.pw1.grab_focus();
                     }
                 }
             }
