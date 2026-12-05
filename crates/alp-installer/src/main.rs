@@ -11,12 +11,12 @@
 //!   alp-installer keep-running --data <disk>... --confirm-erase <disk,...> --confirm-token <hex>
 //!   alp-installer first-start [--data <disk>]... [--reopen <disk>]... --confirm-erase <disk,...> --confirm-token <hex>
 //!
-//! `install --system <disk>` with no `--data` and no `--reopen` installs the
-//! system disk only: the photos disks are chosen at the first start, after
-//! the password (ADR 0032; seed `archive = "choose"`). There, `first-start`
-//! prepares the chosen disks (none: the system disk's own `alp-data`
-//! partition) and writes the seed with members over the "choose" seed; it
-//! refuses on a system whose seed does not say "choose".
+//! `install --system <disk>` with no `--data` and no `--reopen` keeps the
+//! photos on the system disk ("this disk"; setup v3, ADR 0034: every choice
+//! is made before installing, and the archive is prepared from the stick).
+//! `first-start` is kept for one release for installs left by 0.2.87 with
+//! a seed that says `archive = "choose"` (ADR 0032); it refuses on a system
+//! whose seed does not say "choose".
 //!
 //! Disk names are only looked up in the fresh discovery; `--confirm-erase`
 //! must name exactly the disks the plan erases (the scripted stand-in for
@@ -113,6 +113,20 @@ fn settled_in(pool: &std::path::Path, seed: &std::path::Path) -> Option<String> 
         ));
     }
     None
+}
+
+/// The choice for a command line. Setup v3 (ADR 0034): every answer is
+/// given before installing, so an install never leaves the photos disks to
+/// the first start; with no `--data` the photos stay on the system disk
+/// ("this disk", refused when it has no room for both).
+fn choice_for(path: StartPath, data: Vec<String>, reopen: Vec<String>) -> Choice {
+    Choice {
+        path,
+        data_disks: data,
+        profile: ProfileChoice::Auto,
+        reopen_disks: reopen,
+        archive_later: false,
+    }
 }
 
 fn fail(code: &str, detail: &str) -> ExitCode {
@@ -220,16 +234,7 @@ fn main() -> ExitCode {
     {
         return fail("ALP-INST-402", &e);
     }
-    // An install with no photos disk named leaves them to the first start.
-    let archive_later =
-        matches!(path, StartPath::InstallTo { .. }) && data.is_empty() && reopen.is_empty();
-    let choice = Choice {
-        path,
-        data_disks: data,
-        profile: ProfileChoice::Auto,
-        reopen_disks: reopen,
-        archive_later,
-    };
+    let choice = choice_for(path, data, reopen);
     let p = match plan(&disks, &choice) {
         Ok(p) => p,
         Err(e) => return fail(e.code, &e.detail),
@@ -304,7 +309,26 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::settled_in;
+    use super::{choice_for, settled_in};
+    use alp_installer::plan::StartPath;
+
+    /// Setup v3 (ADR 0034): every choice is made before installing, so an
+    /// install never leaves the photos for later ("choose" seed). No
+    /// `--data`: system and photos on the one disk ("this disk").
+    #[test]
+    fn an_install_never_leaves_the_photos_for_later() {
+        let sys = || StartPath::InstallTo {
+            system_disk: "vda".into(),
+        };
+        let c = choice_for(sys(), vec![], vec![]);
+        assert!(!c.archive_later);
+        assert!(c.data_disks.is_empty());
+        let c = choice_for(sys(), vec!["vdb".into()], vec![]);
+        assert!(!c.archive_later);
+        assert_eq!(c.data_disks, ["vdb"]);
+        let c = choice_for(StartPath::KeepRunning, vec!["vdb".into()], vec![]);
+        assert!(!c.archive_later);
+    }
 
     #[test]
     fn keep_running_refuses_any_seed_or_archive() {
