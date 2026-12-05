@@ -34,6 +34,22 @@ pub enum StartMsg {
     ZoneSaved(Result<Value, ApiError>),
 }
 
+/// The early setup page still to show (Welcome, Network, the time zone),
+/// or none once all three are done. Only these answers decide it: the zone
+/// page showing does not hold the setup there once confirmed (CI
+/// 2026-12-05, T-SCREEN-01: Continue on the time zone stayed on it).
+fn early_page(welcomed: bool, net_done: bool, zone_done: bool) -> Option<&'static str> {
+    if !welcomed {
+        Some(WELCOME)
+    } else if !net_done {
+        Some(NETWORK)
+    } else if !zone_done {
+        Some(ZONE)
+    } else {
+        None
+    }
+}
+
 /// The time in `zone` (UTC when none or unknown) at `secs`.
 #[allow(deprecated)] // TimeZone::new: the build machines' GLib is older than 2.68.
 fn tz(zone: Option<&str>) -> glib::TimeZone {
@@ -589,16 +605,11 @@ impl StartUi {
     /// are done.
     pub fn show(&self) -> bool {
         let visible = self.stack.visible_child_name();
-        if visible.as_deref() == Some(ZONE) && !self.from_settings.get() {
-            return true;
-        }
-        let want = if !self.welcomed.get() {
-            WELCOME
-        } else if !self.net_done.get() {
-            NETWORK
-        } else if !self.zone_done.get() {
-            ZONE
-        } else {
+        let Some(want) = early_page(
+            self.welcomed.get(),
+            self.net_done.get(),
+            self.zone_done.get(),
+        ) else {
             return false;
         };
         if visible.as_deref() != Some(want) {
@@ -1337,5 +1348,19 @@ impl WifiDlg {
         if self.entry.is_visible() {
             self.entry.grab_focus();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_early_pages_follow_the_answers_only() {
+        assert_eq!(early_page(false, false, false), Some(WELCOME));
+        assert_eq!(early_page(true, false, false), Some(NETWORK));
+        assert_eq!(early_page(true, true, false), Some(ZONE));
+        // The time zone confirmed: on to the place step.
+        assert_eq!(early_page(true, true, true), None);
     }
 }
