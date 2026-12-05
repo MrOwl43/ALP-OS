@@ -388,8 +388,8 @@ pub fn check(
         }
         Err(e) => {
             // The old code was cancelled and no new one bound: the archive
-            // has no recovery code yet; preparing again is refused (it
-            // exists), so say so plainly.
+            // has no recovery code yet. Preparing again resumes (the pool
+            // exists; new words are bound), see alp-live target::Resume.
             s.code = None;
             s.phase = Phase::Failed;
             s.error = Some(e.clone());
