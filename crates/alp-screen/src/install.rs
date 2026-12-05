@@ -341,6 +341,17 @@ fn disk_icon(usb: bool) -> gtk4::Image {
 }
 
 impl InstallUi {
+    /// VM tests only (main.rs `setup_press`): Next or Back, only when a
+    /// person could press it.
+    pub fn test_press(&self, next: bool) -> bool {
+        let b = if next { &self.next } else { &self.cancel };
+        if !b.is_sensitive() || !b.is_visible() {
+            return false;
+        }
+        b.emit_clicked();
+        true
+    }
+
     /// Builds the three pages into `stack` (`install`, `install-confirm`,
     /// `install-progress`); `home` is where Back and Cancel go.
     pub fn new(
