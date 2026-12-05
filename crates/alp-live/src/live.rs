@@ -75,7 +75,7 @@ pub fn protect_disks() -> i32 {
     let mut status = 0;
     // Every disk but the stick (ADR 0022); without the stick found, every
     // disk, and none counts as external.
-    for (d, class) in crate::disks::classes(&report.disks) {
+    for (d, class) in crate::disks::classes_in(&report) {
         if known && class == crate::disks::Class::Stick {
             continue;
         }

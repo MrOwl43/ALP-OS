@@ -84,11 +84,27 @@ pub fn classes(disks: &[DiskInfo]) -> Vec<(&DiskInfo, Class)> {
         .collect()
 }
 
+/// [`classes`] for a whole report: the disk behind the root filesystem is
+/// the stick too, even when the computer started from another disk (the
+/// start stick still in after an install: both carry the same root
+/// partitions and root may come from the stick). It is in use, so it must
+/// never be ejected or formatted (0.2.87 field report: the screen offered
+/// both for the system's own stick).
+pub fn classes_in(r: &alp_hw::inspect::HwReport) -> Vec<(&DiskInfo, Class)> {
+    let mut v = classes(&r.disks);
+    for (d, c) in &mut v {
+        if r.root_disk.as_deref() == Some(d.id.0.as_str()) {
+            *c = Class::Stick;
+        }
+    }
+    v
+}
+
 /// Is the disk with kernel name `disk` External right now? Looked up again
 /// from the system each time (the screen's word is never trusted).
 pub fn is_external(disk: &str) -> bool {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-    classes(&r.disks)
+    classes_in(&r)
         .iter()
         .any(|(d, c)| d.id.0 == disk && *c == Class::External)
 }
@@ -257,7 +273,7 @@ pub fn list_json() -> Value {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
     let parts = archive::partitions();
     let backup_part = archive::record().map(|r| r.partuuid);
-    let disks: Vec<Value> = classes(&r.disks)
+    let disks: Vec<Value> = classes_in(&r)
         .into_iter()
         .map(|(d, class)| {
             let name = d.id.0.as_str();
@@ -526,6 +542,46 @@ mod tests {
                 ("sdc", Class::Internal),
                 ("vdb", Class::Internal),
                 ("mmcblk0", Class::Internal),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_disk_behind_root_is_the_stick_too() {
+        use DiskTransport::*;
+        // Installed to the NVMe disk, started from it, the start stick still
+        // in and root read from the stick (0.2.87 field report).
+        let r = alp_hw::inspect::HwReport {
+            machine: String::new(),
+            cpu: alp_hw::inspect::Cpu {
+                model: String::new(),
+                threads: 1,
+                is_64bit: true,
+            },
+            ram_bytes: 0,
+            uefi: true,
+            secure_boot: None,
+            tpm_version: None,
+            disks: vec![
+                disk("nvme0n1", Nvme, true),
+                disk("sda", Usb, false),
+                disk("sdb", Usb, false),
+            ],
+            root_elsewhere: true,
+            root_disk: Some("sda".into()),
+            nics: vec![],
+            gpus: vec![],
+        };
+        let got: Vec<(&str, Class)> = classes_in(&r)
+            .into_iter()
+            .map(|(d, c)| (d.id.0.as_str(), c))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("nvme0n1", Class::Stick),
+                ("sda", Class::Stick),
+                ("sdb", Class::External),
             ]
         );
     }

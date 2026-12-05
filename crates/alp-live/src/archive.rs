@@ -533,7 +533,7 @@ pub fn partitions() -> Vec<Part> {
     }
     // One rule for every caller (ADR 0022): only a USB disk that is not
     // the stick is external; virtual devices are never listed.
-    for (d, class) in crate::disks::classes(&r.disks) {
+    for (d, class) in crate::disks::classes_in(&r) {
         if class == crate::disks::Class::Stick {
             continue;
         }
