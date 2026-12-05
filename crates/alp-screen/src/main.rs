@@ -85,6 +85,8 @@ struct Ui {
     lock: LockUi,
     home: HomeUi,
     gallery_url: RefCell<Option<String>>,
+    /// Why there is no gallery yet (alpd's words), for the Photos page.
+    gallery_why: RefCell<String>,
     gallery: Rc<photos::PhotosUi>,
     tiles: HomeTiles,
     /// The Health page behind the Health tile.
@@ -451,7 +453,6 @@ fn build(app: &adw::Application) {
     home.title.set_justify(gtk4::Justification::Center);
     home.line.set_xalign(0.5);
     home.line.set_justify(gtk4::Justification::Center);
-    home.photos_btn.set_visible(false);
     let lock_btn = style::button(
         "system-lock-screen-symbolic",
         &texts.t("home.lock"),
@@ -541,6 +542,7 @@ fn build(app: &adw::Application) {
         lock,
         home,
         gallery_url: RefCell::new(None),
+        gallery_why: RefCell::new(String::new()),
         gallery: gallery.clone(),
         tiles,
         health,
@@ -746,11 +748,7 @@ fn build(app: &adw::Application) {
     {
         let [photos, room, phones, health, kept] = &ui.tiles.buttons;
         let b = ui.home.photos_btn.clone();
-        photos.connect_clicked(move |_| {
-            if b.is_visible() {
-                b.emit_clicked();
-            }
-        });
+        photos.connect_clicked(move |_| b.emit_clicked());
         for (btn, cat) in [(room, "disk"), (phones, "phones"), (kept, "disk")] {
             let c = ctx.clone();
             btn.connect_clicked(move |_| c.back_to(cat));
@@ -768,10 +766,11 @@ fn build(app: &adw::Application) {
         let (u, client) = (ui.clone(), client.clone());
         ui.home.photos_btn.connect_clicked(move |_| {
             let url = u.gallery_url.borrow().clone();
-            if let Some(url) = url {
-                u.gallery.open(&url, &client);
-                u.stack.set_visible_child_name("gallery");
+            match url {
+                Some(url) => u.gallery.open(&url, &client),
+                None => u.gallery.show_waiting(&u.gallery_why.borrow()),
             }
+            u.stack.set_visible_child_name("gallery");
         });
     }
 
@@ -1129,13 +1128,21 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.tiles
                     .show(&ui.texts, &model::home::Tiles::from_state(&w));
                 let url = model::gallery::url(&w);
-                ui.home.photos_btn.set_visible(url.is_some());
-                // No gallery yet: the photos tile does nothing (same look).
-                ui.tiles.buttons[0].set_sensitive(url.is_some());
+                // Photos is always there; without a gallery yet it opens a
+                // page that says why and opens the gallery once it is ready.
+                let why = model::gallery::why_not(&w)
+                    .unwrap_or_else(|| ui.texts.t("home.gallery.starting"));
+                *ui.gallery_why.borrow_mut() = why.clone();
                 ui.health.note_state(&w);
-                if url.is_none() && ui.stack.visible_child_name().as_deref() == Some("gallery") {
-                    ui.gallery.close();
-                    ui.stack.set_visible_child_name("home");
+                let on_photos = ui.stack.visible_child_name().as_deref() == Some("gallery");
+                let had = ui.gallery_url.borrow().clone();
+                match (&url, on_photos) {
+                    (None, true) => ui.gallery.show_waiting(&why),
+                    (Some(u), true) if had.is_none() => {
+                        let c = ui.client.clone();
+                        ui.gallery.open(u, &c);
+                    }
+                    _ => {}
                 }
                 *ui.gallery_url.borrow_mut() = url;
                 ui.pair.show_pending(&model::pairing::pending(&w));

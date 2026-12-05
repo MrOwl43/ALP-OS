@@ -314,6 +314,8 @@
  "health.events.none": "Nothing to report.",
  "health.events.fixed": "Solved",
  "home.gallery": "Photos",
+ "pair.qr.making": "Making a code for your phone…",
+ "pair.qr.none": "The code could not be made. Press Try again.",
  "home.settings": "Settings",
  "home.lock": "Lock",
  "home.sub.ok": "Everything is working.",

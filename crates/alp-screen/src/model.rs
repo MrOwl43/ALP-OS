@@ -844,6 +844,18 @@ pub mod gallery {
             .map(str::to_string)
     }
 
+    /// Why there is no gallery yet, in alpd's words (`immich.detail`, else
+    /// `immich.error.message`); None when alpd says nothing.
+    pub fn why_not(w: &Value) -> Option<String> {
+        let i = &w["immich"];
+        [i["detail"].as_str(), i["error"]["message"].as_str()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
     /// May the view load `uri`? Only pages of [`ORIGIN`] (no other host,
     /// port, scheme or user part); `about:blank` for an empty frame.
     pub fn allowed(uri: &str) -> bool {
@@ -1342,6 +1354,23 @@ mod tests {
             None
         );
         assert_eq!(url(&json!({})), None);
+    }
+
+    #[test]
+    fn why_no_gallery_uses_alpds_words() {
+        use super::gallery::why_not;
+        assert_eq!(why_not(&json!({})), None);
+        assert_eq!(why_not(&json!({"immich": {"detail": "  "}})), None);
+        assert_eq!(
+            why_not(&json!({"immich": {"detail": "Starting, 40 s"}})).as_deref(),
+            Some("Starting, 40 s")
+        );
+        assert_eq!(
+            why_not(&json!({"immich": {"detail": null,
+                "error": {"key": "immich.failed", "message": "Postgres did not start."}}}))
+            .as_deref(),
+            Some("Postgres did not start.")
+        );
     }
 
     #[test]
