@@ -688,6 +688,35 @@ mod tests {
     }
 
     #[test]
+    fn bytes_used_counts_only_what_could_be_read() {
+        let entry = |size, free: Option<u64>| {
+            let mut p = part("sdb1", "x", true);
+            p.size_bytes = size;
+            let v = match free {
+                Some(free_bytes) => Ok(archive::Probe {
+                    free_bytes,
+                    ..Default::default()
+                }),
+                None => Err(archive::Refusal {
+                    code: archive::CODE_OS,
+                    reason: String::new(),
+                }),
+            };
+            (p, v)
+        };
+        let (a, b) = (entry(100, Some(30)), entry(200, Some(50)));
+        assert_eq!(bytes_used(&[&a, &b]), Some(220));
+        // More free than the size (a stale look): 0, not a wrap.
+        assert_eq!(bytes_used(&[&entry(50, Some(100)), &b]), Some(150));
+        // A refused partition adds nothing.
+        let refused = entry(500, None);
+        assert_eq!(bytes_used(&[&a, &refused]), Some(70));
+        assert_eq!(bytes_used(&[&refused]), None);
+        assert_eq!(bytes_used(&[]), None);
+        assert_eq!(bytes_used(&[&entry(100, Some(100))]), Some(0));
+    }
+
+    #[test]
     fn the_allowance_names_one_plug_in_of_one_disk() {
         assert!(allowance_matches("sdb-17\n", "sdb-17"));
         // Same name, plugged in later (new diskseq): not allowed.
