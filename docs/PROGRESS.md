@@ -14,6 +14,54 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   0.2.87 test build. Shell CI job fails only on two old merge messages (cleared by a squash merge).
 - Next: finish and review the install-order change, CI, UX gate, test build 0.2.87.
 
+## 0.2.88 list (2026-12-05, after the owner's 0.2.87 test)
+
+0.2.87 (run 46727665552, head 9b1b4e3) was a clear step up. The MacBookPro8,1 now starts.
+In order of value:
+
+P0 bugs (fix first, each with a test):
+1. Clock "Sync now" kills the screen. Cause found: `TimeUi::say` (alp-screen pages.rs) holds
+   `last.borrow()` through `if let` while `update` does `last.borrow_mut()` (RefCell panic, also
+   in edition 2024). Fix: clone first, then call update; scan for the same pattern.
+2. Disks page offers Eject (and Format) for the start stick itself. `DiskItem::can_eject` allows
+   lock "stick"; alpd `external_disk` only checks "external". Block in both: never eject or format
+   the disk the system started from or runs on (alpd check is the real guard; screen hides it).
+3. Pairing shows no QR code; Photos button not found. The Photos button is hidden until Immich is
+   ready and the family key exists, with no word why; pairing needs Immich's certificate. Likely one
+   cause (Immich not ready on that run). Fix: Photos always visible, greyed with the reason ("The
+   gallery is starting..."); QR page always shows the reason when no code. Ask owner for the report
+   file to see why Immich was not ready.
+4. Old Mac Wi-Fi not found: MacBookPro8,1 has a Broadcom BCM4331 (b43 driver). Its firmware is not
+   in firmware-brcm80211; Debian only has firmware-b43-installer (contrib, cuts it from Broadcom's
+   driver) or broadcom-sta (wl, non-free, DKMS). Licence/redistribution check before shipping
+   (VERIFY), then T72 "not supported yet" message for unknown Wi-Fi chips. Cable works meanwhile.
+5. exFAT USB disk not listed: not reproduced; owner retests on another laptop. Add a VM case with an
+   exFAT stick (T-DISK) to rule out our side.
+
+P1 setup (screen flow approval first, replaces the 2026-12-03 v2 card):
+6. The main password is the ALP-OS system password; every screen says so.
+7. "Continue without a password" for everyone, after a confirm page with a slide.
+8. Encryption is offered only after the archive disk is chosen, on its own page, with a slide.
+   Encrypting asks the system password again and gives the 15 words (the only recovery path).
+   Not encrypting: files stay plain and readable on another computer; the password only locks the
+   system, settings and remote access. Encryption needs a password (no password = no encryption).
+9. Going back never loses a choice ("System password already set" with a green check).
+10. Time zone on its own page right after the network (system language joins it later).
+11. Keep from v2: all choices before installing, one loading screen, words, restart, "All ready".
+
+P1 screen:
+12. Scale from 50%; Settings shows both resolution and scale (check the 0.2.87 page works).
+13. One colour + icon per message type: light cyan recommendation, navy technical note, red error and
+    deletion, yellow needs your approval, orange significant change. Legend in the notifications
+    window, Clear, and a full activity log reachable from notifications and from Settings.
+14. Recovery words "Replace": security review 2026-12-05 says keep it (removing it means a lost
+    sheet can never be revoked) but log it, raise an orange message, slide to confirm, offer only for
+    an encrypted archive. Waits for the owner's decision.
+
+P2 carried over: universal start entry (T72), 2.4 GHz Wi-Fi, plain-HTTP LAN option (ADR + review),
+"Open your old archive" on the stick, UX list (gallery top bar, stick disk list words, empty space),
+local model commits 51a4425, 95bd703, 9133ee1 (Local LLM thread) to review and include.
+
 ## 0.2.87 list (2026-11-30, after the 0.2.86 test build)
 
 0.2.86 (branch head edb6775, CI run 46378061994): all VM groups green
