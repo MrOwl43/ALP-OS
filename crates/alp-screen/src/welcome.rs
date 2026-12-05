@@ -518,6 +518,24 @@ impl StartUi {
         ui
     }
 
+    /// VM tests only (main.rs `setup_press`): Continue or Back on one of
+    /// these pages, only when a person could press it. False otherwise.
+    pub fn test_press(&self, page: &str, next: bool) -> bool {
+        let b = match (page, next) {
+            (WELCOME, true) => &self.welcome_go,
+            (NETWORK, true) => &self.net_go,
+            (NETWORK, false) => &self.net_back,
+            (ZONE, true) => &self.zone_go,
+            (ZONE, false) => &self.zone_cancel,
+            _ => return false,
+        };
+        if !b.is_sensitive() || !b.is_visible() {
+            return false;
+        }
+        b.emit_clicked();
+        true
+    }
+
     /// What the Screen window needs (set once Settings exist).
     pub fn set_ctx(&self, ctx: crate::dialogs::Ctx) {
         self.ctx.replace(Some(ctx));

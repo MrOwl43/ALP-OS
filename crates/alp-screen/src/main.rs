@@ -1013,6 +1013,8 @@ fn test_press(ui: &Rc<Ui>) {
         Some(TestPress::Home) => ui.bar.home.emit_clicked(),
         Some(TestPress::Terminal(pw)) => ui.set.adv.open_terminal_with(pw),
         Some(TestPress::Status) => {}
+        Some(TestPress::Next) => setup_press(ui, true),
+        Some(TestPress::Back) => setup_press(ui, false),
         None => eprintln!("alp-screen: test press not understood"),
     }
     // What the screen shows now, for the test to print (never a password).
@@ -1022,6 +1024,8 @@ fn test_press(ui: &Rc<Ui>) {
         Some(TestPress::Home) => "home",
         Some(TestPress::Terminal(_)) => "terminal",
         Some(TestPress::Status) => "status",
+        Some(TestPress::Next) => "next",
+        Some(TestPress::Back) => "back",
         None => "unknown",
     };
     let status = format!(
@@ -1040,6 +1044,16 @@ fn test_press(ui: &Rc<Ui>) {
         status,
     );
     eprintln!("alp-screen: test press done");
+}
+
+/// VM tests only: Continue or Back on the setup page showing (Welcome,
+/// Network, the time zone, the place step), as a person presses them.
+fn setup_press(ui: &Rc<Ui>, next: bool) {
+    let page = ui.stack.visible_child_name().unwrap_or_default();
+    let taken = ui.start.test_press(&page, next) || (page == "install" && ui.inst.test_press(next));
+    if !taken {
+        eprintln!("alp-screen: test press not possible on {page}");
+    }
 }
 
 /// Draws the top bar for the page now showing.

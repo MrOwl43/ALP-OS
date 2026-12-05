@@ -133,6 +133,10 @@ pub enum TestPress {
     Terminal(String),
     /// No press: only write what the screen shows now (the status file).
     Status,
+    /// The setup page's forward button (Continue), when it can be pressed.
+    Next,
+    /// The setup page's Back button.
+    Back,
 }
 
 /// The status file next to the press file: what the screen showed after
@@ -150,6 +154,8 @@ pub fn parse_test_press(line: &str) -> Option<TestPress> {
         ("photos", true) => Some(TestPress::Photos),
         ("home", true) => Some(TestPress::Home),
         ("status", true) => Some(TestPress::Status),
+        ("next", true) => Some(TestPress::Next),
+        ("back", true) => Some(TestPress::Back),
         ("signin", false) => Some(TestPress::SignIn(rest.to_string())),
         ("terminal", false) => Some(TestPress::Terminal(rest.to_string())),
         _ => None,
@@ -219,6 +225,10 @@ mod tests {
         assert_eq!(parse_test_press("photos\n"), Some(TestPress::Photos));
         assert_eq!(parse_test_press("home"), Some(TestPress::Home));
         assert_eq!(parse_test_press("status"), Some(TestPress::Status));
+        // T-SCREEN-01's walk of the setup pages (setup v3).
+        assert_eq!(parse_test_press("next"), Some(TestPress::Next));
+        assert_eq!(parse_test_press("back\n"), Some(TestPress::Back));
+        assert_eq!(parse_test_press("next page"), None);
         assert_eq!(
             test_status_path(std::path::Path::new("/run/alp-kiosk/press")),
             std::path::PathBuf::from("/run/alp-kiosk/press.status")
