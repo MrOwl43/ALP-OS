@@ -98,6 +98,9 @@ pub struct WhereUi {
     note: style::Note,
     create: gtk4::Button,
     pool_box: gtk4::Box,
+    /// "Use the whole disk" and why it is greyed without a password.
+    pool_btn: gtk4::Button,
+    pool_reason: style::Note,
     later: gtk4::Button,
     back: gtk4::Button,
     /// Opened from Settings, not by the first setup.
@@ -164,6 +167,18 @@ impl WhereUi {
             .build();
         pool_box.append(&style::text(&t.t("where.pool.sub"), &["dim-label"], false));
         pool_box.append(&pool_btn);
+        // No system password: the whole disk (always encrypted, ADR 0029)
+        // is greyed with the reason (owner 2026-12-05).
+        let pool_reason = style::Note::new(
+            "",
+            &crate::setup::text(
+                t,
+                "where.pool.needs_pw",
+                "Using the whole disk always encrypts it, and encryption needs a system password. Go back to set one, or keep your photos in a folder.",
+            ),
+        );
+        pool_reason.root.set_visible(false);
+        pool_box.append(&pool_reason.root);
         // The list is read again every few seconds; Refresh does it now
         // (owner, 0.2.87).
         let refresh = style::button(
@@ -234,6 +249,8 @@ impl WhereUi {
             note,
             create: create.clone(),
             pool_box,
+            pool_btn: pool_btn.clone(),
+            pool_reason,
             later: later.clone(),
             back: back.clone(),
             standalone: Cell::new(false),
@@ -361,8 +378,15 @@ impl WhereUi {
 
     /// The first setup, password typed but not sent yet (setup.rs): the
     /// page asks where the photos go; nothing is made or erased here.
-    pub fn show_pre(&self) {
+    pub fn show_pre(&self, no_password: bool) {
         self.standalone.set(false);
+        let ok = alp_screen::model::setup::whole_disk_allowed(if no_password {
+            alp_screen::model::setup::PwChoice::NoPassword
+        } else {
+            alp_screen::model::setup::PwChoice::Set
+        });
+        self.pool_btn.set_sensitive(ok);
+        self.pool_reason.root.set_visible(!ok);
         self.set_pre(true);
         self.later.set_sensitive(true);
         if self.stack.visible_child_name().as_deref() != Some(PAGE) {
@@ -396,6 +420,10 @@ impl WhereUi {
 
     fn set_pre(&self, on: bool) {
         self.pre.set(on);
+        if !on {
+            self.pool_btn.set_sensitive(true);
+            self.pool_reason.root.set_visible(false);
+        }
         style::set_button_text(
             &self.create,
             &if on {

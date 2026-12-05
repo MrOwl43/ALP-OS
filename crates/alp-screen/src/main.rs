@@ -619,7 +619,7 @@ fn build(app: &adw::Application) {
         // place, then encrypt or keep open; the password is sent last and
         // the picked place is made right after it.
         let w = where_.clone();
-        *ui.setup.show_where_pre.borrow_mut() = Some(Rc::new(move || w.show_pre()));
+        *ui.setup.show_where_pre.borrow_mut() = Some(Rc::new(move |no_pw| w.show_pre(no_pw)));
         let s = ui.setup.clone();
         *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
         let s = ui.setup.clone();

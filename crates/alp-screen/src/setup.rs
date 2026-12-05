@@ -196,7 +196,7 @@ pub struct SetupUi {
     /// Setup v3: back to "Which disk?" (keeping it), from the password page.
     pub back_to_system: RefCell<Option<Rc<dyn Fn()>>>,
     /// Shows the Where page in its before-password form (main.rs).
-    pub show_where_pre: RefCell<Option<Rc<dyn Fn()>>>,
+    pub show_where_pre: RefCell<Option<Rc<dyn Fn(bool)>>>,
     /// Installed system whose seed leaves the photos disks to be chosen
     /// (`pool` `choose`, ADR 0032).
     choose: Cell<bool>,
@@ -1388,7 +1388,7 @@ impl SetupUi {
                     u.chosen.borrow_mut().take();
                     let hook = u.show_where_pre.borrow().clone();
                     if let Some(f) = hook {
-                        f();
+                        f(u.no_pw.get());
                     }
                 } else if u.choose.get() {
                     u.chosen.borrow_mut().take();
@@ -1530,13 +1530,26 @@ impl SetupUi {
         } else if self.place.get() && chosen.is_none() {
             let hook = self.show_where_pre.borrow().clone();
             if let Some(f) = hook {
-                f();
+                f(self.no_pw.get());
             }
         } else if self.choose.get() && chosen.is_none() {
             // Installed: where the photos are kept (ADR 0032).
             if let Some(f) = self.show_disks.borrow().as_ref() {
                 f(true);
             }
+        } else if chosen == Some(Pick::Pool) && self.no_pw.get() {
+            // Never sent: the whole disk needs encryption, encryption a
+            // password (the Where page greys it; ADR 0029).
+            self.chosen.borrow_mut().take();
+            self.pw_note.say(
+                "bad",
+                &text(
+                    &self.texts,
+                    "protect.needs_pw",
+                    "Encryption needs a system password.",
+                ),
+            );
+            self.show_page(PwPage::Password);
         } else if chosen == Some(Pick::Pool) {
             // The whole disk is always encrypted: no question.
             self.encrypt.set(Some(true));
@@ -2026,7 +2039,7 @@ impl SetupUi {
                     None => {
                         let hook = self.show_where_pre.borrow().clone();
                         if let Some(f) = hook {
-                            f();
+                            f(self.no_pw.get());
                         }
                     }
                 }
