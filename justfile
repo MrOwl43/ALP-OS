@@ -160,10 +160,12 @@ test-vm-installed-b:
 
 # Setup v3 (ADR 0034) on a third runner (the two above are near the hour):
 # T-INST-05 no password on one disk, a photos disk unplugged between plan
-# and start; T-SCREEN-03 keeping the stick, open folder and encrypted pool.
+# and start; T-SCREEN-03 keeping the stick, open folder and encrypted pool;
+# T-INST-06 the preparing helper killed in the middle, then resumed.
 test-vm-installed-c:
     tests/vm/t-inst-05.sh {{image}}
     tests/vm/t-screen-03.sh {{image}}
+    tests/vm/t-inst-06.sh {{image}}
 
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.

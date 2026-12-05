@@ -80,6 +80,27 @@ if [[ $level == none ]]; then
 else
     p="{\"protection\":\"$level\",\"password\":\"$pw\"}"
 fi
+if [[ -n ${SETUP3_KILL:-} ]]; then
+    # T-INST-06: the helper is killed while it makes the pool (as a power
+    # cut or an out-of-memory kill would); preparing again resumes.
+    req POST install/prepare "$p" >/dev/null
+    seen=no
+    for _ in $(seq 600); do
+        msg=$(state | grep -o '"target":{.*' | grep -o '"message":"[^"]*"' | head -n 1)
+        if [[ $msg == *"$SETUP3_KILL"* ]]; then seen=yes; break; fi
+        [[ $(target) == running ]] || break
+        sleep 0.5
+    done
+    pkill -KILL -f 'alpctl live target prepare' && killed=yes || killed=no
+    echo "SETUP3-KILLED seen=$seen killed=$killed"
+    t=""
+    for _ in $(seq 60); do
+        t=$(target)
+        [[ $t == running ]] || break
+        sleep 1
+    done
+    echo "SETUP3-AFTER-KILL $t mappers=$(ls /dev/mapper | grep -c '^alp-')"
+fi
 echo "SETUP3-PREPARE $(req POST install/prepare "$p" | grep -o '"target":{.*' | grep -o '"state":"[a-z]*"' | head -n 1)"
 t=""
 for _ in $(seq 300); do
