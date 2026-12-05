@@ -131,7 +131,7 @@ pub struct InstallUi {
     pub on_first_pick: RefCell<Option<FirstPickHook>>,
     /// Setup v3: the disk ALPArchive goes on was picked (nothing is
     /// planned or erased yet; the password page comes next). main.rs.
-    pub on_system_pick: RefCell<Option<Rc<dyn Fn(String)>>>,
+    pub on_system_pick: RefCell<Option<crate::setup::NameHook>>,
     /// Setup v3: the system disk picked in the setup, for the photos page.
     setup_system: RefCell<Option<String>>,
     /// First start, password not sent yet: the pages only ask.
@@ -837,17 +837,17 @@ impl InstallUi {
 
     /// A fresh start of the questions at `view`.
     /// The step line on both pages: the place step on the stick's setup
-    /// (step 3 of 8), the photos step at the installed first start (step
-    /// 4 of 7, encryption not chosen yet); none from Settings or the
+    /// (step 4 of 9), the photos step at the installed first start (step
+    /// 5 of 8, encryption not chosen yet); none from Settings or the
     /// Where page's pool list.
     fn sync_steps(&self) {
         let (n, of, key) = match self.mode.get() {
             Mode::Setup => (
-                3,
+                4,
                 crate::setup::steps_total(true, false),
                 "setup.name.place",
             ),
-            Mode::FirstStart => (4, crate::setup::steps_total(false, false), "step.4"),
+            Mode::FirstStart => (5, crate::setup::steps_total(false, false), "step.4"),
             Mode::SetupPhotos | Mode::Settings | Mode::Pool => (0, 0, ""),
         };
         for name in ["install", "install-confirm"] {
@@ -1537,13 +1537,14 @@ mod tests {
 
     #[test]
     fn choice_to_alpd() {
-        // Installing: the system disk only (ADR 0032).
+        // Installing: the system disk and the photos disks, all chosen
+        // before installing (setup v3, ADR 0034).
         let c = Choice {
             system: Some("sda".into()),
             data: vec!["sdb".into()],
             ..Choice::default()
         };
-        assert_eq!(c.json(), json!({"system": "sda", "data": []}));
+        assert_eq!(c.json(), json!({"system": "sda", "data": ["sdb"]}));
         // First start: the photos disks only.
         let c = Choice {
             data: vec!["sdb".into()],

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The first setup pages before the install choice, in the 0.2.6 order
-//! (owner, 2026-11-26): Welcome (the hardware check, date, time and time
-//! zone, the network line), then Network (cable or Wi-Fi). The Network and
-//! time-zone pages are also opened from Settings.
+//! The first setup pages before the install choice, in the setup v3 order
+//! (ADR 0034): Welcome (the hardware check, the language, the screen, the
+//! network line), Network (cable or Wi-Fi), then the time zone on its own
+//! page. The Network and time-zone pages are also opened from Settings.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -133,6 +133,8 @@ pub struct StartUi {
     /// This start: Welcome pressed, Network left (with or without one).
     welcomed: Cell<bool>,
     net_done: Cell<bool>,
+    /// The time zone step was confirmed (setup v3: its own page).
+    zone_done: Cell<bool>,
     /// Welcome and Network were skipped once for a job already running.
     resumed: Cell<bool>,
     /// Where Network and Time zone go back to: the setup, or Settings.
@@ -146,7 +148,6 @@ pub struct StartUi {
     /// "This computer is ready", with the checks inside (Details).
     ready: adw::ExpanderRow,
     ready_chip: gtk4::Image,
-    clock_row: adw::ActionRow,
     /// For the Screen window (resolution and scale) from Welcome.
     ctx: RefCell<Option<crate::dialogs::Ctx>>,
     screen: RefCell<Option<Rc<crate::display::ScreenRows>>>,
@@ -189,6 +190,8 @@ pub struct StartUi {
     base_unsure: gtk4::CheckButton,
     zone_note: style::Note,
     zone_go: gtk4::Button,
+    zone_cancel: gtk4::Button,
+    zone_steps: gtk4::Box,
 }
 
 impl StartUi {
@@ -209,13 +212,14 @@ impl StartUi {
             .build();
         let ready_chip = style::chip("object-select-symbolic", Tone::Ok, 20);
         ready.add_prefix(&ready_chip);
-        let clock_row = row(
-            &t.t("set.zone"),
-            "preferences-system-time-symbolic",
+        // The language (spec block 7: a picker, English by default). Only
+        // English ships in v1, so the row shows it without a choice.
+        let lang_row = row(
+            &text(t, "welcome.language", "Language"),
+            "preferences-desktop-locale-symbolic",
             Tone::Teal,
         );
-        let zone_btn = button("go-next-symbolic", &t.t("set.zone.change"), false);
-        clock_row.add_suffix(&zone_btn);
+        lang_row.set_subtitle(&text(t, "welcome.language.english", "English"));
         // Resolution and scale, before anything else is read (owner,
         // 0.2.86 test: the screen sometimes opens too small).
         let screen_row = row(
@@ -234,7 +238,7 @@ impl StartUi {
         ready.add_row(&net_row);
         let facts = group_of(&[
             ready.upcast_ref(),
-            clock_row.upcast_ref(),
+            lang_row.upcast_ref(),
             screen_row.upcast_ref(),
         ]);
         let small = style::Note::new("bad", "");
@@ -378,9 +382,12 @@ impl StartUi {
         znav.append(&zone_cancel);
         znav.append(&gtk4::Box::builder().hexpand(true).build());
         znav.append(&zone_go);
+        // "Step 3 of 9 · Time zone" in the setup, hidden from Settings.
+        let zone_steps = style::steps(crate::setup::ZONE_STEP, 9, "");
         // Cancel and Confirm stay in view (a 720 px screen cut them off).
         let zone_page = style::panel_pinned(
             &[
+                zone_steps.upcast_ref(),
                 style::hero("preferences-system-time-symbolic", Tone::Teal).upcast_ref(),
                 style::text(&t.t("zone.title"), &["title-1"], true).upcast_ref(),
                 style::text(&t.t("zone.sub"), &["lead"], true).upcast_ref(),
@@ -403,13 +410,13 @@ impl StartUi {
             stack: stack.clone(),
             welcomed: Cell::new(false),
             net_done: Cell::new(false),
+            zone_done: Cell::new(false),
             resumed: Cell::new(false),
             from_settings: Cell::new(false),
             last: RefCell::new(Value::Null),
             hw_list,
             hw_rows: RefCell::new(Vec::new()),
             hw_key: RefCell::new(String::new()),
-            clock_row,
             ctx: RefCell::new(None),
             screen: RefCell::new(None),
             net_row,
@@ -446,6 +453,8 @@ impl StartUi {
             base_unsure: base_unsure.clone(),
             zone_note,
             zone_go: zone_go.clone(),
+            zone_cancel: zone_cancel.clone(),
+            zone_steps,
         });
 
         {
@@ -454,8 +463,6 @@ impl StartUi {
                 u.welcomed.set(true);
                 u.open_network(false);
             });
-            let u = ui.clone();
-            zone_btn.connect_clicked(move |_| u.open_zone(false));
             let u = ui.clone();
             screen_btn.connect_clicked(move |_| u.open_screen());
             let u = ui.clone();
@@ -559,8 +566,9 @@ impl StartUi {
         d.present(Some(&self.stack));
     }
 
-    /// Setup steps 1 and 2 on the stick or a new installed disk: shows
-    /// Welcome or Network while not done; false once both are done.
+    /// Setup steps 1 to 3 on the stick or a new installed disk: shows
+    /// Welcome, Network or the time zone while not done; false once all
+    /// are done.
     pub fn show(&self) -> bool {
         let visible = self.stack.visible_child_name();
         if visible.as_deref() == Some(ZONE) && !self.from_settings.get() {
@@ -570,12 +578,16 @@ impl StartUi {
             WELCOME
         } else if !self.net_done.get() {
             NETWORK
+        } else if !self.zone_done.get() {
+            ZONE
         } else {
             return false;
         };
         if visible.as_deref() != Some(want) {
             if want == NETWORK {
                 self.open_network(false);
+            } else if want == ZONE {
+                self.open_zone(false);
             } else {
                 self.from_settings.set(false);
                 self.stack.set_visible_child_name(want);
@@ -592,6 +604,7 @@ impl StartUi {
         if !self.resumed.replace(true) {
             self.welcomed.set(true);
             self.net_done.set(true);
+            self.zone_done.set(true);
         }
     }
 
@@ -599,14 +612,22 @@ impl StartUi {
     pub fn back_to_welcome(&self) {
         self.welcomed.set(false);
         self.net_done.set(false);
+        self.zone_done.set(false);
         self.from_settings.set(false);
         self.stack.set_visible_child_name(WELCOME);
     }
 
-    /// Back from the install choice to the Network step.
+    /// Back to the Network step (from the time zone, or its dot).
     pub fn back_to_network(&self) {
         self.net_done.set(false);
+        self.zone_done.set(false);
         self.open_network(false);
+    }
+
+    /// Back from the install choice to the time zone step.
+    pub fn back_to_zone(&self) {
+        self.zone_done.set(false);
+        self.open_zone(false);
     }
 
     /// The Network page, from the setup or from Settings.
@@ -643,7 +664,11 @@ impl StartUi {
         // Count only the steps this person will see (no place step on an
         // installed system; encryption is not chosen yet).
         let of = crate::setup::steps_total(crate::setup::place_shown(w), false);
-        for (n, name, key) in [(1, WELCOME, "step.1"), (2, NETWORK, "step.2")] {
+        for (n, name, key) in [
+            (1, WELCOME, "step.1"),
+            (2, NETWORK, "step.2"),
+            (crate::setup::ZONE_STEP, ZONE, "setup.name.zone"),
+        ] {
             if let Some(p) = self.stack.child_by_name(name) {
                 style::set_steps(
                     &p,
@@ -742,20 +767,6 @@ impl StartUi {
             String::new()
         });
         self.welcome_go.set_sensitive(!small);
-        // The time zone as a city and its time: "Lisbon, 22:16".
-        if let Some(c) = start::clock(&w) {
-            let time = at(c.now as i64, c.zone.as_deref())
-                .and_then(|d| d.format("%H:%M").ok())
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let line = format!("{}, {time}", start::zone_city(c.zone.as_deref()));
-            self.clock_row
-                .set_subtitle(&glib::markup_escape_text(&if c.synced {
-                    line
-                } else {
-                    format!("{line} · {}", t.t("clock.unsure"))
-                }));
-        }
         let (icon, value) = match start::net(&w) {
             Net::Cable => ("network-wired-symbolic", t.t("hw.net.cable")),
             Net::Wifi(_) => (
@@ -1002,9 +1013,16 @@ impl StartUi {
         self.zone_note.set("");
         self.zone_go.set_sensitive(true);
         self.draw_zone_preview();
-        if let Some(p) = self.stack.child_by_name(ZONE) {
-            style::show_steps(&p, !from_settings);
-        }
+        // In the setup a step like the others: Back and Continue.
+        let t = &self.texts;
+        let (back, go) = if from_settings {
+            ("common.cancel", "zone.confirm")
+        } else {
+            ("common.back", "common.continue")
+        };
+        style::set_button_text(&self.zone_cancel, &t.t(back));
+        style::set_button_text(&self.zone_go, &t.t(go));
+        self.zone_steps.set_visible(!from_settings);
         self.stack.set_visible_child_name(ZONE);
         self.zone_search.grab_focus();
     }
@@ -1136,15 +1154,12 @@ impl StartUi {
         });
     }
 
+    /// Cancel (Settings) or Back (setup: the Network step).
     fn leave_zone(&self) {
-        let back = if self.from_settings.get() {
-            "settings"
+        if self.from_settings.get() {
+            self.stack.set_visible_child_name("settings");
         } else {
-            WELCOME
-        };
-        self.stack.set_visible_child_name(back);
-        if back == WELCOME {
-            self.draw_welcome();
+            self.back_to_network();
         }
     }
 
@@ -1174,8 +1189,13 @@ impl StartUi {
             }
             StartMsg::ZoneSaved(r) => match r {
                 Ok(_) => {
+                    if self.from_settings.get() {
+                        self.stack.set_visible_child_name("settings");
+                    } else {
+                        // The next state shows the next step.
+                        self.zone_done.set(true);
+                    }
                     let _ = self.tx.send(Msg::Refresh);
-                    self.leave_zone();
                 }
                 Err(e) => {
                     self.zone_go.set_sensitive(true);

@@ -568,16 +568,16 @@ fn build(app: &adw::Application) {
     {
         let i = inst.clone();
         *ui.setup.open_install.borrow_mut() = Some(Rc::new(move || i.open_setup()));
-        // Back from the install choice in the setup: the Network step.
+        // Back from the install choice in the setup: the time zone step.
         let st = start.clone();
-        *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_network()));
-        // Back from the protect step: the place step, or Network.
+        *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_zone()));
+        // Back from the protect step: the place step, or the time zone.
         let (st, i) = (start.clone(), inst.clone());
         *ui.setup.back.borrow_mut() = Some(Box::new(move |place| {
             if place {
                 i.open_setup();
             } else {
-                st.back_to_network();
+                st.back_to_zone();
             }
         }));
         let st = start.clone();
@@ -706,6 +706,7 @@ fn build(app: &adw::Application) {
                 match u.setup.jump(n) {
                     Some(Jump::Welcome) => u.start.back_to_welcome(),
                     Some(Jump::Network) => u.start.back_to_network(),
+                    Some(Jump::Zone) => u.start.back_to_zone(),
                     Some(Jump::Place) => u.inst.open_setup(),
                     None => {}
                 }
