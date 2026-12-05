@@ -13,7 +13,7 @@ erofs-utils=1.9.1-1
 just=1.45.0-1
 mkosi=26-3
 mtools=4.0.49-1
-ovmf=2025.11-3ubuntu7.3
+ovmf=2025.11-3ubuntu7.4
 python3-yaml=6.0.3-1build1
 # Ubuntu 26.04 now ships QEMU only as the -hwe packages (CI run 47536121039).
 qemu-system-x86-hwe=1:10.2.1+ds-1ubuntu4.4
