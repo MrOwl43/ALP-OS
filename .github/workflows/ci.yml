@@ -121,8 +121,12 @@ jobs:
       - name: Install image build and VM test tools (exact versions)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
-            $(grep -v '^#' tests/ci/build-tools.lock)
+          # On failure, print what the archive has now, to update the lock.
+          if ! sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
+            $(grep -v '^#' tests/ci/build-tools.lock); then
+            apt-cache policy $(grep -v '^#' tests/ci/build-tools.lock | cut -d= -f1) ubuntu-virt ubuntu-virt-hwe
+            exit 1
+          fi
           tests/ci/check-build-tools.sh tests/ci/build-tools.lock
       - name: Allow mkosi to use user namespaces
         run: |
@@ -222,8 +226,12 @@ jobs:
       - name: Install image build tools (exact versions)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
-            $(grep -v '^#' tests/ci/build-tools.lock)
+          # On failure, print what the archive has now, to update the lock.
+          if ! sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
+            $(grep -v '^#' tests/ci/build-tools.lock); then
+            apt-cache policy $(grep -v '^#' tests/ci/build-tools.lock | cut -d= -f1) ubuntu-virt ubuntu-virt-hwe
+            exit 1
+          fi
           tests/ci/check-build-tools.sh tests/ci/build-tools.lock
       - name: Allow mkosi to use user namespaces
         run: |
