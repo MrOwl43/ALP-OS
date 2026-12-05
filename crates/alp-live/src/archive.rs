@@ -4337,4 +4337,33 @@ mod tests {
         assert_eq!(installed_backup_disk("", true), FormatExfat);
         assert_eq!(installed_backup_disk("vfat", true), FormatExfat);
     }
+
+    #[test]
+    fn refusal_without_a_probe_by_type_and_format() {
+        // An exFAT USB disk once did not show up: (type, format, refusal code).
+        const BASIC: &str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+        let mut rows = vec![
+            (BASIC, "exfat", None),
+            ("0x7", "exfat", None),
+            (BASIC, "ext4", None),
+            (BASIC, "ntfs", None),
+            (BASIC, "vfat", Some(CODE_FAT32)),
+            (BASIC, "BitLocker", Some(CODE_BITLOCKER)),
+        ];
+        let system = [
+            "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", // EFI System
+            "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", // Microsoft reserved
+            "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", // Windows recovery
+        ];
+        assert_eq!(system, SPECIAL_TYPES);
+        for ty in system {
+            rows.push((ty, "vfat", Some(CODE_OS)));
+            rows.push((ty, "exfat", Some(CODE_OS)));
+        }
+        for (ty, fs, code) in rows {
+            let mut p = part(fs);
+            p.type_uuid = ty.into();
+            assert_eq!(refusal(&p, None).map(|r| r.code), code, "{ty} {fs}");
+        }
+    }
 }
