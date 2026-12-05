@@ -2,6 +2,17 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
+
+- The photos' disk list (`archive/candidates`) answers before the password is saved (it was
+  "type your password first", so a plugged-in disk never showed). While the password is saved
+  the screen shows "One moment, please" on the encrypt page instead of the empty password form,
+  and a state read that has not caught up no longer changes the page or drops the answers
+  (`model::setup::password_page`). No phone step or pairing code until the archive is open
+  (alpd `pair.no_archive`; nginx and the photo service start only then): after "Later" setup
+  waits on Home and comes back to the phone step once an archive is made. T-SCREEN-01 checks
+  the list; VM run not done yet.
+
 ## State 2026-12-01 (0.2.87 branch, before the test build)
 
 - Done: screen fixes, Home tiles + Health page, Photos/Terminal crash fixed (hidden session
