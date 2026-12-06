@@ -349,6 +349,18 @@ image { -gtk-icon-size: 16px; }
 .msg-dot.warn { background-color: #ff9f0a; }
 .msg-dot.bad { background-color: #d70015; }
 .msg-dot.info { background-color: #0a6cdc; }
+.msg-tip { color: #0e7490; }
+.msg-info { color: #0a2f5b; }
+.msg-error { color: #c22c2c; }
+.msg-approve { color: #a16207; }
+.msg-change { color: #d35b0c; }
+.msg-chip { border-radius: 999px; padding: 2px 10px 2px 6px; background-color: #ececf1; color: #1d1d1f; }
+.msg-chip .msg-chip-dot { min-width: 10px; min-height: 10px; border-radius: 999px; }
+.msg-chip.msg-tip .msg-chip-dot { background-color: #0e7490; }
+.msg-chip.msg-info .msg-chip-dot { background-color: #0a2f5b; }
+.msg-chip.msg-error .msg-chip-dot { background-color: #c22c2c; }
+.msg-chip.msg-approve .msg-chip-dot { background-color: #a16207; }
+.msg-chip.msg-change .msg-chip-dot { background-color: #d35b0c; }
 .need-row { border-radius: 14px; padding: 10px 12px; background-color: #fff7e8; border: 1px solid rgba(179,92,0,0.25); }
 .reminders { border-radius: 18px; padding: 6px 4px; background-color: rgba(255,255,255,0.94); }
 
