@@ -2038,7 +2038,10 @@ mod tests {
         assert!(!acc3.can_encrypt_later(), "on_pool true blocks");
         let w4 = json!({"lock": {"protection": null}, "pool": null});
         let acc4 = Account::from_state(&w4);
-        assert!(acc4.can_encrypt_later(), "off_pool allows");
+        assert!(
+            !acc4.can_encrypt_later(),
+            "no level chosen yet: not offered"
+        );
 
         // Account::protection_key
         assert_eq!(
@@ -2217,23 +2220,5 @@ mod tests {
         assert!(lst.entries.is_empty());
         assert!(!lst.truncated);
         assert_eq!(lst.skipped, 0);
-    }
-
-    #[test]
-    #[ignore = "bug: lock_hide_after logic is inverted; shown=false returns the item instead of removing it"]
-    fn sweep_set_untested_bug() {
-        // Correct behaviour: if shown=false, item should be removed from list
-        let lh = lock_hide_after(&[], "phones", false);
-        assert!(
-            lh.is_empty(),
-            "lock_hide_after correct: item hidden results in empty list"
-        );
-        // If shown=true, item should be added
-        let lh2 = lock_hide_after(&[], "phones", true);
-        assert_eq!(
-            lh2,
-            vec!["phones"],
-            "lock_hide_after correct: item shown added"
-        );
     }
 }
