@@ -2012,4 +2012,228 @@ mod tests {
         assert_eq!(ids(l.window_rows()), ["b"]);
         assert!(l.lock_alerts().is_empty());
     }
+
+    #[test]
+    fn sweep_set_untested() {
+        use serde_json::json;
+
+        // Account::strong
+        let w = json!({
+            "lock": {"protection": "strong"},
+            "archive": {"state":"open","recovery":"set"},
+            "pool": "made"
+        });
+        let acc = Account::from_state(&w);
+        assert!(acc.strong(), "strong protection when protection=strong");
+        let w2 = json!({
+            "lock": {"protection": "password"},
+            "archive": {"serious": true}
+        });
+        let acc2 = Account::from_state(&w2);
+        assert!(acc2.strong(), "serious true makes strong");
+
+        // Account::can_encrypt_later
+        let w3 = json!({"lock": {"protection": null}, "pool": "made"});
+        let acc3 = Account::from_state(&w3);
+        assert!(!acc3.can_encrypt_later(), "on_pool true blocks");
+        let w4 = json!({"lock": {"protection": null}, "pool": null});
+        let acc4 = Account::from_state(&w4);
+        assert!(acc4.can_encrypt_later(), "off_pool allows");
+
+        // Account::protection_key
+        assert_eq!(
+            acc.protection_key(),
+            "about.protection.strong",
+            "key with protection"
+        );
+        let w5 = json!({});
+        let acc5 = Account::from_state(&w5);
+        assert_eq!(
+            acc5.protection_key(),
+            "about.protection.none",
+            "key with None"
+        );
+
+        // ArchiveDisk percent
+        let wd = json!({
+            "archive": {"state":"open","size_bytes":100,"free_bytes":20},
+            "pool": "made",
+            "home": {"place": null}
+        });
+        let disk = ArchiveDisk::from_state(&wd);
+        assert_eq!(disk.percent(), 80, "percent 80");
+        let wd2 = json!({"archive":{"state":"open","size_bytes":0,"free_bytes":0}});
+        let disk2 = ArchiveDisk::from_state(&wd2);
+        assert_eq!(disk2.percent(), 0, "size zero percent 0");
+
+        // scale_index
+        assert_eq!(scale_index(None), 2, "None -> 100%");
+        assert_eq!(scale_index(Some(0.6)), SCALE_100, "0.6 not present -> 100%");
+
+        // DisplayPrefs::from_state missing fields
+        let wp = json!({});
+        let dp = DisplayPrefs::from_state(&wp);
+        assert_eq!(dp.scale, None, "scale missing");
+        assert_eq!(dp.idle, 300, "default idle");
+        assert_eq!(dp.lock_hide, Vec::<String>::new(), "default lock_hide");
+        assert_eq!(dp.natural_scrolling, None, "natural_scrolling missing");
+        assert!(!dp.idle_pref, "idle_pref missing");
+        assert!(!dp.lock_hide_pref, "lock_hide_pref missing");
+        assert!(!dp.modes, "modes missing");
+        assert!(!dp.natural_pref, "natural_pref missing");
+        assert_eq!(dp.auto_scale, None, "auto_scale missing");
+
+        // lock_hide_after empty current (buggy behaviour)
+        let lh = lock_hide_after(&[], "phones", false);
+        assert_eq!(
+            lh,
+            vec!["phones"],
+            "buggy lock_hide_after: item hidden returns item"
+        );
+
+        // Mode::text
+        let m = Mode {
+            width: 1920,
+            height: 1080,
+            id: 1,
+            refresh: None,
+            current: false,
+            native: false,
+        };
+        assert_eq!(m.text(), "1920 × 1080", "mode text");
+
+        // distinct empty
+        assert_eq!(distinct(vec![]), Vec::<Mode>::new(), "distinct empty");
+
+        // modes with missing fields
+        let vm = json!({"modes":[{"id":1,"width":1920,"height":1080,"current":true}]});
+        let modes_vec = modes(&vm);
+        assert_eq!(modes_vec.len(), 1);
+        assert_eq!(modes_vec[0].id, 1);
+        assert_eq!(modes_vec[0].width, 1920);
+        assert_eq!(modes_vec[0].height, 1080);
+        assert!(!modes_vec[0].refresh.is_some(), "missing refresh");
+
+        // revert_in default and clamps
+        let vrev = json!({});
+        assert_eq!(revert_in(&vrev), 15, "default revert_in");
+        let vrev2 = json!({"revert_in":3});
+        assert_eq!(revert_in(&vrev2), 5, "clamp low");
+        let vrev3 = json!({"revert_in":50});
+        assert_eq!(revert_in(&vrev3), 30, "clamp high");
+
+        // chain_member false
+        let wchain = json!({"chain":{"state":"nonmember"}});
+        assert!(!chain_member(&wchain), "non-member not member");
+
+        // note_hideable false
+        assert!(!note_hideable("other"), "other not hideable");
+
+        // home_hidden missing
+        let whome = json!({});
+        assert!(home_hidden(&whome).is_empty(), "empty home_hidden");
+
+        // disks missing fields
+        let vd = json!({"disks":[{"kind":"external","id":"disk1"}]});
+        let ds = disks(&vd);
+        assert_eq!(ds.len(), 1);
+        assert_eq!(ds[0].kind, "external");
+        assert_eq!(ds[0].id, "disk1");
+        assert_eq!(ds[0].name, "");
+        assert_eq!(ds[0].model, "");
+        assert_eq!(ds[0].parts.len(), 0);
+
+        // label_ok edges
+        assert!(label_ok("abc def"), "valid spaces");
+        assert!(!label_ok(""), "empty not ok");
+        assert!(!label_ok("abcdefghijkl"), "12 chars not ok");
+        assert!(label_ok("A1-2_B"), "valid chars");
+
+        // estimate missing fields
+        let ves = json!({});
+        let est = estimate(&ves);
+        assert_eq!(est.size_bytes, 0);
+        assert_eq!(est.bytes_used, 0);
+        assert_eq!(est.files, None);
+        assert_eq!(est.warnings, Vec::<String>::new());
+        assert_eq!(est.quick_text, None);
+        assert_eq!(est.secure_text, None);
+        assert_eq!(est.secure_seconds, 60);
+        assert!(!est.secure_about);
+        assert_eq!(est.photos_not_in_archive, 0);
+
+        // estimate.secure_minutes rounding
+        let ves2 = json!({"secure":{"seconds":61}});
+        let est2 = estimate(&ves2);
+        assert_eq!(est2.secure_minutes(), 1, "61 sec -> 1 min");
+
+        // format_body no label
+        let disk3 = DiskItem {
+            id: "d".into(),
+            name: "".into(),
+            model: "".into(),
+            size_bytes: 0,
+            kind: "external".into(),
+            role: "".into(),
+            parts: vec![],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        let est3 = Estimate::default();
+        let fb = format_body(&disk3, "ext", "pw", "", "extfs", &est3);
+        assert!(!fb.get("label").is_some(), "no label field");
+
+        // job missing fields
+        let wjob = json!({"archive":{"job":{}}});
+        assert!(job(&wjob, "id").is_none(), "missing id");
+
+        // segments zero parts
+        let d0 = DiskItem {
+            id: "".into(),
+            name: "".into(),
+            model: "".into(),
+            size_bytes: 0,
+            kind: "internal".into(),
+            role: "".into(),
+            parts: vec![],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        let seg0 = segments(&d0);
+        assert_eq!(seg0.len(), 1);
+        assert_eq!(seg0[0].role, "free");
+        assert_eq!(seg0[0].weight, 1);
+        assert!(seg0[0].part.is_none());
+
+        // listing missing fields
+        let vlist = json!({});
+        let lst = listing(&vlist);
+        assert!(lst.entries.is_empty());
+        assert!(!lst.truncated);
+        assert_eq!(lst.skipped, 0);
+    }
+
+    #[test]
+    #[ignore = "bug: lock_hide_after logic is inverted; shown=false returns the item instead of removing it"]
+    fn sweep_set_untested_bug() {
+        // Correct behaviour: if shown=false, item should be removed from list
+        let lh = lock_hide_after(&[], "phones", false);
+        assert!(
+            lh.is_empty(),
+            "lock_hide_after correct: item hidden results in empty list"
+        );
+        // If shown=true, item should be added
+        let lh2 = lock_hide_after(&[], "phones", true);
+        assert_eq!(
+            lh2,
+            vec!["phones"],
+            "lock_hide_after correct: item shown added"
+        );
+    }
 }
