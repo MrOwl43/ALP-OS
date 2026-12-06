@@ -18,6 +18,7 @@ mod files;
 mod gallery;
 mod health;
 mod install;
+mod lockalert;
 mod messages;
 mod msglog;
 mod pages;
@@ -104,6 +105,8 @@ struct Ui {
     saver: Rc<saver::SaverUi>,
     msgs: Rc<messages::MessagesUi>,
     log: Rc<msglog::MsgLogUi>,
+    lock_alert: Rc<lockalert::LockAlert>,
+    home_alert: Rc<lockalert::LockAlert>,
     reminders: Rc<messages::Reminders>,
     errs: Rc<RefCell<alp_screen::set::ErrLog>>,
     local: Rc<Cell<alp_screen::set::LocalPrefs>>,
@@ -127,6 +130,9 @@ struct LockUi {
     tiles: LockTiles,
     /// The live activity graphs (shown when chosen in Settings > Display).
     activity: gtk4::Widget,
+    /// Where the orange "important change" banner goes (filled in build(),
+    /// once the dialog context exists).
+    alert_slot: gtk4::Box,
 }
 
 /// What the lock screen always shows (owner, 2026-11-25): temperature,
@@ -385,7 +391,13 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     let upper = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
+    let alert_slot = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .margin_start(style::px(32))
+        .margin_end(style::px(32))
+        .build();
     upper.append(&top);
+    upper.append(&alert_slot);
     upper.append(&middle);
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -402,8 +414,23 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         error,
         tiles,
         activity: activity.root.clone().upcast(),
+        alert_slot,
     };
     (page, ui)
+}
+
+/// Draw the orange banners from the message list. The rows are copied
+/// first so no borrow of the list is held while GTK runs (Close borrows it).
+fn draw_alerts(ui: &Ui) {
+    let rows: Vec<alp_screen::set::Msg> = ui
+        .errs
+        .borrow()
+        .lock_alerts()
+        .into_iter()
+        .cloned()
+        .collect();
+    ui.lock_alert.update(&rows, false);
+    ui.home_alert.update(&rows, true);
 }
 
 /// Text size, style and screen scale, before any page is built (the main
@@ -489,9 +516,16 @@ fn build(app: &adw::Application) {
     let reminders = messages::Reminders::new(&ctx);
     let msgs = messages::MessagesUi::new(&ctx);
     let log = msglog::MsgLogUi::new(&ctx);
+    // Orange "important change" rows (flow 0.2.88): shown on the sign-in
+    // page without Close, and on Home with Close (only a signed-in owner
+    // may close them; security review of "replace recovery words").
+    let lock_alert = lockalert::LockAlert::new(&ctx);
+    lock.alert_slot.append(lock_alert.widget());
+    let home_alert = lockalert::LockAlert::new(&ctx);
     let home_page = home_layout(
         &home,
         &[&home.photos_btn, &settings_btn, &lock_btn],
+        home_alert.widget(),
         &reminders.root,
         &tiles,
     );
@@ -561,6 +595,8 @@ fn build(app: &adw::Application) {
         saver,
         msgs,
         log,
+        lock_alert,
+        home_alert,
         reminders,
         errs: ctx.errs.clone(),
         local: ctx.local.clone(),
@@ -1100,6 +1136,7 @@ fn handle(ui: &Ui, m: Msg) {
                 let t = ui.texts.clone();
                 ui.errs.borrow_mut().sync(&w, dialogs::now(), &|k| t.t(k));
                 ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
+                draw_alerts(ui);
                 ui.msgs.update(&w);
                 ui.log.set_zone(dialogs::zone_of(&w));
             }
@@ -1253,6 +1290,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Where(m) => ui.where_.handle(m),
         Msg::ErrorsChanged => {
             ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
+            draw_alerts(ui);
             ui.msgs.changed();
             ui.log.changed();
         }
@@ -1872,6 +1910,7 @@ impl HomeTiles {
 fn home_layout(
     home: &HomeUi,
     buttons: &[&gtk4::Button],
+    alert: &gtk4::Box,
     reminders: &gtk4::Box,
     tiles: &HomeTiles,
 ) -> gtk4::ScrolledWindow {
@@ -1906,6 +1945,7 @@ fn home_layout(
         .margin_end(style::px(48))
         .build();
     page.append(&head);
+    page.append(alert);
     page.append(reminders);
     page.append(&tiles.grid);
     page.append(&actions);

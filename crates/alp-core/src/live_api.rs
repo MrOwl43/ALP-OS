@@ -1374,6 +1374,18 @@ impl Live {
                 // The security chip opens it from now on (only now: a cut-off
                 // run must ask for the password to resume; storage review M1).
                 index::tpm_refresh(&pw);
+                // An important change: the owner sees it in the messages and
+                // on the sign-in page until they close it (flow 0.2.88).
+                events::record(events::Event {
+                    at: events::now(),
+                    kind: "encryption.on",
+                    disk: String::new(),
+                    size_bytes: 0,
+                    mode: None,
+                    fs: None,
+                    result: "done",
+                    code: None,
+                });
                 say(&job::Update::step("done", "Everything is encrypted now.", 100));
                 Ok(())
             });

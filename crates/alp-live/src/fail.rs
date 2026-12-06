@@ -155,18 +155,18 @@ mod tests {
         let f = Fail::new("example.key", "An error occurred");
         assert_eq!(f.key, "example.key");
         assert_eq!(f.message, "An error occurred");
-        assert!(!f.index.is_some());
-        assert!(!f.retry_after.is_some());
-        assert!(!f.code.is_some());
+        assert!(f.index.is_none());
+        assert!(f.retry_after.is_none());
+        assert!(f.code.is_none());
 
         // 2. with_code sets the catalog code.
-        let f2 = f.clone().with_code("ALP-ERR-001");
-        assert_eq!(f2.code, Some("ALP-ERR-001"));
+        let f2 = f.clone().with_code("ALP-STO-100");
+        assert_eq!(f2.code, Some("ALP-STO-100"));
         assert_eq!(f2.key, f.key);
         assert_eq!(f2.message, f.message);
 
         // 3. code_level returns None for a non‑existent code.
-        assert!(!code_level("NONEXISTENT-CODE").is_some());
+        assert!(code_level("NONEXISTENT-CODE").is_none());
 
         // 4. Fail::level falls back to key logic when code is missing.
         let f_note = Fail::new("password.wrong", "Wrong password");
