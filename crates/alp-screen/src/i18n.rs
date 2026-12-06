@@ -141,4 +141,62 @@ mod tests {
         assert_eq!(t.fill("a", &[("n", "30")]), "Wait 30 seconds");
         assert_eq!(t.t("x"), "x");
     }
+
+    #[test]
+    fn i18n_fill_and_fallback_edges() {
+        let json = r#"
+        {
+            "hello": "Hello {name}",
+            "greeting": "Hi {name} {name}!",
+            "leftovers": "Missing {foo}",
+            "braces": "Hello {",
+            "err.generic": "oops",
+            "test.key": "exists",
+            "err.test": "error for test"
+        }
+        "#;
+        let texts = Texts::from_json(json).expect("JSON should parse");
+
+        // missing placeholder stays unchanged
+        let missing = texts.fill("leftovers", &[]);
+        assert_eq!(
+            missing, "Missing {foo}",
+            "missing placeholder should remain"
+        );
+
+        // placeholder used twice gets replaced twice
+        let twice = texts.fill("greeting", &[("name", "John")]);
+        assert_eq!(twice, "Hi John John!", "placeholder used twice");
+
+        // an unclosed brace remains untouched
+        let braces = texts.fill("braces", &[]);
+        assert_eq!(braces, "Hello {", "unclosed brace remains");
+
+        // placeholder inside replacement value is not re‑replaced
+        let complex = texts.fill("hello", &[("name", "John {extra}")]);
+        assert_eq!(
+            complex, "Hello John {extra}",
+            "placeholder in replacement not replaced"
+        );
+
+        // t() returns the key when it does not exist
+        let t_missing = texts.t("missing");
+        assert_eq!(t_missing, "missing", "t unknown key returns key");
+
+        // err() prefers the err.<key> entry
+        let err_exists = texts.err("test", "msg");
+        assert_eq!(err_exists, "error for test", "err key takes precedence");
+
+        // err() falls back to the provided message if err.<key> is missing
+        let err_msg = texts.err("notfound", "my message");
+        assert_eq!(err_msg, "my message", "err uses message when provided");
+
+        // err() falls back to the key text if err.<key> and message are missing
+        let err_key_exists = texts.err("test.key", "");
+        assert_eq!(err_key_exists, "exists", "err fallback to key text");
+
+        // err() falls back to err.generic if err.<key>, message and key are missing
+        let err_generic = texts.err("notfound", "");
+        assert_eq!(err_generic, "oops", "err fallback to err.generic");
+    }
 }
