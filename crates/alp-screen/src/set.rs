@@ -2221,4 +2221,95 @@ mod tests {
         assert!(!lst.truncated);
         assert_eq!(lst.skipped, 0);
     }
+
+    #[test]
+    fn synced_recovery_event_is_a_change() {
+        use super::ErrLog;
+        use crate::msgkind::{Kind, kind_of};
+        use serde_json::json;
+
+        let w = json!({
+            "events": [
+                {
+                    "id": "e1",
+                    "kind": "recovery.replace",
+                    "level": "info",
+                    "message": "Recovery words replaced"
+                }
+            ]
+        });
+        let mut log = ErrLog::default();
+        let changed = log.sync(&w, 100, &|k: &str| k.to_string());
+        assert!(changed, "sync should report a change");
+
+        let id = "sv:e1".to_string();
+        let msg = log
+            .list
+            .iter()
+            .find(|m| m.id == id)
+            .expect("message not found");
+        assert!(
+            kind_of(msg) == Kind::Change,
+            "kind_of returned {:?}, expected Change",
+            kind_of(msg)
+        );
+
+        assert!(
+            log.lock_alerts().iter().any(|m| m.id == id),
+            "message should be in lock_alerts after sync"
+        );
+
+        log.clear(200);
+        assert!(
+            log.window_rows().iter().any(|m| m.id == id),
+            "message should remain in window_rows after clear"
+        );
+        assert!(
+            log.lock_alerts().iter().any(|m| m.id == id),
+            "message should remain in lock_alerts after clear"
+        );
+
+        assert!(
+            log.kind_dot() == Some(Kind::Change),
+            "kind_dot should be Some(Change)"
+        );
+
+        log.dismiss(&id);
+        assert!(
+            !log.lock_alerts().iter().any(|m| m.id == id),
+            "message should be removed from lock_alerts after dismiss"
+        );
+    }
+
+    #[test]
+    fn event_with_key_and_kind_uses_key() {
+        use super::ErrLog;
+        use serde_json::json;
+
+        let w = json!({
+            "events": [
+                {
+                    "id": "e2",
+                    "key": "password.change",
+                    "kind": "something.else",
+                    "level": "info",
+                    "message": "Password changed"
+                }
+            ]
+        });
+        let mut log = ErrLog::default();
+        log.sync(&w, 100, &|k: &str| k.to_string());
+
+        let id = "sv:e2".to_string();
+        let msg = log
+            .list
+            .iter()
+            .find(|m| m.id == id)
+            .expect("message not found");
+        assert!(
+            msg.key.as_deref() == Some("password.change"),
+            "msg.key should be password.change, got {:?}",
+            msg.key
+        );
+    }
 }
