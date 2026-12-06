@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# alp-screen.service ExecStopPost (as root): end what is left of the screen's
+# logind session before the next start. pam_systemd moves cage, alp-screen
+# and its window processes out of the unit into a session scope, so
+# stopping the unit does not end them (logind's KillUserProcesses=no). The
+# old session then holds tty1 and the seat while it closes, and the next
+# start dies at once, three times in a row, until the start limit hands
+# tty1 to the text screen (T-SCREEN-02, CI 2026-12-05). The alp-kiosk user
+# exists only for this screen, so all of its sessions go. Never fails the
+# unit (ExecStopPost=-).
+user=alp-kiosk
+id "$user" >/dev/null 2>&1 || exit 0
+loginctl terminate-user "$user" 2>/dev/null
+i=0
+while [ "$i" -lt 25 ]; do
+    pgrep -u "$user" >/dev/null 2>&1 || break
+    i=$((i + 1))
+    sleep 0.2
+done
+if pgrep -u "$user" >/dev/null 2>&1; then
+    echo "alp-screen-cleanup: processes of $user still running after 5 s; killing them" >&2
+    pkill -KILL -u "$user"
+    sleep 0.5
+fi
+# Wait (up to 3 s more) until logind has let go of the closed sessions.
+i=0
+while [ "$i" -lt 15 ]; do
+    loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$user" '$3 == u' | grep -q . || break
+    i=$((i + 1))
+    sleep 0.2
+done
+exit 0

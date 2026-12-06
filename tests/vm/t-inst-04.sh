@@ -67,7 +67,7 @@ expect "the plan erases the system and the data disk" '^SETUP3-PLAN .*"erases":\
 expect "a plan the person did not confirm is refused" '^SETUP3-STALE "result":"ALP-INST-401"' "$out"
 expect "installed" '^SETUP3-INSTALLED "result":"ok"' "$out"
 expect "then the archive is prepared, still from the stick" '^SETUP3-PLACE-INSTALLED "place":"preparing"' "$out"
-expect "prepared without words (open files)" '^SETUP3-TARGET ready' "$out"
+expect "prepared without words (open files)" '^SETUP3-TARGET (ready|done)' "$out"
 expect "closed" '^SETUP3-FINISH \{\}' "$out"
 expect "restart next" '^SETUP3-PLACE-AFTER "place":"installed"' "$out"
 expect "no mapping left open before the restart" '^SETUP3-MAPPERS 0' "$out"

@@ -109,6 +109,7 @@ systemctl daemon-reload
 systemctl restart alp-screen.service
 sleep 20
 say "START $(facts)"
+say "SESSIONS $(loginctl list-sessions --no-legend 2>/dev/null | tr '\n' ';') procs=$(pgrep -u alp-kiosk -l 2>/dev/null | tr '\n' ' ')"
 p=$(screen_pid)
 say "SCREEN-PROC pid=${p:-none} hook-env=$( [ -n "$p" ] && tr '\0' '\n' <"/proc/$p/environ" | grep -c '^ALP_SCREEN_TEST_PRESS=') cgroup=$( [ -n "$p" ] && cut -d: -f3 "/proc/$p/cgroup")"
 press "signin $pw" 15
@@ -134,11 +135,11 @@ uid=$(id -u alp-kiosk)
     journalctl -b _UID="$uid" -o cat --no-pager | grep -E 'alp-screen|web process|bwrap|dbus-proxy'
     journalctl -b _UID="$uid" -p warning -o cat --no-pager
 } | grep -v 'test press done' | tail -n 40 | sed 's/^/SCR2 LOG /'
-journalctl -b -u alp-screen.service -o cat --no-pager | grep 'alp-screen-limits' | tail -n 3 | sed 's/^/SCR2 LIMITS /'
+journalctl -b -u alp-screen.service -o cat --no-pager | grep -E 'alp-screen-(limits|cleanup)' | tail -n 6 | sed 's/^/SCR2 LIMITS /'
 # Why the screen stopped or started again, when it did (a restart before
 # the presses failed CI run 46684613746 with no line saying why).
 journalctl -b -u alp-screen.service -o short-monotonic --no-pager \
-    | grep -E 'Main process exited|Failed with|Scheduled restart|Started|Stopping|Stopped|code=|status=' \
+    | grep -E 'Main process exited|Failed at step|Failed to|Failed with|Scheduled restart|Started|Stopping|Stopped|code=|status=' \
     | tail -n 20 | sed 's/^/SCR2 UNIT /'
 journalctl -b _UID="$uid" -o short-monotonic --no-pager | grep -E 'panicked|SIGSEGV|SIGABRT|core dumped|Gtk-CRITICAL|Gdk-CRITICAL|GLib-CRITICAL|cage' \
     | tail -n 15 | sed 's/^/SCR2 CRASH /'
