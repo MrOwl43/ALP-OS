@@ -9,3 +9,4 @@
 - **ZFS:** a second `StorageBackend` implementation, chosen at pool creation and stored as a pool property.
 - **Headless install:** a second front end for the installer library (remote or companion-app driven).
 - **Shamir secret sharing and delegated recovery:** extends the recovery key mechanism in block 5.
+- **Files view, import and "archive only" (owner, 2026-12-06):** a Finder-like Files view beside the gallery, import from any device sorted by camera and date, files hidden from the gallery but kept in the archive, and later (premium) personal device spaces with their own encryption password and full device backup. Plan and open decisions: `docs/plans/files-import-archive-only.md` (T73–T78). Keep `@archive` free of layout assumptions until the layout ADR is written.
