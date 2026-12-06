@@ -278,4 +278,141 @@ mod tests {
             "transformed length should be <= 64"
         );
     }
+
+    #[test]
+    fn sweep_events_untested() {
+        use serde_json::json;
+        // Case 1: minimal event with all optional fields None
+        let e1 = Event {
+            at: 0,
+            kind: "disk.format",
+            disk: "disk1".to_string(),
+            size_bytes: 1024,
+            mode: None,
+            fs: None,
+            result: "done",
+            code: None,
+        };
+        let expected_json1 = json!({
+            "at": 0,
+            "kind": "disk.format",
+            "disk": "disk1",
+            "size_bytes": 1024,
+            "mode": null,
+            "fs": null,
+            "result": "done",
+            "code": null
+        });
+        assert_eq!(e1.json(), expected_json1);
+        let expected_line1 =
+            "ALP-EVENT disk.format done disk=\"disk1\" size=1024 mode=- fs=- code=-";
+        assert_eq!(e1.line(), expected_line1);
+        assert!(e1.line().starts_with("ALP-EVENT"));
+        assert!(e1.line().contains("disk=\"disk1\""));
+        assert!(e1.line().contains("size=1024"));
+        assert!(e1.line().contains("mode=-"));
+        assert!(e1.line().contains("fs=-"));
+        assert!(e1.line().contains("code=-"));
+        assert!(!e1.line().contains("null"));
+
+        // Case 2: all optional fields Some
+        let e2 = Event {
+            at: 1_234_567_890,
+            kind: "disk.check",
+            disk: "disk2".to_string(),
+            size_bytes: 0,
+            mode: Some("quick"),
+            fs: Some("ext4"),
+            result: "failed",
+            code: Some("E-123".to_string()),
+        };
+        let expected_json2 = json!({
+            "at": 1_234_567_890,
+            "kind": "disk.check",
+            "disk": "disk2",
+            "size_bytes": 0,
+            "mode": "quick",
+            "fs": "ext4",
+            "result": "failed",
+            "code": "E-123"
+        });
+        assert_eq!(e2.json(), expected_json2);
+        let expected_line2 =
+            "ALP-EVENT disk.check failed disk=\"disk2\" size=0 mode=quick fs=ext4 code=E-123";
+        assert_eq!(e2.line(), expected_line2);
+        assert!(e2.line().contains("mode=quick"));
+        assert!(e2.line().contains("fs=ext4"));
+        assert!(e2.line().contains("code=E-123"));
+
+        // Case 3: empty disk string
+        let e3 = Event {
+            at: 1,
+            kind: "disk.eject",
+            disk: "".to_string(),
+            size_bytes: 512,
+            mode: None,
+            fs: None,
+            result: "stopped",
+            code: None,
+        };
+        let expected_json3 = json!({
+            "at": 1,
+            "kind": "disk.eject",
+            "disk": "",
+            "size_bytes": 512,
+            "mode": null,
+            "fs": null,
+            "result": "stopped",
+            "code": null
+        });
+        assert_eq!(e3.json(), expected_json3);
+        let expected_line3 = "ALP-EVENT disk.eject stopped disk=\"\" size=512 mode=- fs=- code=-";
+        assert_eq!(e3.line(), expected_line3);
+
+        // Case 4: disk string containing a double quote
+        let e4 = Event {
+            at: 2,
+            kind: "recovery.replace",
+            disk: "disk\"3".to_string(),
+            size_bytes: 2048,
+            mode: Some("secure"),
+            fs: Some("xfs"),
+            result: "done",
+            code: Some("X".to_string()),
+        };
+        let expected_json4 = json!({
+            "at": 2,
+            "kind": "recovery.replace",
+            "disk": "disk\"3",
+            "size_bytes": 2048,
+            "mode": "secure",
+            "fs": "xfs",
+            "result": "done",
+            "code": "X"
+        });
+        assert_eq!(e4.json(), expected_json4);
+        let expected_line4 =
+            "ALP-EVENT recovery.replace done disk=\"disk\"3\" size=2048 mode=secure fs=xfs code=X";
+        assert_eq!(e4.line(), expected_line4);
+
+        // Additional checks: JSON objects contain all expected keys
+        for json_value in &[
+            expected_json1,
+            expected_json2,
+            expected_json3,
+            expected_json4,
+        ] {
+            assert!(json_value.get("at").is_some());
+            assert!(json_value.get("kind").is_some());
+            assert!(json_value.get("disk").is_some());
+            assert!(json_value.get("size_bytes").is_some());
+            assert!(json_value.get("mode").is_some());
+            assert!(json_value.get("fs").is_some());
+            assert!(json_value.get("result").is_some());
+            assert!(json_value.get("code").is_some());
+        }
+
+        // Ensure the KEEP constant is as expected
+        assert_eq!(KEEP, 200);
+    }
 }
