@@ -210,4 +210,72 @@ mod tests {
         assert!(!line3.contains('\n'));
         assert!(line3.matches('"').count() == 2);
     }
+
+    #[test]
+    fn event_text_safety_edges() {
+        // Test Event::line and json for recovery.replace with empty disk and size 0
+        let ev = Event {
+            at: 0,
+            kind: "recovery.replace",
+            disk: "".to_string(),
+            size_bytes: 0,
+            mode: None,
+            fs: None,
+            result: "done",
+            code: None,
+        };
+
+        let expected_line = "ALP-EVENT recovery.replace done disk=\"\" size=0 mode=- fs=- code=-";
+        assert_eq!(
+            ev.line(),
+            expected_line,
+            "line format for recovery.replace with empty disk"
+        );
+
+        let expected_json = serde_json::json!({
+            "at": 0,
+            "kind": "recovery.replace",
+            "disk": "",
+            "size_bytes": 0,
+            "mode": null,
+            "fs": null,
+            "result": "done",
+            "code": null
+        });
+        assert_eq!(
+            ev.json(),
+            expected_json,
+            "json format for recovery.replace with empty disk"
+        );
+
+        // Test disk text transformation for a string with quotes, newline and control characters
+        let raw_disk = "disk\"name\n\x01\x02";
+        let transformed = crate::fail::display_safe(raw_disk, 64).replace('"', "'");
+
+        // After replacement, no double quotes should remain
+        assert!(
+            !transformed.contains('"'),
+            "transformed should not contain double quotes"
+        );
+        // Original double quote should be replaced by single quote
+        assert!(
+            transformed.contains('\''),
+            "transformed should contain single quote"
+        );
+        // No newline should be present
+        assert!(
+            !transformed.contains('\n'),
+            "transformed should not contain newline"
+        );
+        // No other control characters should be present
+        assert!(
+            !transformed.chars().any(|c| c.is_control()),
+            "transformed should not contain control characters"
+        );
+        // Length should not exceed the maximum
+        assert!(
+            transformed.len() <= 64,
+            "transformed length should be <= 64"
+        );
+    }
 }
