@@ -175,6 +175,20 @@ impl TopBar {
             .set_visible(matches!(tone, Some(Lv::Bad | Lv::Warn)));
     }
 
+    /// The dot by message kind (0.2.88 messages): the most serious unread
+    /// kind's colour, hidden when there is none.
+    pub fn set_kind_dot(&self, kind: Option<alp_screen::msgkind::Kind>) {
+        self.dot.remove_css_class("warn");
+        self.dot.remove_css_class("bad");
+        for k in alp_screen::msgkind::ALL {
+            self.dot.remove_css_class(k.css_class());
+        }
+        if let Some(k) = kind {
+            self.dot.add_css_class(k.css_class());
+        }
+        self.dot.set_visible(kind.is_some());
+    }
+
     /// Shows the state. `open`: the console is signed in; `setup`: the
     /// first-start pages are on; `page`: the stack's page.
     pub fn show(&self, t: &Texts, b: &Bar, page: &str, open: bool, setup: bool) {
