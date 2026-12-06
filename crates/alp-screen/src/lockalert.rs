@@ -85,6 +85,8 @@ impl LockAlert {
             // Message text.
             let label = gtk4::Label::new(Some(&m.text));
             label.set_hexpand(true);
+            label.set_wrap(true);
+            label.set_xalign(0.0);
             hbox.append(&label);
 
             // Close button if the user is signed in.
