@@ -28,11 +28,11 @@ impl MsgLogUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let body = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(12)
-            .margin_bottom(12)
+            .spacing(style::px(12))
+            .margin_start(style::px(12))
+            .margin_end(style::px(12))
+            .margin_top(style::px(12))
+            .margin_bottom(style::px(12))
             .build();
 
         Rc::new(Self {
