@@ -128,4 +128,57 @@ mod tests {
         assert_eq!(g.loaded(), 1);
         assert_eq!(g.get(4), Some(&'b'));
     }
+
+    #[test]
+    fn paging_math_edges() {
+        // basic want/get behavior
+        let mut p = Pager::<u32>::new(5, 3);
+        assert!(p.want(7).is_some(), "want 7 asks page 1");
+        assert_eq!(p.last, 7);
+        p.put(1, vec![1, 2, 3, 4, 5]);
+        assert!(p.want(7).is_none(), "page 1 loaded");
+        assert!(p.want(12).is_some(), "want 12 asks page 2");
+        assert_eq!(p.last, 12);
+        assert_eq!(*p.get(7).expect("item 7"), 3);
+        assert!(p.get(12).is_none(), "page 2 not loaded");
+
+        // max_pages eviction
+        let mut p2 = Pager::<u32>::new(5, 1);
+        p2.want(4);
+        p2.put(0, vec![0; 5]);
+        assert_eq!(p2.loaded(), 1);
+        p2.put(1, vec![1; 5]);
+        assert_eq!(p2.loaded(), 1);
+        assert!(p2.pages.contains_key(&1));
+        assert!(!p2.pages.contains_key(&0));
+        p2.put(1, vec![1; 5]);
+        assert_eq!(p2.loaded(), 1);
+
+        // page_of & clamping
+        let p3 = Pager::<u32>::new(5, 1);
+        assert_eq!(p3.page_of(5), 1);
+        let p4 = Pager::<u32>::new(0, 1);
+        assert_eq!(p4.page_size, 1);
+
+        // eviction with multiple pages
+        let mut p5 = Pager::<u32>::new(4, 2);
+        p5.want(7);
+        p5.put(1, vec![10; 4]);
+        p5.want(9);
+        p5.put(2, vec![20; 4]);
+        p5.want(3);
+        p5.put(0, vec![0; 4]);
+        assert!(p5.pages.contains_key(&0));
+        assert!(p5.pages.contains_key(&1));
+        assert!(!p5.pages.contains_key(&2));
+
+        // large index
+        let mut p6 = Pager::<u32>::new(5, 3);
+        let huge_idx = usize::MAX - 10;
+        let exp_page = huge_idx / 5;
+        assert_eq!(p6.want(huge_idx), Some(exp_page));
+        assert_eq!(p6.last, huge_idx);
+        p6.put(exp_page, vec![42; 5]);
+        assert_eq!(*p6.get(huge_idx).expect("huge idx"), 42);
+    }
 }
