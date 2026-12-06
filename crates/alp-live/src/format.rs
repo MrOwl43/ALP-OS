@@ -824,4 +824,63 @@ mod tests {
         w.fs_uuid = "1234".into();
         assert_eq!(binding_of("sdb-7", 100, &[&w]), "sdb-7|100||exfat:1234");
     }
+
+    #[test]
+    fn format_helpers_edges() {
+        // mode parsing
+        assert!(
+            matches!(mode("quick"), Some(Mode::Quick)),
+            "mode(\"quick\")"
+        );
+        assert!(
+            matches!(mode("secure"), Some(Mode::Secure)),
+            "mode(\"secure\")"
+        );
+        assert!(mode("QUICK").is_none(), "mode(\"QUICK\")");
+        assert!(mode("").is_none(), "mode(\"\")");
+        assert!(mode(" quick").is_none(), "mode(\" quick\")");
+
+        // label checks
+        let l = |s: &str| label(s);
+        assert_eq!(l(""), Some("USB".into()), "empty label");
+        assert_eq!(l("   "), Some("USB".into()), "whitespace only");
+        assert_eq!(l("abc"), Some("abc".into()), "short label");
+        assert_eq!(l("a b-c_d"), Some("a b-c_d".into()), "mixed chars");
+        assert!(l("-abc").is_none(), "starts with dash");
+        assert!(l("abc*").is_none(), "invalid char");
+        assert!(l(&"a".repeat(12)).is_none(), "too long");
+        assert_eq!(l(&"a".repeat(11)), Some("aaaaaaaaaaa".into()), "max len");
+
+        // fs_named mapping
+        assert_eq!(fs_named("exfat"), Some(Fs::Exfat));
+        assert_eq!(fs_named("ext4"), Some(Fs::Ext4));
+        assert!(fs_named("EXT4").is_none());
+        assert!(fs_named("").is_none());
+
+        // label_for checks
+        let lf = |s: &str, f: Fs| label_for(s, f);
+        assert_eq!(lf("", Fs::Exfat), Some("USB".into()));
+        assert_eq!(lf("", Fs::Ext4), Some("USB".into()));
+        assert_eq!(lf("abc", Fs::Exfat), Some("abc".into()));
+        assert_eq!(lf("abc", Fs::Ext4), Some("abc".into()));
+        assert!(lf(&"a".repeat(12), Fs::Exfat).is_none());
+        assert!(lf(&"a".repeat(17), Fs::Ext4).is_none());
+        assert!(lf("-abc", Fs::Exfat).is_none());
+        assert!(lf("abc*", Fs::Ext4).is_none());
+
+        // overwrite_text calculation
+        let ot = |done: u64, total: u64, bps: u64| overwrite_text(done, total, bps);
+        let (txt0, pct0) = ot(0, 100, 10_000);
+        assert_eq!(pct0, 5);
+        assert!(txt0.contains("0%"));
+        let (txt50, pct50) = ot(50, 100, 10_000);
+        assert_eq!(pct50, 45);
+        assert!(txt50.contains("50%"));
+        let (txt100, pct100) = ot(200, 100, 10_000);
+        assert_eq!(pct100, 85);
+        assert!(txt100.contains("100%"));
+        let (txt_bps0, pct_bps0) = ot(10, 100, 0);
+        assert_eq!(pct_bps0, 13);
+        assert!(txt_bps0.contains("about 2 min left"));
+    }
 }
