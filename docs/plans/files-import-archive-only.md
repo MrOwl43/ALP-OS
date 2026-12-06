@@ -56,7 +56,7 @@ Rules:
 - **Originals are never changed**: bytes, names and dates stay as they were. A name clash gets a
   number added ("IMG_0001 (2).JPG"). Pairs stay together: RAW + JPEG, Live Photo HEIC + MOV,
   sidecar files (.xmp, .aae).
-- **Duplicates** (same checksum) are stored once and reported ("212 already in your archive").
+- **Duplicates** (same fingerprint, section 2a) are stored once and reported ("212 already in your archive").
 - On-disk folder names are stable English words; the screen shows them translated later.
 - Everything lives in the Btrfs `@archive` subvolume, so snapshots, scrub and RAID1 cover it.
 
@@ -80,6 +80,28 @@ How this meets the photo service (Immich), **VERIFY each point before the ADR**:
 camera and date only (`Cameras/<camera>/<YYYY>/<YYYY-MM>/` for everything, phones included).
 Recommendation: source-first as above; it is the same idea with phones and other files given
 their own place.
+
+## 2a. A fingerprint (hash) for every file (owner, 2026-12-06)
+
+Goal: no duplicates, and proof that every file is still exactly as it arrived.
+
+- Every file in the archive gets a **SHA-256 fingerprint**, stored in the archive index with its
+  path and size. SHA-256 is chosen over faster options because anyone can check it later with
+  standard tools (`sha256sum`), also after copying the archive elsewhere. (VERIFY speed on the
+  oldest supported CPU; it stays faster than a hard disk on CPUs from the last ten years.)
+- **During import and Inbox sorting** the fingerprint is computed while the file is copied (the
+  file is read anyway, so it costs almost nothing). The same fingerprint checks the copy, finds
+  duplicates ("212 already in your archive"), and goes into the import record.
+- **Phone backups**: the photo service already keeps a SHA-1 per photo for its own duplicate
+  check; `alpd` adds the SHA-256 after upload, in the background.
+- **Existing archive**: a one-time background pass at low priority. It is limited by disk speed:
+  about 14 to 18 hours per 10 TB on a normal hard disk; it pauses while the person uses the system.
+- **Integrity check**: Btrfs already keeps a checksum for every data block, and the monthly scrub
+  finds and (with two copies) repairs damage. The file fingerprint adds an end-to-end check on
+  top: a slow rolling re-check (a small slice each night, the whole archive every few months)
+  and a check on every export or restore. A mismatch becomes a message naming the damaged file
+  and, where a good copy exists (RAID1, snapshot), offers to restore it.
+- Cost: 32 bytes per file in the index (about 50 MB for a million files with paths).
 
 ## 3. Files view (Finder-like) — T73
 
@@ -199,5 +221,6 @@ which is remote access). Owner may reorder.
 - Source device unchanged after import (checksums before and after).
 - A file marked "archive only" is missing from the gallery and the phone, present in Files search.
 - Dropping files into Inbox: sorted, Inbox empty, message shown.
+- Fingerprints: a file changed on disk behind the system's back is reported by the integrity check.
 - Scale: 1 million files listed and searched in Files without the screen freezing (test data
   generated, within the 1 GB test-data rule by using small files).
