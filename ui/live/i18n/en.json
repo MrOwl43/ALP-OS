@@ -1275,6 +1275,7 @@
  "msg.clear": "Clear",
  "msg.log.open": "Full activity log",
  "msg.log.title": "Activity log",
+ "msg.log.d": "Every message since this computer last started, newest first.",
  "msg.log.save": "Save to USB",
  "msg.filter.all": "All",
  "msg.filter.errors": "Problems",
