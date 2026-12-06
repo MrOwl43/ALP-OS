@@ -83,14 +83,21 @@ their own place.
 
 ## 3. Files view (Finder-like) — T73
 
-Where: a **Files** tile next to **Photo Gallery** on the server screen. It grows from the existing
-read-only "Files on other disks" page. A browser and phone version follows later.
+Where: a **Files** button on Home next to **Photo Gallery** on the server screen. It grows from
+the existing read-only "Files on other disks" page. A browser and phone version follows later.
+Files is the place for real management of the whole archive: what exists where, and what shows
+in the gallery.
 
-What the person can do:
+Look and feel (owner, 2026-12-06): pleasant and calm, taking the macOS Finder (around 2020) and
+the Ubuntu desktop Files app as the reference. **Most important: a column view like the Mac's**:
+the window is split into columns, each folder opens in a new column to the right of the one
+before, and the last column shows a preview and details of the chosen file (date, camera, size,
+"shows in gallery" or "archive only"). The person can switch the view: **Columns** (default),
+**Icons**, **List**. A small badge on each photo or folder tells whether it shows in the gallery.
 
 - Sidebar: Inbox, Phones, Cameras, Other files, My folders, Archive only, Trash, and plugged-in
   disks (as today).
-- List and icon views, sort by name, date, size; a quick preview with the space bar (like Quick Look).
+- Sort by name, date, size; a quick preview with the space bar (like Quick Look).
 - **Search** by name, date range, camera, file type, "archive only", "date not certain".
 - **New folder**, rename and move: only inside My folders and Inbox. Phones and Cameras are kept
   by the system (read-only to the person) so sorting never breaks. "Copy to My folders" uses a
@@ -101,7 +108,9 @@ What the person can do:
   same as the gallery's trash).
 
 Reuse first: the server screen is native GTK 4, so the screen version uses GTK's own list and
-grid widgets on top of `alpd` endpoints (no browser). For the later browser and phone version,
+grid widgets on top of `alpd` endpoints (no browser). GTK 4 has no ready column (Miller) view, so
+it is built from one list widget per column in a sideways-scrolling box; VERIFY first whether a
+maintained GTK 4 widget for this exists. For the later browser and phone version,
 evaluate **FileBrowser Quantum** (Apache-2.0; search, upload, proxy login per its README; VERIFY)
 behind `alpd` before writing anything.
 
