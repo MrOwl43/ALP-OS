@@ -76,10 +76,9 @@ How this meets the photo service (Immich), **VERIFY each point before the ADR**:
   them (Inbox is excluded from its scan), and a move made in Files must either update the photo
   service's record (VERIFY an API for that) or warn first.
 
-**DECISION 1 (owner):** approve the source-first layout above, or keep the original idea of
-camera and date only (`Cameras/<camera>/<YYYY>/<YYYY-MM>/` for everything, phones included).
-Recommendation: source-first as above; it is the same idea with phones and other files given
-their own place.
+**Decided (owner, 2026-12-06):** source first, then date: device type (Phones, Cameras, Other
+files), then device, then year and month. Original file names and all content and metadata
+(GPS, EXIF, dates) are kept exactly as they were.
 
 ## 2a. A fingerprint (hash) for every file (owner, 2026-12-06)
 
@@ -91,12 +90,13 @@ Goal: no duplicates, and proof that every file is still exactly as it arrived.
   oldest supported CPU; it stays faster than a hard disk on CPUs from the last ten years.)
 - **Owner rule (2026-12-06): anything that does not need real time runs only when the system is
   free**: never during a transfer, a backup, sorting, or while any earlier job is still waiting.
-  So fingerprints are **not** computed during import. Import checks only size and date of each
-  copy; the fingerprint is computed later, in the idle queue, and duplicates found then are
-  merged (one copy kept, the other moved to Trash with a message). Trade-off the owner should
-  know: the idle pass reads every file a second time, and a bad copy found later can only be
-  fixed if the source device is still at hand, so the Done screen says "Final check runs later;
-  keep the card until it is done" (a top-bar icon shows when it is done).
+  So fingerprints are **not** computed during the copy. Import checks only size and date of each
+  copy; as soon as the transfer has finished, the validation of every imported file runs
+  (fingerprint, compared with the source while it is still plugged in), and duplicates found then are
+  merged (one copy kept, the other moved to Trash with a message). The Done screen shows
+  "Checking your files..." and then "All files checked, you can remove the card"; a file that fails
+  is copied again from the source. (Owner agreed 2026-12-06, as long as the transfer itself is
+  never slowed down.)
 - **Phone backups**: the photo service already keeps a SHA-1 per photo for its own duplicate
   check; `alpd` adds the SHA-256 after upload, in the background.
 - **Existing archive**: a one-time pass in the same idle queue. It is limited by disk speed:
