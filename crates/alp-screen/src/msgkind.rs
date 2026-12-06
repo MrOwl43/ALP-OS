@@ -321,3 +321,251 @@ mod acceptance {
         assert_eq!(dot(&[], 0), None);
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Errors,
+    Changes,
+    Approvals,
+    Technical,
+    Tips,
+}
+
+impl Filter {
+    /// Return the i18n key for a filter.
+    pub fn text_key(self) -> &'static str {
+        match self {
+            Filter::All => "msg.filter.all",
+            Filter::Errors => "msg.filter.errors",
+            Filter::Changes => "msg.filter.changes",
+            Filter::Approvals => "msg.filter.approvals",
+            Filter::Technical => "msg.filter.technical",
+            Filter::Tips => "msg.filter.tips",
+        }
+    }
+}
+
+pub const FILTERS: [Filter; 6] = [
+    Filter::All,
+    Filter::Errors,
+    Filter::Changes,
+    Filter::Approvals,
+    Filter::Technical,
+    Filter::Tips,
+];
+
+fn matches(f: Filter, m: &Msg) -> bool {
+    match f {
+        Filter::All => true,
+        Filter::Errors => kind_of(m) == Kind::Error,
+        Filter::Changes => kind_of(m) == Kind::Change,
+        Filter::Approvals => kind_of(m) == Kind::Approve,
+        Filter::Tips => kind_of(m) == Kind::Tip,
+        Filter::Technical => m.code.is_some() || m.detail.is_some(),
+    }
+}
+
+/// Return matching messages, newest first (stable for equal times).
+pub fn log_rows(list: &[Msg], f: Filter) -> Vec<&Msg> {
+    let mut rows: Vec<&Msg> = list.iter().filter(|m| matches(f, m)).collect();
+    rows.sort_by_key(|m| std::cmp::Reverse(m.time));
+    rows
+}
+
+fn utc(t: u64) -> String {
+    const SECS_PER_DAY: u64 = 86_400;
+    let days = t / SECS_PER_DAY;
+    let mut y: i32 = 1970;
+    let mut d = days as i64;
+    fn is_leap(y: i32) -> bool {
+        (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    }
+    loop {
+        let year_days = if is_leap(y) { 366 } else { 365 };
+        if d >= year_days as i64 {
+            d -= year_days as i64;
+            y += 1;
+        } else {
+            break;
+        }
+    }
+    let months = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut m = 1;
+    let mut day = d as i32 + 1;
+    for (i, &len) in months.iter().enumerate() {
+        let l = if i == 1 && is_leap(y) { 29 } else { len };
+        if day > l {
+            day -= l;
+            m += 1;
+        } else {
+            break;
+        }
+    }
+    let hour = (t % SECS_PER_DAY) / 3_600;
+    let minute = (t % 3_600) / 60;
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, m, day, hour, minute)
+}
+
+fn safe(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+fn kind_word(k: Kind) -> &'static str {
+    match k {
+        Kind::Tip => "tip",
+        Kind::Info => "info",
+        Kind::Error => "error",
+        Kind::Approve => "approve",
+        Kind::Change => "change",
+    }
+}
+
+/// Return a textual log for the given filter.
+pub fn log_text(list: &[Msg], f: Filter) -> String {
+    let rows = log_rows(list, f);
+    let mut out = String::new();
+    for m in rows {
+        let mut line = format!(
+            "{} {} {}",
+            utc(m.time),
+            kind_word(kind_of(m)),
+            safe(&m.text)
+        );
+        if let Some(ref c) = m.code {
+            line.push_str(&format!(" [{}]", safe(c)));
+        }
+        line.push('\n');
+        out.push_str(&line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::set::{Lv, Msg};
+
+        #[test]
+        fn log_filters_and_text() {
+            let msgs = vec![
+                Msg {
+                    id: "1".to_string(),
+                    time: 0,
+                    level: Lv::Info,
+                    text: "First\nLine".to_string(),
+                    code: None,
+                    key: None,
+                    step: None,
+                    detail: None,
+                    resolved: false,
+                },
+                Msg {
+                    id: "2".to_string(),
+                    time: 951_782_400,
+                    level: Lv::Info,
+                    text: "Error\tmsg".to_string(),
+                    code: Some("E001".to_string()),
+                    key: None,
+                    step: None,
+                    detail: Some("detail".to_string()),
+                    resolved: false,
+                },
+                Msg {
+                    id: "3".to_string(),
+                    time: 1_764_982_861,
+                    level: Lv::Info,
+                    text: "Approve".to_string(),
+                    code: None,
+                    key: None,
+                    step: None,
+                    detail: None,
+                    resolved: false,
+                },
+                Msg {
+                    id: "4".to_string(),
+                    time: 5_000,
+                    level: Lv::Info,
+                    text: "Change".to_string(),
+                    code: None,
+                    key: None,
+                    step: None,
+                    detail: None,
+                    resolved: false,
+                },
+                Msg {
+                    id: "5".to_string(),
+                    time: 2_000,
+                    level: Lv::Info,
+                    text: "Tip".to_string(),
+                    code: None,
+                    key: None,
+                    step: None,
+                    detail: None,
+                    resolved: false,
+                },
+            ];
+
+            let all_expected = "\
+2025-12-06 01:01 info Approve\n\
+2000-02-29 00:00 info Error?msg [E001]\n\
+1970-01-01 01:23 info Change\n\
+1970-01-01 00:33 info Tip\n\
+1970-01-01 00:00 info First?Line\n";
+            assert_eq!(log_text(&msgs, Filter::All), all_expected);
+
+            let errors_expected = "";
+            assert_eq!(log_text(&msgs, Filter::Errors), errors_expected);
+
+            let changes_expected = "";
+            assert_eq!(log_text(&msgs, Filter::Changes), changes_expected);
+
+            let approvals_expected = "";
+            assert_eq!(log_text(&msgs, Filter::Approvals), approvals_expected);
+
+            let technical_expected = "\
+2000-02-29 00:00 info Error?msg [E001]\n";
+            assert_eq!(log_text(&msgs, Filter::Technical), technical_expected);
+
+            let tips_expected = "";
+            assert_eq!(log_text(&msgs, Filter::Tips), tips_expected);
+
+            assert_eq!(log_text(&[], Filter::All), "");
+        }
+    }
+}
+
+#[cfg(test)]
+mod log_acceptance {
+    use super::*;
+    #[test]
+    fn m3_acceptance() {
+        let mk = |id: &str, lv: Lv, t: u64, code: Option<&str>, detail: Option<&str>| {
+            let mut m = Msg::new(id, lv, &format!("{id}\nx"));
+            m.time = t;
+            m.code = code.map(str::to_string);
+            m.detail = detail.map(str::to_string);
+            m
+        };
+        let l = [
+            mk("a", Lv::Info, 0, None, None),
+            mk("b", Lv::Bad, 951782400, Some("E1"), Some("secret")),
+            mk("rem:c", Lv::Info, 1764982861, None, None),
+        ];
+        assert_eq!(
+            log_text(&l, Filter::All),
+            "2025-12-06 01:01 tip rem:c?x\n2000-02-29 00:00 error b?x [E1]\n1970-01-01 00:00 info a?x\n"
+        );
+        assert_eq!(log_rows(&l, Filter::Errors).len(), 1);
+        assert_eq!(log_rows(&l, Filter::Technical)[0].id, "b");
+        assert_eq!(log_text(&[], Filter::All), "");
+        assert!(!log_text(&l, Filter::All).contains("secret"));
+        assert_eq!(FILTERS.map(Filter::text_key)[4], "msg.filter.technical");
+    }
+}
