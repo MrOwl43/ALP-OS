@@ -43,7 +43,7 @@ ExecStartPre=/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -e
 ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk /usr/bin/cage -d -s -- /usr/lib/alp/alp-screen
 Restart=always
 RestartSec=3
-TimeoutStopSec=10s
+TimeoutStopSec=15s
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -58,6 +58,10 @@ PrivateTmp=yes
 # v257): a web process killed for memory ends only that window, and the
 # screen shows its own "Photos closed unexpectedly" page.
 ExecStartPost=-+/usr/lib/alp/alp-screen-limits
+# What pam_systemd moved out of the unit keeps the old session (and tty1)
+# alive after a stop; end it so the next start finds the seat free
+# (T-SCREEN-02, CI 2026-12-05: three starts in a row died at once).
+ExecStopPost=-+/usr/lib/alp/alp-screen-cleanup
 # The session bus pam_systemd names (/run/user/<uid>/bus) is hidden by
 # ProtectHome=yes; WebKit's sandbox then fails to start its D-Bus proxy and
 # ends the web window (SIGTRAP, the 0.2.86 field crash). Nothing here uses
