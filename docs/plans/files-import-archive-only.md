@@ -212,7 +212,7 @@ users until the research shows it can be done reliably.
 
 | Step | What | Why this order |
 |---|---|---|
-| 1 | ADR: folder layout (DECISION 1) | must be fixed before archives grow |
+| 1 | ADR: folder layout (approved 2026-12-06) | must be fixed before archives grow |
 | 2 | Inbox sorter + import from USB disks and memory cards (T74) | biggest user value, reuses existing disk pages |
 | 3 | Files view on the server screen (T73) and "archive only" (T76) | built on the layout and sorter |
 | 4 | Import from cameras and phones by cable (T75); Files in the browser and phone app | needs device tools checked |
