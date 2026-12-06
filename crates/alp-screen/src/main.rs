@@ -490,7 +490,7 @@ fn build(app: &adw::Application) {
         &["pill", "glass-btn"],
     );
     let settings_btn = style::button(
-        "preferences-system-symbolic",
+        "emblem-system-symbolic",
         &texts.t("home.settings"),
         &["pill", "glass-btn"],
     );
