@@ -161,20 +161,6 @@ impl TopBar {
         }
     }
 
-    /// The dot on the (i): the worst message nobody has looked at yet.
-    pub fn set_dot(&self, tone: Option<alp_screen::set::Lv>) {
-        use alp_screen::set::Lv;
-        self.dot.remove_css_class("warn");
-        self.dot.remove_css_class("bad");
-        match tone {
-            Some(Lv::Bad) => self.dot.add_css_class("bad"),
-            Some(Lv::Warn) => self.dot.add_css_class("warn"),
-            _ => {}
-        }
-        self.dot
-            .set_visible(matches!(tone, Some(Lv::Bad | Lv::Warn)));
-    }
-
     /// The dot by message kind (0.2.88 messages): the most serious unread
     /// kind's colour, hidden when there is none.
     pub fn set_kind_dot(&self, kind: Option<alp_screen::msgkind::Kind>) {

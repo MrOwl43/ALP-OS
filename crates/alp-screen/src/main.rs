@@ -19,6 +19,7 @@ mod gallery;
 mod health;
 mod install;
 mod messages;
+mod msglog;
 mod pages;
 mod pairing;
 mod phones;
@@ -69,6 +70,8 @@ enum Msg {
     Power(Result<Value, ApiError>),
     /// The list of messages behind the (i) changed.
     ErrorsChanged,
+    /// Open the activity log (from the messages window or Settings > Advanced).
+    OpenLog,
 }
 
 struct Ui {
@@ -100,6 +103,7 @@ struct Ui {
     set: SettingsUi,
     saver: Rc<saver::SaverUi>,
     msgs: Rc<messages::MessagesUi>,
+    log: Rc<msglog::MsgLogUi>,
     reminders: Rc<messages::Reminders>,
     errs: Rc<RefCell<alp_screen::set::ErrLog>>,
     local: Rc<Cell<alp_screen::set::LocalPrefs>>,
@@ -484,6 +488,7 @@ fn build(app: &adw::Application) {
     };
     let reminders = messages::Reminders::new(&ctx);
     let msgs = messages::MessagesUi::new(&ctx);
+    let log = msglog::MsgLogUi::new(&ctx);
     let home_page = home_layout(
         &home,
         &[&home.photos_btn, &settings_btn, &lock_btn],
@@ -555,6 +560,7 @@ fn build(app: &adw::Application) {
         set,
         saver,
         msgs,
+        log,
         reminders,
         errs: ctx.errs.clone(),
         local: ctx.local.clone(),
@@ -1093,8 +1099,9 @@ fn handle(ui: &Ui, m: Msg) {
             {
                 let t = ui.texts.clone();
                 ui.errs.borrow_mut().sync(&w, dialogs::now(), &|k| t.t(k));
-                ui.bar.set_dot(ui.errs.borrow().tone());
+                ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
                 ui.msgs.update(&w);
+                ui.log.set_zone(dialogs::zone_of(&w));
             }
             ui.open.set(s.open);
             ui.idle_secs
@@ -1245,8 +1252,13 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Start(m) => ui.start.handle(m),
         Msg::Where(m) => ui.where_.handle(m),
         Msg::ErrorsChanged => {
-            ui.bar.set_dot(ui.errs.borrow().tone());
+            ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
             ui.msgs.changed();
+            ui.log.changed();
+        }
+        Msg::OpenLog => {
+            ui.msgs.close();
+            ui.log.open(&ui.stack);
         }
         Msg::Refresh => {
             let (c, tx) = (ui.client.clone(), ui.tx.clone());

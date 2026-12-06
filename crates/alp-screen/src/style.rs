@@ -345,6 +345,11 @@ image { -gtk-icon-size: 16px; }
 .errdot { min-width: 9px; min-height: 9px; border-radius: 999px; border: 1.5px solid #ffffff; }
 .errdot.warn { background-color: #ff9f0a; }
 .errdot.bad { background-color: #ff453a; }
+.errdot.msg-tip { background-color: #0e7490; }
+.errdot.msg-info { background-color: #0a2f5b; }
+.errdot.msg-error { background-color: #c22c2c; }
+.errdot.msg-approve { background-color: #a16207; }
+.errdot.msg-change { background-color: #d35b0c; }
 .msg-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background-color: #8a8d96; }
 .msg-dot.warn { background-color: #ff9f0a; }
 .msg-dot.bad { background-color: #d70015; }

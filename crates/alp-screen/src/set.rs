@@ -957,7 +957,8 @@ impl ErrLog {
                     .unwrap_or_default(),
             );
             m.code = s(&e["code"]);
-            m.key = s(&e["key"]);
+            // alpd's disk/recovery events name their kind, not a key.
+            m.key = s(&e["key"]).or_else(|| s(&e["kind"]));
             m.step = s(&e["step"]);
             m.detail = s(&e["detail"]);
             changed |= put(self, m);
@@ -986,6 +987,11 @@ impl ErrLog {
             .filter(|e| !e.resolved && e.time > self.seen && e.level != Lv::Info)
             .map(|e| e.level)
             .max()
+    }
+
+    /// The dot by message kind (0.2.88): the most serious unread kind.
+    pub fn kind_dot(&self) -> Option<crate::msgkind::Kind> {
+        crate::msgkind::dot(&self.list, self.seen)
     }
 
     pub fn mark_seen(&mut self, now: u64) {

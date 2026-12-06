@@ -13,7 +13,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use alp_screen::set::{self, Lv, Msg};
+use alp_screen::msgkind::{ALL, kind_of};
+use alp_screen::set::{self, Msg};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -174,7 +175,8 @@ impl MessagesUi {
             .selection_mode(gtk4::SelectionMode::None)
             .max_children_per_line(5)
             .build();
-        flow.set_spacing(style::px(6));
+        flow.set_column_spacing(style::px(6) as u32);
+        flow.set_row_spacing(style::px(6) as u32);
         for kind in ALL {
             let chip = gtk4::Box::builder()
                 .css_classes(["msg-chip", kind.css_class()])
@@ -238,6 +240,16 @@ impl MessagesUi {
             me.draw();
         });
         self.body.append(&clear_btn);
+        let log_btn = gtk4::Button::builder()
+            .label(ctx.t("msg.log.open"))
+            .css_classes(["flat"])
+            .halign(gtk4::Align::End)
+            .build();
+        let tx = ctx.tx.clone();
+        log_btn.connect_clicked(move |_| {
+            let _ = tx.send(crate::Msg::OpenLog);
+        });
+        self.body.append(&log_btn);
 
         // --- List of recent messages ---------------------------------------
         let list: Vec<Msg> = {
