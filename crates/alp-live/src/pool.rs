@@ -1201,4 +1201,107 @@ mod tests {
         assert!(!mountinfo_degraded(rw, "/run/alp/pool"));
         assert!(!mountinfo_degraded(ro, "/elsewhere"));
     }
+
+    #[test]
+    fn pool_pure_helpers_edges() {
+        // Helper closures for concise assertions
+        let assert_eq_opt = |got: Option<String>, want: &str| {
+            assert!(got.is_some(), "expected Some, got None");
+            assert_eq!(got.unwrap(), want, "unexpected string");
+        };
+        let assert_none = |got: Option<String>| {
+            assert!(got.is_none(), "expected None, got Some");
+        };
+
+        // ---- classify_members --------------------------------------------------
+        use super::SeedMembers;
+        let tags: Vec<Option<(String, String)>> = vec![];
+        assert_eq!(classify_members(&tags), SeedMembers::Waiting);
+        let tags = vec![None, None];
+        assert_eq!(classify_members(&tags), SeedMembers::Waiting);
+
+        let all_btrfs = vec![
+            Some(("btrfs".into(), super::pool::LABEL.into())),
+            Some(("btrfs".into(), super::pool::LABEL.into())),
+        ];
+        assert_eq!(classify_members(&all_btrfs), SeedMembers::Plain);
+
+        let wrong_label = vec![
+            Some(("btrfs".into(), "wrong".into())),
+            Some(("btrfs".into(), "wrong".into())),
+        ];
+        assert_eq!(classify_members(&wrong_label), SeedMembers::Encrypted);
+
+        let crypto_luks = vec![
+            Some(("crypto_LUKS".into(), "".into())),
+            Some(("crypto_LUKS".into(), "".into())),
+        ];
+        assert_eq!(classify_members(&crypto_luks), SeedMembers::Encrypted);
+
+        // ---- reopen_refusal ----------------------------------------------------
+        // Waiting
+        let waiting_tags: Vec<Option<(String, String)>> = vec![None];
+        assert_eq_opt(
+            reopen_refusal(&waiting_tags),
+            "not every archive disk could be read; try again",
+        );
+
+        // Plain
+        assert_eq_opt(
+            reopen_refusal(&all_btrfs),
+            "this archive is not encrypted; it opens without words",
+        );
+
+        // Encrypted but not all crypto_LUKS
+        assert_eq_opt(
+            reopen_refusal(&wrong_label),
+            "these disks are not one encrypted archive; nothing was changed",
+        );
+        // Encrypted and all crypto_LUKS -> None
+        assert_none(reopen_refusal(&crypto_luks));
+
+        // ---- export_tags -------------------------------------------------------
+        let txt = "TYPE=crypto_LUKS\nLABEL=alp\n";
+        assert_eq!(export_tags(txt), ("crypto_LUKS".into(), "alp".into()));
+
+        let txt = "TYPE=btrfs\nLABEL=some\n";
+        assert_eq!(export_tags(txt), ("btrfs".into(), "some".into()));
+
+        let txt = "TYPE=\n";
+        assert_eq!(export_tags(txt), ("".into(), "".into()));
+
+        let txt = "FOO=bar\n";
+        assert_eq!(export_tags(txt), ("".into(), "".into()));
+
+        // ---- data_profile_of ---------------------------------------------------
+        let df = "Data, raid1, 100% (100 GiB of 100 GiB)\n";
+        assert_eq!(data_profile_of(df), Some("raid1".into()));
+
+        let df = "Data, RAID10, 100% (100 GiB of 100 GiB)\n";
+        assert_eq!(data_profile_of(df), Some("raid10".into()));
+
+        let df = "Data, dup, 100% (100 GiB of 100 GiB)\n";
+        assert_eq!(data_profile_of(df), Some("dup".into()));
+
+        let df = "Data, single, 100% (100 GiB of 100 GiB)\n";
+        assert_eq!(data_profile_of(df), Some("single".into()));
+
+        let df = "Data, unknown, 100% (100 GiB of 100 GiB)\n";
+        assert_eq!(data_profile_of(df), None);
+
+        // ---- total_devices -----------------------------------------------------
+        let show = "Btrfs filesystem show\n\
+                Total devices 3\n\
+                ...";
+        assert_eq!(total_devices(show), Some(3));
+
+        let show = "Btrfs filesystem show\n\
+                Total devices 0\n\
+                ...";
+        assert_eq!(total_devices(show), Some(0));
+
+        let show = "Btrfs filesystem show\n\
+                Some other line\n";
+        assert_eq!(total_devices(show), None);
+    }
 }
