@@ -70,4 +70,56 @@ mod tests {
         assert!(super::line("$6$salt$x").is_none());
         assert!(super::line("$y$a:b").is_none());
     }
+
+    #[test]
+    fn admin_helpers_edges() {
+        fn assert_none(input: &str) {
+            assert!(
+                super::line(input).is_none(),
+                "line should be None for input: {input:?}"
+            );
+        }
+        fn assert_some(input: &str, expected: &str) {
+            assert!(
+                super::line(input).is_some(),
+                "line should be Some for input: {input:?}"
+            );
+            assert_eq!(
+                super::line(input).unwrap(),
+                expected,
+                "line output mismatch for input: {input:?}"
+            );
+        }
+
+        // Empty and whitespace only strings.
+        assert_none("");
+        assert_none("   \n");
+
+        // Strings that start with `$y$` but contain forbidden characters.
+        assert_none("$y$hash:more");
+        assert_none("$y$hash\nmore");
+        assert_none("$y$hash:\nmore");
+
+        // Strings that do not start with `$y$`.
+        assert_none("not$y$hash");
+
+        // Long valid hash.
+        let long_hash = format!("$y${}", "a".repeat(1000));
+        let expected_long = format!("admin:{}\n", long_hash);
+        assert_some(&long_hash, &expected_long);
+
+        // Hash containing non‑ASCII characters.
+        let non_ascii_hash = "$y$äöüß";
+        let expected_non_ascii = format!("admin:{}\n", non_ascii_hash);
+        assert_some(non_ascii_hash, &expected_non_ascii);
+
+        // Hash with leading/trailing whitespace.
+        let spaced_hash = "   $y$hash   ";
+        let expected_spaced = "admin:$y$hash\n";
+        assert_some(spaced_hash, expected_spaced);
+
+        // Test `pwd_file` against the expected constant path.
+        let expected_path = format!("{}/live/admin.pwd", crate::archive::STATE_DIR);
+        assert_eq!(super::pwd_file(), expected_path, "pwd_file path mismatch");
+    }
 }
