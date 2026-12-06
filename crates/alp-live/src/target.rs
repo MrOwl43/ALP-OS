@@ -397,8 +397,7 @@ fn enter(target: &str, carry: bool) -> Result<(), Failed> {
     // resumed prepare can open or make them again. Only ours, and only
     // because the stick has none of its own (check_stick).
     for m in leftover_mappers(&mapper_names()) {
-        run("cryptsetup", &["close", &m])
-            .map_err(|e| failed(format!("closing what a stopped run left: {e}")))?;
+        close_leftover(&m).map_err(|e| failed(format!("closing what a stopped run left: {e}")))?;
     }
     let _ = run("udevadm", &["settle", "--timeout=30"]);
     let report = inspect::inspect(&inspect::Roots::system());
@@ -613,6 +612,22 @@ pub fn cancel(disk: &str, password: &str) -> Result<(), Failed> {
     closed_after(r, leave())
 }
 
+/// Close a mapping a killed run left. Its mount namespace ends a moment
+/// after its last process, so the mapping can stay busy for a second or two
+/// (T-INST-06): try again for up to 10 s.
+fn close_leftover(m: &str) -> Result<(), String> {
+    let mut last = Ok(());
+    for _ in 0..10 {
+        last = run("cryptsetup", &["close", m]);
+        if last.is_ok() {
+            return last;
+        }
+        let _ = run("udevadm", &["settle", "--timeout=5"]);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    last
+}
+
 /// LUKS mappings a run may have left (a crash in the middle).
 fn leftover_mappers(names: &[String]) -> Vec<String> {
     names
@@ -632,7 +647,7 @@ pub fn finish() -> Result<(), Failed> {
     }
     check_stick()?;
     for m in leftover_mappers(&mapper_names()) {
-        run("cryptsetup", &["close", &m]).map_err(failed)?;
+        close_leftover(&m).map_err(failed)?;
     }
     if mounted(FILES_MNT) {
         return Err(failed("an archive is still open"));

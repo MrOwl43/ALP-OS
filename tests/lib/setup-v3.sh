@@ -100,6 +100,7 @@ if [[ -n ${SETUP3_KILL:-} ]]; then
         sleep 1
     done
     echo "SETUP3-AFTER-KILL $t mappers=$(ls /dev/mapper | grep -c '^alp-')"
+    echo "SETUP3-AFTER-KILL-PROCS $(pgrep -a 'cryptsetup|cryptenroll|mkfs|btrfs|alpctl' | tr '\n' ';')"
 fi
 echo "SETUP3-PREPARE $(req POST install/prepare "$p" | grep -o '"target":{.*' | grep -o '"state":"[a-z]*"' | head -n 1)"
 t=""

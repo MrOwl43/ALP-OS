@@ -19,6 +19,7 @@
 //! `finish`; it never goes to argv, the environment, a file or a log.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -30,6 +31,8 @@ use zeroize::Zeroizing;
 /// util-linux: a private mount namespace for the helper.
 const UNSHARE: &str = "/usr/bin/unshare";
 const ALPCTL: &str = "/usr/bin/alpctl";
+/// util-linux / procps `kill`, for the helper's process group.
+const KILL: &str = "/usr/bin/kill";
 
 /// Where the session is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,7 +164,13 @@ pub fn helper_line(line: &str) -> (Option<&str>, Option<&str>) {
 /// Run the helper with `stdin` (secrets, one per line); `say` gets its
 /// progress. `Err((code, detail))` when it stopped.
 fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (String, String)> {
+    // Its own process group: when the helper is killed (power, OOM, a
+    // test), what it started (cryptsetup, systemd-cryptenroll, mkfs) would
+    // live on in its mount namespace and keep the disk's mappings busy
+    // (T-INST-06, CI 2026-12-06: "Device alp-index is still in use" on the
+    // resumed prepare). The group goes with it below.
     let mut child = Command::new(UNSHARE)
+        .process_group(0)
         .args(helper_args(args))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -200,6 +209,7 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
         }
     }
     let ok = child.wait().is_ok_and(|s| s.success());
+    end_group(child.id());
     let last = err.join().unwrap_or_default();
     match result {
         Some(r) if ok && r == "ok" => Ok(()),
@@ -212,6 +222,21 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
             Err((code, detail))
         }
     }
+}
+
+/// Ends whatever the helper's process group still holds (nothing after a
+/// normal end; after a kill, the commands it had started).
+fn end_group(pgid: u32) {
+    let _ = Command::new(KILL)
+        .args(group_kill_args(pgid))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// `kill -KILL -- -<pgid>`: the whole group, never a single process id.
+fn group_kill_args(pgid: u32) -> [String; 3] {
+    ["-KILL".into(), "--".into(), format!("-{pgid}")]
 }
 
 fn fail_of((code, detail): (String, String)) -> Fail {
@@ -424,6 +449,11 @@ pub fn finish() -> Result<(), Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_whole_group_is_killed() {
+        assert_eq!(group_kill_args(4242), ["-KILL", "--", "-4242"]);
+    }
 
     #[test]
     fn no_secret_on_the_helper_command_line() {
