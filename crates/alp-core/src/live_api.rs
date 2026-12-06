@@ -1252,6 +1252,18 @@ impl Live {
         *lock(&self.recovery) = None;
         // The date only, never the words (the (i) log reads the journal).
         eprintln!("alpd: recovery code replaced");
+        // In the event log too, so the owner sees when the words changed
+        // (security review 2026-12-05, recovery-words replace).
+        events::record(events::Event {
+            at: events::now(),
+            kind: "recovery.replace",
+            disk: String::new(),
+            size_bytes: 0,
+            mode: None,
+            fs: None,
+            result: "done",
+            code: None,
+        });
         Ok(Response::json(200, &json!({})))
     }
 
@@ -5372,6 +5384,16 @@ mod tests {
         assert_eq!(STORE.load(Ordering::SeqCst), 3, "still pending");
         assert_eq!(call(&l, "POST", "recovery/commit", &answer(true)).0, 200);
         assert_eq!(STORE.load(Ordering::SeqCst), 1);
+        // The replacement is in the event log (security review 2026-12-05):
+        // the owner can see when the words were changed.
+        assert!(
+            events::recent_json()["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "recovery.replace" && e["result"] == "done"),
+            "replacing the words is logged"
+        );
         assert_eq!(
             key(&call(&l, "POST", "recovery/commit", &answer(true))),
             (409, Some("recovery.no_pending"))

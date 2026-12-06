@@ -1249,7 +1249,8 @@ the computer usually helps.").
   `recovery.no_pending`). `POST recovery/cancel` forgets it. Cancel,
   timeout, console lock and an alpd restart keep the old code; a stale
   pending file is deleted when the archive opens. Unencrypted archives
-  answer 409 `recovery.not_encrypted` (create and check).
+  answer 409 `recovery.not_encrypted` (create and check). A committed
+  replacement adds the event `recovery.replace done` (no words, no disk).
 - **Setup finished (T09).** `POST setup/finish` keeps
   `/var/lib/alp/live/setup-done` on the stick's Live state; `state.setup =
   {finished}`. The UI opens the everyday screens after a restart when it is
