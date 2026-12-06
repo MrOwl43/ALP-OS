@@ -130,6 +130,21 @@ impl AdvancedUi {
         tools.add(&disks_row);
         tools.add(&files_row);
         tools.add(&term_row);
+        // The activity log (0.2.88 messages): every message, also the cleared ones.
+        let log_row = row(
+            &ctx.t("msg.log.title"),
+            &ctx.t("msg.log.d"),
+            "document-open-recent-symbolic",
+            Tone::Grey,
+        );
+        let log_btn = open(ctx.t("set.open"));
+        let tx = ctx.tx.clone();
+        log_btn.connect_clicked(move |_| {
+            let _ = tx.send(crate::Msg::OpenLog);
+        });
+        log_row.add_suffix(&log_btn);
+        log_row.set_activatable_widget(Some(&log_btn));
+        tools.add(&log_row);
         page.add(&tools);
 
         let danger_group = adw::PreferencesGroup::new();
