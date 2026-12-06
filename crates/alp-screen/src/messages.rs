@@ -163,6 +163,34 @@ impl MessagesUi {
     fn draw_list(self: &Rc<Self>) {
         let ctx = &self.ctx;
         let w = self.state.borrow().clone();
+
+        // --- Legend heading and chips ---------------------------------------
+        self.body.append(&style::text(
+            &ctx.t("msg.legend"),
+            &["caption", "dim-label"],
+            false,
+        ));
+        let flow = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .max_children_per_line(5)
+            .build();
+        flow.set_spacing(style::px(6));
+        for kind in ALL {
+            let chip = gtk4::Box::builder()
+                .css_classes(["msg-chip", kind.css_class()])
+                .build();
+            let dot = gtk4::Box::builder()
+                .css_classes(["msg-chip-dot"])
+                .valign(gtk4::Align::Center)
+                .build();
+            let lbl = style::text(&ctx.t(kind.text_key()), &[], false);
+            chip.append(&dot);
+            chip.append(&lbl);
+            flow.append(&chip);
+        }
+        self.body.append(&flow);
+
+        // --- Needs-you section ----------------------------------------------
         let needs = if w.is_null() {
             Vec::new()
         } else {
@@ -190,20 +218,46 @@ impl MessagesUi {
                 self.body.append(&row);
             }
         }
+
         self.body
             .append(&style::text(&ctx.t("errs.recent"), &["heading"], false));
-        let list: Vec<Msg> = ctx.errs.borrow().list.iter().take(60).cloned().collect();
+
+        // --- Clear button ----------------------------------------------------
+        let me = self.clone();
+        let clear_btn = gtk4::Button::builder()
+            .label(ctx.t("msg.clear"))
+            .css_classes(["flat"])
+            .build();
+        clear_btn.set_halign(gtk4::Align::End);
+        clear_btn.connect_clicked(move |_| {
+            let now = crate::dialogs::now();
+            {
+                let mut errs = me.ctx.errs.borrow_mut();
+                errs.clear(now);
+            }
+            me.draw();
+        });
+        self.body.append(&clear_btn);
+
+        // --- List of recent messages ---------------------------------------
+        let list: Vec<Msg> = {
+            let e = ctx.errs.borrow();
+            e.window_rows().into_iter().take(60).cloned().collect()
+        };
+        clear_btn.set_visible(!list.is_empty());
         if list.is_empty() {
             self.body
                 .append(&style::text(&ctx.t("errs.none"), &["dim-label"], false));
             return;
         }
+
         let zone = self.zone();
         let lb = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
             .css_classes(["boxed-list"])
             .build();
         lb.update_property(&[gtk4::accessible::Property::Label(&ctx.t("errs.recent"))]);
+
         for m in &list {
             let line = gtk4::Box::builder()
                 .spacing(style::px(12))
@@ -212,18 +266,13 @@ impl MessagesUi {
                 .margin_start(style::px(12))
                 .margin_end(style::px(12))
                 .build();
-            let dot = gtk4::Box::builder()
-                .css_classes([
-                    "msg-dot",
-                    match m.level {
-                        Lv::Bad => "bad",
-                        Lv::Warn => "warn",
-                        Lv::Info => "info",
-                    },
-                ])
-                .valign(gtk4::Align::Center)
-                .build();
-            line.append(&dot);
+
+            let kind = kind_of(m);
+            let img = gtk4::Image::from_icon_name(kind.icon_name());
+            img.add_css_class(kind.css_class());
+            img.set_valign(gtk4::Align::Center);
+            line.append(&img);
+
             let mut words = m.text.clone();
             if m.resolved {
                 words.push_str(" · ");
@@ -239,6 +288,7 @@ impl MessagesUi {
                 l.add_css_class("dim-label");
             }
             line.append(&l);
+
             let time = crate::welcome::at(m.time as i64, zone.as_deref())
                 .and_then(|d| d.format("%H:%M").ok())
                 .map(|s| s.to_string())
@@ -249,12 +299,14 @@ impl MessagesUi {
                     .css_classes(["caption", "dim-label"])
                     .build(),
             );
+
             let row = gtk4::ListBoxRow::builder().child(&line).build();
             row.update_property(&[gtk4::accessible::Property::Label(&format!(
                 "{words}, {time}"
             ))]);
             lb.append(&row);
         }
+
         let (me, list2) = (self.clone(), list);
         lb.connect_row_activated(move |_, row| {
             if let Some(m) = list2.get(row.index() as usize) {
