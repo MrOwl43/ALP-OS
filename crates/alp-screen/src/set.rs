@@ -862,6 +862,8 @@ pub struct ErrLog {
     pub list: Vec<Msg>,
     seen: u64,
     seq: u64,
+    cleared: u64,
+    dismissed: Vec<String>,
 }
 
 impl ErrLog {
@@ -988,6 +990,62 @@ impl ErrLog {
 
     pub fn mark_seen(&mut self, now: u64) {
         self.seen = now;
+    }
+
+    /// Sets the cleared time. Does not modify the message list.
+    pub fn clear(&mut self, now: u64) {
+        self.cleared = now;
+    }
+
+    /// Returns the messages that should be shown in the window, in list order.
+    /// Includes messages whose time is after the last clear, and also
+    /// unresolved messages of kind Approve, and Change messages that have not
+    /// been dismissed.
+    pub fn window_rows(&self) -> Vec<&Msg> {
+        let mut res = Vec::new();
+        for e in &self.list {
+            if e.time > self.cleared {
+                res.push(e);
+                continue;
+            }
+            use crate::msgkind::{Kind, kind_of};
+            let k = kind_of(e);
+            if !e.resolved && k == Kind::Approve {
+                res.push(e);
+                continue;
+            }
+            if k == Kind::Change && !self.dismissed.contains(&e.id) {
+                res.push(e);
+            }
+        }
+        res
+    }
+
+    /// Marks a message as dismissed if it exists and is not already dismissed.
+    /// Returns whether the dismissed list changed.
+    pub fn dismiss(&mut self, id: &str) -> bool {
+        if self.dismissed.contains(&id.to_string()) {
+            return false;
+        }
+        if self.list.iter().any(|e| e.id == id) {
+            self.dismissed.push(id.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns all Change kind messages that have not been dismissed, in list order.
+    pub fn lock_alerts(&self) -> Vec<&Msg> {
+        let mut res = Vec::new();
+        use crate::msgkind::{Kind, kind_of};
+        for e in &self.list {
+            let k = kind_of(e);
+            if k == Kind::Change && !self.dismissed.contains(&e.id) {
+                res.push(e);
+            }
+        }
+        res
     }
 }
 
@@ -1922,5 +1980,30 @@ mod tests {
             !console_on_pool_true.can_encrypt_later(),
             "console on_pool true can_encrypt_later"
         );
+    }
+
+    #[test]
+    fn errlog_m2_acceptance() {
+        let mut l = ErrLog::default();
+        let mk = |id: &str, lv: Lv, key: Option<&str>| {
+            let mut m = Msg::new(id, lv, id);
+            m.key = key.map(str::to_string);
+            m
+        };
+        l.add(mk("a", Lv::Info, None), 10);
+        l.add(mk("need:x", Lv::Info, None), 11);
+        l.add(mk("c", Lv::Info, Some("password.change")), 12);
+        l.clear(20);
+        assert_eq!(l.list.len(), 3, "clear keeps the list");
+        let ids = |v: Vec<&Msg>| v.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(l.window_rows()), ["c", "need:x"]);
+        l.add(mk("b", Lv::Bad, None), 21);
+        assert_eq!(ids(l.window_rows()), ["b", "c", "need:x"]);
+        assert!(l.resolve("need:x"));
+        assert!(l.dismiss("c"));
+        assert!(!l.dismiss("c"));
+        assert!(!l.dismiss("nope"));
+        assert_eq!(ids(l.window_rows()), ["b"]);
+        assert!(l.lock_alerts().is_empty());
     }
 }
