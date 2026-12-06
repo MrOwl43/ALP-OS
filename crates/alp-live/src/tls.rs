@@ -97,6 +97,7 @@ pub fn is_ipv4(a: &str) -> bool {
                 && p.len() <= 3
                 && p.bytes().all(|b| b.is_ascii_digit())
                 && p.parse::<u8>().is_ok()
+                && (*p == "0" || !p.starts_with('0'))
         })
 }
 
@@ -421,8 +422,8 @@ mod tests {
         assert!(is_ipv4("192.168.0.1"));
         assert!(is_ipv4("0.0.0.0"));
         assert!(is_ipv4("255.255.255.255"));
-        // leading zeros are allowed (by current implementation)
-        assert!(is_ipv4("01.2.3.4")); // <-- pin behavior
+        // Leading zeros are refused (B2).
+        assert!(!is_ipv4("01.2.3.4"));
 
         assert!(!is_ipv4("256.1.1.1"));
         assert!(!is_ipv4("1.2.3"));
@@ -492,5 +493,39 @@ mod tests {
         // garbage
         assert_eq!(parse_fingerprint("hello"), None);
         assert_eq!(parse_fingerprint(""), None);
+    }
+
+    #[test]
+    fn ipv4_leading_zeros() {
+        // Accepted
+        assert!(is_ipv4("0.0.0.0"));
+        assert!(is_ipv4("10.0.0.1"));
+        assert!(is_ipv4("192.168.0.1"));
+        assert!(is_ipv4("255.255.255.255"));
+        assert!(is_ipv4("1.2.3.4"));
+
+        // Rejected
+        assert!(!is_ipv4("256.1.1.1"));
+        assert!(!is_ipv4("01.2.3.4"));
+        assert!(!is_ipv4("1.2.3.010"));
+        assert!(!is_ipv4("00.0.0.0"));
+    }
+
+    #[test]
+    fn ipv4_leading_zeros_acceptance() {
+        for ok in ["0.0.0.0", "10.0.0.1", "192.168.0.1", "255.255.255.255"] {
+            assert!(is_ipv4(ok), "{ok}");
+        }
+        for bad in [
+            "01.2.3.4",
+            "1.2.3.010",
+            "00.0.0.0",
+            "1.2.3.00",
+            "256.1.1.1",
+            "1.2.3",
+            "",
+        ] {
+            assert!(!is_ipv4(bad), "{bad}");
+        }
     }
 }
