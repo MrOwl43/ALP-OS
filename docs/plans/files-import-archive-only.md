@@ -56,7 +56,7 @@ Rules:
 - **Originals are never changed**: bytes, names and dates stay as they were. A name clash gets a
   number added ("IMG_0001 (2).JPG"). Pairs stay together: RAW + JPEG, Live Photo HEIC + MOV,
   sidecar files (.xmp, .aae).
-- **Duplicates** (same fingerprint, section 2a) are stored once and reported ("212 already in your archive").
+- **Duplicates** (same fingerprint, section 2a) are stored once; found in the idle pass after import, then reported.
 - On-disk folder names are stable English words; the screen shows them translated later.
 - Everything lives in the Btrfs `@archive` subvolume, so snapshots, scrub and RAID1 cover it.
 
@@ -89,12 +89,17 @@ Goal: no duplicates, and proof that every file is still exactly as it arrived.
   path and size. SHA-256 is chosen over faster options because anyone can check it later with
   standard tools (`sha256sum`), also after copying the archive elsewhere. (VERIFY speed on the
   oldest supported CPU; it stays faster than a hard disk on CPUs from the last ten years.)
-- **During import and Inbox sorting** the fingerprint is computed while the file is copied (the
-  file is read anyway, so it costs almost nothing). The same fingerprint checks the copy, finds
-  duplicates ("212 already in your archive"), and goes into the import record.
+- **Owner rule (2026-12-06): anything that does not need real time runs only when the system is
+  free**: never during a transfer, a backup, sorting, or while any earlier job is still waiting.
+  So fingerprints are **not** computed during import. Import checks only size and date of each
+  copy; the fingerprint is computed later, in the idle queue, and duplicates found then are
+  merged (one copy kept, the other moved to Trash with a message). Trade-off the owner should
+  know: the idle pass reads every file a second time, and a bad copy found later can only be
+  fixed if the source device is still at hand, so the Done screen says "Final check runs later;
+  keep the card until it is done" (a top-bar icon shows when it is done).
 - **Phone backups**: the photo service already keeps a SHA-1 per photo for its own duplicate
   check; `alpd` adds the SHA-256 after upload, in the background.
-- **Existing archive**: a one-time background pass at low priority. It is limited by disk speed:
+- **Existing archive**: a one-time pass in the same idle queue. It is limited by disk speed:
   about 14 to 18 hours per 10 TB on a normal hard disk; it pauses while the person uses the system.
 - **Integrity check**: Btrfs already keeps a checksum for every data block, and the monthly scrub
   finds and (with two copies) repairs damage. The file fingerprint adds an end-to-end check on
@@ -147,16 +152,20 @@ Sources, in order of delivery:
 
 Screen flow (see the flow diagram): plug in > message "HOLIDAY connected. Import photos and
 videos?" > Import screen scans and shows a summary ("1,240 photos, 85 videos from 3 cameras,
-2014-2023; 212 already in your archive") > the person picks **Everything** or chooses folders,
+2014-2023") > the person picks **Everything** or chooses folders,
 and can switch on **"Archive only"** for this import > Import > progress (the person may leave the
 screen; a top-bar icon shows progress) > Done: "Show in Photo Gallery", "Show in Files", "Safely
 remove".
 
 Rules (stability first):
 
+- **Idle queue** (owner rule): fingerprints, duplicate merging, the integrity re-check, preview
+  building and any other work that is not needed right now wait until no transfer, backup,
+  sorting or earlier job is running, and pause as soon as one starts.
+
 - **The source device is never changed or emptied** in this version. Freeing the device is a
   later, separate, confirmed step.
-- Every copied file is checked by checksum before it counts as imported; an interrupted import
+- Every copied file is checked by size and date before it counts as copied (full fingerprint later, in the idle queue); an interrupted import
   (power cut, unplugged disk) resumes where it stopped and never leaves half files.
 - Staging inside `@archive`, then an atomic move into place; memory use stays flat for tens of TB.
 - Each import is written to the audit ledger (source, counts, time) and listed in an import
