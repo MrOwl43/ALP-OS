@@ -848,4 +848,119 @@ mod tests {
         let body_lead = psk_body(" lead");
         assert_eq!(body_lead, "[Security]\nPassphrase=\\slead\n");
     }
+
+    #[test]
+    fn sweep_wifi_untested() {
+        // --- bars ---------------------------------------------------------
+        let bars_cases = [
+            (210, 4_u8),  // abs > 200 -> dbm = 2 -> 4
+            (-210, 4_u8), // abs > 200 -> dbm = -2 -> 4
+            (-201, 4_u8), // abs > 200 -> dbm = -2 -> 4
+            (-200, 0_u8), // abs == 200 -> dbm = -200 -> 0
+            (-85, 1_u8),
+            (-86, 0_u8),
+            (-75, 2_u8),
+            (-76, 1_u8),
+            (-67, 3_u8),
+            (-68, 2_u8),
+            (-60, 4_u8),
+            (-61, 3_u8),
+            (0, 4_u8),
+            (100, 4_u8),
+        ];
+        for &(raw, exp) in &bars_cases {
+            assert_eq!(bars(raw), exp, "bars({})", raw);
+        }
+
+        // --- psk_body ----------------------------------------------------
+        // 64‑hex key (all lowercase expected)
+        let hex_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let expected_hex = "[Security]\nPreSharedKey=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+        assert_eq!(psk_body(hex_key), expected_hex, "psk_body(hex_key)");
+
+        // Non‑hex key: should produce Passphrase with escaped value
+        let non_hex = "a b\\c\td";
+        let escaped = iwd_escape(non_hex);
+        let expected_pass = format!("[Security]\nPassphrase={}\n", escaped);
+        assert_eq!(psk_body(non_hex), expected_pass, "psk_body(non_hex)");
+
+        // Edge: empty string -> Passphrase=
+        let empty_pass = psk_body("");
+        assert!(empty_pass.contains("Passphrase="), "psk_body(empty)");
+        assert_eq!(
+            empty_pass, "[Security]\nPassphrase=\n",
+            "psk_body(empty explicit)"
+        );
+
+        // --- station -----------------------------------------------------
+        let out1 = "State connected\nConnected network MySSID\n";
+        assert_eq!(
+            station(out1),
+            (Some("connected".into()), Some("MySSID".into())),
+            "station(out1)"
+        );
+
+        let out2 = "Connected network MySSID\n";
+        assert_eq!(
+            station(out2),
+            (None, Some("MySSID".into())),
+            "station(out2)"
+        );
+
+        let out3 = "State connected\n";
+        assert_eq!(
+            station(out3),
+            (Some("connected".into()), None),
+            "station(out3)"
+        );
+
+        let out4 = "Connected network Another\nState connected\n";
+        assert_eq!(
+            station(out4),
+            (Some("connected".into()), Some("Another".into())),
+            "station(out4) reverse order"
+        );
+
+        // --- join_state ---------------------------------------------------
+        let joined_out = "State connected\nConnected network MySSID\n";
+        assert_eq!(
+            join_state(joined_out, "MySSID"),
+            Join::Joined,
+            "join_state(joined)"
+        );
+
+        let refused_out = "State disconnected\nConnected network MySSID\n";
+        assert_eq!(
+            join_state(refused_out, "MySSID"),
+            Join::Refused,
+            "join_state(refused)"
+        );
+
+        let working_out = "State connected\nConnected network Other\n";
+        assert_eq!(
+            join_state(working_out, "MySSID"),
+            Join::Working,
+            "join_state(working diff ssid)"
+        );
+
+        let working_no_ssid = "State connected\n";
+        assert_eq!(
+            join_state(working_no_ssid, "MySSID"),
+            Join::Working,
+            "join_state(working no ssid)"
+        );
+
+        // --- quirks_say_wpa3_off -----------------------------------------
+        let wpa3_off_text = "\n# some comment\nSaeDisable=driver123\n";
+        assert!(
+            quirks_say_wpa3_off(wpa3_off_text),
+            "quirks_say_wpa3_off detects SaeDisable"
+        );
+
+        let wpa3_on_text = "\n# some comment\n";
+        assert!(
+            !quirks_say_wpa3_off(wpa3_on_text),
+            "quirks_say_wpa3_off no SaeDisable"
+        );
+    }
 }
