@@ -148,4 +148,59 @@ mod tests {
         assert_eq!(Fail::new("archive.critical", "x").level(), "critical");
         assert_eq!(Fail::new("whatever", "x").level(), "action");
     }
+
+    #[test]
+    fn sweep_fail_untested() {
+        // 1. Fail::new sets defaults.
+        let f = Fail::new("example.key", "An error occurred");
+        assert_eq!(f.key, "example.key");
+        assert_eq!(f.message, "An error occurred");
+        assert!(!f.index.is_some());
+        assert!(!f.retry_after.is_some());
+        assert!(!f.code.is_some());
+
+        // 2. with_code sets the catalog code.
+        let f2 = f.clone().with_code("ALP-ERR-001");
+        assert_eq!(f2.code, Some("ALP-ERR-001"));
+        assert_eq!(f2.key, f.key);
+        assert_eq!(f2.message, f.message);
+
+        // 3. code_level returns None for a non‑existent code.
+        assert!(!code_level("NONEXISTENT-CODE").is_some());
+
+        // 4. Fail::level falls back to key logic when code is missing.
+        let f_note = Fail::new("password.wrong", "Wrong password");
+        assert_eq!(f_note.level(), "note");
+        let f_now = Fail::new("space.full", "No space left");
+        assert_eq!(f_now.level(), "now");
+        let f_crit = Fail::new("archive.critical", "Critical failure");
+        assert_eq!(f_crit.level(), "critical");
+
+        // 5. Unknown key defaults to action.
+        let f_action = Fail::new("unknown.key", "msg");
+        assert_eq!(f_action.level(), "action");
+
+        // 6. Display implements fmt::Display correctly.
+        let f_disp = Fail::new("display.key", "Show this message");
+        assert_eq!(format!("{}", f_disp), "Show this message");
+
+        // 7. display_safe normal string unchanged.
+        let normal = "Hello, world!";
+        assert_eq!(display_safe(normal, 100), normal);
+
+        // 8. display_safe replaces control characters with '?'.
+        let with_control = "A\x01B";
+        assert_eq!(display_safe(with_control, 10), "A?B");
+
+        // 9. display_safe replaces invisible characters with '?'.
+        let invisible = "C\u{200B}D";
+        assert_eq!(display_safe(invisible, 10), "C?D");
+
+        // 10. display_safe truncates to max length.
+        let long = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        assert_eq!(display_safe(long, 10), "ABCDEFGHIJ");
+
+        // 11. display_safe with max 0 returns an empty string.
+        assert_eq!(display_safe("Anything", 0), "");
+    }
 }
