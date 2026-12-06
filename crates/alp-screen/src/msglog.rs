@@ -5,12 +5,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::msgkind::{FILTERS, Filter, kind_of, log_rows};
-use alp_screen::set::{self, Msg};
+use alp_screen::set::Msg;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use crate::dialogs::{self, Ctx};
+use crate::dialogs::Ctx;
 use crate::style;
 use crate::welcome::at;
 
@@ -91,7 +91,9 @@ impl MsgLogUi {
     /// Draw the dialog contents.
     fn draw(self: &Rc<Self>) {
         // Remove all existing widgets from the body.
-        self.body.foreach(|child| self.body.remove(child));
+        while let Some(c) = self.body.first_child() {
+            self.body.remove(&c);
+        }
 
         // --- Filter bar ----------------------------------------------------
         let filter_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -118,9 +120,11 @@ impl MsgLogUi {
             let me = self.clone();
             let ff = *f;
             toggle.connect_toggled(move |t| {
-                if t.get_active() {
+                if t.is_active() && me.filter.get() != ff {
                     me.filter.set(ff);
-                    me.draw();
+                    // Redraw after the signal: the draw replaces this button.
+                    let me = me.clone();
+                    gtk4::glib::idle_add_local_once(move || me.draw());
                 }
             });
 
@@ -166,6 +170,7 @@ impl MsgLogUi {
                 let text_label = gtk4::Label::new(Some(&m.text));
                 text_label.set_hexpand(true);
                 text_label.set_wrap(true);
+                text_label.set_xalign(0.0);
 
                 // Row
                 let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
