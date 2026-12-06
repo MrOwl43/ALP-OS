@@ -175,8 +175,10 @@ pub fn connected_ssid(dev: &str) -> Option<String> {
 /// Check a connect request before anything is stored.
 pub fn check_request(security: &str, password: &str) -> Result<(), crate::fail::Fail> {
     use crate::fail::Fail;
+    // A raw WPA key: exactly 64 hexadecimal digits.
+    let raw_key = password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit());
     match security {
-        "psk" if !(8..=63).contains(&password.chars().count()) => Err(Fail::new(
+        "psk" if !raw_key && !(8..=63).contains(&password.chars().count()) => Err(Fail::new(
             "wifi.password_length",
             "A Wi-Fi password has 8 to 63 characters.",
         )),
@@ -193,6 +195,20 @@ pub fn check_request(security: &str, password: &str) -> Result<(), crate::fail::
             "wifi.wep",
             "This network uses an old kind of security (WEP) that is not safe. Please pick another network.",
         )),
+    }
+}
+
+/// Return the body of an IWD *psk* file.
+///
+/// For a 64-character key consisting solely of ASCII hexadecimal digits the
+/// returned string contains a `PreSharedKey` entry.  The key is written in
+/// lower case.  Otherwise a `Passphrase` entry is written with the password
+/// escaped by `iwd_escape`.
+fn psk_body(pass: &str) -> String {
+    if pass.chars().count() == 64 && pass.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("[Security]\nPreSharedKey={}\n", pass.to_ascii_lowercase())
+    } else {
+        format!("[Security]\nPassphrase={}\n", iwd_escape(pass))
     }
 }
 
@@ -539,7 +555,7 @@ fn write_psk(ssid: &str, pass: &str) -> std::io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    f.write_all(format!("[Security]\nPassphrase={}\n", iwd_escape(pass)).as_bytes())?;
+    f.write_all(psk_body(pass).as_bytes())?;
     f.sync_all()?;
     fs::rename(&tmp, &path)?;
     fs::File::open(IWD_DIR)?.sync_all()
@@ -751,16 +767,12 @@ mod tests {
             "psk 65 chars"
         );
 
-        // 64 hex characters: code counts characters and fails length
+        // 64 hex characters: a raw WPA key, accepted.
         let hex64 = "a".repeat(64);
-        assert_eq!(
-            key("psk", &hex64),
-            Some("wifi.password_length"),
-            "psk 64 hex chars (refused)"
-        );
+        assert_eq!(key("psk", &hex64), None, "psk 64 hex chars: a raw key");
 
         // 64 non-hex characters: also fails length
-        let nonhex64 = "b".repeat(64);
+        let nonhex64 = "g".repeat(64);
         assert_eq!(
             key("psk", &nonhex64),
             Some("wifi.password_length"),
@@ -799,6 +811,41 @@ mod tests {
         // wep network or unknown security
         assert_eq!(key("wep", ""), Some("wifi.wep"), "wep network");
         assert_eq!(key("", "abcdefgh"), Some("wifi.wep"), "unknown security");
-        // A 64-hex raw key is refused today (only 8 to 63 characters pass).
+    }
+
+    #[test]
+    fn wifi_raw_psk_hex() {
+        // 64 hexadecimal characters, mixed case
+        let hex64 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+        assert!(check_request("psk", hex64).is_ok());
+
+        // 64 characters, but not all hexadecimal
+        let hex64_g = format!("{}g", "a".repeat(63));
+        assert!(check_request("psk", &hex64_g).is_err());
+
+        // 8 and 63 characters, normal passphrase
+        let pass8 = "a".repeat(8);
+        assert!(check_request("psk", &pass8).is_ok());
+        let pass63 = "a".repeat(63);
+        assert!(check_request("psk", &pass63).is_ok());
+
+        // 65 characters, too long
+        let hex65 = "a".repeat(65);
+        assert!(check_request("psk", &hex65).is_err());
+
+        // psk_body for a 64-hex key returns lower-case PreSharedKey
+        let body = psk_body(hex64);
+        assert_eq!(
+            body,
+            "[Security]\nPreSharedKey=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        );
+
+        // psk_body for a normal password
+        let body_pass = psk_body("pass word");
+        assert_eq!(body_pass, "[Security]\nPassphrase=pass word\n");
+
+        // psk_body escapes a leading space
+        let body_lead = psk_body(" lead");
+        assert_eq!(body_lead, "[Security]\nPassphrase=\\slead\n");
     }
 }
