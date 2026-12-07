@@ -759,6 +759,7 @@ fn build(app: &adw::Application) {
         for (btn, cat) in [
             (&ui.bar.net_btn, "network"),
             (&ui.bar.disk_btn, "disk"),
+            (&ui.bar.clock_btn, "time"),
             (&ui.bar.battery_btn, "power"),
         ] {
             let (u, c) = (ui.clone(), ctx.clone());

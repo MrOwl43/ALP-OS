@@ -37,6 +37,8 @@ pub struct TopBar {
     pub net_btn: gtk4::Button,
     pub disk_btn: gtk4::Button,
     pub battery_btn: gtk4::Button,
+    /// The clock: opens Settings > Date and time (owner, 2026-12-07).
+    pub clock_btn: gtk4::Button,
     dot: gtk4::Box,
 }
 
@@ -120,12 +122,13 @@ impl TopBar {
         let net_btn = stat_btn(net.upcast_ref());
         let disk_btn = stat_btn(disk.upcast_ref());
         let battery_btn = stat_btn(battery.upcast_ref());
+        let clock_btn = stat_btn(clock.upcast_ref());
         let end = gtk4::Box::builder().spacing(style::px(4)).build();
         for w in [
             net_btn.upcast_ref::<gtk4::Widget>(),
             disk_btn.upcast_ref(),
             battery_btn.upcast_ref(),
-            clock.upcast_ref(),
+            clock_btn.upcast_ref(),
             errors.upcast_ref(),
             settings.upcast_ref(),
             power.upcast_ref(),
@@ -155,6 +158,7 @@ impl TopBar {
             status,
             errors,
             net_btn,
+            clock_btn,
             disk_btn,
             battery_btn,
             dot,
@@ -193,7 +197,12 @@ impl TopBar {
         self.tag.set_visible(b.version.is_some() && !everyday);
         // The status icons open their settings only when Settings can be
         // opened (signed in, setup finished); else they only show.
-        for btn in [&self.net_btn, &self.disk_btn, &self.battery_btn] {
+        for btn in [
+            &self.net_btn,
+            &self.disk_btn,
+            &self.battery_btn,
+            &self.clock_btn,
+        ] {
             btn.set_can_target(signed_in);
             btn.set_focusable(signed_in);
         }
