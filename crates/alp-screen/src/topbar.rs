@@ -105,7 +105,7 @@ impl TopBar {
             .css_classes(["flat"])
             .child(&overlay)
             .build();
-        let settings = gtk4::Button::from_icon_name("emblem-system-symbolic");
+        let settings = gtk4::Button::from_icon_name("alp-settings-symbolic");
         settings.add_css_class("flat");
         style::name(&settings, &texts.t("home.settings"));
         settings.set_visible(false);
