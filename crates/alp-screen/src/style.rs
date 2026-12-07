@@ -510,8 +510,16 @@ pub fn install(theme: &Theme) {
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
     THEME_ACCENT.with(|c| c.set(theme.accent));
     THEME_WALL.with(|c| c.set(theme.wallpaper));
+    // The project's own icons (the Settings gear: the image's Adwaita has
+    // none), as loose files GTK finds by name beside the theme's.
+    if let Some(d) = gtk4::gdk::Display::default() {
+        gtk4::IconTheme::for_display(&d).add_search_path(ICON_DIR);
+    }
     load_css();
 }
+
+/// Where the project's own symbolic icons are installed (image extra tree).
+pub const ICON_DIR: &str = "/usr/share/icons/alp";
 
 fn clamp(width: i32) -> adw::Clamp {
     // Plain pixels: `px` already follows the scale. In the default unit
