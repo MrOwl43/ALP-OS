@@ -90,11 +90,14 @@ fn from_entropy(entropy: &[u8]) -> Result<Code, Fail> {
 }
 
 /// Split typed or scanned text into lowercase words: spaces, commas and
-/// dashes separate; the QR prefix is dropped.
+/// dashes separate; the QR prefix is dropped. Numbers written in front of
+/// the words ("1. abandon 2) ability", as on a numbered paper sheet) are
+/// dropped too: no list word has a digit (local-model test, 0.2.88).
 pub fn split_words(text: &str) -> Vec<String> {
     let t = text.trim();
     let t = t.strip_prefix(QR_PREFIX).unwrap_or(t);
     t.split(|c: char| c.is_whitespace() || c == '-' || c == ',')
+        .map(|w| w.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')'))
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect()
@@ -181,17 +184,26 @@ pub const NO_PENDING: &str = "no new recovery code is waiting";
 /// code keeps working until [`commit`]. Errors: [`NOT_OPEN`],
 /// [`OLD_ARCHIVE`], [`NOT_ENCRYPTED`], or what failed.
 pub fn bind(secret: &str) -> Result<(), String> {
+    if crate::pool::record().is_some() {
+        return crate::pool::recovery_bind(secret);
+    }
     crate::archive::bind_recovery(secret)
 }
 
 /// Second step: the pending code replaces the current one ([`NO_PENDING`]
 /// when there is none).
 pub fn commit() -> Result<(), String> {
+    if crate::pool::record().is_some() {
+        return crate::pool::recovery_commit();
+    }
     crate::archive::commit_recovery()
 }
 
 /// Forget the pending code; the current one stays valid.
 pub fn cancel() {
+    if crate::pool::record().is_some() {
+        return crate::pool::recovery_cancel();
+    }
     crate::archive::drop_pending_recovery()
 }
 
@@ -291,5 +303,162 @@ mod tests {
             assert_eq!(bind("x").unwrap_err(), NOT_OPEN);
         }
         assert!(OLD_ARCHIVE.contains("64-letter recovery key still works"));
+    }
+
+    #[test]
+    fn recovery_input_edges() {
+        // --- split_words -------------------------------------------------------
+        assert_eq!(
+            split_words("  Abandon\tABOUT\nzoo  "),
+            vec![
+                "abandon".to_string(),
+                "about".to_string(),
+                "zoo".to_string()
+            ]
+        );
+        assert_eq!(
+            split_words("a,b, c"),
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
+        );
+        assert_eq!(split_words("a--b"), vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(split_words(""), Vec::<String>::new());
+        assert_eq!(split_words("   "), Vec::<String>::new());
+        assert_eq!(
+            split_words("alparchive-recovery:1:abandon-zoo"),
+            vec!["abandon".to_string(), "zoo".to_string()]
+        );
+        assert_eq!(
+            split_words("1. abandon 2) zoo 3.ability"),
+            vec![
+                "abandon".to_string(),
+                "zoo".to_string(),
+                "ability".to_string()
+            ]
+        );
+        assert_eq!(split_words("abandon."), vec!["abandon.".to_string()]);
+
+        // --- parse ---------------------------------------------------------------
+        // Prepare the original word list
+        let v0_words: Vec<String> = V0.split_whitespace().map(String::from).collect();
+        let v0_lower: Vec<String> = v0_words.clone();
+
+        // 14 words: pop last
+        let mut v0_14 = v0_words.clone();
+        v0_14.pop();
+        let res = parse(&v0_14);
+        assert!(!res.is_ok(), "parse should fail for 14 words");
+        let err = res.unwrap_err();
+        assert_eq!(err.key, "recovery.word_count", "wrong key for 14 words");
+
+        // 16 words: push an extra word
+        let mut v0_16 = v0_words.clone();
+        v0_16.push("zoo".to_string());
+        let res = parse(&v0_16);
+        assert!(!res.is_ok(), "parse should fail for 16 words");
+        let err = res.unwrap_err();
+        assert_eq!(err.key, "recovery.word_count", "wrong key for 16 words");
+
+        // word unknown: replace 5th word
+        let mut v0_unknown = v0_words.clone();
+        v0_unknown[4] = "notaword".to_string(); // index 4 -> 5th word
+        let res = parse(&v0_unknown);
+        assert!(!res.is_ok(), "parse should fail for unknown word");
+        let err = res.unwrap_err();
+        assert_eq!(
+            err.key, "recovery.word_unknown",
+            "wrong key for unknown word"
+        );
+        assert_eq!(err.index, Some(5), "index mismatch for unknown word");
+
+        // V1 mixed case
+        let mixed_v1 = V1
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_lowercase()
+                } else {
+                    c.to_ascii_uppercase()
+                }
+            })
+            .collect::<String>();
+        let res = parse(&w(&mixed_v1));
+        assert!(res.is_ok(), "mixed case V1 should parse");
+        let code = res.unwrap();
+        let lower_v1: Vec<String> = V1.split_whitespace().map(String::from).collect();
+        assert_eq!(
+            code.words(),
+            &lower_v1,
+            "parsed words differ from lower case V1"
+        );
+
+        // V0 typed as 15 separate strings
+        let res = parse(&v0_words);
+        assert!(res.is_ok(), "V0 separate strings should parse");
+        let code2 = res.unwrap();
+        assert_eq!(code2.words(), &v0_lower, "parsed words differ from V0");
+
+        // numbered input, as written on a numbered paper sheet
+        let num_str = v0_lower
+            .iter()
+            .enumerate()
+            .map(|(i, word)| format!("{}. {word}", i + 1))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let res = parse(&w(&num_str));
+        assert_eq!(
+            res.expect("numbered input parses").words(),
+            &v0_lower,
+            "numbers in front of the words are dropped"
+        );
+
+        // round trip: generate -> words -> join -> parse
+        let code_gen = generate().unwrap();
+        let words_gen = code_gen.words().to_vec();
+        let joined = words_gen.join(" ");
+        let res = parse(&w(&joined));
+        assert!(res.is_ok(), "round trip parse should succeed");
+        let code_round = res.unwrap();
+        assert_eq!(code_round.words(), &words_gen, "round trip words differ");
+
+        // --- check_passphrase -----------------------------------------------------
+        // 8 chars OK
+        assert!(check_passphrase("abcdefgh").is_ok(), "8 chars should be OK");
+
+        // 7 chars not OK
+        let res = check_passphrase("abcdefg");
+        assert!(!res.is_ok(), "7 chars should fail");
+        let err = res.unwrap_err();
+        assert_eq!(err.key, "recovery.passphrase", "wrong key for 7 chars");
+
+        // 128 chars OK
+        assert!(
+            check_passphrase(&"a".repeat(128)).is_ok(),
+            "128 chars should be OK"
+        );
+
+        // 129 chars not OK
+        let res = check_passphrase(&"a".repeat(129));
+        assert!(!res.is_ok(), "129 chars should fail");
+        let err = res.unwrap_err();
+        assert_eq!(err.key, "recovery.passphrase", "wrong key for 129 chars");
+
+        // 8 non-ASCII chars OK
+        assert!(
+            check_passphrase("\u{e9}".repeat(8).as_str()).is_ok(),
+            "8 non-ASCII chars should be OK"
+        );
+
+        // newline inside not OK
+        let res = check_passphrase("abc\ndef");
+        assert!(!res.is_ok(), "newline inside should fail");
+        let err = res.unwrap_err();
+        assert_eq!(err.key, "recovery.passphrase", "wrong key for newline");
+
+        // 8 spaces OK
+        assert!(
+            check_passphrase("        ").is_ok(),
+            "8 spaces should be OK"
+        );
     }
 }

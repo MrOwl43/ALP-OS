@@ -1,0 +1,1366 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The first setup pages before the install choice, in the setup v3 order
+//! (ADR 0034): Welcome (the hardware check, the language, the screen, the
+//! network line), Network (cable or Wi-Fi), then the time zone on its own
+//! page. The Network and time-zone pages are also opened from Settings.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
+
+use alp_screen::api::{ApiError, Client};
+use alp_screen::i18n::Texts;
+use alp_screen::start::{self, Net, WifiNet};
+use gtk4::glib;
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+use crate::Msg;
+use crate::setup::{page_at, text};
+use crate::style::{self, Tone};
+
+pub const WELCOME: &str = "start-welcome";
+pub const NETWORK: &str = "start-network";
+pub const ZONE: &str = "start-zone";
+const ZONE_TAB: &str = "/usr/share/zoneinfo/zone1970.tab";
+
+pub enum StartMsg {
+    Networks(Result<Value, ApiError>),
+    Joined(Result<Value, ApiError>),
+    ZoneSaved(Result<Value, ApiError>),
+}
+
+/// The early setup page still to show (Welcome, Network, the time zone),
+/// or none once all three are done. Only these answers decide it: the zone
+/// page showing does not hold the setup there once confirmed (CI
+/// 2026-12-05, T-SCREEN-01: Continue on the time zone stayed on it).
+fn early_page(welcomed: bool, net_done: bool, zone_done: bool) -> Option<&'static str> {
+    if !welcomed {
+        Some(WELCOME)
+    } else if !net_done {
+        Some(NETWORK)
+    } else if !zone_done {
+        Some(ZONE)
+    } else {
+        None
+    }
+}
+
+/// The time in `zone` (UTC when none or unknown) at `secs`.
+#[allow(deprecated)] // TimeZone::new: the build machines' GLib is older than 2.68.
+fn tz(zone: Option<&str>) -> glib::TimeZone {
+    zone.map_or_else(glib::TimeZone::utc, |z| glib::TimeZone::new(Some(z)))
+}
+
+thread_local! {
+    /// The time zone the owner chose (from the state), for every clock and
+    /// date the screen shows. The computer's own zone is usually UTC.
+    static CHOSEN_ZONE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn set_zone(z: Option<&str>) {
+    CHOSEN_ZONE.with(|c| *c.borrow_mut() = z.map(str::to_string));
+}
+
+/// `d` in the chosen zone.
+pub(crate) fn in_zone(d: &glib::DateTime) -> Result<glib::DateTime, glib::BoolError> {
+    let z = CHOSEN_ZONE.with(|c| c.borrow().clone());
+    d.to_timezone(&tz(z.as_deref()))
+}
+
+/// Now, in the chosen zone.
+pub(crate) fn now() -> Result<glib::DateTime, glib::BoolError> {
+    in_zone(&glib::DateTime::now_utc()?)
+}
+
+pub(crate) fn at(secs: i64, zone: Option<&str>) -> Option<glib::DateTime> {
+    glib::DateTime::from_unix_utc(secs)
+        .ok()?
+        .to_timezone(&tz(zone))
+        .ok()
+}
+
+pub fn wall(secs: i64, zone: Option<&str>) -> String {
+    at(secs, zone)
+        .and_then(|d| d.format("%a %e %b, %H:%M").ok())
+        .map(|s| s.replace("  ", " "))
+        .unwrap_or_default()
+}
+
+/// Minutes east of UTC of `zone` at `secs`.
+fn offset_min(zone: Option<&str>, secs: i64) -> i64 {
+    at(secs, zone).map_or(0, |d| d.utc_offset().as_minutes())
+}
+
+/// "UTC+2", "UTC-3:30", "UTC".
+fn offset_text(min: i64) -> String {
+    if min == 0 {
+        return "UTC".into();
+    }
+    let sign = if min < 0 { '-' } else { '+' };
+    let (h, m) = (min.abs() / 60, min.abs() % 60);
+    if m == 0 {
+        format!("UTC{sign}{h}")
+    } else {
+        format!("UTC{sign}{h}:{m:02}")
+    }
+}
+
+fn button(icon: &str, s: &str, main: bool) -> gtk4::Button {
+    let b = style::button(
+        icon,
+        s,
+        if main {
+            &["suggested-action", "pill"][..]
+        } else {
+            &["pill"][..]
+        },
+    );
+    b.set_valign(gtk4::Align::Center);
+    b
+}
+
+fn row(title: &str, icon: &str, tone: Tone) -> adw::ActionRow {
+    let r = adw::ActionRow::builder().title(title).build();
+    r.add_prefix(&style::chip(icon, tone, 20));
+    r
+}
+
+fn group_of(rows: &[&gtk4::Widget]) -> gtk4::ListBox {
+    let l = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    for r in rows {
+        l.append(*r);
+    }
+    l
+}
+
+pub struct StartUi {
+    texts: Rc<Texts>,
+    client: Arc<Client>,
+    tx: mpsc::Sender<Msg>,
+    stack: gtk4::Stack,
+    /// This start: Welcome pressed, Network left (with or without one).
+    welcomed: Cell<bool>,
+    net_done: Cell<bool>,
+    /// The time zone step was confirmed (setup v3: its own page).
+    zone_done: Cell<bool>,
+    /// Welcome and Network were skipped once for a job already running.
+    resumed: Cell<bool>,
+    /// Where Network and Time zone go back to: the setup, or Settings.
+    from_settings: Cell<bool>,
+    last: RefCell<Value>,
+    // Welcome.
+    hw_list: gtk4::ListBox,
+    /// The check rows, and whether each sits inside Details.
+    hw_rows: RefCell<Vec<(adw::ActionRow, bool)>>,
+    hw_key: RefCell<String>,
+    /// "This computer is ready", with the checks inside (Details).
+    ready: adw::ExpanderRow,
+    ready_chip: gtk4::Image,
+    /// For the Screen window (resolution and scale) from Welcome.
+    ctx: RefCell<Option<crate::dialogs::Ctx>>,
+    screen: RefCell<Option<Rc<crate::display::ScreenRows>>>,
+    net_row: adw::ActionRow,
+    net_icon: gtk4::Image,
+    small: style::Note,
+    welcome_go: gtk4::Button,
+    // Network.
+    net_note: style::Note,
+    wifi_box: gtk4::Box,
+    wifi_list: gtk4::ListBox,
+    wifi_rows: RefCell<Vec<adw::ActionRow>>,
+    nets: RefCell<Vec<WifiNet>>,
+    wifi_note: style::Note,
+    looking: Cell<bool>,
+    chosen: RefCell<Option<WifiNet>>,
+    /// The small window over the list that asks the Wi-Fi password.
+    dlg: RefCell<Option<Rc<WifiDlg>>>,
+    /// The connect this screen asked for: network and when it was sent.
+    /// Only the job started by it may move the page (UX 0.2.87: an old job
+    /// hid the form and repeated old errors at every state read).
+    attempt: RefCell<Option<(String, Instant)>>,
+    /// A cable is in: "Use Wi-Fi instead" opens the list (UX P1-5).
+    use_wifi: gtk4::Button,
+    want_wifi: Cell<bool>,
+    later: style::Note,
+    net_go: gtk4::Button,
+    net_back: gtk4::Button,
+    // Time zone.
+    zones: Vec<String>,
+    zone_rows: RefCell<Vec<(String, gtk4::ListBoxRow, gtk4::Label)>>,
+    zone_list: gtk4::ListBox,
+    zone_search: gtk4::SearchEntry,
+    zone_chosen: RefCell<Option<String>>,
+    zone_prev: gtk4::Label,
+    zone_prev_d: gtk4::Label,
+    base_box: gtk4::Box,
+    base_local: gtk4::CheckButton,
+    base_utc: gtk4::CheckButton,
+    base_unsure: gtk4::CheckButton,
+    zone_note: style::Note,
+    zone_go: gtk4::Button,
+    zone_cancel: gtk4::Button,
+    zone_steps: gtk4::Box,
+}
+
+impl StartUi {
+    pub fn new(
+        texts: Rc<Texts>,
+        client: Arc<Client>,
+        tx: mpsc::Sender<Msg>,
+        stack: &gtk4::Stack,
+    ) -> Rc<Self> {
+        let t = &texts;
+        // Welcome (UX review 0.2.86, P1 setup 4): one line "This computer
+        // is ready", the checks behind Details; a row of its own only for
+        // what is wrong.
+        let hw_list = group_of(&[]);
+        let ready = adw::ExpanderRow::builder()
+            .title(text(t, "welcome.ready", "This computer is ready"))
+            .subtitle(text(t, "welcome.details", "Details"))
+            .build();
+        let ready_chip = style::chip("object-select-symbolic", Tone::Ok, 20);
+        ready.add_prefix(&ready_chip);
+        // The language (spec block 7: a picker, English by default). Only
+        // English ships in v1, so the row shows it without a choice.
+        let lang_row = row(
+            &text(t, "welcome.language", "Language"),
+            "preferences-desktop-locale-symbolic",
+            Tone::Teal,
+        );
+        lang_row.set_subtitle(&text(t, "welcome.language.english", "English"));
+        // Resolution and scale, before anything else is read (owner,
+        // 0.2.86 test: the screen sometimes opens too small).
+        let screen_row = row(
+            &text(t, "welcome.screen", "Screen"),
+            "video-display-symbolic",
+            Tone::Blue,
+        );
+        screen_row.set_subtitle(&text(t, "welcome.screen.d", "Resolution and size of text"));
+        let screen_btn = button("go-next-symbolic", &t.t("set.zone.change"), false);
+        screen_row.add_suffix(&screen_btn);
+        let net_row = adw::ActionRow::builder()
+            .title(t.t("hw.item.network"))
+            .build();
+        let net_icon = style::chip("network-wired-symbolic", Tone::Blue, 20);
+        net_row.add_prefix(&net_icon);
+        ready.add_row(&net_row);
+        let facts = group_of(&[
+            ready.upcast_ref(),
+            lang_row.upcast_ref(),
+            screen_row.upcast_ref(),
+        ]);
+        let small = style::Note::new("bad", "");
+        let welcome_go = button("go-next-symbolic", &t.t("common.continue"), true);
+        welcome_go.set_halign(gtk4::Align::End);
+        welcome_go.add_css_class("pin");
+        let foot = style::text(
+            &text(
+                t,
+                "welcome.footer.yet",
+                "Nothing on this computer has been changed yet.",
+            ),
+            &["dim-label"],
+            true,
+        );
+        stack.add_named(
+            &page_at(
+                t,
+                1,
+                ("computer-symbolic", Tone::Blue),
+                &t.t("welcome.title"),
+                // Says what this page is: a check, then the setup (owner,
+                // 0.2.87).
+                &text(
+                    t,
+                    "welcome.lead.check",
+                    "First, a quick check of this computer. Then we set things up together.",
+                ),
+                &[
+                    // First: when the computer is too small, nothing else
+                    // matters (and it must not sit below the fold).
+                    small.root.upcast_ref(),
+                    hw_list.upcast_ref(),
+                    facts.upcast_ref(),
+                    foot.upcast_ref(),
+                    welcome_go.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(WELCOME),
+        );
+
+        // Network.
+        let net_note = style::Note::new("", "");
+        let wifi_list = group_of(&[]);
+        let look = button("view-refresh-symbolic", &t.t("net.wifi.look"), false);
+        look.set_halign(gtk4::Align::Start);
+        let wifi_note = style::Note::new("", "");
+        let use_wifi = button(
+            "network-wireless-symbolic",
+            &text(t, "net.wifi.instead", "Use Wi-Fi instead"),
+            false,
+        );
+        use_wifi.set_halign(gtk4::Align::Start);
+        use_wifi.set_visible(false);
+        let wifi_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .build();
+        wifi_box.append(&style::text(&t.t("net.wifi.choose"), &["heading"], false));
+        wifi_box.append(&wifi_list);
+        wifi_box.append(&look);
+        wifi_box.append(&wifi_note.root);
+        let later = style::Note::new(
+            "",
+            &text(
+                t,
+                "net.later.settings",
+                "Without a network your phone cannot find ALPArchive. You can connect later in Settings, Network.",
+            ),
+        );
+        let net_back = button("go-previous-symbolic", &t.t("common.back"), false);
+        let net_go = button("go-next-symbolic", &t.t("common.continue"), true);
+        let nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        nav.append(&net_back);
+        nav.append(&gtk4::Box::builder().hexpand(true).build());
+        nav.append(&net_go);
+        stack.add_named(
+            &page_at(
+                t,
+                2,
+                ("network-wireless-symbolic", Tone::Blue),
+                &t.t("net.title"),
+                &t.t("net.sub"),
+                &[
+                    net_note.root.upcast_ref(),
+                    use_wifi.upcast_ref(),
+                    wifi_box.upcast_ref(),
+                    later.root.upcast_ref(),
+                    nav.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(NETWORK),
+        );
+
+        // Time zone.
+        let zones = start::zones(&std::fs::read_to_string(ZONE_TAB).unwrap_or_default());
+        let zone_search = gtk4::SearchEntry::builder()
+            .placeholder_text(t.t("zone.search"))
+            .build();
+        zone_search.update_property(&[gtk4::accessible::Property::Label(&t.t("zone.search"))]);
+        let zone_list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::Single)
+            .css_classes(["boxed-list"])
+            .build();
+        zone_list.update_property(&[gtk4::accessible::Property::Label(&t.t("set.zone"))]);
+        let zone_none = style::text(&t.t("zone.none"), &["dim-label"], false);
+        zone_list.set_placeholder(Some(&zone_none));
+        let zone_scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .min_content_height(style::px(200))
+            .max_content_height(style::px(320))
+            .child(&zone_list)
+            .build();
+        let zone_prev = style::text("", &["title-3"], false);
+        let zone_prev_d = style::text("", &["dim-label"], false);
+        let base_q = style::text(&t.t("zone.which"), &["heading"], false);
+        let base_local = gtk4::CheckButton::new();
+        let base_utc = gtk4::CheckButton::new();
+        base_utc.set_group(Some(&base_local));
+        let base_unsure = gtk4::CheckButton::with_label(&t.t("zone.neither"));
+        base_unsure.set_group(Some(&base_local));
+        let base_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(6))
+            .visible(false)
+            .build();
+        base_box.append(&base_q);
+        base_box.append(&base_local);
+        base_box.append(&base_utc);
+        base_box.append(&base_unsure);
+        base_box.append(&style::text(&t.t("zone.neither.d"), &["dim-label"], false));
+        let zone_note = style::Note::new("bad", "");
+        let zone_cancel = button("go-previous-symbolic", &t.t("common.cancel"), false);
+        let zone_go = button("object-select-symbolic", &t.t("zone.confirm"), true);
+        let znav = gtk4::Box::builder().spacing(style::px(12)).build();
+        znav.append(&zone_cancel);
+        znav.append(&gtk4::Box::builder().hexpand(true).build());
+        znav.append(&zone_go);
+        // "Step 3 of 9 · Time zone" in the setup, hidden from Settings.
+        let zone_steps = style::steps(crate::setup::ZONE_STEP, 9, "");
+        // Cancel and Confirm stay in view (a 720 px screen cut them off).
+        let zone_page = style::panel_pinned(
+            &[
+                zone_steps.upcast_ref(),
+                style::hero("preferences-system-time-symbolic", Tone::Teal).upcast_ref(),
+                style::text(&t.t("zone.title"), &["title-1"], true).upcast_ref(),
+                style::text(&t.t("zone.sub"), &["lead"], true).upcast_ref(),
+                zone_search.upcast_ref(),
+                zone_scroll.upcast_ref(),
+                zone_prev.upcast_ref(),
+                zone_prev_d.upcast_ref(),
+                base_box.upcast_ref(),
+                zone_note.root.upcast_ref(),
+            ],
+            znav.upcast_ref(),
+            crate::style::SETUP_W,
+        );
+        stack.add_named(&zone_page, Some(ZONE));
+
+        let ui = Rc::new(StartUi {
+            texts,
+            client,
+            tx,
+            stack: stack.clone(),
+            welcomed: Cell::new(false),
+            net_done: Cell::new(false),
+            zone_done: Cell::new(false),
+            resumed: Cell::new(false),
+            from_settings: Cell::new(false),
+            last: RefCell::new(Value::Null),
+            hw_list,
+            hw_rows: RefCell::new(Vec::new()),
+            hw_key: RefCell::new(String::new()),
+            ctx: RefCell::new(None),
+            screen: RefCell::new(None),
+            net_row,
+            net_icon,
+            ready: ready.clone(),
+            ready_chip,
+            small,
+            welcome_go: welcome_go.clone(),
+            net_note,
+            wifi_box,
+            wifi_list: wifi_list.clone(),
+            wifi_rows: RefCell::new(Vec::new()),
+            nets: RefCell::new(Vec::new()),
+            wifi_note,
+            looking: Cell::new(false),
+            chosen: RefCell::new(None),
+            dlg: RefCell::new(None),
+            attempt: RefCell::new(None),
+            use_wifi: use_wifi.clone(),
+            want_wifi: Cell::new(false),
+            later,
+            net_go: net_go.clone(),
+            net_back: net_back.clone(),
+            zones,
+            zone_rows: RefCell::new(Vec::new()),
+            zone_list: zone_list.clone(),
+            zone_search: zone_search.clone(),
+            zone_chosen: RefCell::new(None),
+            zone_prev,
+            zone_prev_d,
+            base_box,
+            base_local: base_local.clone(),
+            base_utc: base_utc.clone(),
+            base_unsure: base_unsure.clone(),
+            zone_note,
+            zone_go: zone_go.clone(),
+            zone_cancel: zone_cancel.clone(),
+            zone_steps,
+        });
+
+        {
+            let u = ui.clone();
+            welcome_go.connect_clicked(move |_| {
+                u.welcomed.set(true);
+                u.open_network(false);
+            });
+            let u = ui.clone();
+            screen_btn.connect_clicked(move |_| u.open_screen());
+            let u = ui.clone();
+            look.connect_clicked(move |_| u.look());
+            let u = ui.clone();
+            use_wifi.connect_clicked(move |_| {
+                u.want_wifi.set(true);
+                u.draw_network();
+                if u.wifi_rows.borrow().is_empty() {
+                    u.look();
+                }
+            });
+            let u = ui.clone();
+            net_go.connect_clicked(move |_| {
+                if u.from_settings.get() {
+                    u.stack.set_visible_child_name("settings");
+                } else {
+                    u.net_done.set(true);
+                    // The next state shows the next step: read it now.
+                    let _ = u.tx.send(Msg::Refresh);
+                }
+            });
+            let u = ui.clone();
+            net_back.connect_clicked(move |_| {
+                if u.from_settings.get() {
+                    u.stack.set_visible_child_name("settings");
+                } else {
+                    u.welcomed.set(false);
+                    u.stack.set_visible_child_name(WELCOME);
+                }
+            });
+            let u = ui.clone();
+            wifi_list.connect_row_activated(move |_, r| u.choose(r.index()));
+            let u = ui.clone();
+            zone_search.connect_search_changed(move |_| u.filter_zones());
+            let u = ui.clone();
+            zone_list.connect_row_selected(move |_, r| {
+                if let Some(r) = r {
+                    let name = r.widget_name().to_string();
+                    *u.zone_chosen.borrow_mut() = (name != "UTC").then_some(name);
+                    u.draw_zone_preview();
+                }
+            });
+            for b in [&base_local, &base_utc, &base_unsure] {
+                let u = ui.clone();
+                b.connect_toggled(move |_| u.draw_zone_preview());
+            }
+            let u = ui.clone();
+            zone_cancel.connect_clicked(move |_| u.leave_zone());
+            let u = ui.clone();
+            zone_go.connect_clicked(move |_| u.save_zone());
+        }
+        ui
+    }
+
+    /// VM tests only (main.rs `setup_press`): Continue or Back on one of
+    /// these pages, only when a person could press it. False otherwise.
+    pub fn test_press(&self, page: &str, next: bool) -> bool {
+        let b = match (page, next) {
+            (WELCOME, true) => &self.welcome_go,
+            (NETWORK, true) => &self.net_go,
+            (NETWORK, false) => &self.net_back,
+            (ZONE, true) => &self.zone_go,
+            (ZONE, false) => &self.zone_cancel,
+            _ => return false,
+        };
+        if !b.is_sensitive() || !b.is_visible() {
+            return false;
+        }
+        b.emit_clicked();
+        true
+    }
+
+    /// What the Screen window needs (set once Settings exist).
+    pub fn set_ctx(&self, ctx: crate::dialogs::Ctx) {
+        self.ctx.replace(Some(ctx));
+    }
+
+    /// Resolution and scale in a small window over Welcome.
+    fn open_screen(self: &Rc<Self>) {
+        let Some(ctx) = self.ctx.borrow().clone() else {
+            return;
+        };
+        let rows = crate::display::ScreenRows::new(&ctx);
+        rows.update(&self.last.borrow());
+        let done = style::button(
+            "object-select-symbolic",
+            &self.texts.t("common.done"),
+            &["suggested-action", "pill"],
+        );
+        done.set_halign(gtk4::Align::End);
+        let col = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(16))
+            .margin_top(style::px(20))
+            .margin_bottom(style::px(20))
+            .margin_start(style::px(24))
+            .margin_end(style::px(24))
+            .build();
+        col.append(&rows.group);
+        col.append(&done);
+        let d = adw::Dialog::builder()
+            .title(text(&self.texts, "welcome.screen", "Screen"))
+            .content_width(style::px(620))
+            .child(&col)
+            .default_widget(&done)
+            .build();
+        let d2 = d.clone();
+        done.connect_clicked(move |_| {
+            d2.close();
+        });
+        let u = self.clone();
+        d.connect_closed(move |_| {
+            if let Ok(mut s) = u.screen.try_borrow_mut() {
+                *s = None;
+            }
+        });
+        self.screen.replace(Some(rows));
+        d.present(Some(&self.stack));
+    }
+
+    /// Setup steps 1 to 3 on the stick or a new installed disk: shows
+    /// Welcome, Network or the time zone while not done; false once all
+    /// are done.
+    pub fn show(&self) -> bool {
+        let visible = self.stack.visible_child_name();
+        let Some(want) = early_page(
+            self.welcomed.get(),
+            self.net_done.get(),
+            self.zone_done.get(),
+        ) else {
+            return false;
+        };
+        if visible.as_deref() != Some(want) {
+            if want == NETWORK {
+                self.open_network(false);
+            } else if want == ZONE {
+                self.open_zone(false);
+            } else {
+                self.from_settings.set(false);
+                self.stack.set_visible_child_name(want);
+            }
+        }
+        true
+    }
+
+    /// The screen restarted while an install or keep-running job exists:
+    /// Welcome and Network count as done (once, so Back still reaches
+    /// Network), and the job's progress or failure stays on screen
+    /// (review S4, 2026-11-28).
+    pub fn resume_job(&self) {
+        if !self.resumed.replace(true) {
+            self.welcomed.set(true);
+            self.net_done.set(true);
+            self.zone_done.set(true);
+        }
+    }
+
+    /// A click on the Welcome step's dot: Welcome again, then Network.
+    pub fn back_to_welcome(&self) {
+        self.welcomed.set(false);
+        self.net_done.set(false);
+        self.zone_done.set(false);
+        self.from_settings.set(false);
+        self.stack.set_visible_child_name(WELCOME);
+    }
+
+    /// Back to the Network step (from the time zone, or its dot).
+    pub fn back_to_network(&self) {
+        self.net_done.set(false);
+        self.zone_done.set(false);
+        self.open_network(false);
+    }
+
+    /// Back from the install choice to the time zone step.
+    pub fn back_to_zone(&self) {
+        self.zone_done.set(false);
+        self.open_zone(false);
+    }
+
+    /// The Network page, from the setup or from Settings.
+    pub fn open_network(&self, from_settings: bool) {
+        self.from_settings.set(from_settings);
+        let t = &self.texts;
+        style::set_button_text(
+            &self.net_go,
+            &t.t(if from_settings {
+                "common.done"
+            } else {
+                "common.continue"
+            }),
+        );
+        self.net_back.set_visible(true);
+        if let Some(p) = self.stack.child_by_name(NETWORK) {
+            style::show_steps(&p, !from_settings);
+        }
+        self.want_wifi.set(false);
+        self.stack.set_visible_child_name(NETWORK);
+        self.draw_network();
+        if self.wifi_box.is_visible() && self.wifi_rows.borrow().is_empty() {
+            self.look();
+        }
+    }
+
+    /// Every state: redraw what is showing.
+    pub fn update(&self, w: &Value) {
+        *self.last.borrow_mut() = w.clone();
+        let screen = self.screen.borrow().clone();
+        if let Some(s) = screen {
+            s.update(w);
+        }
+        // Count only the steps this person will see (no place step on an
+        // installed system; encryption is not chosen yet).
+        let of = crate::setup::steps_total(crate::setup::place_shown(w), false);
+        for (n, name, key) in [
+            (1, WELCOME, "step.1"),
+            (2, NETWORK, "step.2"),
+            (crate::setup::ZONE_STEP, ZONE, "setup.name.zone"),
+        ] {
+            if let Some(p) = self.stack.child_by_name(name) {
+                style::set_steps(
+                    &p,
+                    n,
+                    of,
+                    &crate::setup::step_words(&self.texts, n, of, key),
+                );
+            }
+        }
+        match self.stack.visible_child_name().as_deref() {
+            Some(WELCOME) => self.draw_welcome(),
+            Some(NETWORK) => self.draw_network(),
+            _ => {}
+        }
+    }
+
+    fn draw_welcome(&self) {
+        let w = self.last.borrow();
+        let t = &self.texts;
+        let (checks, pending) = start::checks(&w);
+        let key = format!("{checks:?}{pending}");
+        if *self.hw_key.borrow() != key {
+            for (r, inside) in self.hw_rows.borrow_mut().drain(..) {
+                if inside {
+                    self.ready.remove(&r);
+                } else {
+                    self.hw_list.remove(&r);
+                }
+            }
+            let mut rows = self.hw_rows.borrow_mut();
+            if pending {
+                let r = row(&t.t("hw.checking"), "view-refresh-symbolic", Tone::Grey);
+                self.hw_list.append(&r);
+                rows.push((r, false));
+            }
+            for c in &checks {
+                let k = format!("hw.item.{}", c.id);
+                let name = text(t, &k, &c.item);
+                let (icon, tone) = match c.status.as_str() {
+                    "ok" => ("object-select-symbolic", Tone::Ok),
+                    "warn" => ("dialog-warning-symbolic", Tone::Warn),
+                    "bad" => ("dialog-error-symbolic", Tone::Bad),
+                    _ => ("dialog-information-symbolic", Tone::Blue),
+                };
+                let r = row(&name, icon, tone);
+                let mut sub = c.value.clone();
+                let wrong = start::wrong(c);
+                // Details stay short: the advice only where something is
+                // wrong (no "security chip: none" lecture for everyone).
+                if wrong {
+                    let advice = text(t, &format!("hw.note.{}", c.id), &c.advice);
+                    if !advice.is_empty() {
+                        if !sub.is_empty() {
+                            sub.push_str(" · ");
+                        }
+                        sub.push_str(&advice);
+                    }
+                }
+                r.set_subtitle(&glib::markup_escape_text(&sub));
+                if wrong {
+                    self.hw_list.append(&r);
+                } else {
+                    self.ready.add_row(&r);
+                }
+                rows.push((r, !wrong));
+            }
+            self.hw_list
+                .set_visible(rows.iter().any(|(_, inside)| !inside));
+            // Ready unless a check failed; the details are there either way.
+            let bad = checks.iter().any(|c| c.status == "bad");
+            self.ready.set_title(&if bad || pending {
+                text(t, "welcome.details.title", "About this computer")
+            } else {
+                text(t, "welcome.ready", "This computer is ready")
+            });
+            self.ready_chip.set_icon_name(Some(if bad || pending {
+                "computer-symbolic"
+            } else {
+                "object-select-symbolic"
+            }));
+            (if bad || pending { Tone::Grey } else { Tone::Ok }).apply(&self.ready_chip);
+            *self.hw_key.borrow_mut() = key;
+        }
+        // Too little memory (under 4 GB): nothing goes on.
+        let small = start::too_small(&checks);
+        self.small.set(&if small {
+            // The title has no full stop of its own (it is a heading).
+            let title = t.t("welcome.toosmall.title");
+            let stop = if title.ends_with(['.', '!', '?']) {
+                ""
+            } else {
+                "."
+            };
+            format!("{title}{stop} {}", t.t("welcome.toosmall.sub"))
+        } else {
+            String::new()
+        });
+        self.welcome_go.set_sensitive(!small);
+        let (icon, value) = match start::net(&w) {
+            Net::Cable => ("network-wired-symbolic", t.t("hw.net.cable")),
+            Net::Wifi(_) => (
+                "network-wireless-symbolic",
+                format!("{} {}", t.t("hw.net.wifi"), t.t("hw.net.wifi.sub")),
+            ),
+            Net::Waiting => ("network-wired-symbolic", t.t("net.waiting_address")),
+            Net::None { .. } => ("network-offline-symbolic", t.t("hw.net.none")),
+        };
+        self.net_row.set_subtitle(&glib::markup_escape_text(&value));
+        self.net_icon.set_icon_name(Some(icon));
+    }
+
+    fn draw_network(&self) {
+        let w = self.last.borrow().clone();
+        let t = &self.texts;
+        let net = start::net(&w);
+        let (kind, line) = match &net {
+            Net::Cable => (
+                "ok",
+                text(t, "net.cable.ok", "You're connected with a cable."),
+            ),
+            Net::Wifi(name) => ("ok", t.fill("net.connected", &[("name", name)])),
+            Net::Waiting => ("warn", t.t("net.waiting_address")),
+            Net::None {
+                wifi_present: false,
+            } => ("warn", t.t("net.nowifi")),
+            Net::None { .. } => ("", String::new()),
+        };
+        self.net_note.say(kind, &line);
+        let wifi_present = w["network"]["wifi_present"].as_bool().unwrap_or(false);
+        // Cable first: the Wi-Fi list only when asked for (UX P1-5).
+        let cable = net == Net::Cable;
+        let list = wifi_present && (!cable || self.want_wifi.get());
+        self.wifi_box.set_visible(list);
+        self.use_wifi.set_visible(wifi_present && cable && !list);
+        let online = matches!(net, Net::Cable | Net::Wifi(_));
+        self.later
+            .root
+            .set_visible(!online && !self.from_settings.get());
+        let ours = self
+            .attempt
+            .borrow()
+            .as_ref()
+            .map(|(_, sent)| sent.elapsed().as_secs());
+        let Some(secs) = ours else {
+            return;
+        };
+        let Some((state, msg)) = start::our_wifi_job(&w, secs) else {
+            return;
+        };
+        let dlg = self.dlg.borrow().clone();
+        match state.as_str() {
+            "running" | "cancelling" => {
+                if let Some(d) = &dlg {
+                    d.busy(&msg);
+                }
+            }
+            "failed" => {
+                self.attempt.replace(None);
+                match &dlg {
+                    Some(d) => d.failed(&msg),
+                    None => self.wifi_note.say("bad", &msg),
+                }
+            }
+            _ => {
+                self.attempt.replace(None);
+                // Taken before close: "closed" clears the slot itself.
+                let d = self.dlg.borrow_mut().take();
+                if let Some(d) = d {
+                    d.dialog.close();
+                }
+                let mut s = t.t("net.wifi.connected");
+                if w["network"]["wpa3_off"].as_bool() == Some(true) {
+                    s = format!("{s} {}", t.t("net.wifi.wpa2"));
+                }
+                self.wifi_note.say("ok", &s);
+                // Read the list again so the joined network shows its check.
+                self.look_quiet();
+            }
+        }
+    }
+
+    fn look(&self) {
+        if self.looking.get() {
+            return;
+        }
+        self.wifi_note.say("", &self.texts.t("net.wifi.looking"));
+        self.look_quiet();
+    }
+
+    /// Reads the list again without "Looking…" (after a join).
+    fn look_quiet(&self) {
+        if self.looking.replace(true) {
+            return;
+        }
+        let (c, tx) = (self.client.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Start(StartMsg::Networks(c.get("live/wifi/networks"))));
+        });
+    }
+
+    fn choose(self: &Rc<Self>, i: i32) {
+        let Some(n) = self.nets.borrow().get(i as usize).cloned() else {
+            return;
+        };
+        let t = &self.texts;
+        match n.security.as_str() {
+            "8021x" => {
+                self.wifi_note.say("bad", &t.t("net.wifi.enterprise"));
+                return;
+            }
+            "psk" | "open" => {}
+            _ => {
+                self.wifi_note.say("bad", &t.t("net.wifi.wep"));
+                return;
+            }
+        }
+        if self.attempt.borrow().is_some() {
+            // Still joining: one at a time (alpd says the same).
+            return;
+        }
+        self.wifi_note.set("");
+        let d = WifiDlg::new(t, &n);
+        {
+            let u = self.clone();
+            let go = move || u.join();
+            let go = Rc::new(go);
+            let g = go.clone();
+            d.go.connect_clicked(move |_| g());
+            d.entry.connect_activate(move |_| go());
+            let u = self.clone();
+            d.dialog.connect_closed(move |c| {
+                // Only this window's slot (a newer one may be open).
+                if let Ok(mut slot) = u.dlg.try_borrow_mut()
+                    && slot.as_ref().is_some_and(|x| &x.dialog == c)
+                {
+                    *slot = None;
+                }
+            });
+        }
+        d.dialog.present(Some(&self.stack));
+        if n.security != "open" {
+            d.entry.grab_focus();
+        }
+        *self.chosen.borrow_mut() = Some(n);
+        self.dlg.replace(Some(d));
+    }
+
+    /// Connect: the typed password stays in its field (shown greyed while
+    /// alpd works) until the network is joined; on a failure it is still
+    /// there to correct.
+    fn join(&self) {
+        let Some(n) = self.chosen.borrow().clone() else {
+            return;
+        };
+        let Some(d) = self.dlg.borrow().clone() else {
+            return;
+        };
+        if self.attempt.borrow().is_some() {
+            return;
+        }
+        let pw = Zeroizing::new(d.entry.text().to_string());
+        if n.security != "open" && pw.is_empty() {
+            d.entry.grab_focus();
+            return;
+        }
+        d.busy(&self.texts.fill("net.wifi.connecting", &[("name", &n.ssid)]));
+        self.attempt.replace(Some((n.ssid.clone(), Instant::now())));
+        let (c, tx) = (self.client.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let r = c.post(
+                "live/wifi/connect",
+                &json!({"ssid": n.ssid, "password": pw.as_str()}),
+            );
+            let _ = tx.send(Msg::Start(StartMsg::Joined(r)));
+        });
+    }
+
+    fn show_networks(&self, nets: &[WifiNet]) {
+        let t = &self.texts;
+        for r in self.wifi_rows.borrow_mut().drain(..) {
+            self.wifi_list.remove(&r);
+        }
+        let mut rows = self.wifi_rows.borrow_mut();
+        for n in nets {
+            let icon = match n.signal {
+                4 => "network-wireless-signal-excellent-symbolic",
+                3 => "network-wireless-signal-good-symbolic",
+                2 => "network-wireless-signal-ok-symbolic",
+                _ => "network-wireless-signal-weak-symbolic",
+            };
+            let r = row(&glib::markup_escape_text(&n.ssid), icon, Tone::Blue);
+            let mut sub = t.fill("net.wifi.signal", &[("n", &n.signal.to_string())]);
+            if n.security == "open" {
+                sub = format!("{} · {sub}", t.t("net.wifi.open"));
+            }
+            r.set_subtitle(&glib::markup_escape_text(&sub));
+            r.set_activatable(true);
+            if n.connected {
+                // "Connected" is said once, at the top; here a check.
+                let ok = style::chip("object-select-symbolic", Tone::Ok, 16);
+                style::name(&ok, &t.fill("net.connected", &[("name", &n.ssid)]));
+                r.add_suffix(&ok);
+            } else if n.security != "open" {
+                r.add_suffix(&style::icon("system-lock-screen-symbolic", 16));
+            }
+            self.wifi_list.append(&r);
+            rows.push(r);
+        }
+        *self.nets.borrow_mut() = nets.to_vec();
+        self.wifi_list.set_visible(!rows.is_empty());
+        let online = matches!(start::net(&self.last.borrow()), Net::Wifi(_) | Net::Cable);
+        if rows.is_empty() {
+            self.wifi_note.say("warn", &t.t("net.wifi.none"));
+        } else if online {
+            // Connected: the top note says so; a join's own words (such as
+            // the WPA2 note) stay.
+            if self.wifi_note.label.label() == t.t("net.wifi.looking") {
+                self.wifi_note.set("");
+            }
+        } else {
+            self.wifi_note.say("", &t.t("net.wifi.tap"));
+        }
+    }
+
+    /// The time-zone page (nothing changes before Confirm).
+    pub fn open_zone(&self, from_settings: bool) {
+        self.from_settings.set(from_settings);
+        if self.zone_rows.borrow().is_empty() {
+            self.fill_zones();
+        }
+        let zone = start::clock(&self.last.borrow()).and_then(|c| c.zone);
+        *self.zone_chosen.borrow_mut() = zone.clone();
+        let want = zone.unwrap_or_else(|| "UTC".into());
+        self.zone_search.set_text("");
+        self.filter_zones();
+        for (z, r, _) in self.zone_rows.borrow().iter() {
+            if *z == want {
+                self.zone_list.select_row(Some(r));
+                r.grab_focus();
+            }
+        }
+        self.zone_note.set("");
+        self.zone_go.set_sensitive(true);
+        self.draw_zone_preview();
+        // In the setup a step like the others: Back and Continue.
+        let t = &self.texts;
+        let (back, go) = if from_settings {
+            ("common.cancel", "zone.confirm")
+        } else {
+            ("common.back", "common.continue")
+        };
+        style::set_button_text(&self.zone_cancel, &t.t(back));
+        style::set_button_text(&self.zone_go, &t.t(go));
+        self.zone_steps.set_visible(!from_settings);
+        self.stack.set_visible_child_name(ZONE);
+        self.zone_search.grab_focus();
+    }
+
+    fn fill_zones(&self) {
+        let now = start::clock(&self.last.borrow()).map_or(0, |c| c.now as i64);
+        let mut rows = self.zone_rows.borrow_mut();
+        for z in std::iter::once("UTC".to_string()).chain(self.zones.iter().cloned()) {
+            let zone = (z != "UTC").then_some(z.as_str());
+            let off = offset_text(offset_min(zone, now));
+            let line = gtk4::Box::builder()
+                .spacing(style::px(12))
+                .margin_top(style::px(8))
+                .margin_bottom(style::px(8))
+                .margin_start(style::px(12))
+                .margin_end(style::px(12))
+                .build();
+            line.append(
+                &gtk4::Label::builder()
+                    .label(start::zone_name(zone))
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .build(),
+            );
+            let hint = gtk4::Label::builder()
+                .label(&off)
+                .css_classes(["dim-label"])
+                .build();
+            line.append(&hint);
+            let r = gtk4::ListBoxRow::builder().child(&line).name(&z).build();
+            self.zone_list.append(&r);
+            rows.push((z, r, hint));
+        }
+    }
+
+    fn filter_zones(&self) {
+        let q = self.zone_search.text().to_string();
+        for (z, r, hint) in self.zone_rows.borrow().iter() {
+            r.set_visible(start::zone_matches(z, &hint.label(), &q));
+        }
+    }
+
+    /// The hardware clock read back as it came (before an earlier
+    /// "local time" answer moved it).
+    fn raw_now(&self) -> Option<(i64, bool, Option<String>)> {
+        let c = start::clock(&self.last.borrow())?;
+        let now = c.now as i64;
+        let raw = if c.base.as_deref() == Some("local") {
+            now + offset_min(c.zone.as_deref(), now) * 60
+        } else {
+            now
+        };
+        Some((raw, c.synced, c.base))
+    }
+
+    /// Ask which time is right: not from the internet yet, and the chosen
+    /// zone is not UTC (a computer that also runs Windows keeps local time).
+    fn ask_base(&self) -> bool {
+        let chosen = self.zone_chosen.borrow().clone();
+        self.raw_now()
+            .is_some_and(|(raw, synced, _)| !synced && offset_min(chosen.as_deref(), raw) != 0)
+    }
+
+    fn draw_zone_preview(&self) {
+        let t = &self.texts;
+        let chosen = self.zone_chosen.borrow().clone();
+        let Some((raw, synced, base)) = self.raw_now() else {
+            return;
+        };
+        self.zone_prev
+            .set_label(&start::zone_name(chosen.as_deref()));
+        let ask = self.ask_base();
+        self.base_box.set_visible(ask);
+        if ask {
+            self.base_local.set_label(Some(&wall(raw, None)));
+            self.base_utc.set_label(Some(&wall(raw, chosen.as_deref())));
+            if !self.base_local.is_active()
+                && !self.base_utc.is_active()
+                && !self.base_unsure.is_active()
+            {
+                match base.as_deref() {
+                    Some("local") => self.base_local.set_active(true),
+                    Some("utc") => self.base_utc.set_active(true),
+                    _ => {}
+                }
+            }
+            self.zone_prev_d.set_label("");
+            self.zone_go.set_sensitive(
+                self.base_local.is_active()
+                    || self.base_utc.is_active()
+                    || self.base_unsure.is_active(),
+            );
+        } else {
+            let now = start::clock(&self.last.borrow())
+                .map_or(raw, |c| if c.synced { c.now as i64 } else { raw });
+            self.zone_prev_d.set_label(&format!(
+                "{} · {}",
+                wall(now, chosen.as_deref()),
+                t.t(if synced {
+                    "zone.prev.synced"
+                } else {
+                    "zone.prev.unsure"
+                })
+            ));
+            self.zone_go.set_sensitive(true);
+        }
+    }
+
+    fn save_zone(&self) {
+        let chosen = self.zone_chosen.borrow().clone();
+        let Some(c) = start::clock(&self.last.borrow()) else {
+            return;
+        };
+        let ask = self.ask_base();
+        let local = ask && self.base_local.is_active();
+        let set_zone = chosen != c.zone;
+        let set_base = !c.synced && (ask || c.base.as_deref() == Some("local"));
+        self.zone_go.set_sensitive(false);
+        let (cl, tx) = (self.client.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let mut r = Ok(Value::Null);
+            if set_zone {
+                r = cl.post("live/prefs", &json!({"time_zone": chosen}));
+            }
+            if r.is_ok() && set_base {
+                r = cl.post("live/clock/base", &json!({"local": local}));
+            }
+            let _ = tx.send(Msg::Start(StartMsg::ZoneSaved(r)));
+        });
+    }
+
+    /// Cancel (Settings) or Back (setup: the Network step).
+    fn leave_zone(&self) {
+        if self.from_settings.get() {
+            self.stack.set_visible_child_name("settings");
+        } else {
+            self.back_to_network();
+        }
+    }
+
+    pub fn handle(&self, m: StartMsg) {
+        let err = |e: &ApiError| self.texts.err(&e.key, &e.message);
+        match m {
+            StartMsg::Networks(r) => {
+                self.looking.set(false);
+                match r {
+                    Ok(v) => self.show_networks(&start::networks(&v)),
+                    Err(e) => {
+                        self.show_networks(&[]);
+                        self.wifi_note.say("bad", &err(&e));
+                    }
+                }
+            }
+            StartMsg::Joined(r) => {
+                // Accepted: the state's job tells the rest (draw_network).
+                if let Err(e) = r {
+                    self.attempt.replace(None);
+                    let dlg = self.dlg.borrow().clone();
+                    match dlg {
+                        Some(d) => d.failed(&err(&e)),
+                        None => self.wifi_note.say("bad", &err(&e)),
+                    }
+                }
+            }
+            StartMsg::ZoneSaved(r) => match r {
+                Ok(_) => {
+                    if self.from_settings.get() {
+                        self.stack.set_visible_child_name("settings");
+                    } else {
+                        // The next state shows the next step.
+                        self.zone_done.set(true);
+                    }
+                    let _ = self.tx.send(Msg::Refresh);
+                }
+                Err(e) => {
+                    self.zone_go.set_sensitive(true);
+                    self.zone_note.say("bad", &err(&e));
+                }
+            },
+        }
+    }
+}
+
+/// The Wi-Fi password, asked in a small window over the list (UX P1-5).
+struct WifiDlg {
+    dialog: adw::Dialog,
+    entry: gtk4::PasswordEntry,
+    go: gtk4::Button,
+    spin: gtk4::Spinner,
+    status: gtk4::Label,
+    work: gtk4::Box,
+    note: style::Note,
+}
+
+impl WifiDlg {
+    fn new(t: &Texts, n: &WifiNet) -> Rc<Self> {
+        let open = n.security == "open";
+        let title = t.fill("net.wifi.open.title", &[("name", &n.ssid)]);
+        let entry = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .visible(!open)
+            .build();
+        style::name(&entry, &t.t("net.wifi.password.label"));
+        let col = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .margin_top(style::px(20))
+            .margin_bottom(style::px(20))
+            .margin_start(style::px(24))
+            .margin_end(style::px(24))
+            .build();
+        col.append(&style::text(&title, &["title-3"], false));
+        if open {
+            col.append(&style::Note::new("warn", &t.t("net.wifi.open.note")).root);
+        } else {
+            col.append(&style::field(&t.t("net.wifi.password.label"), &entry));
+            col.append(&style::text(
+                &text(
+                    t,
+                    "net.wifi.remember.pc",
+                    "ALPArchive remembers the password, so next time it connects by itself.",
+                ),
+                &["dim-label"],
+                false,
+            ));
+        }
+        let spin = gtk4::Spinner::new();
+        let status = style::text("", &[], false);
+        status.set_hexpand(true);
+        let work = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .visible(false)
+            .build();
+        work.append(&spin);
+        work.append(&status);
+        col.append(&work);
+        let note = style::Note::new("bad", "");
+        col.append(&note.root);
+        let go = style::button(
+            "network-wireless-symbolic",
+            &t.t("net.wifi.connect"),
+            &["suggested-action"],
+        );
+        let cancel = gtk4::Button::builder()
+            .label(t.t("common.cancel"))
+            .css_classes(["flat"])
+            .build();
+        let buttons = gtk4::Box::builder()
+            .spacing(style::px(8))
+            .halign(gtk4::Align::End)
+            .build();
+        buttons.append(&cancel);
+        buttons.append(&go);
+        col.append(&buttons);
+        let dialog = adw::Dialog::builder()
+            .title(&title)
+            .content_width(style::px(460))
+            .child(&col)
+            .default_widget(&go)
+            .build();
+        let d = dialog.clone();
+        cancel.connect_clicked(move |_| {
+            d.close();
+        });
+        Rc::new(WifiDlg {
+            dialog,
+            entry,
+            go,
+            spin,
+            status,
+            work,
+            note,
+        })
+    }
+
+    /// alpd is joining: a spinner and its words; the form waits.
+    fn busy(&self, msg: &str) {
+        self.note.set("");
+        self.entry.set_sensitive(false);
+        self.go.set_sensitive(false);
+        self.status.set_label(msg);
+        self.spin.start();
+        self.work.set_visible(true);
+    }
+
+    /// The join failed: say why; the password is still there to correct.
+    fn failed(&self, msg: &str) {
+        self.spin.stop();
+        self.work.set_visible(false);
+        self.entry.set_sensitive(true);
+        self.go.set_sensitive(true);
+        self.note.say("bad", msg);
+        if self.entry.is_visible() {
+            self.entry.grab_focus();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_early_pages_follow_the_answers_only() {
+        assert_eq!(early_page(false, false, false), Some(WELCOME));
+        assert_eq!(early_page(true, false, false), Some(NETWORK));
+        assert_eq!(early_page(true, true, false), Some(ZONE));
+        // The time zone confirmed: on to the place step.
+        assert_eq!(early_page(true, true, true), None);
+    }
+}

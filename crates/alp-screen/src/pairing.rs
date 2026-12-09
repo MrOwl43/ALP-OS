@@ -1,0 +1,875 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Phone pairing on the native screen (ADR 0017), the twin of the web
+//! console's: a QR code the ALPArchive app scans (`pair/open`, valid for
+//! the window alpd gives), and, when a phone has scanned it, an approval
+//! page with the code the phone shows too and a slide to approve. Nothing
+//! here decides: alpd checks every request again.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc;
+
+use alp_screen::api::{ApiError, Client};
+use alp_screen::i18n::Texts;
+use alp_screen::model::pairing::{self, Pending};
+use gtk4::glib;
+use gtk4::prelude::*;
+use serde_json::{Value, json};
+
+use crate::Msg;
+use crate::style::{self, Tone};
+
+/// The QR modules shown (side, cells), none while there is no code.
+pub(crate) type Cells = Rc<RefCell<Option<(usize, Vec<bool>)>>>;
+
+pub enum PairMsg {
+    Opened(Result<Value, ApiError>),
+    Answered(Result<Value, ApiError>),
+    /// `phone/pair`: what the free photo app (Immich) needs to connect.
+    Immich(Result<Value, ApiError>),
+}
+
+/// A drawing area that paints the QR code held in `cells` (black on white,
+/// with the quiet zone around it).
+pub(crate) fn qr_area(cells: &Cells) -> gtk4::DrawingArea {
+    let qr = gtk4::DrawingArea::builder()
+        .content_width(260)
+        .content_height(260)
+        .halign(gtk4::Align::Center)
+        .build();
+    let cells = cells.clone();
+    qr.set_draw_func(move |_, cr, w, h| {
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.paint().ok();
+        let Some((n, ref m)) = *cells.borrow() else {
+            return;
+        };
+        // Four modules of quiet zone around the code.
+        let side = f64::from(w.min(h));
+        let unit = (side / (n as f64 + 8.0)).floor().max(1.0);
+        let off_x = (f64::from(w) - unit * n as f64) / 2.0;
+        let off_y = (f64::from(h) - unit * n as f64) / 2.0;
+        cr.set_source_rgb(0.0, 0.0, 0.0);
+        for (i, dark) in m.iter().enumerate() {
+            if *dark {
+                let (x, y) = ((i % n) as f64, (i / n) as f64);
+                cr.rectangle(off_x + x * unit, off_y + y * unit, unit, unit);
+            }
+        }
+        cr.fill().ok();
+    });
+    qr
+}
+
+pub struct PairUi {
+    texts: Rc<Texts>,
+    client: Arc<Client>,
+    tx: mpsc::Sender<Msg>,
+    stack: gtk4::Stack,
+    // QR page.
+    qr: gtk4::DrawingArea,
+    cells: Cells,
+    left: gtk4::Label,
+    again: gtk4::Button,
+    qr_note: gtk4::Label,
+    secs: Cell<u64>,
+    tick: RefCell<Option<glib::SourceId>>,
+    // Approve page.
+    title: gtk4::Label,
+    code: gtk4::Label,
+    slide: Rc<crate::dialogs::Slide>,
+    approve_note: gtk4::Label,
+    /// The page the QR page was opened from (setup or Settings).
+    qr_from: RefCell<String>,
+    im: ImmichPage,
+    /// The request shown, and the page to go back to afterwards.
+    current: RefCell<Option<Pending>>,
+    back_to: RefCell<String>,
+    /// Requests the user answered: not shown again while alpd catches up.
+    answered: RefCell<Vec<String>>,
+}
+
+fn label(text: &str, classes: &[&str]) -> gtk4::Label {
+    gtk4::Label::builder()
+        .label(text)
+        .wrap(true)
+        .justify(gtk4::Justification::Center)
+        .css_classes(classes.to_vec())
+        .build()
+}
+
+impl PairUi {
+    pub fn new(
+        texts: Rc<Texts>,
+        client: Arc<Client>,
+        tx: mpsc::Sender<Msg>,
+        stack: &gtk4::Stack,
+    ) -> Rc<Self> {
+        let t = |k: &str| texts.t(k);
+
+        // QR page.
+        let cells: Cells = Rc::new(RefCell::new(None));
+        let qr = qr_area(&cells);
+        let left = label("", &["dim-label"]);
+        let again = gtk4::Button::builder()
+            .label(t("phone.qr.new"))
+            .css_classes(["pill", "suggested-action"])
+            .halign(gtk4::Align::Center)
+            .visible(false)
+            .build();
+        let qr_note = label("", &["error"]);
+        let back = style::button("go-previous-symbolic", &t("common.back"), &["pill"]);
+        back.set_halign(gtk4::Align::Start);
+        // The free photo app's way (0.2.7 "Other ways to connect").
+        let others = style::button("phone-symbolic", &t("phone.others"), &["pill"]);
+        others.set_halign(gtk4::Align::End);
+        others.set_hexpand(true);
+        let qr_frame = gtk4::Box::builder()
+            .css_classes(["paper", "qr"])
+            .halign(gtk4::Align::Center)
+            .build();
+        qr_frame.append(&qr);
+        qr.update_property(&[gtk4::accessible::Property::Label(&t("pair.qr.alt"))]);
+        // Back and the other way stay in view under the code (a 768 px
+        // screen cut them off).
+        let qr_foot = gtk4::Box::builder().spacing(style::px(12)).build();
+        qr_foot.append(&back);
+        qr_foot.append(&others);
+        let qr_page = style::panel_pinned(
+            &[
+                style::hero("phone-symbolic", Tone::Violet).upcast_ref(),
+                label(&t("phone.title"), &["title-1"]).upcast_ref(),
+                label(&t("pair.qr.sub"), &["lead"]).upcast_ref(),
+                qr_frame.upcast_ref(),
+                left.upcast_ref(),
+                again.upcast_ref(),
+                qr_note.upcast_ref(),
+                label(&t("pair.temporary.screen"), &["dim-label"]).upcast_ref(),
+            ],
+            qr_foot.upcast_ref(),
+            560,
+        );
+        stack.add_named(&qr_page, Some("pair-qr"));
+        let im = ImmichPage::new(&texts, stack);
+
+        // Approve page.
+        let title = label("", &["title-1"]);
+        let code = label("", &["title-1", "monospace"]);
+        // The drag slide of the danger pages: a tap never approves.
+        let me: Rc<RefCell<std::rc::Weak<PairUi>>> = Rc::default();
+        let slide = {
+            let me = me.clone();
+            crate::dialogs::Slide::with_texts(&texts, &t("pair.approve.slide"), move || {
+                if let Some(u) = me.borrow().upgrade() {
+                    u.answer("live/pair/approve");
+                }
+            })
+        };
+        let refuse = gtk4::Button::builder()
+            .label(t("pair.approve.no"))
+            .css_classes(["flat"])
+            .halign(gtk4::Align::Center)
+            .build();
+        let approve_note = label("", &["error"]);
+        let code_box = gtk4::Box::builder()
+            .css_classes(["paper"])
+            .halign(gtk4::Align::Center)
+            .build();
+        code.remove_css_class("title-1");
+        code.add_css_class("word");
+        code.add_css_class("code-big");
+        code.set_wrap(false);
+        code_box.append(&code);
+        let ap = style::scroll(&style::panel(
+            &[
+                style::hero("phone-symbolic", Tone::Violet).upcast_ref(),
+                title.upcast_ref(),
+                label(&t("pair.approve.sub"), &["lead"]).upcast_ref(),
+                code_box.upcast_ref(),
+                slide.root.upcast_ref(),
+                approve_note.upcast_ref(),
+                refuse.upcast_ref(),
+            ],
+            560,
+        ));
+        stack.add_named(&ap, Some("pair-approve"));
+
+        let ui = Rc::new(PairUi {
+            texts,
+            client,
+            tx,
+            stack: stack.clone(),
+            qr,
+            cells,
+            left,
+            again: again.clone(),
+            qr_note,
+            secs: Cell::new(0),
+            tick: RefCell::new(None),
+            title,
+            code,
+            slide: slide.clone(),
+            approve_note,
+            qr_from: RefCell::new("settings".into()),
+            im,
+            current: RefCell::new(None),
+            back_to: RefCell::new("home".into()),
+            answered: RefCell::new(Vec::new()),
+        });
+        *me.borrow_mut() = Rc::downgrade(&ui);
+        {
+            let u = ui.clone();
+            back.connect_clicked(move |_| {
+                u.close_qr();
+                let from = u.qr_from.borrow().clone();
+                u.stack.set_visible_child_name(&from);
+            });
+        }
+        {
+            let u = ui.clone();
+            others.connect_clicked(move |_| u.open_immich());
+        }
+        ui.im.wire(&ui);
+        {
+            let u = ui.clone();
+            again.connect_clicked(move |_| u.open());
+        }
+        {
+            let u = ui.clone();
+            refuse.connect_clicked(move |_| u.answer("live/pair/reject"));
+        }
+        ui
+    }
+
+    fn call(&self, f: impl FnOnce(&Client) -> PairMsg + Send + 'static) {
+        let (c, tx) = (self.client.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Pair(f(&c)));
+        });
+    }
+
+    /// Shows a new pairing QR (from Settings).
+    pub fn open(self: &Rc<Self>) {
+        let from = self.stack.visible_child_name().map(|s| s.to_string());
+        if let Some(f) = from.filter(|f| !f.starts_with("pair-")) {
+            *self.qr_from.borrow_mut() = f;
+        }
+        self.stop_tick();
+        *self.cells.borrow_mut() = None;
+        self.qr.queue_draw();
+        // Never a blank square with no word (0.2.87 report: no QR shown).
+        self.left.set_label(&self.texts.t("pair.qr.making"));
+        self.qr_note.set_label("");
+        self.again.set_visible(false);
+        self.stack.set_visible_child_name("pair-qr");
+        self.call(|c| PairMsg::Opened(c.post("live/pair/open", &json!({}))));
+    }
+
+    fn stop_tick(&self) {
+        if let Some(id) = self.tick.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    /// Leaves the QR page: the pairing window closes at once.
+    fn close_qr(&self) {
+        self.stop_tick();
+        *self.cells.borrow_mut() = None;
+        let c = self.client.clone();
+        std::thread::spawn(move || {
+            let _ = c.post("live/pair/close", &json!({}));
+        });
+    }
+
+    fn answer(self: &Rc<Self>, path: &'static str) {
+        let Some(p) = self.current.borrow().clone() else {
+            return;
+        };
+        self.answered.borrow_mut().push(p.id.clone());
+        let id = p.id;
+        self.call(move |c| PairMsg::Answered(c.post(path, &json!({ "id": id }))));
+    }
+
+    /// The catalog's text, else alpd's words; never a raw key.
+    fn err(&self, e: ApiError) -> String {
+        self.texts.err(&e.key, &e.message)
+    }
+
+    pub fn handle(self: &Rc<Self>, m: PairMsg) {
+        match m {
+            PairMsg::Opened(Ok(w)) => {
+                let uri = w["uri"].as_str().unwrap_or_default();
+                let cells = pairing::qr(uri);
+                if cells.is_none() {
+                    self.left.set_label("");
+                    self.qr_note.set_label(&self.texts.t("pair.qr.none"));
+                    self.again.set_visible(true);
+                    return;
+                }
+                *self.cells.borrow_mut() = cells;
+                self.qr.queue_draw();
+                self.secs.set(w["expires_in"].as_u64().unwrap_or(300));
+                self.show_left();
+                let u = self.clone();
+                let id = glib::timeout_add_seconds_local(1, move || {
+                    let n = u.secs.get().saturating_sub(1);
+                    u.secs.set(n);
+                    u.show_left();
+                    if n == 0 {
+                        u.tick.borrow_mut().take();
+                        *u.cells.borrow_mut() = None;
+                        u.qr.queue_draw();
+                        u.left.set_label(&u.texts.t("phone.qr.expired"));
+                        u.again.set_visible(true);
+                        return glib::ControlFlow::Break;
+                    }
+                    glib::ControlFlow::Continue
+                });
+                *self.tick.borrow_mut() = Some(id);
+            }
+            PairMsg::Opened(Err(e)) => {
+                self.left.set_label("");
+                self.qr_note.set_label(&self.err(e));
+                self.again.set_visible(true);
+            }
+            PairMsg::Answered(Ok(_)) => self.leave_approve(),
+            PairMsg::Answered(Err(e)) => {
+                self.approve_note.set_label(&self.err(e));
+                self.slide.rearm();
+            }
+            PairMsg::Immich(r) => self.immich_answer(r),
+        }
+    }
+
+    fn show_left(&self) {
+        let (m, s) = pairing::left(self.secs.get());
+        self.left
+            .set_label(&self.texts.fill("pair.qr.left", &[("m", &m), ("s", &s)]));
+    }
+
+    fn leave_approve(&self) {
+        *self.current.borrow_mut() = None;
+        if self.stack.visible_child_name().as_deref() == Some("pair-approve") {
+            let back = self.back_to.borrow().clone();
+            self.stack.set_visible_child_name(&back);
+        }
+    }
+
+    /// On every state read while signed in: a phone waiting for approval
+    /// is shown at once, over whatever page is open; when alpd no longer
+    /// lists it (approved, refused or timed out), the page goes away.
+    pub fn show_pending(self: &Rc<Self>, list: &[Pending]) {
+        self.answered
+            .borrow_mut()
+            .retain(|id| list.iter().any(|p| p.id == *id));
+        let next = list
+            .iter()
+            .find(|p| !self.answered.borrow().contains(&p.id))
+            .cloned();
+        let shown = self.current.borrow().clone();
+        match (shown, next) {
+            (Some(a), Some(b)) if a.id == b.id => {}
+            (_, Some(p)) => {
+                let page = self.stack.visible_child_name().map(|s| s.to_string());
+                if page.as_deref() != Some("pair-approve") {
+                    let back = match page.as_deref() {
+                        // A phone that scanned the QR: afterwards to Settings.
+                        Some("pair-qr" | "pair-immich") | None => self.qr_from.borrow().clone(),
+                        Some(p) => p.to_string(),
+                    };
+                    *self.back_to.borrow_mut() = back;
+                }
+                if self.stack.visible_child_name().as_deref() == Some("pair-qr") {
+                    self.close_qr();
+                }
+                self.im.stop();
+                let name = if p.name.is_empty() {
+                    self.texts.t("dev.unknown")
+                } else {
+                    p.name.clone()
+                };
+                self.title
+                    .set_label(&self.texts.fill("pair.approve.title", &[("name", &name)]));
+                self.code.set_label(&p.code);
+                self.approve_note.set_label("");
+                self.slide.rearm();
+                *self.current.borrow_mut() = Some(p);
+                self.stack.set_visible_child_name("pair-approve");
+            }
+            (Some(_), None) => self.leave_approve(),
+            (None, None) => {}
+        }
+    }
+
+    /// The screen locked: no approval page and no open window behind it.
+    pub fn locked(&self) {
+        if self.stack.visible_child_name().as_deref() == Some("pair-qr") {
+            self.close_qr();
+        }
+        self.im.stop();
+        self.im.wipe();
+        *self.current.borrow_mut() = None;
+    }
+
+    /// The free photo app's way: which app, the certificate once, then
+    /// the address and the sign-in (0.2.7 phone step, T22/T23).
+    pub fn open_immich(self: &Rc<Self>) {
+        self.close_qr();
+        self.im.wipe();
+        self.im.stages.set_visible_child_name("app");
+        self.stack.set_visible_child_name("pair-immich");
+        self.ask_immich(None);
+    }
+
+    fn ask_immich(self: &Rc<Self>, password: Option<String>) {
+        self.im.stop();
+        let body = match password {
+            Some(p) => json!({ "password": p }),
+            None => json!({}),
+        };
+        self.call(move |c| PairMsg::Immich(c.post_slow("live/phone/pair", &body)));
+    }
+
+    fn immich_answer(self: &Rc<Self>, r: Result<Value, ApiError>) {
+        if self.stack.visible_child_name().as_deref() != Some("pair-immich") {
+            return;
+        }
+        let im = &self.im;
+        let v = match r {
+            Ok(v) => v,
+            Err(e) => {
+                if matches!(e.key.as_str(), "password.wrong" | "password.wait") {
+                    im.pw_note.set_label(&self.err(e));
+                    im.stages.set_visible_child_name("pw");
+                    return;
+                }
+                im.status.set_label(&self.err(e));
+                im.status.set_visible(true);
+                self.poll_immich();
+                return;
+            }
+        };
+        let t = &self.texts;
+        // The certificate, once (only when the address is https).
+        let cert_url = v["certificate_url"].as_str().unwrap_or_default();
+        let https = v["server_url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("https:"));
+        *im.cert_cells.borrow_mut() = (https && !cert_url.is_empty())
+            .then(|| pairing::qr(cert_url))
+            .flatten();
+        im.cert_qr.queue_draw();
+        im.cert_url.set_label(cert_url);
+        im.has_cert.set(im.cert_cells.borrow().is_some());
+        // The connect step.
+        *im.cells.borrow_mut() = v["qr_text"].as_str().and_then(pairing::qr);
+        im.qr.queue_draw();
+        im.qr.set_visible(im.cells.borrow().is_some());
+        let addrs: Vec<String> = v["addresses"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .filter(|a: &Vec<String>| !a.is_empty())
+            .or_else(|| v["server_url"].as_str().map(|u| vec![u.to_string()]))
+            .unwrap_or_default();
+        if addrs.is_empty() {
+            im.addrs.set_label(&t.t("phone.noaddress"));
+        } else {
+            im.addrs.set_label(&addrs.join("\n"));
+        }
+        im.email
+            .set_label(v["email"].as_str().unwrap_or("family@alparchive.local"));
+        let own_pw = v["password"]
+            .as_str()
+            .filter(|_| v["uses_main_password"] != json!(true));
+        im.password
+            .set_label(&own_pw.map_or_else(|| t.t("phone.use_alp"), str::to_string));
+        if v["needs_password"] == json!(true) {
+            im.pw_note.set_label("");
+            im.stages.set_visible_child_name("pw");
+            im.pw_entry.grab_focus();
+            return;
+        }
+        if im.stages.visible_child_name().as_deref() == Some("pw") {
+            im.stages.set_visible_child_name("connect");
+        }
+        let ready = v["ready"].as_bool().unwrap_or(false);
+        let reason = v["immich"]["reason"].as_str().unwrap_or_default();
+        let state = v["immich"]["state"].as_str().unwrap_or_default();
+        let line = match state {
+            _ if ready => String::new(),
+            _ if !reason.is_empty() => reason.to_string(),
+            "starting" => t.t("phone.gallery_starting"),
+            "failed" => t.t("phone.gallery_failed"),
+            _ => t.t("phone.preparing"),
+        };
+        im.status.set_label(&line);
+        im.status.set_visible(!line.is_empty());
+        if !ready {
+            self.poll_immich();
+        }
+    }
+
+    /// Asks again in 5 s while the page is open (the photo service may
+    /// still be starting).
+    fn poll_immich(self: &Rc<Self>) {
+        let u = self.clone();
+        let id = glib::timeout_add_seconds_local_once(5, move || {
+            u.im.poll.borrow_mut().take();
+            if u.stack.visible_child_name().as_deref() == Some("pair-immich") {
+                u.ask_immich(None);
+            }
+        });
+        if let Some(old) = self.im.poll.borrow_mut().replace(id) {
+            old.remove();
+        }
+    }
+}
+
+/// The free photo app's pages (one stack page, "pair-immich", with steps).
+struct ImmichPage {
+    stages: gtk4::Stack,
+    back: gtk4::Button,
+    have: gtk4::Button,
+    cert_next: gtk4::Button,
+    /// The last stage: back to where the phone setup was opened.
+    done: gtk4::Button,
+    cert_cells: Cells,
+    cert_qr: gtk4::DrawingArea,
+    cert_url: gtk4::Label,
+    has_cert: Cell<bool>,
+    cells: Cells,
+    qr: gtk4::DrawingArea,
+    addrs: gtk4::Label,
+    email: gtk4::Label,
+    password: gtk4::Label,
+    status: gtk4::Label,
+    pw_entry: gtk4::PasswordEntry,
+    pw_go: gtk4::Button,
+    pw_note: gtk4::Label,
+    poll: RefCell<Option<glib::SourceId>>,
+}
+
+fn left_label(text: &str, classes: &[&str]) -> gtk4::Label {
+    let l = style::text(text, classes, false);
+    l.set_hexpand(true);
+    l
+}
+
+fn mono(text: &str) -> gtk4::Label {
+    let l = left_label(text, &["monospace", "heading"]);
+    l.set_selectable(true);
+    l
+}
+
+/// A numbered step: the number in a circle, then its content.
+fn step(n: usize, parts: &[&gtk4::Widget]) -> gtk4::Box {
+    let row = gtk4::Box::builder().spacing(14).build();
+    let num = gtk4::Label::builder()
+        .label(n.to_string())
+        .css_classes(["step-num", "heading"])
+        .valign(gtk4::Align::Start)
+        .width_chars(2)
+        .build();
+    let col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .hexpand(true)
+        .build();
+    for p in parts {
+        col.append(*p);
+    }
+    row.append(&num);
+    row.append(&col);
+    row
+}
+
+impl ImmichPage {
+    fn new(texts: &Texts, stack: &gtk4::Stack) -> Self {
+        let t = |k: &str| texts.t(k);
+        let stages = gtk4::Stack::builder()
+            .transition_type(gtk4::StackTransitionType::Crossfade)
+            .vhomogeneous(false)
+            .hhomogeneous(false)
+            .build();
+
+        // 1. Which app.
+        let app = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(14)
+            .build();
+        app.append(&left_label(&t("phone.app.title"), &["title-3"]));
+        for (os, store) in [("android", "Google Play"), ("iphone", "App Store")] {
+            let n = style::Note::new(
+                "",
+                &format!(
+                    "{}: {}",
+                    t(&format!("phone.app.{os}")),
+                    texts.fill(
+                        "phone.app.store",
+                        &[("store", store), ("app", &t("phone.app.name"))]
+                    )
+                ),
+            );
+            app.append(&n.root);
+        }
+        app.append(&left_label(&t("phone.app.which"), &["dim-label"]));
+        let have = style::button(
+            "go-next-symbolic",
+            &t("phone.app.have"),
+            &["pill", "suggested-action"],
+        );
+        have.set_halign(gtk4::Align::End);
+        stages.add_named(&app, Some("app"));
+
+        // 2. The certificate, once.
+        let cert = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(14)
+            .build();
+        cert.append(&left_label(&t("phone.cert.title"), &["title-3"]));
+        let cert_cells: Cells = Rc::new(RefCell::new(None));
+        let cert_qr = qr_area(&cert_cells);
+        cert_qr.update_property(&[gtk4::accessible::Property::Label(&t("phone.cert.qr.alt"))]);
+        let cert_frame = gtk4::Box::builder()
+            .css_classes(["paper", "qr"])
+            .halign(gtk4::Align::Center)
+            .build();
+        cert_frame.append(&cert_qr);
+        cert.append(&cert_frame);
+        let cert_url = mono("");
+        cert.append(&step(
+            1,
+            &[
+                left_label(&t("phone.cert.step1"), &[]).upcast_ref(),
+                cert_url.upcast_ref(),
+            ],
+        ));
+        cert.append(&step(
+            2,
+            &[left_label(&t("phone.cert.android"), &[]).upcast_ref()],
+        ));
+        cert.append(&step(
+            3,
+            &[left_label(&t("phone.cert.ios"), &[]).upcast_ref()],
+        ));
+        let cert_next = style::button(
+            "go-next-symbolic",
+            &t("phone.cert.next"),
+            &["pill", "suggested-action"],
+        );
+        cert_next.set_halign(gtk4::Align::End);
+        stages.add_named(&cert, Some("cert"));
+
+        // 3. Connect: the address (QR or typed), then the sign-in.
+        let conn = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(14)
+            .build();
+        conn.append(&left_label(&t("phone.connect.title"), &["title-3"]));
+        let cells: Cells = Rc::new(RefCell::new(None));
+        let qr = qr_area(&cells);
+        qr.update_property(&[gtk4::accessible::Property::Label(&t("phone.qr.alt"))]);
+        let qr_frame = gtk4::Box::builder()
+            .css_classes(["paper", "qr"])
+            .halign(gtk4::Align::Center)
+            .build();
+        qr_frame.append(&qr);
+        conn.append(&qr_frame);
+        conn.append(&style::text(&t("phone.qr.caption"), &["dim-label"], true));
+        let status = style::text("", &["lead"], true);
+        status.set_visible(false);
+        conn.append(&status);
+        let addrs = mono("");
+        let email = mono("");
+        let password = mono("");
+        conn.append(&step(
+            1,
+            &[left_label(&t("phone.connect.open"), &[]).upcast_ref()],
+        ));
+        conn.append(&step(
+            2,
+            &[
+                left_label(&t("phone.connect.address"), &[]).upcast_ref(),
+                addrs.upcast_ref(),
+            ],
+        ));
+        conn.append(&step(
+            3,
+            &[
+                left_label(&t("phone.connect.signin"), &[]).upcast_ref(),
+                left_label(&t("phone.email"), &["dim-label"]).upcast_ref(),
+                email.upcast_ref(),
+                left_label(&t("phone.password"), &["dim-label"]).upcast_ref(),
+                password.upcast_ref(),
+            ],
+        ));
+        conn.append(&step(
+            4,
+            &[left_label(&t("phone.connect.backup"), &[]).upcast_ref()],
+        ));
+        stages.add_named(&conn, Some("connect"));
+
+        // The ALP password once, so phones can sign in with it.
+        let pwb = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(14)
+            .build();
+        pwb.append(&left_label(&t("phone.needs_pw"), &["lead"]));
+        let pw_entry = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        pwb.append(&style::field(&t("pw.label"), &pw_entry));
+        let pw_note = style::text("", &["error"], false);
+        pwb.append(&pw_note);
+        let pw_go = style::button(
+            "go-next-symbolic",
+            &t("confirm.go"),
+            &["pill", "suggested-action"],
+        );
+        pw_go.set_halign(gtk4::Align::End);
+        stages.add_named(&pwb, Some("pw"));
+
+        let back = style::button("go-previous-symbolic", &t("common.back"), &["pill"]);
+        back.set_halign(gtk4::Align::Start);
+        // Back and each stage's main button stay in view under the
+        // scrolling stage (the certificate stage is taller than a 768 px
+        // screen; UX review 2026-11-29).
+        let mains = gtk4::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .hexpand(true)
+            .halign(gtk4::Align::End)
+            .build();
+        mains.add_named(&have, Some("app"));
+        mains.add_named(&cert_next, Some("cert"));
+        let done = style::button(
+            "object-select-symbolic",
+            &t("common.done"),
+            &["pill", "suggested-action"],
+        );
+        done.set_halign(gtk4::Align::End);
+        mains.add_named(&done, Some("connect"));
+        mains.add_named(&pw_go, Some("pw"));
+        {
+            let mains = mains.clone();
+            stages.connect_visible_child_name_notify(move |s| {
+                if let Some(n) = s.visible_child_name() {
+                    mains.set_visible_child_name(&n);
+                    // The button, not the first copyable address, gets the
+                    // keyboard (a focused address shows all selected).
+                    if let Some(b) = mains.visible_child()
+                        && b.is::<gtk4::Button>()
+                    {
+                        b.grab_focus();
+                    }
+                }
+            });
+        }
+        let foot = gtk4::Box::builder().spacing(style::px(12)).build();
+        foot.append(&back);
+        foot.append(&mains);
+        let page = style::panel_pinned(
+            &[
+                style::hero("phone-symbolic", Tone::Violet).upcast_ref(),
+                label(&t("phone.title"), &["title-1"]).upcast_ref(),
+                stages.upcast_ref(),
+            ],
+            foot.upcast_ref(),
+            640,
+        );
+        stack.add_named(&page, Some("pair-immich"));
+        ImmichPage {
+            stages,
+            back,
+            have,
+            cert_next,
+            done,
+            cert_cells,
+            cert_qr,
+            cert_url,
+            has_cert: Cell::new(false),
+            cells,
+            qr,
+            addrs,
+            email,
+            password,
+            status,
+            pw_entry,
+            pw_go,
+            pw_note,
+            poll: RefCell::new(None),
+        }
+    }
+
+    fn wire(&self, ui: &Rc<PairUi>) {
+        let u = ui.clone();
+        self.have.connect_clicked(move |_| {
+            let next = if u.im.has_cert.get() {
+                "cert"
+            } else {
+                "connect"
+            };
+            u.im.stages.set_visible_child_name(next);
+        });
+        let u = ui.clone();
+        self.cert_next
+            .connect_clicked(move |_| u.im.stages.set_visible_child_name("connect"));
+        let u = ui.clone();
+        self.back.connect_clicked(move |_| {
+            let at = u.im.stages.visible_child_name();
+            match at.as_deref() {
+                Some("connect") if u.im.has_cert.get() => {
+                    u.im.stages.set_visible_child_name("cert")
+                }
+                Some("connect" | "cert" | "pw") => u.im.stages.set_visible_child_name("app"),
+                _ => {
+                    u.im.stop();
+                    u.im.wipe();
+                    u.open();
+                }
+            }
+        });
+        let u = ui.clone();
+        self.done.connect_clicked(move |_| {
+            u.im.stop();
+            u.im.wipe();
+            let from = u.qr_from.borrow().clone();
+            u.stack.set_visible_child_name(&from);
+        });
+        let u = ui.clone();
+        let send = move || {
+            let pw = u.im.pw_entry.text().to_string();
+            u.im.pw_entry.set_text("");
+            if !pw.is_empty() {
+                u.im.pw_note.set_label("");
+                u.ask_immich(Some(pw));
+            }
+        };
+        let s2 = send.clone();
+        self.pw_go.connect_clicked(move |_| s2());
+        self.pw_entry.connect_activate(move |_| send());
+    }
+
+    fn stop(&self) {
+        if let Some(id) = self.poll.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    /// Forgets the address, the phone password and the typed password.
+    fn wipe(&self) {
+        self.pw_entry.set_text("");
+        self.password.set_label("");
+        self.email.set_label("");
+        self.addrs.set_label("");
+        *self.cells.borrow_mut() = None;
+        *self.cert_cells.borrow_mut() = None;
+        self.status.set_visible(false);
+    }
+}

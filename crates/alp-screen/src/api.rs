@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! A small client for alpd's console API on `127.0.0.1:8411`.
+//!
+//! alpd answers one request per connection (`Connection: close`) with a
+//! `Content-Length`, so a plain blocking HTTP/1.1 exchange over a local TCP
+//! socket is enough: no HTTP library, nothing that can reach another host.
+//! The screen sends what the web console's browser sends: the console's
+//! `Origin`, a JSON body and the console session cookie (the same CSRF rules
+//! apply, `crates/alp-core/src/console.rs`).
+
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// The console's own origin; alpd refuses a POST without exactly this.
+pub const ORIGIN: &str = "http://127.0.0.1:8411";
+const COOKIE: &str = "alp_console";
+const PORT: u16 = 8411;
+/// Larger answers are refused (the state is a few tens of KB).
+const MAX_ANSWER: usize = 8 * 1024 * 1024;
+/// Never wait forever for alpd (same limit as the web console).
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// For the few calls that do slow work before answering.
+const SLOW_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// An error from alpd (its `error` object) or from the connection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApiError {
+    /// alpd's error key, or `api.unreachable` when alpd did not answer.
+    pub key: String,
+    pub message: String,
+    pub status: u16,
+    pub retry_after: u64,
+    /// Which recovery word is wrong (1-based), for a typo in a code.
+    pub index: Option<usize>,
+}
+
+impl ApiError {
+    fn unreachable() -> Self {
+        ApiError {
+            key: "api.unreachable".into(),
+            message: String::new(),
+            status: 0,
+            retry_after: 0,
+            index: None,
+        }
+    }
+}
+
+/// One console session: the cookie alpd set at sign-in, kept in memory only.
+pub struct Client {
+    addr: SocketAddr,
+    session: Mutex<Option<zeroize::Zeroizing<String>>>,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::new(PORT)
+    }
+}
+
+impl Client {
+    /// A client for alpd on this computer (port given for tests).
+    pub fn new(port: u16) -> Self {
+        Client {
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            session: Mutex::new(None),
+        }
+    }
+
+    pub fn get(&self, path: &str) -> Result<Value, ApiError> {
+        self.call("GET", path, None)
+    }
+
+    pub fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+        self.call("POST", path, Some(body))
+    }
+
+    /// A POST that may take long (choosing the password locks the index:
+    /// up to about 30 s; a recovery code: one key slot per disk).
+    pub fn post_slow(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+        self.call_within("POST", path, Some(body), SLOW_TIMEOUT)
+    }
+
+    /// The first `max` bytes of a file alpd serves (`live/media/file`):
+    /// its content type and the bytes. Only for the read-only Files view.
+    pub fn get_file(
+        &self,
+        media: &str,
+        path: &[String],
+        max: usize,
+    ) -> Result<(String, Vec<u8>), ApiError> {
+        let q = format!(
+            "live/media/file?media={}&path={}",
+            percent_encode(media),
+            percent_encode(&serde_json::to_string(path).unwrap_or_default())
+        );
+        let cookie = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|s| s.as_ref().map(|c| c.to_string()));
+        let mut req = request("GET", &q, None, cookie.as_deref());
+        req.truncate(req.len() - 2);
+        req += &format!("Range: bytes=0-{}\r\n\r\n", max.saturating_sub(1));
+        let mut s =
+            TcpStream::connect_timeout(&self.addr, TIMEOUT).map_err(|_| ApiError::unreachable())?;
+        let _ = s.set_read_timeout(Some(SLOW_TIMEOUT));
+        let _ = s.set_write_timeout(Some(TIMEOUT));
+        s.write_all(req.as_bytes())
+            .map_err(|_| ApiError::unreachable())?;
+        let mut raw = Vec::new();
+        s.take(max as u64 + 16 * 1024)
+            .read_to_end(&mut raw)
+            .map_err(|_| ApiError::unreachable())?;
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or_else(ApiError::unreachable)?;
+        let head = std::str::from_utf8(&raw[..split]).map_err(|_| ApiError::unreachable())?;
+        let status: u16 = head
+            .lines()
+            .next()
+            .and_then(|l| l.split(' ').nth(1))
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(ApiError::unreachable)?;
+        let kind = head
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default();
+        let mut body = raw[split + 4..].to_vec();
+        body.truncate(max);
+        if (200..300).contains(&status) {
+            return Ok((kind, body));
+        }
+        let e: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        Err(ApiError {
+            key: e["error"]["key"]
+                .as_str()
+                .unwrap_or("media.unreadable")
+                .to_string(),
+            message: e["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            status,
+            retry_after: 0,
+            index: None,
+        })
+    }
+
+    /// The session cookie's value, for the gallery view (alpd's gallery
+    /// gate checks the same cookie; nginx never passes it to the photo
+    /// service).
+    pub fn session(&self) -> Option<zeroize::Zeroizing<String>> {
+        self.session.lock().ok().and_then(|s| s.clone())
+    }
+
+    /// Forgets the session (after locking, or when alpd says it is locked).
+    pub fn forget(&self) {
+        if let Ok(mut s) = self.session.lock() {
+            *s = None;
+        }
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
+        self.call_within(method, path, body, TIMEOUT)
+    }
+
+    fn call_within(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<Value, ApiError> {
+        let cookie = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|s| s.as_ref().map(|c| c.to_string()));
+        let req = request(method, path, body, cookie.as_deref());
+        let mut s =
+            TcpStream::connect_timeout(&self.addr, TIMEOUT).map_err(|_| ApiError::unreachable())?;
+        let _ = s.set_read_timeout(Some(timeout));
+        let _ = s.set_write_timeout(Some(TIMEOUT));
+        s.write_all(req.as_bytes())
+            .map_err(|_| ApiError::unreachable())?;
+        let mut raw = Vec::new();
+        s.take(MAX_ANSWER as u64 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|_| ApiError::unreachable())?;
+        if raw.len() > MAX_ANSWER {
+            return Err(ApiError::unreachable());
+        }
+        let answer = parse(&raw).ok_or_else(ApiError::unreachable)?;
+        if let Some(c) = answer.session
+            && let Ok(mut s) = self.session.lock()
+        {
+            *s = Some(zeroize::Zeroizing::new(c));
+        }
+        if (200..300).contains(&answer.status) {
+            return Ok(answer.body);
+        }
+        let e = &answer.body["error"];
+        let err = ApiError {
+            key: e["key"].as_str().unwrap_or("internal").to_string(),
+            message: e["message"].as_str().unwrap_or_default().to_string(),
+            status: answer.status,
+            retry_after: e["retry_after_seconds"].as_u64().unwrap_or(0),
+            index: e["index"].as_u64().map(|i| i as usize),
+        };
+        if err.key == "console.locked" {
+            self.forget();
+        }
+        Err(err)
+    }
+}
+
+/// Escapes everything except letters, digits and `-._~` (a query value).
+pub fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out += &format!("%{b:02X}");
+        }
+    }
+    out
+}
+
+/// The request text. `path` is below `/api/v1/` and comes from this crate's
+/// own code, never from typed input.
+fn request(method: &str, path: &str, body: Option<&Value>, cookie: Option<&str>) -> String {
+    let mut r = format!(
+        "{method} /api/v1/{path} HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nConnection: close\r\n"
+    );
+    if let Some(c) = cookie {
+        r += &format!("Cookie: {COOKIE}={c}\r\n");
+    }
+    match body {
+        Some(b) => {
+            let text = b.to_string();
+            r += &format!(
+                "Origin: {ORIGIN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
+                text.len()
+            );
+        }
+        None => r += "\r\n",
+    }
+    r
+}
+
+struct Answer {
+    status: u16,
+    session: Option<String>,
+    body: Value,
+}
+
+fn parse(raw: &[u8]) -> Option<Answer> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..split]).ok()?;
+    let rest = &raw[split + 4..];
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let mut len = None;
+    let mut session = None;
+    for l in lines {
+        let (k, v) = l.split_once(':')?;
+        let v = v.trim();
+        if k.eq_ignore_ascii_case("content-length") {
+            len = v.parse::<usize>().ok();
+        } else if k.eq_ignore_ascii_case("set-cookie") {
+            let first = v.split(';').next().unwrap_or_default();
+            if let Some(c) = first.strip_prefix(&format!("{COOKIE}=")) {
+                session = Some(c.to_string());
+            }
+        }
+    }
+    let body = &rest[..len.unwrap_or(rest.len()).min(rest.len())];
+    let body = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(body).ok()?
+    };
+    Some(Answer {
+        status,
+        session,
+        body,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::net::TcpListener;
+
+    #[test]
+    fn escapes_a_query_value() {
+        assert_eq!(percent_encode("a b"), "a%20b");
+        assert_eq!(percent_encode("[\"x\"]"), "%5B%22x%22%5D");
+        assert_eq!(percent_encode("AZ-az_09.~"), "AZ-az_09.~");
+    }
+
+    #[test]
+    fn post_carries_origin_json_and_cookie() {
+        let r = request("POST", "live/console/lock", Some(&json!({})), Some("abc"));
+        assert!(r.starts_with("POST /api/v1/live/console/lock HTTP/1.1\r\n"));
+        assert!(r.contains("\r\nOrigin: http://127.0.0.1:8411\r\n"));
+        assert!(r.contains("\r\nContent-Type: application/json\r\n"));
+        assert!(r.contains("\r\nCookie: alp_console=abc\r\n"));
+        assert!(r.ends_with("\r\n\r\n{}"));
+    }
+
+    #[test]
+    fn get_has_no_body_and_no_origin() {
+        let r = request("GET", "live/state", None, None);
+        assert!(!r.contains("Origin"));
+        assert!(r.ends_with("Connection: close\r\n\r\n"));
+    }
+
+    #[test]
+    fn parses_status_cookie_and_error() {
+        let a = parse(b"HTTP/1.1 200 OK\r\nSet-Cookie: alp_console=xyz; Path=/api/; HttpOnly\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+        assert_eq!(a.status, 200);
+        assert_eq!(a.session.as_deref(), Some("xyz"));
+        let b = parse(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 47\r\n\r\n{\"error\":{\"key\":\"console.locked\",\"message\":\"\"}}").unwrap();
+        assert_eq!(b.status, 403);
+        assert_eq!(b.body["error"]["key"], "console.locked");
+        assert!(parse(b"garbage").is_none());
+    }
+
+    #[test]
+    fn keeps_the_session_and_forgets_it_when_locked() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let answers = [
+                "HTTP/1.1 200 OK\r\nSet-Cookie: alp_console=s1; Path=/api/\r\nContent-Length: 2\r\n\r\n{}",
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 47\r\n\r\n{\"error\":{\"key\":\"console.locked\",\"message\":\"\"}}",
+            ];
+            let mut seen = Vec::new();
+            for a in answers {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                seen.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                s.write_all(a.as_bytes()).unwrap();
+            }
+            seen
+        });
+        let c = Client::new(port);
+        c.post("live/console/signin", &json!({"password": "x"}))
+            .unwrap();
+        let e = c.get("live/wifi/networks").unwrap_err();
+        assert_eq!(e.key, "console.locked");
+        assert!(c.session.lock().unwrap().is_none());
+        let seen = server.join().unwrap();
+        assert!(seen[1].contains("Cookie: alp_console=s1"));
+    }
+
+    #[test]
+    fn no_alpd_is_unreachable() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        assert_eq!(
+            Client::new(port).get("live/state").unwrap_err().key,
+            "api.unreachable"
+        );
+    }
+
+    #[test]
+    fn sweep_api_untested() {
+        // percent_encode: empty string
+        let empty = percent_encode("");
+        assert_eq!(empty, "", "percent_encode on empty string");
+
+        // percent_encode: non‑ASCII character
+        let non_ascii = percent_encode("é");
+        assert_eq!(non_ascii, "%C3%A9", "percent_encode on non‑ASCII");
+
+        // request: POST with body but no cookie
+        let body_val = serde_json::json!({"a": 1});
+        let body_text = body_val.to_string(); // {"a":1}
+        let body_len = body_text.len(); // 7
+        let post_no_cookie = request("POST", "test", Some(&body_val), None);
+        let expected_post_no_cookie = format!(
+            "POST /api/v1/test HTTP/1.1\r\nHost: 127.0.0.1:8411\r\nConnection: close\r\nOrigin: http://127.0.0.1:8411\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body_len, body_text
+        );
+        assert_eq!(
+            post_no_cookie, expected_post_no_cookie,
+            "POST request without cookie"
+        );
+
+        // request: GET with cookie
+        let get_with_cookie = request("GET", "foo", None, Some("xyz"));
+        let expected_get_with_cookie = "GET /api/v1/foo HTTP/1.1\r\nHost: 127.0.0.1:8411\r\nConnection: close\r\nCookie: alp_console=xyz\r\n\r\n";
+        assert_eq!(
+            get_with_cookie, expected_get_with_cookie,
+            "GET request with cookie"
+        );
+
+        // request: GET without cookie
+        let get_no_cookie = request("GET", "bar", None, None);
+        let expected_get_no_cookie =
+            "GET /api/v1/bar HTTP/1.1\r\nHost: 127.0.0.1:8411\r\nConnection: close\r\n\r\n";
+        assert_eq!(
+            get_no_cookie, expected_get_no_cookie,
+            "GET request without cookie"
+        );
+
+        // parse: empty input
+        assert!(parse(b"").is_none(), "parse empty input");
+
+        // parse: header with no body and Content-Length: 0
+        let raw_no_body = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        let Answer {
+            status,
+            session,
+            body,
+        } = parse(raw_no_body).expect("parse non‑empty");
+        assert_eq!(status, 200, "parse status");
+        assert!(session.is_none(), "parse session none");
+        assert!(body.is_null(), "parse body null");
+
+        // parse: header with body but no Content-Length
+        let raw_body = b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}";
+        let Answer {
+            status,
+            session,
+            body,
+        } = parse(raw_body).expect("parse body");
+        assert_eq!(status, 200, "parse body status");
+        assert!(session.is_none(), "parse body session");
+        assert_eq!(body["ok"].as_bool(), Some(true), "parse body content");
+
+        // parse: header with Set-Cookie
+        let raw_session =
+            b"HTTP/1.1 200 OK\r\nSet-Cookie: alp_console=abc123; Path=/; HttpOnly\r\n\r\n{}";
+        let Answer {
+            status,
+            session,
+            body,
+        } = parse(raw_session).expect("parse session");
+        assert_eq!(status, 200, "parse session status");
+        assert_eq!(session, Some("abc123".to_string()), "parse session cookie");
+        assert!(
+            body.as_object().map(|o| o.is_empty()).unwrap_or(false),
+            "parse session body empty"
+        );
+
+        // parse: header with Content-Length but body shorter than length
+        let raw_clen = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{\"a\":1}";
+        assert!(parse(raw_clen).is_none(), "parse content‑length truncation");
+
+        // parse: header with Content-Length 0 but body present
+        let raw_clen_zero = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n{\"a\":1}";
+        let Answer {
+            status,
+            session,
+            body,
+        } = parse(raw_clen_zero).expect("parse clen zero");
+        assert_eq!(status, 200, "parse clen zero status");
+        assert!(session.is_none(), "parse clen zero session");
+        assert!(body.is_null(), "parse clen zero body");
+
+        // parse: malformed header (no double CRLF)
+        assert!(
+            parse(b"HTTP/1.1 200 OK\r\nContent-Type: application/json").is_none(),
+            "parse malformed header"
+        );
+
+        // parse: status line missing code
+        assert!(
+            parse(b"HTTP/1.1 OK\r\n\r\n").is_none(),
+            "parse missing status code"
+        );
+    }
+}

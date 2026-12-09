@@ -692,6 +692,7 @@ mod tests {
             fs_type: fs.into(),
             fs_uuid: "u".into(),
             label: "L".into(),
+            part_label: String::new(),
             size_bytes: 1,
             read_only: false,
         }

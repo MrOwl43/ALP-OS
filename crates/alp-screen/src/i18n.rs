@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The screen's texts: the same `key -> text` files as the web console
+//! (`ui/live/i18n/<lang>.json`), so wording and translations stay in one
+//! place. `{name}` placeholders are filled by [`Texts::fill`].
+
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Where the image installs the console's texts.
+pub const DIR: &str = "/usr/share/alp/ui/live/i18n";
+
+#[derive(Default)]
+pub struct Texts {
+    map: HashMap<String, String>,
+}
+
+impl Texts {
+    /// Parses one language file. Non-text values are ignored.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let obj = v.as_object().ok_or("the texts file is not an object")?;
+        Ok(Texts {
+            map: obj
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect(),
+        })
+    }
+
+    /// The language's file from `dir`, falling back to English.
+    pub fn load(dir: &Path, lang: &str) -> Self {
+        let read = |l: &str| {
+            std::fs::read_to_string(dir.join(format!("{l}.json")))
+                .ok()
+                .and_then(|t| Self::from_json(&t).ok())
+        };
+        let mut texts = read("en").unwrap_or_default();
+        if lang != "en"
+            && let Some(other) = read(lang)
+        {
+            texts.map.extend(other.map);
+        }
+        texts
+    }
+
+    /// The text for `key`; the key itself when it is missing, so a gap is
+    /// visible in testing rather than an empty label.
+    pub fn t(&self, key: &str) -> String {
+        self.map
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_string())
+    }
+
+    /// The text for `key` when it exists.
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.map.get(key).cloned()
+    }
+
+    /// The text for `key`, else the text of `fallback`, so a value alpd
+    /// adds later never shows up as a raw key.
+    pub fn t_or(&self, key: &str, fallback: &str) -> String {
+        self.get(key).unwrap_or_else(|| self.t(fallback))
+    }
+
+    /// Plain words for an alpd error: the catalog's `err.<key>` text, else
+    /// alpd's own sentence, else a text filed under the key itself, else the
+    /// general one. Never a raw key.
+    pub fn err(&self, key: &str, message: &str) -> String {
+        let full = format!("err.{key}");
+        if let Some(t) = self.map.get(&full) {
+            return t.clone();
+        }
+        if !message.is_empty() {
+            return message.to_string();
+        }
+        match self.map.get(key) {
+            Some(t) => t.clone(),
+            None => self.t("err.generic"),
+        }
+    }
+
+    /// The text with `{name}` placeholders replaced.
+    pub fn fill(&self, key: &str, values: &[(&str, &str)]) -> String {
+        let mut s = self.t(key);
+        for (k, v) in values {
+            s = s.replace(&format!("{{{k}}}"), v);
+        }
+        s
+    }
+}
+
+/// Languages written right to left (the layout mirrors for them).
+pub fn is_rtl(lang: &str) -> bool {
+    let base = lang
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "ar" | "he" | "fa" | "ur" | "ps" | "yi" | "dv" | "ckb" | "sd" | "ug"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_to_left_languages() {
+        for l in ["ar", "fa", "ar-EG", "AR_eg", "ckb"] {
+            assert!(is_rtl(l), "{l}");
+        }
+        for l in ["en", "de", "", "arn", "en-US"] {
+            assert!(!is_rtl(l), "{l}");
+        }
+    }
+
+    #[test]
+    fn reads_the_console_texts() {
+        let t = Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        assert_eq!(t.t("lock.msg.ok"), "All good");
+        assert_eq!(t.t("lock.signin"), "Sign in");
+        assert_eq!(t.t("no.such.key"), "no.such.key");
+    }
+
+    #[test]
+    fn errors_never_show_a_raw_key() {
+        let t = Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        assert_eq!(t.err("password.wrong", ""), t.t("err.password.wrong"));
+        assert_eq!(t.err("no.such", "Own words."), "Own words.");
+        assert_eq!(t.err("no.such", ""), t.t("err.generic"));
+        assert_ne!(t.err("api.unreachable", ""), "api.unreachable");
+    }
+
+    #[test]
+    fn fills_placeholders() {
+        let t = Texts::from_json(r#"{"a": "Wait {n} seconds", "x": 1}"#).unwrap();
+        assert_eq!(t.fill("a", &[("n", "30")]), "Wait 30 seconds");
+        assert_eq!(t.t("x"), "x");
+    }
+
+    #[test]
+    fn i18n_fill_and_fallback_edges() {
+        let json = r#"
+        {
+            "hello": "Hello {name}",
+            "greeting": "Hi {name} {name}!",
+            "leftovers": "Missing {foo}",
+            "braces": "Hello {",
+            "err.generic": "oops",
+            "test.key": "exists",
+            "err.test": "error for test"
+        }
+        "#;
+        let texts = Texts::from_json(json).expect("JSON should parse");
+
+        // missing placeholder stays unchanged
+        let missing = texts.fill("leftovers", &[]);
+        assert_eq!(
+            missing, "Missing {foo}",
+            "missing placeholder should remain"
+        );
+
+        // placeholder used twice gets replaced twice
+        let twice = texts.fill("greeting", &[("name", "John")]);
+        assert_eq!(twice, "Hi John John!", "placeholder used twice");
+
+        // an unclosed brace remains untouched
+        let braces = texts.fill("braces", &[]);
+        assert_eq!(braces, "Hello {", "unclosed brace remains");
+
+        // placeholder inside replacement value is not re‑replaced
+        let complex = texts.fill("hello", &[("name", "John {extra}")]);
+        assert_eq!(
+            complex, "Hello John {extra}",
+            "placeholder in replacement not replaced"
+        );
+
+        // t() returns the key when it does not exist
+        let t_missing = texts.t("missing");
+        assert_eq!(t_missing, "missing", "t unknown key returns key");
+
+        // err() prefers the err.<key> entry
+        let err_exists = texts.err("test", "msg");
+        assert_eq!(err_exists, "error for test", "err key takes precedence");
+
+        // err() falls back to the provided message if err.<key> is missing
+        let err_msg = texts.err("notfound", "my message");
+        assert_eq!(err_msg, "my message", "err uses message when provided");
+
+        // err() falls back to the key text if err.<key> and message are missing
+        let err_key_exists = texts.err("test.key", "");
+        assert_eq!(err_key_exists, "exists", "err fallback to key text");
+
+        // err() falls back to err.generic if err.<key>, message and key are missing
+        let err_generic = texts.err("notfound", "");
+        assert_eq!(err_generic, "oops", "err fallback to err.generic");
+    }
+}

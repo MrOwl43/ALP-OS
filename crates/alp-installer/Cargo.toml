@@ -12,5 +12,18 @@ publish.workspace = true
 name = "alp-installer"
 path = "src/main.rs"
 
+[dependencies]
+# Disk discovery (inspect::blockdev) and the pool types (RaidProfile, Protection).
+alp-hw.workspace = true
+# First-boot seed contract types and state paths (alp_core::firstboot, alp_core::state).
+alp-core.workspace = true
+# Reads lsblk's JSON (identities, partitions after repart).
+serde_json.workspace = true
+# Writes the first-boot seed (TOML, contract firstboot-seed.md).
+toml.workspace = true
+# The Confirm page's digest (view::confirm_token); same pinned hash as the
+# pool plan digest in alp-hw.
+sha3.workspace = true
+
 [lints]
 workspace = true

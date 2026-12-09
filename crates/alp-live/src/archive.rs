@@ -180,6 +180,9 @@ const TEST_FILE: &str = ".alp-disk-test";
 /// Smallest room for an archive (owner, 2026-10-20): a disk needs this
 /// much free space after the margin.
 pub const MIN_BYTES: u64 = 1 << 30;
+/// A disk or partition must be bigger than this to hold the archive
+/// (owner, 2026-11-29: "any disk above 2 GB"; the screen warns under 8 GB).
+pub const MIN_PART_BYTES: u64 = 2_000_000_000;
 /// Safety margin left free on an external backup disk: 1 GiB or 5 % of
 /// the free space, whichever is smaller (owner field test 2026-10-20: the
 /// former 20 GB "for Windows" refused every USB stick; OS disks are never
@@ -213,6 +216,9 @@ pub struct Part {
     pub fs_type: String,
     pub fs_uuid: String,
     pub label: String,
+    /// GPT partition name (`alp-data` on an installed ALPArchive's archive
+    /// disk); empty without one.
+    pub part_label: String,
     pub size_bytes: u64,
     /// The disk itself is write-protected (switch or device), found before
     /// ALP-OS made it read-only.
@@ -337,6 +343,27 @@ fn os_disk() -> Refusal {
     Refusal::new(CODE_OS, OS_DISK)
 }
 
+/// What the installed system does with a USB disk offered for backup
+/// (owner's 0.2.7 note 2, 2026-11-24; the installed system only, Live
+/// keeps accepting exFAT, NTFS and ext4 as [`refusal`] says).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledBackupDisk {
+    /// Use it as it is: exFAT, or an ext4 volume that holds no files.
+    UseAsIs,
+    /// The only choice offered: format it as exFAT (with the slide, when it
+    /// holds files). NTFS is never offered or used.
+    FormatExfat,
+}
+
+/// [`InstalledBackupDisk`] for a volume of `fs_type`; `empty` = it holds
+/// no files (an ext4 volume's `lost+found` does not count).
+pub fn installed_backup_disk(fs_type: &str, empty: bool) -> InstalledBackupDisk {
+    match (fs_type, empty) {
+        ("exfat", _) | ("ext4", true) => InstalledBackupDisk::UseAsIs,
+        _ => InstalledBackupDisk::FormatExfat,
+    }
+}
+
 /// Why a partition (or a whole disk without partitions) cannot hold the
 /// archive; `None` = usable. Without a probe only what udev shows is
 /// checked.
@@ -376,6 +403,12 @@ pub fn refusal(p: &Part, probe: Option<&Probe>) -> Option<Refusal> {
                 ),
             ));
         }
+    }
+    if p.size_bytes <= MIN_PART_BYTES {
+        return Some(Refusal::new(
+            CODE_SPACE,
+            "This disk is too small for an archive (2 GB or less). Use a bigger disk.",
+        ));
     }
     if p.read_only {
         return Some(Refusal::new(
@@ -500,7 +533,7 @@ pub fn partitions() -> Vec<Part> {
     }
     // One rule for every caller (ADR 0022): only a USB disk that is not
     // the stick is external; virtual devices are never listed.
-    for (d, class) in crate::disks::classes(&r.disks) {
+    for (d, class) in crate::disks::classes_in(&r) {
         if class == crate::disks::Class::Stick {
             continue;
         }
@@ -547,6 +580,11 @@ pub fn partitions() -> Vec<Part> {
                 fs_type: udev(&devno, "ID_FS_TYPE"),
                 fs_uuid,
                 label: udev(&devno, "ID_FS_LABEL"),
+                part_label: if whole {
+                    String::new()
+                } else {
+                    udev(&devno, "ID_PART_ENTRY_NAME")
+                },
                 size_bytes: read(&node.join("size")).parse::<u64>().unwrap_or(0) * 512,
                 read_only,
                 name,
@@ -592,6 +630,12 @@ pub fn mount_options(fs_type: &str, rw: bool) -> String {
 
 fn mount(p: &Part, at: &str, rw: bool) -> Result<(), String> {
     fs::create_dir_all(at).map_err(|e| e.to_string())?;
+    if at.starts_with(PROBE_MNT) {
+        // /run/alp is passable for the immich user and nginx; a disk looked
+        // at read-only (default modes) must stay root's alone.
+        fs::set_permissions(PROBE_MNT, fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("{PROBE_MNT}: {e}"))?;
+    }
     let opts = mount_options(&p.fs_type, rw);
     run(
         "mount",
@@ -629,9 +673,9 @@ fn dev_of(path: &str) -> Option<String> {
 /// its kernel name.
 fn state_partition() -> Result<String, String> {
     let r = inspect::inspect(&inspect::Roots::system());
-    r.disks
-        .iter()
-        .filter(|d| d.is_system_disk)
+    // The installed disk in the setup v3 helper (crate::target, ADR 0034).
+    crate::target::system_disk(&r.disks)
+        .into_iter()
         .flat_map(|d| &d.partitions)
         .find(|p| p.label == STATE_LABEL && !p.name.is_empty())
         .map(|p| p.name.clone())
@@ -1778,6 +1822,9 @@ fn find_recovery_key(out: &str) -> Option<String> {
 /// Has the open archive a recovery code? New archives: `recovery.conf` is
 /// there; old ones: the LUKS2 token `systemd-recovery`.
 pub fn has_recovery() -> bool {
+    if crate::pool::record().is_some() {
+        return crate::pool::recovery_has();
+    }
     match record().map(|r| r.format) {
         Some(Format::Gocryptfs) => Path::new(HOST_MNT).join(DIR).join(RECOVERY_CONF).is_file(),
         Some(Format::Plain) => false,
@@ -2251,6 +2298,9 @@ fn opens(conf: &Path, cipherdir: &Path, secret: &str) -> Result<bool, String> {
 /// of `recovery.conf` in /run is re-wrapped with them and thrown away;
 /// nothing on the disk changes. `Ok(false)`: wrong words.
 pub fn check_recovery(secret: &str) -> Result<bool, String> {
+    if crate::pool::record().is_some() {
+        return crate::pool::recovery_check(secret);
+    }
     let rec = record().ok_or(crate::recovery::NOT_OPEN)?;
     if !is_open() {
         return Err(crate::recovery::NOT_OPEN.into());
@@ -2452,6 +2502,9 @@ fn recover_vault_with(
     let pw = new_password()?;
     let recovered = dir.join("gocryptfs.conf.recovered");
     crate::vault::copy_rewrapped(&rconf, &recovered, &data, secret, &pw).map_err(|e| match e {
+        crate::vault::Error::WrongPassword if conf_name == PASSWORD_CONF => {
+            PASSWORD_WRONG.to_string()
+        }
         crate::vault::Error::WrongPassword => RECOVERY_WRONG.to_string(),
         e => e.to_string(),
     })?;
@@ -2490,6 +2543,9 @@ pub const PLAIN_ON_ENCRYPTED: &str = "This backup disk holds an unencrypted arch
 pub const ENCRYPTED_ON_PLAIN: &str = "This backup disk holds an encrypted archive, and this stick was set up without encryption. Start over with encryption to reopen it.";
 pub const PASSWORD_NONE: &str = "This archive cannot be opened with a password (it was made with strong protection or before this version). Use its recovery code.";
 pub const RECOVERY_WRONG: &str = "This recovery key does not open this archive.";
+/// The ALP password typed to reopen an archive (level 3) is not the one the
+/// archive knows.
+pub const PASSWORD_WRONG: &str = "This password does not open this archive. It needs the ALP password that was last used with it on the stick that made it; if that is not known, use the archive's recovery code.";
 /// The 64-letter key typed for a new archive, words for an old one, or a
 /// new archive without a recovery code (also `recovery.wrong`).
 pub const RECOVERY_NEEDS_WORDS: &str =
@@ -2502,6 +2558,10 @@ pub const RECOVERY_NONE: &str =
 /// index is open: the archive's key is inside it (ADR 0011). A disk that
 /// was not removed safely is repaired first (ADR 0014).
 pub fn open() -> Result<(), String> {
+    // The installed system's pool (its own record; ADR 0028).
+    if crate::pool::record().is_some() {
+        return crate::pool::open().map(drop);
+    }
     let rec = record().ok_or("no archive set up yet")?;
     if is_open() {
         return Ok(());
@@ -2630,6 +2690,9 @@ fn open_on(p: &Part, rec: &Record) -> Result<(), String> {
 /// Stops at the first step that fails and reports it (review S10): a disk
 /// is never made read-only under a filesystem that is still mounted.
 pub fn close() -> Result<(), String> {
+    if crate::pool::record().is_some() {
+        return crate::pool::close();
+    }
     release()?;
     if is_mounted(HOST_MNT) {
         run("umount", &[HOST_MNT])?;
@@ -2740,6 +2803,9 @@ pub fn record() -> Option<Record> {
 }
 
 pub fn status() -> Status {
+    if crate::pool::record().is_some() {
+        return pool_status();
+    }
     let Some(rec) = record() else {
         return Status::None;
     };
@@ -2757,6 +2823,32 @@ pub fn status() -> Status {
             place: partitions()
                 .into_iter()
                 .find(|p| p.partuuid == rec.partuuid),
+            size_bytes: size,
+            free_bytes: free,
+        };
+    }
+    let why = read(Path::new(OPEN_ERROR));
+    Status::Missing(if why.is_empty() {
+        "The archive is not open yet.".into()
+    } else {
+        format!("The archive could not be opened: {why}.")
+    })
+}
+
+/// [`status`] of the installed system's pool: no place to name (its
+/// disks are the installed ones).
+fn pool_status() -> Status {
+    if is_open() {
+        let (size, free) = run("df", &["-B1", "--output=size,avail", FILES_MNT])
+            .ok()
+            .and_then(|s| {
+                let l = s.lines().last()?.to_string();
+                let mut it = l.split_whitespace().map(|v| v.parse::<u64>().unwrap_or(0));
+                Some((it.next()?, it.next()?))
+            })
+            .unwrap_or((0, 0));
+        return Status::Open {
+            place: None,
             size_bytes: size,
             free_bytes: free,
         };
@@ -3001,6 +3093,14 @@ fn repair_marker(p: &Part) -> std::path::PathBuf {
 /// an unknown or unusable format, an unreadable or unrepairable volume.
 const PREPARABLE: [&str; 4] = [CODE_FAT32, CODE_FORMAT, CODE_UNREADABLE, CODE_REPAIR];
 
+/// A member of an installed ALPArchive's pool (partition `alp-data`, or
+/// LUKS2 or Btrfs labelled `alp-pool`): an archive that opens again on an
+/// installed system, never erased by "Prepare this disk" (review of the
+/// unencrypted pool, ADR 0029).
+pub fn pool_member(p: &Part) -> bool {
+    p.part_label == "alp-data" || p.label == alp_storage::pool::LABEL
+}
+
 /// May this disk be erased and formatted as exFAT ("Prepare this disk",
 /// ADR 0014)? `entries`: every candidate of one disk. Only an external disk
 /// (never the stick: it is never a candidate), not write-protected, with no
@@ -3011,6 +3111,7 @@ pub fn preparable(entries: &[&(Part, Result<Probe, Refusal>)]) -> bool {
         && entries.iter().all(|(p, v)| {
             p.external
                 && !p.read_only
+                && !pool_member(p)
                 && !OS_TYPES.contains(&p.type_uuid.as_str())
                 && matches!(v, Err(r) if PREPARABLE.contains(&r.code))
         })
@@ -3059,7 +3160,7 @@ pub fn prepare_decision(
     }
     if !preparable(entries) {
         return Err(PrepareRefusal::Refused(
-            "This disk cannot be prepared here: only an external disk with nothing usable on it (no operating system, no ALPArchive folder, not write-protected) can be erased.".into(),
+            "This disk cannot be prepared here: only an external disk with nothing usable on it (no operating system, no ALPArchive folder or archive disk, not write-protected) can be erased.".into(),
         ));
     }
     Ok(())
@@ -3340,7 +3441,9 @@ pub fn cli(args: &[&str]) -> i32 {
         }
         ["close"] => close(),
         ["state-mount"] => state_mount(),
-        _ => Err("usage: alpctl live archive candidates | create <PARTUUID> | open | close | state-mount".into()),
+        // Installed system: make the pool from the first-boot seed.
+        ["create-pool"] => crate::pool::create(&mut |m| println!("{m}")).map_err(|e| e.to_string()),
+        _ => Err("usage: alpctl live archive candidates | create <PARTUUID> | create-pool | open | close | state-mount".into()),
     };
     match res {
         Ok(()) => 0,
@@ -3473,6 +3576,20 @@ mod tests {
             allowed_on("sdc sdc-4", "sdc", "sdc-4").as_deref(),
             Some("sdc")
         );
+        // The id now matches, but the allowance names another disk.
+        assert_eq!(allowed_on("sdb1 sdb-17", "sdc", "sdb-17"), None);
+        // Kernel names are lower case only.
+        assert_eq!(parse_allowance("SDB1 sdb-17"), None);
+        assert_eq!(parse_allowance("sdb1 SDB-17"), None);
+    }
+
+    #[test]
+    fn disk_ids_are_a_kernel_name_and_a_sequence_number() {
+        assert_eq!(disk_of_id("sdb-17"), Some("sdb"));
+        assert_eq!(disk_of_id("nvme0n1-3"), Some("nvme0n1"));
+        assert_eq!(disk_of_id("-17"), None);
+        assert_eq!(disk_of_id("sdb-"), None);
+        assert_eq!(disk_of_id("sdb-1a"), None);
     }
 
     #[test]
@@ -3498,6 +3615,7 @@ mod tests {
             fs_type: fs_type.into(),
             fs_uuid: "f".into(),
             label: "Backup".into(),
+            part_label: String::new(),
             size_bytes: 500_000_000_000,
             read_only: false,
         }
@@ -3562,6 +3680,12 @@ mod tests {
         assert_eq!(refusal(&part("exfat"), Some(&free(15_000_000_000))), None);
         assert_eq!(refusal(&part("ntfs"), Some(&free(7_500_000_000))), None);
         assert_eq!(refusal(&part("exfat"), Some(&free(min_free()))), None);
+        // Owner 2026-11-29: above 2 GB is allowed, 2 GB or less never.
+        let mut tiny = part("exfat");
+        tiny.size_bytes = 2_000_000_000;
+        assert_eq!(code(&tiny, None), Some(CODE_SPACE));
+        tiny.size_bytes = 2_100_000_000;
+        assert_eq!(refusal(&tiny, Some(&free(min_free()))), None);
         let tight = refusal(&part("ext4"), Some(&free(MIN_BYTES))).unwrap();
         assert_eq!(tight.code, CODE_SPACE);
         // The numbers are in the sentence: free now, needed.
@@ -4007,6 +4131,15 @@ mod tests {
         assert!(!preparable(&[]));
         // The repair that did not work makes a volume preparable.
         assert!(preparable(&[&entry("sdb1", "exfat", no(CODE_REPAIR))]));
+        // An installed ALPArchive's archive disk (encrypted or not):
+        // never erased here, whatever its contents read as.
+        let mut member = unknown.clone();
+        member.0.part_label = "alp-data".into();
+        assert!(!preparable(&[&member]));
+        let mut plain_pool = unknown.clone();
+        plain_pool.0.fs_type = "btrfs".into();
+        plain_pool.0.label = "alp-pool".into();
+        assert!(!preparable(&[&plain_pool]));
     }
 
     #[test]
@@ -4069,6 +4202,17 @@ mod tests {
         assert_eq!(args[6], "gpt");
         assert_eq!(script, "type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n");
         assert_eq!(sfdisk_plan("/dev/sdb", MBR_MAX).0[6], "dos");
+    }
+
+    #[test]
+    fn ext4_prepare_uses_linux_partition_types() {
+        let (args, script) = sfdisk_plan_for("/dev/sdb", MBR_MAX, true);
+        assert_eq!(args[6], "dos");
+        assert_eq!(script, "type=83\n");
+        let (args, script) = sfdisk_plan_for("/dev/sdb", MBR_MAX + 1, true);
+        assert_eq!(args[6], "gpt");
+        assert_eq!(script, "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n");
+        assert_eq!(args[..6], sfdisk_plan("/dev/sdb", MBR_MAX + 1).0[..6]);
     }
 
     #[test]
@@ -4180,5 +4324,46 @@ mod tests {
             Record::from_toml("partuuid = 'p'\nfs_uuid = 'f'\nformat = 'other'\narchive_id = 'x'"),
             None
         );
+    }
+
+    #[test]
+    fn installed_backup_disks_are_exfat_or_empty_ext4() {
+        use InstalledBackupDisk::{FormatExfat, UseAsIs};
+        assert_eq!(installed_backup_disk("exfat", false), UseAsIs);
+        assert_eq!(installed_backup_disk("ext4", true), UseAsIs);
+        assert_eq!(installed_backup_disk("ext4", false), FormatExfat);
+        assert_eq!(installed_backup_disk("ntfs", true), FormatExfat);
+        assert_eq!(installed_backup_disk("ntfs", false), FormatExfat);
+        assert_eq!(installed_backup_disk("", true), FormatExfat);
+        assert_eq!(installed_backup_disk("vfat", true), FormatExfat);
+    }
+
+    #[test]
+    fn refusal_without_a_probe_by_type_and_format() {
+        // An exFAT USB disk once did not show up: (type, format, refusal code).
+        const BASIC: &str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+        let mut rows = vec![
+            (BASIC, "exfat", None),
+            ("0x7", "exfat", None),
+            (BASIC, "ext4", None),
+            (BASIC, "ntfs", None),
+            (BASIC, "vfat", Some(CODE_FAT32)),
+            (BASIC, "BitLocker", Some(CODE_BITLOCKER)),
+        ];
+        let system = [
+            "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", // EFI System
+            "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", // Microsoft reserved
+            "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", // Windows recovery
+        ];
+        assert_eq!(system, SPECIAL_TYPES);
+        for ty in system {
+            rows.push((ty, "vfat", Some(CODE_OS)));
+            rows.push((ty, "exfat", Some(CODE_OS)));
+        }
+        for (ty, fs, code) in rows {
+            let mut p = part(fs);
+            p.type_uuid = ty.into();
+            assert_eq!(refusal(&p, None).map(|r| r.code), code, "{ty} {fs}");
+        }
     }
 }

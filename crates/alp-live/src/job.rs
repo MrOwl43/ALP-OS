@@ -560,4 +560,103 @@ mod tests {
             End::Failed { code, .. } if code == crate::archive::CODE_STALLED
         ));
     }
+
+    #[test]
+    fn progress_and_meter_edges() {
+        // Update::seconds_left edge cases
+        let u = Update {
+            done_bytes: Some(0),
+            total_bytes: Some(100),
+            bytes_per_second: Some(10),
+            ..Update::step("s", "m", 0)
+        };
+        assert!(u.seconds_left() == Some(10), "nothing done");
+
+        let u = Update {
+            done_bytes: Some(50),
+            total_bytes: Some(100),
+            bytes_per_second: Some(10),
+            ..Update::step("s", "m", 0)
+        };
+        assert!(u.seconds_left() == Some(5), "half done");
+
+        let u = Update {
+            done_bytes: Some(100),
+            total_bytes: Some(100),
+            bytes_per_second: Some(10),
+            ..Update::step("s", "m", 0)
+        };
+        assert!(u.seconds_left() == Some(0), "all done");
+
+        let u = Update {
+            done_bytes: Some(150),
+            total_bytes: Some(100),
+            bytes_per_second: Some(10),
+            ..Update::step("s", "m", 0)
+        };
+        assert_eq!(u.seconds_left(), Some(0), "done above total");
+
+        let u = Update {
+            done_bytes: Some(0),
+            total_bytes: Some(101),
+            bytes_per_second: Some(10),
+            ..Update::step("s", "m", 0)
+        };
+        assert_eq!(u.seconds_left(), Some(11), "round up");
+
+        let u = Update {
+            done_bytes: Some(0),
+            total_bytes: Some(100),
+            bytes_per_second: Some(0),
+            ..Update::step("s", "m", 0)
+        };
+        assert_eq!(u.seconds_left(), None, "speed zero");
+
+        let u = Update {
+            done_bytes: None,
+            total_bytes: Some(100),
+            bytes_per_second: Some(10),
+            ..Update::step("s", "m", 0)
+        };
+        assert_eq!(u.seconds_left(), None, "missing done");
+
+        // Meter edge cases
+        let mut m = Meter::new(std::time::Duration::from_secs(5));
+        assert_eq!(m.speed(), None, "empty");
+
+        m.add(std::time::Duration::from_secs(0), 0);
+        assert_eq!(m.speed(), None, "one sample");
+
+        m.add(std::time::Duration::from_millis(100), 0);
+        assert_eq!(m.speed(), None, "two close samples");
+
+        let mut m = Meter::new(std::time::Duration::from_secs(5));
+        m.add(std::time::Duration::from_secs(0), 0);
+        m.add(std::time::Duration::from_secs(2), 2000);
+        assert_eq!(m.speed(), Some(1000), "two samples, 2s");
+
+        let mut m = Meter::new(std::time::Duration::from_secs(5));
+        m.add(std::time::Duration::from_secs(0), 1000);
+        m.add(std::time::Duration::from_secs(2), 500);
+        assert_eq!(m.speed(), Some(0), "bytes decreasing");
+
+        let mut m = Meter::new(std::time::Duration::from_secs(5));
+        m.add(std::time::Duration::from_secs(0), 0);
+        m.add(std::time::Duration::from_secs(1), 0);
+        m.add(std::time::Duration::from_secs(7), 6000);
+        m.add(std::time::Duration::from_secs(8), 7000);
+        assert_eq!(m.speed(), Some(1000), "window dropping old");
+
+        // End::failed
+        let e = End::failed("ALP-STO-111", "reserving", String::from("disk full"));
+        assert!(
+            e == End::Failed {
+                code: "ALP-STO-111",
+                step: "reserving",
+                message: "disk full".into()
+            },
+            "failed construct"
+        );
+        assert!(!matches!(e, End::Cancelled), "not cancelled");
+    }
 }

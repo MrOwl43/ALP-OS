@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The gallery view: the photo service's web pages in a locked embedded
+//! viewer (ADR 0028 #5), the native twin of the web console's gallery frame.
+//! It runs in the web window process (`alp-screen --web gallery`,
+//! webproc.rs), never in the main screen: a WebKit fault ends only that
+//! window (field report 0.2.86).
+//!
+//! - Only the gallery proxy's own origin is ever loaded
+//!   (`model::gallery::allowed`); every other navigation, every new window
+//!   and every download is refused.
+//! - The view has no credential of the photo service. It carries only the
+//!   console session cookie, in a throwaway (ephemeral) web session made
+//!   for this window; nginx asks alpd with that cookie whether the console
+//!   is signed in (`gallery/gate`) and adds the family key itself. Locking
+//!   the console closes the window at once (the main screen stops it).
+//! - One view per window: trying again loads the page again in the same
+//!   view, it never makes a second one.
+//! - No developer tools, no context menu.
+
+use alp_screen::i18n::Texts;
+use alp_screen::model::gallery;
+use gtk4::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use crate::style::{self, Tone};
+use webkit6::prelude::*;
+use webkit6::{PolicyDecisionType, WebView};
+
+/// The console session cookie (alpd `COOKIE`), scoped like alpd's.
+const COOKIE: &str = "alp_console";
+
+/// Seconds between automatic tries while the photo service is starting.
+const RETRY_SECS: u32 = 5;
+
+/// What the fail page needs inside the web view's callbacks.
+#[derive(Clone)]
+struct Fail {
+    holder: gtk4::Box,
+    fail: gtk4::Box,
+    line: gtk4::Label,
+    title: gtk4::Label,
+    spin: gtk4::Spinner,
+    retry: gtk4::Button,
+    texts: Rc<Texts>,
+    opening: Rc<Cell<u64>>,
+}
+
+pub struct GalleryUi {
+    pub page: gtk4::Box,
+    holder: gtk4::Box,
+    view: RefCell<Option<WebView>>,
+    /// Our own page when the gallery does not answer (never WebKit's
+    /// "Could not connect" page): what is wrong and a way to try again.
+    fail: gtk4::Box,
+    fail_line: gtk4::Label,
+    fail_title: gtk4::Label,
+    spin: gtk4::Spinner,
+    retry: gtk4::Button,
+    texts: Rc<Texts>,
+    /// The address, once the view was opened.
+    last: RefCell<Option<String>>,
+    /// Changes on every try: a pending automatic try from an older one
+    /// does nothing.
+    opening: Rc<Cell<u64>>,
+    /// Draw without the graphics chip (after a crash).
+    safe: bool,
+}
+
+impl GalleryUi {
+    /// The way back is the top bar's Home button (main.rs).
+    pub fn new(texts: &Rc<Texts>, safe: bool) -> Rc<Self> {
+        let page = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
+        let holder = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let fail_line = style::text(&texts.t("gallery.fail.slow"), &["lead"], true);
+        let retry = style::button(
+            "view-refresh-symbolic",
+            &texts.t("gallery.retry"),
+            &["pill", "suggested-action"],
+        );
+        retry.set_halign(gtk4::Align::Center);
+        let fail_title = style::text(&texts.t("gallery.fail.title"), &["title-1"], true);
+        let spin = gtk4::Spinner::builder()
+            .spinning(true)
+            .visible(false)
+            .halign(gtk4::Align::Center)
+            .build();
+        let fail = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .vexpand(true)
+            .visible(false)
+            .build();
+        fail.append(&style::scroll(&style::panel(
+            &[
+                style::hero("image-x-generic-symbolic", Tone::Blue).upcast_ref(),
+                fail_title.upcast_ref(),
+                fail_line.upcast_ref(),
+                spin.upcast_ref(),
+                retry.upcast_ref(),
+            ],
+            560,
+        )));
+        page.append(&holder);
+        page.append(&fail);
+        let ui = Rc::new(GalleryUi {
+            page,
+            holder,
+            view: RefCell::new(None),
+            fail,
+            fail_line,
+            fail_title,
+            spin,
+            retry: retry.clone(),
+            texts: texts.clone(),
+            last: RefCell::new(None),
+            opening: Rc::new(Cell::new(0)),
+            safe,
+        });
+        let u = Rc::downgrade(&ui);
+        retry.connect_clicked(move |_| {
+            if let Some(u) = u.upgrade() {
+                u.again();
+            }
+        });
+        ui
+    }
+
+    /// Loads the page again in the same view.
+    fn again(&self) {
+        self.opening.set(self.opening.get().wrapping_add(1));
+        let (view, url) = (self.view.borrow().clone(), self.last.borrow().clone());
+        if let (Some(v), Some(u)) = (view, url) {
+            self.fail.set_visible(false);
+            self.holder.set_visible(true);
+            v.load_uri(&u);
+        }
+    }
+
+    /// Shows our own page instead of the web view. When `again` is set
+    /// (the service is starting or slow, not refused) it tries again by
+    /// itself after a few seconds, as long as nothing else happened.
+    fn show_fail(f: &Fail, key: &str, again: bool) {
+        f.line.set_label(&f.texts.t(key));
+        f.title.set_label(&f.texts.t(if again {
+            "gallery.wait.title"
+        } else if key == "gallery.stopped" {
+            "gallery.stopped.title"
+        } else {
+            "gallery.fail.title"
+        }));
+        f.spin.set_visible(again);
+        f.holder.set_visible(false);
+        f.fail.set_visible(true);
+        if !again {
+            return;
+        }
+        let (opening, at, retry, fail) = (
+            f.opening.clone(),
+            f.opening.get(),
+            f.retry.clone(),
+            f.fail.clone(),
+        );
+        gtk4::glib::timeout_add_seconds_local_once(RETRY_SECS, move || {
+            if opening.get() == at && fail.is_visible() && fail.is_mapped() {
+                retry.emit_clicked();
+            }
+        });
+    }
+
+    /// Opens `url` (already checked) with the console session `token`.
+    /// Once per window.
+    pub fn open(&self, url: &str, token: Option<&str>) {
+        if self.view.borrow().is_some() || !gallery::allowed(url) {
+            return;
+        }
+        *self.last.borrow_mut() = Some(url.to_string());
+        self.fail.set_visible(false);
+        self.holder.set_visible(true);
+        // No session with "No password" (protection none): alpd's gate
+        // lets the gallery in without one, so the page loads without the
+        // cookie (0.2.85 field report: Photos stayed blank).
+        let (view, session) = crate::webproc::locked_view(self.safe);
+        let f = Fail {
+            holder: self.holder.clone(),
+            fail: self.fail.clone(),
+            line: self.fail_line.clone(),
+            title: self.fail_title.clone(),
+            spin: self.spin.clone(),
+            retry: self.retry.clone(),
+            texts: self.texts.clone(),
+            opening: self.opening.clone(),
+        };
+        {
+            let f = f.clone();
+            view.connect_load_failed(move |_, _, _, e| {
+                // Cancelled, or our own refusal of an error page in
+                // decide_policy (which already chose what to show: a 401
+                // must not turn into endless automatic tries).
+                if e.matches(webkit6::NetworkError::Cancelled)
+                    || e.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange)
+                {
+                    return false;
+                }
+                Self::show_fail(&f, "gallery.wait.slow", true);
+                true
+            });
+        }
+        {
+            // The web process ended (a crash, or out of memory): our page
+            // with Try again, never a blank or frozen view.
+            let f = f.clone();
+            view.connect_web_process_terminated(move |_, why| {
+                eprintln!("alp-screen --web gallery: the web process ended ({why:?})");
+                Self::show_fail(&f, "gallery.stopped", false);
+            });
+        }
+        view.connect_decide_policy(move |_, decision, kind| {
+            let uri = match kind {
+                PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
+                    decision
+                        .downcast_ref::<webkit6::NavigationPolicyDecision>()
+                        .and_then(|d| d.navigation_action())
+                        .and_then(|a| a.request())
+                        .and_then(|r| r.uri())
+                        .map(|u| u.to_string())
+                }
+                // A response is shown, never saved (downloads refused).
+                PolicyDecisionType::Response => {
+                    let d = decision.downcast_ref::<webkit6::ResponsePolicyDecision>();
+                    let shown = d.is_some_and(|d| d.is_mime_type_supported());
+                    // The page itself answered with an error (the photo
+                    // service starting: 502; signed out: 401): our page.
+                    let status = d
+                        .filter(|d| d.is_main_frame_main_resource())
+                        .and_then(|d| d.response())
+                        .map_or(200, |r| r.status_code());
+                    if status >= 400 {
+                        let key = match status {
+                            401 | 403 => "gallery.fail.blocked",
+                            502..=504 => "gallery.wait.starting",
+                            _ => "gallery.wait.slow",
+                        };
+                        Self::show_fail(&f, key, !matches!(status, 401 | 403));
+                        decision.ignore();
+                        return true;
+                    }
+                    if !shown {
+                        decision.ignore();
+                        return true;
+                    }
+                    return false;
+                }
+                _ => None,
+            };
+            let ok = kind == PolicyDecisionType::NavigationAction
+                && uri.as_deref().is_some_and(gallery::allowed);
+            if ok {
+                decision.use_();
+            } else {
+                decision.ignore();
+            }
+            true
+        });
+        let host = gallery::ORIGIN.trim_start_matches("http://");
+        let domain = host.split(':').next().unwrap_or("127.0.0.1");
+        match (token, session.cookie_manager()) {
+            (Some(token), Some(cm)) => {
+                let mut cookie = webkit6::soup::Cookie::new(COOKIE, token, domain, "/api/", -1);
+                cookie.set_http_only(true);
+                let (v, u) = (view.clone(), url.to_string());
+                cm.add_cookie(&cookie, None::<&gtk4::gio::Cancellable>, move |r| {
+                    if r.is_ok() {
+                        v.load_uri(&u);
+                    }
+                });
+            }
+            (Some(_), None) => return,
+            (None, _) => view.load_uri(url),
+        }
+        self.holder.append(&view);
+        *self.view.borrow_mut() = Some(view);
+    }
+}

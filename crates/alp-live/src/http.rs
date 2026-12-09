@@ -144,4 +144,82 @@ mod tests {
         assert_eq!(r.json().unwrap()["a"], 1);
         assert!(parse(b"garbage").is_none());
     }
+
+    #[test]
+    fn http_request_parsing_edges() {
+        let to_raw = |s: &str| s.as_bytes().to_vec();
+
+        // 1. Empty request.
+        assert!(!super::parse(&[]).is_some(), "empty request");
+
+        // 2. Header without a colon.
+        let raw = to_raw("HTTP/1.1 200 OK\r\nFoo\r\n\r\n");
+        assert!(!super::parse(&raw).is_some(), "header without colon");
+
+        // 3. Body shorter than Content-Length.
+        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n123");
+        assert!(
+            !super::parse(&raw).is_some(),
+            "body shorter than Content-Length"
+        );
+
+        // 4. Body longer than Content-Length (current code accepts it).
+        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n1234567");
+        assert!(
+            super::parse(&raw).is_some(),
+            "body longer than Content-Length"
+        );
+
+        // 5. Duplicate Content-Length; last one wins.
+        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 3\r\n\r\n123");
+        let resp = super::parse(&raw).expect("duplicate Content-Length");
+        assert!(
+            resp.body == b"123",
+            "duplicate Content-Length: expected body length 3"
+        );
+
+        // 6. Negative Content-Length (currently accepted, body empty).
+        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n");
+        assert!(
+            super::parse(&raw).is_some(),
+            "negative Content-Length: should be accepted"
+        );
+
+        // 7. Huge Content-Length that cannot parse to usize (currently accepted).
+        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999999\r\n\r\n");
+        assert!(
+            super::parse(&raw).is_some(),
+            "huge Content-Length: should be accepted"
+        );
+
+        // 8. No Content-Length but body present; body is all rest.
+        let raw = to_raw("HTTP/1.1 200 OK\r\n\r\nhello");
+        let resp = super::parse(&raw).expect("no Content-Length");
+        assert!(
+            resp.body == b"hello",
+            "no Content-Length: body should be all rest"
+        );
+
+        // 9. No Content-Length and no body.
+        let raw = to_raw("HTTP/1.1 200 OK\r\n\r\n");
+        let resp = super::parse(&raw).expect("no body");
+        assert!(resp.body.is_empty(), "no body: body should be empty");
+
+        // 10. Content-Length zero.
+        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let resp = super::parse(&raw).expect("Content-Length zero");
+        assert!(
+            resp.body.is_empty(),
+            "Content-Length zero: body should be empty"
+        );
+
+        // 11. Header with leading/trailing spaces.
+        let raw = to_raw("HTTP/1.1 200 OK\r\n  Foo  :   bar  \r\n\r\n");
+        let resp = super::parse(&raw).expect("header spacing");
+        assert!(
+            resp.headers
+                .contains(&(String::from("foo"), String::from("bar"))),
+            "header spacing: key and value should be trimmed and lowercased"
+        );
+    }
 }

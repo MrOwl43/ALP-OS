@@ -965,6 +965,51 @@ Errors: `400 media.path`, `404 media.not_found` (unplugged, or ejected), `409
 media.not_open`, `409 media.busy`, `413 media.too_large`, `422 media.refused`
 (message says why), `422 media.type`, `500 media.failed`, `500 media.unreadable`.
 
+### `POST /api/v1/live/archive/create-pool` → 202 `{ "job": Job }`
+
+Installed system only (ADR 0028, `docs/plans/0.2.8-first-start.md`). No
+body: the installer's first-boot seed names the disks. Needs the index open
+(the password was chosen). Runs the `archive.create` job: checks the disks
+against the seed, makes the encrypted pool, opens it. `409 archive.busy`
+while a job runs; `400 archive.no_pool_plan` when there is no seed (state
+`pool` is not `"waiting"`). A failed job carries `ALP-INST-005` (the disks
+changed since installation) or `ALP-STO-008`; a retry resumes.
+ADR 0029: the pool is made without LUKS when the level is `none` or
+`console`; when the level cannot be read for sure the job fails with
+`ALP-STO-008` before any disk is touched. On the ALP-OS stick without
+encryption it answers `400 archive.pool_needs_encryption` (the plain folder
+is the archive there), unless the seed opens an unencrypted archive again;
+`400 archive.not_ready` while the hardware check has not said whether this
+is the stick. A seed to open an old archive whose disks are not all
+readable yet keeps `pool` at `"waiting"` (the job then fails, retryable);
+`"reopen"` only once every disk was read and the archive is encrypted.
+
+State gains `"pool": "none" | "waiting" | "reopen" | "made"`: `waiting` means setup
+skips the "where" step and calls this instead.
+
+With a pool, `archive` gains `missing_disks`: the screen names (from the
+installer's disk list, else "disk N of M") of the pool's disks not
+connected now. An open pool with missing disks is read-only and carries
+`error` `archive.disk_missing` (`ALP-STO-001`, level `now`), so the home
+screen names the disk; a pool that could not open says which disks to
+connect in its `archive.missing` message. Additive.
+
+### `POST /api/v1/live/archive/reopen-pool` → 202 `{ "job": Job }`
+
+Installed system only (`docs/plans/0.2.8-reopen-archive.md`). Body
+`{"words": "<15 words>", "passphrase"?: "<serious-encryption passphrase>"}`.
+State `pool` is `"reopen"` while the installer's seed asks to open an old
+archive: setup shows a "Type your 15 recovery words" step instead of
+"Preparing your disks" and calls this. Needs the index open. The words are
+checked like `archive/recover` before the job starts (`400 recovery.format`,
+`recovery.word_count`, `recovery.chain_code`, a typo with `index`); `400
+archive.no_pool_plan` without such a seed; `409 archive.busy`; `429` while
+password tries wait. Runs the `archive.reopen` job: every disk is checked
+with the words first, then gets the new pool key, opens, and the record is
+written from what is found. A failed job carries `ALP-STO-126`; its error
+key is `recovery.wrong` when the words do not open every disk (nothing
+changed; counts as a failed try), else `archive.failed`. A retry resumes.
+
 ### `POST /api/v1/live/archive/cancel` → 202 `{ "job": Job }`
 
 Body `{}`. Stops a running `archive.create` job (or the `erasing` step of a
@@ -1036,7 +1081,8 @@ The recovery key keeps working. Job id `archive.recover`, steps:
 Errors: `409 archive.exists`, `404 archive.not_found`,
 `400 recovery.format` (not 64 letters), `409 archive.busy`,
 `422 archive.refused`. Failed job keys: `recovery.wrong` ("This recovery
-key does not open this archive."), `archive.failed`.
+key does not open this archive.", or for `{password}` "This password does
+not open this archive. …"), `archive.failed`.
 
 ### `POST /api/v1/live/recovery/create` → 200
 
@@ -1203,7 +1249,8 @@ the computer usually helps.").
   `recovery.no_pending`). `POST recovery/cancel` forgets it. Cancel,
   timeout, console lock and an alpd restart keep the old code; a stale
   pending file is deleted when the archive opens. Unencrypted archives
-  answer 409 `recovery.not_encrypted` (create and check).
+  answer 409 `recovery.not_encrypted` (create and check). A committed
+  replacement adds the event `recovery.replace done` (no words, no disk).
 - **Setup finished (T09).** `POST setup/finish` keeps
   `/var/lib/alp/live/setup-done` on the stick's Live state; `state.setup =
   {finished}`. The UI opens the everyday screens after a restart when it is
@@ -1250,3 +1297,17 @@ the computer usually helps.").
 - **`state.immich.restore_ask`** (bool, feature `restore_ask`, 2026-11-16): the archive is not encrypted and holds a gallery backup; nothing is restored until the person answers. `POST gallery/restore {"restore": true|false}` (console sign-in) gives the answer: `200 {}`; `409 restore.not_asked` when nothing is waiting. `false` starts an empty gallery. Meanwhile `state.immich.state` is `starting` and `restoring` is true.
 - While it runs, calls that need the photo service's owner answer `immich.starting` as during a normal start.
 - Turning off: the `immich` step of the `power.off` job may take up to 30 s longer (one more backup of the gallery's database when photos came in since the last one).
+
+### First setup place and lock-screen facts (0.2.8, owner decision 2026-11-25)
+
+- `setup.place`: `choose` (running from a USB stick, nothing set up, the
+  installer is available: the first setup step is where ALP-OS lives:
+  install on a disk, or keep running from the stick with archive disks),
+  `installed` (installed on a disk from this stick: remove the stick and
+  restart; setup goes on on the installed disk), or `done`. Order on the
+  stick: place, then password, then the archive, recovery code and phone.
+  The install itself keeps using `install/disks|plan|start`.
+- `system.temperature_c`: the hottest hwmon or thermal-zone sensor in whole
+  degrees Celsius, `null` without sensors. Also in the locked view.
+- Locked view: `phone.phones` (the count) always shows; hiding `phones`
+  hides the device names only.

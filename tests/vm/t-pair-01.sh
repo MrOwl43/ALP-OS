@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # T-PAIR-01: phone pairing (ADR 0017) with a simulated phone (curl and
 # openssl in the guest, against alpd; no app and no Immich needed).
-#   - the console opens a window; the QR carries K_id, the CA hash, the
+#   - with an archive open on an external disk (no QR before that, the
+#     product rule since 0.2.88), the console opens a window; the QR carries K_id, the CA hash, the
 #     addresses and a token; /identity's endorsement verifies with K_id;
 #   - a wrong token is refused; the right one gives an id and a code; the
 #     same token again is refused (single use);
@@ -32,6 +33,11 @@ bad() { echo "FAIL: $1"; }
 check() { if grep -qE -- "$2" <<<"$3"; then ok "$1"; else bad "$1: $3"; fi; }
 echo PAIR-BEGIN
 c -X POST $A/password/setup -d '{"password":"alpha-test-password-1"}' >/dev/null
+# No pairing window without an open archive (pair.no_archive, laptop report
+# 0.2.88): a plain archive folder on the test's external disk first.
+c -X POST $A/archive/create -d '{"partuuid":"__PART__"}' >/dev/null
+for i in $(seq 60); do mountpoint -q /var/lib/alp-pool/files && break; sleep 5; done
+mountpoint -q /var/lib/alp-pool/files && ok "archive open" || bad "archive did not open"
 open=$(c -X POST $A/pair/open -d '{}')
 check "console opens a pairing window" '"uri": ?"alparchive://pair\?v=1&' "$open"
 uri=$(sed -n 's/.*"uri": *"\([^"]*\)".*/\1/p' <<<"$open")
@@ -73,6 +79,8 @@ check "phone waits" '"state": ?"pending"' "$(curl -s -H 'Content-Type: applicati
 c -X POST $A/pair/approve -d "{\"id\":\"$rid\"}" >appr
 check "console approves" '"serial": ?"[0-9A-F]{32}"' "$(cat appr)"
 serial=$(sed -n 's/.*"serial": *"\([0-9A-F]*\)".*/\1/p' appr)
+check "approved request still reads pending while nginx reloads" '"state": ?"pending"' "$(curl -s -H 'Content-Type: application/json' -X POST $A/pair/v1/status -d "{\"id\":\"$rid\"}")"
+sleep 4
 s=$(curl -s -H 'Content-Type: application/json' -X POST $A/pair/v1/status -d "{\"id\":\"$rid\"}")
 check "phone gets its certificate" '"state": ?"approved"' "$s"
 sed -n 's/.*"certificate": *"\([^"]*\)".*/\1/p' <<<"$s" | sed 's/\\n/\n/g' >phone.crt
@@ -98,11 +106,15 @@ check "register keeps the revocation" '"revoked":true' "$(tail -n 1 /var/lib/alp
 echo PAIR-END
 GUEST
 
+work=$(mktemp -d -p "$(dirname "$(realpath "$image")")" t-pair-01.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+part=$(qa_make_disk "$work/external.raw")
+guest=${guest//__PART__/$part}
 b64=$(base64 -w0 <<<"$guest")
 probe="-/bin/bash -c 'echo $b64 | base64 -d | bash'"
 status=0
 out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=15 \
-    ALP_QEMU_ARGS="-nic user,model=virtio-net-pci" "$here/run-vm.sh" "$image" 600 2>&1) || status=$?
+    ALP_QEMU_ARGS="-nic user,model=virtio-net-pci -drive if=none,id=ext,format=raw,file=$work/external.raw -device qemu-xhci -device usb-storage,drive=ext" "$here/run-vm.sh" "$image" 600 2>&1) || status=$?
 res=$(sed -n '/PAIR-BEGIN/,/PAIR-END/p' <<<"$out" | tr -d '\r' | grep -E '^(ok|FAIL):' || true)
 echo "$res"
 if (( status != 0 )) || [[ -z $res ]]; then

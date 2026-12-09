@@ -3,7 +3,9 @@
 # T-BOOT-01: the image boots headless (QEMU, OVMF) to alp-healthy.target, and
 # the running root is the read-only EROFS filesystem on the dm-verity device
 # with the roothash on the kernel command line. Before booting, it checks that
-# the boot menu editor is disabled in the ESP's loader.conf.
+# the boot menu editor is disabled in the ESP's loader.conf, the menu shows,
+# the start file has the "safe graphics" entry, and the "older Macs" entry
+# matches the start file (ADR 0030).
 #
 # Usage: tests/vm/t-boot-01.sh <disk-image> [timeout-seconds | --print-probe]
 # Env:   ALP_SHARED_OUT=<file>  use this probe output instead of booting
@@ -29,6 +31,37 @@ if mtype -i "$image@@$esp_offset" ::/loader/loader.conf | grep -qE '^editor[[:sp
 else
     echo "FAIL: loader.conf on the ESP does not say 'editor no'" >&2; exit 1
 fi
+# Field bug 0.2.7 (old laptops, blinking cursor): the menu shows, and the
+# start file has the "safe graphics" entry (UKI profile with nomodeset).
+if mtype -i "$image@@$esp_offset" ::/loader/loader.conf | grep -qE '^timeout[[:space:]]+[1-9]'; then
+    echo "  ok: boot menu shows (loader.conf timeout)"
+else
+    echo "FAIL: loader.conf on the ESP has no menu timeout" >&2; exit 1
+fi
+uki_name=$(mdir -b -i "$image@@$esp_offset" ::/EFI/Linux | grep -i '\.efi$' | head -1)
+[[ -n $uki_name ]] || { echo "FAIL: no start file in the ESP's EFI/Linux" >&2; exit 1; }
+uki_copy=$(mktemp)
+trap 'rm -f "$uki_copy"' EXIT
+mcopy -o -n -i "$image@@$esp_offset" "$uki_name" "$uki_copy"
+# The profile's own command line (the kernel also contains "nomodeset").
+python3 -I "$here/check-uki.py" profile "$uki_copy" safe-graphics nomodeset || exit 1
+python3 -I "$here/check-uki.py" profile "$uki_copy" errors-only loglevel=3 || exit 1
+# The initrd finds the root on common disks (image/mkosi.conf
+# KernelInitrdModules=; the start file must stay small for old firmware).
+python3 -I "$here/check-uki.py" modules "$uki_copy" sd_mod usb_storage uas xhci_pci nvme ahci \
+    mmc_block sdhci_pci dm_verity erofs virtio_blk hv_storvsc vmw_pvscsi || exit 1
+# The "ALP-OS (older Macs)" entry (ADR 0030): the same kernel, initrd and
+# command line as the start file, byte for byte, through initrd=.
+mac_dir=$(mktemp -d)
+trap 'rm -f "$uki_copy"; rm -rf "$mac_dir"' EXIT
+for f in /loader/entries/alp-os-older-macs.conf /EFI/alp-os-mac/linux.efi /EFI/alp-os-mac/initrd; do
+    mcopy -o -n -i "$image@@$esp_offset" "::$f" "$mac_dir/${f##*/}" ||
+        { echo "FAIL: the ESP has no $f (older-Macs entry)" >&2; exit 1; }
+done
+python3 -I "$here/check-uki.py" older-macs "$uki_copy" "$mac_dir/alp-os-older-macs.conf" \
+    "$mac_dir/linux.efi" "$mac_dir/initrd" || exit 1
+rm -f "$uki_copy"
+rm -rf "$mac_dir"
 
 if [[ -n ${ALP_SHARED_OUT:-} ]]; then
     # Shared boot (tests/vm/t-core.sh): the probe output is already there.

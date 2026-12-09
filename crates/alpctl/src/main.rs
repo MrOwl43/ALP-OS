@@ -10,6 +10,7 @@ fn main() {
     let code = match args.as_slice() {
         ["live", "report"] => live::report(),
         ["live", "screen"] => live::screen(),
+        ["live", "screen-back"] => live::screen_back(),
         ["live", "splash"] => live::splash(),
         ["live", "protect-disks"] => live::protect_disks(),
         ["live", "diag"] => live::diag(),
@@ -20,9 +21,11 @@ fn main() {
         ["live", "immich", rest @ ..] => immich::cli(rest),
         ["live", "pair", rest @ ..] => alp_live::pairing::cli(rest),
         ["live", "update", rest @ ..] => alp_live::update::cli(rest),
+        // Setup v3 (ADR 0034): only alpd starts it, in its own mount namespace.
+        ["live", "target", rest @ ..] => alp_live::target::cli(rest),
         _ => {
             eprintln!(
-                "usage: alpctl live report | screen | splash | protect-disks | diag | bootlog | term-logs | archive … | index … | immich … | update …"
+                "usage: alpctl live report | screen | screen-back | splash | protect-disks | diag | bootlog | term-logs | archive … | index … | immich … | update … | target …"
             );
             2
         }

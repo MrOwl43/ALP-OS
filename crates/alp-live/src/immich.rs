@@ -1062,6 +1062,16 @@ pub fn prepare() -> Result<(), String> {
         fs::create_dir("/run/alp").map_err(|e| format!("/run/alp: {e}"))?;
         let _ = fs::set_permissions("/run/alp", fs::Permissions::from_mode(0o755));
     }
+    // The immich user must pass through /run/alp to reach the bind. On the
+    // installed system the pool code made /run/alp first, root-only, and
+    // the user's units saw no mount point there (T-IMMICH-03, 2026-11-26).
+    // Passing through is enough: nothing in it is listed or read.
+    let m = fs::metadata("/run/alp")
+        .map_err(|e| format!("/run/alp: {e}"))?
+        .mode();
+    if m & 0o011 != 0o011 {
+        let _ = fs::set_permissions("/run/alp", fs::Permissions::from_mode((m & 0o7777) | 0o011));
+    }
     ensure_dir(Path::new(RUN), 0o750, 0, UID, true)?;
     ensure_dir(Path::new(ORIGINALS_BIND), 0o700, UID, UID, false)?;
     // The image loader (immich user) may write its progress here (T21);
@@ -1403,5 +1413,186 @@ mod tests {
         assert!(super::ORIGINALS_BIND.starts_with(super::RUN));
         assert!(super::DATA.starts_with(crate::index::MNT));
         assert!(super::TLS_DIR.starts_with(crate::index::MNT));
+    }
+
+    #[test]
+    fn immich_load_and_detail_edges() {
+        use super::{LOAD_STATUS, Load, detail, load_message, parse_load};
+        use std::path::Path;
+
+        // Helper for parse_load tests
+        let parse_test = |text: &str, expected: Option<Load>| {
+            let got = parse_load(text);
+            assert_eq!(
+                got.is_some(),
+                expected.is_some(),
+                "parse_load('{}') presence mismatch",
+                text
+            );
+            if let (Some(g), Some(e)) = (got, expected) {
+                assert_eq!(g, e, "parse_load('{}') mismatch", text);
+            }
+        };
+
+        // parse_load edge cases
+        parse_test("", None);
+        parse_test("garbage", None);
+        parse_test("part=2\nparts=3", None);
+        parse_test(
+            "state=loading",
+            Some(Load {
+                state: "loading".into(),
+                ..Load::default()
+            }),
+        );
+        parse_test(
+            " state = loading \n parts = 3 ",
+            Some(Load {
+                state: "loading".into(),
+                parts: 3,
+                ..Load::default()
+            }),
+        );
+        parse_test(
+            "state=loading\nparts=abc",
+            Some(Load {
+                state: "loading".into(),
+                parts: 0,
+                ..Load::default()
+            }),
+        );
+        parse_test(
+            "state=loading\r\nparts=2\r\n",
+            Some(Load {
+                state: "loading".into(),
+                parts: 2,
+                ..Load::default()
+            }),
+        );
+        parse_test(
+            "state=a=b",
+            Some(Load {
+                state: "a=b".into(),
+                ..Load::default()
+            }),
+        );
+        parse_test(
+            "state=loading\nunknown=42",
+            Some(Load {
+                state: "loading".into(),
+                ..Load::default()
+            }),
+        );
+
+        // load_message edge cases
+        let load_none = Load {
+            state: "done".into(),
+            ..Load::default()
+        };
+        assert!(
+            load_message(&load_none).is_none(),
+            "load_message with state done"
+        );
+
+        let load_none_empty = Load {
+            state: "".into(),
+            ..Load::default()
+        };
+        assert!(
+            load_message(&load_none_empty).is_none(),
+            "load_message with empty state"
+        );
+
+        let load_simple = Load {
+            state: "loading".into(),
+            ..Load::default()
+        };
+        let expected_simple = "Unpacking the photo service (once after setup or an update)…";
+        assert_eq!(
+            load_message(&load_simple).unwrap(),
+            expected_simple,
+            "load_message simple"
+        );
+
+        let load_part = Load {
+            state: "loading".into(),
+            parts: 3,
+            ..Load::default()
+        };
+        let expected_part =
+            "Unpacking the photo service (once after setup or an update): part 1 of 3…";
+        assert_eq!(
+            load_message(&load_part).unwrap(),
+            expected_part,
+            "load_message part 1 of 3"
+        );
+
+        let load_full = Load {
+            state: "loading".into(),
+            part: 1,
+            parts: 2,
+            bytes_done: 500_000_000,
+            bytes_total: 2_000_000_000,
+        };
+        let about = format!(
+            "about {}, once after setup or an update",
+            alp_hw::inspect::gb(2_000_000_000)
+        );
+        let mut msg_full = format!("Unpacking the photo service ({about})");
+        msg_full += ": part 1 of 2";
+        msg_full += &format!(
+            ", {} of {} done",
+            alp_hw::inspect::gb(500_000_000),
+            alp_hw::inspect::gb(2_000_000_000)
+        );
+        let expected_full = msg_full + "…";
+        assert_eq!(
+            load_message(&load_full).unwrap(),
+            expected_full,
+            "load_message full"
+        );
+
+        // detail edge cases (only when the load-status file does not exist)
+        if !Path::new(LOAD_STATUS).exists() {
+            let detail_cases: [(u64, &str); 9] = [
+                (0, "Starting the photo service…"),
+                (59, "Starting the photo service…"),
+                (60, "Starting the photo service…"),
+                (119, "Starting the photo service…"),
+                (179, "Starting the photo service…"),
+                (
+                    180,
+                    "Still starting: the first start sets up the photo database. This can take a few minutes more.",
+                ),
+                (
+                    600,
+                    "Still starting: the first start sets up the photo database. This can take a few minutes more.",
+                ),
+                (
+                    3600,
+                    "Still starting: the first start sets up the photo database. This can take a few minutes more.",
+                ),
+                (
+                    u64::MAX,
+                    "Still starting: the first start sets up the photo database. This can take a few minutes more.",
+                ),
+            ];
+
+            for (sec, expected_start) in &detail_cases {
+                let res = detail(*sec);
+                assert!(!res.is_empty(), "detail({}) empty", sec);
+                if *sec < 180 {
+                    assert_eq!(res, *expected_start, "detail({}) mismatch", sec);
+                    assert!(res.ends_with('…'), "detail({}) missing ellipsis", sec);
+                } else {
+                    assert!(
+                        res.starts_with("Still starting"),
+                        "detail({}) missing prefix",
+                        sec
+                    );
+                    assert!(res.ends_with('.'), "detail({}) missing period", sec);
+                }
+            }
+        }
     }
 }

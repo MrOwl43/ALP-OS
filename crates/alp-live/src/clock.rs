@@ -191,7 +191,7 @@ mod tests {
         for bad in [
             "", "0700", "+07", "+07:00", "+1500", "+0760", "+07000", "UTC",
         ] {
-            assert_eq!(parse_offset(bad), None, "{bad}");
+            assert_eq!(parse_offset(bad), None);
         }
     }
 
@@ -223,5 +223,47 @@ mod tests {
         if Path::new(ZONEINFO).join("Etc/GMT-2").is_file() {
             assert_eq!(zone_offset("Etc/GMT-2", 1_800_000_000), Ok(2 * 3600));
         }
+    }
+
+    #[test]
+    fn clock_helpers_edges() {
+        // zone_shape tests
+        assert!(zone_shape("Europe/Paris"));
+        assert!(zone_shape("UTC"));
+        assert!(zone_shape("America/Argentina/Buenos_Aires"));
+        assert!(zone_shape("Etc/GMT+3"));
+
+        assert!(!zone_shape(""));
+        assert!(!zone_shape("../etc"));
+        assert!(!zone_shape("Europe//X"));
+        assert!(!zone_shape("a b"));
+        assert!(!zone_shape(&"a".repeat(200)));
+        assert!(!zone_shape("/Europe"));
+        assert!(!zone_shape("Europe/"));
+        assert!(!zone_shape("a/b/c/d"));
+        assert!(!zone_shape("Europe/Paris.bak"));
+
+        // parse_offset tests
+        assert_eq!(parse_offset("+0100"), Some(3600));
+        assert_eq!(parse_offset("-0530"), Some(-19800));
+        assert_eq!(parse_offset("+1400"), Some(50400));
+        assert_eq!(parse_offset(" +0200\n"), Some(7200));
+
+        assert_eq!(parse_offset("Z"), None);
+        assert_eq!(parse_offset(""), None);
+        assert_eq!(parse_offset("garbage"), None);
+        assert_eq!(parse_offset("+2500"), None);
+        assert_eq!(parse_offset("+0160"), None);
+        assert_eq!(parse_offset("+100"), None);
+        assert_eq!(parse_offset("+01000"), None);
+        assert_eq!(parse_offset("0100"), None);
+        assert_eq!(parse_offset("+01a0"), None);
+
+        // based tests
+        assert_eq!(based(1000, 3600), 0);
+        assert_eq!(based(10_000, 3600), 6400);
+        assert_eq!(based(10_000, -3600), 13_600);
+        assert_eq!(based(u64::MAX, -1), u64::MAX);
+        assert_eq!(based(0, 0), 0);
     }
 }

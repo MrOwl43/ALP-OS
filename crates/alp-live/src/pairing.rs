@@ -26,6 +26,9 @@ use crate::immich::TLS_DIR;
 pub const WINDOW: Duration = Duration::from_secs(5 * 60);
 /// How long an unanswered request waits for the console.
 pub const REQUEST_TTL: Duration = Duration::from_secs(5 * 60);
+/// How long an approved request still reads as pending, so nginx has loaded
+/// the new allowlist before the phone gets its certificate.
+const APPROVE_SETTLE: Duration = Duration::from_secs(3);
 /// Wrong tokens before an open window closes.
 pub const MAX_WRONG: u32 = 10;
 /// Days a device certificate is valid. Long until phones renew their own
@@ -283,6 +286,13 @@ impl Pairing {
             None => json!({"state": "unknown"}),
             Some(r) => match &r.state {
                 RequestState::Pending => json!({"state": "pending", "code": r.code}),
+                // nginx loads the new allowlist a moment after the approval
+                // (`nginx -s reload` only signals it): a phone that got its
+                // certificate at once was refused on its first call (0.2.7
+                // field report: "server not reachable" right after the slide).
+                RequestState::Approved { .. } if r.created.elapsed() < APPROVE_SETTLE => {
+                    json!({"state": "pending", "code": r.code})
+                }
                 RequestState::Rejected => json!({"state": "rejected"}),
                 RequestState::Approved { cert } => {
                     let ident = identity();
@@ -835,5 +845,73 @@ mod tests {
             let _ = p.request(&json!({"token": "nope"}));
         }
         assert!(p.window.is_none());
+    }
+
+    #[test]
+    fn base32_and_pair_uri_edges() {
+        // base32 tests
+        let zeros = [0u8; 5];
+        let ones = [0xff; 5];
+        let vecs = vec![
+            (&b""[..], ""),
+            (&b"f"[..], "my"),
+            (&b"fo"[..], "mzxq"),
+            (&b"foo"[..], "mzxw6"),
+            (&b"foob"[..], "mzxw6yq"),
+            (&b"fooba"[..], "mzxw6ytb"),
+            (&b"foobar"[..], "mzxw6ytboi"),
+            (&zeros[..], "aaaaaaaa"),
+            (&ones[..], "77777777"),
+        ];
+        for (input, expected) in vecs {
+            assert_eq!(base32(input), expected, "base32({:?})", input);
+        }
+
+        // length formula
+        for n in 0..=20 {
+            let data = vec![0xabu8; n];
+            let len = base32(&data).len();
+            let expected_len = (n * 8).div_ceil(5);
+            assert_eq!(len, expected_len, "len(base32({}))", n);
+        }
+
+        // pair_uri tests
+        let id = Identity {
+            id: "ABC".into(),
+            ca: "00ff".into(),
+            endorsement: String::new(),
+            seq: Some(1),
+            endorsement2: None,
+            ca_cert: String::new(),
+        };
+        let token = "tok";
+        let name = "Home ALP";
+        let exp = 99;
+
+        // 0 addresses
+        let u0 = pair_uri(&id, token, &[], name, exp);
+        let expected0 = "alparchive://pair?v=1&id=abc&ca=00ff&t=tok&a=&p=443&n=Home%20ALP&e=family%40alparchive.local&exp=99";
+        assert_eq!(u0, expected0, "pair_uri with 0 addresses");
+
+        // 1 address
+        let u1 = pair_uri(&id, token, &["192.168.1.2".into()], name, exp);
+        let expected1 = "alparchive://pair?v=1&id=abc&ca=00ff&t=tok&a=192.168.1.2&p=443&n=Home%20ALP&e=family%40alparchive.local&exp=99";
+        assert_eq!(u1, expected1, "pair_uri with 1 address");
+
+        // 3 addresses
+        let u3 = pair_uri(&id, token, &["1".into(), "2".into(), "3".into()], name, exp);
+        let expected3 = "alparchive://pair?v=1&id=abc&ca=00ff&t=tok&a=1%2C2%2C3&p=443&n=Home%20ALP&e=family%40alparchive.local&exp=99";
+        assert_eq!(u3, expected3, "pair_uri with 3 addresses");
+
+        // IPv6 address
+        let u6 = pair_uri(&id, token, &["fe80::1".into()], name, exp);
+        let expected6 = "alparchive://pair?v=1&id=abc&ca=00ff&t=tok&a=fe80%3A%3A1&p=443&n=Home%20ALP&e=family%40alparchive.local&exp=99";
+        assert_eq!(u6, expected6, "pair_uri with IPv6 address");
+
+        // name with non‑ASCII and special chars
+        let name2 = "Café 1-._~";
+        let u2 = pair_uri(&id, token, &["192.168.1.2".into()], name2, exp);
+        let expected2 = "alparchive://pair?v=1&id=abc&ca=00ff&t=tok&a=192.168.1.2&p=443&n=Caf%C3%A9%201-._~&e=family%40alparchive.local&exp=99";
+        assert_eq!(u2, expected2, "pair_uri with non‑ASCII name");
     }
 }

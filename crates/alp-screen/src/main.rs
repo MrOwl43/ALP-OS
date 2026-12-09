@@ -1,0 +1,1961 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `alp-screen`: the native local screen (ADR 0028 #5). First screens: sign
+//! in and home. Every action is a call to alpd; nothing here decides.
+//!
+//! Threads: alpd calls run on worker threads and hand results back to the
+//! GTK main loop through a channel polled with a timeout, so the screen never
+//! waits on alpd.
+
+mod account;
+mod activity;
+mod advanced;
+mod chain;
+mod dialogs;
+mod disk;
+mod disks;
+mod display;
+mod files;
+mod gallery;
+mod health;
+mod install;
+mod lockalert;
+mod messages;
+mod msglog;
+mod pages;
+mod pairing;
+mod phones;
+mod photos;
+mod power;
+mod saver;
+mod setup;
+mod style;
+mod topbar;
+mod webproc;
+mod welcome;
+mod where_page;
+
+use alp_screen::api::{ApiError, Client};
+use alp_screen::i18n::{self, Texts};
+use alp_screen::model::{self, Screen};
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use style::Tone;
+
+const APP_ID: &str = "org.alparchive.Screen";
+/// How often the state is read (the web console uses the same pace).
+const POLL: Duration = Duration::from_secs(2);
+
+enum Msg {
+    State(Result<Value, ApiError>),
+    SignedIn(Result<Value, ApiError>),
+    Install(install::InstallMsg),
+    Pair(pairing::PairMsg),
+    Setup(setup::SetupMsg),
+    Start(welcome::StartMsg),
+    Where(where_page::WhereMsg),
+    /// Read the state now (a setup step was left).
+    Refresh,
+    /// Restart (`true`) or switch off, with the progress page.
+    PowerStart(bool),
+    /// alpd's answer to `power/off`.
+    Power(Result<Value, ApiError>),
+    /// The list of messages behind the (i) changed.
+    ErrorsChanged,
+    /// Open the activity log (from the messages window or Settings > Advanced).
+    OpenLog,
+}
+
+struct Ui {
+    texts: Rc<Texts>,
+    client: Arc<Client>,
+    tx: mpsc::Sender<Msg>,
+    stack: gtk4::Stack,
+    bar: topbar::TopBar,
+    /// The last state for the top bar, and whether the console is open and
+    /// on a first-start page (the bar is drawn again on every page change).
+    last_bar: RefCell<Option<model::bar::Bar>>,
+    open: Cell<bool>,
+    in_setup: Cell<bool>,
+    lock: LockUi,
+    home: HomeUi,
+    gallery_url: RefCell<Option<String>>,
+    /// Why there is no gallery yet (alpd's words), for the Photos page.
+    gallery_why: RefCell<String>,
+    gallery: Rc<photos::PhotosUi>,
+    tiles: HomeTiles,
+    /// The Health page behind the Health tile.
+    health: Rc<health::HealthUi>,
+    inst: Rc<install::InstallUi>,
+    power: Rc<power::PowerUi>,
+    where_: Rc<where_page::WhereUi>,
+    pair: Rc<pairing::PairUi>,
+    setup: Rc<setup::SetupUi>,
+    start: Rc<welcome::StartUi>,
+    set: SettingsUi,
+    saver: Rc<saver::SaverUi>,
+    msgs: Rc<messages::MessagesUi>,
+    log: Rc<msglog::MsgLogUi>,
+    lock_alert: Rc<lockalert::LockAlert>,
+    home_alert: Rc<lockalert::LockAlert>,
+    reminders: Rc<messages::Reminders>,
+    errs: Rc<RefCell<alp_screen::set::ErrLog>>,
+    local: Rc<Cell<alp_screen::set::LocalPrefs>>,
+    /// When the screen was last touched, and when alpd was last told.
+    last_touch: Cell<std::time::Instant>,
+    last_ping: Cell<std::time::Instant>,
+    /// Seconds without use until the screen locks (from the state).
+    idle_secs: Cell<u64>,
+    zone: RefCell<Option<String>>,
+}
+
+/// The sign-in page's changing parts.
+struct LockUi {
+    clock: gtk4::Label,
+    date: gtk4::Label,
+    status: gtk4::Label,
+    badge: gtk4::Image,
+    password: gtk4::PasswordEntry,
+    sign_in: gtk4::Button,
+    error: style::Note,
+    tiles: LockTiles,
+    /// The live activity graphs (shown when chosen in Settings > Display).
+    activity: gtk4::Widget,
+    /// Where the orange "important change" banner goes (filled in build(),
+    /// once the dialog context exists).
+    alert_slot: gtk4::Box,
+}
+
+/// What the lock screen always shows (owner, 2026-11-25): temperature,
+/// the disks, phones and the last backup. An item the owner hid in the
+/// settings says so instead of showing a value.
+struct LockTiles {
+    temp: Tile,
+    disks: Tile,
+    phones: Tile,
+    backup: Tile,
+}
+
+impl LockTiles {
+    fn show(&self, texts: &Texts, t: &model::home::Tiles) {
+        use model::home::size;
+        let hidden = |k: &str| t.hidden.iter().any(|h| h == k);
+        let hid = texts.t("lock.hidden");
+        match t.temperature_c {
+            Some(c) => {
+                self.temp.set(&format!("{c} °C"), "", c >= 80);
+                if c >= 90 {
+                    Tone::Bad.apply(&self.temp.chip);
+                }
+            }
+            None => self.temp.set("–", &texts.t("lock.temp.none"), false),
+        }
+        // No value yet: no tile ("Not measured yet" says nothing).
+        self.temp.frame.set_visible(t.temperature_c.is_some());
+        let free = if hidden("space") {
+            hid.clone()
+        } else {
+            texts.fill("lock.free", &[("free", &size(t.free_bytes))])
+        };
+        self.disks.set(
+            &texts.t(&format!("health.{}", t.health)),
+            &free,
+            t.health != "ok",
+        );
+        if hidden("phones") {
+            self.phones.set(&hid, "", false);
+        } else if t.phones > 0 {
+            self.phones.set(
+                &texts.fill("status.phones.n", &[("n", &t.phones.to_string())]),
+                "",
+                false,
+            );
+        } else {
+            self.phones.set(&texts.t("status.phones.none"), "", false);
+        }
+        let last = t
+            .last_upload
+            .as_deref()
+            .and_then(|s| glib::DateTime::from_iso8601(s, None).ok())
+            .and_then(|d| welcome::in_zone(&d).ok())
+            .and_then(|d| d.format("%e %b, %H:%M").ok())
+            .map(|w| w.trim().to_string());
+        match (hidden("backup"), last) {
+            (true, _) => self.backup.set(&hid, "", false),
+            (false, Some(w)) => self.backup.set(&w, "", false),
+            (false, None) => self.backup.set("–", "", false),
+        }
+        self.backup
+            .frame
+            .set_visible(hidden("backup") || t.last_upload.is_some());
+    }
+}
+
+/// The home page's changing parts.
+struct HomeUi {
+    badge: gtk4::Image,
+    title: gtk4::Label,
+    line: gtk4::Label,
+    photos_btn: gtk4::Button,
+}
+
+/// The settings page's changing parts.
+struct SettingsUi {
+    about: Rc<pages::AboutUi>,
+    time: Rc<pages::TimeUi>,
+    power: Rc<pages::PowerUi>,
+    phones: Rc<phones::PhonesUi>,
+    account: Rc<account::AccountUi>,
+    disk: Rc<disk::DiskUi>,
+    display: Rc<display::DisplayUi>,
+    chain: Rc<chain::ChainUi>,
+    adv: Rc<advanced::AdvancedUi>,
+    /// This screen runs from the install stick (the install pages work).
+    can_install: Cell<bool>,
+    note: Rc<style::Note>,
+    /// Advanced: install on this computer (only while running from a stick).
+    advanced: adw::PreferencesGroup,
+    install_btn: gtk4::Button,
+    /// Network: opens the Network page (welcome.rs).
+    network_btn: gtk4::Button,
+    network: adw::ActionRow,
+    /// The address phones use, and the Wi-Fi name (Settings > Network).
+    net_address: adw::ActionRow,
+    net_wifi: adw::ActionRow,
+}
+
+fn main() -> glib::ExitCode {
+    // `alp-screen --web <kind> [--safe]`: Photos or Terminal in their own
+    // window process (webproc.rs).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(alp_screen::webview::ARG) {
+        let Some(kind) = args
+            .get(1)
+            .and_then(|k| alp_screen::webview::Kind::parse(k))
+        else {
+            eprintln!("usage: alp-screen --web gallery|terminal [--safe]");
+            return glib::ExitCode::from(2);
+        };
+        let safe = args.get(2).map(String::as_str) == Some(alp_screen::webview::SAFE_ARG);
+        return webproc::main(kind, safe);
+    }
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.connect_activate(build);
+    app.run_with_args::<&str>(&[])
+}
+
+/// The lock screen, where the computer spends most of its time (owner,
+/// 2026-11-25): the time on top, the status and the facts large in the
+/// middle, the sign-in along the bottom, all on the wallpaper.
+fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+    let clock = gtk4::Label::builder().css_classes(["clock-big"]).build();
+    let date = gtk4::Label::builder().css_classes(["date-line"]).build();
+    let top = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(2))
+        .halign(gtk4::Align::Center)
+        .margin_top(style::px(14))
+        .margin_bottom(style::px(10))
+        .build();
+    top.append(&clock);
+    top.append(&date);
+
+    // The middle: the status disc and words, then the facts.
+    let badge = style::hero("object-select-symbolic", Tone::Ok);
+    badge.add_css_class("ring");
+    let status = style::text("", &["title-1", "lock-status"], true);
+    let tiles = LockTiles {
+        temp: Tile::new(
+            &texts.t("lock.temp"),
+            "computer-symbolic",
+            Tone::Warn,
+            false,
+        ),
+        disks: Tile::new(
+            &texts.t("lock.disks"),
+            "drive-harddisk-symbolic",
+            Tone::Ok,
+            false,
+        ),
+        phones: Tile::new(
+            &texts.t("status.phones"),
+            "phone-symbolic",
+            Tone::Violet,
+            false,
+        ),
+        backup: Tile::new(
+            &texts.t("lock.last"),
+            "view-refresh-symbolic",
+            Tone::Blue,
+            false,
+        ),
+    };
+    // The four facts in one calm row under the status, centred (0.2.7;
+    // UX review 0.2.86, P1 daily 1). A fact with no value yet is hidden.
+    let facts = gtk4::Box::builder()
+        .spacing(style::px(16))
+        .homogeneous(true)
+        .css_classes(["lock-facts"])
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Start)
+        .margin_top(style::px(18))
+        .build();
+    for t in [&tiles.temp, &tiles.disks, &tiles.phones, &tiles.backup] {
+        t.frame.set_width_request(style::px(220));
+        facts.append(&t.frame);
+    }
+    let middle = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(10))
+        .valign(gtk4::Align::Center)
+        .vexpand(true)
+        .css_classes(["on-wallpaper"])
+        .build();
+    middle.append(&badge);
+    middle.append(&status);
+    middle.append(&facts);
+    // The live network and disk graphs: an advanced view, off unless
+    // turned on in Settings > Display ("Show live activity").
+    let activity = activity::Activity::new(texts.clone());
+    activity.root.set_halign(gtk4::Align::Center);
+    activity.root.set_width_request(style::px(560));
+    activity.root.set_margin_top(style::px(16));
+    activity.root.set_visible(false);
+    middle.append(&activity.root);
+    // In sp (the default unit), which follows the screen scale by itself;
+    // style::px here would count the scale twice.
+    let middle = adw::Clamp::builder()
+        .maximum_size(1180)
+        .tightening_threshold(1180)
+        .child(&middle)
+        .vexpand(true)
+        .margin_start(style::px(32))
+        .margin_end(style::px(32))
+        .build();
+
+    // The bottom: sign in.
+    let avatar = style::icon("system-lock-screen-symbolic", 22);
+    avatar.add_css_class("avatar");
+    let user = gtk4::Label::builder()
+        .label(texts.t("lock.user"))
+        .css_classes(["login-name"])
+        .build();
+    let password = gtk4::PasswordEntry::builder()
+        .show_peek_icon(true)
+        .width_request(style::px(300))
+        .placeholder_text(texts.t("pw.label"))
+        .css_classes(["login-field"])
+        .valign(gtk4::Align::Center)
+        .build();
+    password.update_property(&[gtk4::accessible::Property::Label(&texts.t("pw.label"))]);
+    let sign_in = gtk4::Button::builder()
+        .icon_name("go-next-symbolic")
+        .css_classes(["suggested-action", "login-go"])
+        .valign(gtk4::Align::Center)
+        .build();
+    style::name(&sign_in, &texts.t("lock.signin"));
+    let bar = gtk4::Box::builder()
+        .spacing(style::px(12))
+        .halign(gtk4::Align::Center)
+        .css_classes(["login-bar"])
+        .build();
+    bar.append(&avatar);
+    bar.append(&user);
+    bar.append(&password);
+    bar.append(&sign_in);
+    let error = style::Note::new("bad", "");
+    error.root.set_halign(gtk4::Align::Center);
+    let bottom = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(10))
+        .margin_bottom(style::px(28))
+        .margin_top(style::px(12))
+        .css_classes(["login"])
+        .build();
+    bottom.append(&error.root);
+    bottom.append(&bar);
+
+    // The facts scroll when the screen is small; the sign-in stays in view.
+    let upper = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    let alert_slot = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .margin_start(style::px(32))
+        .margin_end(style::px(32))
+        .build();
+    upper.append(&top);
+    upper.append(&alert_slot);
+    upper.append(&middle);
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    page.append(&style::scroll(&upper));
+    page.append(&bottom);
+    let ui = LockUi {
+        clock,
+        date,
+        status,
+        badge,
+        password,
+        sign_in,
+        error,
+        tiles,
+        activity: activity.root.clone().upcast(),
+        alert_slot,
+    };
+    (page, ui)
+}
+
+/// Draw the orange banners from the message list. The rows are copied
+/// first so no borrow of the list is held while GTK runs (Close borrows it).
+fn draw_alerts(ui: &Ui) {
+    let rows: Vec<alp_screen::set::Msg> = ui
+        .errs
+        .borrow()
+        .lock_alerts()
+        .into_iter()
+        .cloned()
+        .collect();
+    ui.lock_alert.update(&rows, false);
+    ui.home_alert.update(&rows, true);
+}
+
+/// Text size, style and screen scale, before any page is built (the main
+/// screen and the web windows alike).
+pub(crate) fn prepare_look(client: &Arc<Client>) {
+    // Without a desktop (cage has no settings service) GTK may report no
+    // text DPI (-1); libadwaita then turns every size given in text units
+    // into zero and squeezes its columns to their narrowest. Use the
+    // standard 96 DPI, which GTK stores times 1024.
+    if let Some(st) = gtk4::Settings::default()
+        && st.gtk_xft_dpi() <= 0
+    {
+        st.set_gtk_xft_dpi(96 * 1024);
+    }
+    style::install(&style::Theme::DEFAULT);
+    // The size of text and controls is known before the pages are built, so
+    // every gap and size starts right (alpd answers at once; a slow alpd
+    // is not waited for longer than a moment).
+    let (c, (stx, srx)) = (client.clone(), mpsc::channel::<Value>());
+    std::thread::spawn(move || {
+        if let Ok(w) = c.get("live/state") {
+            let _ = stx.send(w);
+        }
+    });
+    if let Ok(w) = srx.recv_timeout(Duration::from_millis(1500)) {
+        display::apply_scale(&w);
+    }
+}
+
+fn build(app: &adw::Application) {
+    let client = Arc::new(Client::default());
+    prepare_look(&client);
+    let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
+    let (tx, rx) = mpsc::channel::<Msg>();
+
+    let (lock_page, lock) = lock_page(&texts);
+
+    // Home page.
+    let home = HomeUi {
+        badge: style::hero("object-select-symbolic", Tone::Ok),
+        title: style::text("", &["title-1"], false),
+        line: style::text("", &["lead"], false),
+        photos_btn: style::button(
+            "image-x-generic-symbolic",
+            &texts.t("home.gallery"),
+            &["suggested-action", "pill", "light-btn"],
+        ),
+    };
+    home.badge.add_css_class("ring");
+    home.title.set_xalign(0.5);
+    home.title.set_justify(gtk4::Justification::Center);
+    home.line.set_xalign(0.5);
+    home.line.set_justify(gtk4::Justification::Center);
+    let lock_btn = style::button(
+        "system-lock-screen-symbolic",
+        &texts.t("home.lock"),
+        &["pill", "glass-btn"],
+    );
+    let settings_btn = style::button(
+        "alp-settings-symbolic",
+        &texts.t("home.settings"),
+        &["pill", "glass-btn"],
+    );
+    let tiles = HomeTiles::new(&texts);
+
+    let stack = gtk4::Stack::builder()
+        .transition_type(gtk4::StackTransitionType::Crossfade)
+        .transition_duration(150)
+        .vexpand(true)
+        .build();
+    let ctx = dialogs::Ctx {
+        texts: texts.clone(),
+        client: client.clone(),
+        stack: stack.clone(),
+        tx: tx.clone(),
+        open_settings: Rc::new(RefCell::new(None)),
+        local: Rc::new(Cell::new(alp_screen::set::LocalPrefs::load(
+            &alp_screen::set::prefs_path(),
+        ))),
+        note: Rc::new(style::Note::new("bad", "")),
+        errs: Rc::new(RefCell::new(alp_screen::set::ErrLog::default())),
+    };
+    let reminders = messages::Reminders::new(&ctx);
+    let msgs = messages::MessagesUi::new(&ctx);
+    let log = msglog::MsgLogUi::new(&ctx);
+    // Orange "important change" rows (flow 0.2.88): shown on the sign-in
+    // page without Close, and on Home with Close (only a signed-in owner
+    // may close them; security review of "replace recovery words").
+    let lock_alert = lockalert::LockAlert::new(&ctx);
+    lock.alert_slot.append(lock_alert.widget());
+    let home_alert = lockalert::LockAlert::new(&ctx);
+    let home_page = home_layout(
+        &home,
+        &[&home.photos_btn, &settings_btn, &lock_btn],
+        home_alert.widget(),
+        &reminders.root,
+        &tiles,
+    );
+    let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    let (settings_page, set) = settings_page(&ctx, &setup_ui);
+    let inst = install::InstallUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    let where_ = where_page::WhereUi::new(
+        texts.clone(),
+        client.clone(),
+        tx.clone(),
+        &stack,
+        setup_ui.setup_pw.clone(),
+    );
+    let pair = pairing::PairUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    {
+        let p = pair.clone();
+        set.phones.connect_phone.connect_clicked(move |_| p.open());
+    }
+    let start = welcome::StartUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    start.set_ctx(ctx.clone());
+    {
+        let p = pair.clone();
+        setup_ui.phone_connect.connect_clicked(move |_| p.open());
+    }
+
+    stack.add_named(&lock_page, Some("lock"));
+    stack.add_named(&home_page, Some("home"));
+    stack.add_named(&settings_page, Some("settings"));
+    let gallery = photos::PhotosUi::new(&texts);
+    stack.add_named(&gallery.page, Some("gallery"));
+    let saver = saver::SaverUi::new(&texts);
+    stack.add_named(&saver.page, Some("saver"));
+    let health = health::HealthUi::new(&ctx);
+    // Start on the sign-in page: the install, setup and pairing pages were
+    // added first, and a stack shows its first page.
+    stack.set_visible_child_name("lock");
+    {
+        let st = stack.clone();
+        settings_btn.connect_clicked(move |_| st.set_visible_child_name("settings"));
+    }
+
+    let bar = topbar::TopBar::new(&texts);
+    let power = power::PowerUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    let ui = Rc::new(Ui {
+        texts,
+        client: client.clone(),
+        tx: tx.clone(),
+        stack: stack.clone(),
+        bar,
+        last_bar: RefCell::new(None),
+        open: Cell::new(false),
+        in_setup: Cell::new(false),
+        lock,
+        home,
+        gallery_url: RefCell::new(None),
+        gallery_why: RefCell::new(String::new()),
+        gallery: gallery.clone(),
+        tiles,
+        health,
+        inst: inst.clone(),
+        power,
+        where_: where_.clone(),
+        pair,
+        setup: setup_ui,
+        start: start.clone(),
+        set,
+        saver,
+        msgs,
+        log,
+        lock_alert,
+        home_alert,
+        reminders,
+        errs: ctx.errs.clone(),
+        local: ctx.local.clone(),
+        last_touch: Cell::new(std::time::Instant::now()),
+        last_ping: Cell::new(std::time::Instant::now()),
+        idle_secs: Cell::new(300),
+        zone: RefCell::new(None),
+    });
+    // Install from the stick: chosen in the first setup; here only under
+    // Settings > Advanced, for testing (owner, 2026-11-25).
+    {
+        let i = inst.clone();
+        *ui.setup.open_install.borrow_mut() = Some(Rc::new(move || i.open_setup()));
+        // Back from the install choice in the setup: the time zone step.
+        let st = start.clone();
+        *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_zone()));
+        // Back from the protect step: the place step, or the time zone.
+        let (st, i) = (start.clone(), inst.clone());
+        *ui.setup.back.borrow_mut() = Some(Box::new(move |place| {
+            if place {
+                i.open_setup();
+            } else {
+                st.back_to_zone();
+            }
+        }));
+        let st = start.clone();
+        ui.set
+            .network_btn
+            .connect_clicked(move |_| st.open_network(true));
+        let st = start.clone();
+        ui.set
+            .time
+            .zone_btn
+            .connect_clicked(move |_| st.open_zone(true));
+    }
+    // Running from the stick (owner 2026-11-29): keeping it asks no disk
+    // in the place step; the archive's place comes after the password, on
+    // the Where page.
+    {
+        let s = ui.setup.clone();
+        *ui.inst.on_keep.borrow_mut() = Some(Box::new(move || s.keep_stick()));
+        // Setup v3 (ADR 0034): installing; every question is asked before
+        // anything is erased (system disk, password, photos, encrypt).
+        let s = ui.setup.clone();
+        *ui.inst.on_system_pick.borrow_mut() = Some(Rc::new(move |d| s.install_picked(d)));
+        let i = inst.clone();
+        *ui.setup.show_install_photos.borrow_mut() = Some(Rc::new(move |d| i.open_setup_photos(d)));
+        let i = inst.clone();
+        *ui.setup.back_to_system.borrow_mut() = Some(Rc::new(move || i.back_to_system()));
+        let w = where_.clone();
+        *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
+            if let model::setup::Step::Where {
+                failed,
+                skipped,
+                locked,
+            } = step
+            {
+                w.show_step(*locked, failed.as_deref(), skipped);
+            }
+        }));
+        // 0.2.87 order (owner, 2026-12-01): password, then the photos'
+        // place, then encrypt or keep open; the password is sent last and
+        // the picked place is made right after it.
+        let w = where_.clone();
+        *ui.setup.show_where_pre.borrow_mut() = Some(Rc::new(move |no_pw| w.show_pre(no_pw)));
+        let s = ui.setup.clone();
+        *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
+        let s = ui.setup.clone();
+        *where_.on_applied.borrow_mut() = Some(Box::new(move |ok| s.pick_applied(ok)));
+        let (w, i) = (where_.clone(), inst.clone());
+        *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
+            Some(where_page::Pick::Folder(id)) => w.create_picked(&id),
+            // The disks are erased only after the install pages' own
+            // confirm (fresh plan, slide).
+            Some(where_page::Pick::Pool) => i.open_pool(),
+            Some(where_page::Pick::Later) => w.skip_picked(),
+            // Installed (ADR 0032): the disks confirmed before the password.
+            Some(where_page::Pick::Disks(d)) => i.start_first(&d),
+            None => {}
+        }));
+        // Installed, first start: where the photos are kept, on the
+        // install pages (`true`: before the password is sent).
+        let i = inst.clone();
+        *ui.setup.show_disks.borrow_mut() = Some(Box::new(move |pre| i.open_first(pre)));
+        let s = ui.setup.clone();
+        *ui.inst.on_first_pick.borrow_mut() =
+            Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
+        let w = where_.clone();
+        *ui.inst.back_pool.borrow_mut() = Some(Box::new(move || w.back_here()));
+        let (i, u) = (inst.clone(), ui.clone());
+        *where_.open_pool.borrow_mut() = Some(Box::new(move |from_settings| {
+            if from_settings {
+                // Erasing disks from Settings: the same password gate as
+                // Settings > Advanced (review S5, 2026-11-28).
+                let i = i.clone();
+                u.set.adv.ask(&u.stack, move || i.open_pool());
+            } else {
+                i.open_pool();
+            }
+        }));
+        let st = stack.clone();
+        *where_.on_done.borrow_mut() =
+            Some(Box::new(move || st.set_visible_child_name("settings")));
+    }
+    {
+        let (i, u) = (inst.clone(), ui.clone());
+        ui.set.disk.resume.connect_clicked(move |_| {
+            if u.where_.on_stick() {
+                // On the stick: the Where page (nothing is erased there;
+                // its pool choice asks the password).
+                u.where_.open_standalone();
+            } else if u.set.can_install.get() {
+                // The install pages can erase disks: the same password
+                // gate as Settings > Advanced (review S5, 2026-11-28).
+                let i = i.clone();
+                u.set.adv.ask(&u.stack, move || i.open());
+            } else {
+                u.set.note.say(
+                    "warn",
+                    &setup::text(
+                        &u.texts,
+                        "rem.where.d",
+                        "Plug in an external disk or USB stick.",
+                    ),
+                );
+            }
+        });
+    }
+    ui.set.install_btn.connect_clicked(move |_| inst.open());
+    {
+        let u = ui.clone();
+        ui.bar.home.connect_clicked(move |_| {
+            u.gallery.close();
+            u.stack.set_visible_child_name("home");
+        });
+        let u = ui.clone();
+        ui.bar.errors.connect_clicked(move |b| u.msgs.toggle(b));
+        let u = ui.clone();
+        ui.bar.settings.connect_clicked(move |_| {
+            u.gallery.close();
+            u.stack.set_visible_child_name("settings");
+        });
+        // A done step's dot opens that step again (owner, 2026-12-01),
+        // only while nothing is saved or erased ([`style::set_steps_open`]).
+        let u = ui.clone();
+        style::set_step_jump(
+            Rc::new(move |n| {
+                use setup::Jump;
+                match u.setup.jump(n) {
+                    Some(Jump::Welcome) => u.start.back_to_welcome(),
+                    Some(Jump::Network) => u.start.back_to_network(),
+                    Some(Jump::Zone) => u.start.back_to_zone(),
+                    Some(Jump::Place) => u.inst.open_setup(),
+                    None => {}
+                }
+            }),
+            &ui.texts.t("setup.step.back"),
+        );
+        // The status icons open their settings (owner, 2026-12-01).
+        for (btn, cat) in [
+            (&ui.bar.net_btn, "network"),
+            (&ui.bar.disk_btn, "disk"),
+            (&ui.bar.clock_btn, "time"),
+            (&ui.bar.battery_btn, "power"),
+        ] {
+            let (u, c) = (ui.clone(), ctx.clone());
+            btn.connect_clicked(move |_| {
+                u.gallery.close();
+                c.back_to(cat);
+            });
+        }
+        let u = ui.clone();
+        stack.connect_visible_child_name_notify(move |_| redraw_bar(&u));
+    }
+    {
+        let tx = tx.clone();
+        let power = move |restart: bool| {
+            let _ = tx.send(Msg::PowerStart(restart));
+        };
+        let t = ui.texts.clone();
+        ui.bar.power.connect_clicked(move |b| {
+            let d = adw::AlertDialog::new(Some(&t.t("power.title")), Some(&t.t("power.sub")));
+            d.add_responses(&[
+                ("cancel", &t.t("common.cancel")),
+                ("restart", &t.t("power.restart.yes")),
+                ("off", &t.t("power.yes")),
+            ]);
+            d.set_response_appearance("off", adw::ResponseAppearance::Destructive);
+            d.set_default_response(Some("cancel"));
+            d.set_close_response("cancel");
+            let power = power.clone();
+            d.connect_response(None, move |_, r| match r {
+                "restart" => power(true),
+                "off" => power(false),
+                _ => {}
+            });
+            d.present(Some(b));
+        });
+    }
+    // Every home tile opens its page (owner, 0.2.87): photos the
+    // gallery, room left and kept-in the disk settings, phones the phone
+    // settings, health the Health page.
+    {
+        let [photos, room, phones, health, kept] = &ui.tiles.buttons;
+        let b = ui.home.photos_btn.clone();
+        photos.connect_clicked(move |_| b.emit_clicked());
+        for (btn, cat) in [(room, "disk"), (phones, "phones"), (kept, "disk")] {
+            let c = ctx.clone();
+            btn.connect_clicked(move |_| c.back_to(cat));
+        }
+        let u = ui.clone();
+        health.connect_clicked(move |_| u.health.open());
+    }
+    {
+        // The gallery window's own Home button.
+        let u = ui.clone();
+        ui.gallery
+            .set_on_home(move || u.stack.set_visible_child_name("home"));
+    }
+    {
+        let (u, client) = (ui.clone(), client.clone());
+        ui.home.photos_btn.connect_clicked(move |_| {
+            let url = u.gallery_url.borrow().clone();
+            match url {
+                Some(url) => u.gallery.open(&url, &client),
+                None => u.gallery.show_waiting(&u.gallery_why.borrow()),
+            }
+            u.stack.set_visible_child_name("gallery");
+        });
+    }
+
+    {
+        let (u, client, tx) = (ui.clone(), client.clone(), tx.clone());
+        let send = move || {
+            let ui = &u.lock;
+            let pw = zeroize::Zeroizing::new(ui.password.text().to_string());
+            ui.password.set_text("");
+            ui.sign_in.set_sensitive(false);
+            let (client, tx) = (client.clone(), tx.clone());
+            std::thread::spawn(move || {
+                let r = client.post("live/console/signin", &json!({"password": pw.as_str()}));
+                let _ = tx.send(Msg::SignedIn(r));
+            });
+        };
+        let send = Rc::new(send);
+        let s2 = send.clone();
+        ui.lock.sign_in.connect_clicked(move |_| send());
+        ui.lock.password.connect_activate(move |_| s2());
+    }
+    {
+        let (client, tx) = (client.clone(), tx.clone());
+        lock_btn.connect_clicked(move |_| {
+            let (client, tx) = (client.clone(), tx.clone());
+            std::thread::spawn(move || {
+                let _ = client.post("live/console/lock", &json!({}));
+                client.forget();
+                let _ = tx.send(Msg::State(client.get("live/state")));
+            });
+        });
+    }
+
+    // State polling on a worker thread.
+    {
+        let (client, tx) = (client.clone(), tx.clone());
+        std::thread::spawn(move || {
+            loop {
+                if tx.send(Msg::State(client.get("live/state"))).is_err() {
+                    break;
+                }
+                std::thread::sleep(POLL);
+            }
+        });
+    }
+
+    // Results back on the main loop.
+    {
+        let ui = ui.clone();
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            while let Ok(m) = rx.try_recv() {
+                handle(&ui, m);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    // Any touch, key or movement: the screen is in use (the photo frame
+    // ends, alpd is told now and then so its own idle lock waits).
+    {
+        let touch = {
+            let u = ui.clone();
+            move || touch(&u)
+        };
+        let touch = Rc::new(touch);
+        let key = gtk4::EventControllerKey::new();
+        key.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let t = touch.clone();
+        key.connect_key_pressed(move |_, _, _, _| {
+            t();
+            glib::Propagation::Proceed
+        });
+        let motion = gtk4::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let t = touch.clone();
+        motion.connect_motion(move |_, _, _| t());
+        let click = gtk4::GestureClick::new();
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let t = touch.clone();
+        click.connect_pressed(move |g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::None);
+            t();
+        });
+        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
+        scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let t = touch.clone();
+        scroll.connect_scroll(move |_, _, _| {
+            t();
+            glib::Propagation::Proceed
+        });
+        stack.add_controller(key);
+        stack.add_controller(motion);
+        stack.add_controller(click);
+        stack.add_controller(scroll);
+        // The photo frame starts when the screen was not used for the lock time.
+        let u = ui.clone();
+        glib::timeout_add_seconds_local(2, move || {
+            // Use of the Photos or Terminal window counts as use.
+            if u.gallery.take_touched() | u.set.adv.take_touched() {
+                crate::touch(&u);
+            }
+            check_saver(&u);
+            test_press(&u);
+            glib::ControlFlow::Continue
+        });
+    }
+
+    // The top bar above every page.
+    let shell = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    shell.append(&ui.bar.root);
+    shell.append(&stack);
+    let win = adw::ApplicationWindow::builder()
+        .application(app)
+        .content(&shell)
+        .default_width(1280)
+        .default_height(800)
+        .css_classes(["alp"])
+        .build();
+    win.fullscreen();
+    // ALP_SCREEN_MEASURE=1: print the smallest width of the window and of
+    // every page, then quit without showing a window (a page wider than a
+    // 1280 px screen pushes the whole window off a small laptop screen; UX
+    // review 2026-11-29; checked by T-SCREEN-01). ALP_SCREEN_MEASURE=<page>
+    // also lists that page's widest widgets.
+    if std::env::var_os("ALP_SCREEN_MEASURE").is_some() {
+        let (min, _, _, _) = shell.measure(gtk4::Orientation::Horizontal, -1);
+        println!("MIN-WIDTH window {min}");
+        let mut c = stack.first_child();
+        while let Some(w) = c {
+            let page = stack.page(&w);
+            let (m, _, _, _) = w.measure(gtk4::Orientation::Horizontal, -1);
+            println!(
+                "MIN-WIDTH {} {m}",
+                page.name().map(|s| s.to_string()).unwrap_or_default()
+            );
+            if std::env::var("ALP_SCREEN_MEASURE").as_deref()
+                == Ok(page.name().as_deref().unwrap_or("-"))
+            {
+                fn walk(w: &gtk4::Widget, depth: usize) {
+                    let (m, _, _, _) = w.measure(gtk4::Orientation::Horizontal, -1);
+                    if m > 500 {
+                        let extra = w
+                            .downcast_ref::<gtk4::Label>()
+                            .map(|l| l.label().to_string())
+                            .unwrap_or_default();
+                        println!("{:depth$}{} {m} {extra}", "", w.type_().name());
+                        let mut c = w.first_child();
+                        while let Some(x) = c {
+                            walk(&x, depth + 1);
+                            c = x.next_sibling();
+                        }
+                    }
+                }
+                walk(&w, 0);
+            }
+            c = w.next_sibling();
+        }
+        std::process::exit(0);
+    }
+    win.present();
+}
+
+/// The screen is in use.
+fn touch(ui: &Rc<Ui>) {
+    let now = std::time::Instant::now();
+    ui.last_touch.set(now);
+    if ui.saver.running() {
+        // Ends the photo frame; the lock screen is underneath.
+        ui.saver.stop();
+        ui.stack
+            .set_visible_child_name(if ui.open.get() { "home" } else { "lock" });
+        ui.lock.password.grab_focus();
+        return;
+    }
+    if ui.open.get() && now.duration_since(ui.last_ping.get()) > Duration::from_secs(30) {
+        ui.last_ping.set(now);
+        let c = ui.client.clone();
+        std::thread::spawn(move || {
+            let _ = c.post("live/console/activity", &json!({}));
+        });
+    }
+}
+
+/// Starts the photo frame (and locks) when the switch is on and the screen
+/// was not used for the lock time. The gallery waits at least 30 minutes.
+fn check_saver(ui: &Rc<Ui>) {
+    let setup = ui.in_setup.get() && !ui.setup.is_standalone();
+    if !ui.local.get().saver || !ui.open.get() || setup || ui.saver.running() {
+        return;
+    }
+    let page = ui.stack.visible_child_name().unwrap_or_default();
+    let idle = ui.last_touch.get().elapsed().as_secs();
+    if !alp_screen::set::idle_over(ui.idle_secs.get(), idle, page == "gallery") {
+        return;
+    }
+    ui.gallery.close();
+    ui.setup.close_standalone();
+    let (c, tx) = (ui.client.clone(), ui.tx.clone());
+    std::thread::spawn(move || {
+        let _ = c.post("live/console/lock", &json!({}));
+        c.forget();
+        let _ = tx.send(Msg::State(c.get("live/state")));
+    });
+    ui.saver.start(ui.zone.borrow().clone());
+    ui.stack.set_visible_child_name("saver");
+}
+
+/// VM tests only (T-SCREEN-02): presses asked through a file, when the
+/// unit was given `ALP_SCREEN_TEST_PRESS=<file>` by a test's drop-in (the
+/// image never sets it). The same buttons a person presses.
+fn test_press(ui: &Rc<Ui>) {
+    use alp_screen::webview::{TEST_HOOK_ENV, TestPress, parse_test_press};
+    let Some(path) = std::env::var_os(TEST_HOOK_ENV) else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    let press = parse_test_press(&text);
+    match press.clone() {
+        Some(TestPress::SignIn(pw)) => {
+            ui.lock.password.set_text(&pw);
+            ui.lock.sign_in.emit_clicked();
+        }
+        Some(TestPress::Photos) => ui.home.photos_btn.emit_clicked(),
+        Some(TestPress::Home) => ui.bar.home.emit_clicked(),
+        Some(TestPress::Terminal(pw)) => ui.set.adv.open_terminal_with(pw),
+        Some(TestPress::Status) => {}
+        Some(TestPress::Next) => setup_press(ui, true),
+        Some(TestPress::Back) => setup_press(ui, false),
+        None => eprintln!("alp-screen: test press not understood"),
+    }
+    // What the screen shows now, for the test to print (never a password).
+    let word = match press {
+        Some(TestPress::SignIn(_)) => "signin",
+        Some(TestPress::Photos) => "photos",
+        Some(TestPress::Home) => "home",
+        Some(TestPress::Terminal(_)) => "terminal",
+        Some(TestPress::Status) => "status",
+        Some(TestPress::Next) => "next",
+        Some(TestPress::Back) => "back",
+        None => "unknown",
+    };
+    let status = format!(
+        "press={word} page={} open={} setup={} gallery-url={} photos-button={} gallery-window={} terminal-window={} terminal-answer={}\n",
+        ui.stack.visible_child_name().unwrap_or_default(),
+        ui.open.get(),
+        ui.in_setup.get(),
+        ui.gallery_url.borrow().is_some(),
+        ui.home.photos_btn.is_visible(),
+        ui.gallery.running(),
+        ui.set.adv.terminal_running(),
+        ui.set.adv.last_terminal_answer(),
+    );
+    let _ = std::fs::write(
+        alp_screen::webview::test_status_path(std::path::Path::new(&path)),
+        status,
+    );
+    eprintln!("alp-screen: test press done");
+}
+
+/// VM tests only: Continue or Back on the setup page showing (Welcome,
+/// Network, the time zone, the place step), as a person presses them.
+fn setup_press(ui: &Rc<Ui>, next: bool) {
+    let page = ui.stack.visible_child_name().unwrap_or_default();
+    let taken = ui.start.test_press(&page, next) || (page == "install" && ui.inst.test_press(next));
+    if !taken {
+        eprintln!("alp-screen: test press not possible on {page}");
+    }
+}
+
+/// Draws the top bar for the page now showing.
+fn redraw_bar(ui: &Ui) {
+    if let Some(b) = ui.last_bar.borrow().as_ref() {
+        let page = ui.stack.visible_child_name().unwrap_or_default();
+        ui.bar.root.set_visible(page != "saver");
+        ui.bar
+            .show(&ui.texts, b, &page, ui.open.get(), ui.in_setup.get());
+    }
+}
+
+/// The lock page's clock and date (local time).
+fn show_time(ui: &LockUi) {
+    if let Ok(now) = welcome::now() {
+        if let Ok(s) = now.format("%H:%M") {
+            ui.clock.set_label(&s);
+        }
+        if let Ok(s) = now.format("%A, %e %B") {
+            ui.date.set_label(s.replace("  ", " ").trim());
+        }
+    }
+}
+
+fn handle(ui: &Ui, m: Msg) {
+    match m {
+        Msg::State(Ok(w)) if ui.power.update(&w) => redraw_bar(ui),
+        Msg::State(Err(_)) if ui.power.active() => ui.power.gone(),
+        Msg::PowerStart(restart) => ui.power.start(restart),
+        Msg::Power(r) => ui.power.answer(r),
+        Msg::State(Ok(w)) => {
+            // The size of text and controls applies to every page, also
+            // the first-start and sign-in pages.
+            display::apply_scale(&w);
+            let s = Screen::from_state(&w);
+            *ui.last_bar.borrow_mut() = Some(model::bar::Bar::from_state(&w));
+            {
+                let t = ui.texts.clone();
+                ui.errs.borrow_mut().sync(&w, dialogs::now(), &|k| t.t(k));
+                ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
+                draw_alerts(ui);
+                ui.msgs.update(&w);
+                ui.log.set_zone(dialogs::zone_of(&w));
+            }
+            ui.open.set(s.open);
+            ui.idle_secs
+                .set(w["console"]["idle_lock_seconds"].as_u64().unwrap_or(300));
+            *ui.zone.borrow_mut() = w["prefs"]["time_zone"].as_str().map(str::to_string);
+            welcome::set_zone(w["prefs"]["time_zone"].as_str());
+            show_time(&ui.lock);
+            ui.start.update(&w);
+            // First start: Welcome and Network (0.2.6 order), then the
+            // install choice and the other setup pages.
+            if !s.open {
+                // Locked by alpd (idle time): the recovery pages from
+                // Settings must not stay over the lock page.
+                ui.setup.close_standalone();
+            }
+            // Done steps open again only before the password is set and
+            // while no install or keep-running job exists (nothing saved
+            // or erased yet).
+            let steps_open = w["lock"]["state"].as_str() == Some("setup")
+                && model::install::state(&w).1.is_none();
+            if style::set_steps_open(steps_open) {
+                ui.start.update(&w);
+            }
+            let step = model::setup::step_with(&w, ui.setup.kept_stick());
+            ui.where_.note_state(&w);
+            ui.setup.note_state(&w);
+            let early = matches!(
+                step,
+                Some(model::setup::Step::Place | model::setup::Step::Password)
+            );
+            if early && model::install::state(&w).1.is_some() {
+                ui.start.resume_job();
+            }
+            let in_setup = (early && ui.start.show()) || ui.setup.show(step.as_ref());
+            ui.in_setup.set(in_setup);
+            if in_setup {
+                // The place step uses the install pages: keep their progress.
+                ui.inst.show_job(&model::install::state(&w).1);
+                if s.open {
+                    ui.pair.show_pending(&model::pairing::pending(&w));
+                }
+                redraw_bar(ui);
+                return;
+            }
+            if s.open {
+                let (title, line) = s.home_keys();
+                ui.home.title.set_label(&ui.texts.t(title));
+                ui.home.line.set_label(&match (&s.message, line) {
+                    (Some(m), _) if s.level.needs_user() => m.clone(),
+                    (_, Some(k)) => ui.texts.t(k),
+                    _ => String::new(),
+                });
+                let (icon, tone) = level_look(s.level);
+                ui.home.badge.set_icon_name(Some(icon));
+                tone.apply(&ui.home.badge);
+                ui.tiles
+                    .show(&ui.texts, &model::home::Tiles::from_state(&w));
+                let url = model::gallery::url(&w);
+                // Photos is always there; without a gallery yet it opens a
+                // page that says why and opens the gallery once it is ready.
+                let why = match model::gallery::why_not(&w) {
+                    model::gallery::Why::Key(k) => ui.texts.t(k),
+                    model::gallery::Why::Words(s) => s,
+                };
+                *ui.gallery_why.borrow_mut() = why.clone();
+                ui.health.note_state(&w);
+                let on_photos = ui.stack.visible_child_name().as_deref() == Some("gallery");
+                let had = ui.gallery_url.borrow().clone();
+                match (&url, on_photos) {
+                    (None, true) => ui.gallery.show_waiting(&why),
+                    (Some(u), true) if had.is_none() => {
+                        let c = ui.client.clone();
+                        ui.gallery.open(u, &c);
+                    }
+                    _ => {}
+                }
+                *ui.gallery_url.borrow_mut() = url;
+                ui.pair.show_pending(&model::pairing::pending(&w));
+                ui.set.about.update(&w);
+                ui.set.time.update(&w);
+                ui.set.power.update(&w);
+                ui.reminders.show(&w);
+                ui.set.phones.update(&w);
+                ui.set.account.update(&w);
+                ui.set.disk.update(&w);
+                ui.set.chain.update(&w);
+                ui.set.display.update(&w, ui.local.get());
+                show_net(&ui.set, &ui.texts, &w);
+                let (can_install, job) = model::install::state(&w);
+                ui.set.can_install.set(can_install);
+                ui.set.advanced.set_visible(can_install);
+                ui.set.adv.update(&w);
+                ui.inst.show_job(&job);
+                if matches!(
+                    ui.stack.visible_child_name().as_deref(),
+                    Some("lock" | "saver")
+                ) {
+                    ui.saver.stop();
+                    ui.stack.set_visible_child_name("home");
+                }
+            } else {
+                let key = if s.level.needs_user() {
+                    "lock.msg.bad"
+                } else {
+                    "lock.msg.ok"
+                };
+                ui.lock.status.set_label(&ui.texts.t(key));
+                ui.lock
+                    .tiles
+                    .show(&ui.texts, &model::home::Tiles::from_state(&w));
+                ui.lock.activity.set_visible(ui.local.get().activity);
+                let (icon, tone) = if s.level.needs_user() {
+                    level_look(s.level)
+                } else {
+                    ("object-select-symbolic", Tone::Ok)
+                };
+                ui.lock.badge.set_icon_name(Some(icon));
+                tone.apply(&ui.lock.badge);
+                ui.gallery.close();
+                ui.msgs.close();
+                ui.pair.locked();
+                if !matches!(
+                    ui.stack.visible_child_name().as_deref(),
+                    Some("lock" | "saver")
+                ) {
+                    ui.stack.set_visible_child_name("lock");
+                    ui.lock.password.grab_focus();
+                }
+            }
+            redraw_bar(ui);
+        }
+        Msg::State(Err(e)) => {
+            // Not answering: never the green check, a waiting look.
+            ui.lock
+                .badge
+                .set_icon_name(Some("content-loading-symbolic"));
+            Tone::Warn.apply(&ui.lock.badge);
+            let line = if e.key == "api.unreachable" {
+                ui.texts.t("app.starting")
+            } else {
+                ui.texts.err(&e.key, &e.message)
+            };
+            ui.lock.status.set_label(&line);
+        }
+        Msg::Install(m) => ui.inst.handle(m),
+        Msg::Pair(m) => ui.pair.handle(m),
+        Msg::Setup(m) => ui.setup.handle(m),
+        Msg::Start(m) => ui.start.handle(m),
+        Msg::Where(m) => ui.where_.handle(m),
+        Msg::ErrorsChanged => {
+            ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
+            draw_alerts(ui);
+            ui.msgs.changed();
+            ui.log.changed();
+        }
+        Msg::OpenLog => {
+            ui.msgs.close();
+            ui.log.open(&ui.stack);
+        }
+        Msg::Refresh => {
+            let (c, tx) = (ui.client.clone(), ui.tx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::State(c.get("live/state")));
+            });
+        }
+        Msg::SignedIn(r) => {
+            ui.lock.sign_in.set_sensitive(true);
+            match r {
+                Ok(_) => {
+                    ui.lock.error.set("");
+                    ui.stack.set_visible_child_name("home");
+                }
+                Err(e) => {
+                    let text = if e.retry_after > 0 {
+                        ui.texts
+                            .fill("unlock.wait", &[("n", &e.retry_after.to_string())])
+                    } else {
+                        ui.texts.err(&e.key, &e.message)
+                    };
+                    ui.lock.error.set(&text);
+                    ui.lock.password.grab_focus();
+                }
+            }
+        }
+    }
+}
+
+/// The icon and colour for an overall level (never colour alone).
+fn level_look(level: model::Level) -> (&'static str, Tone) {
+    match model::bar::Tone::of(level) {
+        model::bar::Tone::Ok => ("object-select-symbolic", Tone::Ok),
+        model::bar::Tone::Warn => ("dialog-warning-symbolic", Tone::Warn),
+        model::bar::Tone::Bad => ("dialog-error-symbolic", Tone::Bad),
+    }
+}
+
+/// A settings row with a coloured icon in front.
+fn icon_row(title: &str, icon: &str, tone: Tone) -> adw::ActionRow {
+    let r = adw::ActionRow::builder().title(title).build();
+    r.add_prefix(&style::chip(icon, tone, 20));
+    r
+}
+
+/// The settings page: About, date and time, updates, phones, power. The
+/// way back is the top bar's Home button.
+fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, SettingsUi) {
+    let texts = &*ctx.texts;
+    // Categories as in the 0.2.6 console: a list on the left, one page on
+    // the right (each a libadwaita settings page that scrolls).
+    let page = |_: ()| {
+        let p = adw::PreferencesPage::new();
+        p.set_vexpand(true);
+        p
+    };
+
+    // Phones.
+    let phones = phones::PhonesUi::new(ctx);
+    let phones_page = phones.page.clone();
+    let account = account::AccountUi::new(ctx, setup.clone());
+    let password_page = account.page.clone();
+    let disk = disk::DiskUi::new(ctx, account.clone());
+    let disk_page = disk.page.clone();
+    let display = display::DisplayUi::new(ctx);
+    let display_page = display.page.clone();
+    let chain = chain::ChainUi::new(ctx);
+    let chain_page = chain.page.clone();
+
+    // Time & Language, Power and About (pages.rs).
+    let time = pages::TimeUi::new(ctx);
+    let time_page = time.page.clone();
+    let power = pages::PowerUi::new(ctx);
+    let power_page = power.page.clone();
+    let about = pages::AboutUi::new(ctx);
+    let about_page = about.page.clone();
+
+    // Network: how the computer is connected, and Wi-Fi.
+    let network_page = page(());
+    let net_group = adw::PreferencesGroup::new();
+    let network = pages::row(
+        &texts.t("status.network"),
+        "",
+        "network-wireless-symbolic",
+        Tone::Blue,
+    );
+    let network_btn = style::button("go-next-symbolic", &texts.t("set.change"), &[]);
+    network_btn.set_valign(gtk4::Align::Center);
+    network.add_suffix(&network_btn);
+    net_group.add(&network);
+    // What people look for here (UX review 0.2.86, P1 daily 3): the
+    // address phones use, and the Wi-Fi name when a cable is the main way.
+    let net_address = pages::row(
+        &crate::setup::text(texts, "set.net.address", "Address phones use"),
+        "",
+        "phone-symbolic",
+        Tone::Violet,
+    );
+    net_address.set_subtitle_selectable(true);
+    net_address.set_visible(false);
+    net_group.add(&net_address);
+    let net_wifi = pages::row(
+        &texts.t("hw.net.v.wifi"),
+        "",
+        "network-wireless-symbolic",
+        Tone::Blue,
+    );
+    net_wifi.set_visible(false);
+    net_group.add(&net_wifi);
+    network_page.add(&net_group);
+
+    // Advanced: install on this computer (only while running from a stick).
+    let adv = advanced::AdvancedUi::new(ctx);
+    let advanced_page = adv.page.clone();
+    {
+        let a = adv.clone();
+        disk.disks_btn.connect_clicked(move |b| a.open_disks(b));
+    }
+    let install_btn = style::button("go-next-symbolic", &texts.t("set.install.go"), &[]);
+    install_btn.set_valign(gtk4::Align::Center);
+    let install_row = icon_row(
+        &texts.t("install.open"),
+        "drive-harddisk-symbolic",
+        Tone::Teal,
+    );
+    install_row.set_subtitle(&texts.t("set.install.d"));
+    install_row.add_suffix(&install_btn);
+    let advanced = adw::PreferencesGroup::builder().visible(false).build();
+    advanced.add(&install_row);
+    advanced_page.add(&advanced);
+
+    // The category list and the pages.
+    let pages = gtk4::Stack::builder()
+        .transition_type(gtk4::StackTransitionType::Crossfade)
+        .hexpand(true)
+        .build();
+    let list = gtk4::ListBox::builder()
+        .css_classes(["cat-list"])
+        .selection_mode(gtk4::SelectionMode::Single)
+        .build();
+    list.update_property(&[gtk4::accessible::Property::Label(&texts.t("home.settings"))]);
+    let heading = style::text("", &["title-2"], false);
+    heading.set_margin_start(12);
+    heading.set_margin_top(style::px(24));
+    heading.set_margin_bottom(style::px(4));
+    let mut cat_rows: Vec<(String, gtk4::ListBoxRow)> = Vec::new();
+    for (key, icon, tone, p) in [
+        ("phones", "phone-symbolic", Tone::Violet, &phones_page),
+        (
+            "password",
+            "dialog-password-symbolic",
+            Tone::Bad,
+            &password_page,
+        ),
+        ("disk", "drive-harddisk-symbolic", Tone::Ok, &disk_page),
+        ("chain", "send-to-symbolic", Tone::Warn, &chain_page),
+        (
+            "network",
+            "network-wireless-symbolic",
+            Tone::Blue,
+            &network_page,
+        ),
+        (
+            "display",
+            "video-display-symbolic",
+            Tone::Violet,
+            &display_page,
+        ),
+        (
+            "time",
+            "preferences-system-time-symbolic",
+            Tone::Teal,
+            &time_page,
+        ),
+        ("power", "system-shutdown-symbolic", Tone::Warn, &power_page),
+        ("about", "help-about-symbolic", Tone::Blue, &about_page),
+        (
+            "advanced",
+            "applications-engineering-symbolic",
+            Tone::Grey,
+            &advanced_page,
+        ),
+    ] {
+        let name = texts.t(&format!("cat.{key}"));
+        pages.add_named(p, Some(key));
+        let line = gtk4::Box::builder().spacing(style::px(12)).build();
+        line.append(&style::chip(icon, tone, 16));
+        line.append(&gtk4::Label::builder().label(&name).xalign(0.0).build());
+        let row = gtk4::ListBoxRow::builder().child(&line).name(key).build();
+        row.update_property(&[gtk4::accessible::Property::Label(&name)]);
+        list.append(&row);
+        cat_rows.push((key.to_string(), row.clone()));
+    }
+    {
+        let (pages, heading) = (pages.clone(), heading.clone());
+        let names: Vec<(String, String)> = cat_rows
+            .iter()
+            .map(|(k, _)| (k.clone(), texts.t(&format!("cat.{k}"))))
+            .collect();
+        // Advanced asks for the password (once per 10 minutes); until it
+        // is given, the list stays where it was.
+        let shown = Rc::new(RefCell::new(String::from("phones")));
+        let adv = adv.clone();
+        list.connect_row_selected(move |l, row| {
+            let Some(row) = row else { return };
+            let key = row.widget_name().to_string();
+            if key == "advanced" && !adv.is_open() {
+                let back = l.row_at_index(0);
+                let prev = shown.borrow().clone();
+                let prev_row = (0..)
+                    .map_while(|i| l.row_at_index(i))
+                    .find(|r| r.widget_name() == prev.as_str())
+                    .or(back);
+                l.select_row(prev_row.as_ref());
+                let (l2, row2) = (l.clone(), row.clone());
+                adv.ask(l, move || l2.select_row(Some(&row2)));
+                return;
+            }
+            if key == "advanced" {
+                adv.extend();
+            }
+            *shown.borrow_mut() = key.clone();
+            pages.set_visible_child_name(&key);
+            if let Some((_, n)) = names.iter().find(|(k, _)| *k == key) {
+                heading.set_label(n);
+            }
+        });
+    }
+    {
+        // Coming back to Settings after the password ran out: not on Advanced.
+        let (adv, list) = (adv.clone(), list.clone());
+        ctx.stack.connect_visible_child_notify(move |s| {
+            if s.visible_child_name().as_deref() == Some("settings")
+                && !adv.is_open()
+                && list
+                    .selected_row()
+                    .is_some_and(|r| r.widget_name() == "advanced")
+            {
+                list.select_row(list.row_at_index(0).as_ref());
+            }
+        });
+    }
+    list.select_row(list.row_at_index(0).as_ref());
+    {
+        let list = list.clone();
+        *ctx.open_settings.borrow_mut() = Some(Box::new(move |cat| {
+            if let Some((_, r)) = cat_rows.iter().find(|(k, _)| k == cat)
+                && r.is_visible()
+            {
+                list.select_row(Some(r));
+            }
+        }));
+    }
+    let side = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .child(&list)
+        .css_classes(["cat-side"])
+        .width_request(style::px(250))
+        .build();
+
+    let note = ctx.note.clone();
+    note.root.set_margin_start(12);
+    note.root.set_margin_end(12);
+    note.root.set_margin_top(style::px(12));
+    let main = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .hexpand(true)
+        .build();
+    // The heading and the message line over the page's own column.
+    let head_col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    head_col.append(&heading);
+    head_col.append(&note.root);
+    let head = adw::Clamp::builder()
+        .unit(adw::LengthUnit::Sp)
+        .maximum_size(600)
+        .tightening_threshold(400)
+        .child(&head_col)
+        .build();
+    main.append(&head);
+    main.append(&pages);
+    let both = gtk4::Box::builder().vexpand(true).build();
+    both.append(&side);
+    both.append(&main);
+    // Settings in a white window over the wallpaper.
+    let b = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    b.append(&style::window(&both, 1000));
+    let ui = SettingsUi {
+        about,
+        time,
+        power,
+        phones,
+        account,
+        disk,
+        display,
+        chain,
+        can_install: Cell::new(false),
+        note,
+        advanced,
+        adv,
+        install_btn,
+        network_btn,
+        network,
+        net_address,
+        net_wifi,
+    };
+    (b, ui)
+}
+
+/// Settings > Network: how the computer is connected.
+fn show_net(ui: &SettingsUi, t: &Texts, w: &Value) {
+    use alp_screen::start::{self, Net};
+    let line = match start::net(w) {
+        Net::Cable => t.t("net.connected.cable"),
+        Net::Wifi(name) => t.fill("net.connected", &[("name", &name)]),
+        Net::Waiting => t.t("net.waiting_address"),
+        Net::None { .. } => t.t("hw.net.none"),
+    };
+    ui.network.set_subtitle(&line);
+    let addr = start::phone_address(w).filter(|_| !matches!(start::net(w), Net::None { .. }));
+    ui.net_address.set_subtitle(&glib::markup_escape_text(
+        addr.as_deref().unwrap_or_default(),
+    ));
+    ui.net_address.set_visible(addr.is_some());
+    // The Wi-Fi name is in the line above when Wi-Fi is the way in.
+    let wifi = start::wifi_name(w).filter(|_| matches!(start::net(w), Net::Cable));
+    ui.net_wifi.set_subtitle(&glib::markup_escape_text(
+        wifi.as_deref().unwrap_or_default(),
+    ));
+    ui.net_wifi.set_visible(wifi.is_some());
+}
+
+/// One home tile: a coloured icon, a small label, a value, a note.
+struct Tile {
+    frame: gtk4::Box,
+    key: String,
+    chip: gtk4::Image,
+    value: gtk4::Label,
+    note: gtk4::Label,
+    tone: Tone,
+}
+
+impl Tile {
+    fn new(key: &str, icon: &str, tone: Tone, big: bool) -> Self {
+        let frame = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .css_classes(["glass"])
+            .build();
+        if big {
+            frame.add_css_class("tile-photos");
+        }
+        // Big tile: icon above the number. Small tiles: icon beside the
+        // words, so three rows fit a 768-pixel-high screen.
+        let inner = gtk4::Box::builder()
+            .orientation(if big {
+                gtk4::Orientation::Vertical
+            } else {
+                gtk4::Orientation::Horizontal
+            })
+            .spacing(if big { 4 } else { 16 })
+            .margin_top(style::px(18))
+            .margin_bottom(style::px(18))
+            .margin_start(style::px(22))
+            .margin_end(style::px(22))
+            .valign(gtk4::Align::Center)
+            .vexpand(true)
+            .build();
+        let chip = style::chip(icon, tone, if big { 32 } else { 24 });
+        chip.set_valign(if big {
+            gtk4::Align::Center
+        } else {
+            gtk4::Align::Start
+        });
+        chip.set_margin_bottom(if big { 12 } else { 0 });
+        let value = style::text("", &[if big { "big-number" } else { "title-3" }], false);
+        let note = style::text("", &["dim-label"], false);
+        // At most two lines under the name (UX gate 0.2.87): the value and
+        // one short note, each on one line, cut with "…" (the full text is
+        // in the tooltip and the spoken label).
+        if !big {
+            for l in [&value, &note] {
+                l.set_wrap(false);
+                l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                l.set_single_line_mode(true);
+            }
+        }
+        let words = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(4))
+            .hexpand(true)
+            .build();
+        let name = style::text(key, &["caption-up"], false);
+        name.set_wrap(false);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        words.append(&name);
+        words.append(&value);
+        words.append(&note);
+        inner.append(&chip);
+        inner.append(&words);
+        frame.append(&inner);
+        Tile {
+            frame,
+            key: key.to_string(),
+            chip,
+            value,
+            note,
+            tone,
+        }
+    }
+
+    /// `alarm`: the value needs a look (amber, with a warning icon).
+    fn set(&self, value: &str, note: &str, alarm: bool) {
+        self.value.set_label(value);
+        self.note.set_label(note);
+        let tip = if note.is_empty() {
+            value.to_string()
+        } else {
+            format!("{value}\n{note}")
+        };
+        self.frame.set_tooltip_text(Some(&tip));
+        self.note.set_visible(!note.is_empty());
+        if alarm {
+            self.value.add_css_class("warning");
+            Tone::Warn.apply(&self.chip);
+        } else {
+            self.value.remove_css_class("warning");
+            self.tone.apply(&self.chip);
+        }
+    }
+
+    /// What a screen reader says for the tile: its label, value and note.
+    fn spoken(&self) -> String {
+        let note = self.note.label().replace('\n', ", ");
+        if note.is_empty() || !self.note.is_visible() {
+            format!("{}: {}", self.key, self.value.label())
+        } else {
+            format!("{}: {}, {}", self.key, self.value.label(), note)
+        }
+    }
+
+    /// The home tile as a real button (owner, 0.2.87: every tile opens its
+    /// page), the same glass look, with keyboard focus.
+    fn button(&self) -> gtk4::Button {
+        let b = gtk4::Button::builder()
+            .child(&self.frame)
+            .css_classes(["tile-btn"])
+            .build();
+        b.update_property(&[gtk4::accessible::Property::Label(&self.key)]);
+        b
+    }
+}
+
+/// The home tiles: one row of five equal tiles (UX review 0.2.86, P1
+/// daily 2; the owner's earlier uneven grid made the photos tile large and
+/// mostly empty).
+struct HomeTiles {
+    grid: gtk4::Grid,
+    /// The tiles as buttons, in the order photos, room, phones, health,
+    /// kept.
+    buttons: [gtk4::Button; 5],
+    photos: Tile,
+    room: Tile,
+    phones: Tile,
+    health: Tile,
+    kept: Tile,
+}
+
+impl HomeTiles {
+    fn new(texts: &Texts) -> Self {
+        let grid = gtk4::Grid::builder()
+            .column_spacing(style::px(18))
+            .row_spacing(style::px(18))
+            .column_homogeneous(true)
+            .row_homogeneous(true)
+            .valign(gtk4::Align::Start)
+            .vexpand(false)
+            .build();
+        let photos = Tile::new(
+            &texts.t("status.photos"),
+            "image-x-generic-symbolic",
+            Tone::Blue,
+            false,
+        );
+        let room = Tile::new(
+            &texts.t("status.room"),
+            "drive-harddisk-symbolic",
+            Tone::Ok,
+            false,
+        );
+        let phones = Tile::new(
+            &texts.t("status.phones"),
+            "phone-symbolic",
+            Tone::Violet,
+            false,
+        );
+        let health = Tile::new(
+            &texts.t("lock.health"),
+            "object-select-symbolic",
+            Tone::Ok,
+            false,
+        );
+        let kept = Tile::new(
+            &texts.t("status.kept"),
+            "channel-secure-symbolic",
+            Tone::Teal,
+            false,
+        );
+        // Three tiles, then two centred under them (UX gate 0.2.87: five
+        // in one row were too narrow at 1366 px, the values broke into
+        // three or four lines). Six columns, each tile two wide.
+        let buttons = [&photos, &room, &phones, &health, &kept].map(Tile::button);
+        for (i, b) in buttons.iter().enumerate() {
+            let (col, row) = if i < 3 {
+                (i * 2, 0)
+            } else {
+                ((i - 3) * 2 + 1, 1)
+            };
+            grid.attach(b, col as i32, row, 2, 1);
+        }
+        HomeTiles {
+            grid,
+            buttons,
+            photos,
+            room,
+            phones,
+            health,
+            kept,
+        }
+    }
+
+    fn show(&self, texts: &Texts, t: &model::home::Tiles) {
+        use model::home::{number, room_photos, size};
+        self.grid.set_visible(t.show);
+        if !t.show {
+            return;
+        }
+        self.photos.set(&number(t.photos), "", false);
+        self.room.set(
+            &size(t.free_bytes),
+            &texts.fill("where.room", &[("photos", &room_photos(t.free_bytes))]),
+            t.space != "ok",
+        );
+        let phones = if t.phones > 0 {
+            texts.fill("status.phones.n", &[("n", &t.phones.to_string())])
+        } else {
+            texts.t("status.phones.none")
+        };
+        let last = t
+            .last_upload
+            .as_deref()
+            .and_then(|s| glib::DateTime::from_iso8601(s, None).ok())
+            .and_then(|d| welcome::in_zone(&d).ok())
+            .and_then(|d| d.format("%e %b %Y, %H:%M").ok())
+            .map(|w| texts.fill("status.last", &[("when", w.trim())]))
+            .unwrap_or_default();
+        // Which phones, then the last backup (owner, 0.2.87).
+        let note = [model::home::names_line(&t.device_names, 2), last]
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        self.phones.set(&phones, &note, false);
+        let bad = t.health != "ok";
+        self.health
+            .set(&texts.t(&format!("health.{}", t.health)), "", bad);
+        self.health.chip.set_icon_name(Some(if bad {
+            "dialog-warning-symbolic"
+        } else {
+            "object-select-symbolic"
+        }));
+        // Where the archive is kept, and whether it is locked: the words
+        // follow the protection that was chosen (never "Locked" for an
+        // archive that is not encrypted).
+        let note = match t.protection.as_deref() {
+            Some("none") => "home.kept.note.none",
+            Some("console") => "home.kept.note.console",
+            _ => "home.kept.note",
+        };
+        self.kept.set(
+            &t.place.clone().unwrap_or_else(|| texts.t("home.kept.here")),
+            &texts.t(note),
+            false,
+        );
+        let open = matches!(t.protection.as_deref(), Some("none" | "console"));
+        self.kept.chip.set_icon_name(Some(if open {
+            "channel-insecure-symbolic"
+        } else {
+            "channel-secure-symbolic"
+        }));
+        if open {
+            Tone::Grey.apply(&self.kept.chip);
+        }
+        for (b, t) in self.buttons.iter().zip([
+            &self.photos,
+            &self.room,
+            &self.phones,
+            &self.health,
+            &self.kept,
+        ]) {
+            b.update_property(&[gtk4::accessible::Property::Label(&t.spoken())]);
+        }
+    }
+}
+
+/// The home page, right on the wallpaper as in the 0.2.6 console: the
+/// status disc, headline and buttons centred on top, the glass tiles below,
+/// using the whole screen.
+fn home_layout(
+    home: &HomeUi,
+    buttons: &[&gtk4::Button],
+    alert: &gtk4::Box,
+    reminders: &gtk4::Box,
+    tiles: &HomeTiles,
+) -> gtk4::ScrolledWindow {
+    let head = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(6))
+        .halign(gtk4::Align::Center)
+        .css_classes(["on-wallpaper"])
+        .build();
+    home.badge.set_halign(gtk4::Align::Center);
+    home.badge.set_margin_bottom(style::px(8));
+    head.append(&home.badge);
+    head.append(&home.title);
+    head.append(&home.line);
+    // Status, the row of tiles, then the buttons (UX review 0.2.86, P1
+    // daily 2: the 0.2.7 order).
+    let actions = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(style::px(12))
+        .margin_top(style::px(14))
+        .halign(gtk4::Align::Center)
+        .build();
+    for b in buttons {
+        actions.append(*b);
+    }
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(26))
+        .margin_top(style::px(24))
+        .margin_bottom(style::px(32))
+        .margin_start(style::px(48))
+        .margin_end(style::px(48))
+        .build();
+    page.append(&head);
+    page.append(alert);
+    page.append(reminders);
+    page.append(&tiles.grid);
+    page.append(&actions);
+    style::scroll(
+        // sp: follows the screen scale by itself (see the lock page).
+        &adw::Clamp::builder()
+            .maximum_size(1200)
+            .tightening_threshold(1000)
+            .child(&page)
+            .build(),
+    )
+}

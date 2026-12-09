@@ -166,26 +166,19 @@ pub fn scan(dev: &str) -> Vec<Network> {
 
 /// The network `dev` is connected to (`iwctl station <dev> show`).
 pub fn connected_ssid(dev: &str) -> Option<String> {
-    let out = strip_ansi(&iwctl(&["station", dev, "show"]));
-    let mut connected = false;
-    let mut ssid = None;
-    for l in out.lines() {
-        let t = l.trim();
-        if let Some(v) = t.strip_prefix("State") {
-            connected = v.trim() == "connected";
-        }
-        if let Some(v) = t.strip_prefix("Connected network") {
-            ssid = Some(v.trim().to_string());
-        }
+    match station(&iwctl(&["station", dev, "show"])) {
+        (Some(state), ssid) if state == "connected" => ssid,
+        _ => None,
     }
-    ssid.filter(|_| connected)
 }
 
 /// Check a connect request before anything is stored.
 pub fn check_request(security: &str, password: &str) -> Result<(), crate::fail::Fail> {
     use crate::fail::Fail;
+    // A raw WPA key: exactly 64 hexadecimal digits.
+    let raw_key = password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit());
     match security {
-        "psk" if !(8..=63).contains(&password.chars().count()) => Err(Fail::new(
+        "psk" if !raw_key && !(8..=63).contains(&password.chars().count()) => Err(Fail::new(
             "wifi.password_length",
             "A Wi-Fi password has 8 to 63 characters.",
         )),
@@ -205,12 +198,73 @@ pub fn check_request(security: &str, password: &str) -> Result<(), crate::fail::
     }
 }
 
-/// Ask iwd to join `ssid`; waits up to 20 s for iwd to report "connected".
+/// Return the body of an IWD *psk* file.
+///
+/// For a 64-character key consisting solely of ASCII hexadecimal digits the
+/// returned string contains a `PreSharedKey` entry.  The key is written in
+/// lower case.  Otherwise a `Passphrase` entry is written with the password
+/// escaped by `iwd_escape`.
+fn psk_body(pass: &str) -> String {
+    if pass.chars().count() == 64 && pass.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("[Security]\nPreSharedKey={}\n", pass.to_ascii_lowercase())
+    } else {
+        format!("[Security]\nPassphrase={}\n", iwd_escape(pass))
+    }
+}
+
+/// `State` and `Connected network` of `iwctl station <dev> show`.
+fn station(out: &str) -> (Option<String>, Option<String>) {
+    let mut state = None;
+    let mut ssid = None;
+    for l in strip_ansi(out).lines() {
+        let t = l.trim();
+        if let Some(v) = t.strip_prefix("State") {
+            state = Some(v.trim().to_string());
+        }
+        if let Some(v) = t.strip_prefix("Connected network") {
+            ssid = Some(v.trim().to_string());
+        }
+    }
+    (state, ssid)
+}
+
+/// What one look at the station says about a join that iwd already
+/// answered: joined, refused (iwd is back to "disconnected"), or still
+/// working (connecting, roaming, or no answer).
+#[derive(Debug, PartialEq, Eq)]
+enum Join {
+    Joined,
+    Refused,
+    Working,
+}
+
+fn join_state(out: &str, ssid: &str) -> Join {
+    match station(out) {
+        (Some(s), Some(n)) if s == "connected" && n == ssid => Join::Joined,
+        (Some(s), _) if s == "disconnected" => Join::Refused,
+        _ => Join::Working,
+    }
+}
+
+/// Ask iwd to join `ssid`. `iwctl station connect` waits for iwd's answer,
+/// so a refused password (iwd back to "disconnected") is known at once;
+/// otherwise this waits up to 20 s for "connected". (0.2.7 laptop test: a
+/// wrong password took a full minute to report.)
 fn try_join(dev: &str, ssid: &str) -> bool {
     iwctl(&["station", dev, "connect", ssid]);
+    let mut refused = 0;
     for _ in 0..20 {
-        if connected_ssid(dev).as_deref() == Some(ssid) {
-            return true;
+        match join_state(&iwctl(&["station", dev, "show"]), ssid) {
+            Join::Joined => return true,
+            // Twice in a row, so a state between two steps is not taken
+            // for an answer.
+            Join::Refused => {
+                refused += 1;
+                if refused >= 2 {
+                    return false;
+                }
+            }
+            Join::Working => refused = 0,
         }
         sleep(Duration::from_secs(1));
     }
@@ -501,7 +555,7 @@ fn write_psk(ssid: &str, pass: &str) -> std::io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    f.write_all(format!("[Security]\nPassphrase={}\n", iwd_escape(pass)).as_bytes())?;
+    f.write_all(psk_body(pass).as_bytes())?;
     f.sync_all()?;
     fs::rename(&tmp, &path)?;
     fs::File::open(IWD_DIR)?.sync_all()
@@ -598,5 +652,315 @@ mod tests {
         assert_eq!(iwd_file_name("Home WiFi_5G-2", "psk"), "Home WiFi_5G-2.psk");
         assert_eq!(iwd_file_name("Café", "psk"), "=436166c3a9.psk");
         assert_eq!(iwd_file_name("a/b", "open"), "=612f62.open");
+    }
+
+    #[test]
+    fn a_refused_join_is_known_at_once() {
+        let show = |state: &str, net: &str| {
+            format!(
+                "                            Station: wlan0\n\
+                 --------------------------------------------------------------------------------\n\
+                   Settable  Property              Value\n\
+                 --------------------------------------------------------------------------------\n\
+                             Scanning              no\n\
+                             State                 {state}\n\
+                             Connected network     {net}\n"
+            )
+        };
+        assert_eq!(join_state(&show("connected", "Home"), "Home"), Join::Joined);
+        assert_eq!(
+            join_state(&show("connected", "Other"), "Home"),
+            Join::Working
+        );
+        assert_eq!(
+            join_state(&show("connecting", "Home"), "Home"),
+            Join::Working
+        );
+        assert_eq!(
+            join_state("State                 disconnected", "Home"),
+            Join::Refused
+        );
+        assert_eq!(join_state("", "Home"), Join::Working);
+        assert_eq!(
+            join_state(
+                "\x1b[0m    State   \x1b[1mconnected\x1b[0m\n Connected network  Home",
+                "Home"
+            ),
+            Join::Joined
+        );
+    }
+
+    #[test]
+    fn wifi_file_name_and_bars() {
+        // Helper to test iwd_file_name
+        let test_name = |ssid: &str, sec: &str, expected: &str| {
+            assert_eq!(
+                iwd_file_name(ssid, sec),
+                expected,
+                "iwd_file_name({:?}, {:?})",
+                ssid,
+                sec
+            );
+        };
+
+        // iwd_file_name test cases
+        test_name("Home", "psk", "Home.psk");
+        test_name("My Net-2_a", "open", "My Net-2_a.open");
+        test_name("Home", "8021x", "Home.8021x");
+        test_name("a/b", "psk", "=612f62.psk");
+        test_name("caf\u{e9}", "psk", "=636166c3a9.psk");
+        test_name("\u{1F600}", "open", "=f09f9880.open");
+        test_name("", "psk", "=.psk");
+
+        // Bars monotonicity: as d increases, bars never decreases
+        for d in -100..=-20 {
+            let prev = bars(d);
+            let next = bars(d + 1);
+            assert!(prev <= next, "bars({}) should not decrease", d);
+        }
+
+        // Specific bars values
+        assert_eq!(bars(-100), 0, "bars(-100)");
+        assert_eq!(bars(-20), 4, "bars(-20)");
+        assert_eq!(bars(-60), 4, "bars(-60)");
+        assert_eq!(bars(-61), 3, "bars(-61)");
+        assert_eq!(bars(-67), 3, "bars(-67)");
+        assert_eq!(bars(-68), 2, "bars(-68)");
+        assert_eq!(bars(-75), 2, "bars(-75)");
+        assert_eq!(bars(-76), 1, "bars(-76)");
+        assert_eq!(bars(-85), 1, "bars(-85)");
+        assert_eq!(bars(-86), 0, "bars(-86)");
+
+        // Hundredths form
+        assert_eq!(bars(-6000), 4, "bars(-6000)");
+        assert_eq!(bars(-8600), 0, "bars(-8600)");
+
+        // Clamped cases
+        assert_eq!(bars(0), 4, "bars(0)");
+        assert_eq!(bars(-200), 0, "bars(-200)");
+        assert_eq!(bars(-20000), 0, "bars(-20000)");
+    }
+
+    #[test]
+    fn wifi_check_request_keys() {
+        let key = |s: &str, p: &str| check_request(s, p).err().map(|f| f.key);
+
+        // open network: should be ok regardless of password
+        assert_eq!(key("open", ""), None, "open with empty password");
+        assert_eq!(
+            key("open", "anything"),
+            None,
+            "open with non-empty password"
+        );
+
+        // psk with length issues
+        assert_eq!(
+            key("psk", "abcdefg"),
+            Some("wifi.password_length"),
+            "psk 7 chars"
+        );
+        assert_eq!(key("psk", "abcdefgh"), None, "psk 8 chars");
+        assert_eq!(key("psk", &"a".repeat(63)), None, "psk 63 chars");
+        assert_eq!(
+            key("psk", &"a".repeat(65)),
+            Some("wifi.password_length"),
+            "psk 65 chars"
+        );
+
+        // 64 hex characters: a raw WPA key, accepted.
+        let hex64 = "a".repeat(64);
+        assert_eq!(key("psk", &hex64), None, "psk 64 hex chars: a raw key");
+
+        // 64 non-hex characters: also fails length
+        let nonhex64 = "g".repeat(64);
+        assert_eq!(
+            key("psk", &nonhex64),
+            Some("wifi.password_length"),
+            "psk 64 non-hex chars"
+        );
+
+        // non-ASCII characters counted by character count
+        let non_ascii8 = "\u{e9}".repeat(8);
+        assert_eq!(key("psk", &non_ascii8), None, "psk 8 non-ASCII chars");
+        let non_ascii7 = "\u{e9}".repeat(7);
+        assert_eq!(
+            key("psk", &non_ascii7),
+            Some("wifi.password_length"),
+            "psk 7 non-ASCII chars"
+        );
+
+        // passwords containing newline or carriage return
+        assert_eq!(
+            key("psk", "abcd\nefgh"),
+            Some("wifi.password_length"),
+            "psk with newline"
+        );
+        assert_eq!(
+            key("psk", "abcd\refgh"),
+            Some("wifi.password_length"),
+            "psk with carriage return"
+        );
+
+        // 8021x network
+        assert_eq!(
+            key("8021x", "any"),
+            Some("wifi.enterprise"),
+            "8021x network"
+        );
+
+        // wep network or unknown security
+        assert_eq!(key("wep", ""), Some("wifi.wep"), "wep network");
+        assert_eq!(key("", "abcdefgh"), Some("wifi.wep"), "unknown security");
+    }
+
+    #[test]
+    fn wifi_raw_psk_hex() {
+        // 64 hexadecimal characters, mixed case
+        let hex64 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+        assert!(check_request("psk", hex64).is_ok());
+
+        // 64 characters, but not all hexadecimal
+        let hex64_g = format!("{}g", "a".repeat(63));
+        assert!(check_request("psk", &hex64_g).is_err());
+
+        // 8 and 63 characters, normal passphrase
+        let pass8 = "a".repeat(8);
+        assert!(check_request("psk", &pass8).is_ok());
+        let pass63 = "a".repeat(63);
+        assert!(check_request("psk", &pass63).is_ok());
+
+        // 65 characters, too long
+        let hex65 = "a".repeat(65);
+        assert!(check_request("psk", &hex65).is_err());
+
+        // psk_body for a 64-hex key returns lower-case PreSharedKey
+        let body = psk_body(hex64);
+        assert_eq!(
+            body,
+            "[Security]\nPreSharedKey=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        );
+
+        // psk_body for a normal password
+        let body_pass = psk_body("pass word");
+        assert_eq!(body_pass, "[Security]\nPassphrase=pass word\n");
+
+        // psk_body escapes a leading space
+        let body_lead = psk_body(" lead");
+        assert_eq!(body_lead, "[Security]\nPassphrase=\\slead\n");
+    }
+
+    #[test]
+    fn sweep_wifi_untested() {
+        // --- bars ---------------------------------------------------------
+        let bars_cases = [
+            (210, 4_u8),  // abs > 200 -> dbm = 2 -> 4
+            (-210, 4_u8), // abs > 200 -> dbm = -2 -> 4
+            (-201, 4_u8), // abs > 200 -> dbm = -2 -> 4
+            (-200, 0_u8), // abs == 200 -> dbm = -200 -> 0
+            (-85, 1_u8),
+            (-86, 0_u8),
+            (-75, 2_u8),
+            (-76, 1_u8),
+            (-67, 3_u8),
+            (-68, 2_u8),
+            (-60, 4_u8),
+            (-61, 3_u8),
+            (0, 4_u8),
+            (100, 4_u8),
+        ];
+        for &(raw, exp) in &bars_cases {
+            assert_eq!(bars(raw), exp, "bars({})", raw);
+        }
+
+        // --- psk_body ----------------------------------------------------
+        // 64‑hex key (all lowercase expected)
+        let hex_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let expected_hex = "[Security]\nPreSharedKey=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+        assert_eq!(psk_body(hex_key), expected_hex, "psk_body(hex_key)");
+
+        // Non‑hex key: should produce Passphrase with escaped value
+        let non_hex = "a b\\c\td";
+        let escaped = iwd_escape(non_hex);
+        let expected_pass = format!("[Security]\nPassphrase={}\n", escaped);
+        assert_eq!(psk_body(non_hex), expected_pass, "psk_body(non_hex)");
+
+        // Edge: empty string -> Passphrase=
+        let empty_pass = psk_body("");
+        assert!(empty_pass.contains("Passphrase="), "psk_body(empty)");
+        assert_eq!(
+            empty_pass, "[Security]\nPassphrase=\n",
+            "psk_body(empty explicit)"
+        );
+
+        // --- station -----------------------------------------------------
+        let out1 = "State connected\nConnected network MySSID\n";
+        assert_eq!(
+            station(out1),
+            (Some("connected".into()), Some("MySSID".into())),
+            "station(out1)"
+        );
+
+        let out2 = "Connected network MySSID\n";
+        assert_eq!(
+            station(out2),
+            (None, Some("MySSID".into())),
+            "station(out2)"
+        );
+
+        let out3 = "State connected\n";
+        assert_eq!(
+            station(out3),
+            (Some("connected".into()), None),
+            "station(out3)"
+        );
+
+        let out4 = "Connected network Another\nState connected\n";
+        assert_eq!(
+            station(out4),
+            (Some("connected".into()), Some("Another".into())),
+            "station(out4) reverse order"
+        );
+
+        // --- join_state ---------------------------------------------------
+        let joined_out = "State connected\nConnected network MySSID\n";
+        assert_eq!(
+            join_state(joined_out, "MySSID"),
+            Join::Joined,
+            "join_state(joined)"
+        );
+
+        let refused_out = "State disconnected\nConnected network MySSID\n";
+        assert_eq!(
+            join_state(refused_out, "MySSID"),
+            Join::Refused,
+            "join_state(refused)"
+        );
+
+        let working_out = "State connected\nConnected network Other\n";
+        assert_eq!(
+            join_state(working_out, "MySSID"),
+            Join::Working,
+            "join_state(working diff ssid)"
+        );
+
+        let working_no_ssid = "State connected\n";
+        assert_eq!(
+            join_state(working_no_ssid, "MySSID"),
+            Join::Working,
+            "join_state(working no ssid)"
+        );
+
+        // --- quirks_say_wpa3_off -----------------------------------------
+        let wpa3_off_text = "\n# some comment\nSaeDisable=driver123\n";
+        assert!(
+            quirks_say_wpa3_off(wpa3_off_text),
+            "quirks_say_wpa3_off detects SaeDisable"
+        );
+
+        let wpa3_on_text = "\n# some comment\n";
+        assert!(
+            !quirks_say_wpa3_off(wpa3_on_text),
+            "quirks_say_wpa3_off no SaeDisable"
+        );
     }
 }

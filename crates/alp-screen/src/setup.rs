@@ -1,0 +1,2883 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! First-start pages of the installed system (plan `0.2.8-first-start.md`,
+//! step 4): choose the password, watch the archive being made on the disks
+//! chosen in the installer, make the recovery code (shown once, three
+//! words typed back), connect a phone, finish. When the installer kept an
+//! old archive (plan `0.2.8-reopen-archive.md`), the archive step asks for
+//! its 15 recovery words instead and no new code is made. Every step is an alpd call;
+//! which page shows comes from alpd's state ([`model::setup::step`]), so a
+//! restart continues where setup stopped.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc;
+
+use alp_screen::api::{ApiError, Client};
+use alp_screen::i18n::Texts;
+use alp_screen::model::setup::{self, Prep, PwAnswers, PwPage, Step};
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+use crate::Msg;
+use crate::style::{self, Tone};
+use crate::where_page::Pick;
+
+/// The number of first-start steps shown ("Step 5 of 9"): welcome,
+/// network, time zone (its own page, setup v3), place (install or keep the
+/// stick), password, photos' place, encrypt or not, recovery code, phone
+/// (ADR 0034). Without encryption there is no recovery code, see
+/// [`steps_total`].
+const STEPS: usize = 9;
+/// The steps before this module's pages (welcome.rs and the install page).
+const BEFORE: usize = 4;
+/// The time zone's step (welcome.rs), right after Network.
+pub(crate) const ZONE_STEP: usize = 3;
+/// The place step (install, or keep the stick) is only shown when running
+/// from the stick; an installed system goes on without it, and the count
+/// must not jump from step 2 to step 4 (UX review 2026-11-29).
+pub(crate) fn place_shown(w: &Value) -> bool {
+    w["hardware"]["on_stick"].as_bool() == Some(true)
+        || w["setup"]["place"].as_str() == Some("choose")
+}
+
+/// "Step 4 of 7 · Password" (UX review 0.2.86, P1 setup 1): the step's
+/// name after the count, like the 0.2.7 step bar. `name` is a text key.
+pub(crate) fn step_words(t: &Texts, n: usize, of: usize, name: &str) -> String {
+    text(t, "setup.step.named", "Step {n} of {of} · {name}")
+        .replace("{n}", &n.to_string())
+        .replace("{of}", &of.to_string())
+        .replace("{name}", &t.t(name))
+}
+
+/// The name of a setup page's step (a text key), see [`step_words`].
+pub(crate) fn step_name(page: &str) -> &'static str {
+    match page {
+        p if p == PAGES[7] => "setup.name.protect",
+        p if p == PAGES[0] => "step.3",
+        p if p == PAGES[1] || p == crate::where_page::PAGE => "step.4",
+        p if p == PAGES[6] || p == PAGES[2] || p == PAGES[3] => "step.5",
+        _ => "step.6",
+    }
+}
+
+/// The number of steps this person sees: no place step on an installed
+/// system, no recovery code without encryption.
+pub(crate) fn steps_total(place: bool, open: bool) -> usize {
+    STEPS - usize::from(!place) - usize::from(open)
+}
+
+/// The step number of a setup page (0.2.87 order, both paths): password,
+/// photos' place (the Where page on the stick, the install pages on an
+/// installed system), encrypt (the archive being made, or the old
+/// archive's words, count with it), recovery, phone last. The stick has
+/// the place step before the password.
+pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
+    let stick = usize::from(place);
+    match page {
+        p if p == PAGES[0] => 4 + stick,
+        p if p == crate::where_page::PAGE || p == "install" => 5 + stick,
+        p if p == PAGES[7] || p == PAGES[1] || p == PAGES[6] => 6 + stick,
+        p if p == PAGES[2] || p == PAGES[3] => 7 + stick,
+        _ => of,
+    }
+}
+
+/// The `password/setup` body: encrypted (no `protection`), open files
+/// with a password (`console`), or open files without one (`none`, never
+/// with encryption: no ALPArchive password and no maintenance login).
+pub(crate) fn setup_body(pw: &str, encrypt: Option<bool>, no_pw: bool) -> Value {
+    match (encrypt, no_pw) {
+        (Some(false), true) => json!({"password": "", "protection": "none"}),
+        (Some(false), false) => json!({"password": pw, "protection": "console"}),
+        _ => json!({"password": pw}),
+    }
+}
+
+/// The words of the recovery code (ADR 0013).
+const WORDS: usize = 15;
+
+pub enum SetupMsg {
+    Password(Result<Value, ApiError>),
+    PoolStarted(Result<Value, ApiError>),
+    /// `archive/reopen-pool` answered (the job then shows in the state).
+    Reopen(Result<Value, ApiError>),
+    RecoveryMade(Result<Value, ApiError>),
+    Committed(Result<Value, ApiError>),
+    /// Skip (recovery) or finish: the answer only matters when it failed.
+    Saved(Result<Value, ApiError>),
+    /// Setup v3: `install/start` answered (the job then shows in the state).
+    InstallStarted(Result<Value, ApiError>),
+    /// Setup v3: `install/prepare` answered.
+    Prepared(Result<Value, ApiError>),
+}
+
+/// Where a click on a done step leads when it is not one of this module's
+/// pages ([`SetupUi::jump`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Jump {
+    Welcome,
+    Network,
+    Zone,
+    Place,
+}
+
+/// The page of a done step's dot before the password.
+pub(crate) fn early_jump(n: usize) -> Jump {
+    match n {
+        1 => Jump::Welcome,
+        2 => Jump::Network,
+        ZONE_STEP => Jump::Zone,
+        _ => Jump::Place,
+    }
+}
+
+/// Shows a page for a setup step (the Where page, wired in main.rs).
+pub type StepHook = Box<dyn Fn(&Step)>;
+
+/// Back from the protect step: `true` when the place step is part of this
+/// setup (wired in main.rs).
+pub type BackHook = Box<dyn Fn(bool)>;
+
+/// Opens the install pages for the first start's photos disks: `true`
+/// before the password is sent (wired in main.rs).
+pub type DisksHook = Box<dyn Fn(bool)>;
+
+/// A hook taken out of its cell before the call (no borrow held while it
+/// runs): a disk's name.
+pub type NameHook = Rc<dyn Fn(String)>;
+
+/// A hook taken out of its cell before the call: a yes or no.
+pub type FlagHook = Rc<dyn Fn(bool)>;
+
+/// The pages this module adds to the stack.
+const PAGES: [&str; 8] = [
+    "setup-password",
+    "setup-pool",
+    "setup-recovery",
+    "setup-confirm",
+    "setup-phone",
+    "setup-installed",
+    "setup-words",
+    "setup-protect",
+];
+
+pub struct SetupUi {
+    texts: Rc<Texts>,
+    client: Arc<Client>,
+    tx: mpsc::Sender<Msg>,
+    stack: gtk4::Stack,
+    // Password.
+    pw1: gtk4::PasswordEntry,
+    pw2: gtk4::PasswordEntry,
+    pw_go: gtk4::Button,
+    pw_note: style::Note,
+    /// Encrypt the archive (0.2.7 "protect" step, owner 2026-11-26):
+    /// `None` until chosen this start; `Some(false)`: files stay open and
+    /// the password only guards this screen ("console", ADR 0016).
+    encrypt: Cell<Option<bool>>,
+    /// The place step is shown in this setup ([`place_shown`]).
+    place: Cell<bool>,
+    /// The password typed and checked on the password page, not sent yet
+    /// (owner's 0.2.87 order: password, photos disk, then encrypt or
+    /// keep open; `password/setup` fixes the protection, so it is sent
+    /// only after that answer). Memory only, wiped when sent or left.
+    held: RefCell<Option<Zeroizing<String>>>,
+    /// The photos' place picked on the Where page before the password is
+    /// sent (running from the stick).
+    chosen: RefCell<Option<Pick>>,
+    /// `password/setup` is out, or it was accepted and "Later" on the
+    /// disk step is still being sent ([`PwAnswers::saving`]).
+    sending: Cell<bool>,
+    /// "No password" on the keep-open confirm (both paths, owner
+    /// 2026-12-01): protection `none`, nothing typed is sent.
+    no_pw: Cell<bool>,
+    /// That choice and its warning (shown with the keep-open confirm).
+    nopw_box: gtk4::Box,
+    /// Setup v3 (ADR 0034): the disk ALPArchive is installed on, picked
+    /// in the place step on this screen (nothing erased yet).
+    system: RefCell<Option<String>>,
+    /// Setup v3: `install/start` was sent from the loading page.
+    installing: Cell<bool>,
+    /// Setup v3: `install/prepare` was sent.
+    prep_sent: Cell<bool>,
+    /// Setup v3: `install/finish` was sent.
+    finish_sent: Cell<bool>,
+    /// Setup v3: the words page shows the installed archive's words
+    /// (`install/words`), not a code made with `recovery/create`.
+    install_words: Cell<bool>,
+    /// Setup v3: the install stopped or preparing failed; the loading
+    /// page's button goes back instead of retrying the pool.
+    install_back: Cell<bool>,
+    /// Setup v3: the install pages' photos question for the picked disk.
+    pub show_install_photos: RefCell<Option<NameHook>>,
+    /// Setup v3: back to "Which disk?" (keeping it), from the password page.
+    pub back_to_system: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Shows the Where page in its before-password form (main.rs).
+    pub show_where_pre: RefCell<Option<FlagHook>>,
+    /// Installed system whose seed leaves the photos disks to be chosen
+    /// (`pool` `choose`, ADR 0032).
+    choose: Cell<bool>,
+    /// The install pages in their first-start form: `true` before the
+    /// password is sent (main.rs).
+    pub show_disks: RefCell<Option<DisksHook>>,
+    /// After the password is set: makes the picked place (main.rs).
+    pub after_password: RefCell<Option<crate::where_page::PickHook>>,
+    protect_yes: gtk4::CheckButton,
+    protect_no: gtk4::CheckButton,
+    /// "Encryption needs a system password" (no password chosen).
+    protect_reason: style::Note,
+    /// Encrypting: the system password typed again.
+    protect_pw: gtk4::PasswordEntry,
+    protect_pw_box: gtk4::Box,
+    protect_note: style::Note,
+    /// The encrypt answer counts only at the slide's end.
+    protect_slide: gtk4::Scale,
+    /// The password fields (hidden while "already set" shows).
+    pw_form: gtk4::Box,
+    /// "System password already set" (or none chosen) and Change.
+    pw_set_box: gtk4::Box,
+    pw_set_label: style::Note,
+    /// "Continue without a password?" with its slide.
+    pw_none_box: gtk4::Box,
+    pw_none_slide: gtk4::Scale,
+    protect_warn: gtk4::Box,
+    protect_form: gtk4::Box,
+    protect_go: gtk4::Button,
+    /// Back and Continue under the protect choice.
+    protect_nav: gtk4::Box,
+    /// "Saving your password…" on the protect page ([`PwPage::Saving`]).
+    protect_wait: gtk4::Box,
+    protect_spin: gtk4::Spinner,
+    /// Back from the protect step (main.rs): the place step when it is
+    /// part of this setup (`true`), else Network.
+    pub back: std::cell::RefCell<Option<BackHook>>,
+    warn_nav: gtk4::Box,
+    // Archive being made.
+    bar: gtk4::ProgressBar,
+    /// Spinner and "Starting…", shown instead of the bar at 0 %.
+    pool_wait: gtk4::Box,
+    pool_spin: gtk4::Spinner,
+    pool_line: style::Note,
+    pool_retry: gtk4::Button,
+    pool_asked: Cell<bool>,
+    // Old archive opened again with its recovery words.
+    words: Vec<gtk4::Entry>,
+    words_form: gtk4::Box,
+    pp_on: gtk4::CheckButton,
+    pp: gtk4::PasswordEntry,
+    words_go: gtk4::Button,
+    words_bar: gtk4::ProgressBar,
+    words_note: style::Note,
+    /// An `archive/reopen-pool` call is out.
+    words_busy: Cell<bool>,
+    /// The note shows the answer to the last call (newer than the job).
+    words_answered: Cell<bool>,
+    // Recovery code.
+    rec_pw: gtk4::PasswordEntry,
+    rec_ask: gtk4::Box,
+    rec_make: gtk4::Button,
+    rec_what: style::Note,
+    /// The sheet with the 15 words, and its word labels (shown once).
+    rec_paper: gtk4::Box,
+    rec_words: Vec<gtk4::Label>,
+    rec_keep: style::Note,
+    rec_saved: gtk4::Button,
+    rec_note: style::Note,
+    asked: Cell<[usize; 3]>,
+    confirm_labels: [gtk4::Label; 3],
+    confirm_entries: [gtk4::Entry; 3],
+    confirm_go: gtk4::Button,
+    confirm_note: style::Note,
+    // Phone.
+    /// Opens the pairing pages (wired in main.rs).
+    pub phone_connect: gtk4::Button,
+    /// Opens the install pages (wired in main.rs): the place step.
+    pub open_install: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
+    /// Shows the Where page for its step (wired in main.rs, `where_page`).
+    pub show_where: std::cell::RefCell<Option<StepHook>>,
+    /// "Keep running from this USB stick" was picked in the place step on
+    /// this screen (owner 2026-11-29: no disk is chosen there; alpd says
+    /// the place is settled once the password is set).
+    kept_stick: Cell<bool>,
+    /// The ALP password just set with encryption, for the Where page's
+    /// new archive (shared with it); forgotten when setup moves on.
+    pub setup_pw: Rc<std::cell::RefCell<Option<Zeroizing<String>>>>,
+    phone_note: style::Note,
+    /// "Your phone is connected" (a paired or backing-up phone): then
+    /// Finish replaces "Connect" and "Skip".
+    phone_ok: style::Note,
+    phone_done: gtk4::Button,
+    phone_later: gtk4::Button,
+    /// The recovery pages were opened from Settings (a code made or
+    /// replaced later), not by first-start setup.
+    standalone: Cell<bool>,
+    /// Where Settings goes after such a code is saved or left.
+    pub on_standalone_done: std::cell::RefCell<Option<Box<dyn Fn()>>>,
+}
+
+pub(crate) fn text(t: &Texts, key: &str, fallback: &str) -> String {
+    let s = t.t(key);
+    if s == key { fallback.to_string() } else { s }
+}
+
+/// One first-start page: the step, a big icon, the title and the lead
+/// line centred; the rest left-aligned for easy reading, in a card.
+fn page(
+    t: &Texts,
+    step: usize,
+    head: (&str, Tone),
+    title: &str,
+    lead: &str,
+    rest: &[&gtk4::Widget],
+    width: i32,
+) -> gtk4::Widget {
+    page_at(t, step + BEFORE, head, title, lead, rest, width)
+}
+
+/// [`page`] with the step number as shown (1 to [`STEPS`]).
+pub(crate) fn page_at(
+    t: &Texts,
+    step: usize,
+    (icon, tone): (&str, Tone),
+    title: &str,
+    lead: &str,
+    rest: &[&gtk4::Widget],
+    width: i32,
+) -> gtk4::Widget {
+    let steps = style::steps(
+        step,
+        STEPS,
+        &text(t, "setup.step", "Step {n} of {of}")
+            .replace("{n}", &step.to_string())
+            .replace("{of}", &STEPS.to_string()),
+    );
+    let head = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(10))
+        .build();
+    head.append(&style::hero(icon, tone));
+    head.append(&style::text(title, &["title-1"], true));
+    if !lead.is_empty() {
+        head.append(&style::text(lead, &["lead"], true));
+    }
+    // The main buttons (marked `pin`, or a blue button directly on the
+    // page) stay in view under the scrolling page, so a small screen or
+    // large text never hides "Continue".
+    let is_pin = |w: &&gtk4::Widget| {
+        w.has_css_class("pin") || (w.is::<gtk4::Button>() && w.has_css_class("suggested-action"))
+    };
+    let pins: Vec<&gtk4::Widget> = rest.iter().copied().filter(is_pin).collect();
+    let mut all: Vec<&gtk4::Widget> = vec![steps.upcast_ref(), head.upcast_ref()];
+    all.extend(rest.iter().copied().filter(|w| !pins.contains(w)));
+    match pins.as_slice() {
+        [] => style::scroll(&style::panel(&all, width)).upcast(),
+        [one] => style::panel_pinned(&all, one, width).upcast(),
+        many => {
+            let foot = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(8))
+                .build();
+            for p in many {
+                foot.append(*p);
+            }
+            style::panel_pinned(&all, foot.upcast_ref(), width).upcast()
+        }
+    }
+}
+
+fn main_button(icon: &str, s: &str) -> gtk4::Button {
+    style::button(icon, s, &["suggested-action", "pill"])
+}
+
+/// "Set up later", "Done": in the pinned footer under the main button,
+/// never above it in the scrolling part.
+fn quiet_button(s: &str) -> gtk4::Button {
+    gtk4::Button::builder()
+        .label(s)
+        .css_classes(["flat", "pill", "pin"])
+        .build()
+}
+
+/// One line of a live tick list: a grey dot until the rule is met, then a
+/// green tick.
+#[derive(Clone)]
+struct Tick {
+    root: gtk4::Box,
+    icon: gtk4::Image,
+}
+
+impl Tick {
+    fn new(s: &str) -> Self {
+        let root = gtk4::Box::builder()
+            .spacing(style::px(8))
+            .css_classes(["tick"])
+            .build();
+        let icon = style::icon("radio-symbolic", 16);
+        icon.add_css_class("dim-label");
+        root.append(&icon);
+        root.append(&style::text(s, &["dim-label"], false));
+        Tick { root, icon }
+    }
+
+    fn set(&self, met: bool) {
+        self.icon.set_icon_name(Some(if met {
+            "object-select-symbolic"
+        } else {
+            "radio-symbolic"
+        }));
+        if met {
+            self.icon.remove_css_class("dim-label");
+            self.icon.add_css_class("success");
+        } else {
+            self.icon.remove_css_class("success");
+            self.icon.add_css_class("dim-label");
+        }
+    }
+}
+
+/// What the phone needs, in one line: the free photo app (named once,
+/// here) and the same home network as this computer. Also in Settings >
+/// Phones.
+/// The phone step's line once a phone is connected: its name, then how
+/// many photos are kept (or the reminder to turn on backup in the app).
+pub(crate) fn phone_line(t: &Texts, name: &str, photos: u64) -> String {
+    let first = if name.is_empty() {
+        t.t("phone.connected")
+    } else {
+        t.fill("phone.connected.dev", &[("name", name)])
+    };
+    let then = if photos > 0 {
+        t.fill(
+            "phone.step.kept",
+            &[("done", &alp_screen::model::home::number(photos))],
+        )
+    } else {
+        t.t("phone.autobackup")
+    };
+    format!("{first} {then}")
+}
+
+pub(crate) fn app_note(t: &Texts) -> String {
+    t.fill("phone.app.note", &[("app", &t.t("phone.app.name"))])
+}
+
+fn error_text(t: &Texts, e: &ApiError) -> String {
+    t.err(&e.key, &e.message)
+}
+
+/// The recovery words on a white "sheet of paper": three columns of five,
+/// read down each column (1-5, 6-10, 11-15), a large clear typeface,
+/// each word with its number. Returns the sheet and the 15 word labels.
+fn paper(t: &Texts) -> (gtk4::Box, Vec<gtk4::Label>) {
+    let sheet = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(12))
+        .css_classes(["paper"])
+        .build();
+    sheet.update_property(&[gtk4::accessible::Property::Label(&t.t("recovery.key"))]);
+    let grid = gtk4::Grid::builder()
+        .row_spacing(style::px(10))
+        .column_spacing(style::px(28))
+        .column_homogeneous(true)
+        .halign(gtk4::Align::Center)
+        .build();
+    let mut words = Vec::with_capacity(WORDS);
+    for i in 0..WORDS {
+        let cell = gtk4::Box::builder().spacing(style::px(10)).build();
+        let n = gtk4::Label::builder()
+            .label(format!("{}.", i + 1))
+            .css_classes(["word-n"])
+            .width_chars(3)
+            .xalign(1.0)
+            .build();
+        let w = gtk4::Label::builder()
+            .css_classes(["word"])
+            .xalign(0.0)
+            .build();
+        cell.append(&n);
+        cell.append(&w);
+        grid.attach(&cell, (i / 5) as i32, (i % 5) as i32, 1, 1);
+        words.push(w);
+    }
+    sheet.append(&grid);
+    (sheet, words)
+}
+
+/// The 15 entries for typing a recovery code, laid out like the sheet it
+/// was written on: three columns of five, read down each column, numbered.
+/// Pasting or typing the whole code into one entry spreads it out.
+pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
+    let sheet = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .css_classes(["paper"])
+        .build();
+    sheet.update_property(&[gtk4::accessible::Property::Label(&t.t("recovery.key"))]);
+    let grid = gtk4::Grid::builder()
+        .row_spacing(style::px(10))
+        .column_spacing(style::px(20))
+        .column_homogeneous(true)
+        .halign(gtk4::Align::Center)
+        .build();
+    let mut entries = Vec::with_capacity(WORDS);
+    for i in 0..WORDS {
+        let cell = gtk4::Box::builder().spacing(style::px(8)).build();
+        let n = gtk4::Label::builder()
+            .label(format!("{}.", i + 1))
+            .css_classes(["word-n"])
+            .width_chars(3)
+            .xalign(1.0)
+            .build();
+        let e = gtk4::Entry::builder()
+            .width_chars(11)
+            .css_classes(["word-entry"])
+            .input_hints(gtk4::InputHints::NO_SPELLCHECK | gtk4::InputHints::LOWERCASE)
+            .build();
+        // Its name for screen readers (no tooltip over the typing).
+        e.update_property(&[gtk4::accessible::Property::Label(
+            &t.fill("recovery.confirm.n", &[("n", &(i + 1).to_string())]),
+        )]);
+        cell.append(&n);
+        cell.append(&e);
+        grid.attach(&cell, (i / 5) as i32, (i % 5) as i32, 1, 1);
+        entries.push(e);
+    }
+    // Several words in one entry (pasted, or typed with spaces): one per
+    // entry from here on.
+    for (i, e) in entries.iter().enumerate() {
+        let all = entries.clone();
+        e.connect_changed(move |e| {
+            let text = e.text();
+            let parts: Vec<&str> = text.split_whitespace().collect();
+            if parts.len() < 2 && !text.ends_with(' ') {
+                return;
+            }
+            let parts: Vec<Zeroizing<String>> = parts
+                .iter()
+                .map(|p| Zeroizing::new(p.to_string()))
+                .collect();
+            // The keyboard moves on at once (the next key lands in the next
+            // word); the texts are set after this change is done (GTK
+            // refuses edits inside it).
+            let next = (i + parts.len()).min(WORDS - 1);
+            if let Some(n) = all.get(next) {
+                n.grab_focus();
+            }
+            let (e, all) = (e.clone(), all.clone());
+            gtk4::glib::idle_add_local_once(move || {
+                if parts.is_empty() {
+                    e.set_text("");
+                }
+                for (k, w) in parts.iter().enumerate() {
+                    if let Some(target) = all.get(i + k) {
+                        target.set_text(w);
+                    }
+                }
+                if let Some(n) = all.get(next) {
+                    n.set_position(-1);
+                }
+            });
+        });
+        // Enter goes to the next word.
+        if let Some(n) = entries.get(i + 1).cloned() {
+            e.connect_activate(move |_| {
+                n.grab_focus();
+            });
+        }
+    }
+    sheet.append(&grid);
+    (sheet, entries)
+}
+
+impl SetupUi {
+    pub fn new(
+        texts: Rc<Texts>,
+        client: Arc<Client>,
+        tx: mpsc::Sender<Msg>,
+        stack: &gtk4::Stack,
+    ) -> Rc<Self> {
+        let t = &texts;
+        // 1. Password.
+        let pw1 = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let pw2 = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let pw_go = main_button("go-next-symbolic", &t.t("common.continue"));
+        let pw_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let pw_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        pw_nav.append(&pw_back);
+        pw_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        pw_nav.append(&pw_go);
+        // Errors and "working" only; the rules are the live ticks below.
+        let pw_note = style::Note::new("", "");
+        // The rules as a live tick list under the fields (UX review 0.2.86,
+        // P1 setup 7): nothing is sent, only the two fields are compared.
+        let pw_len = Tick::new(&text(t, "pw.tick.length", "At least 8 characters"));
+        let pw_same = Tick::new(&text(t, "pw.tick.match", "Both match"));
+        let ticks = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(6))
+            .build();
+        ticks.append(&pw_len.root);
+        ticks.append(&pw_same.root);
+        {
+            let (a, b) = (pw1.clone(), pw2.clone());
+            let (len, same) = (pw_len.clone(), pw_same.clone());
+            let check = Rc::new(move || {
+                let (x, y) = (
+                    Zeroizing::new(a.text().to_string()),
+                    Zeroizing::new(b.text().to_string()),
+                );
+                len.set(x.chars().count() >= 8);
+                same.set(!x.is_empty() && x == y);
+            });
+            let c = check.clone();
+            pw1.connect_changed(move |_| c());
+            pw2.connect_changed(move |_| check());
+        }
+        // Setup v3 (owner 2026-12-05): the fields in one box, so that
+        // coming back shows "System password already set" instead, and
+        // "Continue without a password" behind a confirm with a slide.
+        let pw_form = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .build();
+        pw_form.append(&style::field(&t.t("pw.label"), &pw1));
+        pw_form.append(&style::field(&t.t("pw.again"), &pw2));
+        pw_form.append(&ticks);
+        let pw_none_ask = gtk4::Button::builder()
+            .label(text(t, "pw.none.ask", "Continue without a password"))
+            .css_classes(["flat", "pill"])
+            .halign(gtk4::Align::Start)
+            .build();
+        pw_form.append(&pw_none_ask);
+        let pw_set_label = style::Note::new("ok", "");
+        let pw_change = gtk4::Button::builder()
+            .label(text(t, "pw.change", "Change"))
+            .css_classes(["pill"])
+            .halign(gtk4::Align::Start)
+            .build();
+        let pw_set_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .visible(false)
+            .build();
+        pw_set_box.append(&pw_set_label.root);
+        pw_set_box.append(&pw_change);
+        let pw_none_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        pw_none_slide.set_draw_value(false);
+        let pw_none_go = gtk4::Button::builder()
+            .label(text(t, "pw.none.ask", "Continue without a password"))
+            .css_classes(["pill", "destructive-action"])
+            .sensitive(false)
+            .build();
+        let pw_none_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let pw_none_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .visible(false)
+            .build();
+        for (k, fallback) in [
+            (
+                "pw.none.warn",
+                "Without a password, anyone at this computer can change its settings. The maintenance login stays off until you set a password.",
+            ),
+            (
+                "pw.none.no_encrypt",
+                "Without a password your archive cannot be encrypted: your files stay plain and readable on another computer.",
+            ),
+        ] {
+            pw_none_box.append(&style::Note::new("warn", &text(t, k, fallback)).root);
+        }
+        pw_none_box.append(&style::text(
+            &text(t, "pw.none.slide", "Slide to the end to confirm."),
+            &["dim-label"],
+            false,
+        ));
+        pw_none_box.append(&pw_none_slide);
+        let pw_none_nav = gtk4::Box::builder().spacing(style::px(12)).build();
+        pw_none_nav.append(&pw_none_back);
+        pw_none_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        pw_none_nav.append(&pw_none_go);
+        pw_none_box.append(&pw_none_nav);
+        stack.add_named(
+            &page(
+                t,
+                1,
+                ("dialog-password-symbolic", Tone::Blue),
+                &t.t("pw.title"),
+                &text(
+                    t,
+                    "pw.lead",
+                    "You type it to sign in. Write it down and keep it somewhere safe.",
+                ),
+                &[
+                    pw_form.upcast_ref(),
+                    pw_set_box.upcast_ref(),
+                    pw_none_box.upcast_ref(),
+                    pw_note.root.upcast_ref(),
+                    pw_nav.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[0]),
+        );
+
+        // 1a. Encrypt the archive? (0.2.87 order: after the password and
+        // the photos disk; owner, 2026-12-01.)
+        let protect_yes = gtk4::CheckButton::new();
+        let protect_no = gtk4::CheckButton::new();
+        protect_no.set_group(Some(&protect_yes));
+        protect_yes.set_active(true);
+        let choice = |c: &gtk4::CheckButton, title: &str, sub: &str, tag: Option<&str>| {
+            let r = adw::ActionRow::builder()
+                .title(match tag {
+                    Some(tag) => format!("{title} · {tag}"),
+                    None => title.to_string(),
+                })
+                .subtitle(sub)
+                .activatable(true)
+                .build();
+            r.add_prefix(c);
+            r.set_activatable_widget(Some(c));
+            r
+        };
+        let choices = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        // The trade-off in plain words, and the 15 words said here (UX
+        // review 0.2.86, P1 setup 6).
+        choices.append(&choice(
+            &protect_yes,
+            &text(
+                t,
+                "protect.yes.title",
+                "Yes, protect with a password (recommended)",
+            ),
+            &t.t("protect.yes.d"),
+            None,
+        ));
+        choices.append(&choice(
+            &protect_no,
+            &t.t("protect.no"),
+            &t.t("protect.no.d"),
+            None,
+        ));
+        let protect_go = main_button("go-next-symbolic", &t.t("common.continue"));
+        let protect_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let protect_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        protect_nav.append(&protect_back);
+        protect_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        protect_nav.append(&protect_go);
+        let protect_form = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(14))
+            .build();
+        protect_form.append(&choices);
+        // Setup v3 (owner 2026-12-05): no password, no encryption (said
+        // here); encrypting asks the password again; a slide confirms.
+        let protect_reason = style::Note::new(
+            "",
+            &text(t, "protect.needs_pw", "Encryption needs a system password."),
+        );
+        protect_reason.root.set_visible(false);
+        protect_form.append(&protect_reason.root);
+        let protect_pw = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let protect_pw_box = style::field(
+            &text(t, "protect.retype", "Type your system password again"),
+            &protect_pw,
+        );
+        protect_form.append(&protect_pw_box);
+        let protect_note = style::Note::new("", "");
+        protect_form.append(&protect_note.root);
+        protect_form.append(&style::text(
+            &text(t, "pw.none.slide", "Slide to the end to confirm."),
+            &["dim-label"],
+            false,
+        ));
+        let protect_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        protect_slide.set_draw_value(false);
+        protect_form.append(&protect_slide);
+        // Keeping the files open: calm and factual, a choice the owner
+        // supports for basic users (UX review 0.2.86 re-walk). One short
+        // list, then Back and a plain confirm button in the footer; no
+        // slide, because the choice can still be changed during setup.
+        let protect_warn = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .visible(false)
+            .build();
+        // Its title is the page's title while it shows (owner, 0.2.87:
+        // one question on screen, not two).
+        for (k, fallback) in [
+            (
+                "protect.open.1",
+                "Anyone who has the backup disk can see your photos.",
+            ),
+            (
+                "protect.open.2",
+                "There are no recovery words; your files stay readable on any computer.",
+            ),
+        ] {
+            protect_warn.append(&style::Note::new("", &text(t, k, fallback)).root);
+        }
+        // Open files may also go without an ALPArchive password (owner,
+        // 2026-12-01): on the stick and on an installed system, never with
+        // encryption.
+        let nopw_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(6))
+            .visible(false)
+            .build();
+        nopw_box.append(
+            &style::Note::new(
+                "warn",
+                &text(
+                    t,
+                    "pw.none.warn",
+                    "Without a password, anyone at this computer can change its settings. The maintenance login stays off until you set a password.",
+                ),
+            )
+            .root,
+        );
+        let nopw_go = gtk4::Button::builder()
+            .label(text(t, "pw.none.go", "Use no password"))
+            .css_classes(["flat", "pill"])
+            .halign(gtk4::Align::Start)
+            .build();
+        nopw_box.append(&nopw_go);
+        protect_warn.append(&nopw_box);
+        let warn_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let warn_go = gtk4::Button::builder()
+            .label(text(t, "protect.open.go", "Keep files open"))
+            .css_classes(["pill"])
+            .build();
+        let warn_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .visible(false)
+            .build();
+        warn_nav.append(&warn_back);
+        warn_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        warn_nav.append(&warn_go);
+        // While the password is saved (it can take 30 seconds): a calm
+        // wait on this page, not the empty password form again (laptop
+        // report 0.2.88: it looked like the password was asked twice).
+        let protect_spin = gtk4::Spinner::new();
+        let protect_wait = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .visible(false)
+            .build();
+        protect_wait.append(&protect_spin);
+        protect_wait.append(&style::text(
+            &text(
+                t,
+                "setup.saving",
+                "Saving your password and your choices. This can take up to 30 seconds; setup goes on by itself.",
+            ),
+            &["dim-label"],
+            false,
+        ));
+        stack.add_named(
+            &page(
+                t,
+                1,
+                ("system-lock-screen-symbolic", Tone::Blue),
+                &t.t("protect.title2"),
+                &t.t("protect.lead"),
+                &[
+                    protect_form.upcast_ref(),
+                    protect_warn.upcast_ref(),
+                    protect_wait.upcast_ref(),
+                    protect_nav.upcast_ref(),
+                    warn_nav.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[7]),
+        );
+
+        // 2. Archive being made.
+        let bar = gtk4::ProgressBar::builder().show_text(true).build();
+        // Until the first percent: a turning spinner and "Starting…", not
+        // an empty bar that looks stuck (UX review 0.2.86, P1 setup 9).
+        let pool_spin = gtk4::Spinner::builder().spinning(true).build();
+        let pool_wait = gtk4::Box::builder()
+            .spacing(style::px(10))
+            .halign(gtk4::Align::Center)
+            .build();
+        pool_wait.append(&pool_spin);
+        pool_wait.append(&style::text(
+            &text(t, "setup.pool.starting", "Starting…"),
+            &["heading"],
+            false,
+        ));
+        let pool_line = style::Note::new("", "");
+        let pool_retry = main_button("view-refresh-symbolic", &t.t("common.tryagain"));
+        pool_retry.set_visible(false);
+        stack.add_named(
+            &page(
+                t,
+                2,
+                ("drive-harddisk-symbolic", Tone::Teal),
+                &text(t, "setup.pool.title", "Making your archive"),
+                &text(
+                    t,
+                    "setup.pool.sub",
+                    "Your archive is being made on the disks you chose. This takes a few minutes; please leave the computer on.",
+                ),
+                &[
+                    pool_wait.upcast_ref(),
+                    bar.upcast_ref(),
+                    pool_line.root.upcast_ref(),
+                    pool_retry.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[1]),
+        );
+
+        // 2b. An old archive opened again: its 15 recovery words.
+        let (sheet, words) = word_sheet(t);
+        let pp_on = gtk4::CheckButton::builder()
+            .label(text(
+                t,
+                "reopen.pp.on",
+                "My archive also has an extra passphrase (Strong protection)",
+            ))
+            .build();
+        let pp = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let pp_field = style::field(&text(t, "reopen.pp", "Extra passphrase"), &pp);
+        pp_field.set_visible(false);
+        {
+            let f = pp_field.clone();
+            let e = pp.clone();
+            pp_on.connect_toggled(move |c| {
+                f.set_visible(c.is_active());
+                if c.is_active() {
+                    e.grab_focus();
+                } else {
+                    e.set_text("");
+                }
+            });
+        }
+        let words_form = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(14))
+            .build();
+        words_form.append(&sheet);
+        words_form.append(&pp_on);
+        words_form.append(&pp_field);
+        let words_go = main_button(
+            "document-open-symbolic",
+            &text(t, "reopen.go", "Open my archive"),
+        );
+        let words_bar = gtk4::ProgressBar::builder()
+            .show_text(true)
+            .visible(false)
+            .build();
+        let words_note = style::Note::new(
+            "",
+            &text(
+                t,
+                "reopen.note",
+                "Nothing on the disks changes until the words are right.",
+            ),
+        );
+        let words_foot = style::Note::new(
+            "pencil",
+            &text(
+                t,
+                "reopen.foot",
+                "Lost the words? Without them nobody can open this archive, not even us. You can restart and install again without this disk.",
+            ),
+        );
+        stack.add_named(
+            &page(
+                t,
+                2,
+                ("folder-open-symbolic", Tone::Ok),
+                &text(t, "reopen.title", "Type your 15 recovery words"),
+                &text(
+                    t,
+                    "reopen.sub",
+                    "These are the words you wrote down or photographed when you made this archive. They open it again with all your photos.",
+                ),
+                &[
+                    words_form.upcast_ref(),
+                    words_note.root.upcast_ref(),
+                    words_bar.upcast_ref(),
+                    words_go.upcast_ref(),
+                    words_foot.root.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[6]),
+        );
+
+        // 3. Recovery code: the password, then the words on a "paper".
+        let rec_pw = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let rec_make = main_button("view-reveal-symbolic", &t.t("recovery.show"));
+        let rec_ask = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(18))
+            .build();
+        rec_ask.append(&style::field(&t.t("pw.label"), &rec_pw));
+        let rec_what = style::Note::new("", &t.t("recovery.what"));
+        let (rec_paper, rec_words) = paper(t);
+        rec_paper.set_visible(false);
+        let rec_keep = style::Note::new(
+            "warn",
+            &text(
+                t,
+                "setup.recovery.keep",
+                "These words are shown only now and never again. Write them on paper, in this order, and keep it away from this computer.",
+            ),
+        );
+        rec_keep.root.set_visible(false);
+        let rec_saved = main_button("object-select-symbolic", &t.t("recovery.saved"));
+        rec_saved.set_visible(false);
+        // "Set up later": a quiet link with what it means (UX review
+        // 0.2.86, P1 setup 8).
+        let rec_later = gtk4::Button::builder()
+            .label(t.t("common.later"))
+            .css_classes(["flat", "quiet-link"])
+            .halign(gtk4::Align::Center)
+            .build();
+        let rec_later_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(2))
+            .css_classes(["pin"])
+            .build();
+        rec_later_box.append(&rec_later);
+        rec_later_box.append(&style::text(
+            &text(
+                t,
+                "recovery.later.line",
+                "Without the words, a forgotten password means lost photos.",
+            ),
+            &["dim-label", "caption"],
+            true,
+        ));
+        let rec_note = style::Note::new("bad", "");
+        stack.add_named(
+            &page(
+                t,
+                3,
+                ("channel-secure-symbolic", Tone::Warn),
+                &t.t("recovery.title"),
+                &t.t("recovery.intro.password"),
+                &[
+                    rec_what.root.upcast_ref(),
+                    rec_ask.upcast_ref(),
+                    rec_make.upcast_ref(),
+                    rec_paper.upcast_ref(),
+                    rec_keep.root.upcast_ref(),
+                    rec_note.root.upcast_ref(),
+                    rec_saved.upcast_ref(),
+                    rec_later_box.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[2]),
+        );
+
+        // Three words typed back.
+        let confirm_labels: [gtk4::Label; 3] = std::array::from_fn(|_| {
+            gtk4::Label::builder()
+                .css_classes(["word-n-chip"])
+                .width_chars(8)
+                .build()
+        });
+        let confirm_entries: [gtk4::Entry; 3] = std::array::from_fn(|_| {
+            gtk4::Entry::builder()
+                .hexpand(true)
+                .input_purpose(gtk4::InputPurpose::FreeForm)
+                .input_hints(gtk4::InputHints::NO_SPELLCHECK | gtk4::InputHints::LOWERCASE)
+                .build()
+        });
+        let confirm_go = main_button("object-select-symbolic", &t.t("recovery.confirm.go"));
+        let confirm_again = quiet_button(&t.t("recovery.confirm.again"));
+        let confirm_note = style::Note::new("bad", "");
+        let grid = gtk4::Grid::builder()
+            .row_spacing(style::px(12))
+            .column_spacing(style::px(14))
+            .build();
+        for i in 0..3 {
+            confirm_labels[i].set_mnemonic_widget(Some(&confirm_entries[i]));
+            confirm_entries[i].update_relation(&[gtk4::accessible::Relation::LabelledBy(&[
+                confirm_labels[i].upcast_ref(),
+            ])]);
+            grid.attach(&confirm_labels[i], 0, i as i32, 1, 1);
+            grid.attach(&confirm_entries[i], 1, i as i32, 1, 1);
+        }
+        stack.add_named(
+            &page(
+                t,
+                3,
+                ("document-edit-symbolic", Tone::Warn),
+                &t.t("recovery.confirm.title"),
+                &t.t("recovery.confirm.sub"),
+                &[
+                    grid.upcast_ref(),
+                    confirm_note.root.upcast_ref(),
+                    confirm_go.upcast_ref(),
+                    confirm_again.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[3]),
+        );
+
+        // 4. Phone, then finish.
+        // "All ready! Connect a phone?" with Connect, and Skip as a quiet
+        // link (setup v3, ADR 0034; UX review 0.2.86, P1 setup 10).
+        let phone_connect = main_button("phone-symbolic", &text(t, "phone.step.go", "Connect"));
+        let finish = gtk4::Button::builder()
+            .label(text(t, "phone.step.later", "Skip"))
+            .css_classes(["flat", "quiet-link", "pin"])
+            .halign(gtk4::Align::Center)
+            .build();
+        let phone_note = style::Note::new("bad", "");
+        let phone_app = style::Note::new("", &app_note(t));
+        let phone_ok = style::Note::new("ok", "");
+        let phone_done = main_button(
+            "object-select-symbolic",
+            &text(t, "phone.step.done", "Finish"),
+        );
+        phone_done.set_visible(false);
+        stack.add_named(
+            &page(
+                t,
+                4,
+                ("phone-symbolic", Tone::Violet),
+                &text(t, "phone.step.title", "All ready! Connect a phone?"),
+                &t.t("phone.sub"),
+                &[
+                    phone_app.root.upcast_ref(),
+                    phone_ok.root.upcast_ref(),
+                    phone_connect.upcast_ref(),
+                    phone_done.upcast_ref(),
+                    finish.upcast_ref(),
+                    phone_note.root.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[4]),
+        );
+
+        // Installed from this stick: remove it, then restart.
+        let restart = main_button("system-reboot-symbolic", &t.t("power.restart.yes"));
+        stack.add_named(
+            &style::scroll(&style::panel(
+                &[
+                    style::hero("object-select-symbolic", Tone::Ok).upcast_ref(),
+                    style::text(
+                        &text(t, "setup.installed.title", "ALPArchive is installed"),
+                        &["title-1"],
+                        true,
+                    )
+                    .upcast_ref(),
+                    style::text(
+                        &text(
+                            t,
+                            "setup.installed.sub",
+                            "Remove the USB stick, then restart. Setup goes on from the computer's own disk.",
+                        ),
+                        &["lead"],
+                        true,
+                    )
+                    .upcast_ref(),
+                    restart.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            )),
+            Some(PAGES[5]),
+        );
+        {
+            let tx = tx.clone();
+            restart.connect_clicked(move |_| {
+                let _ = tx.send(Msg::PowerStart(true));
+            });
+        }
+
+        let ui = Rc::new(SetupUi {
+            encrypt: Cell::new(None),
+            place: Cell::new(true),
+            held: RefCell::new(None),
+            chosen: RefCell::new(None),
+            sending: Cell::new(false),
+            no_pw: Cell::new(false),
+            nopw_box: nopw_box.clone(),
+            system: RefCell::new(None),
+            installing: Cell::new(false),
+            prep_sent: Cell::new(false),
+            finish_sent: Cell::new(false),
+            install_words: Cell::new(false),
+            install_back: Cell::new(false),
+            show_install_photos: RefCell::new(None),
+            back_to_system: RefCell::new(None),
+            show_where_pre: RefCell::new(None),
+            choose: Cell::new(false),
+            show_disks: RefCell::new(None),
+            after_password: RefCell::new(None),
+            protect_yes: protect_yes.clone(),
+            protect_warn: protect_warn.clone(),
+            protect_form: protect_form.clone(),
+            protect_no: protect_no.clone(),
+            protect_reason,
+            protect_pw: protect_pw.clone(),
+            protect_pw_box: protect_pw_box.clone(),
+            protect_note,
+            protect_slide: protect_slide.clone(),
+            pw_form: pw_form.clone(),
+            pw_set_box: pw_set_box.clone(),
+            pw_set_label,
+            pw_none_box: pw_none_box.clone(),
+            pw_none_slide: pw_none_slide.clone(),
+            protect_go: protect_go.clone(),
+            protect_nav: protect_nav.clone(),
+            protect_wait,
+            protect_spin,
+            back: std::cell::RefCell::new(None),
+            warn_nav: warn_nav.clone(),
+            texts: texts.clone(),
+            client,
+            tx,
+            stack: stack.clone(),
+            pw1,
+            pw2,
+            pw_go,
+            pw_note,
+            bar,
+            pool_wait,
+            pool_spin,
+            pool_line,
+            pool_retry,
+            pool_asked: Cell::new(false),
+            words,
+            words_form,
+            pp_on,
+            pp,
+            words_go,
+            words_bar,
+            words_note,
+            words_busy: Cell::new(false),
+            words_answered: Cell::new(false),
+            rec_pw,
+            rec_ask,
+            rec_make,
+            rec_what,
+            rec_paper,
+            rec_words,
+            rec_keep,
+            rec_saved,
+            rec_note,
+            asked: Cell::new([0; 3]),
+            confirm_labels,
+            confirm_entries,
+            confirm_go,
+            confirm_note,
+            phone_connect,
+            phone_note,
+            phone_ok,
+            phone_done,
+            phone_later: finish.clone(),
+            open_install: std::cell::RefCell::new(None),
+            show_where: std::cell::RefCell::new(None),
+            kept_stick: Cell::new(false),
+            setup_pw: Rc::new(std::cell::RefCell::new(None)),
+            standalone: Cell::new(false),
+            on_standalone_done: std::cell::RefCell::new(None),
+        });
+        {
+            let u = ui.clone();
+            ui.pw_go.connect_clicked(move |_| {
+                if setup::password_set(u.pw_choice()) {
+                    // "Already set": on with the answers given.
+                    u.next_question();
+                } else {
+                    u.set_password();
+                }
+            });
+            let u = ui.clone();
+            pw_change.connect_clicked(move |_| {
+                u.held.borrow_mut().take();
+                u.no_pw.set(false);
+                u.sync_pw_page();
+                u.pw1.grab_focus();
+            });
+            let u = ui.clone();
+            pw_none_ask.connect_clicked(move |_| {
+                u.pw_none_slide.set_value(0.0);
+                u.pw_form.set_visible(false);
+                u.pw_none_box.set_visible(true);
+            });
+            let u = ui.clone();
+            pw_none_back.connect_clicked(move |_| u.sync_pw_page());
+            let go = pw_none_go.clone();
+            pw_none_slide.connect_value_changed(move |sl| go.set_sensitive(sl.value() >= 100.0));
+            let u = ui.clone();
+            pw_none_go.connect_clicked(move |_| u.choose_no_password());
+            let go = protect_go.clone();
+            protect_slide.connect_value_changed(move |sl| go.set_sensitive(sl.value() >= 100.0));
+            let u = ui.clone();
+            protect_yes.connect_toggled(move |c| u.protect_pw_box.set_visible(c.is_active()));
+            let u = ui.clone();
+            protect_go.connect_clicked(move |_| {
+                if u.protect_yes.is_active() {
+                    // The password typed again must be the one held.
+                    let typed = Zeroizing::new(u.protect_pw.text().to_string());
+                    let same = u
+                        .held
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|h| !h.is_empty() && h.as_str() == typed.as_str());
+                    u.protect_pw.set_text("");
+                    if !same {
+                        u.protect_note.say("bad", &u.texts.t("pw.mismatch"));
+                        u.protect_slide.set_value(0.0);
+                        u.protect_pw.grab_focus();
+                        return;
+                    }
+                    u.protect_note.set("");
+                    u.choose_encrypt(true);
+                } else {
+                    // Setup v3: the slide was the confirm; the facts are
+                    // in the choice's own line.
+                    u.choose_encrypt(false);
+                }
+            });
+            let u = ui.clone();
+            warn_back.connect_clicked(move |_| {
+                u.no_pw.set(false);
+                u.protect_yes.set_active(true);
+                u.protect_confirm(false);
+            });
+            let u = ui.clone();
+            warn_go.connect_clicked(move |_| {
+                if u.protect_warn.is_visible() {
+                    u.no_pw.set(false);
+                    u.choose_encrypt(false);
+                }
+            });
+            let u = ui.clone();
+            nopw_go.connect_clicked(move |_| {
+                if u.protect_warn.is_visible() {
+                    u.no_pw.set(true);
+                    u.choose_encrypt(false);
+                }
+            });
+            let u = ui.clone();
+            protect_back.connect_clicked(move |_| {
+                // One question back: the photos' place on the stick, else
+                // the password.
+                u.encrypt.set(None);
+                // Setup v3, installing: the install pages' photos question.
+                if u.system.borrow().is_some() {
+                    u.chosen.borrow_mut().take();
+                    u.next_question();
+                    return;
+                }
+                if u.place.get() {
+                    u.chosen.borrow_mut().take();
+                    let hook = u.show_where_pre.borrow().clone();
+                    if let Some(f) = hook {
+                        f(u.no_pw.get());
+                    }
+                } else if u.choose.get() {
+                    u.chosen.borrow_mut().take();
+                    if let Some(f) = u.show_disks.borrow().as_ref() {
+                        f(true);
+                    }
+                } else {
+                    u.back_to_password();
+                }
+            });
+            let u = ui.clone();
+            pw_back.connect_clicked(move |_| {
+                if u.sending.get() {
+                    return;
+                }
+                // Setup v3: installing, back to "Which disk?" with every
+                // answer kept (the password shows as "already set").
+                let installing = u.system.borrow().is_some();
+                let to_system = u.back_to_system.borrow().clone();
+                if installing && let Some(f) = to_system {
+                    u.chosen.borrow_mut().take();
+                    u.kept_stick.set(false);
+                    f();
+                    return;
+                }
+                // Leaving the place step's choice open again.
+                u.forget_answers();
+                u.kept_stick.set(false);
+                if let Some(f) = u.back.borrow().as_ref() {
+                    f(u.place.get());
+                }
+            });
+            let u = ui.clone();
+            ui.pw2.connect_activate(move |_| u.set_password());
+            let u = ui.clone();
+            ui.pool_retry.connect_clicked(move |_| {
+                u.pool_retry.set_visible(false);
+                if u.install_back.replace(false) {
+                    u.install_retry();
+                } else {
+                    u.start_pool();
+                }
+            });
+            let u = ui.clone();
+            ui.words_go.connect_clicked(move |_| u.reopen());
+            if let Some(last) = ui.words.last() {
+                let u = ui.clone();
+                last.connect_activate(move |_| u.reopen());
+            }
+            let u = ui.clone();
+            ui.pp.connect_activate(move |_| u.reopen());
+            let u = ui.clone();
+            ui.rec_make.connect_clicked(move |_| u.make_recovery());
+            let u = ui.clone();
+            ui.rec_pw.connect_activate(move |_| u.make_recovery());
+            let u = ui.clone();
+            ui.rec_saved.connect_clicked(move |_| u.ask_words());
+            let u = ui.clone();
+            rec_later.connect_clicked(move |_| {
+                if u.standalone.get() {
+                    u.leave_standalone(true);
+                    return;
+                }
+                u.call(|c| {
+                    SetupMsg::Saved(
+                        c.post("live/setup/progress", &json!({"skipped": ["recovery"]})),
+                    )
+                })
+            });
+            let u = ui.clone();
+            ui.confirm_go.connect_clicked(move |_| u.commit_words());
+            // Enter goes to the next word, and checks after the last one.
+            for i in 0..3 {
+                let u = ui.clone();
+                ui.confirm_entries[i].connect_activate(move |_| {
+                    match u.confirm_entries.get(i + 1) {
+                        Some(next) => {
+                            next.grab_focus();
+                        }
+                        None => u.commit_words(),
+                    }
+                });
+            }
+            let u = ui.clone();
+            confirm_again.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
+            let u = ui.clone();
+            finish.connect_clicked(move |_| {
+                u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
+            });
+            let u = ui.clone();
+            ui.phone_done.connect_clicked(move |_| {
+                u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
+            });
+        }
+        ui
+    }
+
+    fn call(&self, f: impl FnOnce(&Client) -> SetupMsg + Send + 'static) {
+        let (c, tx) = (self.client.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Setup(f(&c)));
+        });
+    }
+
+    fn set_password(&self) {
+        let (a, b) = (
+            Zeroizing::new(self.pw1.text().to_string()),
+            Zeroizing::new(self.pw2.text().to_string()),
+        );
+        if a.chars().count() < 8 {
+            self.pw_note.say("bad", &self.texts.t("pw.hint.short"));
+            return;
+        }
+        if a != b {
+            self.pw_note.say("bad", &self.texts.t("pw.mismatch"));
+            return;
+        }
+        self.pw1.set_text("");
+        self.pw2.set_text("");
+        self.pw_note.set("");
+        *self.held.borrow_mut() = Some(a);
+        self.no_pw.set(false);
+        self.next_question();
+    }
+
+    /// After the password: the photos' place (on the stick), then encrypt
+    /// or keep open, then the password is sent. A question answered
+    /// before (a retry after an error) is not asked again.
+    fn next_question(&self) {
+        let chosen = self.chosen.borrow().clone();
+        let system = self.system.borrow().clone();
+        if let (Some(sys), None) = (system, &chosen) {
+            // Setup v3: where the photos are kept on the installed system
+            // (the install pages; nothing is erased there).
+            let hook = self.show_install_photos.borrow().clone();
+            if let Some(f) = hook {
+                f(sys);
+            }
+        } else if self.place.get() && chosen.is_none() {
+            let hook = self.show_where_pre.borrow().clone();
+            if let Some(f) = hook {
+                f(self.no_pw.get());
+            }
+        } else if self.choose.get() && chosen.is_none() {
+            // Installed: where the photos are kept (ADR 0032).
+            if let Some(f) = self.show_disks.borrow().as_ref() {
+                f(true);
+            }
+        } else if chosen == Some(Pick::Pool) && self.no_pw.get() {
+            // Never sent: the whole disk needs encryption, encryption a
+            // password (the Where page greys it; ADR 0029).
+            self.chosen.borrow_mut().take();
+            self.pw_note.say(
+                "bad",
+                &text(
+                    &self.texts,
+                    "protect.needs_pw",
+                    "Encryption needs a system password.",
+                ),
+            );
+            self.show_page(PwPage::Password);
+        } else if chosen == Some(Pick::Pool) {
+            // The whole disk is always encrypted: no question.
+            self.encrypt.set(Some(true));
+            self.send_password();
+        } else if self.encrypt.get().is_none() {
+            self.show_page(PwPage::Protect);
+        } else {
+            self.send_password();
+        }
+    }
+
+    /// The Where page's answer before the password is sent (`None`: Back).
+    pub fn picked(&self, p: Option<Pick>) {
+        match p {
+            None => self.back_to_password(),
+            Some(p) => {
+                *self.chosen.borrow_mut() = Some(p);
+                self.next_question();
+            }
+        }
+    }
+
+    /// The password page again (Back): the password answer stays and
+    /// shows as "already set" with Change (setup v3); the photos are asked
+    /// again after it (their plan must be fresh).
+    fn back_to_password(&self) {
+        self.chosen.borrow_mut().take();
+        self.pw_note.set("");
+        self.show_page(PwPage::Password);
+    }
+
+    /// The password answer on this screen.
+    fn pw_choice(&self) -> setup::PwChoice {
+        if self.no_pw.get() {
+            setup::PwChoice::NoPassword
+        } else if self.held.borrow().as_ref().is_some_and(|h| !h.is_empty()) {
+            setup::PwChoice::Set
+        } else {
+            setup::PwChoice::Unset
+        }
+    }
+
+    /// The password page for the answer given: the fields, or "already
+    /// set" (or none chosen) with Change.
+    fn sync_pw_page(&self) {
+        let pw = self.pw_choice();
+        let set = setup::password_set(pw);
+        self.pw_none_box.set_visible(false);
+        self.pw_form.set_visible(!set);
+        self.pw_set_box.set_visible(set);
+        let t = &self.texts;
+        if pw == setup::PwChoice::NoPassword {
+            self.pw_set_label.say(
+                "warn",
+                &text(t, "pw.none.chosen", "No system password (chosen)"),
+            );
+        } else {
+            self.pw_set_label.say(
+                "ok",
+                &text(t, "pw.set.title", "System password already set"),
+            );
+        }
+        self.pw_go.set_sensitive(true);
+    }
+
+    /// "Continue without a password", confirmed with the slide: on with
+    /// open files (encryption needs a password; an "encrypt" answer is
+    /// cleared and the encrypt page says why).
+    fn choose_no_password(&self) {
+        self.no_pw.set(true);
+        *self.held.borrow_mut() = Some(Zeroizing::new(String::new()));
+        self.encrypt.set(setup::encrypt_after(
+            setup::PwChoice::NoPassword,
+            self.encrypt.get(),
+        ));
+        self.sync_pw_page();
+        self.next_question();
+    }
+
+    /// The encrypt page for the password answer: Encrypt greyed with the
+    /// reason when there is no password; the slide back at the start.
+    fn sync_protect(&self) {
+        let can = setup::can_encrypt(self.pw_choice());
+        self.protect_yes.set_sensitive(can);
+        self.protect_reason.root.set_visible(!can);
+        if !can {
+            self.protect_no.set_active(true);
+        }
+        self.protect_pw_box
+            .set_visible(can && self.protect_yes.is_active());
+        self.protect_pw.set_text("");
+        self.protect_note.set("");
+        self.protect_slide.set_value(0.0);
+        self.protect_go.set_sensitive(false);
+    }
+
+    /// A click on a done step's dot (owner, 2026-12-01), while nothing is
+    /// saved yet: the answers from that step on are asked again (the
+    /// typed password too, from the password step back). Returns the page
+    /// the caller opens (Welcome, Network, the time zone or the place
+    /// step, main.rs), or `None` when this module showed it.
+    pub fn jump(&self, n: usize) -> Option<Jump> {
+        if self.sending.get() {
+            return None;
+        }
+        let stick = self.place.get();
+        let password = BEFORE + usize::from(stick);
+        if n < password {
+            self.forget_answers();
+            self.kept_stick.set(false);
+            return Some(early_jump(n));
+        }
+        if n == password {
+            self.back_to_password();
+        } else if n == password + 1 && self.held.borrow().is_some() {
+            // The photos' place again; the password stays typed.
+            self.chosen.borrow_mut().take();
+            self.encrypt.set(None);
+            self.no_pw.set(false);
+            self.next_question();
+        }
+        None
+    }
+
+    /// Forgets every answer of this setup (Back to the place step).
+    fn forget_answers(&self) {
+        self.held.borrow_mut().take();
+        self.chosen.borrow_mut().take();
+        self.encrypt.set(None);
+        self.no_pw.set(false);
+    }
+
+    /// Sends the held password with the protection chosen; the password
+    /// page shows the progress (and an error, to type it again).
+    fn send_password(&self) {
+        let Some(a) = self.held.borrow_mut().take() else {
+            self.back_to_password();
+            return;
+        };
+        if self.system.borrow().is_some() {
+            self.start_install(a);
+            return;
+        }
+        self.sending.set(true);
+        self.pw_go.set_sensitive(false);
+        self.pw_note.set("");
+        self.show_page(PwPage::Saving);
+        let body = setup_body(&a, self.encrypt.get(), self.no_pw.get());
+        if body.get("protection").is_none() {
+            // Kept for the Where page (the stick's encrypted folder can
+            // then be reopened with it from another stick, ADR 0016).
+            *self.setup_pw.borrow_mut() = Some(a.clone());
+        }
+        self.call(move |c| {
+            let mut body = body;
+            let r = c.post_slow("live/password/setup", &body);
+            if let Some(Value::String(s)) = body.get_mut("password") {
+                zeroize::Zeroize::zeroize(s);
+            }
+            SetupMsg::Password(r)
+        });
+    }
+
+    /// Setup v3 (ADR 0034): the disk ALPArchive goes on was picked in the
+    /// place step; on to the password page. Nothing is erased yet.
+    pub fn install_picked(&self, system: String) {
+        let same = self.system.borrow().as_deref() == Some(system.as_str());
+        if !same {
+            // Another disk: the photos (and their plan) are asked again;
+            // the password and the encrypt answer stay.
+            self.chosen.borrow_mut().take();
+        }
+        *self.system.borrow_mut() = Some(system);
+        self.kept_stick.set(true);
+        self.pw_note.set("");
+        if self.held.borrow().is_some() || self.no_pw.get() {
+            // "System password already set": straight on (Change is on the
+            // password page, reached with Back).
+            self.next_question();
+        } else {
+            self.show_page(PwPage::Password);
+        }
+    }
+
+    /// Setup v3, the loading page: the installer erases the confirmed
+    /// disks (it plans again and refuses if anything changed); then the
+    /// archive is prepared with the held password (still from the stick).
+    fn start_install(&self, pw: Zeroizing<String>) {
+        let Some(Pick::Disks(d)) = self.chosen.borrow().clone() else {
+            *self.held.borrow_mut() = Some(pw);
+            self.next_question();
+            return;
+        };
+        *self.setup_pw.borrow_mut() = Some(pw);
+        self.sending.set(true);
+        self.installing.set(true);
+        self.prep_sent.set(false);
+        self.finish_sent.set(false);
+        self.install_back.set(false);
+        self.show_loading(
+            &text(&self.texts, "setup.installing", "Installing ALPArchive…"),
+            &text(
+                &self.texts,
+                "setup.installing.sub",
+                "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
+            ),
+        );
+        let mut body = d.choice.clone();
+        body["confirm_erase"] = json!(d.erase);
+        body["confirm_token"] = json!(d.token);
+        self.call(move |c| SetupMsg::InstallStarted(c.post("live/install/start", &body)));
+    }
+
+    /// The loading page (the pool page) with this title and lead line.
+    fn show_loading(&self, title: &str, lead: &str) {
+        if let Some(p) = self.stack.child_by_name(PAGES[1]) {
+            if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+                l.set_label(title);
+            }
+            if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
+                l.set_label(lead);
+            }
+        }
+        self.stack.set_visible_child_name(PAGES[1]);
+    }
+
+    /// Setup v3: the install stopped before anything was prepared (the
+    /// disks changed, or it could not start): the photos question again
+    /// with every other answer kept.
+    fn install_stopped(&self, why: &str) {
+        self.installing.set(false);
+        self.sending.set(false);
+        // The password stays held (setup_pw) until Back.
+        self.chosen.borrow_mut().take();
+        self.pool_line.say("bad", why);
+        style::set_button_text(&self.pool_retry, &text(&self.texts, "common.back", "Back"));
+        self.install_back.set(true);
+        self.pool_retry.set_visible(true);
+    }
+
+    /// The loading page's Back after a stop: the photos question again
+    /// (the install stopped), or the place step (preparing failed: the
+    /// install is done again from the start, after the same checks).
+    fn install_retry(&self) {
+        style::set_button_text(&self.pool_retry, &self.texts.t("common.tryagain"));
+        self.pool_line.set("");
+        let kept = (!self.prep_sent.get())
+            .then(|| self.setup_pw.borrow_mut().take())
+            .flatten();
+        if let Some(pw) = kept {
+            *self.held.borrow_mut() = Some(pw);
+            self.next_question();
+        } else {
+            self.forget_answers();
+            self.system.borrow_mut().take();
+            self.kept_stick.set(false);
+            self.prep_sent.set(false);
+            let hook = self.open_install.borrow().clone();
+            if let Some(f) = hook {
+                f();
+            }
+        }
+    }
+
+    /// Setup v3: installed; prepare the archive with the held password and
+    /// the protection chosen (sent once; the password then lives in alpd
+    /// for the words and is wiped by `install/finish`).
+    fn send_prepare(&self) {
+        let Some(pw) = self.setup_pw.borrow_mut().take() else {
+            return;
+        };
+        self.prep_sent.set(true);
+        let body = setup_body(&pw, self.encrypt.get(), self.no_pw.get());
+        let mut body = body;
+        if body.get("protection").is_none() {
+            body["protection"] = json!("password");
+        }
+        self.call(move |c| {
+            let mut body = body;
+            let r = c.post("live/install/prepare", &body);
+            if let Some(Value::String(s)) = body.get_mut("password") {
+                zeroize::Zeroize::zeroize(s);
+            }
+            SetupMsg::Prepared(r)
+        });
+    }
+
+    /// Setup v3: the loading page for alpd's install and install session.
+    fn show_prep(&self, prep: &setup::Prep) -> &'static str {
+        use setup::Prep;
+        let t = &self.texts;
+        let preparing = (
+            text(t, "setup.preparing", "Preparing your archive…"),
+            text(
+                t,
+                "setup.preparing.sub",
+                "Your photos' disks are being made ready, still from the USB stick. Please leave the computer on.",
+            ),
+        );
+        match prep {
+            Prep::Installing { percent, message } => {
+                self.show_loading(
+                    &text(t, "setup.installing", "Installing ALPArchive…"),
+                    &text(
+                        t,
+                        "setup.installing.sub",
+                        "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
+                    ),
+                );
+                let starting = *percent == 0;
+                self.pool_wait.set_visible(starting);
+                self.pool_spin.set_spinning(starting);
+                self.bar.set_visible(!starting);
+                self.bar.set_fraction(f64::from(*percent) / 100.0);
+                self.bar.set_text(Some(&format!("{percent} %")));
+                self.pool_line.say("", message);
+            }
+            Prep::Start | Prep::Running(_) | Prep::Ready => {
+                self.show_loading(&preparing.0, &preparing.1);
+                self.bar.set_visible(false);
+                self.pool_wait.set_visible(true);
+                self.pool_spin.set_spinning(true);
+                match prep {
+                    Prep::Running(m) => self.pool_line.say("", m),
+                    _ => self.pool_line.set(""),
+                }
+                if *prep == Prep::Start && !self.prep_sent.get() {
+                    if self.setup_pw.borrow().is_some() {
+                        self.send_prepare();
+                    } else {
+                        // The screen restarted after the install: the
+                        // password is gone (it is never written down).
+                        self.pool_wait.set_visible(false);
+                        self.pool_line.say(
+                            "bad",
+                            &text(
+                                t,
+                                "setup.prep.lost",
+                                "Setup was interrupted before your archive was prepared. Please install again; the same disks are erased again first.",
+                            ),
+                        );
+                        style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
+                        self.install_back.set(true);
+                        self.pool_retry.set_visible(true);
+                    }
+                }
+                if *prep == Prep::Ready && !self.finish_sent.get() {
+                    self.finish_sent.set(true);
+                    self.call(|c| SetupMsg::Saved(c.post("live/install/finish", &json!({}))));
+                }
+            }
+            Prep::Failed(why) => {
+                self.show_loading(&preparing.0, &preparing.1);
+                self.pool_wait.set_visible(false);
+                self.bar.set_visible(false);
+                self.pool_line.say("bad", why);
+                if !self.pool_retry.is_visible() {
+                    style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
+                    self.install_back.set(true);
+                    self.pool_retry.set_visible(true);
+                }
+            }
+            Prep::Words => {
+                self.install_words.set(true);
+                if !self.rec_paper.is_visible() && self.rec_make.is_sensitive() {
+                    self.make_recovery();
+                }
+                return PAGES[2];
+            }
+        }
+        PAGES[1]
+    }
+
+    /// "Keep running from this USB stick" in the place step: on to the
+    /// password page; nothing is installed or erased.
+    pub fn keep_stick(&self) {
+        self.system.borrow_mut().take();
+        self.kept_stick.set(true);
+        self.forget_answers();
+        self.pw_note.set("");
+        self.stack.set_visible_child_name(PAGES[0]);
+        self.pw1.grab_focus();
+    }
+
+    /// Was the stick kept on this screen (see [`setup::step_with`])?
+    pub fn kept_stick(&self) -> bool {
+        self.kept_stick.get()
+    }
+
+    /// The protect page: the question, or "Keep your files open?" as the
+    /// only title with its two facts.
+    fn protect_confirm(&self, on: bool) {
+        self.show_saving(false);
+        self.protect_form.set_visible(!on);
+        self.protect_nav.set_visible(!on);
+        self.protect_warn.set_visible(on);
+        self.warn_nav.set_visible(on);
+        // Both paths (owner, 2026-12-01); only with open files.
+        self.nopw_box.set_visible(on);
+        let Some(p) = self.stack.child_by_name(PAGES[7]) else {
+            return;
+        };
+        let t = &self.texts;
+        if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+            l.set_label(&if on {
+                text(t, "protect.open.title", "Keep your files open?")
+            } else {
+                t.t("protect.title2")
+            });
+        }
+        if let Some(l) = style::find_class(&p, "lead") {
+            l.set_visible(!on);
+        }
+    }
+
+    /// The protect step's answer: the password is sent with it.
+    fn choose_encrypt(&self, yes: bool) {
+        self.encrypt.set(Some(yes));
+        self.protect_confirm(false);
+        self.send_password();
+    }
+
+    /// What was answered on this screen, for [`setup::password_page`].
+    fn answers(&self) -> PwAnswers {
+        PwAnswers {
+            held: self.held.borrow().is_some(),
+            saving: self.sending.get(),
+            place: self.place.get(),
+            chosen: self.chosen.borrow().is_some(),
+            encrypt: self.encrypt.get().is_some(),
+        }
+    }
+
+    /// The protect page as "please wait" (`on`), or back to its question.
+    fn show_saving(&self, on: bool) {
+        self.protect_wait.set_visible(on);
+        self.protect_spin.set_spinning(on);
+        if !on {
+            return;
+        }
+        for b in [
+            &self.protect_form,
+            &self.protect_warn,
+            &self.protect_nav,
+            &self.warn_nav,
+        ] {
+            b.set_visible(false);
+        }
+        let Some(p) = self.stack.child_by_name(PAGES[7]) else {
+            return;
+        };
+        if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+            l.set_label(&text(
+                &self.texts,
+                "setup.saving.title",
+                "One moment, please",
+            ));
+        }
+        if let Some(l) = style::find_class(&p, "lead") {
+            l.set_visible(false);
+        }
+    }
+
+    /// Shows a page of the password step, set up for it.
+    fn show_page(&self, page: PwPage) {
+        match page {
+            PwPage::Password => {
+                self.show_saving(false);
+                self.sync_pw_page();
+                self.stack.set_visible_child_name(PAGES[0]);
+                self.pw1.grab_focus();
+            }
+            PwPage::Where => {
+                let system = self.system.borrow().clone();
+                match system {
+                    // Setup v3: installing; the install pages ask.
+                    Some(sys) => {
+                        let hook = self.show_install_photos.borrow().clone();
+                        if let Some(f) = hook {
+                            f(sys);
+                        }
+                    }
+                    None => {
+                        let hook = self.show_where_pre.borrow().clone();
+                        if let Some(f) = hook {
+                            f(self.no_pw.get());
+                        }
+                    }
+                }
+            }
+            PwPage::Protect => {
+                self.protect_confirm(false);
+                self.sync_protect();
+                self.stack.set_visible_child_name(PAGES[7]);
+                self.protect_go.grab_focus();
+            }
+            PwPage::Saving => {
+                self.show_saving(true);
+                self.stack.set_visible_child_name(PAGES[7]);
+            }
+        }
+    }
+
+    /// The Where page's answer to the disk picked before the password
+    /// (made, or "Later" sent), see `where_page::WhereUi::on_applied`.
+    /// Done: the wait lasts until alpd's state moves on (the archive being
+    /// made, or the next step). Failed: the Where page shows why.
+    pub fn pick_applied(&self, ok: bool) {
+        if !ok {
+            self.sending.set(false);
+            self.show_saving(false);
+            let _ = self.tx.send(Msg::Refresh);
+        }
+    }
+
+    fn start_pool(&self) {
+        self.pool_asked.set(true);
+        self.call(|c| SetupMsg::PoolStarted(c.post("live/archive/create-pool", &json!({}))));
+    }
+
+    /// Sends the typed words (lower case, one space between) and the
+    /// passphrase. The words stay on the screen until the archive is open,
+    /// so a typo can be fixed without typing all 15 again.
+    fn reopen(&self) {
+        if self.words_busy.get() {
+            return;
+        }
+        for e in &self.words {
+            e.remove_css_class("error");
+        }
+        let typed: Vec<Zeroizing<String>> = self
+            .words
+            .iter()
+            .map(|e| Zeroizing::new(e.text().trim().to_lowercase()))
+            .collect();
+        if let Some(i) = typed.iter().position(|w| w.is_empty()) {
+            self.words_note.say(
+                "bad",
+                &text(
+                    &self.texts,
+                    "reopen.missing",
+                    "Please type all 15 words. Word {n} is empty.",
+                )
+                .replace("{n}", &(i + 1).to_string()),
+            );
+            self.words[i].add_css_class("error");
+            self.words[i].grab_focus();
+            return;
+        }
+        let words = Zeroizing::new(
+            typed
+                .iter()
+                .map(|w| w.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        let pp = Zeroizing::new(if self.pp_on.is_active() {
+            self.pp.text().to_string()
+        } else {
+            String::new()
+        });
+        self.words_busy.set(true);
+        self.words_answered.set(false);
+        self.words_go.set_sensitive(false);
+        self.words_form.set_sensitive(false);
+        self.words_note.say(
+            "",
+            &text(
+                &self.texts,
+                "reopen.checking",
+                "Checking your recovery words…",
+            ),
+        );
+        self.call(move |c| {
+            let mut body = json!({"words": words.as_str()});
+            if !pp.is_empty() {
+                body["passphrase"] = json!(pp.as_str());
+            }
+            let r = c.post_slow("live/archive/reopen-pool", &body);
+            // The body held the words: overwrite it before it is dropped.
+            if let Some(Value::String(s)) = body.get_mut("words") {
+                zeroize::Zeroize::zeroize(s);
+            }
+            if let Some(Value::String(s)) = body.get_mut("passphrase") {
+                zeroize::Zeroize::zeroize(s);
+            }
+            SetupMsg::Reopen(r)
+        });
+    }
+
+    /// Forget the typed recovery words and passphrase.
+    fn wipe_typed(&self) {
+        for e in &self.words {
+            e.set_text("");
+            e.remove_css_class("error");
+        }
+        self.pp.set_text("");
+    }
+
+    /// Does the recovery step ask for the password? Not when it was set
+    /// on this screen in this setup (UX review 0.2.86, P1 setup 8): it is
+    /// still in memory then, never written anywhere.
+    fn asks_password(&self) -> bool {
+        // Setup v3: alpd holds the installed archive's words already.
+        if self.install_words.get() && !self.standalone.get() {
+            return false;
+        }
+        self.standalone.get() || self.setup_pw.borrow().is_none()
+    }
+
+    fn make_recovery(&self) {
+        if self.install_words.get() && !self.standalone.get() {
+            self.rec_make.set_sensitive(false);
+            self.rec_note.say("", &self.texts.t("recovery.making"));
+            self.call(|c| SetupMsg::RecoveryMade(c.post("live/install/words", &json!({}))));
+            return;
+        }
+        let kept = if self.asks_password() {
+            None
+        } else {
+            self.setup_pw.borrow().clone()
+        };
+        let pw = kept.unwrap_or_else(|| Zeroizing::new(self.rec_pw.text().to_string()));
+        if pw.is_empty() {
+            self.rec_note.say("bad", &self.texts.t("pw.label"));
+            self.rec_pw.grab_focus();
+            return;
+        }
+        self.rec_pw.set_text("");
+        self.rec_make.set_sensitive(false);
+        self.rec_note.say("", &self.texts.t("recovery.making"));
+        self.call(move |c| {
+            SetupMsg::RecoveryMade(
+                c.post_slow("live/recovery/create", &json!({"password": pw.as_str()})),
+            )
+        });
+    }
+
+    fn ask_words(&self) {
+        for (i, n) in self.asked.get().iter().enumerate() {
+            self.confirm_labels[i].set_label(
+                &self
+                    .texts
+                    .fill("recovery.confirm.n", &[("n", &n.to_string())]),
+            );
+            self.confirm_entries[i].set_text("");
+        }
+        self.confirm_note.set("");
+        self.confirm_entries[0].grab_focus();
+        self.stack.set_visible_child_name(PAGES[3]);
+    }
+
+    fn commit_words(&self) {
+        let mut words = serde_json::Map::new();
+        for (i, n) in self.asked.get().iter().enumerate() {
+            words.insert(
+                n.to_string(),
+                Value::String(self.confirm_entries[i].text().trim().to_lowercase()),
+            );
+        }
+        self.confirm_go.set_sensitive(false);
+        self.confirm_note
+            .say("", &self.texts.t("recovery.confirming"));
+        let body = json!({ "words": words });
+        let path = if self.install_words.get() && !self.standalone.get() {
+            "live/install/words/commit"
+        } else {
+            "live/recovery/commit"
+        };
+        self.call(move |c| SetupMsg::Committed(c.post_slow(path, &body)));
+    }
+
+    /// Settings > Password: the recovery pages, outside first-start setup.
+    /// `answer` is a code just made by Replace (its words show at once).
+    pub fn open_recovery(&self, answer: Option<Value>) {
+        self.standalone.set(true);
+        self.wipe_words();
+        self.rec_note.set("");
+        self.stack.set_visible_child_name(PAGES[2]);
+        match answer {
+            Some(v) => self.handle(SetupMsg::RecoveryMade(Ok(v))),
+            None => {
+                self.rec_pw.grab_focus();
+            }
+        }
+    }
+
+    /// Are the recovery pages open from Settings (not first setup)?
+    pub fn is_standalone(&self) -> bool {
+        self.standalone.get()
+    }
+
+    /// The screen locks: the recovery pages opened from Settings close and
+    /// their words are wiped (review S2, 2026-11-28).
+    pub fn close_standalone(&self) {
+        if self.standalone.get() {
+            self.leave_standalone(true);
+        }
+    }
+
+    /// Leaves the recovery pages for Settings; a code not yet saved is
+    /// discarded (the old one keeps working).
+    fn leave_standalone(&self, discard: bool) {
+        self.standalone.set(false);
+        self.wipe_words();
+        if discard {
+            self.call(|c| SetupMsg::Saved(c.post("live/recovery/discard", &json!({}))));
+        }
+        if let Some(f) = self.on_standalone_done.borrow().as_ref() {
+            f();
+        }
+    }
+
+    /// Forget the words shown (also from the screen).
+    fn wipe_words(&self) {
+        for w in &self.rec_words {
+            w.set_label("");
+        }
+        self.rec_paper.set_visible(false);
+        self.rec_keep.root.set_visible(false);
+        self.rec_what.root.set_visible(true);
+        self.rec_ask.set_visible(self.asks_password());
+        self.rec_make.set_visible(true);
+        self.rec_saved.set_visible(false);
+        for e in &self.confirm_entries {
+            e.set_text("");
+        }
+    }
+
+    /// The state's setup step; `None` once setup is over. Returns whether a
+    /// setup page is showing (main.rs then leaves the other pages alone).
+    pub fn show(&self, step: Option<&Step>) -> bool {
+        let visible = self.stack.visible_child_name();
+        let on_setup = visible.as_deref().is_some_and(|v| PAGES.contains(&v));
+        if !matches!(step, Some(Step::Words { .. })) {
+            self.wipe_typed();
+        }
+        // The held password only lives while the password step lasts.
+        // (The encrypt answer stays: it counts the steps after it.) While
+        // it is saved, a state read that has not caught up changes nothing
+        // (laptop report 0.2.88).
+        let holding = self.sending.get() && step.is_some_and(setup::saving_holds);
+        if !holding && !matches!(step, Some(Step::Password)) {
+            self.held.borrow_mut().take();
+            self.chosen.borrow_mut().take();
+            if self.sending.replace(false) {
+                self.show_saving(false);
+            }
+        }
+        if self.standalone.get() {
+            if on_setup {
+                return true;
+            }
+            self.standalone.set(false);
+        }
+        if !matches!(
+            step,
+            Some(
+                Step::Password
+                    | Step::Where { .. }
+                    | Step::Disks
+                    | Step::Pool { .. }
+                    | Step::Recovery
+                    | Step::Preparing(_)
+            )
+        ) {
+            self.setup_pw.borrow_mut().take();
+        }
+        let Some(step) = step else {
+            if on_setup {
+                self.wipe_words();
+                self.stack.set_visible_child_name("home");
+            }
+            return false;
+        };
+        // Pairing pages opened from the phone step stay until they close.
+        if visible.as_deref().is_some_and(|v| v.starts_with("pair-")) {
+            return true;
+        }
+        // Setup v3: the install stopped; its loading page with the reason
+        // stays until Back (alpd says Password again meanwhile).
+        if self.install_back.get() && matches!(step, Step::Password) {
+            return true;
+        }
+        let want = match step {
+            // Where ALP-OS lives: the install pages (install on a disk, or
+            // keep running from the stick); they stay while in use.
+            Step::Place => {
+                let on_install = visible
+                    .as_deref()
+                    .is_some_and(|v| v == "install" || v.starts_with("install-"));
+                let open = self.open_install.borrow().clone();
+                if !on_install && let Some(f) = open {
+                    f();
+                }
+                return true;
+            }
+            // Saved, and the disk answered before it is being applied.
+            Step::Where { .. } if holding => {
+                self.show_saving(true);
+                PAGES[7]
+            }
+            // Running from the stick, no archive yet: the Where page (its
+            // module); the install pages opened from it stay while in use.
+            Step::Where { .. } => {
+                if let Some(f) = self.show_where.borrow().as_ref() {
+                    f(step);
+                }
+                if let Some(w) = self.stack.child_by_name(crate::where_page::PAGE) {
+                    let (n, of) = self.step_of(crate::where_page::PAGE);
+                    let name = step_name(crate::where_page::PAGE);
+                    style::set_steps(&w, n, of, &step_words(&self.texts, n, of, name));
+                }
+                return true;
+            }
+            Step::Installed => {
+                self.install_words.set(false);
+                PAGES[5]
+            }
+            // Setup v3: installing and preparing, still from the stick.
+            Step::Preparing(Prep::Words) if visible.as_deref() == Some(PAGES[3]) => PAGES[3],
+            Step::Preparing(prep) => self.show_prep(prep),
+            // Password set, disks not chosen yet (a restart in between, or
+            // they could not be prepared): the install pages, which stay
+            // while in use (their progress page too).
+            Step::Disks => {
+                let on_install = visible
+                    .as_deref()
+                    .is_some_and(|v| v == "install" || v.starts_with("install-"));
+                if !on_install && let Some(f) = self.show_disks.borrow().as_ref() {
+                    f(false);
+                }
+                return true;
+            }
+            // Password, then (stick) the photos' place, then encrypt or
+            // keep open; the password is sent last (owner, 0.2.87). The
+            // page comes from the answers on this screen, never from the
+            // state alone ([`setup::password_page`]).
+            // Installed with a 0.2.87 "choose" seed (ADR 0032, read for one
+            // more release): the photos disks on the install pages.
+            Step::Password
+                if self.choose.get()
+                    && !self.sending.get()
+                    && self.held.borrow().is_some()
+                    && self.chosen.borrow().is_none() =>
+            {
+                let on_install = visible
+                    .as_deref()
+                    .is_some_and(|v| v == "install" || v.starts_with("install-"));
+                if !on_install && let Some(f) = self.show_disks.borrow().as_ref() {
+                    f(true);
+                }
+                return true;
+            }
+            Step::Password => match setup::password_page(self.answers()) {
+                PwPage::Password => PAGES[0],
+                PwPage::Where => {
+                    let installing = self.system.borrow().is_some();
+                    let on_where = visible.as_deref() == Some(crate::where_page::PAGE)
+                        || (installing
+                            && visible
+                                .as_deref()
+                                .is_some_and(|v| v == "install" || v.starts_with("install-")));
+                    if !on_where {
+                        self.show_page(PwPage::Where);
+                    }
+                    if let Some(w) = self.stack.child_by_name(crate::where_page::PAGE) {
+                        let (n, of) = self.step_of(crate::where_page::PAGE);
+                        let name = step_name(crate::where_page::PAGE);
+                        style::set_steps(&w, n, of, &step_words(&self.texts, n, of, name));
+                    }
+                    return true;
+                }
+                PwPage::Protect => PAGES[7],
+                PwPage::Saving => {
+                    self.show_saving(true);
+                    PAGES[7]
+                }
+            },
+            Step::Pool {
+                start,
+                percent,
+                message,
+                failed,
+            } => {
+                self.bar.set_fraction(f64::from(*percent) / 100.0);
+                self.bar.set_text(Some(&format!("{percent} %")));
+                let starting = *percent == 0 && failed.is_none();
+                self.pool_wait.set_visible(starting);
+                self.pool_spin.set_spinning(starting);
+                self.bar.set_visible(!starting);
+                match failed {
+                    Some(why) => {
+                        self.pool_line.say("bad", why);
+                        self.pool_retry.set_visible(true);
+                    }
+                    None => {
+                        self.pool_line.say("", message);
+                        self.pool_retry.set_visible(false);
+                    }
+                }
+                if *start && !self.pool_asked.get() {
+                    self.start_pool();
+                }
+                PAGES[1]
+            }
+            Step::Words {
+                running,
+                percent,
+                message,
+                failed,
+            } => {
+                self.words_bar.set_visible(*running);
+                self.words_bar.set_fraction(f64::from(*percent) / 100.0);
+                self.words_bar.set_text(Some(&format!("{percent} %")));
+                let busy = *running || self.words_busy.get();
+                self.words_go.set_sensitive(!busy);
+                self.words_form.set_sensitive(!busy);
+                if *running {
+                    self.words_answered.set(false);
+                    if !message.is_empty() {
+                        self.words_note.say("", message);
+                    }
+                } else if let Some((key, why)) = failed
+                    && !self.words_answered.get()
+                    && !self.words_busy.get()
+                {
+                    let why = if key == "recovery.wrong" {
+                        text(
+                            &self.texts,
+                            "reopen.wrong",
+                            "These words do not open this archive. Nothing was changed. Please check each word and try again.",
+                        )
+                    } else {
+                        why.clone()
+                    };
+                    self.words_note.say("bad", &why);
+                }
+                PAGES[6]
+            }
+            // The words page and the typing page belong to this step.
+            Step::Recovery if visible.as_deref() == Some(PAGES[3]) => PAGES[3],
+            Step::Recovery => {
+                if !self.rec_paper.is_visible() {
+                    self.rec_ask.set_visible(self.asks_password());
+                }
+                PAGES[2]
+            }
+            Step::Phone => {
+                self.wipe_words();
+                PAGES[4]
+            }
+        };
+        if let Some(w) = self.stack.child_by_name(want) {
+            let (n, of) = self.step_of(want);
+            style::set_steps(&w, n, of, &step_words(&self.texts, n, of, step_name(want)));
+        }
+        if visible.as_deref() != Some(want) {
+            self.stack.set_visible_child_name(want);
+            // The keyboard starts in the page's first field.
+            match want {
+                w if w == PAGES[0] => {
+                    self.pw1.grab_focus();
+                }
+                w if w == PAGES[6] => {
+                    self.words[0].grab_focus();
+                }
+                w if w == PAGES[2] && self.rec_ask.is_visible() => {
+                    self.rec_pw.grab_focus();
+                }
+                w if w == PAGES[2] && self.rec_make.is_visible() => {
+                    self.rec_make.grab_focus();
+                }
+                // Enter presses the page's main button, never a top-bar
+                // button that happened to have the keyboard.
+                w if w == PAGES[7] => {
+                    self.protect_go.grab_focus();
+                }
+                w if w == PAGES[4] && self.phone_done.is_visible() => {
+                    self.phone_done.grab_focus();
+                }
+                w if w == PAGES[4] => {
+                    self.phone_connect.grab_focus();
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// The step number of a page and how many steps this person sees
+    /// (only the steps they will see are counted: no recovery code when
+    /// the files stay open).
+    fn step_of(&self, page: &str) -> (usize, usize) {
+        let open = self.encrypt.get() == Some(false);
+        let of = steps_total(self.place.get(), open);
+        (page_step(page, self.place.get(), of), of)
+    }
+
+    /// Follows whether the place step is part of this setup.
+    pub fn note_state(&self, w: &Value) {
+        self.place.set(place_shown(w));
+        // Setup v3: the install started here stopped (ALP-INST-401: the
+        // disks changed): the photos question again, answers kept.
+        let job = &w["install"]["job"];
+        if self.installing.get()
+            && job["running"].as_bool() == Some(false)
+            && let Some(code) = job["result"].as_str()
+            && code != "ok"
+        {
+            let detail = job["detail"].as_str().unwrap_or_default();
+            self.install_stopped(&format!(
+                "{} {detail} ({code})",
+                text(&self.texts, "install.failed", "The install stopped.")
+            ));
+        }
+        if job["result"].as_str() == Some("ok") {
+            self.installing.set(false);
+        }
+        self.choose.set(w["pool"].as_str() == Some("choose"));
+        // A phone paired on the pairing pages (or backing up the temporary
+        // way) ends the phone step: say so and offer Finish.
+        let line = setup::connected_phone(w).map(|name| {
+            phone_line(
+                &self.texts,
+                &name,
+                w["phone"]["photos"].as_u64().unwrap_or(0),
+            )
+        });
+        let on = line.is_some();
+        self.phone_ok.set(&line.unwrap_or_default());
+        if self.phone_done.is_visible() != on {
+            self.phone_done.set_visible(on);
+            self.phone_connect.set_visible(!on);
+            self.phone_later.set_visible(!on);
+            if on && self.stack.visible_child_name().as_deref() == Some(PAGES[4]) {
+                self.phone_done.grab_focus();
+            }
+        }
+    }
+
+    pub fn handle(&self, m: SetupMsg) {
+        let t = &self.texts;
+        match m {
+            SetupMsg::Password(r) => {
+                match r {
+                    // Saved (the form stays shut, so the password cannot be
+                    // set twice). The wait stays until alpd's state moves on
+                    // (a state read that has not caught up must not show
+                    // the password form or the disk list again), except
+                    // for the whole disk: the install pages' own confirm
+                    // comes next.
+                    Ok(_) => {
+                        self.pw_go.set_sensitive(false);
+                        self.pw_note.say("ok", &t.t("pw.done"));
+                        let pick = self.chosen.borrow_mut().take();
+                        if pick == Some(Pick::Pool) {
+                            self.sending.set(false);
+                            self.show_saving(false);
+                        }
+                        if let Some(f) = self.after_password.borrow().as_ref() {
+                            f(pick);
+                        }
+                    }
+                    // Type it again; the answers given stay.
+                    Err(e) => {
+                        self.sending.set(false);
+                        self.setup_pw.borrow_mut().take();
+                        self.pw_go.set_sensitive(true);
+                        self.show_page(PwPage::Password);
+                        self.pw_note.say("bad", &error_text(t, &e));
+                    }
+                }
+            }
+            SetupMsg::PoolStarted(r) => {
+                if let Err(e) = r {
+                    // archive.busy: it runs already; the state shows it.
+                    if e.key != "archive.busy" {
+                        self.pool_line.say("bad", &error_text(t, &e));
+                        self.pool_retry.set_visible(true);
+                    }
+                }
+            }
+            SetupMsg::Reopen(r) => {
+                self.words_busy.set(false);
+                match r {
+                    // The job runs; the state shows its progress.
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.words_answered.set(true);
+                        self.words_go.set_sensitive(true);
+                        self.words_form.set_sensitive(true);
+                        self.words_note.say("bad", &error_text(t, &e));
+                        // A typo: mark that word and go there.
+                        if let Some(w) = e.index.and_then(|i| self.words.get(i.wrapping_sub(1))) {
+                            w.add_css_class("error");
+                            w.grab_focus();
+                        }
+                    }
+                }
+            }
+            SetupMsg::RecoveryMade(r) => {
+                self.rec_make.set_sensitive(true);
+                match r {
+                    Ok(v) => match (setup::asked(&v), v["words"].as_array()) {
+                        (Some(ask), Some(words)) => {
+                            self.asked.set(ask);
+                            for (i, l) in self.rec_words.iter().enumerate() {
+                                l.set_label(words.get(i).and_then(Value::as_str).unwrap_or(""));
+                            }
+                            self.rec_paper.set_visible(true);
+                            self.rec_keep.root.set_visible(true);
+                            self.rec_saved.set_visible(true);
+                            self.rec_what.root.set_visible(false);
+                            self.rec_ask.set_visible(false);
+                            self.rec_make.set_visible(false);
+                            self.rec_note.set("");
+                            self.rec_saved.grab_focus();
+                        }
+                        _ => self.rec_note.say("bad", &t.err("api.unreachable", "")),
+                    },
+                    Err(e) => {
+                        self.rec_note.say("bad", &error_text(t, &e));
+                        // The kept password did not do: ask for it after all.
+                        if !self.asks_password() {
+                            self.setup_pw.borrow_mut().take();
+                            self.rec_ask.set_visible(true);
+                            self.rec_pw.grab_focus();
+                        }
+                    }
+                }
+            }
+            SetupMsg::Committed(r) => {
+                self.confirm_go.set_sensitive(true);
+                match r {
+                    // The state now says the code is set: the phone step.
+                    Ok(_) if self.standalone.get() => self.leave_standalone(false),
+                    // Setup v3: the state moves on (ready, then restart).
+                    Ok(_) if self.install_words.get() => {
+                        self.wipe_words();
+                        self.stack.set_visible_child_name(PAGES[1]);
+                    }
+                    Ok(_) => {
+                        self.wipe_words();
+                        self.stack.set_visible_child_name(PAGES[4]);
+                    }
+                    Err(e) => {
+                        self.confirm_note.say("bad", &error_text(t, &e));
+                        if e.key == "recovery.commit_gone" && self.install_words.get() {
+                            // New words were made: show them.
+                            self.wipe_words();
+                            self.stack.set_visible_child_name(PAGES[2]);
+                            self.rec_note.say("bad", &error_text(t, &e));
+                            self.make_recovery();
+                        } else if matches!(
+                            e.key.as_str(),
+                            "recovery.commit_gone" | "recovery.expired"
+                        ) {
+                            self.wipe_words();
+                            self.stack.set_visible_child_name(PAGES[2]);
+                            self.rec_note.say("bad", &error_text(t, &e));
+                        }
+                    }
+                }
+            }
+            SetupMsg::InstallStarted(r) => {
+                if let Err(e) = r {
+                    self.install_stopped(&error_text(t, &e));
+                }
+            }
+            SetupMsg::Prepared(r) => {
+                if let Err(e) = r {
+                    // install.busy / install.prepared: the state shows it.
+                    if !matches!(e.key.as_str(), "install.busy" | "install.prepared") {
+                        self.pool_wait.set_visible(false);
+                        self.pool_line.say("bad", &error_text(t, &e));
+                        style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
+                        self.install_back.set(true);
+                        self.pool_retry.set_visible(true);
+                    }
+                }
+            }
+            SetupMsg::Saved(r) => {
+                if let Err(e) = r {
+                    self.phone_note.say("bad", &error_text(t, &e));
+                    self.rec_note.say("bad", &error_text(t, &e));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts() -> Texts {
+        Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap()
+    }
+
+    #[test]
+    fn steps_have_their_names() {
+        let t = texts();
+        assert_eq!(
+            step_words(&t, 4, 7, step_name(PAGES[0])),
+            "Step 4 of 7 · Password"
+        );
+        assert_eq!(
+            step_words(&t, 3, 7, step_name(PAGES[7])),
+            "Step 3 of 7 · Protection"
+        );
+        assert_eq!(
+            step_words(&t, 7, 7, step_name(PAGES[4])),
+            "Step 7 of 7 · Phone"
+        );
+        assert_eq!(step_name(PAGES[2]), step_name(PAGES[3]));
+    }
+
+    #[test]
+    fn skipped_steps_are_never_counted() {
+        // An installed system has no place step; open files no recovery.
+        assert_eq!(steps_total(true, false), 9);
+        assert_eq!(steps_total(false, false), 8);
+        assert_eq!(steps_total(false, true), 7);
+    }
+
+    #[test]
+    fn steps_follow_the_setup_v3_order() {
+        let w = crate::where_page::PAGE;
+        // Welcome 1, Network 2, Time zone 3 (its own page, setup v3), place
+        // 4, password, photos' place, encrypt, recovery, phone.
+        let stick: Vec<usize> = [PAGES[0], w, PAGES[7], PAGES[2], PAGES[4]]
+            .iter()
+            .map(|p| page_step(p, true, 9))
+            .collect();
+        assert_eq!(stick, [5, 6, 7, 8, 9]);
+        assert_eq!(page_step(PAGES[1], true, 9), 7);
+        // Installed (ADR 0032): password, photos disks, encrypt (archive or
+        // old words with it), recovery, phone.
+        let inst: Vec<usize> = [PAGES[0], "install", PAGES[7], PAGES[2], PAGES[4]]
+            .iter()
+            .map(|p| page_step(p, false, 8))
+            .collect();
+        assert_eq!(inst, [4, 5, 6, 7, 8]);
+        assert_eq!(page_step(PAGES[6], false, 8), 6);
+        assert_eq!(page_step(PAGES[1], false, 8), 6);
+        // Open files: no recovery step, the phone is last.
+        assert_eq!(page_step(PAGES[4], true, steps_total(true, true)), 8);
+    }
+
+    #[test]
+    fn the_last_step_asks_for_a_phone() {
+        // Setup v3 (ADR 0034): "All ready! Connect a phone?", Connect or Skip.
+        let t = texts();
+        assert_eq!(t.t("phone.step.title"), "All ready! Connect a phone?");
+        assert_eq!(t.t("phone.step.go"), "Connect");
+        assert_eq!(t.t("phone.step.later"), "Skip");
+    }
+
+    #[test]
+    fn early_dots_open_their_pages() {
+        assert_eq!(early_jump(1), Jump::Welcome);
+        assert_eq!(early_jump(2), Jump::Network);
+        assert_eq!(early_jump(ZONE_STEP), Jump::Zone);
+        assert_eq!(early_jump(4), Jump::Place);
+        let t = texts();
+        assert_eq!(
+            step_words(&t, ZONE_STEP, 9, "setup.name.zone"),
+            "Step 3 of 9 · Time zone"
+        );
+    }
+
+    #[test]
+    fn no_password_only_with_open_files() {
+        assert_eq!(
+            setup_body("secret12", Some(false), true),
+            json!({"password": "", "protection": "none"})
+        );
+        assert_eq!(
+            setup_body("secret12", Some(false), false),
+            json!({"password": "secret12", "protection": "console"})
+        );
+        // Never without a password when encrypting.
+        assert_eq!(
+            setup_body("secret12", Some(true), true),
+            json!({"password": "secret12"})
+        );
+        assert_eq!(
+            setup_body("secret12", None, true),
+            json!({"password": "secret12"})
+        );
+    }
+
+    #[test]
+    fn the_app_is_named_in_the_phone_note() {
+        let t = texts();
+        let s = app_note(&t);
+        assert!(s.contains(&t.t("phone.app.name")));
+        assert!(!s.contains('{'));
+    }
+
+    #[test]
+    fn a_connected_phone_is_named_with_its_photos() {
+        let t = texts();
+        let s = phone_line(&t, "SM-S911N", 1234);
+        assert!(s.starts_with("Connected: SM-S911N."), "{s}");
+        assert!(s.contains("1,234") || s.contains("1234"), "{s}");
+        assert!(!s.contains('{'), "{s}");
+        let s = phone_line(&t, "", 0);
+        assert!(s.starts_with(&t.t("phone.connected")), "{s}");
+        assert!(s.ends_with(&t.t("phone.autobackup")), "{s}");
+    }
+}

@@ -54,6 +54,72 @@ title = "The disks changed since installation"
 action = "Reconnect the disks exactly as they were during installation and restart the server. Nothing was changed on your disks."
 technician = "First boot rediscovered disks that do not match the first-boot seed (missing member, different serial/size/partition, or safety check refused); no pool was created. Logs: journalctl -t alpd; firstboot-seed.toml."
 
+[ALP-INST-400]
+severity = "action"
+title = "The list of disks could not be read"
+action = "Restart the computer from the USB stick and try again. Nothing on this computer was changed. If it happens again, write down this code and ask for help."
+technician = "lsblk --json output was missing or not lsblk's JSON (alp_hw::inspect::blockdev::parse_lsblk); no disk was offered or touched. Logs: journalctl -b -t alp-installer; run lsblk --json --bytes --tree by hand."
+
+[ALP-INST-401]
+severity = "action"
+title = "The disks changed before installing"
+action = "A disk was connected, removed or changed after you confirmed. Nothing was written. Leave the disks as they are and choose again."
+technician = "InstallPlan::recheck: a fresh lsblk discovery differs from the confirmed one (disk added or removed, size, partitions, contents, mounts or verdict changed), or re-planning gave a different plan. Logs: journalctl -b -t alp-installer (the detail names the disk)."
+
+[ALP-INST-402]
+severity = "action"
+title = "This choice of disks is not possible"
+action = "Choose again from the disks the screen offers. Nothing was written."
+technician = "plan::plan refused the choice: a disk not usable for its role (operating system, start stick, too small, USB as system disk), a disk chosen twice, keep-running without a found start stick or its alp-state partition, or a protection profile that does not fit the number of disks. Logs: journalctl -b -t alp-installer."
+
+[ALP-INST-403]
+severity = "action"
+title = "A disk could not be identified safely"
+action = "ALP-OS only installs on disks it can recognise for sure. Nothing was written. Connect the disk directly to the computer (not through a hub or adapter) and try again, or choose another disk."
+technician = "A disk in the plan has no /dev/disk/by-id name (lsblk ID-LINK empty), so a swapped disk could not be detected (alp_installer::exec preflight). Virtual disks need a serial. Logs: journalctl -b -t alp-installer; lsblk -o NAME,ID-LINK,SERIAL."
+
+[ALP-INST-404]
+severity = "action"
+title = "A disk could not be prepared"
+action = "The installation stopped while preparing a disk. Disks you did not choose were not touched. Restart from the USB stick and try again; if it happens again, try another disk."
+technician = "systemd-repart, udevadm settle or the partition read-back failed, or the new partitions did not match image/install-layout (labels, unique partition UUIDs). The detail names the disk and the program's last error lines. Logs: journalctl -b -t alp-installer."
+
+[ALP-INST-405]
+severity = "action"
+title = "ALP-OS could not be copied to the disk"
+action = "The installation stopped while copying ALP-OS. Disks you did not choose were not touched. Restart from the USB stick and try again."
+technician = "systemd-sysupdate (install-time transfer definitions) or bootctl install failed on the system disk. Logs: journalctl -b -t alp-installer; journalctl -b -u systemd-sysupdate."
+
+[ALP-INST-406]
+severity = "action"
+title = "Your choices could not be saved for the first start"
+action = "The installation stopped at the last step. Disks you did not choose were not touched. Restart from the USB stick and try again."
+technician = "Writing firstboot-seed.toml to alp-state failed (mount, install, sync or umount), or a member's alp-data partition or identity was missing. Logs: journalctl -b -t alp-installer."
+
+[ALP-INST-407]
+severity = "action"
+title = "This test version cannot install yet"
+action = "This version of the installer is not finished. Nothing was written. Use a newer installer stick."
+technician = "alp_installer::exec::ContractDigest::ready() is false: alp_hw::PlanDigest for PoolPlan (block 4, stream B) is not implemented, so the first-boot seed cannot carry a plan digest. Refused before any write."
+
+[ALP-INST-408]
+severity = "now"
+title = "Safety stop"
+action = "The installer stopped itself before touching a disk you did not choose. Write down this code and ask for help; do not try again with this stick."
+technician = "alp_installer::exec refused to pass a device outside the plan's erase list to a program. This is a bug in the installer; the detail names the device. Logs: journalctl -b -t alp-installer."
+
+[ALP-INST-409]
+severity = "now"
+title = "Your archive could not be prepared"
+action = "ALP-OS was installed, but the disks for your photos could not be made ready. Keep the USB stick in and try again; if it stops again, write down this code and ask for help."
+technician = "alpctl live target prepare (setup v3, ADR 0034) failed while still running from the stick: mounting the installed disk's alp-state, setting up its index, sealing the TPM slot, or making the pool from the seed (seed_check, check_member, digest). The detail names the step. Logs: journalctl -b -t alpd."
+
+[ALP-INST-410]
+severity = "action"
+title = "The installed disk is not ready for this step"
+action = "Nothing was changed. Go back and install ALP-OS on the disk again, or restart from the USB stick."
+technician = "alpctl live target refused: the named disk is the running system disk, has no alp-state or alp-index partition, its seed is missing, says choose or reopen, or it already has an index or pool.toml; or the helper was not started in its own mount namespace. Logs: journalctl -b -t alpd."
+
 # ---------------------------------------------------------------- BOOT
 
 [ALP-BOOT-001]
@@ -61,6 +127,12 @@ severity = "note"
 title = "An update did not work, so your server went back to the previous version"
 action = "Nothing to do: your photos are safe and the server works as before."
 technician = "Boot counting reached zero for the new UKI and systemd-boot started the previous slot. Logs: journalctl -b -1; bootctl list; systemd-bless-boot status."
+
+[ALP-BOOT-002]
+severity = "action"
+title = "The USB stick is still connected"
+action = "Remove the ALP-OS USB stick, then restart the server so it starts from its own disk."
+technician = "The root filesystem's partition is on another disk than the ESP in LoaderDevicePartUUID: the install stick and the installed disk carry the same root partition UUIDs, and udev took the stick's. State is taken from the disk that started (alp_hw::inspect). Logs: lsblk -o NAME,PARTUUID; bootctl status."
 
 # ----------------------------------------------------------------- UPD
 
@@ -119,6 +191,12 @@ severity = "action"
 title = "A storage change was stopped for safety"
 action = "Nothing was changed. Try again; if it happens again, write down this code and ask for help."
 technician = "Confirmed::by_user refused: the plan's digest differs from the confirmed digest (internal error; plan recomputed differently or changed after confirmation). Logs: journalctl -t alpd; ledger OperationConfirmed entry."
+
+[ALP-STO-008]
+severity = "action"
+title = "Your photo storage could not be set up"
+action = "Nothing on your disks was lost. Restart the server to try again; if it happens again, write down this code and ask for help."
+technician = "First-start pool creation failed (luksFormat, cryptsetup open, mkfs.btrfs, mount or subvolume create; or, before any disk is touched: the protection level could not be read or the index partition did not confirm it (index::files_encrypted), a disk of an archive to reopen is not readable yet, or the members hold a stale or partial pool); every step resumes on the next try and nothing that exists is formatted again. Logs: journalctl -t alpd; the failing command's stderr in the detail."
 
 # Stream A (ALP-OS Live), backup disk for the archive: 100-199.
 
@@ -277,6 +355,12 @@ severity = "action"
 title = "The disk check could not finish"
 action = "Nothing on the disk was changed. Unplug the disk, plug it in again and try the check again. If it keeps failing, copy what you need from the disk."
 technician = "Job disk.check (crates/alp-live/src/disks.rs check_disk): the disk was unplugged or open, or the sandboxed read-only fsck (systemd-run unit alp-disk-check) did not run. fsck output is never logged. Logs: journalctl -u alpd -u alp-disk-check."
+
+[ALP-STO-126]
+severity = "action"
+title = "The old archive could not be opened"
+action = "Check that every archive disk is connected and that you typed the 15 recovery words of this archive. Nothing on the disks was erased; you can try again."
+technician = "Job archive.reopen (crates/alp-live/src/pool.rs reopen, plan 0.2.8-reopen-archive): the words did not open every member (cryptsetup open --test-passphrase), a member was missing, luksKillSlot/luksAddKey on slot 0 failed (the recovery slots stay, a retry finishes it), or btrfs filesystem show counted another number of devices. Secrets are never logged. Logs: journalctl -u alpd; cryptsetup luksDump on each alp-data partition."
 
 # ----------------------------------------------------------------- KEY
 

@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Web pages (Photos, Terminal) in their own process (field report 0.2.86:
+//! opening Photos a second time, or the Terminal, took the whole screen
+//! down; docs/research/screen-webview-crash.md).
+//!
+//! WebKitGTK ends the program that hosts it when one of its helper
+//! processes cannot start (`g_error` in its process launcher, WebKitGTK
+//! 2.48 to 2.52), and a fault in its drawing can do the same. So the main
+//! screen never loads WebKit pages itself: it starts `alp-screen --web
+//! <kind>`, a second window that cage shows on top. When that window ends,
+//! for any reason, the main screen is still there.
+//!
+//! This module is the logic both sides share (no GTK): the hand-over of
+//! the address and the session on stdin (never on the command line, where
+//! any local user could read it), how an ending is read, and the settings
+//! of the safe drawing mode used after a crash.
+
+use crate::model::gallery;
+use crate::set;
+
+/// The command-line switch of the web window.
+pub const ARG: &str = "--web";
+/// Added after a crash: draw without the graphics chip.
+pub const SAFE_ARG: &str = "--safe";
+
+/// WebKitGTK settings for the safe drawing mode (checked against the
+/// WebKitGTK sources, `AcceleratedBackingStore.cpp` and
+/// `WebProcessGLib.cpp`: frames go through shared memory instead of
+/// graphics buffers, and pages are painted by the processor). The web
+/// window also turns off hardware acceleration and WebGL in its settings.
+pub const SAFE_ENV: [(&str, &str); 2] = [
+    ("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1"),
+    ("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1"),
+];
+
+/// Which page the web window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Gallery,
+    Terminal,
+}
+
+impl Kind {
+    pub fn arg(self) -> &'static str {
+        match self {
+            Kind::Gallery => "gallery",
+            Kind::Terminal => "terminal",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Kind> {
+        match s {
+            "gallery" => Some(Kind::Gallery),
+            "terminal" => Some(Kind::Terminal),
+            _ => None,
+        }
+    }
+
+    /// May this window load `url`?
+    pub fn allowed(self, url: &str) -> bool {
+        match self {
+            Kind::Gallery => gallery::allowed(url),
+            Kind::Terminal => set::terminal_url_ok(url),
+        }
+    }
+}
+
+/// The web window's arguments (after the program name).
+pub fn child_args(kind: Kind, safe: bool) -> Vec<&'static str> {
+    let mut a = vec![ARG, kind.arg()];
+    if safe {
+        a.push(SAFE_ARG);
+    }
+    a
+}
+
+/// What the main screen writes on the web window's stdin: the address,
+/// then the console session (an empty line when there is none).
+pub fn handoff(url: &str, session: Option<&str>) -> Option<String> {
+    let s = session.unwrap_or("");
+    if url.contains(['\n', '\r']) || s.contains(['\n', '\r']) {
+        return None;
+    }
+    Some(format!("{url}\n{s}\n"))
+}
+
+/// The web window reads its two lines back. The address must be one this
+/// kind of window may load.
+pub fn read_handoff(kind: Kind, url: &str, session: &str) -> Option<(String, Option<String>)> {
+    let url = url.trim_end_matches(['\n', '\r']);
+    let session = session.trim_end_matches(['\n', '\r']);
+    if !kind.allowed(url) {
+        return None;
+    }
+    let session = (!session.is_empty()).then(|| session.to_string());
+    Some((url.to_string(), session))
+}
+
+/// How the web window ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The person pressed Home (or Back): exit status 0.
+    Home,
+    /// Anything else: a crash, a kill, an error.
+    Stopped,
+}
+
+/// `exited`: the process ended by itself (not by a signal); `status`: its
+/// exit status then.
+pub fn ended(exited: bool, status: i32) -> Ended {
+    if exited && status == 0 {
+        Ended::Home
+    } else {
+        Ended::Stopped
+    }
+}
+
+/// Test hook (VM tests only): the environment variable that turns it on.
+/// Never set by the image; a test adds it with a unit drop-in.
+pub const TEST_HOOK_ENV: &str = "ALP_SCREEN_TEST_PRESS";
+
+/// One press asked by a VM test through the file named in
+/// [`TEST_HOOK_ENV`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestPress {
+    /// Sign in on the lock screen with this password.
+    SignIn(String),
+    /// The Photos button on Home.
+    Photos,
+    /// The Home button.
+    Home,
+    /// Settings > Advanced > Terminal, with this password.
+    Terminal(String),
+    /// No press: only write what the screen shows now (the status file).
+    Status,
+    /// The setup page's forward button (Continue), when it can be pressed.
+    Next,
+    /// The setup page's Back button.
+    Back,
+}
+
+/// The status file next to the press file: what the screen showed after
+/// the last press (VM test diagnostics).
+pub fn test_status_path(press: &std::path::Path) -> std::path::PathBuf {
+    let mut p = press.as_os_str().to_owned();
+    p.push(".status");
+    p.into()
+}
+
+pub fn parse_test_press(line: &str) -> Option<TestPress> {
+    let line = line.trim();
+    let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+    match (word, rest.is_empty()) {
+        ("photos", true) => Some(TestPress::Photos),
+        ("home", true) => Some(TestPress::Home),
+        ("status", true) => Some(TestPress::Status),
+        ("next", true) => Some(TestPress::Next),
+        ("back", true) => Some(TestPress::Back),
+        ("signin", false) => Some(TestPress::SignIn(rest.to_string())),
+        ("terminal", false) => Some(TestPress::Terminal(rest.to_string())),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_session_goes_on_stdin_never_in_the_arguments() {
+        let a = child_args(Kind::Gallery, false);
+        assert_eq!(a, vec!["--web", "gallery"]);
+        assert_eq!(
+            child_args(Kind::Terminal, true),
+            vec!["--web", "terminal", "--safe"]
+        );
+        let h = handoff("http://127.0.0.1:8412/", Some("tok")).unwrap();
+        assert_eq!(h, "http://127.0.0.1:8412/\ntok\n");
+        assert_eq!(
+            handoff("http://127.0.0.1:8412/", None).unwrap(),
+            "http://127.0.0.1:8412/\n\n"
+        );
+        assert!(handoff("http://127.0.0.1:8412/\nx", None).is_none());
+        assert!(handoff("http://127.0.0.1:8412/", Some("a\nb")).is_none());
+    }
+
+    #[test]
+    fn the_web_window_loads_only_its_own_address() {
+        assert_eq!(
+            read_handoff(Kind::Gallery, "http://127.0.0.1:8412/\n", "tok\n"),
+            Some(("http://127.0.0.1:8412/".into(), Some("tok".into())))
+        );
+        assert_eq!(
+            read_handoff(Kind::Gallery, "http://127.0.0.1:8412/", ""),
+            Some(("http://127.0.0.1:8412/".into(), None))
+        );
+        assert!(read_handoff(Kind::Gallery, "http://127.0.0.1:8413/x", "").is_none());
+        assert!(read_handoff(Kind::Gallery, "https://example.com/", "").is_none());
+        assert!(read_handoff(Kind::Terminal, "http://127.0.0.1:8413/abc", "").is_some());
+        assert!(read_handoff(Kind::Terminal, "http://127.0.0.1:8412/", "").is_none());
+        assert_eq!(Kind::parse("gallery"), Some(Kind::Gallery));
+        assert_eq!(Kind::parse("terminal"), Some(Kind::Terminal));
+        assert_eq!(Kind::parse("other"), None);
+    }
+
+    #[test]
+    fn only_a_clean_exit_means_home() {
+        assert_eq!(ended(true, 0), Ended::Home);
+        assert_eq!(ended(true, 1), Ended::Stopped);
+        // Killed by a signal (SIGABRT from g_error, SIGSEGV, SIGKILL).
+        assert_eq!(ended(false, 0), Ended::Stopped);
+        assert_eq!(ended(false, 6), Ended::Stopped);
+    }
+
+    #[test]
+    fn safe_mode_names_only_known_webkit_switches() {
+        for (k, v) in SAFE_ENV {
+            assert!(k.starts_with("WEBKIT_"), "{k}");
+            assert_eq!(v, "1");
+        }
+    }
+
+    #[test]
+    fn test_presses_parse() {
+        assert_eq!(parse_test_press("photos\n"), Some(TestPress::Photos));
+        assert_eq!(parse_test_press("home"), Some(TestPress::Home));
+        assert_eq!(parse_test_press("status"), Some(TestPress::Status));
+        // T-SCREEN-01's walk of the setup pages (setup v3).
+        assert_eq!(parse_test_press("next"), Some(TestPress::Next));
+        assert_eq!(parse_test_press("back\n"), Some(TestPress::Back));
+        assert_eq!(parse_test_press("next page"), None);
+        assert_eq!(
+            test_status_path(std::path::Path::new("/run/alp-kiosk/press")),
+            std::path::PathBuf::from("/run/alp-kiosk/press.status")
+        );
+        assert_eq!(
+            parse_test_press("signin pass word"),
+            Some(TestPress::SignIn("pass word".into()))
+        );
+        assert_eq!(
+            parse_test_press("terminal pw"),
+            Some(TestPress::Terminal("pw".into()))
+        );
+        assert_eq!(parse_test_press("photos now"), None);
+        assert_eq!(parse_test_press("signin"), None);
+        assert_eq!(parse_test_press("rm -rf"), None);
+    }
+}

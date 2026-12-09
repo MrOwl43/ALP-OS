@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, format, immich, immich_restore, index,
-    job, live, pairing, prefs, qr, recovery, update, wifi,
+    job, live, pairing, pool, prefs, qr, recovery, update, wifi,
 };
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
+use crate::live_install;
 use crate::live_media;
+use crate::live_target;
 use crate::live_terminal;
 
 const PREFIX: &str = "/api/v1/live/";
@@ -193,7 +195,9 @@ impl FamilySync {
 }
 
 /// How long a new recovery code waits for its words to be confirmed.
-const RECOVERY_PENDING_FOR: Duration = Duration::from_secs(15 * 60);
+/// Writing 15 words down carefully can take a while (0.2.7 laptop test:
+/// the check failed with "no new code is waiting"), so half an hour.
+const RECOVERY_PENDING_FOR: Duration = Duration::from_secs(30 * 60);
 /// Wrong confirmations before a pending code is thrown away.
 const RECOVERY_COMMIT_TRIES: u8 = 5;
 
@@ -221,6 +225,21 @@ const ARCHIVE_RECOVERY: RecoveryStore = RecoveryStore {
     commit: recovery::commit,
     cancel: recovery::cancel,
 };
+
+/// `POST install/words`: the words waiting to be written down (setup v3,
+/// encrypting only), in the shape of `recovery/create`'s answer.
+fn install_words() -> Result<Response, Fail> {
+    live_target::words(|code, ask| {
+        let phrase = code.phrase();
+        let qr_text = code.qr_text();
+        Response::json(
+            200,
+            &json!({"words": code.words(), "recovery_key": phrase.as_str(),
+                    "qr_text": qr_text.as_str(), "qr_svg": qr::svg(&qr_text),
+                    "check": ask}),
+        )
+    })
+}
 
 /// Three different positions out of 15 (kernel randomness), in order.
 fn recovery_positions() -> Result<[usize; 3], Fail> {
@@ -278,6 +297,9 @@ pub struct Live {
     /// A new recovery code shown but not yet confirmed (T42): its words
     /// live only here, so a restart forgets it and the old code stays.
     pending_recovery: Mutex<Option<PendingRecovery>>,
+    /// The last pending code ran out of time (thrown away on a state poll),
+    /// so a late check says so instead of "no new code is waiting".
+    recovery_expired: AtomicBool,
     /// One-time format confirmations (review R4), dropped at lock and sign-in.
     confirms: Mutex<format::Confirms>,
     /// The archive disk's own health from the last background check
@@ -355,6 +377,47 @@ impl Tries {
     }
 }
 
+fn no_archive_for_phones() -> Fail {
+    Fail::new(
+        "pair.no_archive",
+        "Choose the disk for your photos first. Phones can connect once your archive is set up and open.",
+    )
+}
+
+/// `need_install`'s rule, pure: with an index, the first-start "setup"
+/// state (no password yet) or an open index; a password that exists but
+/// is not typed ("locked") is refused (review 0.2.88: the pre-password
+/// disk list must never answer once a password exists).
+fn setup_or_open(require_index: bool, lock_state: &str) -> Result<(), Fail> {
+    if !require_index || matches!(lock_state, "setup" | "open") {
+        Ok(())
+    } else {
+        Err(locked())
+    }
+}
+
+/// Setup v3's install-target calls (live_target.rs): the helper they run
+/// closes every alp-index / alp-pool-* mapping on the machine.
+const INSTALL_TARGET: [&str; 4] = [
+    "install/prepare",
+    "install/words",
+    "install/words/commit",
+    "install/finish",
+];
+
+/// [`INSTALL_TARGET`]'s rule, pure: with an index, only while the stick is
+/// still in setup (no password, no index or pool of its own).
+fn stick_in_setup(require_index: bool, lock_state: &str) -> Result<(), Fail> {
+    if !require_index || lock_state == "setup" {
+        Ok(())
+    } else {
+        Err(Fail::new(
+            "install.stick_set_up",
+            "This stick is set up to keep running. Restart from a fresh ALP-OS stick to install.",
+        ))
+    }
+}
+
 fn locked() -> Fail {
     Fail::new(
         "locked",
@@ -421,7 +484,7 @@ fn status_for(key: &str) -> u16 {
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
         "phone.reset_gone" => 410,
-        "terminal.running" | "terminal.no_password" => 409,
+        "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
         "terminal.failed" => 500,
         "index.missing" => 404,
         "index.failed" => 500,
@@ -512,6 +575,12 @@ fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value, Fail> {
         .ok_or_else(|| Fail::new("request.json", format!("The request misses \"{k}\".")))
 }
 
+/// An archive exists: Live's on a backup disk, or the installed system's
+/// pool (ADR 0028). Both open through `alp-live-archive.service`.
+fn archive_set_up() -> bool {
+    archive::record().is_some() || pool::record().is_some()
+}
+
 fn systemctl(args: &[&str]) {
     let _ = Command::new("systemctl").args(args).status();
 }
@@ -592,6 +661,11 @@ fn hardware_json() -> Value {
                 })).collect::<Vec<_>>(),
                 "report_file": report_file,
                 "specs": specs_json(&r),
+                "root_elsewhere": r.root_elsewhere,
+                // Running from the ALP-OS stick (its own image layout has the
+                // ALP-REPORT partition; an installed disk does not).
+                "on_stick": r.disks.iter().any(|d| d.is_system_disk
+                    && d.partitions.iter().any(|p| p.label == "ALP-REPORT")),
             })
         }
         Err(e) => {
@@ -703,6 +777,7 @@ impl Live {
             console: Mutex::new(Console::default()),
             recovery: Mutex::new(None),
             pending_recovery: Mutex::new(None),
+            recovery_expired: AtomicBool::new(false),
             confirms: Mutex::new(format::Confirms::default()),
             archive_health: Mutex::new(None),
             rec: ARCHIVE_RECOVERY,
@@ -745,7 +820,7 @@ impl Live {
                         }
                     );
                     systemctl(&["start", "alp-live-index.service"]);
-                    if archive::record().is_some() {
+                    if archive_set_up() {
                         systemctl(&["start", "--no-block", "alp-live-archive.service"]);
                         systemctl(&["start", "--no-block", immich::UNIT]);
                     }
@@ -996,6 +1071,7 @@ impl Live {
                 "This archive has a recovery code already. Replacing it makes the old words stop working.",
             ));
         }
+        self.recovery_expired.store(false, Ordering::SeqCst);
         // A code shown earlier and never confirmed is forgotten first.
         if pending.take().is_some() {
             (self.rec.cancel)();
@@ -1020,10 +1096,113 @@ impl Live {
         ))
     }
 
+    /// `POST install/prepare {protection, password}` (setup v3, ADR 0034):
+    /// once this boot's install finished, prepare the installed disks'
+    /// archive from the stick. `password` (encrypted index and pool, with
+    /// the 15 words), `console` (a password for the system; files open) or
+    /// `none` (no password; files open). Only while the stick itself has
+    /// no password (its index would use the same names).
+    fn install_prepare(&self, req: &Request) -> Result<Response, Fail> {
+        let mut b = body(req)?;
+        // The password out of the parsed body first; wiped below before
+        // any answer, refusals included.
+        let mut given = b.as_object_mut().and_then(|o| o.remove("password"));
+        let protection = match b.get("protection").and_then(Value::as_str) {
+            Some("password") => Ok("password"),
+            Some("console") => Ok("console"),
+            Some("none") => Ok("none"),
+            _ => Err(Fail::new(
+                "request.json",
+                "\"protection\" must be password, console or none.",
+            )),
+        };
+        let pw = match (&given, protection.as_ref().ok().copied()) {
+            (_, None) => Ok(String::new()),
+            (None | Some(Value::Null), Some("none")) => Ok(String::new()),
+            (Some(Value::String(p)), Some("none")) if p.is_empty() => Ok(String::new()),
+            (Some(Value::String(_)), Some("none")) => Err(Fail::new(
+                "request.json",
+                "No password goes with \"protection\": \"none\".",
+            )),
+            (Some(Value::String(p)), Some(_)) => Ok(p.clone()),
+            _ => Err(Fail::new(
+                "request.json",
+                "The request misses \"password\".",
+            )),
+        };
+        if let Some(Value::String(s)) = given.as_mut() {
+            zeroize::Zeroize::zeroize(s);
+        }
+        let protection = protection?;
+        let pw = zeroize::Zeroizing::new(pw?);
+        let disk = live_install::installed_disk()
+            .ok_or_else(|| Fail::new("install.not_ready", "Install ALP-OS on a disk first."))?;
+        if protection != "none" {
+            index::check_password(&pw)?;
+        }
+        let code = if protection == "password" {
+            Some((recovery::generate()?, recovery_positions()?))
+        } else {
+            None
+        };
+        live_target::begin(disk, protection, pw, code)?;
+        Ok(Response::json(
+            202,
+            &json!({"install": live_install::state_json()}),
+        ))
+    }
+
+    /// One of [`INSTALL_TARGET`], after [`Self::need_stick_setup`].
+    fn install_target(&self, path: &str, req: &Request) -> Result<Response, Fail> {
+        match path {
+            "install/prepare" => self.install_prepare(req),
+            "install/words" => body(req).and_then(|_| install_words()),
+            "install/words/commit" => self.install_words_commit(req),
+            _ => body(req)
+                .and_then(|_| live_target::finish())
+                .map(|()| Response::json(200, &json!({}))),
+        }
+    }
+
+    /// `POST install/words/commit {words: {"<position>": "<word>", …}}`:
+    /// the three words asked for are typed back; then the new code stays.
+    /// After too many wrong tries new words replace them (show them again).
+    fn install_words_commit(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let typed = b
+            .get("words")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?
+            .clone();
+        let right = live_target::words(|code, ask| {
+            ask.iter().fold(true, |ok, &i| {
+                let w = typed
+                    .get(&i.to_string())
+                    .and_then(Value::as_str)
+                    .map(|w| w.trim().to_lowercase())
+                    .unwrap_or_default();
+                ct_eq(&w, &code.words()[i - 1]) & ok
+            })
+        })?;
+        match live_target::check(right, RECOVERY_COMMIT_TRIES, || {
+            Ok((recovery::generate()?, recovery_positions()?))
+        })? {
+            live_target::Checked::Right => Ok(Response::json(200, &json!({}))),
+            live_target::Checked::Wrong => Err(Fail::new(
+                "recovery.commit_wrong",
+                "These words do not match. Please check them against what you wrote down.",
+            )),
+            live_target::Checked::Replaced => Err(Fail::new(
+                "recovery.commit_gone",
+                "Too many wrong words, so new words were made. Please write down the new words.",
+            )),
+        }
+    }
+
     /// `POST recovery/commit {words: {"<position>": "<word>", …}}` (T42):
     /// the three words asked for by `recovery/create` are typed back; then
     /// the new code replaces the old one. Wrong words keep the old code;
-    /// after a few tries, or 15 minutes, the new code is thrown away.
+    /// after a few tries, or 30 minutes, the new code is thrown away.
     fn recovery_commit(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let typed = b
@@ -1032,6 +1211,9 @@ impl Live {
             .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?;
         let mut pending = lock(&self.pending_recovery);
         let Some(p) = pending.as_mut() else {
+            if self.recovery_expired.swap(false, Ordering::SeqCst) {
+                return Err(recovery_expired());
+            }
             return Err(Fail::new(
                 "recovery.no_pending",
                 "No new recovery code is waiting. Your current code still works.",
@@ -1040,10 +1222,7 @@ impl Live {
         if p.made.elapsed() > RECOVERY_PENDING_FOR {
             *pending = None;
             (self.rec.cancel)();
-            return Err(Fail::new(
-                "recovery.expired",
-                "The new code was not confirmed in time, so it was thrown away. Your current code still works.",
-            ));
+            return Err(recovery_expired());
         }
         let right = p.ask.iter().fold(true, |ok, &i| {
             let w = typed
@@ -1073,6 +1252,18 @@ impl Live {
         *lock(&self.recovery) = None;
         // The date only, never the words (the (i) log reads the journal).
         eprintln!("alpd: recovery code replaced");
+        // In the event log too, so the owner sees when the words changed
+        // (security review 2026-12-05, recovery-words replace).
+        events::record(events::Event {
+            at: events::now(),
+            kind: "recovery.replace",
+            disk: String::new(),
+            size_bytes: 0,
+            mode: None,
+            fs: None,
+            result: "done",
+            code: None,
+        });
         Ok(Response::json(200, &json!({})))
     }
 
@@ -1093,6 +1284,7 @@ impl Live {
         {
             *p = None;
             (self.rec.cancel)();
+            self.recovery_expired.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1182,6 +1374,18 @@ impl Live {
                 // The security chip opens it from now on (only now: a cut-off
                 // run must ask for the password to resume; storage review M1).
                 index::tpm_refresh(&pw);
+                // An important change: the owner sees it in the messages and
+                // on the sign-in page until they close it (flow 0.2.88).
+                events::record(events::Event {
+                    at: events::now(),
+                    kind: "encryption.on",
+                    disk: String::new(),
+                    size_bytes: 0,
+                    mode: None,
+                    fs: None,
+                    result: "done",
+                    code: None,
+                });
                 say(&job::Update::step("done", "Everything is encrypted now.", 100));
                 Ok(())
             });
@@ -1502,6 +1706,42 @@ impl Live {
         }
     }
 
+    /// Installing from the start stick: signed in, or first start before
+    /// any password exists. The place step ("install or keep running from
+    /// the stick") comes before the password, so the disk list must answer
+    /// then (laptop report 0.2.81: an empty list asking for a password).
+    /// Same rule as `console_open`: in "setup" there is nothing to sign in
+    /// with yet; the installer checks the disks again before writing. The
+    /// Where page's read-only list (`archive/candidates`) uses it too.
+    /// Every [`INSTALL_TARGET`] call: [`stick_in_setup`] for this stick.
+    fn need_stick_setup(&self) -> Result<(), Fail> {
+        let state = if self.require_index {
+            index::lock_state()
+        } else {
+            "setup"
+        };
+        stick_in_setup(self.require_index, state)
+    }
+
+    fn need_install(&self) -> Result<(), Fail> {
+        let state = if self.require_index {
+            index::lock_state()
+        } else {
+            "open"
+        };
+        setup_or_open(self.require_index, state)
+    }
+
+    /// Phones connect to the photo service, which (with nginx) starts
+    /// only once the archive is open.
+    fn need_archive_for_phones(&self) -> Result<(), Fail> {
+        if self.archive_state()["state"] == "open" {
+            Ok(())
+        } else {
+            Err(no_archive_for_phones())
+        }
+    }
+
     fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         // One setup at a time, and never while a reset is still erasing the
@@ -1599,7 +1839,7 @@ impl Live {
                     // Encrypt later was cut off (ADR 0018): it goes on now,
                     // Immich only at its end.
                     self.start_encrypt(zeroize::Zeroizing::new(pw.to_string()));
-                } else if archive::record().is_some() {
+                } else if archive_set_up() {
                     // Opens the archive with the key from the index; Immich
                     // follows (the archive unit wants it; T14).
                     systemctl(&["start", "--no-block", "alp-live-archive.service"]);
@@ -1694,7 +1934,14 @@ impl Live {
             "wifi/connect" if post => self.wifi_connect(req),
             "password/setup" if post => self.password_setup(req),
             "unlock" if post => self.unlock(req),
-            "archive/candidates" if get => self.need_open().and_then(|()| {
+            // The Where page asks for this list right after the password
+            // is typed and before it is sent (0.2.87 order: password, the
+            // photos' disk, then encrypt or keep open), so in "setup" it
+            // answers like the install disk list (laptop report 0.2.88:
+            // "type your password first" on the disk step, and a USB disk
+            // that never showed). Read-only; `archive/create` still needs
+            // the password.
+            "archive/candidates" if get => self.need_install().and_then(|()| {
                 // Looking mounts the disks read-only: never while one is
                 // being written.
                 if Job::running(&lock(&self.archive_job)) {
@@ -1703,6 +1950,8 @@ impl Live {
                 Ok(Response::json(200, &candidates()))
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
+            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
+            "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
             "disks/eject" if post => self.disks_eject(req),
@@ -1740,6 +1989,39 @@ impl Live {
                 self.need_open().and_then(|()| self.disks_format_estimate(req))
             }
             "disks/format" if post => self.need_open().and_then(|()| self.disks_format(req)),
+            // Installing from the start stick (0.2.8): signed in, or first start
+            // before a password (`need_install`); the
+            // installer program checks the disks again before writing.
+            "install/disks" if get => self
+                .need_install()
+                .and_then(|()| live_install::disks())
+                .map(|v| Response::json(200, &v)),
+            "install/plan" if post => self
+                .need_install()
+                .and_then(|()| body(req))
+                .and_then(|b| live_install::plan(&b))
+                .map(|v| Response::json(200, &v)),
+            "install/start" if post => self
+                .need_install()
+                .and_then(|()| body(req))
+                .and_then(|b| {
+                    // ADR 0032: the first start erases only after the
+                    // password is set (the plan may be shown before).
+                    live_install::password_first(
+                        &b,
+                        self.require_index && index::lock_state() == "setup",
+                    )?;
+                    Ok(b)
+                })
+                .and_then(|b| live_install::start(&b))
+                .map(|v| Response::json(202, &json!({"install": v}))),
+            // Setup v3 (ADR 0034): the installed disks' archive, prepared
+            // from the stick before the restart (live_target.rs).
+            // Every one of them only while this stick is still in setup
+            // (INSTALL_TARGET, review blocker 2).
+            p if post && INSTALL_TARGET.contains(&p) => self
+                .need_stick_setup()
+                .and_then(|()| self.install_target(p, req)),
             // Stage F Files (feature media_files): read only (live_media.rs).
             "media/open" if post => body(req).and_then(|b| live_media::open(&b)),
             "media/list" if post => body(req).and_then(|b| live_media::list(&b)),
@@ -1767,6 +2049,10 @@ impl Live {
                 Response::json(200, &lock(&self.pairing).status(id))
             }),
             "pair/open" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
+                // No QR before the archive is open: the photo service and
+                // its web server start only then, so a phone that scanned
+                // it could never connect (laptop report 0.2.88).
+                self.need_archive_for_phones()?;
                 let addrs = live::addresses(&live::ports());
                 if addrs.is_empty() {
                     return Err(Fail::new(
@@ -1852,7 +2138,7 @@ impl Live {
                 .map(|()| Response::json(200, &json!({}))),
             "power/off" if post && index::encrypting() => Err(Fail::new(
                 "encrypt.running",
-                "ALPArchive is being encrypted. Switch off when it is done, or the next start goes on with it.",
+                "ALPArchive is being encrypted. Turn off the system when it is done, or the next start goes on with it.",
             )),
             // A version half written is only thrown away, but the person
             // would have to download it again.
@@ -1865,7 +2151,7 @@ impl Live {
             {
                 Err(Fail::new(
                     "update.running",
-                    "A new version is being written. Switch off when it is done.",
+                    "A new version is being written. Turn off the system when it is done.",
                 ))
             }
             "power/off" if post => self.power_off(req),
@@ -1876,6 +2162,8 @@ impl Live {
             | "wifi/connect"
             | "archive/candidates"
             | "archive/create"
+            | "archive/create-pool"
+            | "archive/reopen-pool"
             | "disks"
             | "events"
             | "disks/eject"
@@ -1892,6 +2180,13 @@ impl Live {
             | "disks/prepare"
             | "disks/format/estimate"
             | "disks/format"
+            | "install/disks"
+            | "install/plan"
+            | "install/start"
+            | "install/prepare"
+            | "install/words"
+            | "install/words/commit"
+            | "install/finish"
             | "media/open"
             | "media/list"
             | "media/file"
@@ -1943,6 +2238,8 @@ impl Live {
 
     fn state(&self, open: bool) -> Value {
         let mut v = self.full_state();
+        v["setup"]["place"] = setup_place(&v).into();
+        v["system"]["temperature_c"] = temperature_c(Path::new("/sys")).into();
         let list = alerts(&v, *lock(&self.archive_health));
         v["status"] = status_of(&list);
         v["alerts"] = Value::Array(list);
@@ -2422,11 +2719,15 @@ impl Live {
             "prefs": lock(&self.prefs).json(),
             "clock": clock_json(),
             "update": self.update_json(),
+            "install": live_install::state_json(),
             "display": display::state_json(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "index": self.space_json(index::MNT, index::is_open()),
             "archive": self.archive_state(),
+            // Installed system (ADR 0028): "waiting" until the first start
+            // made the pool from the installer's choices, then "made".
+            "pool": if pool::record().is_some() { "made" } else if pool::seed_choose() { "choose" } else if pool::seed_reopen() { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
             "immich": if *lock(&self.paused) {
                 json!({"state": "paused", "error": fail_json(&Fail::new("space.full",
                     "There is no room left, so new photos are not saved for now. Make room or use a bigger disk."))})
@@ -2460,15 +2761,11 @@ impl Live {
             return none_json(if prep { "none" } else { "creating" }, None);
         }
         if !index::is_open() {
-            return none_json(
-                if archive::record().is_some() {
-                    "locked"
-                } else {
-                    "none"
-                },
-                None,
-            );
+            return none_json(if archive_set_up() { "locked" } else { "none" }, None);
         }
+        // Installed system (ADR 0028): the pool's disks not connected now,
+        // by the names the user saw in the installer (ALP-STO-001).
+        let missing = pool::missing_disks();
         match archive::status() {
             archive::Status::Open {
                 place,
@@ -2479,15 +2776,39 @@ impl Live {
                 "place": place.map(|p| json!({"partuuid": p.partuuid, "name": p.name, "label": p.label})),
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
-                "job": job.as_ref().map(Job::json), "error": null,
+                "job": job.as_ref().map(Job::json),
+                "error": disk_missing_fail(&missing, pool::is_degraded()).as_ref().map(fail_json),
+                "missing_disks": missing,
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
                 "serious": (self.serious)(),
+                // Locked files (owner 2026-11-29): only then is there a
+                // recovery code. The pool says so in its record, Live's
+                // archive in its format; the level only without either.
+                "encrypted": archive_encrypted(
+                    pool::record().map(|r| r.encrypted),
+                    archive::record().map(|r| r.format),
+                    index::plain,
+                ),
             }),
-            archive::Status::Missing(why) => none_json(
-                "missing",
-                Some(fail_json(&Fail::new("archive.missing", why))),
-            ),
+            archive::Status::Missing(why) => {
+                let why = if missing.is_empty() {
+                    why
+                } else {
+                    format!(
+                        "The archive could not be opened because {} {} not connected. Connect {}, then restart the server.",
+                        list_names(&missing),
+                        if missing.len() == 1 { "is" } else { "are" },
+                        if missing.len() == 1 { "it" } else { "them" },
+                    )
+                };
+                let mut v = none_json(
+                    "missing",
+                    Some(fail_json(&Fail::new("archive.missing", why))),
+                );
+                v["missing_disks"] = json!(missing);
+                v
+            }
             archive::Status::None => match job.as_ref().and_then(|j| j.error.clone()) {
                 Some(e) => none_json("failed", Some(fail_json(&e))),
                 None => none_json("none", None),
@@ -2715,6 +3036,157 @@ impl Live {
         Ok(Response::json(202, &json!({"job": job.json()})))
     }
 
+    /// `POST archive/create-pool` (installed system, ADR 0028): make the
+    /// encrypted pool on the disks the user confirmed in the installer.
+    /// No body: the installer's seed says which disks; nothing else is
+    /// ever touched. Runs as the `archive.create` job.
+    fn archive_create_pool(self: &Arc<Self>) -> Result<Response, Fail> {
+        if self.require_index && !pool::seed_waiting() {
+            return Err(Fail::new(
+                "archive.no_pool_plan",
+                "There is no disk plan from the installation to set up.",
+            ));
+        }
+        // ADR 0032: the disks are chosen on the screen first
+        // (`install/start` with `first_start`), then this makes the pool.
+        if pool::seed_choose() {
+            return Err(Fail::new(
+                "archive.choose_disks",
+                "Choose the disks for your photos first.",
+            ));
+        }
+        if pool::seed_reopen() {
+            return Err(Fail::new(
+                "archive.reopen_needed",
+                "These disks hold an archive: type its 15 recovery words to open it.",
+            ));
+        }
+        // Only a level that is surely encrypted counts as encrypted here:
+        // when unsure, the stick refuses and the installed system's
+        // `pool::create` stops with its own retryable error.
+        let encrypted = matches!(index::files_encrypted(), Ok(true));
+        if !encrypted {
+            let mut on_stick = lock(&self.hardware)["on_stick"].as_bool();
+            if on_stick.is_none() {
+                on_stick = hardware_json()["on_stick"].as_bool();
+            }
+            if let Some(f) = create_pool_refusal(on_stick, false, pool::seed_plain_reopen()) {
+                return Err(f);
+            }
+        }
+        let job = Job::start(
+            "archive.create",
+            "preparing",
+            "Preparing your disks…",
+            Some(0),
+        );
+        {
+            let mut j = lock(&self.archive_job);
+            if Job::running(&j) {
+                return Err(Fail::new(
+                    "archive.busy",
+                    "The archive is being created already.",
+                ));
+            }
+            *j = Some(job.clone());
+        }
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            let res = me.drive("archive.create", |say| {
+                pool::create(&mut |m| say(&job::Update::step("creating", m, 50))).map_err(|e| {
+                    job::End::Failed {
+                        code: e.code,
+                        step: "creating",
+                        message: e.detail,
+                    }
+                })
+            });
+            if res.is_ok() {
+                systemctl(&["start", "alp-live-archive.service"]);
+                systemctl(&["start", "--no-block", immich::UNIT]);
+            }
+            me.finish(&res);
+        });
+        Ok(Response::json(202, &json!({"job": job.json()})))
+    }
+
+    /// `POST archive/reopen-pool {words, passphrase?}` (installed system,
+    /// plan 0.2.8-reopen-archive): open the old archive disks the installer
+    /// seed names with the 15 recovery words and give them the new pool
+    /// key. Every disk is checked with the words before anything changes,
+    /// so a wrong code changes nothing. Runs as the `archive.reopen` job.
+    fn archive_reopen_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let typed = zeroize::Zeroizing::new(
+            field(&b, "words")?
+                .as_str()
+                .ok_or_else(|| Fail::new("request.json", "\"words\" must be text."))?
+                .to_string(),
+        );
+        let passphrase = zeroize::Zeroizing::new(
+            b.get("passphrase")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        );
+        if !pool::seed_reopen() {
+            return Err(Fail::new(
+                "archive.no_pool_plan",
+                "There is no old archive from the installation to open.",
+            ));
+        }
+        self.password_wait()?;
+        let RecoveryInput::Secret(secret) = recovery_input(&typed, &passphrase)? else {
+            return Err(Fail::new(
+                "recovery.old_archive",
+                "This is an old 64-letter key; this archive opens with its 15 words.",
+            ));
+        };
+        let job = Job::start(
+            "archive.reopen",
+            "checking",
+            "Checking your recovery words…",
+            Some(0),
+        );
+        {
+            let mut j = lock(&self.archive_job);
+            if Job::running(&j) {
+                return Err(Fail::new("archive.busy", "The archive is busy."));
+            }
+            *j = Some(job.clone());
+        }
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            let res = me.drive("archive.reopen", |say| {
+                pool::reopen(&secret, &mut |m| say(&job::Update::step("opening", m, 50))).map_err(
+                    |e| job::End::Failed {
+                        code: pool::CODE_REOPEN,
+                        step: if e == archive::RECOVERY_WRONG {
+                            "words"
+                        } else {
+                            "opening"
+                        },
+                        message: e,
+                    },
+                )
+            });
+            match &res {
+                Ok(()) => {
+                    *lock(&me.tries) = Tries::default();
+                    systemctl(&["start", "alp-live-archive.service"]);
+                    systemctl(&["start", "--no-block", immich::UNIT]);
+                }
+                Err(job::End::Failed { step: "words", .. }) => {
+                    // Wrong words count like wrong passwords.
+                    lock(&me.tries).failed();
+                }
+                Err(_) => {}
+            }
+            me.finish(&res);
+        });
+        Ok(Response::json(202, &json!({"job": job.json()})))
+    }
+
     fn archive_create(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let partuuid = field(&b, "partuuid")?
@@ -2743,7 +3215,7 @@ impl Live {
             }
             _ => None,
         };
-        if archive::record().is_some() {
+        if archive_set_up() {
             return Err(Fail::new(
                 "archive.exists",
                 "An archive is already set up with this stick.",
@@ -2870,7 +3342,7 @@ impl Live {
             "not_found" => format_refusal(archive::PrepareRefusal::NotFound),
             "locked" => disk_locked(),
             "open" => Fail::new("disk.open", "This disk is open. Close it in Files first, then eject it."),
-            _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or switch off the computer before unplugging it."),
+            _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or turn off the system before unplugging it."),
         })?;
         events::record(events::Event {
             at: events::now(),
@@ -2954,7 +3426,7 @@ impl Live {
                 .to_string(),
         );
         self.check_password(&pw)?;
-        if archive::record().is_some() {
+        if archive_set_up() {
             return Err(Fail::new(
                 "archive.exists",
                 "An archive is already set up with this stick.",
@@ -3207,6 +3679,18 @@ impl Live {
                                 "ALPArchive could not delete everything: {message}. Please try again."
                             ),
                         )
+                    } else if j.id == "archive.reopen" && message == archive::RECOVERY_WRONG {
+                        Fail::new(
+                            "recovery.wrong",
+                            "These words do not open this archive. Nothing was changed; please check them and try again.",
+                        )
+                    } else if j.id == "archive.reopen" {
+                        Fail::new(
+                            "archive.failed",
+                            format!(
+                                "ALPArchive could not open the old archive ({message}). Nothing was erased on it."
+                            ),
+                        )
                     } else if j.id == "disk.prepare" {
                         Fail::new(
                             "disk.failed",
@@ -3369,7 +3853,7 @@ impl Live {
             }
             None => recovery_input(&typed, &passphrase)?,
         };
-        if archive::record().is_some() {
+        if archive_set_up() {
             return Err(Fail::new(
                 "archive.exists",
                 "An archive is already set up with this stick.",
@@ -3421,12 +3905,13 @@ impl Live {
                     }
                 }
                 Err(e) => {
-                    if e == archive::RECOVERY_WRONG {
+                    if e == archive::RECOVERY_WRONG || e == archive::PASSWORD_WRONG {
                         // Wrong words or password count like wrong passwords.
                         lock(&me.tries).failed();
                     }
                     let f = if [
                         archive::RECOVERY_WRONG,
+                        archive::PASSWORD_WRONG,
                         archive::PASSWORD_NONE,
                         archive::RECOVERY_NEEDS_WORDS,
                         archive::RECOVERY_NEEDS_KEY,
@@ -3513,7 +3998,7 @@ impl Live {
                 "paused",
                 Some("There is no room left, so phones cannot save photos now. Make room or use a bigger disk.".into()),
             ),
-            immich::State::Off if archive::record().is_none() => (
+            immich::State::Off if !archive_set_up() => (
                 "off",
                 Some("Set up the archive first; your photos are kept there.".into()),
             ),
@@ -3795,6 +4280,13 @@ fn recovery_input(typed: &str, passphrase: &str) -> Result<RecoveryInput, Fail> 
     Ok(RecoveryInput::Secret(code.unlock_secret(passphrase)))
 }
 
+fn recovery_expired() -> Fail {
+    Fail::new(
+        "recovery.expired",
+        "The new code was not confirmed in time, so it was thrown away. Your current code still works; you can make a new one.",
+    )
+}
+
 /// The storage seam's answers as API errors.
 fn recovery_fail(e: &str) -> Fail {
     if e == recovery::NOT_OPEN {
@@ -4034,6 +4526,7 @@ const FEATURES: &[&str] = &[
     "clock_sync",
     "clock_base",
     "lock_hide",
+    "home_hide",
     "update",
     "restore_ask",
 ];
@@ -4114,6 +4607,47 @@ fn alert(key: &str, level: &str, message: &str, code: Option<&str>) -> Value {
 /// The standing problems in a state (pure, T54): space, the archive's
 /// error, Immich paused, the archive disk's own health. Each has a level
 /// (ADR 0023); critical only from alpd's own checks (review R7).
+/// "A", "A and B", "A, B and C".
+fn list_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The open pool with disks not connected (ALP-STO-001): it is read-only
+/// until they are back (alp_storage::pool::Opened::Degraded). A disk
+/// connected again leaves the pool read-only until the next start
+/// (`degraded`), so the alert stays, saying to restart.
+fn disk_missing_fail(missing: &[String], degraded: bool) -> Option<Fail> {
+    if missing.is_empty() {
+        return degraded.then(|| {
+            Fail::new(
+                "archive.disk_missing",
+                "A disk of your archive was missing when the server started, so new photos are not saved. Every disk is connected now: restart the server.",
+            )
+            .with_code("ALP-STO-001")
+        });
+    }
+    let (n, it) = if missing.len() == 1 {
+        ("A disk of your archive is missing", "it")
+    } else {
+        ("Disks of your archive are missing", "them")
+    };
+    Some(
+        Fail::new(
+            "archive.disk_missing",
+            format!(
+                "{n}: {}. Your photos can still be viewed, but new photos are not saved until {it} {} back. Connect {it} again, then restart the server.",
+                list_names(missing),
+                if missing.len() == 1 { "is" } else { "are" },
+            ),
+        )
+        .with_code("ALP-STO-001"),
+    )
+}
+
 fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
     let mut v = Vec::new();
     let space = |what: &str, word: &Value, v: &mut Vec<Value>| match word.as_str() {
@@ -4149,6 +4683,14 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
         ) {
             v.push(alert(key, level, msg, at["code"].as_str()));
         }
+    }
+    if st["hardware"]["root_elsewhere"] == true {
+        v.push(alert(
+            "system.start_stick_in",
+            "action",
+            "The ALP-OS USB stick is still connected. Remove it, then restart the server so it starts from its own disk.",
+            Some("ALP-BOOT-002"),
+        ));
     }
     match archive_health {
         Some("failing") => v.push(alert(
@@ -4207,13 +4749,134 @@ fn uploads_pause(on: bool) -> bool {
 /// person chose to hide on the lock screen (`prefs.lock_hide`) is not sent
 /// at all, and `console.hidden` says which items those are so the screen
 /// can say so.
+/// `setup.place`, the first setup step on the start stick (owner decision
+/// 2026-11-25): where ALP-OS lives is chosen before anything else.
+/// - `choose`: running from a USB stick with nothing set up: show the
+///   install choice (install on a disk, or keep running from the stick).
+/// - `installed`: installed on a disk from this stick: remove the stick
+///   and restart; setup goes on there.
+/// - `done`: the place is settled (an installed disk, or the stick kept:
+///   its archive disks chosen, or a password set on it; owner 2026-11-29:
+///   keeping the stick needs no disk first, the archive's place comes
+///   after the password).
+fn setup_place(st: &Value) -> &'static str {
+    let job = &st["install"]["job"];
+    if job["result"] == "ok" && job["running"] == false {
+        // Setup v3 (ADR 0034): the archive on the installed disks is
+        // prepared next, still from the stick; "Restart" once it is closed.
+        // Settings > Advanced (a password on the stick) has no such step.
+        return if st["pool"] != "none" {
+            "done"
+        } else if st["install"]["target"]["state"] == "done" || st["lock"]["state"] != "setup" {
+            "installed"
+        } else {
+            "preparing"
+        };
+    }
+    if st["pool"] != "none" || st["install"]["available"] != true {
+        return "done";
+    }
+    if st["hardware"]["on_stick"] != true {
+        return "done";
+    }
+    // Setup v3: the installer runs from the setup's loading page.
+    if job["running"] == true && st["lock"]["state"] == "setup" {
+        return "preparing";
+    }
+    // A password on the stick (the index is open or locked): it was kept
+    // (installing comes before the password; later only from Settings >
+    // Advanced). Any other lock state still asks.
+    if matches!(st["lock"]["state"].as_str(), Some("open" | "locked")) {
+        "done"
+    } else {
+        "choose"
+    }
+}
+
+/// Are the open archive's files encrypted (ADR 0029 decision 4)? The
+/// installed pool's record says so; Live's archive record by its format
+/// (the plain folder is not; the gocryptfs folder and the old LUKS file
+/// are); only without either does the protection level decide.
+fn archive_encrypted(
+    pool: Option<bool>,
+    live: Option<archive::Format>,
+    plain_level: impl FnOnce() -> bool,
+) -> bool {
+    match (pool, live) {
+        (Some(enc), _) => enc,
+        (None, Some(f)) => f != archive::Format::Plain,
+        (None, None) => !plain_level(),
+    }
+}
+
+/// `create-pool` on the stick with no encryption (ADR 0029 decision 2):
+/// the archive is the plain folder there, and a pool would erase whole
+/// disks for nothing readable on Windows, so it is refused, unless the
+/// seed opens an unencrypted archive again (nothing is erased then).
+/// `on_stick` unknown (hardware not checked yet) is never guessed.
+fn create_pool_refusal(
+    on_stick: Option<bool>,
+    encrypted: bool,
+    plain_reopen: bool,
+) -> Option<Fail> {
+    if encrypted || plain_reopen {
+        return None;
+    }
+    match on_stick {
+        Some(false) => None,
+        Some(true) => Some(Fail::new(
+            "archive.pool_needs_encryption",
+            "Without encryption the archive is a folder on your disk, so the disk stays readable on other computers. A pool of whole disks needs encryption.",
+        )),
+        None => Some(Fail::new(
+            "archive.not_ready",
+            "ALPArchive is still checking this computer. Try again in a moment.",
+        )),
+    }
+}
+
+/// The hottest temperature sensor, in whole degrees Celsius (hwmon and
+/// thermal zones report millidegrees); `None` without sensors. Readings
+/// outside 1..=150 °C are sensor noise and ignored.
+fn temperature_c(sys: &Path) -> Option<i64> {
+    let mut files = Vec::new();
+    for (dir, prefix) in [("class/hwmon", "hwmon"), ("class/thermal", "thermal_zone")] {
+        let Ok(rd) = std::fs::read_dir(sys.join(dir)) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with(prefix) {
+                continue;
+            }
+            if prefix == "thermal_zone" {
+                files.push(e.path().join("temp"));
+            } else if let Ok(inner) = std::fs::read_dir(e.path()) {
+                files.extend(inner.flatten().map(|f| f.path()).filter(|f| {
+                    f.file_name().is_some_and(|n| {
+                        let n = n.to_string_lossy();
+                        n.starts_with("temp") && n.ends_with("_input")
+                    })
+                }));
+            }
+        }
+    }
+    files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok()?.trim().parse::<i64>().ok())
+        .map(|m| (m + 500).div_euclid(1000))
+        .filter(|c| (1..=150).contains(c))
+        .max()
+}
+
 fn locked_view(v: &mut Value, hide: &[&str]) {
     v["console"]["state"] = "locked".into();
     v["console"]["hidden"] = json!(hide);
     let hidden = |k: &str| hide.contains(&k);
+    // The number of connected phones always shows (owner 2026-11-25);
+    // hiding "phones" hides their names only.
     if hidden("phones") {
         v["phone"]["devices"] = json!([]);
-        v["phone"]["phones"] = json!(0);
     }
     if hidden("network")
         && let Some(ports) = v["network"]["ports"].as_array_mut()
@@ -4435,6 +5098,75 @@ mod tests {
         (r.status, serde_json::from_slice(&r.body).unwrap())
     }
 
+    /// First start, password typed but not sent yet (0.2.87 order): the
+    /// Where page's disk list answers, like the install disk list, while
+    /// making the archive still needs the password (laptop report 0.2.88:
+    /// "type your password first" on the disk step).
+    #[test]
+    fn the_disk_list_answers_before_the_password_is_set() {
+        let d = std::env::temp_dir().join(format!("alpd-chain-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let l = Arc::new(Live::new(chain::Store::new(d)));
+        // No password on the test machine: alpd's own first-start state.
+        assert_eq!(index::lock_state(), "setup");
+        let (s, v) = call(&l, "GET", "archive/candidates", "");
+        assert_eq!(s, 200, "{v}");
+        assert!(v["candidates"].is_array(), "{v}");
+        let (s, v) = call(&l, "POST", "archive/create", r#"{"partuuid":"x"}"#);
+        assert_eq!((s, v["error"]["key"].as_str()), (409, Some("locked")));
+    }
+
+    #[test]
+    fn install_lists_answer_only_in_setup_or_when_open() {
+        assert!(setup_or_open(true, "setup").is_ok());
+        assert!(setup_or_open(true, "open").is_ok());
+        assert_eq!(setup_or_open(true, "locked").unwrap_err().key, "locked");
+        assert!(
+            setup_or_open(false, "locked").is_ok(),
+            "no index: tests and dev"
+        );
+    }
+
+    /// Setup v3: the helper closes every alp-index / alp-pool-* mapping,
+    /// so every install-target call needs the stick still in setup (no
+    /// password of its own); locked or open is refused (review blocker 2).
+    #[test]
+    fn install_target_calls_only_while_the_stick_is_in_setup() {
+        for path in [
+            "install/prepare",
+            "install/words",
+            "install/words/commit",
+            "install/finish",
+        ] {
+            assert!(INSTALL_TARGET.contains(&path), "{path}");
+        }
+        assert!(stick_in_setup(true, "setup").is_ok());
+        for st in ["locked", "open"] {
+            assert_eq!(
+                stick_in_setup(true, st).unwrap_err().key,
+                "install.stick_set_up",
+                "{st}"
+            );
+        }
+        assert!(
+            stick_in_setup(false, "open").is_ok(),
+            "no index: tests and dev"
+        );
+    }
+
+    /// No pairing QR without an open archive: nothing would answer the
+    /// phone (laptop report 0.2.88).
+    #[test]
+    fn no_pairing_code_without_an_open_archive() {
+        let l = live("pair-no-archive");
+        let (s, v) = call(&l, "POST", "pair/open", "{}");
+        assert_eq!(
+            (s, v["error"]["key"].as_str()),
+            (409, Some("pair.no_archive")),
+            "{v}"
+        );
+    }
+
     /// The gallery proxy's question: never answered to a browser (it sends
     /// `Sec-Fetch-Site` or `Origin`), only to GET, and without a family
     /// key there is nothing to give (the test machine has none).
@@ -4495,6 +5227,22 @@ mod tests {
 
     fn key(v: &(u16, Value)) -> (u16, Option<&str>) {
         (v.0, v.1["error"]["key"].as_str())
+    }
+
+    #[test]
+    fn reopen_needs_words_and_a_reopen_plan() {
+        let l = live("reopen");
+        assert_eq!(
+            key(&call(&l, "POST", "archive/reopen-pool", "{}")).1,
+            Some("request.json")
+        );
+        // No installer seed with `reopen = true` on this machine.
+        let j = json!({"words": RECOVERY15}).to_string();
+        assert_eq!(
+            key(&call(&l, "POST", "archive/reopen-pool", &j)).1,
+            Some("archive.no_pool_plan")
+        );
+        assert_eq!(key(&call(&l, "GET", "archive/reopen-pool", "")).0, 405);
     }
 
     #[test]
@@ -4648,9 +5396,48 @@ mod tests {
         assert_eq!(STORE.load(Ordering::SeqCst), 3, "still pending");
         assert_eq!(call(&l, "POST", "recovery/commit", &answer(true)).0, 200);
         assert_eq!(STORE.load(Ordering::SeqCst), 1);
+        // The replacement is in the event log (security review 2026-12-05):
+        // the owner can see when the words were changed.
+        assert!(
+            events::recent_json()["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "recovery.replace" && e["result"] == "done"),
+            "replacing the words is logged"
+        );
         assert_eq!(
             key(&call(&l, "POST", "recovery/commit", &answer(true))),
             (409, Some("recovery.no_pending"))
+        );
+
+        // A code that ran out of time on a state poll: a late check says
+        // so (0.2.7 test: it said "no new code is waiting").
+        assert_eq!(
+            call(
+                &l,
+                "POST",
+                "recovery/create",
+                r#"{"password": "right password", "replace": true}"#
+            )
+            .0,
+            200
+        );
+        if let Some(p) = lock(&l.pending_recovery).as_mut() {
+            p.made = Instant::now()
+                .checked_sub(RECOVERY_PENDING_FOR + Duration::from_secs(1))
+                .unwrap();
+        }
+        l.expire_pending_recovery();
+        assert_eq!(STORE.load(Ordering::SeqCst), 1, "thrown away");
+        assert_eq!(
+            key(&call(&l, "POST", "recovery/commit", &answer(true))).1,
+            Some("recovery.expired")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "recovery/commit", &answer(true))).1,
+            Some("recovery.no_pending"),
+            "said once"
         );
     }
 
@@ -5039,6 +5826,167 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_pool_disk_is_named() {
+        assert!(disk_missing_fail(&[], false).is_none());
+        let back = disk_missing_fail(&[], true).unwrap();
+        assert!(
+            back.message.contains("restart the server"),
+            "{}",
+            back.message
+        );
+        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true).unwrap();
+        assert_eq!(
+            (f.key, f.code, f.level()),
+            ("archive.disk_missing", Some("ALP-STO-001"), "now")
+        );
+        assert!(
+            f.message
+                .starts_with("A disk of your archive is missing: WDC WD20 X1 (2.0 TB)."),
+            "{}",
+            f.message
+        );
+        assert!(f.message.contains("until it is back"), "{}", f.message);
+        let two = disk_missing_fail(&["A".into(), "B".into()], true).unwrap();
+        assert!(
+            two.message
+                .starts_with("Disks of your archive are missing: A and B."),
+            "{}",
+            two.message
+        );
+        assert_eq!(
+            list_names(&["A".into(), "B".into(), "C".into()]),
+            "A, B and C"
+        );
+        // It reaches the home screen as an alert.
+        let st = json!({"archive": {"error": fail_json(&f)}});
+        assert_eq!(alerts(&st, None)[0]["code"], "ALP-STO-001");
+    }
+
+    #[test]
+    fn the_first_setup_step_is_the_place() {
+        let stick = json!(true);
+        let disk = json!(false);
+        let st = |d: &Value, pool: &str, job: Value| {
+            json!({"hardware": {"on_stick": d}, "pool": pool, "lock": {"state": "setup"},
+                   "install": {"available": true, "job": job}})
+        };
+        assert_eq!(setup_place(&st(&stick, "none", Value::Null)), "choose");
+        assert_eq!(setup_place(&st(&disk, "none", Value::Null)), "done");
+        assert_eq!(setup_place(&st(&stick, "waiting", Value::Null)), "done");
+        let ok = json!({"running": false, "result": "ok"});
+        // Setup v3 (ADR 0034): installed, the archive is prepared next,
+        // still from the stick; "Restart" only once that is closed.
+        assert_eq!(setup_place(&st(&stick, "none", ok.clone())), "preparing");
+        let mut closed = st(&stick, "none", ok.clone());
+        closed["install"]["target"] = json!({"state": "done"});
+        assert_eq!(setup_place(&closed), "installed");
+        closed["install"]["target"] = json!({"state": "words"});
+        assert_eq!(setup_place(&closed), "preparing");
+        let mut adv_done = st(&stick, "none", ok.clone());
+        adv_done["lock"]["state"] = "open".into();
+        assert_eq!(setup_place(&adv_done), "installed", "Settings > Advanced");
+        assert_eq!(
+            setup_place(&st(&stick, "waiting", ok)),
+            "done",
+            "kept on the stick"
+        );
+        let failed = json!({"running": false, "result": "ALP-INST-405"});
+        assert_eq!(setup_place(&st(&stick, "none", failed)), "choose");
+        // The installer runs from the setup (no password on the stick):
+        // the loading page.
+        let running = json!({"running": true});
+        assert_eq!(
+            setup_place(&st(&stick, "none", running.clone())),
+            "preparing"
+        );
+        let mut adv = st(&stick, "none", running);
+        adv["lock"]["state"] = "open".into();
+        assert_eq!(setup_place(&adv), "done", "Settings > Advanced");
+        // Kept on the stick without a disk (owner 2026-11-29): the
+        // password was set there, so the place is settled; the archive's
+        // place is asked next.
+        let mut kept = st(&stick, "none", Value::Null);
+        kept["lock"]["state"] = "open".into();
+        assert_eq!(setup_place(&kept), "done");
+        kept["lock"]["state"] = "locked".into();
+        assert_eq!(setup_place(&kept), "done");
+        // Hardware not checked yet: never guess.
+        let pending = json!({"pool": "none", "install": {"available": true}});
+        assert_eq!(setup_place(&pending), "done");
+        // Only a set password settles the stick: an unknown or missing
+        // lock state still asks.
+        kept["lock"]["state"] = "odd".into();
+        assert_eq!(setup_place(&kept), "choose");
+        kept["lock"] = Value::Null;
+        assert_eq!(setup_place(&kept), "choose");
+    }
+
+    #[test]
+    fn archive_encrypted_follows_the_record_then_the_format() {
+        use archive::Format;
+        let never = || panic!("the level is not asked when a record says it");
+        assert!(!archive_encrypted(
+            Some(false),
+            Some(Format::Gocryptfs),
+            never
+        ));
+        assert!(archive_encrypted(Some(true), None, never));
+        assert!(!archive_encrypted(None, Some(Format::Plain), never));
+        assert!(archive_encrypted(None, Some(Format::Gocryptfs), never));
+        assert!(archive_encrypted(None, Some(Format::Luks), never));
+        // Live archive made encrypted, level changed later: the folder
+        // still is what it is.
+        assert!(archive_encrypted(None, Some(Format::Gocryptfs), || true));
+        assert!(!archive_encrypted(None, None, || true));
+        assert!(archive_encrypted(None, None, || false));
+    }
+
+    #[test]
+    fn no_pool_on_the_stick_without_encryption() {
+        // Stick, no encryption: refused, unless reopening a plain archive.
+        let f = create_pool_refusal(Some(true), false, false).unwrap();
+        assert_eq!(f.key, "archive.pool_needs_encryption");
+        assert!(create_pool_refusal(Some(true), false, true).is_none());
+        // Encrypted, or an installed disk: allowed.
+        assert!(create_pool_refusal(Some(true), true, false).is_none());
+        assert!(create_pool_refusal(Some(false), false, false).is_none());
+        // Not known yet: never guessed.
+        assert_eq!(
+            create_pool_refusal(None, false, false).unwrap().key,
+            "archive.not_ready"
+        );
+        assert!(create_pool_refusal(None, true, false).is_none());
+    }
+
+    #[test]
+    fn the_hottest_sensor_in_degrees() {
+        let t = std::env::temp_dir().join(format!("alp-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        for (f, v) in [
+            ("class/hwmon/hwmon0/temp1_input", "45500"),
+            ("class/hwmon/hwmon0/temp2_input", "-1000"),
+            ("class/hwmon/hwmon1/temp1_input", "255000"),
+            ("class/thermal/thermal_zone0/temp", "51000"),
+            ("class/hwmon/hwmon0/fan1_input", "90000"),
+        ] {
+            let p = t.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, v).unwrap();
+        }
+        assert_eq!(temperature_c(&t), Some(51));
+        assert_eq!(temperature_c(&t.join("none")), None);
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_start_stick_left_in_is_an_alert() {
+        let st = json!({"hardware": {"root_elsewhere": true}});
+        let a = alerts(&st, None);
+        assert_eq!(a[0]["code"], "ALP-BOOT-002");
+        assert!(alerts(&json!({"hardware": {"root_elsewhere": false}}), None).is_empty());
+    }
+
+    #[test]
     fn alerts_and_the_worst_status() {
         let ok = json!({"index": {"space": "ok"}, "archive": {"space": "ok", "error": null}, "immich": {}});
         assert!(alerts(&ok, None).is_empty());
@@ -5302,7 +6250,7 @@ mod tests {
         let l = live("clockbase");
         let _ = std::fs::remove_file(&l.prefs_file);
         let f = l.state(true)["features"].clone();
-        for name in ["clock_sync", "clock_base", "lock_hide"] {
+        for name in ["clock_sync", "clock_base", "lock_hide", "home_hide"] {
             assert!(f.as_array().unwrap().contains(&json!(name)), "{name}");
         }
         assert_eq!(call(&l, "GET", "clock/base", "").0, 405);
@@ -5365,9 +6313,10 @@ mod tests {
             json!(["phones", "network", "space", "backup"])
         );
         assert_eq!(v["phone"]["devices"], json!([]));
+        // The phone count always shows (owner 2026-11-25); names do not.
         assert_eq!(
             (&v["phone"]["photos"], &v["phone"]["phones"]),
-            (&json!(0), &json!(0))
+            (&json!(0), &json!(2))
         );
         assert_eq!(v["phone"]["last_upload"], Value::Null);
         assert_eq!(v["network"]["ports"][0]["ssid"], Value::Null);

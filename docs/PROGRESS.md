@@ -2,6 +2,246 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
+
+- The photos' disk list (`archive/candidates`) answers before the password is saved (it was
+  "type your password first", so a plugged-in disk never showed). While the password is saved
+  the screen shows "One moment, please" on the encrypt page instead of the empty password form,
+  and a state read that has not caught up no longer changes the page or drops the answers
+  (`model::setup::password_page`). No phone step or pairing code until the archive is open
+  (alpd `pair.no_archive`; nginx and the photo service start only then): after "Later" setup
+  waits on Home and comes back to the phone step once an archive is made. T-SCREEN-01 checks
+  the list; VM run not done yet.
+
+## State 2026-12-01 (0.2.87 branch, before the test build)
+
+- Done: screen fixes, Home tiles + Health page, Photos/Terminal crash fixed (hidden session
+  bus killed WebKit's D-Bus proxy; web windows now run in their own process), text screen says
+  the system runs and offers "s" to bring the screen back, stable DHCP identity + alparchive.local
+  (ADR 0031), older-Macs boot entry (ADR 0030), missing icons, new setup order on the stick,
+  "No password" with open files. Last full VM run green at 22f09fc.
+- Open: the install path of the new order (photos disks chosen after the restart, contract change;
+  unfinished patches outside the repo), "Open your old archive" on the stick, UX Lead review, the
+  0.2.87 test build. Shell CI job fails only on two old merge messages (cleared by a squash merge).
+- Next: finish and review the install-order change, CI, UX gate, test build 0.2.87.
+
+## 0.2.88 list (2026-12-05, after the owner's 0.2.87 test)
+
+0.2.87 (run 46727665552, head 9b1b4e3) was a clear step up. The MacBookPro8,1 now starts.
+In order of value:
+
+P0 bugs (fix first, each with a test):
+1. Clock "Sync now" kills the screen. Cause found: `TimeUi::say` (alp-screen pages.rs) holds
+   `last.borrow()` through `if let` while `update` does `last.borrow_mut()` (RefCell panic, also
+   in edition 2024). Fix: clone first, then call update; scan for the same pattern.
+2. Disks page offers Eject (and Format) for the start stick itself. `DiskItem::can_eject` allows
+   lock "stick"; alpd `external_disk` only checks "external". Block in both: never eject or format
+   the disk the system started from or runs on (alpd check is the real guard; screen hides it).
+3. Pairing shows no QR code; Photos button not found. The Photos button is hidden until Immich is
+   ready and the family key exists, with no word why; pairing needs Immich's certificate. Likely one
+   cause (Immich not ready on that run). Fix: Photos always visible, greyed with the reason ("The
+   gallery is starting..."); QR page always shows the reason when no code. Ask owner for the report
+   file to see why Immich was not ready.
+4. Old Mac Wi-Fi not found: MacBookPro8,1 has a Broadcom BCM4331 (kernel b43 driver: 2.4 GHz
+   only, slow). Its firmware is Broadcom's alone, with no redistribution licence (only cut locally
+   from Broadcom's driver by firmware-b43-installer, contrib); broadcom-sta (wl) is non-free, taints
+   the kernel and needs a rebuild per kernel. Research 2026-12-05: do not ship either in the public
+   image. 0.2.88: say "This Wi-Fi chip is not supported yet. Use a cable." (T72); later maybe an
+   opt-in download over a cable. VERIFY trixie CONFIG_B43/BCMA and the licence text before an ADR.
+5. exFAT USB disk not listed: not reproduced; owner retests on another laptop. Add a VM case with an
+   exFAT stick (T-DISK) to rule out our side.
+
+P1 setup (screen flow approval first, replaces the 2026-12-03 v2 card):
+6. The main password is the ALP-OS system password; every screen says so.
+7. "Continue without a password" for everyone, after a confirm page with a slide.
+8. Encryption is offered only after the archive disk is chosen, on its own page, with a slide.
+   Encrypting asks the system password again and gives the 15 words (the only recovery path).
+   Not encrypting: files stay plain and readable on another computer; the password only locks the
+   system, settings and remote access. Encryption needs a password (no password = no encryption).
+9. Going back never loses a choice ("System password already set" with a green check).
+10. Time zone on its own page right after the network (system language joins it later).
+11. Keep from v2: all choices before installing, one loading screen, words, restart, "All ready".
+
+P1 screen:
+12. Scale from 50%; Settings shows both resolution and scale (check the 0.2.87 page works).
+13. One colour + icon per message type: light cyan recommendation, navy technical note, red error and
+    deletion, yellow needs your approval, orange significant change. Legend in the notifications
+    window, Clear, and a full activity log reachable from notifications and from Settings.
+14. Recovery words "Replace": security review 2026-12-05 says keep it (removing it means a lost
+    sheet can never be revoked) but log it, raise an orange message, slide to confirm, offer only for
+    an encrypted archive. Waits for the owner's decision.
+
+P2 carried over: universal start entry (T72), 2.4 GHz Wi-Fi, plain-HTTP LAN option (ADR + review),
+"Open your old archive" on the stick, UX list (gallery top bar, stick disk list words, empty space),
+local model commits 51a4425, 95bd703, 9133ee1 (Local LLM thread) to review and include.
+
+## 0.2.87 list (2026-11-30, after the 0.2.86 test build)
+
+0.2.86 (branch head edb6775, CI run 46378061994): all VM groups green
+(the shell job fails only on two old merge commits), UX review approved,
+parity list all pass. Next, in this order of value:
+- Advanced setting (off by default): the photo app may connect over plain
+  HTTP on the home network only, for people who back up only at home and do
+  not use the ALPArchive app. Clear warning (anyone on the same network can
+  see the password and photos); never reachable from outside the home
+  network; ADR and security review before code.
+- Install page: one question per page; disk lines in plain words.
+- Network step: cable first, Wi-Fi behind "Use Wi-Fi instead".
+- A confirm button instead of the slide on desktop pages.
+- Home: status, a row of equal tiles, then the Photos button.
+- One product name on screen: ALPArchive.
+- Backup Disk actions (Check disk, Safely remove); Time page shows the clock.
+- "Keep your files open?" as the only title on that confirm page.
+- Live keep-running plain-folder VM case (T-INST-03); VERIFY items in ADR 0029.
+- Welcome title says it is a check of this computer and the start of
+  setup (e.g. "Welcome: checking this computer and starting setup").
+- Settings > Display: resolution and scale chosen separately (like the
+  usual desktop display settings), replacing the single text-size slider;
+  the screen sometimes opens at too small a scale. alpd's auto scale
+  should round down, not up (14" 1080p panels came out at 175%).
+- Not before the beta: a tool to open the archive disk on Windows.
+- Owner test of 0.2.86 (2026-11-30): 2.4 GHz Wi-Fi networks seem
+  unreliable (investigate); Wi-Fi page feels buggy (the password vanishes
+  after Enter, the page does not respond); install page: a Refresh for the
+  disk list, and the archive's place on its own next page (later with
+  RAID when the disks allow); resolution and scale also on the first page.
+- Setup order (owner, 2026-11-30): where ALP-OS runs (system disk), then
+  the ALP-OS password, then the archive disk, and only then whether to
+  encrypt the archive.
+- MacBookPro8,1 "ZSTD-compressed data is corrupt": the kernel stub puts the
+  LoadFile2 initrd above 4 GB; an "older Macs" entry using the kernel's
+  own initrd= path (docs/research/macbook-uki-initrd-corrupt.md).
+- Setup order v2 (owner, 2026-12-03; replaces ADR 0032's "photos disks after
+  the restart"; flow sent for approval, not built): every choice first
+  (place, system disk, password, photos disks, encrypt or open), then one
+  loading screen (install the system if chosen, then prepare the archive,
+  still from the stick, so the password never crosses the restart), then
+  the 15 words (encrypt only), restart, "All ready! Connect a phone?" with
+  Skip. Home's phone card gets an X to hide it. Needs a new ADR.
+- Universal start (owner, 2026-12-01; with T72, target 0.2.88): people never
+  pick a special entry. The "older Macs" entry is a test aid only. Once the
+  MacBook test shows which way works, one default entry works on every
+  computer: the initrd= way for all if it passes the VM tests, the ASUS and
+  the Mac, else the start menu picks the way by the computer's model
+  (SMBIOS). Drivers load by themselves for the hardware found (udev, as in
+  Ubuntu); T72 adds the missing ones to the start files. Safe graphics and
+  "show start errors" move into a hidden advanced part of the menu.
+
+## 0.2.8 (decided 2026-11-24, ADR 0028)
+
+- Focus moves to the installed version: boot from USB, install to a local disk or keep running from the
+  stick; disks with an OS greyed out (formatting them comes later); dup on one disk, RAID1 on two or more;
+  native GTK 4 screen (gtk4-rs, cage, WebKitGTK view locked to the gallery), Chromium removed; built and
+  tested for tens of TB. Live frozen at 0.2.7 (security fixes only). Remote access stays in 0.2.9.
+- Done: pairing race fix (approved request reads pending 3 s while nginx reloads); mobile app retries after
+  pairing and shows the real reason (mobile branch claude/project-thread-6e05pr; APK not built yet).
+- Open field bugs (0.2.7 laptop tests): uploads stall; shutdown did not power off; old laptops (2013/2016)
+  do not boot; Wi-Fi on TP-Link Smart Connect; old archive refused the ALP password; kiosk escapes (moot
+  once Chromium leaves). Home screen "All good" text; gallery "Upload more photos" blocked by kiosk policy.
+- Done since: installer disk list, plan and executor (`alp-installer`, mocks only; T-INST-01 written, not
+  yet in CI); pool plan digest (`alp-hw`, SHA3-256, golden test); alpd `install/disks|plan|start` +
+  `state.install`; native screen (`crates/alp-screen`): sign-in, home, settings, install pages (disk list
+  with greyed reasons, confirm with warning and slide, progress). App: files over 80 MB one at a time.
+- Owner's 0.2.7 test notes (2026-11-24), to carry into the 0.2.8 screens: (1) Wi-Fi wrong password takes a
+  full minute; answer as soon as the router answers. (2) Backup USB disk (installed system only; Live keeps other formats): no NTFS option; default and only
+  choice is format to exFAT; an empty ext4 disk may become an archive without formatting. (3) Recovery
+  code check said "No new recovery code is waiting" right after generating; on return the flow restarted
+  (bug in recovery/create -> check state). (4) Phone steps: say a restart of the phone is needed after
+  installing the certificate. (5) Phone scan: the message blinks every 1-1.5 s; keep one steady
+  "Looking for your phone..." with a spinner. (6) Home dashboard too crammed in the middle; spread the
+  panels, uneven grid.
+- 0.2.7 ALP-REPORT (2026-11-24): uploads stopped because the laptop suspended 18:06-21:15 (lid); fixed:
+  logind/sleep.conf.d never sleep (T-LIVE-01 checks). Shutdown: alpd steps ok (immich 34 s); the report
+  was cut during the stop, so what hung later is still unknown. Postgres/valkey health checks time out
+  (slow stick I/O). Fixed too: Wi-Fi wrong password fast fail; recovery check window 30 min + clear
+  "expired" answer (cause not in the log).
+- Done since: notes (1), (3), (4), (5) fixed; (6) native home is an uneven grid of tiles (screenshot
+  checked); (2) rule written (`installed_backup_disk`) and the backup-disk plan changed to exFAT, the
+  backup job itself comes with the backup role. Image profiles `live` / `installed` build in CI;
+  T-INST-01 passes in CI (2026-11-25): Windows disk greyed and unchanged, the target gets the contract
+  layout, slot 1 filled by repart CopyBlocks=auto, systemd-boot + the running UKI on the new ESP.
+  T-INST-01 part 2 passes (2026-11-25): the installed disk starts alone (stick out), root from slot 1,
+  seed on its alp-state (alp-live-state now settles udev itself; alp-live-protect is masked there).
+- First start of the installed system (plan `docs/plans/0.2.8-first-start.md`, 2026-11-25): layout gains
+  `alp-index` (contract); the seed carries the whole pool plan (contract, reader in `alp_hw::firstboot`);
+  `alp_storage::seed_check` + `alp_storage::pool` (LUKS2 per member, Btrfs dup/raid1, resumable, degraded
+  = read-only); `alp_live::pool` (key in the index, @archive at the archive place, @immich at Immich's
+  data folder); API `POST live/archive/create-pool`, state `pool`. T-INST-02 passes in CI (2026-11-25,
+  run 45641929679): two data disks become RAID1, file written, reopens after restart with the TPM,
+  read-only and readable with one data disk missing.
+- 0.2.8 item: old laptops (2013/2016) do not start the stick. Cause unknown, not reproduced; likely
+  candidates: firmware with legacy BIOS only or 32-bit UEFI (we ship 64-bit UEFI only), or the
+  graphics driver hanging at start. Owner: one is a MacBook A1278 (13", 2009-2012, Apple 64-bit EFI,
+  boot menu by holding Option; NVIDIA 9400M/320M or Intel HD 3000/4000); an ASUS laptop starts by EFI
+  and stays on a blinking cursor (30+ min). No kernel text seen, so the kernel may never get control:
+  suspects are the 241 MB start file (UKI) on old firmware, or the hand-over to the graphics driver.
+  Step 1 done: `earlycon=efifb` shows the first kernel messages. Step 2 (2026-11-25): the initrd
+  had every kernel module and all their firmware (mkosi's default without `KernelInitrdModules=`);
+  now only disks, USB, SD/eMMC, keyboards, TPM (T-BUDGET-01: start file within 128 MiB); a "safe
+  graphics" (nomodeset) entry in the same start file (UKI profile); the boot menu shows 3 s; the
+  installer copies loader.conf to the installed ESP (before: no `editor no` there). Next: the owner
+  tries the next build on both laptops and sends a photo of the screen.
+- Home screen names a missing pool disk (2026-11-25): the pool record keeps each disk's name from
+  the installer (by-id + size), `state.archive.missing_disks`, alert `archive.disk_missing`
+  (ALP-STO-001); T-INST-02 part 4 checks it.
+- Recovery code on the pool (2026-11-25, server side): `alp_storage::pool` add/remove/test of LUKS
+  recovery slots 1 and 2 (key and secret only on stdin), `alp_live::pool` two-step with a state file
+  in the index (`pending N` / `commit N`, finished after a restart); `recovery/create|commit|check`
+  work on the installed system; T-INST-02 part 3 checks it. Not yet: opening the pool with the words
+  after the system disk is lost (needs a "recover" flow on a fresh install).
+- Native setup screens (2026-11-25, `crates/alp-screen/src/setup.rs`, step from `model::setup::step`):
+  password -> archive progress (starts `archive/create-pool`, retry on failure) -> recovery code (password,
+  15 words, three typed back) -> phone (pairing pages) -> Done (`setup/finish`); checked against a mock
+  alpd under Xvfb. The screen now starts on the sign-in page (it used to show the install page first).
+- Code review of installer + pool (2026-11-25, one round): fixed the blocker (confirm token: the
+  disks erased are the ones the Confirm page showed, ALP-INST-401) and items 2, 3, 6-10 (probe errors
+  never mean empty; LUKS header without key slot is formatted again; missing-disk alert follows the
+  degraded mount; pool key made only at creation; recovery refuses both slots used; more initrd
+  drivers; T-BOOT-01 checks the UKI profile and initrd drivers; installed CI group runs T-CORE).
+  Open from the review: (4) a failed install leaves disks greyed (no retry path); (5) stick left in
+  after install: root/state may come from the stick (same partition UUIDs) - needs LoaderDevicePartUUID
+  or a "remove the stick" step; T-INST-01 does not check the dup pool.
+- CI green 2026-11-25 on 246294d: base (run 45665874922) and installed (run 45671094955): T-BOOT-01
+  (safe-graphics profile, initrd drivers), T-BUDGET-01 (UKI 56.7 MiB, was 241 MB), T-INST-01,
+  T-INST-02 (recovery slots, ALP-STO-001 alert). Fixed on the way: blkid -p on an empty partition
+  exits 0 with no TYPE (treated as empty, else the pool was never made).
+- Stick left in after install (review item 5, 2026-11-25): the system disk is the one holding the
+  ESP named by systemd-boot's LoaderDevicePartUUID (alp-hw inspect), so state, index and keys come from
+  the disk that started even when udev reads the identical root from the stick; the home screen then
+  says to remove the stick and restart (ALP-BOOT-002). T-INST-01 part 3 starts with the stick in.
+- Failed install (review item 4): the ESP is labelled `alp-installing` until the last install step;
+  such a disk (installer partitions only, nothing encrypted) is offered again with the strong confirm.
+- CI green 2026-11-25 on 44c49dd (installed run 45704305606, base green on 7583abf): T-INST-01 part 3
+  reproduced the root read from the stick; state still came from the installed disk.
+- Design pass from the UI/UX thread waits on branch claude/project-thread-2tu0xs (fast-forwards here)
+  for the owner's OK.
+- 2026-11-25 late: owner approved the new look (merged); lock screen always shows temperature, disks,
+  phone count (`system.temperature_c`); first setup step on the stick is the place (`setup.place`:
+  choose / installed / done; before the password, nothing secret moves to the new disk); install also
+  under Settings > Advanced (dev option). CI on a6f77d5: base + installed green; the shell job fails
+  only on two merge commits from the design branch (default "Merge branch 'claude/…'" message):
+  squash-merge the PR so main stays clean.
+- Owner (2026-11-25): no interim laptop build; he tests the finished product on old and new laptops.
+- 2026-11-26: reopen an old archive with the 15 recovery words after losing the system disk (owner:
+  in 0.2.8; plan `docs/plans/0.2.8-reopen-archive.md`): installer `--reopen` (never erased), seed
+  `reopen = true`, `state.pool = "reopen"`, `POST archive/reopen-pool` (job `archive.reopen`,
+  ALP-STO-126, wrong words = `recovery.wrong`, nothing changed), slot 0 moved to the new pool key
+  only after the words open a recovery slot; screens from the design thread. One review round:
+  blocker (empty slot 0 after a cut) and 5 items fixed; follow-ups in the plan's Risks.
+  T-INST-02 part 5 passes. Black native screen fixed (cage socket in /run/alp-kiosk; `%U` in a
+  system unit is 0): T-SCREEN-01 passes with a real picture. Also merged: modern look, Settings in
+  categories, lock screen with status in the middle and live network/disk graphs, SSD/HDD/USB
+  disk kinds (installer `kind`/`long_term`), short advice with a "?" bubble.
+- CI green 2026-11-26 (run 45723498838, 5749f66): base + installed; shell job only on the two old
+  merge commits (squash-merge).
+- 2026-11-26: clock security item done (ADR 0024 addendum: no certificate on a clock before the
+  image's date; the CA is never replaced because the clock says it expires; host test
+  `tests/ci/check-live-tls.sh`). AI search licence check: `docs/research/ai-photo-search-licences.md`
+  (faces: InsightFace models need a paid licence, keep off; search: LAION OpenCLIP MIT, later).
+- Later (TASKS T69, T70): user-chosen server name; lock / screen-off timeouts (5 min default).
+- Next: PR with the owner's OK (squash); `/claude-security` scan before release; Immich admin
+  password after a reopen (plan VERIFY).
+
 ## Alpha 0.2.7 (started 2026-11-15, same branch, on top of 0.2.61)
 
 - Owner's choice: one version with (1) the gallery back on a new stick, (2) a new version without erasing

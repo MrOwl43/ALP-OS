@@ -253,11 +253,7 @@ fn partition_is_plain() -> bool {
     // Asked without holding the cache: a slow answer holds only this call.
     // No answer in time counts as encrypted (never skip a password) and is
     // asked again next time.
-    let code = Command::new("timeout")
-        .args(["10", "cryptsetup", "isLuks", &format!("/dev/{name}")])
-        .status()
-        .ok()
-        .and_then(|s| s.code());
+    let code = is_luks_code(&name);
     let plain = code == Some(1);
     if matches!(code, Some(0 | 1)) {
         *PLAIN_CACHE
@@ -265,6 +261,78 @@ fn partition_is_plain() -> bool {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((uuid, plain));
     }
     plain
+}
+
+/// `cryptsetup isLuks` on the index partition `name`, at most 10 s: 0 a
+/// LUKS header, 1 none, anything else (or nothing) no answer.
+fn is_luks_code(name: &str) -> Option<i32> {
+    Command::new("timeout")
+        .args(["10", "cryptsetup", "isLuks", &format!("/dev/{name}")])
+        .status()
+        .ok()
+        .and_then(|s| s.code())
+}
+
+/// Are the archive files to be encrypted? Asked when the installed pool is
+/// made (ADR 0029): `Ok(false)` for `none` and `console`, `Ok(true)` for an
+/// encrypted level. Unlike [`protection`] it never falls back to a level:
+/// when the setting cannot be read or the index partition does not answer
+/// (or disagrees with the setting), it is an error to retry, so a person
+/// who chose no encryption never gets locked files by accident, and one
+/// who chose encryption never gets open ones.
+pub fn files_encrypted() -> Result<bool, String> {
+    let cfg = match fs::read_to_string(config_path()) {
+        Ok(text) => text
+            .parse::<toml::Table>()
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    files_encrypted_from(cfg, encrypting(), || {
+        let (name, _) = index_partition()?;
+        match is_luks_code(&name) {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err("the system disk did not answer in time".into()),
+        }
+    })
+}
+
+/// [`files_encrypted`] without the machine: `cfg` the plain config (`None`:
+/// none yet), `encrypting` Encrypt later running, `is_luks` whether the
+/// index partition holds a LUKS header (asked only when needed).
+pub(crate) fn files_encrypted_from(
+    cfg: Result<Option<toml::Table>, String>,
+    encrypting: bool,
+    is_luks: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    if encrypting {
+        return Err("encryption is being turned on right now".into());
+    }
+    let t = cfg
+        .map_err(|e| format!("the protection setting could not be read ({e})"))?
+        .ok_or("no password has been set yet")?;
+    if t.get("partuuid").and_then(toml::Value::as_str).is_none() {
+        return Err("no password has been set yet".into());
+    }
+    // Encrypted levels keep no `protection` in the plain config (`setup`,
+    // Encrypt later); the unprotected ones always write theirs.
+    let want = match t.get("protection").map(toml::Value::as_str) {
+        None => true,
+        Some(Some("none" | "console")) => false,
+        Some(other) => {
+            return Err(format!(
+                "the protection setting is not one ALP-OS knows ({})",
+                other.unwrap_or("not text")
+            ));
+        }
+    };
+    let luks = is_luks().map_err(|e| format!("the protection could not be checked ({e})"))?;
+    if luks != want {
+        return Err("the protection setting and the system disk disagree".into());
+    }
+    Ok(want)
 }
 
 fn clear_plain_cache() {
@@ -789,11 +857,9 @@ pub(crate) type StickPart = (String, String, String);
 /// The stick (system disk) and its partitions.
 pub(crate) fn stick() -> Result<(String, Vec<StickPart>), String> {
     let r = inspect::inspect(&inspect::Roots::system());
-    let d = r
-        .disks
-        .iter()
-        .find(|d| d.is_system_disk)
-        .ok_or("the ALP-OS stick was not found")?;
+    // The disk ALP-OS runs from, or the installed disk in the setup v3
+    // helper (crate::target, ADR 0034).
+    let d = crate::target::system_disk(&r.disks).ok_or("the ALP-OS stick was not found")?;
     Ok((
         d.id.0.clone(),
         d.partitions
@@ -1212,6 +1278,10 @@ pub fn space_level(size: u64, free: u64, low_percent: u64) -> &'static str {
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
+    // A fresh state (the installed disk's, setup v3) has no live/ yet.
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let tmp = path.with_extension("tmp");
     // 0600: also the console hash and the phone password (review of T35).
     let mut f = fs::OpenOptions::new()
@@ -1303,6 +1373,19 @@ mod tests {
     }
 
     #[test]
+    fn the_config_is_written_into_a_fresh_state_too() {
+        // CI 2026-12-05: on an installed disk's new alp-state there is no
+        // live/ folder yet (setup v3 helper): the index config must still
+        // be written ("No such file or directory" before).
+        let dir = std::env::temp_dir().join(format!("alp-index-wa-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let f = dir.join("live/index.toml");
+        super::write_atomic(&f, "x = 1\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "x = 1\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn crypt_salt_reads_sha512_crypt_lines() {
         assert_eq!(super::crypt_salt("$6$abcDEF12$hashhash"), Some("abcDEF12"));
         assert_eq!(super::crypt_salt("$5$abc$x"), None);
@@ -1311,6 +1394,36 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_pool_follows_the_chosen_level_and_never_guesses() {
+        let cfg = |s: &str| Ok(Some(s.parse::<toml::Table>().unwrap()));
+        let plain = || Ok::<bool, String>(false);
+        let luks = || Ok::<bool, String>(true);
+        let p = "partuuid = \"abc\"\n";
+        // No encryption chosen, the index really is plain: no LUKS.
+        for level in ["none", "console"] {
+            let c = cfg(&format!("{p}protection = \"{level}\"\n"));
+            assert_eq!(files_encrypted_from(c, false, plain), Ok(false));
+        }
+        // An encrypted level (no protection key), LUKS index: encrypted.
+        assert_eq!(files_encrypted_from(cfg(p), false, luks), Ok(true));
+        // Unsure: always an error, never a default.
+        let none = format!("{p}protection = \"none\"\n");
+        assert!(files_encrypted_from(Err("io".into()), false, luks).is_err());
+        assert!(files_encrypted_from(Ok(None), false, luks).is_err());
+        assert!(files_encrypted_from(cfg("protection = \"none\"\n"), false, plain).is_err());
+        assert!(files_encrypted_from(cfg(&none), true, plain).is_err());
+        assert!(files_encrypted_from(cfg(&none), false, || Err("timeout".into())).is_err());
+        assert!(files_encrypted_from(cfg(p), false, || Err("timeout".into())).is_err());
+        assert!(
+            files_encrypted_from(cfg(&format!("{p}protection = \"odd\"\n")), false, luks).is_err()
+        );
+        assert!(files_encrypted_from(cfg(&format!("{p}protection = 1\n")), false, luks).is_err());
+        // The setting and the disk disagree: stop.
+        assert!(files_encrypted_from(cfg(&none), false, luks).is_err());
+        assert!(files_encrypted_from(cfg(p), false, plain).is_err());
+    }
 
     #[test]
     fn password_rules() {

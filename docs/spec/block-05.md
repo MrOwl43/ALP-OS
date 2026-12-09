@@ -1,10 +1,10 @@
-<!-- Generated from docs/spec.md (Version 0.5) by tools/split-spec.py. Do not edit; edit docs/spec.md and rerun the tool. -->
+<!-- Generated from docs/spec.md (Version 0.6) by tools/split-spec.py. Do not edit; edit docs/spec.md and rerun the tool. -->
 
 ### Block 5 — Encryption and key management
 
 **Goal.** Data at rest is unreadable without user-owned keys, and a non-technical user can recover from hardware failure.
 
-**Key hierarchy (all generated on first boot by ****`alp-crypto`****).**
+**Key hierarchy (all generated on first boot by ****`alp-crypto`****; since setup v3, ADR 0034, owner 2026-12-05: on an install they are generated while still running from the USB stick, right after the installer, before the first restart).**
 
 - **Identity key** (Ed25519): the node identity and root of trust for the ledger and device certificates. Reserved so that future user and device identities attach to it.
 - **Pool key** (random 512-bit): unlocks every LUKS container (stored in a LUKS keyslot as a keyfile).

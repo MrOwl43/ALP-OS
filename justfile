@@ -6,6 +6,9 @@ image := out / "alp-os.raw"
 # Immich images in the image build (ADR 0015): `ALP_IMMICH_IMPORT=0 just
 # build-image` builds without them (no download; Immich cannot start).
 export ALP_IMMICH_IMPORT := env_var_or_default("ALP_IMMICH_IMPORT", "1")
+# Which image (image/mkosi.profiles): "live" (frozen at 0.2.7, Chromium kiosk)
+# or "installed" (0.2.8, ADR 0028: native screen and the installer).
+profile := env_var_or_default("ALP_PROFILE", "live")
 
 default:
     @just --list
@@ -20,9 +23,13 @@ check:
     python3 -I tools/split-spec.py --check
     python3 -I tests/ui/check-i18n.py
     tests/contracts/check-install-layout.sh
+    tests/contracts/check-update-version.sh
+    tests/ci/check-refcell-if-let.sh
     tests/e2e/t-e2e-01.sh --self-test
     tests/ci/check-snapshot-epoch.sh image/mkosi.conf
-    ALP_LOCK_SKIP='^(qemu-system-x86|qemu-utils|ovmf|swtpm|socat|ffmpeg|libheif-examples|libheif-plugin-x265)$' tests/ci/check-build-tools.sh tests/ci/build-tools.lock
+    tests/ci/check-network.sh
+    python3 -I tests/lib/mdns-probe.py --self-test
+    ALP_LOCK_SKIP='^(qemu-system-x86(-hwe)?|qemu-utils(-hwe)?|ovmf|swtpm|socat|ffmpeg|libheif-examples|libheif-plugin-x265)$' tests/ci/check-build-tools.sh tests/ci/build-tools.lock
 
 # Build the OS disk image into out/ and write out/SHA256SUMS
 build-image: (_build out)
@@ -40,7 +47,7 @@ _build dir: _stage
     mkdir -p {{dir}}
     # Each output directory has its own package cache, so repro builds start clean.
     # At most one image build at a time on this machine (tests/lib/locks.sh).
-    tests/lib/locks.sh image-build mkosi -C image --image-version="${ALP_IMAGE_VERSION:-$(tools/update-version.sh)}" --output-directory={{dir}} --package-cache-dir={{dir}}/pkgcache -f build
+    tests/lib/locks.sh image-build mkosi -C image --profile={{profile}} --image-version="${ALP_IMAGE_VERSION:-$(tools/update-version.sh)}" --output-directory={{dir}} --package-cache-dir={{dir}}/pkgcache -f build
     # Hash only build artifacts (test results such as budget.json are not artifacts).
     cd {{dir}} && rm -f budget.json && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
 
@@ -49,7 +56,16 @@ _build dir: _stage
 # trixie; the Live UI (ui/live, without the browser-only mock) for alpd.
 _stage:
     CARGO_PROFILE_RELEASE_STRIP=symbols RUSTFLAGS="--remap-path-prefix={{justfile_directory()}}=/alp-os --remap-path-prefix=$HOME/.cargo=/cargo" \
-        tests/lib/locks.sh cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p alpctl -p alp-core
+        tests/lib/locks.sh cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p alpctl -p alp-core -p alp-installer
+    # The installed version's own programs (mkosi.profiles/installed): the
+    # installer (static, like alpctl) and the native screen, built against
+    # the image's own GTK in a pinned container (tools/build-screen.sh).
+    rm -rf target/alp-installed-tree && mkdir -p target/alp-installed-tree
+    if [ "{{profile}}" = installed ]; then \
+        install -D -m 0755 target/x86_64-unknown-linux-musl/release/alp-installer target/alp-installed-tree/usr/bin/alp-installer && \
+        mkdir -p target/alp-installed-tree/usr/lib/alp && cp -r --no-preserve=mode,ownership image/install-layout target/alp-installed-tree/usr/lib/alp/install-layout && \
+        tools/build-screen.sh target/alp-screen && \
+        install -D -m 0755 target/alp-screen/alp-screen target/alp-installed-tree/usr/lib/alp/alp-screen; fi
     rm -rf target/alp-image-tree
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpctl target/alp-image-tree/usr/bin/alpctl
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpd target/alp-image-tree/usr/bin/alpd
@@ -79,8 +95,10 @@ _stage:
 
 # VM scenarios (docs/qa/live-alpha-test-plan.md): T-CORE (boot, verity, budget),
 # T-BOOT-03 tampered root, T-LIVE-01 hardware report and read-only disks,
-# T-LIVE-02 encrypted archive, T-API-01 console API, T-IMMICH-01 phone backup,
-# T-UI-01 kiosk screen, T-UI-02 second start, T-PAIR-01 phone pairing, T-TERM-01 Terminal. ALP_QA_STRICT=1 turns skips into failures.
+# T-LIVE-02 encrypted archive, T-BOOT-05 the "older Macs" boot entry
+# (ADR 0030), T-API-01 console API, T-IMMICH-01 phone backup,
+# T-UI-01 kiosk screen, T-UI-02 second start, T-PAIR-01 phone pairing, T-TERM-01 Terminal,
+# T-NET-01 alparchive.local on the wire (mDNS from the home network only). ALP_QA_STRICT=1 turns skips into failures.
 test-vm: test-vm-base test-vm-ui test-vm-immich test-vm-storage test-vm-update
 
 # The same scenarios in three groups that each fit CI's hour (they run as
@@ -91,6 +109,8 @@ test-vm-base:
     tests/vm/t-live-01.sh {{image}}
     tests/vm/t-live-02.sh {{image}}
     tests/vm/t-wifi-01.sh {{image}}
+    tests/vm/t-boot-05.sh {{image}}
+    tests/vm/t-net-01.sh {{image}}
 
 test-vm-ui:
     tests/vm/t-api-01.sh {{image}}
@@ -114,6 +134,38 @@ test-vm-update:
     tests/vm/t-upd-01.sh {{image}}
     ALP_IMAGE_VERSION=9.9.90 just _build {{out}}/next
     tests/vm/t-upd-02.sh {{image}} {{out}}/next/alp-os.raw 9.9.90
+
+# The installed version (ALP_PROFILE=installed, 0.2.8): T-INST-01 installs
+# onto a virtual disk next to a fake Windows disk that must stay untouched;
+# T-INST-04: no encryption (Btrfs without LUKS, opened again on a new disk);
+# T-BOOT-04: an older laptop's processor (SandyBridge);
+# T-BOOT-05: the same through the "older Macs" boot entry (ADR 0030);
+# T-SCREEN-02: Photos and Terminal three times each never take the screen
+# down, and the text screen brings it back with s and Enter.
+test-vm-installed:
+    tests/vm/t-core.sh {{image}}
+    tests/vm/t-boot-04.sh {{image}}
+    tests/vm/t-boot-05.sh {{image}}
+    tests/vm/t-screen-01.sh {{image}}
+    tests/vm/t-screen-02.sh {{image}}
+    tests/vm/t-inst-01.sh {{image}}
+
+# The rest of the installed version's scenarios on a runner of their own:
+# with T-INST-01/02/04 passing, one group ran past the hour (CI 2026-12-01:
+# 17 min build, 39 min of tests before T-IMMICH-03).
+test-vm-installed-b:
+    tests/vm/t-inst-02.sh {{image}}
+    tests/vm/t-inst-04.sh {{image}}
+    tests/vm/t-immich-03.sh {{image}}
+
+# Setup v3 (ADR 0034) on a third runner (the two above are near the hour):
+# T-INST-05 no password on one disk, a photos disk unplugged between plan
+# and start; T-SCREEN-03 keeping the stick, open folder and encrypted pool;
+# T-INST-06 the preparing helper killed in the middle, then resumed.
+test-vm-installed-c:
+    tests/vm/t-inst-05.sh {{image}}
+    tests/vm/t-screen-03.sh {{image}}
+    tests/vm/t-inst-06.sh {{image}}
 
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.

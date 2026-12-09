@@ -17,17 +17,32 @@ VM; the image has nftables 1.1.3 and uses no newer syntax).
    from the link (needed for IPv6 multicast/mDNS), DHCPv6 from the link.
 6. TCP 443 (nginx) only from RFC 1918 (`10/8`, `172.16/12`, `192.168/16`),
    `fc00::/7` and `fe80::/10`.
-7. mDNS UDP 5353 (224.0.0.251 / ff02::fb, from private / link-local
-   sources): two lines, commented out. The lead uncomments them in the same
-   change that adds avahi-daemon.
+7. mDNS UDP 5353 for `alparchive.local` (avahi-daemon, ADR 0031), from the
+   RFC 1918 ranges only: to the mDNS group 224.0.0.251, or from port 5353
+   to port 5353 on one of this computer's own addresses with IP TTL 255
+   (direct answers from another responder, how avahi notices a second
+   "alparchive"; RFC 6762 section 11: real mDNS answers carry TTL 255). The
+   IPv6 line (ff02::fb) stays commented out: avahi runs IPv4 only.
+   Departures from spec block 9 ("mDNS from the local link"), both
+   narrower: the direct answers above are unicast, not link multicast; and
+   only RFC 1918 sources are answered, so a 169.254/16 (link-local) or other
+   non-RFC 1918 home network (for example 100.64/10) gets no mDNS answer and
+   uses the address.
+8. IGMP membership queries only (`igmp type membership-query`) to 224.0.0.1
+   and 224.0.0.251. RFC 4541 section 2.1.2 asks snooping switches to
+   forward 224.0.0.x traffic such as mDNS on all ports anyway; this is for
+   switches and Wi-Fi access points that do not (for example
+   multicast-to-unicast), which send it only to members that answer
+   queries. IGMP stays on the link.
 
 Forward: drop. Output: accept (alpha).
 
 ## Notes
 
-- Phones reach the server by its IPv4 address (shown on the screen). A home
-  network with only public IPv6 addresses (no ULA) will not reach 443 over
-  IPv6; this is intended.
+- Phones reach the server by its IPv4 address (shown on the screen) or by
+  the name `alparchive.local` (mDNS, ADR 0031). A home network with only
+  public IPv6 addresses (no ULA) will not reach 443 over IPv6; this is
+  intended, and why avahi announces no IPv6 address.
 - `flush ruleset` removes every other table. Rootless Podman (pasta) does not
   use nftables, so nothing is lost; if rootful netavark is ever used, change
   to deleting only `table inet alp`.
@@ -35,6 +50,11 @@ Forward: drop. Output: accept (alpha).
   only if field tests need it.
 
 ## Tests (QA, T-IMMICH-03 / T-SEC-FW-01)
+
+- T-NET-01: mDNS query frames put on the guest's wire from the host: from
+  192.168.77.2 answered, from 100.64.77.2 not (ADR 0031).
+- `tests/ci/check-network.sh`: the mDNS/IGMP rules are exactly the
+  reviewed three.
 
 - From the host: 443 answers; 8411, 2283, 5432, 6379, 22 get no answer.
 - From a public source address (second tap / netns with e.g. 203.0.113.5):

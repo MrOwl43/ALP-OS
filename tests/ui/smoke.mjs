@@ -209,7 +209,7 @@ for (const sc of [1, 1.25, 1.5, 1.75, 2]) {   // without the feature prefs, so t
   await page.evaluate((v) => localStorage.setItem("alp.ui.prefs", JSON.stringify({ scale: v })), sc);
   await page.route("http://127.0.0.1:8412/**", (r) => r.fulfill({ body: FAKE_GALLERY, contentType: "text/html" }));
   await page.reload(); await page.waitForFunction(() => document.body.dataset.view === "home");
-  await page.click("button:has-text('Photos')"); await page.waitForSelector("iframe.galframe"); await page.waitForTimeout(200);
+  await page.click("button:has-text('Photo Gallery')"); await page.waitForSelector("iframe.galframe"); await page.waitForTimeout(200);
   if ((await page.evaluate(() => document.documentElement.dataset.scale)) !== String(sc)) page.errors.push("size step " + sc + " not applied");
   const m = await page.evaluate(() => { const f = document.querySelector("iframe.galframe").getBoundingClientRect(), b = document.querySelector(".top").getBoundingClientRect(), e = document.documentElement;
     return { gap: Math.round(f.top - b.bottom), bottom: Math.round(f.bottom - innerHeight), w: Math.round(f.width - innerWidth), scroll: e.scrollHeight - e.clientHeight }; });
@@ -241,21 +241,21 @@ for (const sc of [1, 1.25, 1.5, 1.75, 2]) {   // without the feature prefs, so t
 // 9. Photos full screen; and the phone-sized layout
 {
   const page = await open("&screen=home");
-  await page.click("button:has-text('Photos')");
+  await page.click("button:has-text('Photo Gallery')");
   await page.waitForSelector("iframe.galframe");
   if (await page.locator("text=Sign in with").count()) page.errors.push("old sign-in line shown");
   await done(page, "photos");
   const p2 = await open("&features=none&screen=home");
-  await p2.click("button:has-text('Photos')");
-  await p2.waitForSelector("text=Photos are coming to this screen");
+  await p2.click("button:has-text('Photo Gallery')");
+  await p2.waitForSelector("text=Photo Gallery is coming to this screen");
   await done(p2, "photos-not-ready");
 }
 // 9b. security review U2: a gallery address on the console's own origin (or not http://127.0.0.1) is never framed
 {
   for (const bad of [new URL(base).origin + "/x", "https://127.0.0.1:8412/", "http://example.com:8412/", "http://127.0.0.1:8413/", "javascript:alert(1)"]) {
     const page = await open("&screen=home&gallery=" + encodeURIComponent(bad));
-    await page.click("button:has-text('Photos')");
-    await page.waitForSelector("text=Photos are coming to this screen");
+    await page.click("button:has-text('Photo Gallery')");
+    await page.waitForSelector("text=Photo Gallery is coming to this screen");
     if (await page.locator("iframe").count()) page.errors.push("framed a bad gallery address: " + bad);
     await done(page, "photos-bad-url-" + bad.replace(/\W+/g, "-").slice(0, 30));
   }
