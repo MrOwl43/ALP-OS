@@ -102,6 +102,10 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Commit messages name no tool, session or co-author
+        # Owner, 2026-12-10: a failure here is shown but does not stop the
+        # shell checks after it (21 pushed commits of 0.2.88 fail it). The
+        # Fast-forward main workflow still runs it and still blocks.
+        continue-on-error: true
         run: tests/ci/check-commit-messages.sh
       # Pinned: the runner's preinstalled shellcheck differs from the dev VM's,
       # and versions report different warning codes.
