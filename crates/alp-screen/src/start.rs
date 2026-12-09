@@ -200,7 +200,7 @@ pub fn zone_name(z: Option<&str>) -> String {
     z.map_or_else(|| "UTC".to_string(), |z| z.replace('_', " "))
 }
 
-/// The city of a time zone: "Europe/Lisbon" is "Lisbon",
+/// The city of a time zone: "Europe/Paris" is "Paris",
 /// "America/Argentina/Buenos_Aires" is "Buenos Aires"; none is "UTC".
 pub fn zone_city(z: Option<&str>) -> String {
     z.and_then(|z| z.rsplit('/').next())
@@ -332,15 +332,15 @@ mod tests {
 
     #[test]
     fn zones_from_tzdata_and_search() {
-        let tab = "# comment\nPT\t+3843-00908\tEurope/Lisbon\nUS\t+404251-0740023\tAmerica/New_York\tEastern\nXX\t+0\tEurope/Lisbon\n";
-        assert_eq!(zones(tab), ["America/New_York", "Europe/Lisbon"]);
+        let tab = "# comment\nFR\t+4852+00220\tEurope/Paris\nUS\t+404251-0740023\tAmerica/New_York\tEastern\nXX\t+0\tEurope/Paris\n";
+        assert_eq!(zones(tab), ["America/New_York", "Europe/Paris"]);
         assert!(zone_matches("America/New_York", "UTC-5", "new york"));
         assert!(zone_matches("Asia/Tokyo", "UTC+9", "utc+9"));
         assert!(!zone_matches("Asia/Tokyo", "UTC+9", "paris"));
         assert_eq!(zone_name(None), "UTC");
         assert_eq!(zone_name(Some("America/New_York")), "America/New York");
         assert_eq!(zone_city(None), "UTC");
-        assert_eq!(zone_city(Some("Europe/Lisbon")), "Lisbon");
+        assert_eq!(zone_city(Some("Europe/Paris")), "Paris");
         assert_eq!(
             zone_city(Some("America/Argentina/Buenos_Aires")),
             "Buenos Aires"

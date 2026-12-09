@@ -86,6 +86,7 @@ facts() {
         "mem=$(cat "$cg/memory.current" 2>/dev/null) max=$(cat "$cg/memory.max" 2>/dev/null)" \
         "oom=$(awk '$1 == "oom_kill" {print $2}' "$cg/memory.events" 2>/dev/null)"
 }
+say "BOOT $(facts)"
 # The photo service is ready (up to 20 minutes on a small VM).
 ready=no
 for _ in $(seq 240); do
@@ -99,6 +100,8 @@ say "GALLERY-READY $ready"
 fin=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "Cookie: $(cat /run/qa-cookie)" -H 'Origin: http://127.0.0.1:8411' \
     -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8411/api/v1/live/setup/finish)
 say "SETUP-FINISH $fin $(curl -s -m 10 -H "Cookie: $(cat /run/qa-cookie)" http://127.0.0.1:8411/api/v1/live/state | grep -o '"finished":[a-z]*' | head -n 1)"
+sleep 10
+say "PRE $(facts)"
 # Test only: the screen takes presses from a file (main.rs test_press).
 mkdir -p /run/systemd/system/alp-screen.service.d
 printf '[Service]\nEnvironment=ALP_SCREEN_TEST_PRESS=/run/alp-kiosk/press\n' >/run/systemd/system/alp-screen.service.d/50-t-screen-02.conf
@@ -106,6 +109,7 @@ systemctl daemon-reload
 systemctl restart alp-screen.service
 sleep 20
 say "START $(facts)"
+say "SESSIONS $(loginctl list-sessions --no-legend 2>/dev/null | tr '\n' ';') procs=$(pgrep -u alp-kiosk -l 2>/dev/null | tr '\n' ' ')"
 p=$(screen_pid)
 say "SCREEN-PROC pid=${p:-none} hook-env=$( [ -n "$p" ] && tr '\0' '\n' <"/proc/$p/environ" | grep -c '^ALP_SCREEN_TEST_PRESS=') cgroup=$( [ -n "$p" ] && cut -d: -f3 "/proc/$p/cgroup")"
 press "signin $pw" 15
@@ -131,7 +135,14 @@ uid=$(id -u alp-kiosk)
     journalctl -b _UID="$uid" -o cat --no-pager | grep -E 'alp-screen|web process|bwrap|dbus-proxy'
     journalctl -b _UID="$uid" -p warning -o cat --no-pager
 } | grep -v 'test press done' | tail -n 40 | sed 's/^/SCR2 LOG /'
-journalctl -b -u alp-screen.service -o cat --no-pager | grep 'alp-screen-limits' | tail -n 3 | sed 's/^/SCR2 LIMITS /'
+journalctl -b -u alp-screen.service -o cat --no-pager | grep -E 'alp-screen-(limits|cleanup)' | tail -n 6 | sed 's/^/SCR2 LIMITS /'
+# Why the screen stopped or started again, when it did (a restart before
+# the presses failed CI run 46684613746 with no line saying why).
+journalctl -b -u alp-screen.service -o short-monotonic --no-pager \
+    | grep -E 'Main process exited|Failed at step|Failed to|Failed with|Scheduled restart|Started|Stopping|Stopped|code=|status=' \
+    | tail -n 20 | sed 's/^/SCR2 UNIT /'
+journalctl -b _UID="$uid" -o short-monotonic --no-pager | grep -E 'panicked|SIGSEGV|SIGABRT|core dumped|Gtk-CRITICAL|Gdk-CRITICAL|GLib-CRITICAL|cage' \
+    | tail -n 15 | sed 's/^/SCR2 CRASH /'
 say "SESSION-BUS-IN-SCREEN $( [ -n "$(screen_pid)" ] && tr '\0' '\n' <"/proc/$(screen_pid)/environ" | grep -c '^DBUS_SESSION_BUS_ADDRESS=')"
 say "STOPPED-BY-ITSELF $(journalctl -b _UID="$uid" -o cat --no-pager | grep -c 'stopped by itself')"
 # 4. The screen gives up: the text screen takes over and offers it back.
@@ -194,16 +205,22 @@ if grep -q '^SCR2 PRESS-NOT-TAKEN' <<<"$out"; then echo "FAIL: the screen did no
 expect "signed in on the screen" '^SCR2 SCREEN-STATUS press=status page=home open=true setup=false gallery-url=true'
 start=$(grep -m1 '^SCR2 START ' <<<"$out" | tr -d '\r' || true)
 pid=$(grep -o 'pid=[0-9]*' <<<"$start" | head -1 | cut -d= -f2)
+# Restarts counted from the test's own restart of the unit (with the
+# drop-in): a start that needed systemd's retry while the previous session
+# let go of the seat (CI 2026-12-05: two, before any press) is not a crash
+# during Photos or Terminal. From START on, the count must not move.
+base=$(grep -o 'restarts=[0-9]*' <<<"$start" | head -1 | cut -d= -f2)
+base=${base:-0}
 expect "the screen runs with the test drop-in" '^SCR2 START active=active pid=[1-9]'
 for i in 1 2 3; do
     expect "Photos $i: one gallery window, talking to the gallery" "^SCR2 PHOTOS $i windows=1 gallery-conns=[1-9]"
     expect "Photos $i: the main screen is the same process (pid $pid), never restarted, alpd answers" \
-        "^SCR2 PHOTOS $i .*active=active pid=$pid restarts=0 api=200"
-    expect "Photos $i, then Home: no web window left" "^SCR2 PHOTOS-HOME $i windows=0 active=active pid=$pid restarts=0"
+        "^SCR2 PHOTOS $i .*active=active pid=$pid restarts=$base api=200"
+    expect "Photos $i, then Home: no web window left" "^SCR2 PHOTOS-HOME $i windows=0 active=active pid=$pid restarts=$base"
     expect "Terminal $i: one terminal window, talking to the terminal" "^SCR2 TERM $i windows=1 term-conns=[1-9]"
     expect "Terminal $i: the main screen is the same process, never restarted" \
-        "^SCR2 TERM $i .*active=active pid=$pid restarts=0 api=200"
-    expect "Terminal $i, then Home: no web window left" "^SCR2 TERM-HOME $i windows=0 active=active pid=$pid restarts=0"
+        "^SCR2 TERM $i .*active=active pid=$pid restarts=$base api=200"
+    expect "Terminal $i, then Home: no web window left" "^SCR2 TERM-HOME $i windows=0 active=active pid=$pid restarts=$base"
 done
 # Memory: the ceiling is on the session scope the screen really runs in
 # (alp-screen-limits, 1536M) and nothing was killed for memory.
@@ -219,7 +236,7 @@ expect "the text screen offers the normal screen back (s and Enter)" '^SCR2 HINT
 expect "s and Enter brought the graphical screen back" 'SCR2 BACK screen=active text=(inactive|failed)'
 (( status == 0 )) || fail=1
 if (( fail )); then
-    grep -E 'SCR2 LOG|SCR2 LIMITS|SCREEN-|Last console' <<<"$out" | tr -d '\r' | tail -n 40 || true
+    grep -E 'SCR2 (BOOT|PRE|LOG|LIMITS|UNIT|CRASH)|SCREEN-|Last console' <<<"$out" | tr -d '\r' | tail -n 80 || true
     echo "FAIL: T-SCREEN-02" >&2
     exit 1
 fi

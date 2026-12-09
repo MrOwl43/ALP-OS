@@ -533,7 +533,7 @@ pub fn partitions() -> Vec<Part> {
     }
     // One rule for every caller (ADR 0022): only a USB disk that is not
     // the stick is external; virtual devices are never listed.
-    for (d, class) in crate::disks::classes(&r.disks) {
+    for (d, class) in crate::disks::classes_in(&r) {
         if class == crate::disks::Class::Stick {
             continue;
         }
@@ -673,9 +673,9 @@ fn dev_of(path: &str) -> Option<String> {
 /// its kernel name.
 fn state_partition() -> Result<String, String> {
     let r = inspect::inspect(&inspect::Roots::system());
-    r.disks
-        .iter()
-        .filter(|d| d.is_system_disk)
+    // The installed disk in the setup v3 helper (crate::target, ADR 0034).
+    crate::target::system_disk(&r.disks)
+        .into_iter()
         .flat_map(|d| &d.partitions)
         .find(|p| p.label == STATE_LABEL && !p.name.is_empty())
         .map(|p| p.name.clone())
@@ -3576,6 +3576,20 @@ mod tests {
             allowed_on("sdc sdc-4", "sdc", "sdc-4").as_deref(),
             Some("sdc")
         );
+        // The id now matches, but the allowance names another disk.
+        assert_eq!(allowed_on("sdb1 sdb-17", "sdc", "sdb-17"), None);
+        // Kernel names are lower case only.
+        assert_eq!(parse_allowance("SDB1 sdb-17"), None);
+        assert_eq!(parse_allowance("sdb1 SDB-17"), None);
+    }
+
+    #[test]
+    fn disk_ids_are_a_kernel_name_and_a_sequence_number() {
+        assert_eq!(disk_of_id("sdb-17"), Some("sdb"));
+        assert_eq!(disk_of_id("nvme0n1-3"), Some("nvme0n1"));
+        assert_eq!(disk_of_id("-17"), None);
+        assert_eq!(disk_of_id("sdb-"), None);
+        assert_eq!(disk_of_id("sdb-1a"), None);
     }
 
     #[test]
@@ -4191,6 +4205,17 @@ mod tests {
     }
 
     #[test]
+    fn ext4_prepare_uses_linux_partition_types() {
+        let (args, script) = sfdisk_plan_for("/dev/sdb", MBR_MAX, true);
+        assert_eq!(args[6], "dos");
+        assert_eq!(script, "type=83\n");
+        let (args, script) = sfdisk_plan_for("/dev/sdb", MBR_MAX + 1, true);
+        assert_eq!(args[6], "gpt");
+        assert_eq!(script, "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n");
+        assert_eq!(args[..6], sfdisk_plan("/dev/sdb", MBR_MAX + 1).0[..6]);
+    }
+
+    #[test]
     fn reset_deletes_only_our_own_files() {
         let root = tmp("reset");
         let _ = fs::remove_dir_all(&root);
@@ -4311,5 +4336,34 @@ mod tests {
         assert_eq!(installed_backup_disk("ntfs", false), FormatExfat);
         assert_eq!(installed_backup_disk("", true), FormatExfat);
         assert_eq!(installed_backup_disk("vfat", true), FormatExfat);
+    }
+
+    #[test]
+    fn refusal_without_a_probe_by_type_and_format() {
+        // An exFAT USB disk once did not show up: (type, format, refusal code).
+        const BASIC: &str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+        let mut rows = vec![
+            (BASIC, "exfat", None),
+            ("0x7", "exfat", None),
+            (BASIC, "ext4", None),
+            (BASIC, "ntfs", None),
+            (BASIC, "vfat", Some(CODE_FAT32)),
+            (BASIC, "BitLocker", Some(CODE_BITLOCKER)),
+        ];
+        let system = [
+            "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", // EFI System
+            "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", // Microsoft reserved
+            "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", // Windows recovery
+        ];
+        assert_eq!(system, SPECIAL_TYPES);
+        for ty in system {
+            rows.push((ty, "vfat", Some(CODE_OS)));
+            rows.push((ty, "exfat", Some(CODE_OS)));
+        }
+        for (ty, fs, code) in rows {
+            let mut p = part(fs);
+            p.type_uuid = ty.into();
+            assert_eq!(refusal(&p, None).map(|r| r.code), code, "{ty} {fs}");
+        }
     }
 }

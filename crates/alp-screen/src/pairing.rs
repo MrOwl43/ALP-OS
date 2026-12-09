@@ -263,7 +263,8 @@ impl PairUi {
         self.stop_tick();
         *self.cells.borrow_mut() = None;
         self.qr.queue_draw();
-        self.left.set_label("");
+        // Never a blank square with no word (0.2.87 report: no QR shown).
+        self.left.set_label(&self.texts.t("pair.qr.making"));
         self.qr_note.set_label("");
         self.again.set_visible(false);
         self.stack.set_visible_child_name("pair-qr");
@@ -304,7 +305,14 @@ impl PairUi {
         match m {
             PairMsg::Opened(Ok(w)) => {
                 let uri = w["uri"].as_str().unwrap_or_default();
-                *self.cells.borrow_mut() = pairing::qr(uri);
+                let cells = pairing::qr(uri);
+                if cells.is_none() {
+                    self.left.set_label("");
+                    self.qr_note.set_label(&self.texts.t("pair.qr.none"));
+                    self.again.set_visible(true);
+                    return;
+                }
+                *self.cells.borrow_mut() = cells;
                 self.qr.queue_draw();
                 self.secs.set(w["expires_in"].as_u64().unwrap_or(300));
                 self.show_left();
@@ -326,6 +334,7 @@ impl PairUi {
                 *self.tick.borrow_mut() = Some(id);
             }
             PairMsg::Opened(Err(e)) => {
+                self.left.set_label("");
                 self.qr_note.set_label(&self.err(e));
                 self.again.set_visible(true);
             }

@@ -84,11 +84,27 @@ pub fn classes(disks: &[DiskInfo]) -> Vec<(&DiskInfo, Class)> {
         .collect()
 }
 
+/// [`classes`] for a whole report: the disk behind the root filesystem is
+/// the stick too, even when the computer started from another disk (the
+/// start stick still in after an install: both carry the same root
+/// partitions and root may come from the stick). It is in use, so it must
+/// never be ejected or formatted (0.2.87 field report: the screen offered
+/// both for the system's own stick).
+pub fn classes_in(r: &alp_hw::inspect::HwReport) -> Vec<(&DiskInfo, Class)> {
+    let mut v = classes(&r.disks);
+    for (d, c) in &mut v {
+        if r.root_disk.as_deref() == Some(d.id.0.as_str()) {
+            *c = Class::Stick;
+        }
+    }
+    v
+}
+
 /// Is the disk with kernel name `disk` External right now? Looked up again
 /// from the system each time (the screen's word is never trusted).
 pub fn is_external(disk: &str) -> bool {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-    classes(&r.disks)
+    classes_in(&r)
         .iter()
         .any(|(d, c)| d.id.0 == disk && *c == Class::External)
 }
@@ -257,7 +273,7 @@ pub fn list_json() -> Value {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
     let parts = archive::partitions();
     let backup_part = archive::record().map(|r| r.partuuid);
-    let disks: Vec<Value> = classes(&r.disks)
+    let disks: Vec<Value> = classes_in(&r)
         .into_iter()
         .map(|(d, class)| {
             let name = d.id.0.as_str();
@@ -531,6 +547,46 @@ mod tests {
     }
 
     #[test]
+    fn the_disk_behind_root_is_the_stick_too() {
+        use DiskTransport::*;
+        // Installed to the NVMe disk, started from it, the start stick still
+        // in and root read from the stick (0.2.87 field report).
+        let r = alp_hw::inspect::HwReport {
+            machine: String::new(),
+            cpu: alp_hw::inspect::Cpu {
+                model: String::new(),
+                threads: 1,
+                is_64bit: true,
+            },
+            ram_bytes: 0,
+            uefi: true,
+            secure_boot: None,
+            tpm_version: None,
+            disks: vec![
+                disk("nvme0n1", Nvme, true),
+                disk("sda", Usb, false),
+                disk("sdb", Usb, false),
+            ],
+            root_elsewhere: true,
+            root_disk: Some("sda".into()),
+            nics: vec![],
+            gpus: vec![],
+        };
+        let got: Vec<(&str, Class)> = classes_in(&r)
+            .into_iter()
+            .map(|(d, c)| (d.id.0.as_str(), c))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("nvme0n1", Class::Stick),
+                ("sda", Class::Stick),
+                ("sdb", Class::External),
+            ]
+        );
+    }
+
+    #[test]
     fn without_the_stick_nothing_is_external() {
         let ds = vec![disk("sda", DiskTransport::Usb, false)];
         assert_eq!(classes(&ds)[0].1, Class::Internal);
@@ -674,5 +730,108 @@ mod tests {
         assert_eq!(health_level(Some("wear"), true), Some("action"));
         assert_eq!(health_level(Some("failing"), false), Some("now"));
         assert_eq!(health_level(Some("failing"), true), Some("critical"));
+    }
+
+    #[test]
+    fn classes_in_edge_cases() {
+        use DiskTransport::*;
+
+        // Build a report from given disks and an optional root disk
+        let report = |disks: Vec<DiskInfo>, root_disk: Option<&str>| -> alp_hw::inspect::HwReport {
+            alp_hw::inspect::HwReport {
+                machine: String::new(),
+                cpu: alp_hw::inspect::Cpu {
+                    model: String::new(),
+                    threads: 1,
+                    is_64bit: true,
+                },
+                ram_bytes: 0,
+                uefi: true,
+                secure_boot: None,
+                tpm_version: None,
+                disks,
+                root_elsewhere: true,
+                root_disk: root_disk.map(str::to_string),
+                nics: vec![],
+                gpus: vec![],
+            }
+        };
+
+        // Convert the output of `classes_in` into a vector of (&str, Class)
+        fn as_vec(r: &alp_hw::inspect::HwReport) -> Vec<(&str, Class)> {
+            classes_in(r)
+                .into_iter()
+                .map(|(d, c)| (d.id.0.as_str(), c))
+                .collect()
+        }
+
+        // Common disk list used in the first three cases
+        let disks = vec![
+            disk("nvme0n1", Nvme, true),
+            disk("sda", Usb, false),
+            disk("sdb", Usb, false),
+        ];
+
+        // Case 1: no root disk specified
+        let r1 = report(disks.clone(), None);
+        let got1 = as_vec(&r1);
+        assert_eq!(
+            got1,
+            vec![
+                ("nvme0n1", Class::Stick),
+                ("sda", Class::External),
+                ("sdb", Class::External)
+            ]
+        );
+
+        // Case 2: root disk is the system disk itself
+        let r2 = report(disks.clone(), Some("nvme0n1"));
+        assert_eq!(as_vec(&r2), got1);
+
+        // Case 3: root disk not present in the list
+        let r3 = report(disks, Some("sdz"));
+        assert_eq!(as_vec(&r3), got1);
+
+        // Case 4: no system disk, root disk is one of the USB disks
+        let disks_no_stick = vec![
+            disk("nvme0n1", Nvme, false),
+            disk("sda", Usb, false),
+            disk("sdb", Usb, false),
+        ];
+        let r4 = report(disks_no_stick, Some("sda"));
+        assert_eq!(
+            as_vec(&r4),
+            vec![
+                ("nvme0n1", Class::Internal),
+                ("sda", Class::Stick),
+                ("sdb", Class::Internal)
+            ]
+        );
+    }
+
+    #[test]
+    fn lock_reason_full_table() {
+        let classes = [Class::Stick, Class::External, Class::Internal];
+        for &class in &classes {
+            for i in 0..8 {
+                let backup = i & 1 != 0;
+                let write_protected = i & 2 != 0;
+                let open = i & 4 != 0;
+                let expected = match class {
+                    Class::Stick => Some("stick"),
+                    Class::Internal => Some("internal_live"),
+                    Class::External if backup => Some("backup"),
+                    Class::External if write_protected => Some("write_protected"),
+                    Class::External if open => Some("open"),
+                    Class::External => None,
+                };
+                let actual = lock_reason(class, backup, write_protected, open);
+                assert_eq!(
+                    actual, expected,
+                    "class={:?}, backup={}, write_protected={}, open={}",
+                    class, backup, write_protected, open
+                );
+            }
+        }
     }
 }

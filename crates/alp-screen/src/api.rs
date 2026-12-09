@@ -375,4 +375,113 @@ mod tests {
             "api.unreachable"
         );
     }
+
+    #[test]
+    fn sweep_api_untested() {
+        // percent_encode: empty string
+        let empty = percent_encode("");
+        assert_eq!(empty, "", "percent_encode on empty string");
+
+        // percent_encode: non‑ASCII character
+        let non_ascii = percent_encode("é");
+        assert_eq!(non_ascii, "%C3%A9", "percent_encode on non‑ASCII");
+
+        // request: POST with body but no cookie
+        let body_val = serde_json::json!({"a": 1});
+        let body_text = body_val.to_string(); // {"a":1}
+        let body_len = body_text.len(); // 7
+        let post_no_cookie = request("POST", "test", Some(&body_val), None);
+        let expected_post_no_cookie = format!(
+            "POST /api/v1/test HTTP/1.1\r\nHost: 127.0.0.1:8411\r\nConnection: close\r\nOrigin: http://127.0.0.1:8411\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body_len, body_text
+        );
+        assert_eq!(
+            post_no_cookie, expected_post_no_cookie,
+            "POST request without cookie"
+        );
+
+        // request: GET with cookie
+        let get_with_cookie = request("GET", "foo", None, Some("xyz"));
+        let expected_get_with_cookie = "GET /api/v1/foo HTTP/1.1\r\nHost: 127.0.0.1:8411\r\nConnection: close\r\nCookie: alp_console=xyz\r\n\r\n";
+        assert_eq!(
+            get_with_cookie, expected_get_with_cookie,
+            "GET request with cookie"
+        );
+
+        // request: GET without cookie
+        let get_no_cookie = request("GET", "bar", None, None);
+        let expected_get_no_cookie =
+            "GET /api/v1/bar HTTP/1.1\r\nHost: 127.0.0.1:8411\r\nConnection: close\r\n\r\n";
+        assert_eq!(
+            get_no_cookie, expected_get_no_cookie,
+            "GET request without cookie"
+        );
+
+        // parse: empty input
+        assert!(parse(b"").is_none(), "parse empty input");
+
+        // parse: header with no body and Content-Length: 0
+        let raw_no_body = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        let Answer {
+            status,
+            session,
+            body,
+        } = parse(raw_no_body).expect("parse non‑empty");
+        assert_eq!(status, 200, "parse status");
+        assert!(session.is_none(), "parse session none");
+        assert!(body.is_null(), "parse body null");
+
+        // parse: header with body but no Content-Length
+        let raw_body = b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}";
+        let Answer {
+            status,
+            session,
+            body,
+        } = parse(raw_body).expect("parse body");
+        assert_eq!(status, 200, "parse body status");
+        assert!(session.is_none(), "parse body session");
+        assert_eq!(body["ok"].as_bool(), Some(true), "parse body content");
+
+        // parse: header with Set-Cookie
+        let raw_session =
+            b"HTTP/1.1 200 OK\r\nSet-Cookie: alp_console=abc123; Path=/; HttpOnly\r\n\r\n{}";
+        let Answer {
+            status,
+            session,
+            body,
+        } = parse(raw_session).expect("parse session");
+        assert_eq!(status, 200, "parse session status");
+        assert_eq!(session, Some("abc123".to_string()), "parse session cookie");
+        assert!(
+            body.as_object().map(|o| o.is_empty()).unwrap_or(false),
+            "parse session body empty"
+        );
+
+        // parse: header with Content-Length but body shorter than length
+        let raw_clen = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{\"a\":1}";
+        assert!(parse(raw_clen).is_none(), "parse content‑length truncation");
+
+        // parse: header with Content-Length 0 but body present
+        let raw_clen_zero = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n{\"a\":1}";
+        let Answer {
+            status,
+            session,
+            body,
+        } = parse(raw_clen_zero).expect("parse clen zero");
+        assert_eq!(status, 200, "parse clen zero status");
+        assert!(session.is_none(), "parse clen zero session");
+        assert!(body.is_null(), "parse clen zero body");
+
+        // parse: malformed header (no double CRLF)
+        assert!(
+            parse(b"HTTP/1.1 200 OK\r\nContent-Type: application/json").is_none(),
+            "parse malformed header"
+        );
+
+        // parse: status line missing code
+        assert!(
+            parse(b"HTTP/1.1 OK\r\n\r\n").is_none(),
+            "parse missing status code"
+        );
+    }
 }

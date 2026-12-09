@@ -31,6 +31,9 @@ pub struct PhonesUi {
     relay: adw::EntryRow,
     /// Opens the pairing pages (wired in main.rs).
     pub connect_phone: gtk4::Button,
+    /// "What a phone needs": says why "Add a phone" waits without an
+    /// open archive.
+    add: adw::ActionRow,
     last: RefCell<Option<(Phones, Option<String>)>>,
     /// The switch is being set from the state, not by the person.
     quiet: Cell<bool>,
@@ -111,6 +114,7 @@ impl PhonesUi {
             remote,
             relay,
             connect_phone,
+            add: add.clone(),
             last: RefCell::new(None),
             quiet: Cell::new(false),
         });
@@ -150,6 +154,22 @@ impl PhonesUi {
 
     /// Reads the state (rebuilds the list only when it changed).
     pub fn update(self: &Rc<Self>, w: &Value) {
+        // No pairing code before the archive is open: nothing would
+        // answer the phone (laptop report 0.2.88; alpd refuses too).
+        let can = alp_screen::model::setup::phones_can_connect(w);
+        if self.connect_phone.is_sensitive() != can {
+            self.connect_phone.set_sensitive(can);
+            let sub = if can {
+                crate::setup::app_note(&self.ctx.texts)
+            } else {
+                crate::setup::text(
+                    &self.ctx.texts,
+                    "set.addphone.noarchive",
+                    "Set up the disk for your photos first (Settings > Disk). Phones can connect once your archive is open.",
+                )
+            };
+            self.add.set_subtitle(&glib::markup_escape_text(&sub));
+        }
         let p = Phones::from_state(w);
         let zone = dialogs::zone_of(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), zone.clone())) {

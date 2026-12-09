@@ -305,6 +305,9 @@ pub mod install {
         pub confirm_token: String,
         /// Old archive disks opened again with the recovery words (kept).
         pub reopen: Vec<String>,
+        /// The photos disks are chosen after the restart (`archive`
+        /// `choose`, ADR 0032): no pool yet, so no space or protection.
+        pub archive_later: bool,
     }
 
     /// `POST install/plan`.
@@ -331,6 +334,7 @@ pub mod install {
             protection: s(&w["pool"]["protection"]),
             confirm_token: s(&w["confirm_token"]),
             reopen: lines(&w["reopen"]),
+            archive_later: w["archive"].as_str() == Some("choose"),
         }
     }
 
@@ -413,8 +417,99 @@ pub mod setup {
             /// on erased disks is offered too.
             locked: bool,
         },
+        /// Installed system, password set, the photos disks not chosen yet
+        /// (`pool` `choose`, ADR 0032): the install pages in their
+        /// first-start form (a screen restart after the password, or the
+        /// disks could not be prepared).
+        Disks,
         Recovery,
         Phone,
+        /// Setup v3 (ADR 0034): installed from this stick, the archive on
+        /// the installed disks is being prepared still from the stick
+        /// (`setup.place` `preparing`).
+        Preparing(Prep),
+    }
+
+    /// Where installing and preparing are (`install.job`, `install.target`).
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Prep {
+        /// The installer runs.
+        Installing { percent: u8, message: String },
+        /// Installed; `install/prepare` is not sent yet.
+        Start,
+        /// The archive is being prepared (alpd's progress line).
+        Running(String),
+        /// Preparing stopped (alpd's words and code).
+        Failed(String),
+        /// Encrypting: the 15 words wait to be written down.
+        Words,
+        /// Done; `install/finish` closes everything.
+        Ready,
+    }
+
+    /// The password answer on this screen (setup v3).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PwChoice {
+        /// Not answered yet.
+        Unset,
+        /// Typed and checked (held in memory, not sent).
+        Set,
+        /// "Continue without a password", confirmed with the slide.
+        NoPassword,
+    }
+
+    /// Encryption needs a system password (owner 2026-12-05).
+    pub fn can_encrypt(pw: PwChoice) -> bool {
+        pw == PwChoice::Set
+    }
+
+    /// The whole disk on the stick (a pool, also a mirror of two) is always
+    /// encrypted (ADR 0029), so it needs a system password.
+    pub fn whole_disk_allowed(pw: PwChoice) -> bool {
+        can_encrypt(pw)
+    }
+
+    /// The encrypt answer after the password answer changed: "encrypt" is
+    /// cleared when there is no password any more (the only answer an
+    /// earlier change can make impossible); every other answer stays.
+    pub fn encrypt_after(pw: PwChoice, encrypt: Option<bool>) -> Option<bool> {
+        match encrypt {
+            Some(true) if !can_encrypt(pw) => None,
+            e => e,
+        }
+    }
+
+    /// Coming back to the password page shows "System password already
+    /// set" (or no password chosen) with a Change button, never empty
+    /// fields.
+    pub fn password_set(pw: PwChoice) -> bool {
+        pw != PwChoice::Unset
+    }
+
+    /// [`Prep`] from alpd's state.
+    pub fn prep_of(w: &Value) -> Prep {
+        let job = &w["install"]["job"];
+        if job["running"].as_bool() == Some(true) {
+            return Prep::Installing {
+                percent: job["percent"].as_u64().unwrap_or(0).min(100) as u8,
+                message: job["message"].as_str().unwrap_or_default().to_string(),
+            };
+        }
+        let t = &w["install"]["target"];
+        match t["state"].as_str() {
+            Some("running") => Prep::Running(t["message"].as_str().unwrap_or_default().to_string()),
+            Some("failed") => {
+                let e = &t["error"];
+                Prep::Failed(format!(
+                    "{} ({})",
+                    e["message"].as_str().unwrap_or_default(),
+                    e["code"].as_str().unwrap_or_default()
+                ))
+            }
+            Some("words") => Prep::Words,
+            Some("ready" | "done") => Prep::Ready,
+            _ => Prep::Start,
+        }
     }
 
     /// The archive's files are locked (owner 2026-11-29): only then is
@@ -444,6 +539,7 @@ pub mod setup {
         match w["setup"]["place"].as_str() {
             Some("choose") if !kept_stick => return Some(Step::Place),
             Some("installed") => return Some(Step::Installed),
+            Some("preparing") => return Some(Step::Preparing(prep_of(w))),
             _ => {}
         }
         if w["lock"]["state"].as_str() == Some("setup") {
@@ -484,6 +580,10 @@ pub mod setup {
                     )
                 }),
             });
+        }
+        // The installed system still waits for its photos disks.
+        if w["pool"].as_str() == Some("choose") {
+            return Some(Step::Disks);
         }
         let skipped = |name: &str| {
             w["setup"]["skipped"]
@@ -554,7 +654,79 @@ pub mod setup {
         {
             return Some(Step::Recovery);
         }
+        // Phones connect to the photo service, which starts only once the
+        // archive is open (laptop report 0.2.88: after "Later" the phone
+        // step showed a code no phone could use). No archive yet: setup
+        // waits on the home screen, and comes back to the phone step once
+        // an archive is made from Settings.
+        if !phones_can_connect(w) {
+            return None;
+        }
         Some(Step::Phone)
+    }
+
+    /// The archive is open, so the photo service a phone talks to runs
+    /// (alpd refuses `pair/open` otherwise, `pair.no_archive`).
+    pub fn phones_can_connect(w: &Value) -> bool {
+        w["archive"]["state"].as_str() == Some("open")
+    }
+
+    /// The page the password step shows (owner's 0.2.87 order: password,
+    /// then the photos' disk on the stick, then encrypt or keep open; the
+    /// password is sent last). alpd says `Password` until it is saved, so
+    /// this comes from what was answered on the screen, never from a
+    /// state read alone (laptop report 0.2.88: an empty password form came
+    /// back while the password was being saved, then setup moved on by
+    /// itself).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PwPage {
+        /// Type the password (twice).
+        Password,
+        /// Where the photos are kept (the Where page, before-password form).
+        Where,
+        /// Encrypt the photos, or keep them open.
+        Protect,
+        /// The password is being saved, or its disk answer applied: a
+        /// "please wait" line, no form.
+        Saving,
+    }
+
+    /// What the screen holds for [`password_page`].
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct PwAnswers {
+        /// The password was typed and checked, not sent yet.
+        pub held: bool,
+        /// `password/setup` is out, or it was accepted and the disk answer
+        /// is still being applied.
+        pub saving: bool,
+        /// The disk question is part of this setup (running from the stick).
+        pub place: bool,
+        /// The disk question was answered (a disk, the whole disk, or Later).
+        pub chosen: bool,
+        /// Encrypt or keep open was answered.
+        pub encrypt: bool,
+    }
+
+    pub fn password_page(a: PwAnswers) -> PwPage {
+        if a.saving {
+            PwPage::Saving
+        } else if !a.held {
+            PwPage::Password
+        } else if a.place && !a.chosen {
+            PwPage::Where
+        } else {
+            // All answered but not sent cannot happen (the last answer
+            // sends it); the question again is the safe page.
+            PwPage::Protect
+        }
+    }
+
+    /// While the password is saved ([`PwAnswers::saving`]), a state read
+    /// that still says `Password` (not saved yet) or `Where` (saved, the
+    /// disk answer not applied yet) keeps the "please wait" page: the
+    /// answers given stay, nothing is asked twice.
+    pub fn saving_holds(step: &Step) -> bool {
+        matches!(step, Step::Password | Step::Where { .. })
     }
 
     /// The three word positions `recovery/create` asks to type back.
@@ -856,6 +1028,34 @@ pub mod gallery {
             .as_str()
             .filter(|u| allowed(u))
             .map(str::to_string)
+    }
+
+    /// Why there is no gallery yet: a text key of ours, or alpd's words.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Why {
+        Key(&'static str),
+        Words(String),
+    }
+
+    /// No archive open yet, the old gallery waiting for an answer, else
+    /// alpd's words (`immich.detail`, else `immich.error.message`), else
+    /// "starting" (review 0.2.88: never spin on "starting" for ever).
+    pub fn why_not(w: &Value) -> Why {
+        let i = &w["immich"];
+        if w["archive"]["state"].as_str().is_some_and(|s| s != "open") {
+            return Why::Key("home.gallery.noarchive");
+        }
+        if i["restore_ask"].as_bool() == Some(true) {
+            return Why::Key("home.gallery.restore");
+        }
+        [i["detail"].as_str(), i["error"]["message"].as_str()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .map_or(Why::Key("home.gallery.starting"), |s| {
+                Why::Words(s.to_string())
+            })
     }
 
     /// May the view load `uri`? Only pages of [`ORIGIN`] (no other host,
@@ -1291,6 +1491,9 @@ mod tests {
         assert!(p.strong_warning);
         assert_eq!(p.erases[0].3, ["x"]);
         assert!(p.reopen.is_empty());
+        assert!(!p.archive_later);
+        let p = install::plan(&json!({"erases": [], "archive": "choose", "pool": null}));
+        assert!(p.archive_later);
         let p = install::plan(&json!({"erases": [], "reopen": ["sdb", "sdc"]}));
         assert_eq!(p.reopen, ["sdb", "sdc"]);
         // A plan without the flag never skips the warning.
@@ -1362,6 +1565,32 @@ mod tests {
             None
         );
         assert_eq!(url(&json!({})), None);
+    }
+
+    #[test]
+    fn why_no_gallery_uses_alpds_words() {
+        use super::gallery::{Why, why_not};
+        let starting = Why::Key("home.gallery.starting");
+        assert_eq!(why_not(&json!({})), starting);
+        assert_eq!(why_not(&json!({"immich": {"detail": "  "}})), starting);
+        assert_eq!(
+            why_not(&json!({"immich": {"detail": "Starting, 40 s"}})),
+            Why::Words("Starting, 40 s".into())
+        );
+        assert_eq!(
+            why_not(&json!({"immich": {"detail": null,
+                "error": {"key": "immich.failed", "message": "Postgres did not start."}}})),
+            Why::Words("Postgres did not start.".into())
+        );
+        assert_eq!(
+            why_not(&json!({"archive": {"state": "none"}, "immich": {"state": "off"}})),
+            Why::Key("home.gallery.noarchive")
+        );
+        assert_eq!(
+            why_not(&json!({"archive": {"state": "open"},
+                "immich": {"restore_ask": true, "detail": "This backup disk holds a gallery"}})),
+            Why::Key("home.gallery.restore")
+        );
     }
 
     #[test]
@@ -1487,10 +1716,11 @@ mod tests {
             step(&at("none", "none", none.clone(), json!([]))),
             where_(None, &[])
         );
-        // Put off with "Later": the phone step.
+        // Put off with "Later": no archive, so no phone step either (a
+        // phone could not connect); setup waits on the home screen.
         assert_eq!(
             step(&at("none", "none", none.clone(), json!(["where"]))),
-            Some(Step::Phone)
+            None
         );
         // Installed system (not on the stick): never the where page.
         let mut w = at("none", "none", none.clone(), json!([]));
@@ -1549,6 +1779,170 @@ mod tests {
             "archive": {"encrypted": true}})));
         assert!(!locked_files(&json!({"lock": {"protection": "password"},
             "archive": {"encrypted": false}})));
+    }
+
+    /// Laptop report 0.2.88 (stick, first start): password, disk step,
+    /// "Later", encrypt. The password is asked once, the answers survive
+    /// every state read while it is saved, and nothing moves on by itself
+    /// before it is saved.
+    #[test]
+    fn the_password_is_asked_once_and_setup_waits_for_it() {
+        use super::setup::{PwAnswers, PwPage, Step, password_page, saving_holds, step_with};
+        let stick = PwAnswers {
+            place: true,
+            ..PwAnswers::default()
+        };
+        // Nothing typed yet: the password form.
+        assert_eq!(password_page(stick), PwPage::Password);
+        // Typed: the disk question, then encrypt or keep open.
+        let typed = PwAnswers {
+            held: true,
+            ..stick
+        };
+        assert_eq!(password_page(typed), PwPage::Where);
+        let later = PwAnswers {
+            chosen: true,
+            ..typed
+        };
+        assert_eq!(password_page(later), PwPage::Protect);
+        // Answered: the password is being saved. "Please wait", never the
+        // empty password form again (the typed password is no longer
+        // held: it went out with the call).
+        let saving = PwAnswers {
+            held: false,
+            saving: true,
+            encrypt: true,
+            ..later
+        };
+        assert_eq!(password_page(saving), PwPage::Saving);
+        // An installed system has no disk question.
+        let installed = PwAnswers {
+            held: true,
+            ..PwAnswers::default()
+        };
+        assert_eq!(password_page(installed), PwPage::Protect);
+        // While it is saved, alpd still says Password (not saved yet) or
+        // Where (saved, "Later" not sent yet): the wait page holds.
+        let w = json!({"setup": {"place": "choose"}, "lock": {"state": "setup"},
+            "hardware": {"on_stick": true}, "pool": "none",
+            "console": {"state": "open"}, "archive": {"state": "none", "job": null}});
+        let s = step_with(&w, true).unwrap();
+        assert_eq!(s, Step::Password);
+        assert!(saving_holds(&s));
+        assert!(saving_holds(&Step::Where {
+            failed: None,
+            skipped: vec![],
+            locked: true
+        }));
+        // Once alpd moves on, the wait ends.
+        assert!(!saving_holds(&Step::Phone));
+        assert!(!saving_holds(&Step::Recovery));
+        // No password saved yet: always the password step, whatever else
+        // the state says (no jump to the phone step while idle).
+        for skipped in [json!([]), json!(["where", "recovery"])] {
+            let mut w = w.clone();
+            w["setup"]["place"] = "done".into();
+            w["setup"]["skipped"] = skipped;
+            assert_eq!(step_with(&w, false), Some(Step::Password));
+            assert_eq!(step_with(&w, true), Some(Step::Password));
+        }
+    }
+
+    #[test]
+    fn setup_asks_the_photos_disks_on_a_choose_seed() {
+        use setup::{Step, step};
+        // Before the password: the password page (the disks follow it).
+        let w = json!({"lock": {"state": "setup"}, "pool": "choose"});
+        assert_eq!(step(&w), Some(Step::Password));
+        // After it: the disks, never create-pool.
+        let w = json!({"lock": {"state": "open"}, "console": {"state": "open"},
+            "setup": {"finished": false}, "pool": "choose",
+            "archive": {"state": "none", "job": null}});
+        assert_eq!(step(&w), Some(Step::Disks));
+        // Chosen: the seed has members, the pool is made.
+        let mut w = w;
+        w["pool"] = json!("waiting");
+        assert!(matches!(step(&w), Some(Step::Pool { start: true, .. })));
+    }
+
+    /// Setup v3 (owner 2026-12-05): going back never loses an answer; a
+    /// later answer is cleared only when an earlier one makes it
+    /// impossible (no password: no encryption), and the page says so.
+    #[test]
+    fn setup_v3_answers_survive_going_back() {
+        use super::setup::{PwChoice, can_encrypt, encrypt_after, password_set};
+        assert!(can_encrypt(PwChoice::Set));
+        assert!(!can_encrypt(PwChoice::NoPassword));
+        assert!(!can_encrypt(PwChoice::Unset));
+        // No password clears "encrypt", and only that.
+        assert_eq!(encrypt_after(PwChoice::NoPassword, Some(true)), None);
+        assert_eq!(
+            encrypt_after(PwChoice::NoPassword, Some(false)),
+            Some(false)
+        );
+        assert_eq!(encrypt_after(PwChoice::Set, Some(true)), Some(true));
+        assert_eq!(encrypt_after(PwChoice::Set, None), None);
+        // The whole disk on the stick is always encrypted (ADR 0029): never
+        // without a password.
+        assert!(super::setup::whole_disk_allowed(PwChoice::Set));
+        assert!(!super::setup::whole_disk_allowed(PwChoice::NoPassword));
+        // Coming back to the password page: "already set", not empty.
+        assert!(password_set(PwChoice::Set));
+        assert!(password_set(PwChoice::NoPassword));
+        assert!(!password_set(PwChoice::Unset));
+    }
+
+    /// Setup v3 (ADR 0034): installed from the stick, the archive is
+    /// prepared still from the stick; the loading page follows alpd's
+    /// install job, then its install session (`install.target`).
+    #[test]
+    fn setup_v3_prepares_the_archive_before_the_restart() {
+        use super::setup::{Prep, Step, step};
+        let at = |job: serde_json::Value, target: serde_json::Value| {
+            json!({"setup": {"place": "preparing"}, "lock": {"state": "setup"},
+                "install": {"available": true, "job": job, "target": target}})
+        };
+        let running = json!({"running": true, "percent": 40, "message": "Copying…"});
+        assert_eq!(
+            step(&at(running, Value::Null)),
+            Some(Step::Preparing(Prep::Installing {
+                percent: 40,
+                message: "Copying…".into()
+            }))
+        );
+        let ok = json!({"running": false, "result": "ok", "percent": 100});
+        assert_eq!(
+            step(&at(ok.clone(), Value::Null)),
+            Some(Step::Preparing(Prep::Start))
+        );
+        assert_eq!(
+            step(&at(
+                ok.clone(),
+                json!({"state": "running", "message": "Locking…"})
+            )),
+            Some(Step::Preparing(Prep::Running("Locking…".into())))
+        );
+        assert_eq!(
+            step(&at(
+                ok.clone(),
+                json!({"state": "failed", "error": {"code": "ALP-INST-409", "message": "the index"}})
+            )),
+            Some(Step::Preparing(Prep::Failed(
+                "the index (ALP-INST-409)".into()
+            )))
+        );
+        assert_eq!(
+            step(&at(ok.clone(), json!({"state": "words"}))),
+            Some(Step::Preparing(Prep::Words))
+        );
+        assert_eq!(
+            step(&at(ok.clone(), json!({"state": "ready"}))),
+            Some(Step::Preparing(Prep::Ready))
+        );
+        // Closed: alpd says installed, the restart page.
+        let mut done = at(ok, json!({"state": "done"}));
+        done["setup"]["place"] = "installed".into();
+        assert_eq!(step(&done), Some(Step::Installed));
     }
 
     #[test]

@@ -48,6 +48,13 @@ pub struct FirstbootSeed {
     /// instead of making a new one (docs/plans/0.2.8-reopen-archive.md).
     /// Optional in the file (absent: false), so `format_version` stays 1.
     pub reopen: bool,
+    /// The archive disks are chosen at the first start, after the password
+    /// (ADR 0032; file: `archive = "choose"`, absent: false). Such a seed
+    /// has no members, and the pool fields above hold
+    /// [`FirstbootSeed::choose`]'s fixed values: they are not written to
+    /// the file and nothing may build a pool from them (contract rules 2
+    /// and 3 apply only when members exist).
+    pub choose_archive: bool,
 }
 
 /// Current seed schema version.
@@ -69,6 +76,31 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
 }
 
 impl FirstbootSeed {
+    /// A seed that only says "the archive disks are chosen at the first
+    /// start" (ADR 0032): no members, no plan, no digest.
+    pub fn choose(
+        installer_version: String,
+        profile: String,
+        protection_tier: String,
+        confirmed_at: String,
+    ) -> Self {
+        Self {
+            format_version: SEED_FORMAT_VERSION,
+            installer_version,
+            profile,
+            protection_tier,
+            members: Vec::new(),
+            data_profile: RaidProfile::Dup,
+            metadata_profile: RaidProfile::Dup,
+            usable_bytes: 0,
+            protection: Protection::BitRotOnly,
+            confirmed_at,
+            plan_digest: [0; 32],
+            reopen: false,
+            choose_archive: true,
+        }
+    }
+
     /// The seed as TOML (the contract's example shape).
     pub fn to_toml(&self) -> String {
         let mut t = Table::new();
@@ -78,6 +110,12 @@ impl FirstbootSeed {
         t.insert("installer_version".into(), s(&self.installer_version));
         t.insert("profile".into(), s(&self.profile));
         t.insert("protection_tier".into(), s(&self.protection_tier));
+        if self.choose_archive {
+            // No pool yet: nothing else describes one (contract rule 10).
+            t.insert("archive".into(), s("choose"));
+            t.insert("confirmed_at".into(), s(&self.confirmed_at));
+            return t.to_string();
+        }
         t.insert("data_profile".into(), s(self.data_profile.name()));
         t.insert("metadata_profile".into(), s(self.metadata_profile.name()));
         t.insert("usable_bytes".into(), int(self.usable_bytes));
@@ -128,6 +166,33 @@ impl FirstbootSeed {
         let profile = |k: &str| {
             str_of(&t, k).and_then(|v| RaidProfile::parse(&v).ok_or(format!("bad {k} {v:?}")))
         };
+        match t.get("archive") {
+            None => {}
+            Some(v) if v.as_str() == Some("choose") => {
+                // Strict: a "choose" seed names no disk and no plan, so a
+                // half-written or mixed seed is never read as either kind.
+                for k in [
+                    "members",
+                    "data_profile",
+                    "metadata_profile",
+                    "usable_bytes",
+                    "protection",
+                    "plan_digest",
+                    "reopen",
+                ] {
+                    if t.contains_key(k) {
+                        return Err(format!("archive = \"choose\" with {k}"));
+                    }
+                }
+                return Ok(Self::choose(
+                    str_of(&t, "installer_version")?,
+                    str_of(&t, "profile")?,
+                    str_of(&t, "protection_tier")?,
+                    str_of(&t, "confirmed_at")?,
+                ));
+            }
+            Some(v) => return Err(format!("bad archive {v}")),
+        }
         let members = t
             .get("members")
             .and_then(Value::as_array)
@@ -164,6 +229,7 @@ impl FirstbootSeed {
                 None => false,
                 Some(v) => v.as_bool().ok_or("bad reopen")?,
             },
+            choose_archive: false,
         })
     }
 }
@@ -199,7 +265,72 @@ mod tests {
             confirmed_at: "2026-11-24T09:30:00Z".into(),
             plan_digest: [0xab; 32],
             reopen: false,
+            choose_archive: false,
         }
+    }
+
+    fn choose() -> FirstbootSeed {
+        FirstbootSeed::choose(
+            "0.2.87".into(),
+            "generic-x86_64".into(),
+            "standard".into(),
+            "2026-12-01T09:30:00Z".into(),
+        )
+    }
+
+    #[test]
+    fn a_choose_seed_has_no_disks_and_round_trips() {
+        let c = choose();
+        let text = c.to_toml();
+        assert!(text.contains("archive = \"choose\""), "{text}");
+        for k in [
+            "members",
+            "plan_digest",
+            "data_profile",
+            "protection =",
+            "reopen",
+        ] {
+            assert!(!text.contains(k), "{k} in {text}");
+        }
+        let back = FirstbootSeed::from_toml(&text).unwrap();
+        assert_eq!(back, c);
+        assert!(back.choose_archive && back.members.is_empty() && !back.reopen);
+        // Old seeds (no `archive`) read as before.
+        assert!(
+            !FirstbootSeed::from_toml(&sample().to_toml())
+                .unwrap()
+                .choose_archive
+        );
+    }
+
+    #[test]
+    fn a_choose_seed_never_mixes_with_a_pool() {
+        let text = choose().to_toml();
+        for extra in [
+            "members = []",
+            "plan_digest = \"00\"",
+            "data_profile = \"dup\"",
+            "reopen = true",
+            "reopen = false",
+            "usable_bytes = 1",
+            "protection = \"none\"",
+            "metadata_profile = \"dup\"",
+        ] {
+            let bad = format!("{extra}\n{text}");
+            assert!(FirstbootSeed::from_toml(&bad).is_err(), "{extra}");
+        }
+        // Any other value of `archive`, also on a pool seed, is refused.
+        let bad = text.replace("\"choose\"", "\"later\"");
+        assert!(FirstbootSeed::from_toml(&bad).is_err());
+        let bad = format!("archive = \"pool\"\n{}", sample().to_toml());
+        assert!(FirstbootSeed::from_toml(&bad).is_err());
+        let bad = format!("archive = \"choose\"\n{}", sample().to_toml());
+        assert!(FirstbootSeed::from_toml(&bad).is_err());
+        // Still needs its header fields and a known version.
+        let bad = text.replace("format_version = 1", "format_version = 2");
+        assert!(FirstbootSeed::from_toml(&bad).is_err());
+        let bad = text.replace("confirmed_at", "confirmed");
+        assert!(FirstbootSeed::from_toml(&bad).is_err());
     }
 
     #[test]

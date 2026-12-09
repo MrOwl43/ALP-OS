@@ -8,6 +8,7 @@ pub mod api;
 pub mod i18n;
 pub mod meter;
 pub mod model;
+pub mod msgkind;
 pub mod paging;
 pub mod set;
 pub mod start;

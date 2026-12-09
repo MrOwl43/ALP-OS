@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Plan: reaching the archive away from home (alpha 0.2.7, one-week trial)
 
-Status: 2026-12-01. Resumed by the owner: product work started (T73,
+Status: 2026-12-01. Resumed by the owner: product work started (T79,
 branch `claude/remote-access`). The product design below is now ADR 0033,
 which wins where they differ (one name `alparchive.local` and a local proxy
 in the app; tunnel door on 127.0.0.1:8414). Trial step 1 (2026-11-16) is

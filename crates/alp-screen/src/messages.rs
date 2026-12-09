@@ -13,7 +13,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use alp_screen::set::{self, Lv, Msg};
+use alp_screen::msgkind::{ALL, kind_of};
+use alp_screen::set::{self, Msg};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -163,6 +164,35 @@ impl MessagesUi {
     fn draw_list(self: &Rc<Self>) {
         let ctx = &self.ctx;
         let w = self.state.borrow().clone();
+
+        // --- Legend heading and chips ---------------------------------------
+        self.body.append(&style::text(
+            &ctx.t("msg.legend"),
+            &["caption", "dim-label"],
+            false,
+        ));
+        let flow = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .max_children_per_line(5)
+            .build();
+        flow.set_column_spacing(style::px(6) as u32);
+        flow.set_row_spacing(style::px(6) as u32);
+        for kind in ALL {
+            let chip = gtk4::Box::builder()
+                .css_classes(["msg-chip", kind.css_class()])
+                .build();
+            let dot = gtk4::Box::builder()
+                .css_classes(["msg-chip-dot"])
+                .valign(gtk4::Align::Center)
+                .build();
+            let lbl = style::text(&ctx.t(kind.text_key()), &[], false);
+            chip.append(&dot);
+            chip.append(&lbl);
+            flow.append(&chip);
+        }
+        self.body.append(&flow);
+
+        // --- Needs-you section ----------------------------------------------
         let needs = if w.is_null() {
             Vec::new()
         } else {
@@ -190,20 +220,56 @@ impl MessagesUi {
                 self.body.append(&row);
             }
         }
+
         self.body
             .append(&style::text(&ctx.t("errs.recent"), &["heading"], false));
-        let list: Vec<Msg> = ctx.errs.borrow().list.iter().take(60).cloned().collect();
+
+        // --- Clear button ----------------------------------------------------
+        let me = self.clone();
+        let clear_btn = gtk4::Button::builder()
+            .label(ctx.t("msg.clear"))
+            .css_classes(["flat"])
+            .build();
+        clear_btn.set_halign(gtk4::Align::End);
+        clear_btn.connect_clicked(move |_| {
+            let now = crate::dialogs::now();
+            {
+                let mut errs = me.ctx.errs.borrow_mut();
+                errs.clear(now);
+            }
+            me.draw();
+        });
+        self.body.append(&clear_btn);
+        let log_btn = gtk4::Button::builder()
+            .label(ctx.t("msg.log.open"))
+            .css_classes(["flat"])
+            .halign(gtk4::Align::End)
+            .build();
+        let tx = ctx.tx.clone();
+        log_btn.connect_clicked(move |_| {
+            let _ = tx.send(crate::Msg::OpenLog);
+        });
+        self.body.append(&log_btn);
+
+        // --- List of recent messages ---------------------------------------
+        let list: Vec<Msg> = {
+            let e = ctx.errs.borrow();
+            e.window_rows().into_iter().take(60).cloned().collect()
+        };
+        clear_btn.set_visible(!list.is_empty());
         if list.is_empty() {
             self.body
                 .append(&style::text(&ctx.t("errs.none"), &["dim-label"], false));
             return;
         }
+
         let zone = self.zone();
         let lb = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
             .css_classes(["boxed-list"])
             .build();
         lb.update_property(&[gtk4::accessible::Property::Label(&ctx.t("errs.recent"))]);
+
         for m in &list {
             let line = gtk4::Box::builder()
                 .spacing(style::px(12))
@@ -212,18 +278,13 @@ impl MessagesUi {
                 .margin_start(style::px(12))
                 .margin_end(style::px(12))
                 .build();
-            let dot = gtk4::Box::builder()
-                .css_classes([
-                    "msg-dot",
-                    match m.level {
-                        Lv::Bad => "bad",
-                        Lv::Warn => "warn",
-                        Lv::Info => "info",
-                    },
-                ])
-                .valign(gtk4::Align::Center)
-                .build();
-            line.append(&dot);
+
+            let kind = kind_of(m);
+            let img = gtk4::Image::from_icon_name(kind.icon_name());
+            img.add_css_class(kind.css_class());
+            img.set_valign(gtk4::Align::Center);
+            line.append(&img);
+
             let mut words = m.text.clone();
             if m.resolved {
                 words.push_str(" · ");
@@ -239,6 +300,7 @@ impl MessagesUi {
                 l.add_css_class("dim-label");
             }
             line.append(&l);
+
             let time = crate::welcome::at(m.time as i64, zone.as_deref())
                 .and_then(|d| d.format("%H:%M").ok())
                 .map(|s| s.to_string())
@@ -249,12 +311,14 @@ impl MessagesUi {
                     .css_classes(["caption", "dim-label"])
                     .build(),
             );
+
             let row = gtk4::ListBoxRow::builder().child(&line).build();
             row.update_property(&[gtk4::accessible::Property::Label(&format!(
                 "{words}, {time}"
             ))]);
             lb.append(&row);
         }
+
         let (me, list2) = (self.clone(), list);
         lb.connect_row_activated(move |_, row| {
             if let Some(m) = list2.get(row.index() as usize) {
@@ -328,12 +392,16 @@ impl MessagesUi {
     }
 }
 
-/// Skipped setup steps on home, each with a button ("Set up").
+/// Skipped setup steps on home, each with a button ("Set up"). A notice
+/// that only informs also has an X that hides it for good (kept by alpd in
+/// `prefs.home_hide`); a problem's notice has none.
 pub struct Reminders {
     pub root: gtk4::Box,
     list: gtk4::ListBox,
     ctx: Ctx,
     shown: RefCell<Vec<&'static str>>,
+    /// `prefs.home_hide` from the last state.
+    hidden: RefCell<Vec<String>>,
 }
 
 impl Reminders {
@@ -354,10 +422,12 @@ impl Reminders {
             list,
             ctx: ctx.clone(),
             shown: RefCell::new(Vec::new()),
+            hidden: RefCell::new(Vec::new()),
         })
     }
 
     pub fn show(self: &Rc<Self>, w: &Value) {
+        *self.hidden.borrow_mut() = set::home_hidden(w);
         let steps = set::reminders(w);
         let keys: Vec<&'static str> = steps.iter().map(|(_, k)| *k).collect();
         if *self.shown.borrow() == keys {
@@ -379,7 +449,12 @@ impl Reminders {
             if more != format!("{key}.d") {
                 r.set_subtitle(&gtk4::glib::markup_escape_text(&more));
             }
-            r.add_prefix(&style::chip("dialog-information-symbolic", Tone::Warn, 20));
+            let info = set::note_hideable(step);
+            r.add_prefix(&style::chip(
+                "dialog-information-symbolic",
+                if info { Tone::Blue } else { Tone::Warn },
+                20,
+            ));
             let b = style::button("go-next-symbolic", &ctx.t("home.rem.do"), &[]);
             b.set_valign(gtk4::Align::Center);
             style::name(&b, &format!("{}: {}", ctx.t(key), ctx.t("home.rem.do")));
@@ -389,8 +464,39 @@ impl Reminders {
                 c.open_cat(place_of(step));
             });
             r.add_suffix(&b);
+            if info {
+                let x = gtk4::Button::builder()
+                    .icon_name("window-close-symbolic")
+                    .css_classes(["flat", "circular"])
+                    .valign(gtk4::Align::Center)
+                    .tooltip_text(ctx.t("common.hide"))
+                    .build();
+                style::name(&x, &format!("{}: {}", ctx.t("common.hide"), ctx.t(key)));
+                let (u, row) = (self.clone(), r.clone());
+                x.connect_clicked(move |_| u.hide(step, &row));
+                r.add_suffix(&x);
+            }
             self.list.append(&r);
         }
+    }
+
+    /// The X of an information notice: gone now, and kept hidden by alpd.
+    fn hide(self: &Rc<Self>, step: &'static str, row: &adw::ActionRow) {
+        let cur = self.hidden.borrow().clone();
+        let next = set::home_hide_after(&cur, step);
+        row.set_visible(false);
+        let (c, row) = (self.ctx.clone(), row.clone());
+        self.ctx.post(
+            "live/prefs",
+            json!({"home_hide": next}),
+            move |res| match res {
+                Ok(_) => c.refresh(),
+                Err(e) => {
+                    row.set_visible(true);
+                    c.fail(&e);
+                }
+            },
+        );
     }
 }
 

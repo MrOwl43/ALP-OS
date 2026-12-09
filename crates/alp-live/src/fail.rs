@@ -119,6 +119,19 @@ mod tests {
             "Home?[2J?x"
         );
         assert_eq!(super::display_safe("abcdef", 3), "abc");
+        // Every end of every replaced range, a newline and a tab.
+        assert_eq!(
+            super::display_safe(
+                "\u{200B}\u{200F}\u{202A}\u{202E}\u{2066}\u{2069}\u{FEFF}\n\t",
+                20
+            ),
+            "?????????"
+        );
+        // Just outside the ranges, and letters beyond ASCII, stay.
+        let kept = "\u{200A}\u{2010}\u{2029}\u{202F}\u{2065}\u{206A}\u{e9}\u{df}";
+        assert_eq!(super::display_safe(kept, 20), kept);
+        // The limit counts characters, not bytes.
+        assert_eq!(super::display_safe("\u{e9}\u{df}\u{e9}", 2), "\u{e9}\u{df}");
     }
 
     #[test]
@@ -134,5 +147,60 @@ mod tests {
         assert_eq!(Fail::new("space.full", "x").level(), "now");
         assert_eq!(Fail::new("archive.critical", "x").level(), "critical");
         assert_eq!(Fail::new("whatever", "x").level(), "action");
+    }
+
+    #[test]
+    fn sweep_fail_untested() {
+        // 1. Fail::new sets defaults.
+        let f = Fail::new("example.key", "An error occurred");
+        assert_eq!(f.key, "example.key");
+        assert_eq!(f.message, "An error occurred");
+        assert!(f.index.is_none());
+        assert!(f.retry_after.is_none());
+        assert!(f.code.is_none());
+
+        // 2. with_code sets the catalog code.
+        let f2 = f.clone().with_code("ALP-STO-100");
+        assert_eq!(f2.code, Some("ALP-STO-100"));
+        assert_eq!(f2.key, f.key);
+        assert_eq!(f2.message, f.message);
+
+        // 3. code_level returns None for a non‑existent code.
+        assert!(code_level("NONEXISTENT-CODE").is_none());
+
+        // 4. Fail::level falls back to key logic when code is missing.
+        let f_note = Fail::new("password.wrong", "Wrong password");
+        assert_eq!(f_note.level(), "note");
+        let f_now = Fail::new("space.full", "No space left");
+        assert_eq!(f_now.level(), "now");
+        let f_crit = Fail::new("archive.critical", "Critical failure");
+        assert_eq!(f_crit.level(), "critical");
+
+        // 5. Unknown key defaults to action.
+        let f_action = Fail::new("unknown.key", "msg");
+        assert_eq!(f_action.level(), "action");
+
+        // 6. Display implements fmt::Display correctly.
+        let f_disp = Fail::new("display.key", "Show this message");
+        assert_eq!(format!("{}", f_disp), "Show this message");
+
+        // 7. display_safe normal string unchanged.
+        let normal = "Hello, world!";
+        assert_eq!(display_safe(normal, 100), normal);
+
+        // 8. display_safe replaces control characters with '?'.
+        let with_control = "A\x01B";
+        assert_eq!(display_safe(with_control, 10), "A?B");
+
+        // 9. display_safe replaces invisible characters with '?'.
+        let invisible = "C\u{200B}D";
+        assert_eq!(display_safe(invisible, 10), "C?D");
+
+        // 10. display_safe truncates to max length.
+        let long = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        assert_eq!(display_safe(long, 10), "ABCDEFGHIJ");
+
+        // 11. display_safe with max 0 returns an empty string.
+        assert_eq!(display_safe("Anything", 0), "");
     }
 }

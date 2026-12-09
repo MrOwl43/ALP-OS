@@ -93,6 +93,10 @@ pub struct HwReport {
     /// computer started from: the start stick is still in after the install
     /// (both carry the same root partitions). Remove it and restart.
     pub root_elsewhere: bool,
+    /// The whole disk behind the root filesystem, when found. Usually the
+    /// disk that started; with `root_elsewhere` it is the other one, and it
+    /// is just as busy: never offered for eject or format (0.2.87 report).
+    pub root_disk: Option<String>,
     pub nics: Vec<Nic>,
     pub gpus: Vec<Gpu>,
 }
@@ -132,6 +136,7 @@ pub fn inspect(roots: &Roots) -> HwReport {
             .and_then(|v| v.parse().ok()),
         disks,
         root_elsewhere,
+        root_disk,
         nics: nics(&roots.sys),
         gpus: gpus(&roots.sys),
     }
@@ -904,6 +909,11 @@ mod tests {
             .collect();
         assert_eq!(system, ["nvme0n1"]);
         assert!(r.root_elsewhere);
+        assert_eq!(
+            r.root_disk.as_deref(),
+            Some(r.disks[1].id.0.as_str()),
+            "the disk behind root is named even when another one started"
+        );
         // A variable that is not a partition GUID: root decides.
         let mut var = vec![7u8, 0, 0, 0];
         for u in "aaaa".encode_utf16() {

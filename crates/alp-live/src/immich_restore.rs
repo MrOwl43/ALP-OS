@@ -792,4 +792,205 @@ mod tests {
         assert!(backup_due(5, Some(4)));
         assert!(!backup_due(5, Some(5)));
     }
+
+    #[test]
+    fn immich_restore_pure_edges() {
+        use std::fs::{self, File};
+        use std::io::Write;
+        use std::path::Path;
+        use std::time::Instant;
+
+        // Helper to create a temporary directory that will be cleaned up.
+        fn temp_dir(name: &str) -> std::path::PathBuf {
+            let mut path = std::env::temp_dir();
+            path.push(name);
+            if path.exists() {
+                // Ensure uniqueness if the name already exists.
+                let uniq = format!("{}_{}", name, Instant::now().elapsed().as_nanos());
+                let mut new = std::env::temp_dir();
+                new.push(uniq);
+                new
+            } else {
+                path
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // backup_name_ok
+        let valid = "immich-db-backup-20261115T020000-v3.3.3-pg14.19.sql.gz";
+        assert!(super::backup_name_ok(valid), "valid name should pass");
+
+        // Too long: 129 chars
+        let too_long = format!("immich-db-backup-{}-v1.0.0-pg1.0.sql.gz", "9".repeat(120));
+        assert!(
+            !super::backup_name_ok(&too_long),
+            "name longer than 128 chars should fail"
+        );
+
+        // Wrong prefix
+        let wrong_prefix = "wrongprefix-20261115T020000-v3.3.3-pg14.19.sql.gz";
+        assert!(
+            !super::backup_name_ok(wrong_prefix),
+            "name without correct prefix should fail"
+        );
+
+        // Wrong suffix
+        let wrong_suffix = "immich-db-backup-20261115T020000-v3.3.3-pg14.19.sql";
+        assert!(
+            !super::backup_name_ok(wrong_suffix),
+            "name without .sql.gz suffix should fail"
+        );
+
+        // Contains invalid character (underscore)
+        let invalid_char = "immich-db-backup-20261115T020000-v3.3_3-pg14.19.sql.gz";
+        assert!(
+            !super::backup_name_ok(invalid_char),
+            "name with underscore should fail"
+        );
+
+        // Contains space
+        let with_space = "immich-db-backup-20261115T020000-v3.3.3-pg14.19 .sql.gz";
+        assert!(
+            !super::backup_name_ok(with_space),
+            "name with space should fail"
+        );
+
+        // Newline in name
+        let with_newline = "immich-db-backup-20261115T020000-v3.3.3-pg14.19.sql.gz\n";
+        assert!(
+            !super::backup_name_ok(with_newline),
+            "name with newline should fail"
+        );
+
+        // --------------------------------------------------------------------
+        // marker_asks
+        assert!(
+            super::marker_asks("foo\nask"),
+            "marker with second line 'ask' should be true"
+        );
+        assert!(
+            super::marker_asks("foo\n  ask  "),
+            "marker with second line '  ask  ' should be true"
+        );
+        assert!(
+            !super::marker_asks("onlyone"),
+            "marker with only one line should be false"
+        );
+        assert!(
+            !super::marker_asks("foo\nnotask"),
+            "marker with second line 'notask' should be false"
+        );
+
+        // --------------------------------------------------------------------
+        // step_of
+        use serde_json::Value;
+        use serde_json::json;
+
+        // Failed: non-empty error string
+        let mut s: Value = json!({});
+        s["error"] = json!("some error");
+        assert!(
+            super::step_of(&s) == super::Step::Failed,
+            "non-empty error should be Failed"
+        );
+
+        // Failed: task is 'error'
+        let mut s: Value = json!({});
+        s["task"] = json!("error");
+        assert!(
+            super::step_of(&s) == super::Step::Failed,
+            "task 'error' should be Failed"
+        );
+
+        // Done: active false
+        let mut s: Value = json!({});
+        s["active"] = json!(false);
+        assert!(
+            super::step_of(&s) == super::Step::Done,
+            "active false should be Done"
+        );
+
+        // Running: default
+        let s: Value = json!({});
+        assert!(
+            super::step_of(&s) == super::Step::Running,
+            "default should be Running"
+        );
+
+        // --------------------------------------------------------------------
+        // backup_due
+        assert!(!super::backup_due(0, None), "now 0 should be false");
+        assert!(
+            super::backup_due(5, None),
+            "now >0 and kept None should be true"
+        );
+        assert!(
+            super::backup_due(10, Some(5)),
+            "kept different from now should be true"
+        );
+        assert!(
+            !super::backup_due(7, Some(7)),
+            "kept equal to now should be false"
+        );
+
+        // --------------------------------------------------------------------
+        // copy_backup
+        // Prepare temporary directories
+        let src_dir = temp_dir("immich_restore_src");
+        let dst_dir = temp_dir("immich_restore_dst");
+        fs::create_dir_all(&src_dir).expect("create src dir");
+        fs::create_dir_all(&dst_dir).expect("create dst dir");
+        let backup_name = "immich-db-backup-20260101T000000-v1.0.0-pg10.0.sql.gz";
+        let src_file = src_dir.join(backup_name);
+        let mut f = File::create(&src_file).expect("create source file");
+        f.write_all(b"content").expect("write source");
+
+        // Successful copy
+        assert!(
+            super::copy_backup(&src_dir, &dst_dir, backup_name),
+            "copy_backup should succeed with valid data"
+        );
+        assert!(
+            Path::new(&dst_dir).join(backup_name).exists(),
+            "destination file should exist after copy"
+        );
+
+        // Cleanup after copy
+        fs::remove_file(Path::new(&dst_dir).join(backup_name)).expect("remove copied file");
+
+        // Fail when name not a valid backup
+        let invalid_name = "invalid.sql.gz";
+        assert!(
+            !super::copy_backup(&src_dir, &dst_dir, invalid_name),
+            "copy_backup should fail with invalid name"
+        );
+        assert!(
+            !Path::new(&dst_dir).join(invalid_name).exists(),
+            "no file should be created for invalid name"
+        );
+
+        // Fail when source file missing
+        let missing_name = "immich-db-backup-20260102T000000-v1.0.0-pg10.0.sql.gz";
+        assert!(
+            !super::copy_backup(&src_dir, &dst_dir, missing_name),
+            "copy_backup should fail when source file is missing"
+        );
+
+        // Fail when source file empty
+        let empty_name = "immich-db-backup-20260103T000000-v1.0.0-pg10.0.sql.gz";
+        let empty_file = src_dir.join(empty_name);
+        File::create(&empty_file).expect("create empty file");
+        assert!(
+            !super::copy_backup(&src_dir, &dst_dir, empty_name),
+            "copy_backup should fail when source file is empty"
+        );
+        assert!(
+            !Path::new(&dst_dir).join(empty_name).exists(),
+            "empty source should not create destination file"
+        );
+
+        // Clean up temporary directories
+        fs::remove_dir_all(&src_dir).expect("remove src dir");
+        fs::remove_dir_all(&dst_dir).expect("remove dst dir");
+    }
 }

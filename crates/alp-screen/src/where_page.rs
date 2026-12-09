@@ -40,8 +40,8 @@ use crate::style::{self, Tone};
 
 /// The stack page's name.
 pub const PAGE: &str = "where";
-/// The first-start step shown ("Step 6 of 8": the archive's step).
-const STEP: usize = 6;
+/// The first-start step shown ("Step 7 of 9": the archive's step).
+const STEP: usize = 7;
 /// How often the list is asked again while the page shows.
 const SCAN: Duration = Duration::from_secs(4);
 
@@ -61,11 +61,18 @@ pub enum Pick {
     Pool,
     /// "Later": no backup disk yet.
     Later,
+    /// Installed system, first start (ADR 0032): the photos disks picked
+    /// and confirmed on the install pages; prepared right after the
+    /// password is sent.
+    Disks(crate::install::DisksPick),
 }
 
 /// What the page says to setup.rs in its first-start, before-password
 /// form: a pick, or `None` for Back (to the password page).
 pub type PickHook = Box<dyn Fn(Option<Pick>)>;
+
+/// Told whether the answer picked before the password was applied.
+pub type AppliedHook = Box<dyn Fn(bool)>;
 
 pub enum WhereMsg {
     Places(Result<Value, ApiError>),
@@ -82,13 +89,18 @@ pub struct WhereUi {
     /// Usable rows and their radio buttons, by partition UUID.
     picks: RefCell<Vec<(String, gtk4::CheckButton)>>,
     places: RefCell<Vec<Place>>,
-    sig: RefCell<String>,
+    /// The list last drawn; `None` until one is drawn on this visit (an
+    /// empty list must still replace "Looking…" or an error).
+    sig: RefCell<Option<String>>,
     looking: style::Note,
     plain_note: style::Note,
     confirm: style::Note,
     note: style::Note,
     create: gtk4::Button,
     pool_box: gtk4::Box,
+    /// "Use the whole disk" and why it is greyed without a password.
+    pool_btn: gtk4::Button,
+    pool_reason: style::Note,
     later: gtk4::Button,
     back: gtk4::Button,
     /// Opened from Settings, not by the first setup.
@@ -112,6 +124,12 @@ pub struct WhereUi {
     pre: Cell<bool>,
     /// Gets the answer in that form (wired in main.rs).
     pub on_pick: RefCell<Option<PickHook>>,
+    /// The answer picked before the password is being applied
+    /// ([`Self::create_picked`], [`Self::skip_picked`]).
+    applying: Cell<bool>,
+    /// Told whether that worked (wired in main.rs to setup.rs, which
+    /// shows "please wait" until then).
+    pub on_applied: RefCell<Option<AppliedHook>>,
     /// Back to Settings (opened from there).
     pub on_done: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -149,6 +167,18 @@ impl WhereUi {
             .build();
         pool_box.append(&style::text(&t.t("where.pool.sub"), &["dim-label"], false));
         pool_box.append(&pool_btn);
+        // No system password: the whole disk (always encrypted, ADR 0029)
+        // is greyed with the reason (owner 2026-12-05).
+        let pool_reason = style::Note::new(
+            "",
+            &crate::setup::text(
+                t,
+                "where.pool.needs_pw",
+                "Using the whole disk always encrypts it, and encryption needs a system password. Go back to set one, or keep your photos in a folder.",
+            ),
+        );
+        pool_reason.root.set_visible(false);
+        pool_box.append(&pool_reason.root);
         // The list is read again every few seconds; Refresh does it now
         // (owner, 0.2.87).
         let refresh = style::button(
@@ -212,13 +242,15 @@ impl WhereUi {
             list,
             picks: RefCell::new(Vec::new()),
             places: RefCell::new(Vec::new()),
-            sig: RefCell::new(String::new()),
+            sig: RefCell::new(None),
             looking,
             plain_note,
             confirm,
             note,
             create: create.clone(),
             pool_box,
+            pool_btn: pool_btn.clone(),
+            pool_reason,
             later: later.clone(),
             back: back.clone(),
             standalone: Cell::new(false),
@@ -230,6 +262,8 @@ impl WhereUi {
             open_pool: RefCell::new(None),
             pre: Cell::new(false),
             on_pick: RefCell::new(None),
+            applying: Cell::new(false),
+            on_applied: RefCell::new(None),
             on_done: RefCell::new(None),
         });
         {
@@ -272,6 +306,9 @@ impl WhereUi {
             let u = ui.clone();
             refresh.connect_clicked(move |_| {
                 if !u.busy.get() {
+                    // Drawn again even when nothing changed, so a press
+                    // always shows the latest answer.
+                    u.sig.borrow_mut().take();
                     u.scan();
                 }
             });
@@ -341,8 +378,15 @@ impl WhereUi {
 
     /// The first setup, password typed but not sent yet (setup.rs): the
     /// page asks where the photos go; nothing is made or erased here.
-    pub fn show_pre(&self) {
+    pub fn show_pre(&self, no_password: bool) {
         self.standalone.set(false);
+        let ok = alp_screen::model::setup::whole_disk_allowed(if no_password {
+            alp_screen::model::setup::PwChoice::NoPassword
+        } else {
+            alp_screen::model::setup::PwChoice::Set
+        });
+        self.pool_btn.set_sensitive(ok);
+        self.pool_reason.root.set_visible(!ok);
         self.set_pre(true);
         self.later.set_sensitive(true);
         if self.stack.visible_child_name().as_deref() != Some(PAGE) {
@@ -352,14 +396,21 @@ impl WhereUi {
     }
 
     /// After the password was sent: makes the folder picked before it.
+    /// With encryption chosen (the password kept for it) the folder is
+    /// encrypted; the state read before the password does not say so yet.
     pub fn create_picked(&self, partuuid: &str) {
         self.set_pre(false);
+        if self.setup_pw.borrow().is_some() {
+            self.set_locked(true);
+        }
+        self.applying.set(true);
         self.make_on(partuuid.to_string());
     }
 
     /// After the password was sent: "Later" picked before it.
     pub fn skip_picked(&self) {
         self.set_pre(false);
+        self.applying.set(true);
         self.later.set_sensitive(false);
         let skipped = place::skip_where(&self.skipped.borrow());
         self.call(move |c| {
@@ -369,6 +420,10 @@ impl WhereUi {
 
     fn set_pre(&self, on: bool) {
         self.pre.set(on);
+        if !on {
+            self.pool_btn.set_sensitive(true);
+            self.pool_reason.root.set_visible(false);
+        }
         style::set_button_text(
             &self.create,
             &if on {
@@ -410,7 +465,7 @@ impl WhereUi {
         self.later.set_sensitive(true);
         self.back
             .set_visible(self.standalone.get() || self.pre.get());
-        self.sig.borrow_mut().clear();
+        self.sig.borrow_mut().take();
         self.stack.set_visible_child_name(PAGE);
         self.scan();
     }
@@ -506,10 +561,10 @@ impl WhereUi {
 
     fn show_places(self: &Rc<Self>, places: Vec<Place>) {
         let sig = place::signature(&places);
-        if *self.sig.borrow() == sig {
+        if self.sig.borrow().as_deref() == Some(sig.as_str()) {
             return;
         }
-        *self.sig.borrow_mut() = sig;
+        *self.sig.borrow_mut() = Some(sig);
         let was = self.picked().map(|p| p.partuuid);
         while let Some(r) = self.list.first_child() {
             self.list.remove(&r);
@@ -603,6 +658,15 @@ impl WhereUi {
         self.explain();
     }
 
+    /// Tells setup.rs how the answer picked before the password went.
+    fn applied(&self, ok: bool) {
+        if self.applying.replace(false)
+            && let Some(f) = self.on_applied.borrow().as_ref()
+        {
+            f(ok);
+        }
+    }
+
     pub fn handle(self: &Rc<Self>, m: WhereMsg) {
         let err = |e: &ApiError| {
             if e.message.is_empty() {
@@ -615,7 +679,7 @@ impl WhereUi {
             WhereMsg::Places(Ok(v)) => self.show_places(place::list(&v)),
             WhereMsg::Places(Err(e)) => {
                 // archive.busy: it is being made; the state shows it.
-                if e.key != "archive.busy" && self.sig.borrow().is_empty() {
+                if e.key != "archive.busy" && self.sig.borrow().is_none() {
                     self.looking.say("bad", &err(&e));
                 }
             }
@@ -626,6 +690,7 @@ impl WhereUi {
                     // the disk row says it is being made.
                     Ok(_) => {
                         self.note.set("");
+                        self.applied(true);
                         if self.standalone.get() {
                             self.leave();
                         }
@@ -633,11 +698,13 @@ impl WhereUi {
                     Err(e) => {
                         self.note.say("bad", &err(&e));
                         self.explain();
+                        self.applied(false);
                     }
                 }
             }
             WhereMsg::Skipped(r) => {
                 self.later.set_sensitive(true);
+                self.applied(r.is_ok());
                 if let Err(e) = r {
                     self.note.say("bad", &err(&e));
                 }

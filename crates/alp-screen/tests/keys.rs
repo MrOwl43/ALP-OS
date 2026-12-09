@@ -123,7 +123,7 @@ fn key_shaped_literals_exist() {
                     });
                 let fam = part.split('.').next().unwrap_or("");
                 // Names that alpd sends (errors, job ids) are not texts.
-                const ALPD_NAMES: [&str; 8] = [
+                const ALPD_NAMES: [&str; 14] = [
                     "chain.recovery_code",
                     "disk.check",
                     "disk.format",
@@ -132,6 +132,13 @@ fn key_shaped_literals_exist() {
                     "recovery.wrong",
                     "reset.failed",
                     "disk.prepare",
+                    "install.busy",
+                    "install.prepared",
+                    // Event kinds and keys that msgkind sorts into colours.
+                    "disk.erase",
+                    "disk.wipe",
+                    "pair.request",
+                    "recovery.replace",
                 ];
                 if ALPD_NAMES.contains(&part) {
                     continue;

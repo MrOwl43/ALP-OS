@@ -1,0 +1,30 @@
+# RefCell borrows held through an if let / match / while let block (tests/ci/check-refcell-if-let.sh).
+# One per line: path:exact line text. Known and checked; do not add new ones, take the value out first.
+crates/alp-screen/src/dialogs.rs:        if let Some(f) = self.open_settings.borrow().as_ref() {
+crates/alp-screen/src/dialogs.rs:        if let Some(b) = self.button.borrow().as_ref() {
+crates/alp-screen/src/dialogs.rs:        if let Some(b) = self.button.borrow().as_ref() {
+crates/alp-screen/src/dialogs.rs:        if let Some(s) = self.slide.borrow().as_ref() {
+crates/alp-screen/src/dialogs.rs:            if let Some(s) = handle.slide.borrow().as_ref() {
+crates/alp-screen/src/disks.rs:        if let Some(v) = self.view.borrow().as_ref()
+crates/alp-screen/src/files.rs:        if let Some(v) = self.view.borrow_mut().take() {
+crates/alp-screen/src/install.rs:                        if let Some(f) = u.on_keep.borrow().as_ref() {
+crates/alp-screen/src/install.rs:        if let Some(f) = self.on_first_pick.borrow().as_ref() {
+crates/alp-screen/src/main.rs:    if let Some(b) = ui.last_bar.borrow().as_ref() {
+crates/alp-screen/src/photos.rs:                        if let Some(f) = u.on_home.borrow().as_ref() {
+crates/alp-screen/src/pairing.rs:                if let Some(u) = me.borrow().upgrade() {
+crates/alp-screen/src/pairing.rs:        if let Some(id) = self.tick.borrow_mut().take() {
+crates/alp-screen/src/pairing.rs:        if let Some(old) = self.im.poll.borrow_mut().replace(id) {
+crates/alp-screen/src/pairing.rs:        if let Some(id) = self.poll.borrow_mut().take() {
+crates/alp-screen/src/where_page.rs:                if let Some(f) = u.open_pool.borrow().as_ref() {
+crates/alp-screen/src/where_page.rs:        if let Some(f) = self.on_pick.borrow().as_ref() {
+crates/alp-screen/src/where_page.rs:        if let Some(f) = self.on_done.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:                    if let Some(f) = u.show_where_pre.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:                    if let Some(f) = u.show_disks.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:                if let Some(f) = u.back.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:            if let Some(f) = self.show_where_pre.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:            if let Some(f) = self.show_disks.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:                if let Some(f) = self.show_where_pre.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:        if let Some(f) = self.on_standalone_done.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:                if let Some(f) = self.show_where.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:                        if let Some(f) = self.after_password.borrow().as_ref() {
+crates/alp-screen/src/webproc.rs:        if let Some((url, session)) = once.borrow_mut().take() {

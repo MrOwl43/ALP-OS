@@ -18,7 +18,9 @@ mod files;
 mod gallery;
 mod health;
 mod install;
+mod lockalert;
 mod messages;
+mod msglog;
 mod pages;
 mod pairing;
 mod phones;
@@ -69,6 +71,8 @@ enum Msg {
     Power(Result<Value, ApiError>),
     /// The list of messages behind the (i) changed.
     ErrorsChanged,
+    /// Open the activity log (from the messages window or Settings > Advanced).
+    OpenLog,
 }
 
 struct Ui {
@@ -85,6 +89,8 @@ struct Ui {
     lock: LockUi,
     home: HomeUi,
     gallery_url: RefCell<Option<String>>,
+    /// Why there is no gallery yet (alpd's words), for the Photos page.
+    gallery_why: RefCell<String>,
     gallery: Rc<photos::PhotosUi>,
     tiles: HomeTiles,
     /// The Health page behind the Health tile.
@@ -98,6 +104,9 @@ struct Ui {
     set: SettingsUi,
     saver: Rc<saver::SaverUi>,
     msgs: Rc<messages::MessagesUi>,
+    log: Rc<msglog::MsgLogUi>,
+    lock_alert: Rc<lockalert::LockAlert>,
+    home_alert: Rc<lockalert::LockAlert>,
     reminders: Rc<messages::Reminders>,
     errs: Rc<RefCell<alp_screen::set::ErrLog>>,
     local: Rc<Cell<alp_screen::set::LocalPrefs>>,
@@ -121,6 +130,9 @@ struct LockUi {
     tiles: LockTiles,
     /// The live activity graphs (shown when chosen in Settings > Display).
     activity: gtk4::Widget,
+    /// Where the orange "important change" banner goes (filled in build(),
+    /// once the dialog context exists).
+    alert_slot: gtk4::Box,
 }
 
 /// What the lock screen always shows (owner, 2026-11-25): temperature,
@@ -379,7 +391,13 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     let upper = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
+    let alert_slot = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .margin_start(style::px(32))
+        .margin_end(style::px(32))
+        .build();
     upper.append(&top);
+    upper.append(&alert_slot);
     upper.append(&middle);
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -396,8 +414,23 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         error,
         tiles,
         activity: activity.root.clone().upcast(),
+        alert_slot,
     };
     (page, ui)
+}
+
+/// Draw the orange banners from the message list. The rows are copied
+/// first so no borrow of the list is held while GTK runs (Close borrows it).
+fn draw_alerts(ui: &Ui) {
+    let rows: Vec<alp_screen::set::Msg> = ui
+        .errs
+        .borrow()
+        .lock_alerts()
+        .into_iter()
+        .cloned()
+        .collect();
+    ui.lock_alert.update(&rows, false);
+    ui.home_alert.update(&rows, true);
 }
 
 /// Text size, style and screen scale, before any page is built (the main
@@ -451,14 +484,13 @@ fn build(app: &adw::Application) {
     home.title.set_justify(gtk4::Justification::Center);
     home.line.set_xalign(0.5);
     home.line.set_justify(gtk4::Justification::Center);
-    home.photos_btn.set_visible(false);
     let lock_btn = style::button(
         "system-lock-screen-symbolic",
         &texts.t("home.lock"),
         &["pill", "glass-btn"],
     );
     let settings_btn = style::button(
-        "preferences-system-symbolic",
+        "alp-settings-symbolic",
         &texts.t("home.settings"),
         &["pill", "glass-btn"],
     );
@@ -483,9 +515,17 @@ fn build(app: &adw::Application) {
     };
     let reminders = messages::Reminders::new(&ctx);
     let msgs = messages::MessagesUi::new(&ctx);
+    let log = msglog::MsgLogUi::new(&ctx);
+    // Orange "important change" rows (flow 0.2.88): shown on the sign-in
+    // page without Close, and on Home with Close (only a signed-in owner
+    // may close them; security review of "replace recovery words").
+    let lock_alert = lockalert::LockAlert::new(&ctx);
+    lock.alert_slot.append(lock_alert.widget());
+    let home_alert = lockalert::LockAlert::new(&ctx);
     let home_page = home_layout(
         &home,
         &[&home.photos_btn, &settings_btn, &lock_btn],
+        home_alert.widget(),
         &reminders.root,
         &tiles,
     );
@@ -541,6 +581,7 @@ fn build(app: &adw::Application) {
         lock,
         home,
         gallery_url: RefCell::new(None),
+        gallery_why: RefCell::new(String::new()),
         gallery: gallery.clone(),
         tiles,
         health,
@@ -553,6 +594,9 @@ fn build(app: &adw::Application) {
         set,
         saver,
         msgs,
+        log,
+        lock_alert,
+        home_alert,
         reminders,
         errs: ctx.errs.clone(),
         local: ctx.local.clone(),
@@ -565,17 +609,17 @@ fn build(app: &adw::Application) {
     // Settings > Advanced, for testing (owner, 2026-11-25).
     {
         let i = inst.clone();
-        *ui.setup.open_install.borrow_mut() = Some(Box::new(move || i.open_setup()));
-        // Back from the install choice in the setup: the Network step.
+        *ui.setup.open_install.borrow_mut() = Some(Rc::new(move || i.open_setup()));
+        // Back from the install choice in the setup: the time zone step.
         let st = start.clone();
-        *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_network()));
-        // Back from the protect step: the place step, or Network.
+        *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_zone()));
+        // Back from the protect step: the place step, or the time zone.
         let (st, i) = (start.clone(), inst.clone());
         *ui.setup.back.borrow_mut() = Some(Box::new(move |place| {
             if place {
                 i.open_setup();
             } else {
-                st.back_to_network();
+                st.back_to_zone();
             }
         }));
         let st = start.clone();
@@ -594,6 +638,14 @@ fn build(app: &adw::Application) {
     {
         let s = ui.setup.clone();
         *ui.inst.on_keep.borrow_mut() = Some(Box::new(move || s.keep_stick()));
+        // Setup v3 (ADR 0034): installing; every question is asked before
+        // anything is erased (system disk, password, photos, encrypt).
+        let s = ui.setup.clone();
+        *ui.inst.on_system_pick.borrow_mut() = Some(Rc::new(move |d| s.install_picked(d)));
+        let i = inst.clone();
+        *ui.setup.show_install_photos.borrow_mut() = Some(Rc::new(move |d| i.open_setup_photos(d)));
+        let i = inst.clone();
+        *ui.setup.back_to_system.borrow_mut() = Some(Rc::new(move || i.back_to_system()));
         let w = where_.clone();
         *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
             if let model::setup::Step::Where {
@@ -609,9 +661,11 @@ fn build(app: &adw::Application) {
         // place, then encrypt or keep open; the password is sent last and
         // the picked place is made right after it.
         let w = where_.clone();
-        *ui.setup.show_where_pre.borrow_mut() = Some(Box::new(move || w.show_pre()));
+        *ui.setup.show_where_pre.borrow_mut() = Some(Rc::new(move |no_pw| w.show_pre(no_pw)));
         let s = ui.setup.clone();
         *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
+        let s = ui.setup.clone();
+        *where_.on_applied.borrow_mut() = Some(Box::new(move |ok| s.pick_applied(ok)));
         let (w, i) = (where_.clone(), inst.clone());
         *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
             Some(where_page::Pick::Folder(id)) => w.create_picked(&id),
@@ -619,8 +673,17 @@ fn build(app: &adw::Application) {
             // confirm (fresh plan, slide).
             Some(where_page::Pick::Pool) => i.open_pool(),
             Some(where_page::Pick::Later) => w.skip_picked(),
+            // Installed (ADR 0032): the disks confirmed before the password.
+            Some(where_page::Pick::Disks(d)) => i.start_first(&d),
             None => {}
         }));
+        // Installed, first start: where the photos are kept, on the
+        // install pages (`true`: before the password is sent).
+        let i = inst.clone();
+        *ui.setup.show_disks.borrow_mut() = Some(Box::new(move |pre| i.open_first(pre)));
+        let s = ui.setup.clone();
+        *ui.inst.on_first_pick.borrow_mut() =
+            Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
         let w = where_.clone();
         *ui.inst.back_pool.borrow_mut() = Some(Box::new(move || w.back_here()));
         let (i, u) = (inst.clone(), ui.clone());
@@ -676,6 +739,35 @@ fn build(app: &adw::Application) {
             u.gallery.close();
             u.stack.set_visible_child_name("settings");
         });
+        // A done step's dot opens that step again (owner, 2026-12-01),
+        // only while nothing is saved or erased ([`style::set_steps_open`]).
+        let u = ui.clone();
+        style::set_step_jump(
+            Rc::new(move |n| {
+                use setup::Jump;
+                match u.setup.jump(n) {
+                    Some(Jump::Welcome) => u.start.back_to_welcome(),
+                    Some(Jump::Network) => u.start.back_to_network(),
+                    Some(Jump::Zone) => u.start.back_to_zone(),
+                    Some(Jump::Place) => u.inst.open_setup(),
+                    None => {}
+                }
+            }),
+            &ui.texts.t("setup.step.back"),
+        );
+        // The status icons open their settings (owner, 2026-12-01).
+        for (btn, cat) in [
+            (&ui.bar.net_btn, "network"),
+            (&ui.bar.disk_btn, "disk"),
+            (&ui.bar.clock_btn, "time"),
+            (&ui.bar.battery_btn, "power"),
+        ] {
+            let (u, c) = (ui.clone(), ctx.clone());
+            btn.connect_clicked(move |_| {
+                u.gallery.close();
+                c.back_to(cat);
+            });
+        }
         let u = ui.clone();
         stack.connect_visible_child_name_notify(move |_| redraw_bar(&u));
     }
@@ -710,11 +802,7 @@ fn build(app: &adw::Application) {
     {
         let [photos, room, phones, health, kept] = &ui.tiles.buttons;
         let b = ui.home.photos_btn.clone();
-        photos.connect_clicked(move |_| {
-            if b.is_visible() {
-                b.emit_clicked();
-            }
-        });
+        photos.connect_clicked(move |_| b.emit_clicked());
         for (btn, cat) in [(room, "disk"), (phones, "phones"), (kept, "disk")] {
             let c = ctx.clone();
             btn.connect_clicked(move |_| c.back_to(cat));
@@ -731,10 +819,12 @@ fn build(app: &adw::Application) {
     {
         let (u, client) = (ui.clone(), client.clone());
         ui.home.photos_btn.connect_clicked(move |_| {
-            if let Some(url) = u.gallery_url.borrow().clone() {
-                u.gallery.open(&url, &client);
-                u.stack.set_visible_child_name("gallery");
+            let url = u.gallery_url.borrow().clone();
+            match url {
+                Some(url) => u.gallery.open(&url, &client),
+                None => u.gallery.show_waiting(&u.gallery_why.borrow()),
             }
+            u.stack.set_visible_child_name("gallery");
         });
     }
 
@@ -966,6 +1056,8 @@ fn test_press(ui: &Rc<Ui>) {
         Some(TestPress::Home) => ui.bar.home.emit_clicked(),
         Some(TestPress::Terminal(pw)) => ui.set.adv.open_terminal_with(pw),
         Some(TestPress::Status) => {}
+        Some(TestPress::Next) => setup_press(ui, true),
+        Some(TestPress::Back) => setup_press(ui, false),
         None => eprintln!("alp-screen: test press not understood"),
     }
     // What the screen shows now, for the test to print (never a password).
@@ -975,6 +1067,8 @@ fn test_press(ui: &Rc<Ui>) {
         Some(TestPress::Home) => "home",
         Some(TestPress::Terminal(_)) => "terminal",
         Some(TestPress::Status) => "status",
+        Some(TestPress::Next) => "next",
+        Some(TestPress::Back) => "back",
         None => "unknown",
     };
     let status = format!(
@@ -993,6 +1087,16 @@ fn test_press(ui: &Rc<Ui>) {
         status,
     );
     eprintln!("alp-screen: test press done");
+}
+
+/// VM tests only: Continue or Back on the setup page showing (Welcome,
+/// Network, the time zone, the place step), as a person presses them.
+fn setup_press(ui: &Rc<Ui>, next: bool) {
+    let page = ui.stack.visible_child_name().unwrap_or_default();
+    let taken = ui.start.test_press(&page, next) || (page == "install" && ui.inst.test_press(next));
+    if !taken {
+        eprintln!("alp-screen: test press not possible on {page}");
+    }
 }
 
 /// Draws the top bar for the page now showing.
@@ -1032,8 +1136,10 @@ fn handle(ui: &Ui, m: Msg) {
             {
                 let t = ui.texts.clone();
                 ui.errs.borrow_mut().sync(&w, dialogs::now(), &|k| t.t(k));
-                ui.bar.set_dot(ui.errs.borrow().tone());
+                ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
+                draw_alerts(ui);
                 ui.msgs.update(&w);
+                ui.log.set_zone(dialogs::zone_of(&w));
             }
             ui.open.set(s.open);
             ui.idle_secs
@@ -1048,6 +1154,14 @@ fn handle(ui: &Ui, m: Msg) {
                 // Locked by alpd (idle time): the recovery pages from
                 // Settings must not stay over the lock page.
                 ui.setup.close_standalone();
+            }
+            // Done steps open again only before the password is set and
+            // while no install or keep-running job exists (nothing saved
+            // or erased yet).
+            let steps_open = w["lock"]["state"].as_str() == Some("setup")
+                && model::install::state(&w).1.is_none();
+            if style::set_steps_open(steps_open) {
+                ui.start.update(&w);
             }
             let step = model::setup::step_with(&w, ui.setup.kept_stick());
             ui.where_.note_state(&w);
@@ -1084,13 +1198,23 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.tiles
                     .show(&ui.texts, &model::home::Tiles::from_state(&w));
                 let url = model::gallery::url(&w);
-                ui.home.photos_btn.set_visible(url.is_some());
-                // No gallery yet: the photos tile does nothing (same look).
-                ui.tiles.buttons[0].set_sensitive(url.is_some());
+                // Photos is always there; without a gallery yet it opens a
+                // page that says why and opens the gallery once it is ready.
+                let why = match model::gallery::why_not(&w) {
+                    model::gallery::Why::Key(k) => ui.texts.t(k),
+                    model::gallery::Why::Words(s) => s,
+                };
+                *ui.gallery_why.borrow_mut() = why.clone();
                 ui.health.note_state(&w);
-                if url.is_none() && ui.stack.visible_child_name().as_deref() == Some("gallery") {
-                    ui.gallery.close();
-                    ui.stack.set_visible_child_name("home");
+                let on_photos = ui.stack.visible_child_name().as_deref() == Some("gallery");
+                let had = ui.gallery_url.borrow().clone();
+                match (&url, on_photos) {
+                    (None, true) => ui.gallery.show_waiting(&why),
+                    (Some(u), true) if had.is_none() => {
+                        let c = ui.client.clone();
+                        ui.gallery.open(u, &c);
+                    }
+                    _ => {}
                 }
                 *ui.gallery_url.borrow_mut() = url;
                 ui.pair.show_pending(&model::pairing::pending(&w));
@@ -1166,8 +1290,14 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Start(m) => ui.start.handle(m),
         Msg::Where(m) => ui.where_.handle(m),
         Msg::ErrorsChanged => {
-            ui.bar.set_dot(ui.errs.borrow().tone());
+            ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
+            draw_alerts(ui);
             ui.msgs.changed();
+            ui.log.changed();
+        }
+        Msg::OpenLog => {
+            ui.msgs.close();
+            ui.log.open(&ui.stack);
         }
         Msg::Refresh => {
             let (c, tx) = (ui.client.clone(), ui.tx.clone());
@@ -1547,12 +1677,25 @@ impl Tile {
         chip.set_margin_bottom(if big { 12 } else { 0 });
         let value = style::text("", &[if big { "big-number" } else { "title-3" }], false);
         let note = style::text("", &["dim-label"], false);
+        // At most two lines under the name (UX gate 0.2.87): the value and
+        // one short note, each on one line, cut with "…" (the full text is
+        // in the tooltip and the spoken label).
+        if !big {
+            for l in [&value, &note] {
+                l.set_wrap(false);
+                l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                l.set_single_line_mode(true);
+            }
+        }
         let words = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(4))
             .hexpand(true)
             .build();
-        words.append(&style::text(key, &["caption-up"], false));
+        let name = style::text(key, &["caption-up"], false);
+        name.set_wrap(false);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        words.append(&name);
         words.append(&value);
         words.append(&note);
         inner.append(&chip);
@@ -1572,6 +1715,12 @@ impl Tile {
     fn set(&self, value: &str, note: &str, alarm: bool) {
         self.value.set_label(value);
         self.note.set_label(note);
+        let tip = if note.is_empty() {
+            value.to_string()
+        } else {
+            format!("{value}\n{note}")
+        };
+        self.frame.set_tooltip_text(Some(&tip));
         self.note.set_visible(!note.is_empty());
         if alarm {
             self.value.add_css_class("warning");
@@ -1659,10 +1808,17 @@ impl HomeTiles {
             Tone::Teal,
             false,
         );
-        // One row of equal tiles (UX review 0.2.86, P1 daily 2).
+        // Three tiles, then two centred under them (UX gate 0.2.87: five
+        // in one row were too narrow at 1366 px, the values broke into
+        // three or four lines). Six columns, each tile two wide.
         let buttons = [&photos, &room, &phones, &health, &kept].map(Tile::button);
         for (i, b) in buttons.iter().enumerate() {
-            grid.attach(b, i as i32, 0, 1, 1);
+            let (col, row) = if i < 3 {
+                (i * 2, 0)
+            } else {
+                ((i - 3) * 2 + 1, 1)
+            };
+            grid.attach(b, col as i32, row, 2, 1);
         }
         HomeTiles {
             grid,
@@ -1705,7 +1861,7 @@ impl HomeTiles {
             .into_iter()
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
-            .join("\n");
+            .join(" · ");
         self.phones.set(&phones, &note, false);
         let bad = t.health != "ok";
         self.health
@@ -1755,6 +1911,7 @@ impl HomeTiles {
 fn home_layout(
     home: &HomeUi,
     buttons: &[&gtk4::Button],
+    alert: &gtk4::Box,
     reminders: &gtk4::Box,
     tiles: &HomeTiles,
 ) -> gtk4::ScrolledWindow {
@@ -1789,6 +1946,7 @@ fn home_layout(
         .margin_end(style::px(48))
         .build();
     page.append(&head);
+    page.append(alert);
     page.append(reminders);
     page.append(&tiles.grid);
     page.append(&actions);

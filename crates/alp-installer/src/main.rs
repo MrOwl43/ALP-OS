@@ -6,8 +6,17 @@
 //!   alp-installer disks                      (JSON, for alpd and the screen)
 //!   alp-installer plan --system <disk> [--data <disk>]...   (JSON; writes nothing)
 //!   alp-installer plan --keep-running [--data <disk>]...
+//!   alp-installer plan --first-start [--data <disk>]... [--reopen <disk>]...
 //!   alp-installer install --system <disk> [--data <disk>]... --confirm-erase <disk,disk,...> --confirm-token <hex>
 //!   alp-installer keep-running --data <disk>... --confirm-erase <disk,...> --confirm-token <hex>
+//!   alp-installer first-start [--data <disk>]... [--reopen <disk>]... --confirm-erase <disk,...> --confirm-token <hex>
+//!
+//! `install --system <disk>` with no `--data` and no `--reopen` keeps the
+//! photos on the system disk ("this disk"; setup v3, ADR 0034: every choice
+//! is made before installing, and the archive is prepared from the stick).
+//! `first-start` is kept for one release for installs left by 0.2.87 with
+//! a seed that says `archive = "choose"` (ADR 0032); it refuses on a system
+//! whose seed does not say "choose".
 //!
 //! Disk names are only looked up in the fresh discovery; `--confirm-erase`
 //! must name exactly the disks the plan erases (the scripted stand-in for
@@ -62,6 +71,64 @@ fn lsblk(r: &mut SystemRunner, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// `first-start` runs only on an installed system whose seed still leaves
+/// the photos disks to be chosen (ADR 0032): never where a pool exists or
+/// another plan was confirmed.
+fn archive_still_to_choose() -> Result<(), String> {
+    let paths = alp_core::state::paths();
+    if paths.root.join("pool.toml").exists() {
+        return Err("this system already has its archive".into());
+    }
+    let file = paths.firstboot_seed;
+    let text = std::fs::read_to_string(&file).map_err(|e| {
+        format!(
+            "{}: {e}: the photos disks were chosen already",
+            file.display()
+        )
+    })?;
+    let seed = alp_core::firstboot::FirstbootSeed::from_toml(&text)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    if seed.choose_archive {
+        Ok(())
+    } else {
+        Err("the photos disks were chosen already".into())
+    }
+}
+
+/// Why keep-running must not write a seed here: the running state already
+/// has an archive or a seed (readable or not). `None`: nothing there yet.
+fn state_settled() -> Option<String> {
+    let paths = alp_core::state::paths();
+    settled_in(&paths.root.join("pool.toml"), &paths.firstboot_seed)
+}
+
+fn settled_in(pool: &std::path::Path, seed: &std::path::Path) -> Option<String> {
+    if pool.exists() {
+        return Some("this system already has its archive".into());
+    }
+    if seed.exists() {
+        return Some(format!(
+            "{} exists: the photos disks are chosen with first-start or were chosen already",
+            seed.display()
+        ));
+    }
+    None
+}
+
+/// The choice for a command line. Setup v3 (ADR 0034): every answer is
+/// given before installing, so an install never leaves the photos disks to
+/// the first start; with no `--data` the photos stay on the system disk
+/// ("this disk", refused when it has no room for both).
+fn choice_for(path: StartPath, data: Vec<String>, reopen: Vec<String>) -> Choice {
+    Choice {
+        path,
+        data_disks: data,
+        profile: ProfileChoice::Auto,
+        reopen_disks: reopen,
+        archive_later: false,
+    }
+}
+
 fn fail(code: &str, detail: &str) -> ExitCode {
     eprintln!("{code}: {detail}");
     println!("RESULT {code}");
@@ -110,6 +177,7 @@ fn main() -> ExitCode {
     }
     let mut system = None;
     let mut keep = false;
+    let mut first = false;
     let mut data = Vec::new();
     let mut reopen = Vec::new();
     let mut confirm = Vec::new();
@@ -118,6 +186,10 @@ fn main() -> ExitCode {
     while let Some(flag) = it.next() {
         if flag == "--keep-running" {
             keep = true;
+            continue;
+        }
+        if flag == "--first-start" {
+            first = true;
             continue;
         }
         let Some(value) = it.next() else {
@@ -138,22 +210,31 @@ fn main() -> ExitCode {
             _ => return fail("ALP-INST-402", &format!("unknown option {flag}")),
         }
     }
-    let path = match (cmd.as_str(), system, keep) {
-        ("install" | "plan", Some(s), false) => StartPath::InstallTo { system_disk: s },
-        ("keep-running", None, _) | ("plan", None, true) => StartPath::KeepRunning,
+    let path = match (cmd.as_str(), system, keep, first) {
+        ("install" | "plan", Some(s), false, false) => StartPath::InstallTo { system_disk: s },
+        ("keep-running", None, _, false) | ("plan", None, true, false) => StartPath::KeepRunning,
+        ("first-start", None, false, _) | ("plan", None, false, true) => StartPath::FirstStart,
         _ => {
             return fail(
                 "ALP-INST-402",
-                "install needs --system; keep-running takes none",
+                "install needs --system; keep-running and first-start take none",
             );
         }
     };
-    let choice = Choice {
-        path,
-        data_disks: data,
-        profile: ProfileChoice::Auto,
-        reopen_disks: reopen,
-    };
+    if path == StartPath::FirstStart
+        && let Err(e) = archive_still_to_choose()
+    {
+        return fail("ALP-INST-402", &e);
+    }
+    // Keep-running writes a seed into the running system's state: never
+    // over a seed already there (an installed system's "choose" seed, or a
+    // damaged one) or over an archive (fail closed).
+    if path == StartPath::KeepRunning
+        && let Some(e) = state_settled()
+    {
+        return fail("ALP-INST-402", &e);
+    }
+    let choice = choice_for(path, data, reopen);
     let p = match plan(&disks, &choice) {
         Ok(p) => p,
         Err(e) => return fail(e.code, &e.detail),
@@ -223,5 +304,44 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(e.code, &format!("step {}: {}", e.step, e.detail)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{choice_for, settled_in};
+    use alp_installer::plan::StartPath;
+
+    /// Setup v3 (ADR 0034): every choice is made before installing, so an
+    /// install never leaves the photos for later ("choose" seed). No
+    /// `--data`: system and photos on the one disk ("this disk").
+    #[test]
+    fn an_install_never_leaves_the_photos_for_later() {
+        let sys = || StartPath::InstallTo {
+            system_disk: "vda".into(),
+        };
+        let c = choice_for(sys(), vec![], vec![]);
+        assert!(!c.archive_later);
+        assert!(c.data_disks.is_empty());
+        let c = choice_for(sys(), vec!["vdb".into()], vec![]);
+        assert!(!c.archive_later);
+        assert_eq!(c.data_disks, ["vdb"]);
+        let c = choice_for(StartPath::KeepRunning, vec!["vdb".into()], vec![]);
+        assert!(!c.archive_later);
+    }
+
+    #[test]
+    fn keep_running_refuses_any_seed_or_archive() {
+        let dir = std::env::temp_dir().join(format!("alp-settled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pool, seed) = (dir.join("pool.toml"), dir.join("firstboot-seed.toml"));
+        assert!(settled_in(&pool, &seed).is_none());
+        // A damaged seed counts too (fail closed).
+        std::fs::write(&seed, "not toml [").unwrap();
+        assert!(settled_in(&pool, &seed).is_some());
+        std::fs::remove_file(&seed).unwrap();
+        std::fs::write(&pool, "").unwrap();
+        assert!(settled_in(&pool, &seed).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

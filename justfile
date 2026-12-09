@@ -23,11 +23,13 @@ check:
     python3 -I tools/split-spec.py --check
     python3 -I tests/ui/check-i18n.py
     tests/contracts/check-install-layout.sh
+    tests/contracts/check-update-version.sh
+    tests/ci/check-refcell-if-let.sh
     tests/e2e/t-e2e-01.sh --self-test
     tests/ci/check-snapshot-epoch.sh image/mkosi.conf
     tests/ci/check-network.sh
     python3 -I tests/lib/mdns-probe.py --self-test
-    ALP_LOCK_SKIP='^(qemu-system-x86|qemu-utils|ovmf|swtpm|socat|ffmpeg|libheif-examples|libheif-plugin-x265)$' tests/ci/check-build-tools.sh tests/ci/build-tools.lock
+    ALP_LOCK_SKIP='^(qemu-system-x86(-hwe)?|qemu-utils(-hwe)?|ovmf|swtpm|socat|ffmpeg|libheif-examples|libheif-plugin-x265)$' tests/ci/check-build-tools.sh tests/ci/build-tools.lock
 
 # Build the OS disk image into out/ and write out/SHA256SUMS
 build-image: (_build out)
@@ -152,9 +154,23 @@ test-vm-installed:
     tests/vm/t-screen-01.sh {{image}}
     tests/vm/t-screen-02.sh {{image}}
     tests/vm/t-inst-01.sh {{image}}
+
+# The rest of the installed version's scenarios on a runner of their own:
+# with T-INST-01/02/04 passing, one group ran past the hour (CI 2026-12-01:
+# 17 min build, 39 min of tests before T-IMMICH-03).
+test-vm-installed-b:
     tests/vm/t-inst-02.sh {{image}}
     tests/vm/t-inst-04.sh {{image}}
     tests/vm/t-immich-03.sh {{image}}
+
+# Setup v3 (ADR 0034) on a third runner (the two above are near the hour):
+# T-INST-05 no password on one disk, a photos disk unplugged between plan
+# and start; T-SCREEN-03 keeping the stick, open folder and encrypted pool;
+# T-INST-06 the preparing helper killed in the middle, then resumed.
+test-vm-installed-c:
+    tests/vm/t-inst-05.sh {{image}}
+    tests/vm/t-screen-03.sh {{image}}
+    tests/vm/t-inst-06.sh {{image}}
 
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.

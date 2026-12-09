@@ -169,4 +169,137 @@ mod tests {
         let err = check_member(&PoolMember::WholeDisk(DiskId("gone".into())), &[]).unwrap_err();
         assert_eq!(err.code, REFUSED);
     }
+
+    #[test]
+    fn check_member_table() {
+        // Prepare disks
+        let laptop_disk = laptop();
+        let disk2 = disk(
+            "disk2",
+            false,
+            vec![part("p1", &SYSTEM_TYPES[0].to_ascii_lowercase(), "esp")],
+        );
+        let disk3 = disk("disk3", false, vec![part("p1", "some-type", STATE_LABEL)]);
+        let mut usb_disk = disk("usb1", false, vec![]);
+        usb_disk.removable = true;
+        usb_disk.transport = DiskTransport::Usb;
+        let empty_disk = disk("empty1", false, vec![]);
+        let disks = vec![
+            laptop_disk.clone(),
+            disk2.clone(),
+            disk3.clone(),
+            usb_disk.clone(),
+            empty_disk.clone(),
+        ];
+
+        // Test cases: (label, member, expect_ok, optional phrase in error detail)
+        let cases = vec![
+            (
+                "whole of system",
+                PoolMember::WholeDisk(laptop_disk.id.clone()),
+                false,
+                Some("holds the system"),
+            ),
+            (
+                "whole of unknown disk",
+                PoolMember::WholeDisk(DiskId("unknown".into())),
+                false,
+                Some("not found"),
+            ),
+            (
+                "whole of non-system with EFI lower-case",
+                PoolMember::WholeDisk(disk2.id.clone()),
+                false,
+                Some("holds the system"),
+            ),
+            (
+                "whole of non-system with STATE_LABEL",
+                PoolMember::WholeDisk(disk3.id.clone()),
+                false,
+                Some("holds the system"),
+            ),
+            (
+                "whole of usb removable no partitions",
+                PoolMember::WholeDisk(usb_disk.id.clone()),
+                true,
+                None,
+            ),
+            (
+                "whole of empty data disk",
+                PoolMember::WholeDisk(empty_disk.id.clone()),
+                true,
+                None,
+            ),
+            (
+                "existing partition on laptop p7",
+                PoolMember::ExistingPartition {
+                    disk: laptop_disk.id.clone(),
+                    partition_uuid: "p7".into(),
+                },
+                true,
+                None,
+            ),
+            (
+                "existing partition not found on laptop",
+                PoolMember::ExistingPartition {
+                    disk: laptop_disk.id.clone(),
+                    partition_uuid: "p99".into(),
+                },
+                false,
+                Some("not found"),
+            ),
+            (
+                "existing partition state partition",
+                PoolMember::ExistingPartition {
+                    disk: laptop_disk.id.clone(),
+                    partition_uuid: "p6".into(),
+                },
+                false,
+                Some("is not an"),
+            ),
+            (
+                "existing partition esp partition",
+                PoolMember::ExistingPartition {
+                    disk: laptop_disk.id.clone(),
+                    partition_uuid: "p1".into(),
+                },
+                false,
+                Some("is not an"),
+            ),
+            (
+                "existing partition on unknown disk",
+                PoolMember::ExistingPartition {
+                    disk: DiskId("unknown".into()),
+                    partition_uuid: "p7".into(),
+                },
+                false,
+                Some("not found"),
+            ),
+        ];
+
+        for (label, member, expect_ok, phrase_opt) in cases {
+            let res = check_member(&member, &disks);
+            if expect_ok {
+                assert!(
+                    res.is_ok(),
+                    "{}: expected Ok but got Err {:?}",
+                    label,
+                    res.err()
+                );
+            } else {
+                assert!(res.is_err(), "{}: expected Err but got Ok", label);
+                let err = res.unwrap_err();
+                assert_eq!(err.code, "ALP-STO-006", "{}: unexpected error code", label);
+                if let Some(phrase) = phrase_opt {
+                    assert!(
+                        err.detail.contains(phrase),
+                        "{}: detail '{}' does not contain '{}'",
+                        label,
+                        err.detail,
+                        phrase
+                    );
+                }
+            }
+        }
+    }
 }

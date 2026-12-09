@@ -45,6 +45,15 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The screen's GUI code (feature gui) is otherwise only compiled inside
+      # the image build: lint and test it here too. Host-only headers from
+      # Ubuntu 24.04 (GTK 4.14, libadwaita 1.5, WebKitGTK 6.0), as the
+      # crate's v4_14 / v1_5 features expect.
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
+      - run: cargo clippy -p alp-screen --features gui --all-targets --locked -- -D warnings
+      - run: cargo test -p alp-screen --features gui --locked
 
   supply-chain:
     runs-on: ubuntu-24.04
@@ -142,15 +151,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "update", "installed"]') }}
+        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "update", "installed", "installed-b", "installed-c"]') }}
     name: image (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install image build and VM test tools (exact versions)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
-            $(grep -v '^#' tests/ci/build-tools.lock)
+          # On failure, print what the archive has now, to update the lock.
+          if ! sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
+            -o APT::Get::Always-Include-Phased-Updates=true \
+            $(grep -v '^#' tests/ci/build-tools.lock); then
+            apt-cache policy $(grep -v '^#' tests/ci/build-tools.lock | cut -d= -f1) ubuntu-virt ubuntu-virt-hwe qemu-system-x86-hwe
+            exit 1
+          fi
           tests/ci/check-build-tools.sh tests/ci/build-tools.lock
       - name: Allow mkosi to use user namespaces
         run: |
@@ -192,9 +206,9 @@ jobs:
           echo "ALP-OS alpha $VERSION" > image/extra/usr/lib/alp/release
       - run: just build-image
         env:
-          # The "installed" group builds the 0.2.8 installed version (native
+          # The "installed" groups build the 0.2.8 installed version (native
           # screen and installer); every other group the Live image.
-          ALP_PROFILE: ${{ matrix.group == 'installed' && 'installed' || 'live' }}
+          ALP_PROFILE: ${{ startsWith(matrix.group, 'installed') && 'installed' || 'live' }}
       - run: cat out/SHA256SUMS
       - name: Compress the test build
         if: inputs.test_build != '' && matrix.group == 'installed'
@@ -250,8 +264,13 @@ jobs:
       - name: Install image build tools (exact versions)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
-            $(grep -v '^#' tests/ci/build-tools.lock)
+          # On failure, print what the archive has now, to update the lock.
+          if ! sudo apt-get install -y -q --no-install-recommends --allow-downgrades \
+            -o APT::Get::Always-Include-Phased-Updates=true \
+            $(grep -v '^#' tests/ci/build-tools.lock); then
+            apt-cache policy $(grep -v '^#' tests/ci/build-tools.lock | cut -d= -f1) ubuntu-virt ubuntu-virt-hwe qemu-system-x86-hwe
+            exit 1
+          fi
           tests/ci/check-build-tools.sh tests/ci/build-tools.lock
       - name: Allow mkosi to use user namespaces
         run: |

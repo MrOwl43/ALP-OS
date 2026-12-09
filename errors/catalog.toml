@@ -108,6 +108,18 @@ title = "Safety stop"
 action = "The installer stopped itself before touching a disk you did not choose. Write down this code and ask for help; do not try again with this stick."
 technician = "alp_installer::exec refused to pass a device outside the plan's erase list to a program. This is a bug in the installer; the detail names the device. Logs: journalctl -b -t alp-installer."
 
+[ALP-INST-409]
+severity = "now"
+title = "Your archive could not be prepared"
+action = "ALP-OS was installed, but the disks for your photos could not be made ready. Keep the USB stick in and try again; if it stops again, write down this code and ask for help."
+technician = "alpctl live target prepare (setup v3, ADR 0034) failed while still running from the stick: mounting the installed disk's alp-state, setting up its index, sealing the TPM slot, or making the pool from the seed (seed_check, check_member, digest). The detail names the step. Logs: journalctl -b -t alpd."
+
+[ALP-INST-410]
+severity = "action"
+title = "The installed disk is not ready for this step"
+action = "Nothing was changed. Go back and install ALP-OS on the disk again, or restart from the USB stick."
+technician = "alpctl live target refused: the named disk is the running system disk, has no alp-state or alp-index partition, its seed is missing, says choose or reopen, or it already has an index or pool.toml; or the helper was not started in its own mount namespace. Logs: journalctl -b -t alpd."
+
 # ---------------------------------------------------------------- BOOT
 
 [ALP-BOOT-001]

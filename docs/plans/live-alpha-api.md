@@ -11,7 +11,7 @@ listed here, newest first, before the code changes.
   `pair/revoke` does. `state.pairing.pending[]` gains `again: true|false`
   (a listed phone has this request's `phone_ref`). `state.pairing.devices[].added`
   (RFC 3339, already sent) is now shown on the Phones page.
-- 2026-12-01 (T73, remote access, ADR 0033; additive, feature `tunnel`):
+- 2026-12-01 (T79, remote access, ADR 0033; additive, feature `tunnel`):
   1. Pairing: the QR URI gains `tid=<home tunnel id>` and, when a relay is
      set, `r=<relay URL>`. `pair/v1/request` takes an optional
      `tunnel_id` (the phone's iroh endpoint id: 64 lower-case hex
@@ -1278,7 +1278,8 @@ the computer usually helps.").
   `recovery.no_pending`). `POST recovery/cancel` forgets it. Cancel,
   timeout, console lock and an alpd restart keep the old code; a stale
   pending file is deleted when the archive opens. Unencrypted archives
-  answer 409 `recovery.not_encrypted` (create and check).
+  answer 409 `recovery.not_encrypted` (create and check). A committed
+  replacement adds the event `recovery.replace done` (no words, no disk).
 - **Setup finished (T09).** `POST setup/finish` keeps
   `/var/lib/alp/live/setup-done` on the stick's Live state; `state.setup =
   {finished}`. The UI opens the everyday screens after a restart when it is

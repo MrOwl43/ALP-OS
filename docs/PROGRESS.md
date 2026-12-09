@@ -2,7 +2,7 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
-## Remote access (T73, 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)
+## Remote access (T79, was T73 before the merge with the Files plan; 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)
 
 - Done: ADR 0033 (iroh tunnel inside the app; one name alparchive.local; tunnel door
   127.0.0.1:8414, always strict; UDP 8415 home network only). `tunnel/` workspace (alp-tunnel,
@@ -20,6 +20,16 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   (manual Android CI) and a real phone (needs owner DECISION 11, relay host).
 - Base commits of 0.2.87 (eedf913, 980cd21: merges naming a claude branch) fail
   check-commit-messages.sh; not from this branch.
+## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
+
+- The photos' disk list (`archive/candidates`) answers before the password is saved (it was
+  "type your password first", so a plugged-in disk never showed). While the password is saved
+  the screen shows "One moment, please" on the encrypt page instead of the empty password form,
+  and a state read that has not caught up no longer changes the page or drops the answers
+  (`model::setup::password_page`). No phone step or pairing code until the archive is open
+  (alpd `pair.no_archive`; nginx and the photo service start only then): after "Later" setup
+  waits on Home and comes back to the phone step once an archive is made. T-SCREEN-01 checks
+  the list; VM run not done yet.
 
 ## State 2026-12-01 (0.2.87 branch, before the test build)
 
@@ -32,6 +42,56 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   unfinished patches outside the repo), "Open your old archive" on the stick, UX Lead review, the
   0.2.87 test build. Shell CI job fails only on two old merge messages (cleared by a squash merge).
 - Next: finish and review the install-order change, CI, UX gate, test build 0.2.87.
+
+## 0.2.88 list (2026-12-05, after the owner's 0.2.87 test)
+
+0.2.87 (run 46727665552, head 9b1b4e3) was a clear step up. The MacBookPro8,1 now starts.
+In order of value:
+
+P0 bugs (fix first, each with a test):
+1. Clock "Sync now" kills the screen. Cause found: `TimeUi::say` (alp-screen pages.rs) holds
+   `last.borrow()` through `if let` while `update` does `last.borrow_mut()` (RefCell panic, also
+   in edition 2024). Fix: clone first, then call update; scan for the same pattern.
+2. Disks page offers Eject (and Format) for the start stick itself. `DiskItem::can_eject` allows
+   lock "stick"; alpd `external_disk` only checks "external". Block in both: never eject or format
+   the disk the system started from or runs on (alpd check is the real guard; screen hides it).
+3. Pairing shows no QR code; Photos button not found. The Photos button is hidden until Immich is
+   ready and the family key exists, with no word why; pairing needs Immich's certificate. Likely one
+   cause (Immich not ready on that run). Fix: Photos always visible, greyed with the reason ("The
+   gallery is starting..."); QR page always shows the reason when no code. Ask owner for the report
+   file to see why Immich was not ready.
+4. Old Mac Wi-Fi not found: MacBookPro8,1 has a Broadcom BCM4331 (kernel b43 driver: 2.4 GHz
+   only, slow). Its firmware is Broadcom's alone, with no redistribution licence (only cut locally
+   from Broadcom's driver by firmware-b43-installer, contrib); broadcom-sta (wl) is non-free, taints
+   the kernel and needs a rebuild per kernel. Research 2026-12-05: do not ship either in the public
+   image. 0.2.88: say "This Wi-Fi chip is not supported yet. Use a cable." (T72); later maybe an
+   opt-in download over a cable. VERIFY trixie CONFIG_B43/BCMA and the licence text before an ADR.
+5. exFAT USB disk not listed: not reproduced; owner retests on another laptop. Add a VM case with an
+   exFAT stick (T-DISK) to rule out our side.
+
+P1 setup (screen flow approval first, replaces the 2026-12-03 v2 card):
+6. The main password is the ALP-OS system password; every screen says so.
+7. "Continue without a password" for everyone, after a confirm page with a slide.
+8. Encryption is offered only after the archive disk is chosen, on its own page, with a slide.
+   Encrypting asks the system password again and gives the 15 words (the only recovery path).
+   Not encrypting: files stay plain and readable on another computer; the password only locks the
+   system, settings and remote access. Encryption needs a password (no password = no encryption).
+9. Going back never loses a choice ("System password already set" with a green check).
+10. Time zone on its own page right after the network (system language joins it later).
+11. Keep from v2: all choices before installing, one loading screen, words, restart, "All ready".
+
+P1 screen:
+12. Scale from 50%; Settings shows both resolution and scale (check the 0.2.87 page works).
+13. One colour + icon per message type: light cyan recommendation, navy technical note, red error and
+    deletion, yellow needs your approval, orange significant change. Legend in the notifications
+    window, Clear, and a full activity log reachable from notifications and from Settings.
+14. Recovery words "Replace": security review 2026-12-05 says keep it (removing it means a lost
+    sheet can never be revoked) but log it, raise an orange message, slide to confirm, offer only for
+    an encrypted archive. Waits for the owner's decision.
+
+P2 carried over: universal start entry (T72), 2.4 GHz Wi-Fi, plain-HTTP LAN option (ADR + review),
+"Open your old archive" on the stick, UX list (gallery top bar, stick disk list words, empty space),
+local model commits 51a4425, 95bd703, 9133ee1 (Local LLM thread) to review and include.
 
 ## 0.2.87 list (2026-11-30, after the 0.2.86 test build)
 
@@ -69,6 +129,21 @@ parity list all pass. Next, in this order of value:
 - MacBookPro8,1 "ZSTD-compressed data is corrupt": the kernel stub puts the
   LoadFile2 initrd above 4 GB; an "older Macs" entry using the kernel's
   own initrd= path (docs/research/macbook-uki-initrd-corrupt.md).
+- Setup order v2 (owner, 2026-12-03; replaces ADR 0032's "photos disks after
+  the restart"; flow sent for approval, not built): every choice first
+  (place, system disk, password, photos disks, encrypt or open), then one
+  loading screen (install the system if chosen, then prepare the archive,
+  still from the stick, so the password never crosses the restart), then
+  the 15 words (encrypt only), restart, "All ready! Connect a phone?" with
+  Skip. Home's phone card gets an X to hide it. Needs a new ADR.
+- Universal start (owner, 2026-12-01; with T72, target 0.2.88): people never
+  pick a special entry. The "older Macs" entry is a test aid only. Once the
+  MacBook test shows which way works, one default entry works on every
+  computer: the initrd= way for all if it passes the VM tests, the ASUS and
+  the Mac, else the start menu picks the way by the computer's model
+  (SMBIOS). Drivers load by themselves for the hardware found (udev, as in
+  Ubuntu); T72 adds the missing ones to the start files. Safe graphics and
+  "show start errors" move into a hidden advanced part of the menu.
 
 ## 0.2.8 (decided 2026-11-24, ADR 0028)
 

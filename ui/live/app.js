@@ -2169,7 +2169,7 @@
   // Text size (Display & Input): a per-screen preference.
   // T56 size of text and controls. The page is zoomed as a whole; viewport units in style.css go through --vh/--vw,
   // which are set here to the zoomed viewport, so full-height screens still fit exactly.
-  const SCALES = [1, 1.25, 1.5, 1.75, 2];
+  const SCALES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
   // Automatic: from the screen's pixel density when alpd knows its physical width, else from its pixel width; the aim
   // is body text of about 15 px at a normal distance (1.25x on a 14" 1080p laptop, 1x on a 24" 1080p monitor, 2x on 4K).
   function autoScale() {

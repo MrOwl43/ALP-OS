@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::console::{Request, Response};
 use crate::live_install;
 use crate::live_media;
+use crate::live_target;
 use crate::live_terminal;
 use crate::live_tunnel;
 
@@ -226,6 +227,21 @@ const ARCHIVE_RECOVERY: RecoveryStore = RecoveryStore {
     cancel: recovery::cancel,
 };
 
+/// `POST install/words`: the words waiting to be written down (setup v3,
+/// encrypting only), in the shape of `recovery/create`'s answer.
+fn install_words() -> Result<Response, Fail> {
+    live_target::words(|code, ask| {
+        let phrase = code.phrase();
+        let qr_text = code.qr_text();
+        Response::json(
+            200,
+            &json!({"words": code.words(), "recovery_key": phrase.as_str(),
+                    "qr_text": qr_text.as_str(), "qr_svg": qr::svg(&qr_text),
+                    "check": ask}),
+        )
+    })
+}
+
 /// Three different positions out of 15 (kernel randomness), in order.
 fn recovery_positions() -> Result<[usize; 3], Fail> {
     use std::io::Read;
@@ -362,6 +378,47 @@ impl Tries {
     }
 }
 
+fn no_archive_for_phones() -> Fail {
+    Fail::new(
+        "pair.no_archive",
+        "Choose the disk for your photos first. Phones can connect once your archive is set up and open.",
+    )
+}
+
+/// `need_install`'s rule, pure: with an index, the first-start "setup"
+/// state (no password yet) or an open index; a password that exists but
+/// is not typed ("locked") is refused (review 0.2.88: the pre-password
+/// disk list must never answer once a password exists).
+fn setup_or_open(require_index: bool, lock_state: &str) -> Result<(), Fail> {
+    if !require_index || matches!(lock_state, "setup" | "open") {
+        Ok(())
+    } else {
+        Err(locked())
+    }
+}
+
+/// Setup v3's install-target calls (live_target.rs): the helper they run
+/// closes every alp-index / alp-pool-* mapping on the machine.
+const INSTALL_TARGET: [&str; 4] = [
+    "install/prepare",
+    "install/words",
+    "install/words/commit",
+    "install/finish",
+];
+
+/// [`INSTALL_TARGET`]'s rule, pure: with an index, only while the stick is
+/// still in setup (no password, no index or pool of its own).
+fn stick_in_setup(require_index: bool, lock_state: &str) -> Result<(), Fail> {
+    if !require_index || lock_state == "setup" {
+        Ok(())
+    } else {
+        Err(Fail::new(
+            "install.stick_set_up",
+            "This stick is set up to keep running. Restart from a fresh ALP-OS stick to install.",
+        ))
+    }
+}
+
 fn locked() -> Fail {
     Fail::new(
         "locked",
@@ -428,7 +485,7 @@ fn status_for(key: &str) -> u16 {
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
         "phone.reset_gone" => 410,
-        "terminal.running" | "terminal.no_password" => 409,
+        "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
         "tunnel.relay" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
@@ -1125,6 +1182,109 @@ impl Live {
         ))
     }
 
+    /// `POST install/prepare {protection, password}` (setup v3, ADR 0034):
+    /// once this boot's install finished, prepare the installed disks'
+    /// archive from the stick. `password` (encrypted index and pool, with
+    /// the 15 words), `console` (a password for the system; files open) or
+    /// `none` (no password; files open). Only while the stick itself has
+    /// no password (its index would use the same names).
+    fn install_prepare(&self, req: &Request) -> Result<Response, Fail> {
+        let mut b = body(req)?;
+        // The password out of the parsed body first; wiped below before
+        // any answer, refusals included.
+        let mut given = b.as_object_mut().and_then(|o| o.remove("password"));
+        let protection = match b.get("protection").and_then(Value::as_str) {
+            Some("password") => Ok("password"),
+            Some("console") => Ok("console"),
+            Some("none") => Ok("none"),
+            _ => Err(Fail::new(
+                "request.json",
+                "\"protection\" must be password, console or none.",
+            )),
+        };
+        let pw = match (&given, protection.as_ref().ok().copied()) {
+            (_, None) => Ok(String::new()),
+            (None | Some(Value::Null), Some("none")) => Ok(String::new()),
+            (Some(Value::String(p)), Some("none")) if p.is_empty() => Ok(String::new()),
+            (Some(Value::String(_)), Some("none")) => Err(Fail::new(
+                "request.json",
+                "No password goes with \"protection\": \"none\".",
+            )),
+            (Some(Value::String(p)), Some(_)) => Ok(p.clone()),
+            _ => Err(Fail::new(
+                "request.json",
+                "The request misses \"password\".",
+            )),
+        };
+        if let Some(Value::String(s)) = given.as_mut() {
+            zeroize::Zeroize::zeroize(s);
+        }
+        let protection = protection?;
+        let pw = zeroize::Zeroizing::new(pw?);
+        let disk = live_install::installed_disk()
+            .ok_or_else(|| Fail::new("install.not_ready", "Install ALP-OS on a disk first."))?;
+        if protection != "none" {
+            index::check_password(&pw)?;
+        }
+        let code = if protection == "password" {
+            Some((recovery::generate()?, recovery_positions()?))
+        } else {
+            None
+        };
+        live_target::begin(disk, protection, pw, code)?;
+        Ok(Response::json(
+            202,
+            &json!({"install": live_install::state_json()}),
+        ))
+    }
+
+    /// One of [`INSTALL_TARGET`], after [`Self::need_stick_setup`].
+    fn install_target(&self, path: &str, req: &Request) -> Result<Response, Fail> {
+        match path {
+            "install/prepare" => self.install_prepare(req),
+            "install/words" => body(req).and_then(|_| install_words()),
+            "install/words/commit" => self.install_words_commit(req),
+            _ => body(req)
+                .and_then(|_| live_target::finish())
+                .map(|()| Response::json(200, &json!({}))),
+        }
+    }
+
+    /// `POST install/words/commit {words: {"<position>": "<word>", …}}`:
+    /// the three words asked for are typed back; then the new code stays.
+    /// After too many wrong tries new words replace them (show them again).
+    fn install_words_commit(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let typed = b
+            .get("words")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?
+            .clone();
+        let right = live_target::words(|code, ask| {
+            ask.iter().fold(true, |ok, &i| {
+                let w = typed
+                    .get(&i.to_string())
+                    .and_then(Value::as_str)
+                    .map(|w| w.trim().to_lowercase())
+                    .unwrap_or_default();
+                ct_eq(&w, &code.words()[i - 1]) & ok
+            })
+        })?;
+        match live_target::check(right, RECOVERY_COMMIT_TRIES, || {
+            Ok((recovery::generate()?, recovery_positions()?))
+        })? {
+            live_target::Checked::Right => Ok(Response::json(200, &json!({}))),
+            live_target::Checked::Wrong => Err(Fail::new(
+                "recovery.commit_wrong",
+                "These words do not match. Please check them against what you wrote down.",
+            )),
+            live_target::Checked::Replaced => Err(Fail::new(
+                "recovery.commit_gone",
+                "Too many wrong words, so new words were made. Please write down the new words.",
+            )),
+        }
+    }
+
     /// `POST recovery/commit {words: {"<position>": "<word>", …}}` (T42):
     /// the three words asked for by `recovery/create` are typed back; then
     /// the new code replaces the old one. Wrong words keep the old code;
@@ -1178,6 +1338,18 @@ impl Live {
         *lock(&self.recovery) = None;
         // The date only, never the words (the (i) log reads the journal).
         eprintln!("alpd: recovery code replaced");
+        // In the event log too, so the owner sees when the words changed
+        // (security review 2026-12-05, recovery-words replace).
+        events::record(events::Event {
+            at: events::now(),
+            kind: "recovery.replace",
+            disk: String::new(),
+            size_bytes: 0,
+            mode: None,
+            fs: None,
+            result: "done",
+            code: None,
+        });
         Ok(Response::json(200, &json!({})))
     }
 
@@ -1288,6 +1460,18 @@ impl Live {
                 // The security chip opens it from now on (only now: a cut-off
                 // run must ask for the password to resume; storage review M1).
                 index::tpm_refresh(&pw);
+                // An important change: the owner sees it in the messages and
+                // on the sign-in page until they close it (flow 0.2.88).
+                events::record(events::Event {
+                    at: events::now(),
+                    kind: "encryption.on",
+                    disk: String::new(),
+                    size_bytes: 0,
+                    mode: None,
+                    fs: None,
+                    result: "done",
+                    code: None,
+                });
                 say(&job::Update::step("done", "Everything is encrypted now.", 100));
                 Ok(())
             });
@@ -1613,12 +1797,35 @@ impl Live {
     /// the stick") comes before the password, so the disk list must answer
     /// then (laptop report 0.2.81: an empty list asking for a password).
     /// Same rule as `console_open`: in "setup" there is nothing to sign in
-    /// with yet; the installer checks the disks again before writing.
+    /// with yet; the installer checks the disks again before writing. The
+    /// Where page's read-only list (`archive/candidates`) uses it too.
+    /// Every [`INSTALL_TARGET`] call: [`stick_in_setup`] for this stick.
+    fn need_stick_setup(&self) -> Result<(), Fail> {
+        let state = if self.require_index {
+            index::lock_state()
+        } else {
+            "setup"
+        };
+        stick_in_setup(self.require_index, state)
+    }
+
     fn need_install(&self) -> Result<(), Fail> {
-        if self.require_index && index::lock_state() == "setup" {
-            return Ok(());
+        let state = if self.require_index {
+            index::lock_state()
+        } else {
+            "open"
+        };
+        setup_or_open(self.require_index, state)
+    }
+
+    /// Phones connect to the photo service, which (with nginx) starts
+    /// only once the archive is open.
+    fn need_archive_for_phones(&self) -> Result<(), Fail> {
+        if self.archive_state()["state"] == "open" {
+            Ok(())
+        } else {
+            Err(no_archive_for_phones())
         }
-        self.need_open()
     }
 
     fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
@@ -1814,7 +2021,14 @@ impl Live {
             "wifi/connect" if post => self.wifi_connect(req),
             "password/setup" if post => self.password_setup(req),
             "unlock" if post => self.unlock(req),
-            "archive/candidates" if get => self.need_open().and_then(|()| {
+            // The Where page asks for this list right after the password
+            // is typed and before it is sent (0.2.87 order: password, the
+            // photos' disk, then encrypt or keep open), so in "setup" it
+            // answers like the install disk list (laptop report 0.2.88:
+            // "type your password first" on the disk step, and a USB disk
+            // that never showed). Read-only; `archive/create` still needs
+            // the password.
+            "archive/candidates" if get => self.need_install().and_then(|()| {
                 // Looking mounts the disks read-only: never while one is
                 // being written.
                 if Job::running(&lock(&self.archive_job)) {
@@ -1877,8 +2091,24 @@ impl Live {
             "install/start" if post => self
                 .need_install()
                 .and_then(|()| body(req))
+                .and_then(|b| {
+                    // ADR 0032: the first start erases only after the
+                    // password is set (the plan may be shown before).
+                    live_install::password_first(
+                        &b,
+                        self.require_index && index::lock_state() == "setup",
+                    )?;
+                    Ok(b)
+                })
                 .and_then(|b| live_install::start(&b))
                 .map(|v| Response::json(202, &json!({"install": v}))),
+            // Setup v3 (ADR 0034): the installed disks' archive, prepared
+            // from the stick before the restart (live_target.rs).
+            // Every one of them only while this stick is still in setup
+            // (INSTALL_TARGET, review blocker 2).
+            p if post && INSTALL_TARGET.contains(&p) => self
+                .need_stick_setup()
+                .and_then(|()| self.install_target(p, req)),
             // Stage F Files (feature media_files): read only (live_media.rs).
             "media/open" if post => body(req).and_then(|b| live_media::open(&b)),
             "media/list" if post => body(req).and_then(|b| live_media::list(&b)),
@@ -1906,6 +2136,10 @@ impl Live {
                 Response::json(200, &lock(&self.pairing).status(id))
             }),
             "pair/open" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
+                // No QR before the archive is open: the photo service and
+                // its web server start only then, so a phone that scanned
+                // it could never connect (laptop report 0.2.88).
+                self.need_archive_for_phones()?;
                 let addrs = live::addresses(&live::ports());
                 if addrs.is_empty() {
                     return Err(Fail::new(
@@ -1991,7 +2225,7 @@ impl Live {
                 .map(|()| Response::json(200, &json!({}))),
             "power/off" if post && index::encrypting() => Err(Fail::new(
                 "encrypt.running",
-                "ALPArchive is being encrypted. Switch off when it is done, or the next start goes on with it.",
+                "ALPArchive is being encrypted. Turn off the system when it is done, or the next start goes on with it.",
             )),
             // A version half written is only thrown away, but the person
             // would have to download it again.
@@ -2004,7 +2238,7 @@ impl Live {
             {
                 Err(Fail::new(
                     "update.running",
-                    "A new version is being written. Switch off when it is done.",
+                    "A new version is being written. Turn off the system when it is done.",
                 ))
             }
             "power/off" if post => self.power_off(req),
@@ -2036,6 +2270,10 @@ impl Live {
             | "install/disks"
             | "install/plan"
             | "install/start"
+            | "install/prepare"
+            | "install/words"
+            | "install/words/commit"
+            | "install/finish"
             | "media/open"
             | "media/list"
             | "media/file"
@@ -2583,7 +2821,7 @@ impl Live {
             "archive": self.archive_state(),
             // Installed system (ADR 0028): "waiting" until the first start
             // made the pool from the installer's choices, then "made".
-            "pool": if pool::record().is_some() { "made" } else if pool::seed_reopen() { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
+            "pool": if pool::record().is_some() { "made" } else if pool::seed_choose() { "choose" } else if pool::seed_reopen() { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
             "immich": if *lock(&self.paused) {
                 json!({"state": "paused", "error": fail_json(&Fail::new("space.full",
                     "There is no room left, so new photos are not saved for now. Make room or use a bigger disk."))})
@@ -2903,6 +3141,14 @@ impl Live {
                 "There is no disk plan from the installation to set up.",
             ));
         }
+        // ADR 0032: the disks are chosen on the screen first
+        // (`install/start` with `first_start`), then this makes the pool.
+        if pool::seed_choose() {
+            return Err(Fail::new(
+                "archive.choose_disks",
+                "Choose the disks for your photos first.",
+            ));
+        }
         if pool::seed_reopen() {
             return Err(Fail::new(
                 "archive.reopen_needed",
@@ -3190,7 +3436,7 @@ impl Live {
             "not_found" => format_refusal(archive::PrepareRefusal::NotFound),
             "locked" => disk_locked(),
             "open" => Fail::new("disk.open", "This disk is open. Close it in Files first, then eject it."),
-            _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or switch off the computer before unplugging it."),
+            _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or turn off the system before unplugging it."),
         })?;
         events::record(events::Event {
             at: events::now(),
@@ -4374,6 +4620,7 @@ const FEATURES: &[&str] = &[
     "clock_sync",
     "clock_base",
     "lock_hide",
+    "home_hide",
     "update",
     "restore_ask",
 ];
@@ -4612,10 +4859,15 @@ fn uploads_pause(on: bool) -> bool {
 fn setup_place(st: &Value) -> &'static str {
     let job = &st["install"]["job"];
     if job["result"] == "ok" && job["running"] == false {
-        return if st["pool"] == "none" {
+        // Setup v3 (ADR 0034): the archive on the installed disks is
+        // prepared next, still from the stick; "Restart" once it is closed.
+        // Settings > Advanced (a password on the stick) has no such step.
+        return if st["pool"] != "none" {
+            "done"
+        } else if st["install"]["target"]["state"] == "done" || st["lock"]["state"] != "setup" {
             "installed"
         } else {
-            "done"
+            "preparing"
         };
     }
     if st["pool"] != "none" || st["install"]["available"] != true {
@@ -4623,6 +4875,10 @@ fn setup_place(st: &Value) -> &'static str {
     }
     if st["hardware"]["on_stick"] != true {
         return "done";
+    }
+    // Setup v3: the installer runs from the setup's loading page.
+    if job["running"] == true && st["lock"]["state"] == "setup" {
+        return "preparing";
     }
     // A password on the stick (the index is open or locked): it was kept
     // (installing comes before the password; later only from Settings >
@@ -4941,6 +5197,75 @@ mod tests {
         (r.status, serde_json::from_slice(&r.body).unwrap())
     }
 
+    /// First start, password typed but not sent yet (0.2.87 order): the
+    /// Where page's disk list answers, like the install disk list, while
+    /// making the archive still needs the password (laptop report 0.2.88:
+    /// "type your password first" on the disk step).
+    #[test]
+    fn the_disk_list_answers_before_the_password_is_set() {
+        let d = std::env::temp_dir().join(format!("alpd-chain-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let l = Arc::new(Live::new(chain::Store::new(d)));
+        // No password on the test machine: alpd's own first-start state.
+        assert_eq!(index::lock_state(), "setup");
+        let (s, v) = call(&l, "GET", "archive/candidates", "");
+        assert_eq!(s, 200, "{v}");
+        assert!(v["candidates"].is_array(), "{v}");
+        let (s, v) = call(&l, "POST", "archive/create", r#"{"partuuid":"x"}"#);
+        assert_eq!((s, v["error"]["key"].as_str()), (409, Some("locked")));
+    }
+
+    #[test]
+    fn install_lists_answer_only_in_setup_or_when_open() {
+        assert!(setup_or_open(true, "setup").is_ok());
+        assert!(setup_or_open(true, "open").is_ok());
+        assert_eq!(setup_or_open(true, "locked").unwrap_err().key, "locked");
+        assert!(
+            setup_or_open(false, "locked").is_ok(),
+            "no index: tests and dev"
+        );
+    }
+
+    /// Setup v3: the helper closes every alp-index / alp-pool-* mapping,
+    /// so every install-target call needs the stick still in setup (no
+    /// password of its own); locked or open is refused (review blocker 2).
+    #[test]
+    fn install_target_calls_only_while_the_stick_is_in_setup() {
+        for path in [
+            "install/prepare",
+            "install/words",
+            "install/words/commit",
+            "install/finish",
+        ] {
+            assert!(INSTALL_TARGET.contains(&path), "{path}");
+        }
+        assert!(stick_in_setup(true, "setup").is_ok());
+        for st in ["locked", "open"] {
+            assert_eq!(
+                stick_in_setup(true, st).unwrap_err().key,
+                "install.stick_set_up",
+                "{st}"
+            );
+        }
+        assert!(
+            stick_in_setup(false, "open").is_ok(),
+            "no index: tests and dev"
+        );
+    }
+
+    /// No pairing QR without an open archive: nothing would answer the
+    /// phone (laptop report 0.2.88).
+    #[test]
+    fn no_pairing_code_without_an_open_archive() {
+        let l = live("pair-no-archive");
+        let (s, v) = call(&l, "POST", "pair/open", "{}");
+        assert_eq!(
+            (s, v["error"]["key"].as_str()),
+            (409, Some("pair.no_archive")),
+            "{v}"
+        );
+    }
+
     /// The gallery proxy's question: never answered to a browser (it sends
     /// `Sec-Fetch-Site` or `Origin`), only to GET, and without a family
     /// key there is nothing to give (the test machine has none).
@@ -5170,6 +5495,16 @@ mod tests {
         assert_eq!(STORE.load(Ordering::SeqCst), 3, "still pending");
         assert_eq!(call(&l, "POST", "recovery/commit", &answer(true)).0, 200);
         assert_eq!(STORE.load(Ordering::SeqCst), 1);
+        // The replacement is in the event log (security review 2026-12-05):
+        // the owner can see when the words were changed.
+        assert!(
+            events::recent_json()["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "recovery.replace" && e["result"] == "done"),
+            "replacing the words is logged"
+        );
         assert_eq!(
             key(&call(&l, "POST", "recovery/commit", &answer(true))),
             (409, Some("recovery.no_pending"))
@@ -5638,7 +5973,17 @@ mod tests {
         assert_eq!(setup_place(&st(&disk, "none", Value::Null)), "done");
         assert_eq!(setup_place(&st(&stick, "waiting", Value::Null)), "done");
         let ok = json!({"running": false, "result": "ok"});
-        assert_eq!(setup_place(&st(&stick, "none", ok.clone())), "installed");
+        // Setup v3 (ADR 0034): installed, the archive is prepared next,
+        // still from the stick; "Restart" only once that is closed.
+        assert_eq!(setup_place(&st(&stick, "none", ok.clone())), "preparing");
+        let mut closed = st(&stick, "none", ok.clone());
+        closed["install"]["target"] = json!({"state": "done"});
+        assert_eq!(setup_place(&closed), "installed");
+        closed["install"]["target"] = json!({"state": "words"});
+        assert_eq!(setup_place(&closed), "preparing");
+        let mut adv_done = st(&stick, "none", ok.clone());
+        adv_done["lock"]["state"] = "open".into();
+        assert_eq!(setup_place(&adv_done), "installed", "Settings > Advanced");
         assert_eq!(
             setup_place(&st(&stick, "waiting", ok)),
             "done",
@@ -5646,6 +5991,16 @@ mod tests {
         );
         let failed = json!({"running": false, "result": "ALP-INST-405"});
         assert_eq!(setup_place(&st(&stick, "none", failed)), "choose");
+        // The installer runs from the setup (no password on the stick):
+        // the loading page.
+        let running = json!({"running": true});
+        assert_eq!(
+            setup_place(&st(&stick, "none", running.clone())),
+            "preparing"
+        );
+        let mut adv = st(&stick, "none", running);
+        adv["lock"]["state"] = "open".into();
+        assert_eq!(setup_place(&adv), "done", "Settings > Advanced");
         // Kept on the stick without a disk (owner 2026-11-29): the
         // password was set there, so the place is settled; the archive's
         // place is asked next.
@@ -5994,7 +6349,7 @@ mod tests {
         let l = live("clockbase");
         let _ = std::fs::remove_file(&l.prefs_file);
         let f = l.state(true)["features"].clone();
-        for name in ["clock_sync", "clock_base", "lock_hide"] {
+        for name in ["clock_sync", "clock_base", "lock_hide", "home_hide"] {
             assert!(f.as_array().unwrap().contains(&json!(name)), "{name}");
         }
         assert_eq!(call(&l, "GET", "clock/base", "").0, 405);

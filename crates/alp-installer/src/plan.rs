@@ -37,6 +37,13 @@ pub enum StartPath {
     /// Keep running from the USB stick ALP-OS started from; only its
     /// existing `alp-state` partition is used, nothing on it is erased.
     KeepRunning,
+    /// First start of an installed system whose seed leaves the archive
+    /// to be chosen (ADR 0032): the disk ALP-OS runs from is never erased;
+    /// its mounted `alp-state` takes the new seed. Data disks are prepared
+    /// as on [`StartPath::KeepRunning`]; with none (and no old archive) the
+    /// archive goes on the system disk's own empty `alp-data` partition,
+    /// made by the install ("this disk"; nothing is repartitioned).
+    FirstStart,
 }
 
 /// Data protection: automatic (spec block 4) or an explicit choice.
@@ -53,14 +60,24 @@ pub enum ProfileChoice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub path: StartPath,
-    /// Kernel names of the chosen data disks. Empty with `InstallTo` means
-    /// a single-disk install (system and archive on the system disk).
+    /// Kernel names of the chosen data disks. Empty with `InstallTo` and
+    /// not [`Choice::archive_later`]: a single-disk install (system and
+    /// archive on the system disk, chosen now).
     pub data_disks: Vec<String>,
     pub profile: ProfileChoice,
     /// Kernel names of old archive disks to open again with the recovery
     /// words at first start (docs/plans/0.2.8-reopen-archive.md). Never
     /// erased; excludes `data_disks`.
     pub reopen_disks: Vec<String>,
+    /// `InstallTo` only: install the system disk alone and leave the
+    /// archive disks to be chosen at the first start, after the password
+    /// (ADR 0032; seed `archive = "choose"`). Explicit here; the CLI sets it
+    /// for an install with no `--data` and no `--reopen` (the old "system
+    /// and photos on one disk, chosen now" install is no longer offered
+    /// there). The system disk still gets its `alp-data`
+    /// partition when it is big enough for both, so "this disk" can be
+    /// chosen then without repartitioning the running disk.
+    pub archive_later: bool,
 }
 
 /// A systemd-repart definition set (contract `disk-layout.md`).
@@ -125,10 +142,17 @@ pub enum Step {
         metadata_profile: RaidProfile,
         /// The members are an old archive to open with the recovery words.
         reopen: bool,
+        /// No members: the seed says the archive is chosen at the first
+        /// start (`archive = "choose"`).
+        choose: bool,
     },
     /// Reopen path: read the existing `alp-data` partition of an old
     /// archive disk (its partition UUID for the seed). Nothing is written.
     FindArchive { disk: String },
+    /// First start, "this disk": read the partition UUID of the running
+    /// system disk's own empty `alp-data` partition for the seed. Nothing
+    /// is written (first start formats it, after its own checks).
+    UseSystemData { disk: String, partition: String },
 }
 
 /// A disk the plan erases, for the confirm screen.
@@ -161,7 +185,9 @@ pub struct InstallPlan {
     /// Every disk that will be erased, in step order. Nothing else is
     /// touched.
     pub erases: Vec<Erase>,
-    pub pool: PoolSketch,
+    /// The pool first start makes; `None` when the archive disks are
+    /// chosen at the first start ([`Choice::archive_later`]).
+    pub pool: Option<PoolSketch>,
     /// The discovery the plan was made from; [`InstallPlan::recheck`]
     /// compares a fresh one with it.
     pub discovery: Vec<Assessed>,
@@ -279,6 +305,17 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
     if !choice.reopen_disks.is_empty() && choice.profile != ProfileChoice::Auto {
         return Err(refuse("an old archive keeps its own protection".into()));
     }
+    if choice.archive_later {
+        let ok = matches!(choice.path, StartPath::InstallTo { .. })
+            && choice.data_disks.is_empty()
+            && choice.reopen_disks.is_empty()
+            && choice.profile == ProfileChoice::Auto;
+        if !ok {
+            return Err(refuse(
+                "archive disks chosen at the first start: install the system disk only".into(),
+            ));
+        }
+    }
     for d in choice.data_disks.iter().chain(&choice.reopen_disks) {
         if !seen.insert(d.as_str()) {
             return Err(refuse(format!("disk {d} chosen twice")));
@@ -301,14 +338,35 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
                     "disk {system_disk} is the system disk and a data disk"
                 )));
             }
-            let single = choice.data_disks.is_empty() && choice.reopen_disks.is_empty();
-            let role = if single {
+            let later = choice.archive_later;
+            let single = !later && choice.data_disks.is_empty() && choice.reopen_disks.is_empty();
+            // Archive chosen later: the alp-data partition is made when the
+            // disk is big enough for both, else the system alone.
+            let both = later && usable_for(discovery, system_disk, Role::SystemAndData).is_ok();
+            // Too small for photos too: the first start then needs another
+            // disk. Refused here, before anything is erased, when none is
+            // connected (else setup could never finish).
+            if later && !both {
+                let other = discovery.iter().any(|a| {
+                    a.disk.name != *system_disk
+                        && (matches!(&a.verdict, Verdict::Usable { roles, .. } if roles.contains(&Role::Data))
+                            || alp_hw::inspect::blockdev::reopenable(&a.disk))
+                });
+                if !other {
+                    return Err(refuse(format!(
+                        "disk {system_disk} has no room for photos too; connect a second disk for the photos first"
+                    )));
+                }
+            }
+            let role = if single || both {
                 Role::SystemAndData
             } else {
                 Role::System
             };
             let (d, contents) = usable_for(discovery, system_disk, role)?;
-            let layouts = if single {
+            let layouts = if both {
+                vec![Layout::System, Layout::SingleDiskData]
+            } else if single {
                 members.push((
                     d.name.clone(),
                     capacity::data_partition_bytes(d.size_bytes, true),
@@ -324,26 +382,59 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
             erases.push(erase(d, contents));
             d.name.clone()
         }
-        StartPath::KeepRunning => {
+        StartPath::KeepRunning | StartPath::FirstStart => {
+            let first = choice.path == StartPath::FirstStart;
+            // The disk this system started from: the stick, or on an
+            // installed system its own disk. Never in the erase list.
             let stick = discovery
                 .iter()
                 .find(|a| {
                     a.verdict == Verdict::NotUsable(alp_hw::inspect::blockdev::Reason::BootStick)
                 })
-                .ok_or_else(|| refuse("the start stick was not found".into()))?;
+                .ok_or_else(|| {
+                    refuse(if first {
+                        "the disk ALP-OS started from was not found".into()
+                    } else {
+                        "the start stick was not found".into()
+                    })
+                })?;
             let state = stick
                 .disk
                 .partitions
                 .iter()
                 .find(|p| p.label == "alp-state")
                 .ok_or_else(|| refuse("the start stick has no alp-state partition".into()))?;
-            if choice.data_disks.is_empty() && choice.reopen_disks.is_empty() {
+            let none = choice.data_disks.is_empty() && choice.reopen_disks.is_empty();
+            if none && !first {
                 return Err(refuse("keep running needs at least one data disk".into()));
             }
             steps.push(Step::UseExistingState {
                 disk: stick.disk.name.clone(),
                 partition: state.name.clone(),
             });
+            if none {
+                // "This disk": its own alp-data partition, made by the
+                // install and still empty. Never repartitioned here.
+                let data = stick
+                    .disk
+                    .partitions
+                    .iter()
+                    .filter(|p| p.label == "alp-data")
+                    .collect::<Vec<_>>();
+                let [part] = data.as_slice() else {
+                    return Err(refuse(
+                        "this disk has no room kept for photos; choose another disk".into(),
+                    ));
+                };
+                if part.mounted || !part.fstype.is_empty() {
+                    return Err(refuse(format!("{} on this disk is not empty", part.name)));
+                }
+                steps.push(Step::UseSystemData {
+                    disk: stick.disk.name.clone(),
+                    partition: part.name.clone(),
+                });
+                members.push((stick.disk.name.clone(), part.size_bytes));
+            }
             stick.disk.name.clone()
         }
     };
@@ -378,27 +469,41 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
         members.push((a.disk.name.clone(), part));
     }
 
-    let (data_profile, metadata_profile) = profiles(members.len(), choice.profile)?;
-    let sizes: Vec<u64> = members.iter().map(|(_, s)| *s).collect();
-    let pool = PoolSketch {
-        members: members.into_iter().map(|(n, _)| n).collect(),
-        data_profile,
-        metadata_profile,
-        usable_bytes: capacity::usable_bytes(data_profile, &sizes),
-        protection: protection(data_profile),
-    };
     if let StartPath::InstallTo { system_disk } = &choice.path {
         steps.push(Step::CopySystem {
             disk: system_disk.clone(),
         });
     }
-    steps.push(Step::WriteSeed {
-        state_disk,
-        members: pool.members.clone(),
-        data_profile,
-        metadata_profile,
-        reopen: !choice.reopen_disks.is_empty(),
-    });
+    let pool = if choice.archive_later {
+        steps.push(Step::WriteSeed {
+            state_disk,
+            members: Vec::new(),
+            data_profile: RaidProfile::Dup,
+            metadata_profile: RaidProfile::Dup,
+            reopen: false,
+            choose: true,
+        });
+        None
+    } else {
+        let (data_profile, metadata_profile) = profiles(members.len(), choice.profile)?;
+        let sizes: Vec<u64> = members.iter().map(|(_, s)| *s).collect();
+        let pool = PoolSketch {
+            members: members.into_iter().map(|(n, _)| n).collect(),
+            data_profile,
+            metadata_profile,
+            usable_bytes: capacity::usable_bytes(data_profile, &sizes),
+            protection: protection(data_profile),
+        };
+        steps.push(Step::WriteSeed {
+            state_disk,
+            members: pool.members.clone(),
+            data_profile,
+            metadata_profile,
+            reopen: !choice.reopen_disks.is_empty(),
+            choose: false,
+        });
+        Some(pool)
+    };
     Ok(InstallPlan {
         choice: choice.clone(),
         steps,
@@ -451,6 +556,7 @@ mod tests {
             data_disks: data.iter().map(|s| s.to_string()).collect(),
             profile,
             reopen_disks: Vec::new(),
+            archive_later: false,
         }
     }
 
@@ -460,6 +566,7 @@ mod tests {
             data_disks: data.iter().map(|s| s.to_string()).collect(),
             profile: ProfileChoice::Auto,
             reopen_disks: Vec::new(),
+            archive_later: false,
         }
     }
 
@@ -504,6 +611,7 @@ mod tests {
                     data_profile: RaidProfile::Dup,
                     metadata_profile: RaidProfile::Dup,
                     reopen: true,
+                    choose: false,
                 },
             ]
         );
@@ -518,8 +626,247 @@ mod tests {
         assert_eq!(code(plan(&l, &c)), CODE_REFUSED);
     }
 
+    fn pool(p: &InstallPlan) -> &PoolSketch {
+        p.pool.as_ref().expect("a pool is planned")
+    }
+
     fn code(r: Result<InstallPlan>) -> &'static str {
         r.expect_err("must be refused").code
+    }
+
+    fn later(system: &str) -> Choice {
+        let mut c = install(system, &[], ProfileChoice::Auto);
+        c.archive_later = true;
+        c
+    }
+
+    fn first(data: &[&str]) -> Choice {
+        Choice {
+            path: StartPath::FirstStart,
+            data_disks: data.iter().map(|s| s.to_string()).collect(),
+            profile: ProfileChoice::Auto,
+            reopen_disks: Vec::new(),
+            archive_later: false,
+        }
+    }
+
+    /// `home()` as seen by an installed system started from `sdc` (its
+    /// mounted alp-state, and its own alp-data partition with `fstype`).
+    fn installed(fstype: &str) -> Vec<Assessed> {
+        use alp_hw::inspect::blockdev::{PartType, Partition};
+        let mut l = home();
+        let sys = l.iter_mut().find(|a| a.disk.name == "sdc").unwrap();
+        sys.disk.partitions.push(Partition {
+            name: "sdc8".into(),
+            size_bytes: 20 * GB,
+            part_type: PartType::Gpt("0FC63DAF-8483-4772-8E79-3D69D8477DE4".into()),
+            label: "alp-data".into(),
+            fstype: fstype.into(),
+            fs_label: String::new(),
+            boot_flag: false,
+            mounted: false,
+        });
+        l
+    }
+
+    #[test]
+    fn an_install_can_leave_the_archive_to_the_first_start() {
+        let p = plan(&home(), &later("sda")).unwrap();
+        assert_eq!(
+            p.steps,
+            vec![
+                // Big enough for both: the alp-data partition is made now,
+                // so "this disk" needs no repartitioning later.
+                Step::Partition {
+                    disk: "sda".into(),
+                    layouts: vec![Layout::System, Layout::SingleDiskData]
+                },
+                Step::CopySystem { disk: "sda".into() },
+                Step::WriteSeed {
+                    state_disk: "sda".into(),
+                    members: vec![],
+                    data_profile: RaidProfile::Dup,
+                    metadata_profile: RaidProfile::Dup,
+                    reopen: false,
+                    choose: true,
+                },
+            ]
+        );
+        assert_eq!(p.pool, None);
+        let erased: Vec<_> = p.erases.iter().map(|e| e.disk.as_str()).collect();
+        assert_eq!(erased, ["sda"], "only the system disk is erased");
+        // Only big enough for the system: no alp-data partition.
+        let mut small = home();
+        let sda = small.iter_mut().find(|a| a.disk.name == "sda").unwrap();
+        sda.disk.size_bytes = 40 * GB;
+        sda.verdict = Verdict::Usable {
+            roles: vec![Role::System, Role::Data],
+            contents: Contents::Empty,
+        };
+        let p = plan(&small, &later("sda")).unwrap();
+        assert_eq!(
+            p.steps[0],
+            Step::Partition {
+                disk: "sda".into(),
+                layouts: vec![Layout::System]
+            }
+        );
+        // ...but only with another disk for the photos connected: alone,
+        // the first start could never finish (refused before erasing).
+        let alone: Vec<_> = small
+            .into_iter()
+            .filter(|a| {
+                a.disk.name == "sda"
+                    || !matches!(&a.verdict, Verdict::Usable { roles, .. } if roles.contains(&Role::Data))
+            })
+            .collect();
+        assert_eq!(code(plan(&alone, &later("sda"))), CODE_REFUSED);
+        // Never mixed with disks chosen now, an old archive or a profile.
+        let mut c = later("sda");
+        c.data_disks = vec!["sde".into()];
+        assert_eq!(code(plan(&home(), &c)), CODE_REFUSED);
+        let mut c = later("sda");
+        c.reopen_disks = vec!["sde".into()];
+        assert_eq!(code(plan(&with_archive(), &c)), CODE_REFUSED);
+        let mut c = later("sda");
+        c.profile = ProfileChoice::Explicit(RaidProfile::Single);
+        assert_eq!(code(plan(&home(), &c)), CODE_REFUSED);
+        // Only an install can leave it for later.
+        let mut c = keep(&["sdd"]);
+        c.archive_later = true;
+        assert_eq!(code(plan(&home(), &c)), CODE_REFUSED);
+        // The same safety for the system disk: Windows, the stick, USB.
+        for bad in ["nvme0n1", "sdc", "sdd"] {
+            assert_eq!(code(plan(&home(), &later(bad))), CODE_REFUSED, "{bad}");
+        }
+    }
+
+    #[test]
+    fn first_start_prepares_only_the_chosen_disks() {
+        let l = installed("");
+        let p = plan(&l, &first(&["sde", "sdd"])).unwrap();
+        assert_eq!(
+            p.steps,
+            vec![
+                Step::UseExistingState {
+                    disk: "sdc".into(),
+                    partition: "sdc6".into()
+                },
+                Step::Partition {
+                    disk: "sde".into(),
+                    layouts: vec![Layout::DataDisk]
+                },
+                Step::Partition {
+                    disk: "sdd".into(),
+                    layouts: vec![Layout::DataDisk]
+                },
+                Step::WriteSeed {
+                    state_disk: "sdc".into(),
+                    members: vec!["sde".into(), "sdd".into()],
+                    data_profile: RaidProfile::Raid1,
+                    metadata_profile: RaidProfile::Raid1,
+                    reopen: false,
+                    choose: false,
+                },
+            ]
+        );
+        let erased: Vec<_> = p.erases.iter().map(|e| e.disk.as_str()).collect();
+        assert_eq!(erased, ["sde", "sdd"], "the system disk is never erased");
+        assert_eq!(pool(&p).protection, Protection::DiskFailure);
+        // The system disk, a Windows disk and unknown disks are refused.
+        for bad in ["sdc", "nvme0n1", "sdq"] {
+            assert_eq!(code(plan(&l, &first(&[bad]))), CODE_REFUSED, "{bad}");
+        }
+        assert_eq!(code(plan(&l, &first(&["sde", "sde"]))), CODE_REFUSED);
+        // A disk with files: offered with the strong warning.
+        let p = plan(&l, &first(&["sdb"])).unwrap();
+        assert!(p.needs_strong_warning());
+        // Not without the disk it started from.
+        assert_eq!(
+            code(plan(&disks(HOME, None), &first(&["sde"]))),
+            CODE_REFUSED
+        );
+    }
+
+    #[test]
+    fn first_start_this_disk_uses_its_empty_data_partition() {
+        let p = plan(&installed(""), &first(&[])).unwrap();
+        assert_eq!(
+            p.steps,
+            vec![
+                Step::UseExistingState {
+                    disk: "sdc".into(),
+                    partition: "sdc6".into()
+                },
+                Step::UseSystemData {
+                    disk: "sdc".into(),
+                    partition: "sdc8".into()
+                },
+                Step::WriteSeed {
+                    state_disk: "sdc".into(),
+                    members: vec!["sdc".into()],
+                    data_profile: RaidProfile::Dup,
+                    metadata_profile: RaidProfile::Dup,
+                    reopen: false,
+                    choose: false,
+                },
+            ]
+        );
+        assert!(p.erases.is_empty(), "nothing is erased for this disk");
+        assert_eq!(
+            pool(&p).usable_bytes,
+            capacity::usable_bytes(RaidProfile::Dup, &[20 * GB])
+        );
+        // Already holding something (a pool begun, any file system): refused.
+        for fs in ["crypto_LUKS", "btrfs", "ext4"] {
+            assert_eq!(
+                code(plan(&installed(fs), &first(&[]))),
+                CODE_REFUSED,
+                "{fs}"
+            );
+        }
+        // No alp-data partition (a system disk too small for both).
+        assert_eq!(code(plan(&home(), &first(&[]))), CODE_REFUSED);
+        // The plan is made again before writing: a partition filled since
+        // the person confirmed is caught.
+        let p = plan(&installed(""), &first(&[])).unwrap();
+        assert_eq!(
+            p.recheck(&installed("ext4")).unwrap_err().code,
+            CODE_CHANGED
+        );
+    }
+
+    #[test]
+    fn first_start_can_open_an_old_archive_instead() {
+        let mut l = with_archive();
+        let sys = installed("");
+        l.retain(|a| a.disk.name != "sdc");
+        l.push(sys.into_iter().find(|a| a.disk.name == "sdc").unwrap());
+        let mut c = first(&[]);
+        c.reopen_disks = vec!["sde".into()];
+        let p = plan(&l, &c).unwrap();
+        assert_eq!(
+            p.steps,
+            vec![
+                Step::UseExistingState {
+                    disk: "sdc".into(),
+                    partition: "sdc6".into()
+                },
+                Step::FindArchive { disk: "sde".into() },
+                Step::WriteSeed {
+                    state_disk: "sdc".into(),
+                    members: vec!["sde".into()],
+                    data_profile: RaidProfile::Dup,
+                    metadata_profile: RaidProfile::Dup,
+                    reopen: true,
+                    choose: false,
+                },
+            ]
+        );
+        assert!(p.erases.is_empty());
+        // Not mixed with new disks.
+        c.data_disks = vec!["sdd".into()];
+        assert_eq!(code(plan(&l, &c)), CODE_REFUSED);
     }
 
     #[test]
@@ -539,15 +886,16 @@ mod tests {
                     data_profile: RaidProfile::Dup,
                     metadata_profile: RaidProfile::Dup,
                     reopen: false,
+                    choose: false,
                 },
             ]
         );
         assert_eq!(p.erases.len(), 1);
         assert_eq!(p.erases[0].contents, Contents::Empty);
         assert!(!p.needs_strong_warning());
-        assert_eq!(p.pool.protection, Protection::BitRotOnly);
+        assert_eq!(pool(&p).protection, Protection::BitRotOnly);
         let data = capacity::data_partition_bytes(500_107_862_016, true);
-        assert_eq!(p.pool.usable_bytes, data / 2);
+        assert_eq!(pool(&p).usable_bytes, data / 2);
     }
 
     #[test]
@@ -579,15 +927,16 @@ mod tests {
                     data_profile: RaidProfile::Raid1,
                     metadata_profile: RaidProfile::Raid1,
                     reopen: false,
+                    choose: false,
                 },
             ]
         );
         let erased: Vec<_> = p.erases.iter().map(|e| e.disk.as_str()).collect();
         assert_eq!(erased, vec!["sda", "sde", "sdd"]);
-        assert_eq!(p.pool.protection, Protection::DiskFailure);
+        assert_eq!(pool(&p).protection, Protection::DiskFailure);
         // Two 20 TB disks: 20 TB minus the headers.
         assert_eq!(
-            p.pool.usable_bytes,
+            pool(&p).usable_bytes,
             capacity::data_partition_bytes(20_000_000_000_000, false)
         );
         assert_eq!(Layout::System.labels().last(), Some(&"alp-index"));
@@ -610,7 +959,7 @@ mod tests {
         assert!(p.needs_strong_warning());
         // Mixed sizes: the mirror is as big as the smaller side.
         assert_eq!(
-            p.pool.usable_bytes,
+            pool(&p).usable_bytes,
             capacity::data_partition_bytes(1_000_204_886_016, false)
         );
     }
@@ -635,6 +984,7 @@ mod tests {
                     data_profile: RaidProfile::Dup,
                     metadata_profile: RaidProfile::Dup,
                     reopen: false,
+                    choose: false,
                 },
             ]
         );
@@ -697,10 +1047,10 @@ mod tests {
         let ex = ProfileChoice::Explicit;
         let p = plan(&h, &install("sda", &[], ex(RaidProfile::Single))).unwrap();
         assert_eq!(
-            (p.pool.data_profile, p.pool.metadata_profile),
+            (pool(&p).data_profile, pool(&p).metadata_profile),
             (RaidProfile::Single, RaidProfile::Dup)
         );
-        assert_eq!(p.pool.protection, Protection::None);
+        assert_eq!(pool(&p).protection, Protection::None);
         assert_eq!(
             code(plan(&h, &install("sda", &[], ex(RaidProfile::Raid1)))),
             CODE_REFUSED
@@ -724,7 +1074,7 @@ mod tests {
             &install("sda", &["sdb", "sdd", "sde"], ex(RaidProfile::Raid1c3)),
         )
         .unwrap();
-        assert_eq!(p.pool.data_profile, RaidProfile::Raid1c3);
+        assert_eq!(pool(&p).data_profile, RaidProfile::Raid1c3);
         assert_eq!(
             code(plan(
                 &h,

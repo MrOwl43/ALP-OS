@@ -13,14 +13,23 @@
 #   alp-installer install ... --confirm-token <wrong>  (must refuse: ALP-INST-401)
 #   alp-installer plan --system <target>   (prints confirm_token)
 #   alp-installer install --system <target> --confirm-erase <target> --confirm-token <token>
+# No --data: the photos stay on the system disk ("this disk"; setup v3,
+# ADR 0034: an install never leaves them for later).
 # Passes when:
 #   - the Windows disk is listed as not usable (holds_windows),
 #   - the Windows disk is bit-for-bit unchanged afterwards,
 #   - the installer reports RESULT ok and the target holds exactly the partitions of
 #     the disk-layout contract: esp, slot 1 filled (alp-os_<version> and its
 #     _verity), slot 2 _empty (root and verity), alp-state, alp-index, alp-data;
+#   - the seed on the target's alp-state names the system disk's own
+#     alp-data partition as the one member, with a plan digest (never
+#     archive = "choose");
 #   - the installed disk then starts on its own (stick removed): root from
 #     slot 1, the first-boot seed on its alp-state, Windows disk unchanged;
+#   - first start of this CLI install (the screen prepares the archive
+#     from the stick, T-INST-02/04): password, then create-pool; the pool
+#     opens on the system disk's alp-data, the seed is gone, the Windows
+#     disk is unchanged;
 #   - over both starts of the installed disk (parts 2 and 3, same network
 #     card), the DHCP client ID is the card's address and the same each time
 #     (ADR 0031: the router then gives the same address; before, it was made
@@ -138,6 +147,12 @@ else
     debugfs -R "ls -l /" "$work/state.img" 2>&1 | head -20 >&2
     fail=1
 fi
+seed=$(debugfs -R "cat /firstboot-seed.toml" "$work/state.img" 2>/dev/null || true)
+if ! grep -q '^archive' <<<"$seed" && [[ $(grep -c '^\[\[members\]\]' <<<"$seed") == 1 ]] && grep -q '^plan_digest' <<<"$seed"; then
+    echo "ok:   the seed names the system disk's photos partition"
+else
+    echo "FAIL: the seed is not a one-member seed: $seed" >&2; fail=1
+fi
 rm -f "$work/state.img"
 
 # The installed ESP gets the stick's loader.conf: menu editor off, a menu
@@ -179,19 +194,40 @@ netprobe='-/usr/lib/systemd/systemd-networkd-wait-online --ipv4 --timeout=90
 -/usr/bin/sh -c "echo AVAHI-SERVICES=$(ls -A /etc/avahi/services | wc -l) AVAHI-ALIAS=$(systemctl show -p Id --value dbus-org.freedesktop.Avahi.service)"
 -/usr/bin/sh -c "grep -qw systemd.machine_id=firmware /proc/cmdline && echo MID-FIRMWARE=yes || echo MID-FIRMWARE=no"'
 probe2+=$'\n'"$netprobe"
+# First start, "this disk": password, then the pool on the system disk's
+# own alp-data partition (chosen at the install).
+# shellcheck disable=SC1091
+. "$here/../lib/qa.sh"
+origin=http://127.0.0.1:8411
+probe2+=$'\n'"$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" '{"password":"alpha-test-password-1"}')"
+probe2+=$'\n'"$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '')"
+# shellcheck disable=SC2016  # the $(...) must reach the guest literally
+# -d: only the partition itself, not the opened volume under it (that row
+# named the partition as its parent: "DATA-ON=vda vda8", CI 2026-12-01).
+probe2+=$'\n''-/bin/bash -c "for i in $(seq 150); do mountpoint -q /var/lib/alp-pool/files && break; sleep 2; done; mountpoint -q /var/lib/alp-pool/files && echo POOL-OPEN=yes || echo POOL-OPEN=no"
+-/bin/bash -c "test -e /var/lib/alp/firstboot-seed.toml && echo SEED-AFTER=yes || echo SEED-AFTER=no"
+-/bin/bash -c "d=$(blkid -t PARTLABEL=alp-data -o device | head -1); echo DATA-ON=$(lsblk -ndo PKNAME $d) SYSTEM-ON=$(lsblk -ndo PKNAME $(findmnt -no SOURCE /var/lib/alp))"'
 # The same network card (fixed MAC) and the same firmware system UUID in
 # both starts, as on a laptop. restrict=on: the guest reaches nothing
 # outside QEMU's own DHCP/DNS (nothing here needs the internet).
 nic="-nic user,restrict=on,model=virtio-net-pci,mac=52:54:00:12:34:56 -uuid 6a1c3e1e-0031-4031-8031-000000000031"
 args2="-drive if=none,id=win,format=raw,file=$windows -device virtio-blk-pci,drive=win,serial=ALPWINDOWS01 $nic"
 status=0
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args2" ALP_OVERLAY_SIZE=64G \
-    "$here/run-vm.sh" "$target" 600) || status=$?
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args2" ALP_OVERLAY_SIZE=64G \
+    "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-01 (the installed disk did not start)" >&2; exit 1; }
 expect "the installed disk starts on its own" 'Reached alp-healthy.target'
 expect "the root is the installed slot 1" '^ROOT-FROM=.*alp-os_[0-9.]+'
 expect "the first-boot seed is on the installed alp-state" '^SEED=yes'
+expect "create-pool accepted" '"job"'
+expect "the pool opened" '^POOL-OPEN=yes'
+expect "seed removed" '^SEED-AFTER=no'
+if grep -qE '^DATA-ON=([a-z0-9]+) SYSTEM-ON=\1' <<<"$out"; then
+    echo "ok:   the photos are on the system disk"
+else
+    echo "FAIL: the photos are not on the system disk: $(grep '^DATA-ON' <<<"$out")" >&2; fail=1
+fi
 same "Windows disk" "$windows" "$windows_before"
 lease2=$(grep -E '^LEASE-(ADDRESS|CLIENTID)=' <<<"$out" | tr -d '\r' | sort -u || true)
 mid2=$(grep -m1 -o 'MACHINEID-SUM=[0-9a-f]*' <<<"$out" || true)
@@ -219,7 +255,7 @@ network_checks "first start"
 image_before=$(sha256sum "$image" | cut -d' ' -f1)
 # shellcheck disable=SC2016  # the $(...) must reach the guest literally
 probe3='-/usr/bin/sh -c "test -s /var/lib/alp/firstboot-seed.toml && echo SEED=yes || echo SEED=no"
--/usr/bin/sh -c "s=$(readlink -f /dev/disk/by-id/virtio-ALPSTICK01); d=$(lsblk -no PKNAME $(findmnt -no SOURCE /var/lib/alp)); test /dev/$d = $s && echo STATE-ON-STICK=yes || echo STATE-ON-STICK=no"
+-/usr/bin/sh -c "s=$(readlink -f /dev/disk/by-id/virtio-ALPSTICK01); d=$(lsblk -ndo PKNAME $(findmnt -no SOURCE /var/lib/alp)); test /dev/$d = $s && echo STATE-ON-STICK=yes || echo STATE-ON-STICK=no"
 -/usr/bin/sh -c "s=$(basename $(readlink -f /dev/disk/by-id/virtio-ALPSTICK01)); lsblk -rnso NAME /dev/mapper/root | grep -qx $s && echo ROOT-ON-STICK=yes || echo ROOT-ON-STICK=no"
 -/usr/bin/sh -c "bootctl status 2>/dev/null | grep -i partition | sed s/^/BOOT-FROM=/; lsblk -rno NAME,PARTUUID,PARTLABEL | sed s/^/PARTS=/"'
 probe3+=$'\n'"$netprobe"
@@ -227,7 +263,7 @@ probe3+=$'\n'"$netprobe"
 # disk (a -device without addr= may get a lower slot than the main disk).
 args3="$args2 -drive if=none,id=stk,format=raw,readonly=on,file=$image -device virtio-blk-pci,drive=stk,serial=ALPSTICK01,addr=0x1e"
 status=0
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args3" ALP_OVERLAY_SIZE=64G \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args3" ALP_OVERLAY_SIZE=64G \
     "$here/run-vm.sh" "$target" 600) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-01 (start with the stick still in failed)" >&2; exit 1; }

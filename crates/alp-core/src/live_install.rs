@@ -13,6 +13,12 @@
 //!   exact list of disks the user saw on the confirm screen. The installer
 //!   refuses unless it equals the plan's erase list, discovers the disks
 //!   again and stops if anything changed (`ALP-INST-401`).
+//! - First start of an installed system whose seed leaves the photos disks
+//!   to be chosen (ADR 0032, `state.pool` `choose`): the same two calls
+//!   with `{"first_start": true, "data": [...], "reopen": [...]}` (no
+//!   `system`; no disk at all: the system disk's own room for photos).
+//!   Refused once the seed no longer says "choose"; the installer checks
+//!   that again itself (`alp-installer first-start`).
 //!
 //! Progress shows in `state.install`. Only one install runs at a time.
 //! Disk names are kernel names checked here before they reach a command
@@ -44,12 +50,30 @@ struct Job {
     /// `ok`, or the `ALP-INST-*` code it stopped with.
     result: Option<String>,
     detail: String,
+    /// The disk ALP-OS is being installed on (kernel name), for preparing
+    /// its archive from the stick afterwards (setup v3, ADR 0034).
+    system: Option<String>,
+    /// After a good install: the installed disk's `alp-state` partition
+    /// UUID, which pins that disk for the helper (kernel names can move).
+    target: Option<String>,
 }
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 
 fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The disk this boot installed ALP-OS on, once the install finished well
+/// (setup v3: its archive is prepared next, from the stick): its
+/// `alp-state` partition UUID, never a kernel name.
+pub fn installed_disk() -> Option<String> {
+    installed_of(job().as_ref())
+}
+
+fn installed_of(j: Option<&Job>) -> Option<String> {
+    j.filter(|j| !j.running && j.result.as_deref() == Some("ok"))
+        .and_then(|j| j.target.clone())
 }
 
 /// `state.install`.
@@ -65,6 +89,7 @@ pub fn state_json() -> Value {
             "result": j.result,
             "detail": j.detail,
         })),
+        "target": crate::live_target::state_json(),
     })
 }
 
@@ -98,8 +123,22 @@ fn names(v: &Value) -> Result<Vec<String>, Fail> {
 /// The installer's arguments for a choice (`plan` or `install`).
 fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
     let keep = b["keep_running"].as_bool().unwrap_or(false);
+    let first = b["first_start"].as_bool().unwrap_or(false);
     let mut args = Vec::new();
     match (&b["system"], keep) {
+        _ if first && (keep || !b["system"].is_null()) => {
+            return Err(bad(
+                "At the first start only the disks for your photos are chosen.",
+            ));
+        }
+        (Value::Null, false) if first => {
+            if cmd == "plan" {
+                args.push("plan".into());
+                args.push("--first-start".into());
+            } else {
+                args.push("first-start".into());
+            }
+        }
         (Value::Null, true) => {
             args.push(
                 if cmd == "plan" {
@@ -194,9 +233,65 @@ pub fn disks() -> Result<Value, Fail> {
     run_json(&["disks".to_string()])
 }
 
+/// A first-start choice (ADR 0032) only while the installed system's seed
+/// still leaves the photos disks to be chosen; keeping the stick never once
+/// a seed or an archive exists (it would write another seed over it, even
+/// over an unreadable one).
+fn first_start_allowed(b: &Value) -> Result<(), Fail> {
+    first_start_rule(
+        b["first_start"].as_bool() == Some(true),
+        alp_live::pool::seed_choose(),
+    )?;
+    keep_rule(
+        b["keep_running"].as_bool() == Some(true),
+        Path::new(alp_live::pool::SEED).exists() || alp_live::pool::record().is_some(),
+    )
+}
+
+fn keep_rule(keep: bool, settled: bool) -> Result<(), Fail> {
+    if keep && settled {
+        return Err(Fail::new(
+            "install.chosen",
+            "The disks for your photos were chosen already.",
+        ));
+    }
+    Ok(())
+}
+
+/// `install/start` at the first start only once the password is set
+/// (`setup`: no password yet), so nothing is erased before it (ADR 0032).
+pub fn password_first(b: &Value, no_password_yet: bool) -> Result<(), Fail> {
+    if b["first_start"].as_bool() == Some(true) && no_password_yet {
+        return Err(Fail::new(
+            "install.password_first",
+            "Choose your ALPArchive password first.",
+        ));
+    }
+    Ok(())
+}
+
+/// While the seed says "choose" only the first-start choice is taken (no
+/// keep-running or install plan writing another seed over it); a
+/// first-start choice only then.
+fn first_start_rule(first: bool, choose: bool) -> Result<(), Fail> {
+    match (first, choose) {
+        (true, false) => Err(Fail::new(
+            "install.chosen",
+            "The disks for your photos were chosen already.",
+        )),
+        (false, true) => Err(Fail::new(
+            "install.first_start",
+            "Choose the disks for your photos in the setup.",
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `POST install/plan`.
 pub fn plan(b: &Value) -> Result<Value, Fail> {
-    run_json(&choice_args("plan", b)?)
+    let args = choice_args("plan", b)?;
+    first_start_allowed(b)?;
+    run_json(&args)
 }
 
 /// One stdout line of a running install: `PROGRESS <pct> <i>/<n> <key> <message>`
@@ -218,8 +313,14 @@ fn apply_line(j: &mut Job, line: &str) {
 /// in `state.install`.
 pub fn start(b: &Value) -> Result<Value, Fail> {
     let mut args = choice_args("install", b)?;
+    first_start_allowed(b)?;
     let confirm = names(&b["confirm_erase"])?;
-    if confirm.is_empty() && b["keep_running"].as_bool() != Some(true) {
+    // Keeping the stick and the first start may erase nothing (an old
+    // archive, or the system disk's own room for photos); an install
+    // always erases its system disk.
+    let may_erase_none =
+        b["keep_running"].as_bool() == Some(true) || b["first_start"].as_bool() == Some(true);
+    if confirm.is_empty() && !may_erase_none {
         return Err(bad("Confirm which disks will be erased."));
     }
     args.push("--confirm-erase".into());
@@ -246,10 +347,17 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
                 "ALP-OS is already being installed.",
             ));
         }
+        // Setup v3: never while the archive on the last installed disk is
+        // being prepared or waits for its words (review blocker 1).
+        crate::live_target::claim_for_install()?;
         *g = Some(Job {
             running: true,
             key: "install.start".into(),
             message: "Starting…".into(),
+            system: (b["keep_running"].as_bool() != Some(true)
+                && b["first_start"].as_bool() != Some(true))
+            .then(|| disk_name(&b["system"]).ok())
+            .flatten(),
             ..Job::default()
         });
     }
@@ -295,10 +403,30 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
         }
         let status = child.wait();
         let last = err.join().unwrap_or_default();
+        // Pin the installed disk now, while its kernel name is the one the
+        // installer just used (setup v3, review).
+        let good = status.as_ref().is_ok_and(|s| s.success())
+            && job().as_ref().and_then(|j| j.result.as_deref()) == Some("ok");
+        let system = job().as_ref().and_then(|j| j.system.clone());
+        let target = match system {
+            Some(name) if good => {
+                let _ = Command::new("udevadm")
+                    .args(["settle", "--timeout=30"])
+                    .status();
+                let report = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+                let t = alp_live::target::state_partuuid(&report.disks, &name);
+                if t.is_none() {
+                    eprintln!("alpd: install: the installed disk's alp-state was not found");
+                }
+                t
+            }
+            _ => None,
+        };
         let mut g = job();
         if let Some(j) = g.as_mut() {
             j.running = false;
             let ok = status.map(|s| s.success()).unwrap_or(false);
+            j.target = target;
             match (&j.result, ok) {
                 (Some(r), true) if r == "ok" => j.percent = 100,
                 _ => {
@@ -318,6 +446,28 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_finished_install_names_its_disk() {
+        // Named by its alp-state partition UUID, read right after the
+        // install (review: kernel names can move).
+        let u = "0a0b0c0d-0000-4000-8000-000000000006";
+        let mut j = Job {
+            running: true,
+            system: Some("vdb".into()),
+            target: Some(u.into()),
+            ..Job::default()
+        };
+        assert_eq!(installed_of(Some(&j)), None);
+        j.running = false;
+        j.result = Some("ALP-INST-401".into());
+        assert_eq!(installed_of(Some(&j)), None);
+        j.result = Some("ok".into());
+        assert_eq!(installed_of(Some(&j)).as_deref(), Some(u));
+        j.target = None;
+        assert_eq!(installed_of(Some(&j)), None, "never the kernel name");
+        assert_eq!(installed_of(None), None);
+    }
 
     #[test]
     fn only_kernel_disk_names_reach_the_installer() {
@@ -365,9 +515,63 @@ mod tests {
         assert!(choice_args("install", &json!({"system": "sda", "reopen": ["../x"]})).is_err());
         let a = choice_args("install", &json!({"keep_running": true, "data": ["sdb"]})).unwrap();
         assert_eq!(a, ["keep-running", "--data", "sdb"]);
+        // First start of an installed system (ADR 0032): disks only.
+        let a = choice_args("plan", &json!({"first_start": true, "data": ["sdb"]})).unwrap();
+        assert_eq!(a, ["plan", "--first-start", "--data", "sdb"]);
+        let a = choice_args("install", &json!({"first_start": true})).unwrap();
+        assert_eq!(a, ["first-start"]);
+        let a = choice_args("install", &json!({"first_start": true, "reopen": ["sdc"]})).unwrap();
+        assert_eq!(a, ["first-start", "--reopen", "sdc"]);
+        assert!(choice_args("plan", &json!({"first_start": true, "system": "sda"})).is_err());
+        assert!(choice_args("plan", &json!({"first_start": true, "keep_running": true})).is_err());
+        assert!(choice_args("plan", &json!({"first_start": true, "data": ["-x"]})).is_err());
         assert!(choice_args("plan", &json!({})).is_err());
         assert!(choice_args("plan", &json!({"system": "sda", "keep_running": true})).is_err());
         assert!(choice_args("plan", &json!({"system": "sda", "data": "sdb"})).is_err());
+    }
+
+    #[test]
+    fn keeping_the_stick_never_writes_over_a_seed_or_an_archive() {
+        assert!(keep_rule(true, false).is_ok());
+        assert!(keep_rule(false, true).is_ok());
+        assert_eq!(keep_rule(true, true).unwrap_err().key, "install.chosen");
+    }
+
+    #[test]
+    fn the_first_start_erases_only_after_the_password() {
+        let first = json!({"first_start": true});
+        assert_eq!(
+            password_first(&first, true).unwrap_err().key,
+            "install.password_first"
+        );
+        assert!(password_first(&first, false).is_ok());
+        assert!(password_first(&json!({"system": "sda"}), true).is_ok());
+    }
+
+    #[test]
+    fn a_choose_seed_takes_only_the_first_start_choice() {
+        assert!(first_start_rule(true, true).is_ok());
+        assert!(first_start_rule(false, false).is_ok());
+        assert_eq!(
+            first_start_rule(true, false).unwrap_err().key,
+            "install.chosen"
+        );
+        assert_eq!(
+            first_start_rule(false, true).unwrap_err().key,
+            "install.first_start"
+        );
+    }
+
+    #[test]
+    fn first_start_needs_a_seed_that_says_choose() {
+        // No seed on the build machine: refused before the installer runs.
+        if alp_live::pool::seed_choose() {
+            return;
+        }
+        let f = plan(&json!({"first_start": true})).unwrap_err();
+        assert_eq!(f.key, "install.chosen");
+        let f = start(&json!({"first_start": true, "confirm_token": "ab".repeat(32)})).unwrap_err();
+        assert_eq!(f.key, "install.chosen");
     }
 
     #[test]

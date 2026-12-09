@@ -240,30 +240,25 @@ impl ArchiveDisk {
 }
 
 /// The scale choices, like the usual desktop Display settings (owner,
-/// 0.2.87): Automatic first, then every step alpd accepts.
-pub const SCALE_STEPS: [Option<f64>; 6] = [
-    None,
-    Some(1.0),
-    Some(1.25),
-    Some(1.5),
-    Some(1.75),
-    Some(2.0),
-];
+/// 0.2.87), every step alpd accepts.
+/// No "Automatic" (owner, 2026-12-01): every screen starts at 100%.
+/// From 50% (owner, Phase 3 of setup v3).
+pub const SCALE_STEPS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// The entry of 100% in [`SCALE_STEPS`].
+const SCALE_100: usize = 2;
 /// The lock screen's items the person can hide.
 pub const LOCK_ITEMS: [&str; 4] = ["phones", "network", "space", "backup"];
 /// The idle lock choices, in seconds ("never" is not offered).
 pub const IDLE_CHOICES: [u64; 4] = [60, 300, 900, 1800];
 
 /// The choice shown for the saved scale (`null` = automatic).
+/// The list entry for a chosen scale; none chosen is 100%.
 pub fn scale_index(scale: Option<f64>) -> usize {
+    let want = scale.unwrap_or(1.0);
     SCALE_STEPS
         .iter()
-        .position(|s| match (s, scale) {
-            (None, None) => true,
-            (Some(a), Some(b)) => (a - b).abs() < 0.001,
-            _ => false,
-        })
-        .unwrap_or(0)
+        .position(|s| (s - want).abs() < 0.001)
+        .unwrap_or(SCALE_100)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -325,12 +320,28 @@ pub struct Mode {
 }
 
 impl Mode {
+    /// "1920 × 1080": no refresh rate, so it fits the row (UX gate 0.2.87).
     pub fn text(&self) -> String {
-        match self.refresh.filter(|r| *r > 0.0) {
-            Some(r) => format!("{} × {} · {} Hz", self.width, self.height, r.round() as u64),
-            None => format!("{} × {}", self.width, self.height),
+        format!("{} × {}", self.width, self.height)
+    }
+}
+
+/// One entry per size (the same size at other refresh rates is left out):
+/// the current one, else the recommended one, else the first listed.
+pub fn distinct(modes: Vec<Mode>) -> Vec<Mode> {
+    let rank = |m: &Mode| (!m.current, !m.native);
+    let mut out: Vec<Mode> = Vec::new();
+    for m in modes {
+        match out
+            .iter_mut()
+            .find(|o| (o.width, o.height) == (m.width, m.height))
+        {
+            Some(o) if rank(&m) < rank(o) => *o = m,
+            Some(_) => {}
+            None => out.push(m),
         }
     }
+    out
 }
 
 pub fn modes(v: &Value) -> Vec<Mode> {
@@ -363,9 +374,48 @@ pub fn chain_member(w: &Value) -> bool {
     w["chain"]["state"].as_str() == Some("member")
 }
 
+/// The home notices that only inform and can be closed with an X (alpd's
+/// `HOME_NOTES`); a problem's notice always stays.
+pub fn note_hideable(step: &str) -> bool {
+    step == "phone"
+}
+
+/// `prefs.home_hide` after closing `step`'s notice (alpd keeps it).
+pub fn home_hide_after(current: &[String], step: &str) -> Vec<String> {
+    let mut next: Vec<String> = current
+        .iter()
+        .filter(|c| note_hideable(c))
+        .cloned()
+        .collect();
+    if note_hideable(step) && !next.iter().any(|c| c == step) {
+        next.push(step.to_string());
+    }
+    next
+}
+
+/// `prefs.home_hide` from the state.
+pub fn home_hidden(w: &Value) -> Vec<String> {
+    w["prefs"]["home_hide"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A skipped or open setup step that shows on home ("Do it now").
-/// `(step, text key)`, in the order of setup.
+/// `(step, text key)`, in the order of setup; information notices the
+/// person closed are left out.
 pub fn reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
+    let hidden = home_hidden(w);
+    let mut r = all_reminders(w);
+    r.retain(|(s, _)| !(note_hideable(s) && hidden.iter().any(|h| h == s)));
+    r
+}
+
+fn all_reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
     let mut r = Vec::new();
     let a = &w["archive"]["state"];
     let a = a.as_str().unwrap_or("none");
@@ -384,7 +434,10 @@ pub fn reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
         r.push(("phone", "rem.phone"));
     }
     let acc = Account::from_state(w);
-    if open && acc.protection.as_deref() == Some("strong") && !acc.recovery_set {
+    // Every encrypted archive without its words (not only "strong"): a
+    // power cut between preparing an installed archive and typing the
+    // words back leaves none (review should-fix 5). Never hideable.
+    if open && acc.encrypted() && !acc.recovery_set {
         r.push(("recovery", "rem.recovery"));
     }
     if open && acc.protection.as_deref() == Some("password") && !acc.password_reopen {
@@ -467,7 +520,8 @@ impl DiskItem {
 
     /// Eject: an external disk that is not the archive's.
     pub fn can_eject(&self) -> bool {
-        self.kind == "external" && !matches!(self.lock.as_deref(), Some("backup" | "open"))
+        self.kind == "external"
+            && !matches!(self.lock.as_deref(), Some("stick" | "backup" | "open"))
     }
 
     /// The label to start with: the first partition's, if it is valid.
@@ -830,6 +884,8 @@ pub struct ErrLog {
     pub list: Vec<Msg>,
     seen: u64,
     seq: u64,
+    cleared: u64,
+    dismissed: Vec<String>,
 }
 
 impl ErrLog {
@@ -923,7 +979,8 @@ impl ErrLog {
                     .unwrap_or_default(),
             );
             m.code = s(&e["code"]);
-            m.key = s(&e["key"]);
+            // alpd's disk/recovery events name their kind, not a key.
+            m.key = s(&e["key"]).or_else(|| s(&e["kind"]));
             m.step = s(&e["step"]);
             m.detail = s(&e["detail"]);
             changed |= put(self, m);
@@ -954,8 +1011,69 @@ impl ErrLog {
             .max()
     }
 
+    /// The dot by message kind (0.2.88): the most serious unread kind.
+    pub fn kind_dot(&self) -> Option<crate::msgkind::Kind> {
+        crate::msgkind::dot(&self.list, self.seen)
+    }
+
     pub fn mark_seen(&mut self, now: u64) {
         self.seen = now;
+    }
+
+    /// Sets the cleared time. Does not modify the message list.
+    pub fn clear(&mut self, now: u64) {
+        self.cleared = now;
+    }
+
+    /// Returns the messages that should be shown in the window, in list order.
+    /// Includes messages whose time is after the last clear, and also
+    /// unresolved messages of kind Approve, and Change messages that have not
+    /// been dismissed.
+    pub fn window_rows(&self) -> Vec<&Msg> {
+        let mut res = Vec::new();
+        for e in &self.list {
+            if e.time > self.cleared {
+                res.push(e);
+                continue;
+            }
+            use crate::msgkind::{Kind, kind_of};
+            let k = kind_of(e);
+            if !e.resolved && k == Kind::Approve {
+                res.push(e);
+                continue;
+            }
+            if k == Kind::Change && !self.dismissed.contains(&e.id) {
+                res.push(e);
+            }
+        }
+        res
+    }
+
+    /// Marks a message as dismissed if it exists and is not already dismissed.
+    /// Returns whether the dismissed list changed.
+    pub fn dismiss(&mut self, id: &str) -> bool {
+        if self.dismissed.contains(&id.to_string()) {
+            return false;
+        }
+        if self.list.iter().any(|e| e.id == id) {
+            self.dismissed.push(id.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns all Change kind messages that have not been dismissed, in list order.
+    pub fn lock_alerts(&self) -> Vec<&Msg> {
+        let mut res = Vec::new();
+        use crate::msgkind::{Kind, kind_of};
+        for e in &self.list {
+            let k = kind_of(e);
+            if k == Kind::Change && !self.dismissed.contains(&e.id) {
+                res.push(e);
+            }
+        }
+        res
     }
 }
 
@@ -1171,15 +1289,60 @@ mod tests {
 
     #[test]
     fn scale_steps_map_both_ways() {
-        assert_eq!(scale_index(None), 0);
-        assert_eq!(scale_index(Some(1.0)), 1);
-        assert_eq!(scale_index(Some(1.25)), 2);
-        assert_eq!(scale_index(Some(1.75)), 4);
-        // Unknown: shown as Automatic.
-        assert_eq!(scale_index(Some(1.1)), 0);
+        // Nothing chosen yet: 100% (owner, 2026-12-01).
+        assert_eq!(scale_index(None), 2);
+        assert_eq!(scale_index(Some(1.0)), 2);
+        assert_eq!(scale_index(Some(1.25)), 3);
+        assert_eq!(scale_index(Some(1.75)), 5);
+        // From 50% (owner, Phase 3 of setup v3).
+        assert_eq!(SCALE_STEPS[0], 0.5);
+        assert_eq!(scale_index(Some(0.75)), 1);
+        // Unknown: shown as 100%.
+        assert_eq!(scale_index(Some(1.1)), 2);
         for s in SCALE_STEPS {
-            assert_eq!(SCALE_STEPS[scale_index(s)], s);
+            assert_eq!(SCALE_STEPS[scale_index(Some(s))], s);
         }
+        assert_eq!(SCALE_STEPS[scale_index(None)], 1.0);
+    }
+
+    #[test]
+    fn an_encrypted_archive_without_recovery_words_stays_on_home() {
+        // Review should-fix 5: power cut between preparing the installed
+        // archive and typing the words back: encrypted, no recovery code,
+        // setup done. Home says so and it cannot be hidden.
+        let w = json!({"network": {"online": true}, "archive": {"state": "open",
+            "encrypted": true, "recovery": "none"}, "pool": "made",
+            "lock": {"state": "open", "protection": "password"},
+            "phone": {"paired": true}, "prefs": {"home_hide": ["recovery"]}});
+        let steps: Vec<&str> = reminders(&w).iter().map(|(s, _)| *s).collect();
+        assert!(steps.contains(&"recovery"), "{steps:?}");
+        assert!(!note_hideable("recovery"));
+        let mut done = w.clone();
+        done["archive"]["recovery"] = json!("set");
+        assert!(!reminders(&done).iter().any(|(s, _)| *s == "recovery"));
+        let mut open_files = w.clone();
+        open_files["archive"]["encrypted"] = json!(false);
+        assert!(!reminders(&open_files).iter().any(|(s, _)| *s == "recovery"));
+    }
+
+    #[test]
+    fn information_notices_can_be_hidden_problems_cannot() {
+        let w = json!({"network": {"online": false}, "archive": {"state": "open"},
+            "phone": {"paired": false, "server_url": null}, "prefs": {"home_hide": []}});
+        let steps: Vec<&str> = reminders(&w).iter().map(|(s, _)| *s).collect();
+        assert_eq!(steps, ["network", "phone"]);
+        assert!(note_hideable("phone"));
+        for s in ["network", "password", "where", "recovery", "pwreopen"] {
+            assert!(!note_hideable(s), "{s}");
+        }
+        assert_eq!(home_hide_after(&[], "phone"), ["phone"]);
+        assert_eq!(home_hide_after(&["phone".into()], "phone"), ["phone"]);
+        // Hidden: gone from home; a problem stays even if listed.
+        let w2 = json!({"network": {"online": false}, "archive": {"state": "open"},
+            "phone": {"paired": false, "server_url": null},
+            "prefs": {"home_hide": ["phone", "network"]}});
+        let steps: Vec<&str> = reminders(&w2).iter().map(|(s, _)| *s).collect();
+        assert_eq!(steps, ["network"]);
     }
 
     #[test]
@@ -1214,9 +1377,15 @@ mod tests {
             {"id": 2, "width": 1280, "height": 720},
             {"bad": true}]}));
         assert_eq!(m.len(), 2);
-        assert_eq!(m[0].text(), "1920 × 1080 · 60 Hz");
+        assert_eq!(m[0].text(), "1920 × 1080");
         assert_eq!(m[1].text(), "1280 × 720");
         assert!(m[0].current && m[0].native);
+        let d = distinct(modes(&json!({"modes": [
+            {"id": 1, "width": 1920, "height": 1080, "refresh": 144.0},
+            {"id": 2, "width": 1920, "height": 1080, "refresh": 60.0, "current": true},
+            {"id": 3, "width": 1280, "height": 720, "refresh": 60.0},
+            {"id": 4, "width": 1280, "height": 720, "refresh": 50.0}]})));
+        assert_eq!(d.iter().map(|m| m.id).collect::<Vec<_>>(), [2, 3]);
         assert_eq!(revert_in(&json!({"revert_in": 2})), 5);
         assert_eq!(revert_in(&json!({"revert_in": 99})), 30);
         assert_eq!(revert_in(&json!({})), 15);
@@ -1245,7 +1414,9 @@ mod tests {
             "archive": {"state": "open", "password_reopen": false},
             "phone": {"paired": true}
         });
-        assert_eq!(reminders(&reopen)[0].0, "pwreopen");
+        // No words yet on an encrypted archive: recovery first, then this.
+        let r: Vec<&str> = reminders(&reopen).iter().map(|x| x.0).collect();
+        assert_eq!(r, ["recovery", "pwreopen"]);
         // Recovery is listed by needs_you on its own, not twice.
         let n = needs_you(&w);
         assert!(n.iter().all(|x| x.2 != "recovery") || w["lock"]["protection"] == "strong");
@@ -1449,5 +1620,738 @@ mod tests {
         assert!(!idle_over(300, 299, false));
         assert!(!idle_over(300, 900, true));
         assert!(idle_over(300, 1800, true));
+    }
+
+    #[test]
+    fn disk_item_rules_table() {
+        fn item(kind: &str, lock: Option<&str>, id: &str) -> DiskItem {
+            DiskItem {
+                id: id.to_string(),
+                name: "sdb".to_string(),
+                model: "".to_string(),
+                size_bytes: 1,
+                kind: kind.to_string(),
+                role: "other".to_string(),
+                parts: vec![],
+                health: None,
+                level: None,
+                temperature_c: None,
+                safe_to_remove: false,
+                lock: lock.map(|s| s.to_string()),
+            }
+        }
+
+        let kinds = ["stick", "external", "internal"];
+        let locks = [
+            None,
+            Some("stick"),
+            Some("backup"),
+            Some("write_protected"),
+            Some("open"),
+            Some("internal_live"),
+        ];
+        let ids = ["", "sdb-3"];
+
+        for kind in &kinds {
+            for lock in &locks {
+                for id in &ids {
+                    let d = item(kind, *lock, id);
+                    let expected_format = lock.is_none() && *kind == "external" && !id.is_empty();
+                    assert!(
+                        d.can_format() == expected_format,
+                        "can_format mismatch: kind={}, lock={:?}, id={}",
+                        kind,
+                        lock,
+                        id
+                    );
+                    let expected_eject = *kind == "external"
+                        && !matches!(
+                            lock.as_deref(),
+                            Some("stick") | Some("backup") | Some("open")
+                        );
+                    assert!(
+                        d.can_eject() == expected_eject,
+                        "can_eject mismatch: kind={}, lock={:?}, id={}",
+                        kind,
+                        lock,
+                        id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disk_item_rules_table_bug() {
+        fn item(kind: &str, lock: Option<&str>, id: &str) -> DiskItem {
+            DiskItem {
+                id: id.to_string(),
+                name: "sdb".to_string(),
+                model: "".to_string(),
+                size_bytes: 1,
+                kind: kind.to_string(),
+                role: "other".to_string(),
+                parts: vec![],
+                health: None,
+                level: None,
+                temperature_c: None,
+                safe_to_remove: false,
+                lock: lock.map(|s| s.to_string()),
+            }
+        }
+
+        assert!(
+            !item("external", Some("stick"), "sdb-3").can_eject(),
+            "should not eject when lock is stick"
+        );
+    }
+
+    #[test]
+    fn label_ok_and_start_label_edges() {
+        // label_ok edge cases
+        assert!(!label_ok(""), "empty string");
+        assert!(label_ok("A"), "single character");
+        assert!(label_ok("ABCDEFGHIJK"), "11 characters");
+        assert!(!label_ok("ABCDEFGHIJKL"), "12 characters");
+        assert!(label_ok("My Disk"), "\"My Disk\"");
+        assert!(label_ok("a_b-c"), "\"a_b-c\"");
+        assert!(!label_ok("\u{e9}"), "non‑ASCII letter");
+        assert!(!label_ok("a\tb"), "tab character");
+        assert!(!label_ok("\u{1F600}"), "emoji");
+        assert!(!label_ok("a.b"), "dot");
+        assert!(!label_ok("a/b"), "slash");
+        assert!(label_ok(&" ".repeat(11)), "11 spaces");
+
+        // start_label with no parts
+        let disk0 = DiskItem {
+            id: "sdb-0".into(),
+            name: "sdb".into(),
+            model: "".into(),
+            size_bytes: 1,
+            kind: "external".into(),
+            role: "other".into(),
+            parts: vec![],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        assert_eq!(disk0.start_label(), "", "no parts");
+
+        // start_label with first part label valid
+        let disk1 = DiskItem {
+            id: "sdb-1".into(),
+            name: "sdb".into(),
+            model: "".into(),
+            size_bytes: 1,
+            kind: "external".into(),
+            role: "other".into(),
+            parts: vec![
+                Part {
+                    partuuid: "p1".into(),
+                    label: "Backup".into(),
+                    name: "p1".into(),
+                    fs: "ext4".into(),
+                    size_bytes: 1,
+                },
+                Part {
+                    partuuid: "p2".into(),
+                    label: "Other".into(),
+                    name: "p2".into(),
+                    fs: "ext4".into(),
+                    size_bytes: 1,
+                },
+            ],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        assert_eq!(disk1.start_label(), "Backup", "first valid label");
+
+        // start_label with first label invalid, second valid
+        let disk2 = DiskItem {
+            id: "sdb-2".into(),
+            name: "sdb".into(),
+            model: "".into(),
+            size_bytes: 1,
+            kind: "external".into(),
+            role: "other".into(),
+            parts: vec![
+                Part {
+                    partuuid: "p1".into(),
+                    label: "my.disk".into(),
+                    name: "p1".into(),
+                    fs: "ext4".into(),
+                    size_bytes: 1,
+                },
+                Part {
+                    partuuid: "p2".into(),
+                    label: "Backup".into(),
+                    name: "p2".into(),
+                    fs: "ext4".into(),
+                    size_bytes: 1,
+                },
+            ],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        assert_eq!(disk2.start_label(), "", "first invalid label, second valid");
+
+        // start_label with first label empty
+        let disk3 = DiskItem {
+            id: "sdb-3".into(),
+            name: "sdb".into(),
+            model: "".into(),
+            size_bytes: 1,
+            kind: "external".into(),
+            role: "other".into(),
+            parts: vec![Part {
+                partuuid: "p1".into(),
+                label: "".into(),
+                name: "p1".into(),
+                fs: "ext4".into(),
+                size_bytes: 1,
+            }],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        assert_eq!(disk3.start_label(), "", "first empty label");
+    }
+
+    #[test]
+    fn account_and_device_helpers_edges() {
+        use serde_json::json;
+
+        // ---------- has() edge cases ----------
+        assert!(!has(&json!({}), "clock_sync"), "missing features");
+        assert!(
+            !has(&json!({"features": true}), "clock_sync"),
+            "features true"
+        );
+        assert!(
+            !has(&json!({"features": "disks"}), "clock_sync"),
+            "features string"
+        );
+        assert!(
+            !has(&json!({"features": {"disks": true}}), "clock_sync"),
+            "features object"
+        );
+        assert!(
+            !has(&json!({"features": [true, 1, null]}), "true"),
+            "non-string true"
+        );
+        assert!(
+            !has(&json!({"features": [true, 1, null]}), "1"),
+            "non-string 1"
+        );
+        assert!(
+            !has(&json!({"features": ["Disks"]}), "disks"),
+            "case mismatch"
+        );
+        assert!(has(&json!({"features": ["disks"]}), "disks"), "exact match");
+        assert!(!has(&json!({"features": ["disks"]}), ""), "empty feature");
+
+        // ---------- device_line() edge cases ----------
+        assert_eq!(
+            device_line("", "Android", "Phone"),
+            "Phone · Android",
+            "empty name uses unknown, os appended"
+        );
+        assert_eq!(
+            device_line("Phone", "", "Unknown"),
+            "Phone",
+            "empty os returns name"
+        );
+        assert_eq!(
+            device_line("", "", "Unknown"),
+            "Unknown",
+            "both empty uses unknown"
+        );
+        let long_name = "x".repeat(500);
+        let expected = format!("{long_name} · Android");
+        assert_eq!(
+            device_line(&long_name, "Android", ""),
+            expected,
+            "very long name with os"
+        );
+        assert_eq!(device_line("", "", ""), "", "all empty strings");
+
+        // ---------- Account helper edge cases ----------
+        let none = Account {
+            protection: None,
+            ..Account::default()
+        };
+        assert!(!none.encrypted(), "none encrypted");
+        assert!(!none.strong(), "none strong");
+        // Unknown protection (before the password is chosen): not offered.
+        assert!(!none.can_encrypt_later(), "none can_encrypt_later");
+        assert_eq!(
+            none.protection_key(),
+            "about.protection.none",
+            "none protection_key"
+        );
+
+        let none_locked_false = Account {
+            protection: None,
+            locked: Some(false),
+            ..Account::default()
+        };
+        assert!(
+            !none_locked_false.encrypted(),
+            "none locked false encrypted"
+        );
+
+        let none_locked_true = Account {
+            protection: None,
+            locked: Some(true),
+            ..Account::default()
+        };
+        assert!(none_locked_true.encrypted(), "none locked true encrypted");
+
+        let none_prot = Account {
+            protection: Some("none".into()),
+            ..Account::default()
+        };
+        assert!(!none_prot.encrypted(), "none protection encrypted");
+        assert!(!none_prot.strong(), "none protection strong");
+        assert!(
+            none_prot.can_encrypt_later(),
+            "none protection can_encrypt_later"
+        );
+        assert_eq!(
+            none_prot.protection_key(),
+            "about.protection.none",
+            "none protection_key"
+        );
+
+        let console = Account {
+            protection: Some("console".into()),
+            ..Account::default()
+        };
+        assert!(!console.encrypted(), "console encrypted");
+        assert!(!console.strong(), "console strong");
+        assert!(console.can_encrypt_later(), "console can_encrypt_later");
+        assert_eq!(
+            console.protection_key(),
+            "about.protection.console",
+            "console protection_key"
+        );
+
+        let password = Account {
+            protection: Some("password".into()),
+            ..Account::default()
+        };
+        assert!(password.encrypted(), "password encrypted");
+        assert!(!password.strong(), "password strong");
+        assert!(!password.can_encrypt_later(), "password can_encrypt_later");
+        assert_eq!(
+            password.protection_key(),
+            "about.protection.password",
+            "password protection_key"
+        );
+
+        let strong = Account {
+            protection: Some("strong".into()),
+            ..Account::default()
+        };
+        assert!(strong.encrypted(), "strong encrypted");
+        assert!(strong.strong(), "strong strong");
+        assert!(!strong.can_encrypt_later(), "strong can_encrypt_later");
+        assert_eq!(
+            strong.protection_key(),
+            "about.protection.strong",
+            "strong protection_key"
+        );
+
+        let weird = Account {
+            protection: Some("weird".into()),
+            ..Account::default()
+        };
+        assert!(!weird.encrypted(), "weird encrypted");
+        assert!(!weird.strong(), "weird strong");
+        assert!(!weird.can_encrypt_later(), "weird can_encrypt_later");
+        assert_eq!(
+            weird.protection_key(),
+            "about.protection.weird",
+            "weird protection_key"
+        );
+
+        let strong_locked_false = Account {
+            protection: Some("strong".into()),
+            locked: Some(false),
+            ..Account::default()
+        };
+        assert!(
+            !strong_locked_false.encrypted(),
+            "strong locked false encrypted"
+        );
+
+        let none_locked_true = Account {
+            protection: Some("none".into()),
+            locked: Some(true),
+            ..Account::default()
+        };
+        assert!(none_locked_true.encrypted(), "none locked true encrypted");
+
+        let none_serious_true = Account {
+            protection: Some("none".into()),
+            serious: true,
+            ..Account::default()
+        };
+        assert!(none_serious_true.strong(), "none serious true strong");
+
+        let none_on_pool_true = Account {
+            protection: Some("none".into()),
+            on_pool: true,
+            ..Account::default()
+        };
+        assert!(
+            !none_on_pool_true.can_encrypt_later(),
+            "none on_pool true can_encrypt_later"
+        );
+
+        let console_on_pool_true = Account {
+            protection: Some("console".into()),
+            on_pool: true,
+            ..Account::default()
+        };
+        assert!(
+            !console_on_pool_true.can_encrypt_later(),
+            "console on_pool true can_encrypt_later"
+        );
+    }
+
+    #[test]
+    fn errlog_m2_acceptance() {
+        let mut l = ErrLog::default();
+        let mk = |id: &str, lv: Lv, key: Option<&str>| {
+            let mut m = Msg::new(id, lv, id);
+            m.key = key.map(str::to_string);
+            m
+        };
+        l.add(mk("a", Lv::Info, None), 10);
+        l.add(mk("need:x", Lv::Info, None), 11);
+        l.add(mk("c", Lv::Info, Some("password.change")), 12);
+        l.clear(20);
+        assert_eq!(l.list.len(), 3, "clear keeps the list");
+        let ids = |v: Vec<&Msg>| v.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(l.window_rows()), ["c", "need:x"]);
+        l.add(mk("b", Lv::Bad, None), 21);
+        assert_eq!(ids(l.window_rows()), ["b", "c", "need:x"]);
+        assert!(l.resolve("need:x"));
+        assert!(l.dismiss("c"));
+        assert!(!l.dismiss("c"));
+        assert!(!l.dismiss("nope"));
+        assert_eq!(ids(l.window_rows()), ["b"]);
+        assert!(l.lock_alerts().is_empty());
+    }
+
+    #[test]
+    fn sweep_set_untested() {
+        use serde_json::json;
+
+        // Account::strong
+        let w = json!({
+            "lock": {"protection": "strong"},
+            "archive": {"state":"open","recovery":"set"},
+            "pool": "made"
+        });
+        let acc = Account::from_state(&w);
+        assert!(acc.strong(), "strong protection when protection=strong");
+        let w2 = json!({
+            "lock": {"protection": "password"},
+            "archive": {"serious": true}
+        });
+        let acc2 = Account::from_state(&w2);
+        assert!(acc2.strong(), "serious true makes strong");
+
+        // Account::can_encrypt_later
+        let w3 = json!({"lock": {"protection": null}, "pool": "made"});
+        let acc3 = Account::from_state(&w3);
+        assert!(!acc3.can_encrypt_later(), "on_pool true blocks");
+        let w4 = json!({"lock": {"protection": null}, "pool": null});
+        let acc4 = Account::from_state(&w4);
+        assert!(
+            !acc4.can_encrypt_later(),
+            "no level chosen yet: not offered"
+        );
+
+        // Account::protection_key
+        assert_eq!(
+            acc.protection_key(),
+            "about.protection.strong",
+            "key with protection"
+        );
+        let w5 = json!({});
+        let acc5 = Account::from_state(&w5);
+        assert_eq!(
+            acc5.protection_key(),
+            "about.protection.none",
+            "key with None"
+        );
+
+        // ArchiveDisk percent
+        let wd = json!({
+            "archive": {"state":"open","size_bytes":100,"free_bytes":20},
+            "pool": "made",
+            "home": {"place": null}
+        });
+        let disk = ArchiveDisk::from_state(&wd);
+        assert_eq!(disk.percent(), 80, "percent 80");
+        let wd2 = json!({"archive":{"state":"open","size_bytes":0,"free_bytes":0}});
+        let disk2 = ArchiveDisk::from_state(&wd2);
+        assert_eq!(disk2.percent(), 0, "size zero percent 0");
+
+        // scale_index
+        assert_eq!(scale_index(None), 2, "None -> 100%");
+        assert_eq!(scale_index(Some(0.6)), SCALE_100, "0.6 not present -> 100%");
+
+        // DisplayPrefs::from_state missing fields
+        let wp = json!({});
+        let dp = DisplayPrefs::from_state(&wp);
+        assert_eq!(dp.scale, None, "scale missing");
+        assert_eq!(dp.idle, 300, "default idle");
+        assert_eq!(dp.lock_hide, Vec::<String>::new(), "default lock_hide");
+        assert_eq!(dp.natural_scrolling, None, "natural_scrolling missing");
+        assert!(!dp.idle_pref, "idle_pref missing");
+        assert!(!dp.lock_hide_pref, "lock_hide_pref missing");
+        assert!(!dp.modes, "modes missing");
+        assert!(!dp.natural_pref, "natural_pref missing");
+        assert_eq!(dp.auto_scale, None, "auto_scale missing");
+
+        // lock_hide_after empty current (buggy behaviour)
+        let lh = lock_hide_after(&[], "phones", false);
+        assert_eq!(
+            lh,
+            vec!["phones"],
+            "buggy lock_hide_after: item hidden returns item"
+        );
+
+        // Mode::text
+        let m = Mode {
+            width: 1920,
+            height: 1080,
+            id: 1,
+            refresh: None,
+            current: false,
+            native: false,
+        };
+        assert_eq!(m.text(), "1920 × 1080", "mode text");
+
+        // distinct empty
+        assert_eq!(distinct(vec![]), Vec::<Mode>::new(), "distinct empty");
+
+        // modes with missing fields
+        let vm = json!({"modes":[{"id":1,"width":1920,"height":1080,"current":true}]});
+        let modes_vec = modes(&vm);
+        assert_eq!(modes_vec.len(), 1);
+        assert_eq!(modes_vec[0].id, 1);
+        assert_eq!(modes_vec[0].width, 1920);
+        assert_eq!(modes_vec[0].height, 1080);
+        assert!(!modes_vec[0].refresh.is_some(), "missing refresh");
+
+        // revert_in default and clamps
+        let vrev = json!({});
+        assert_eq!(revert_in(&vrev), 15, "default revert_in");
+        let vrev2 = json!({"revert_in":3});
+        assert_eq!(revert_in(&vrev2), 5, "clamp low");
+        let vrev3 = json!({"revert_in":50});
+        assert_eq!(revert_in(&vrev3), 30, "clamp high");
+
+        // chain_member false
+        let wchain = json!({"chain":{"state":"nonmember"}});
+        assert!(!chain_member(&wchain), "non-member not member");
+
+        // note_hideable false
+        assert!(!note_hideable("other"), "other not hideable");
+
+        // home_hidden missing
+        let whome = json!({});
+        assert!(home_hidden(&whome).is_empty(), "empty home_hidden");
+
+        // disks missing fields
+        let vd = json!({"disks":[{"kind":"external","id":"disk1"}]});
+        let ds = disks(&vd);
+        assert_eq!(ds.len(), 1);
+        assert_eq!(ds[0].kind, "external");
+        assert_eq!(ds[0].id, "disk1");
+        assert_eq!(ds[0].name, "");
+        assert_eq!(ds[0].model, "");
+        assert_eq!(ds[0].parts.len(), 0);
+
+        // label_ok edges
+        assert!(label_ok("abc def"), "valid spaces");
+        assert!(!label_ok(""), "empty not ok");
+        assert!(!label_ok("abcdefghijkl"), "12 chars not ok");
+        assert!(label_ok("A1-2_B"), "valid chars");
+
+        // estimate missing fields
+        let ves = json!({});
+        let est = estimate(&ves);
+        assert_eq!(est.size_bytes, 0);
+        assert_eq!(est.bytes_used, 0);
+        assert_eq!(est.files, None);
+        assert_eq!(est.warnings, Vec::<String>::new());
+        assert_eq!(est.quick_text, None);
+        assert_eq!(est.secure_text, None);
+        assert_eq!(est.secure_seconds, 60);
+        assert!(!est.secure_about);
+        assert_eq!(est.photos_not_in_archive, 0);
+
+        // estimate.secure_minutes rounding
+        let ves2 = json!({"secure":{"seconds":61}});
+        let est2 = estimate(&ves2);
+        assert_eq!(est2.secure_minutes(), 1, "61 sec -> 1 min");
+
+        // format_body no label
+        let disk3 = DiskItem {
+            id: "d".into(),
+            name: "".into(),
+            model: "".into(),
+            size_bytes: 0,
+            kind: "external".into(),
+            role: "".into(),
+            parts: vec![],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        let est3 = Estimate::default();
+        let fb = format_body(&disk3, "ext", "pw", "", "extfs", &est3);
+        assert!(!fb.get("label").is_some(), "no label field");
+
+        // job missing fields
+        let wjob = json!({"archive":{"job":{}}});
+        assert!(job(&wjob, "id").is_none(), "missing id");
+
+        // segments zero parts
+        let d0 = DiskItem {
+            id: "".into(),
+            name: "".into(),
+            model: "".into(),
+            size_bytes: 0,
+            kind: "internal".into(),
+            role: "".into(),
+            parts: vec![],
+            health: None,
+            level: None,
+            temperature_c: None,
+            safe_to_remove: false,
+            lock: None,
+        };
+        let seg0 = segments(&d0);
+        assert_eq!(seg0.len(), 1);
+        assert_eq!(seg0[0].role, "free");
+        assert_eq!(seg0[0].weight, 1);
+        assert!(seg0[0].part.is_none());
+
+        // listing missing fields
+        let vlist = json!({});
+        let lst = listing(&vlist);
+        assert!(lst.entries.is_empty());
+        assert!(!lst.truncated);
+        assert_eq!(lst.skipped, 0);
+    }
+
+    #[test]
+    fn synced_recovery_event_is_a_change() {
+        use super::ErrLog;
+        use crate::msgkind::{Kind, kind_of};
+        use serde_json::json;
+
+        let w = json!({
+            "events": [
+                {
+                    "id": "e1",
+                    "kind": "recovery.replace",
+                    "level": "info",
+                    "message": "Recovery words replaced"
+                }
+            ]
+        });
+        let mut log = ErrLog::default();
+        let changed = log.sync(&w, 100, &|k: &str| k.to_string());
+        assert!(changed, "sync should report a change");
+
+        let id = "sv:e1".to_string();
+        let msg = log
+            .list
+            .iter()
+            .find(|m| m.id == id)
+            .expect("message not found");
+        assert!(
+            kind_of(msg) == Kind::Change,
+            "kind_of returned {:?}, expected Change",
+            kind_of(msg)
+        );
+
+        assert!(
+            log.lock_alerts().iter().any(|m| m.id == id),
+            "message should be in lock_alerts after sync"
+        );
+
+        log.clear(200);
+        assert!(
+            log.window_rows().iter().any(|m| m.id == id),
+            "message should remain in window_rows after clear"
+        );
+        assert!(
+            log.lock_alerts().iter().any(|m| m.id == id),
+            "message should remain in lock_alerts after clear"
+        );
+
+        assert!(
+            log.kind_dot() == Some(Kind::Change),
+            "kind_dot should be Some(Change)"
+        );
+
+        log.dismiss(&id);
+        assert!(
+            !log.lock_alerts().iter().any(|m| m.id == id),
+            "message should be removed from lock_alerts after dismiss"
+        );
+    }
+
+    #[test]
+    fn event_with_key_and_kind_uses_key() {
+        use super::ErrLog;
+        use serde_json::json;
+
+        let w = json!({
+            "events": [
+                {
+                    "id": "e2",
+                    "key": "password.change",
+                    "kind": "something.else",
+                    "level": "info",
+                    "message": "Password changed"
+                }
+            ]
+        });
+        let mut log = ErrLog::default();
+        log.sync(&w, 100, &|k: &str| k.to_string());
+
+        let id = "sv:e2".to_string();
+        let msg = log
+            .list
+            .iter()
+            .find(|m| m.id == id)
+            .expect("message not found");
+        assert!(
+            msg.key.as_deref() == Some("password.change"),
+            "msg.key should be password.change, got {:?}",
+            msg.key
+        );
     }
 }

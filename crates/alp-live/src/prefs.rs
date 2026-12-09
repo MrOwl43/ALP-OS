@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 /// Where the preferences are kept (the stick's plain state).
 pub const PATH: &str = "/var/lib/alp/live/prefs.json";
 
-/// The UI scales offered, in percent (`ui_scale` 1, 1.25 … 2).
-pub const SCALES: [u16; 5] = [100, 125, 150, 175, 200];
+/// The UI scales offered, in percent (`ui_scale` 0.5, 0.75 … 2; from 50%:
+/// owner, Phase 3 of setup v3).
+pub const SCALES: [u16; 7] = [50, 75, 100, 125, 150, 175, 200];
 
 /// "Lock after" choices in seconds (no "never": Security, 2026-11-08).
 pub const IDLE_LOCKS: [u32; 4] = [60, 300, 900, 1800];
@@ -68,6 +69,9 @@ pub struct Prefs {
     /// Set only through `POST tunnel` (which starts or stops the service),
     /// never through `POST prefs`; shown in `state.tunnel`.
     pub remote_access: bool,
+    /// The home screen's information notices the person closed, from
+    /// [`HOME_NOTES`]. A problem's notice can never be hidden.
+    pub home_hide: Vec<&'static str>,
 }
 
 impl Default for Prefs {
@@ -82,6 +86,7 @@ impl Default for Prefs {
             clock_local: false,
             lock_hide: Vec::new(),
             remote_access: false,
+            home_hide: Vec::new(),
         }
     }
 }
@@ -91,24 +96,34 @@ impl Default for Prefs {
 /// the time of the last backup).
 pub const LOCK_ITEMS: [&str; 4] = ["phones", "network", "space", "backup"];
 
-/// `lock_hide` from JSON: a list of [`LOCK_ITEMS`], kept in their order.
-fn lock_hide_of(v: &Value) -> Option<Vec<&'static str>> {
+/// The home notices that only inform (setup v3, Phase 3): "Connect a
+/// phone". No network, no backup disk, no recovery code and the other
+/// problems are not listed, so they can never be hidden.
+pub const HOME_NOTES: [&str; 1] = ["phone"];
+
+/// A list of names from `allowed`, kept in its order; None when one is not.
+fn names_of(v: &Value, allowed: &[&'static str]) -> Option<Vec<&'static str>> {
     let list = v.as_array()?;
     let mut names = Vec::new();
     for x in list {
         let s = x.as_str()?;
-        if !LOCK_ITEMS.contains(&s) {
+        if !allowed.contains(&s) {
             return None;
         }
         names.push(s);
     }
     Some(
-        LOCK_ITEMS
+        allowed
             .iter()
             .filter(|i| names.contains(*i))
             .copied()
             .collect(),
     )
+}
+
+/// `lock_hide` from JSON: a list of [`LOCK_ITEMS`], kept in their order.
+fn lock_hide_of(v: &Value) -> Option<Vec<&'static str>> {
+    names_of(v, &LOCK_ITEMS)
 }
 
 /// `time_zone` from JSON: null is UTC, else a tz database name by its shape
@@ -197,6 +212,10 @@ impl Prefs {
                 .get("remote_access")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.remote_access),
+            home_hide: v
+                .get("home_hide")
+                .and_then(|h| names_of(h, &HOME_NOTES))
+                .unwrap_or(d.home_hide),
         }
     }
 
@@ -210,6 +229,7 @@ impl Prefs {
             "time_zone": self.time_zone,
             "clock_local": self.clock_local,
             "lock_hide": self.lock_hide,
+            "home_hide": self.home_hide,
         })
     }
 
@@ -238,8 +258,8 @@ impl Prefs {
                         .ok_or("\"natural_scrolling\" must be true or false.")?;
                 }
                 "ui_scale" => {
-                    next.ui_scale =
-                        scale_of(v).ok_or("\"ui_scale\" must be 1, 1.25, 1.5, 1.75, 2 or null.")?;
+                    next.ui_scale = scale_of(v)
+                        .ok_or("\"ui_scale\" must be 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2 or null.")?;
                 }
                 "home_background" => {
                     next.home_background = background_of(v)
@@ -256,6 +276,10 @@ impl Prefs {
                 "lock_hide" => {
                     next.lock_hide = lock_hide_of(v)
                         .ok_or("\"lock_hide\" must be a list of lock screen items.")?;
+                }
+                "home_hide" => {
+                    next.home_hide = names_of(v, &HOME_NOTES)
+                        .ok_or("\"home_hide\" must be a list of home notices that only inform.")?;
                 }
                 _ => return Err("The request has a setting that does not exist.".into()),
             }
@@ -299,13 +323,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_information_notices_can_be_hidden() {
+        let mut p = Prefs::default();
+        p.apply(&json!({"home_hide": ["phone"]})).unwrap();
+        assert_eq!(p.home_hide, ["phone"]);
+        assert_eq!(p.json()["home_hide"], json!(["phone"]));
+        assert_eq!(
+            Prefs::parse(&p.file_json().to_string()).home_hide,
+            ["phone"]
+        );
+        // A problem (no network, no backup disk, no recovery code) never.
+        for bad in ["network", "where", "recovery", "password", "pwreopen"] {
+            assert!(p.apply(&json!({"home_hide": [bad]})).is_err(), "{bad}");
+        }
+        assert!(p.apply(&json!({"home_hide": "phone"})).is_err());
+        assert_eq!(
+            Prefs::parse(r#"{"home_hide": ["where"]}"#).home_hide,
+            Vec::<&str>::new()
+        );
+        p.apply(&json!({"home_hide": []})).unwrap();
+        assert!(p.home_hide.is_empty());
+    }
+
+    #[test]
     fn only_listed_values_are_taken() {
         let mut p = Prefs::default();
         assert_eq!(
             p.json(),
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
-                   "lock_hide": []})
+                   "lock_hide": [], "home_hide": []})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))
@@ -336,6 +383,16 @@ mod tests {
         p.apply(&json!({"ui_scale": 1.5})).unwrap();
         assert_eq!(p.ui_scale, Some(150));
         assert_eq!(p.json()["ui_scale"], 1.5);
+        // Smaller than 100% too (owner, Phase 3 of setup v3).
+        p.apply(&json!({"ui_scale": 0.5})).unwrap();
+        assert_eq!(p.ui_scale, Some(50));
+        p.apply(&json!({"ui_scale": 0.75})).unwrap();
+        assert_eq!(
+            (p.ui_scale, p.json()["ui_scale"].clone()),
+            (Some(75), json!(0.75))
+        );
+        assert!(p.apply(&json!({"ui_scale": 0.25})).is_err());
+        p.apply(&json!({"ui_scale": 1.5})).unwrap();
         // One wrong value changes nothing.
         assert!(
             p.apply(&json!({"natural_scrolling": false, "ui_scale": 3}))
@@ -390,5 +447,225 @@ mod tests {
         p.save_to(&f).unwrap();
         assert_eq!(Prefs::load_from(&f), p);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefs_parse_apply_round_trip() {
+        // ---------- helpers ----------
+        let parse = |s: &str| Prefs::parse(s);
+        let apply = |prefs: &mut Prefs, body: &Value| prefs.apply(body);
+
+        // ---------- parsing tests ----------
+        // unknown keys are ignored
+        let prefs = parse(r#"{"natural_scrolling": false, "x": 1}"#);
+        assert!(
+            !prefs.natural_scrolling,
+            "parse unknown key ignored: natural_scrolling false"
+        );
+        assert_eq!(
+            prefs.ui_scale, None,
+            "parse unknown key ignored: ui_scale default"
+        );
+        assert_eq!(
+            prefs.home_background, BACKGROUNDS[0],
+            "parse unknown key ignored: home_background default"
+        );
+        assert_eq!(
+            prefs.idle_lock_seconds, IDLE_LOCK_DEFAULT,
+            "parse unknown key ignored: idle_lock_seconds default"
+        );
+        assert_eq!(
+            prefs.time_zone, None,
+            "parse unknown key ignored: time_zone default"
+        );
+        assert!(
+            !prefs.clock_local,
+            "parse unknown key ignored: clock_local default"
+        );
+        assert_eq!(
+            prefs.lock_hide,
+            Vec::<&str>::new(),
+            "parse unknown key ignored: lock_hide default"
+        );
+
+        // duplicate keys – last value wins
+        let prefs = parse(r#"{"clock_local": false, "clock_local": true}"#);
+        assert!(prefs.clock_local, "parse duplicate keys: clock_local true");
+
+        // CRLF whitespace is fine
+        let prefs = parse("{\r\n\"clock_local\": true\r\n}");
+        assert!(prefs.clock_local, "parse CRLF: clock_local true");
+
+        // empty text -> default
+        assert_eq!(parse(""), Prefs::default(), "parse empty string -> default");
+
+        // array -> default
+        assert_eq!(parse("[]"), Prefs::default(), "parse array -> default");
+
+        // time_zone "../etc" is dropped
+        let prefs = parse(r#"{"time_zone": "../etc"}"#);
+        assert_eq!(prefs.time_zone, None, "parse invalid time_zone -> None");
+
+        // time_zone "Europe/Paris" kept
+        let prefs = parse(r#"{"time_zone": "Europe/Paris"}"#);
+        assert_eq!(
+            prefs.time_zone,
+            Some("Europe/Paris".to_string()),
+            "parse valid time_zone"
+        );
+
+        // lock_hide ["backup","phones"] reordered
+        let prefs = parse(r#"{"lock_hide": ["backup", "phones"]}"#);
+        assert_eq!(
+            prefs.lock_hide,
+            vec!["phones", "backup"],
+            "parse lock_hide reordered"
+        );
+
+        // lock_hide with unknown name -> empty
+        let prefs = parse(r#"{"lock_hide": ["backup", "unknown"]}"#);
+        assert_eq!(
+            prefs.lock_hide,
+            Vec::<&str>::new(),
+            "parse lock_hide unknown -> empty"
+        );
+
+        // ---------- round‑trip tests ----------
+        // create a temporary directory
+        let dir = std::env::temp_dir().join(format!("alp-prefs-rt-{}", std::process::id()));
+        let path = dir.join("prefs.json");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // prefs to round‑trip
+        let round_prefs = Prefs {
+            natural_scrolling: false,
+            ui_scale: Some(150),
+            idle_lock_seconds: 900,
+            time_zone: Some("Europe/Paris".to_string()),
+            clock_local: true,
+            lock_hide: vec!["network"],
+            ..Prefs::default()
+        };
+
+        // save and load
+        round_prefs.save_to(&path).expect("save prefs");
+        let loaded = Prefs::load_from(&path);
+        assert_eq!(round_prefs, loaded, "round‑trip: loaded prefs match");
+
+        // file > 4096 bytes -> default
+        let big_path = dir.join("big.json");
+        let mut f = std::fs::File::create(&big_path).expect("create big file");
+        f.write_all(&[b'a'; 4097]).expect("write big file");
+        let big_prefs = Prefs::load_from(&big_path);
+        assert_eq!(big_prefs, Prefs::default(), "load_from > 4096 -> default");
+
+        // clean up
+        std::fs::remove_dir_all(&dir).expect("remove temp dir");
+
+        // ---------- apply tests ----------
+        // helper to compare unchanged prefs
+        let unchanged = |prefs: &Prefs, orig: &Prefs| {
+            assert_eq!(prefs, orig, "prefs unchanged after bad apply")
+        };
+
+        // wrong type for natural_scrolling
+        let mut prefs = Prefs::default();
+        let body = json!({"natural_scrolling": "yes"});
+        let err = apply(&mut prefs, &body).is_err();
+        assert!(err, "apply: natural_scrolling wrong type");
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong type for ui_scale
+        let mut prefs = Prefs::default();
+        let body = json!({"ui_scale": "big"});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: ui_scale wrong type (string)"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        let mut prefs = Prefs::default();
+        let body = json!({"ui_scale": 3});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: ui_scale wrong type (int)"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong idle_lock_seconds
+        let mut prefs = Prefs::default();
+        let body = json!({"idle_lock_seconds": -1});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: idle_lock_seconds negative"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        let mut prefs = Prefs::default();
+        let body = json!({"idle_lock_seconds": 61});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: idle_lock_seconds invalid"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong time_zone
+        let mut prefs = Prefs::default();
+        let body = json!({"time_zone": 5});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: time_zone wrong type"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong lock_hide
+        let mut prefs = Prefs::default();
+        let body = json!({"lock_hide": "phones"});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: lock_hide wrong type"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // wrong home_background
+        let mut prefs = Prefs::default();
+        let body = json!({"home_background": 1});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: home_background wrong type"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // unknown key
+        let mut prefs = Prefs::default();
+        let body = json!({"nope": true});
+        assert!(apply(&mut prefs, &body).is_err(), "apply: unknown key");
+        unchanged(&prefs, &Prefs::default());
+
+        // non‑object body
+        let mut prefs = Prefs::default();
+        let body = json!([1]);
+        assert!(apply(&mut prefs, &body).is_err(), "apply: non‑object body");
+        unchanged(&prefs, &Prefs::default());
+
+        // one key wrong among many
+        let mut prefs = Prefs::default();
+        let body = json!({"natural_scrolling": false, "ui_scale": "big"});
+        assert!(
+            apply(&mut prefs, &body).is_err(),
+            "apply: mixed good & bad keys"
+        );
+        unchanged(&prefs, &Prefs::default());
+
+        // ok case
+        let mut prefs = Prefs::default();
+        let body = json!({"idle_lock_seconds": 60, "ui_scale": null});
+        assert!(
+            apply(&mut prefs, &body).is_ok(),
+            "apply: ok with idle_lock_seconds & null ui_scale"
+        );
+        assert_eq!(prefs.idle_lock_seconds, 60, "apply: idle_lock_seconds set");
+        assert_eq!(prefs.ui_scale, None, "apply: ui_scale set to None");
+        assert!(!prefs.clock_local, "apply: other fields unchanged");
     }
 }

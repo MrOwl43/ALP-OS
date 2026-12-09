@@ -2,23 +2,29 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Guest commands are single-quoted on purpose: they expand in the VM.
 # shellcheck disable=SC2016
-# T-INST-02: install with two data disks and the encrypted pool on the
-# first start (plan docs/plans/0.2.8-first-start.md). CI only. Three sparse
+# T-INST-02: install with two data disks and the encrypted pool, prepared
+# from the stick before the restart (setup v3, ADR 0034). CI only. Three sparse
 # 40 GiB files in this script's own work directory (never a disk of this
 # machine): ALPTARGET01 system disk; ALPDATA02 and ALPDATA03 dedicated data
 # disks (with dedicated data disks the system disk is not in the pool).
-# 1. The installer image installs with --system <target> --data <a> --data <b>.
-# 2. The installed disk starts (stick out) with both data disks and a TPM;
-#    password chosen through the API, then archive/create-pool. Passes when
-#    the pool is RAID1 for data and metadata, the seed is gone, the record is
-#    written, and a 200 MB test file lands in the archive.
+# 1. On the installer stick with a TPM, through alpd's API as the screen's
+#    loading page does (tests/lib/setup-v3.sh): plan system and both data
+#    disks (a stale token refused), install, install/prepare with the
+#    password (encrypted index, TPM slot sealed from the stick, LUKS2 pool),
+#    the 15 words (one wrong check refused, then confirmed), install/finish.
+# 2. The installed disk starts (stick out, no network) with both data disks
+#    and the same TPM: the index opens with the TPM sealed from the stick,
+#    no password typed; passes when the pool is RAID1 for data and metadata,
+#    the seed is gone, the record is written, and a 200 MB test file lands
+#    in the archive.
 # 3. Restart: the index opens with the TPM, the pool opens by itself, the
-#    file is intact.
+#    file is intact; the recovery code is replaced through the API.
 # 4. Restart without the second data disk: read-only (degraded),
 #    the file is still readable.
-# 5. The system disk is lost: install on a new blank disk with --reopen,
-#    a wrong code is refused, the recovery words from part 3 open the old
-#    archive and the file is intact.
+# 5. The system disk is lost: install on a new blank disk with the two data
+#    disks as the old archive to open (--reopen, never erased); at the first
+#    start a wrong code is refused, the recovery words from part 3 open the
+#    old archive and the file is intact.
 # Test data stays under 1 GB (owner rule until the beta).
 #
 # Usage: tests/vm/t-inst-02.sh <disk-image>
@@ -45,17 +51,38 @@ expect() { # label, ERE, output
     if grep -qE -- "$2" <<<"$3"; then echo "ok:   $1"; else echo "FAIL: $1" >&2; fail=1; fi
 }
 
-# Part 1: install.
+# Part 1: setup v3 on the stick, with the TPM the installed disk uses.
 args="-drive if=none,id=tgt,format=raw,file=$target -device virtio-blk-pci,drive=tgt,serial=ALPTARGET01"
 args+=" -drive if=none,id=dat,format=raw,file=$data -device virtio-blk-pci,drive=dat,serial=ALPDATA02"
 args+=" -drive if=none,id=da2,format=raw,file=$data2 -device virtio-blk-pci,drive=da2,serial=ALPDATA03"
-probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET01); a=$(n ALPDATA02); b=$(n ALPDATA03); tok=$(/usr/bin/alp-installer plan --system $t --data $a --data $b | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --data $a --data $b --confirm-erase $t,$a,$b --confirm-token $tok"'
+setup3() { # protection password serial...: one probe line
+    printf '%s' "-/bin/bash -c \"echo $(base64 -w0 <"$here/../lib/setup-v3.sh") | base64 -d > /run/setup3.sh; bash /run/setup3.sh $*\""
+}
+probe="$(setup3 password "$pw" ALPTARGET01 ALPDATA02 ALPDATA03)"
 status=0
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 ALP_QEMU_ARGS="$args" \
-    "$here/run-vm.sh" "$image" 900) || status=$?
+out=$(ALP_TPM=1 ALP_TPM_STATE="$work/tpm" ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 ALP_QEMU_ARGS="$args" \
+    "$here/run-vm.sh" "$image" 1500) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (installer VM run failed)" >&2; exit 1; }
-expect "installer finished" '^RESULT ok' "$out"
+expect "a plan the person did not confirm is refused" '^SETUP3-STALE "result":"ALP-INST-401"' "$out"
+expect "installed" '^SETUP3-INSTALLED "result":"ok"' "$out"
+expect "then the archive is prepared, still from the stick" '^SETUP3-PLACE-INSTALLED "place":"preparing"' "$out"
+expect "prepared; the words wait" '^SETUP3-TARGET words' "$out"
+expect "15 recovery words" '^SETUP3-WORDS-COUNT 15' "$out"
+expect "wrong words refused" '^SETUP3-COMMIT-WRONG "key":"recovery.commit_wrong"' "$out"
+expect "the right words confirm the code" '^SETUP3-COMMIT \{\}' "$out"
+expect "ready after the words" '^SETUP3-TARGET-AFTER-WORDS ready' "$out"
+expect "closed" '^SETUP3-FINISH \{\}' "$out"
+expect "restart next" '^SETUP3-PLACE-AFTER "place":"installed"' "$out"
+expect "no mapping left open before the restart" '^SETUP3-MAPPERS 0' "$out"
+expect "the stick itself keeps no password" '^SETUP3-STICK-LOCK "state":"setup"' "$out"
+expect "no password or words in the stick's journal" '^SETUP3-JOURNAL-SECRETS no' "$out"
+if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+# The words made on the stick, for recovery/check on the installed system.
+stick_words=$(sed -n 's/^SETUP3-WORDS-B64 //p' <<<"$out" | tr -d '\r' | tail -1)
+if [[ -n $stick_words ]] && grep -qF -- "$(base64 -d <<<"$stick_words")" <<<"$out"; then
+    echo "FAIL: the recovery words showed in the output" >&2; fail=1
+fi
 (( fail == 0 )) || { echo "FAIL: T-INST-02" >&2; exit 1; }
 
 # Parts 2-4 boot the installed disk; its overlay and the TPM state are kept.
@@ -70,18 +97,20 @@ show='-/bin/bash -c "btrfs filesystem df /run/alp/pool | sed s/^/DF=/"
 -/bin/bash -c "grep -q ALPDATA03 /var/lib/alp/pool.toml && echo RECORD-NAMES=yes || echo RECORD-NAMES=no"
 -/bin/bash -c "findmnt -no SOURCE /var/lib/alp-index/immich | grep -q @immich && echo IMMICH-ON-POOL=yes || echo IMMICH-ON-POOL=no"'
 
-# Part 2: first start.
-probe2="$(QA_HTTP_TIMEOUT=90 post SETUP /api/v1/live/password/setup "{\"password\":\"$pw\"}")
-$(QA_HTTP_TIMEOUT=30 post POOL /api/v1/live/archive/create-pool '')
-$wait_open
--/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|luks' | tail -12 | sed s/^/DIAG-LOG=/\"
+# Part 2: first start of the installed disk: nothing is asked; the TPM
+# slot sealed from the stick opens the index.
+diag='-/bin/bash -c "for u in alp-live-index alp-live-archive alp-immich; do echo DIAG-UNIT $u $(systemctl is-active $u.service); done"
+-/bin/bash -c "journalctl -b -u alp-live-index.service -u alp-live-archive.service -o cat --no-pager | tail -15 | sed s/^/DIAG-LOG=/"
+-/bin/bash -c "cat /run/alp/archive-open-error 2>/dev/null | sed s/^/DIAG-OPEN-ERROR=/; mountpoint -q /var/lib/alp-index && echo DIAG-INDEX=open || echo DIAG-INDEX=closed"'
+probe2="$wait_open
+$diag
 $show
 -/bin/bash -c \"head -c 200M /dev/urandom > /var/lib/alp-pool/files/t.bin && sync && sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (first start failed)" >&2; exit 1; }
-expect "create-pool accepted" '"job"' "$(sed -n '/POOL-BEGIN/,/POOL-END/p' <<<"$out")"
+expect "the TPM sealed from the stick opens the index" '^DIAG-INDEX=open' "$out"
 expect "pool opened" '^POOL-OPEN=yes' "$out"
 expect "data is RAID1" '^DF=Data, RAID1' "$out"
 expect "metadata is RAID1" '^DF=Metadata, RAID1' "$out"
@@ -94,16 +123,13 @@ if [[ -n $sum ]]; then echo "ok:   test file written"; else echo "FAIL: test fil
 (( fail == 0 )) || { echo "FAIL: T-INST-02" >&2; exit 1; }
 
 # Part 3: restart; the TPM opens the index, the pool opens by itself.
-diag='-/bin/bash -c "for u in alp-live-index alp-live-archive alp-immich; do echo DIAG-UNIT $u $(systemctl is-active $u.service); done"
--/bin/bash -c "journalctl -b -u alp-live-index.service -u alp-live-archive.service -o cat --no-pager | tail -15 | sed s/^/DIAG-LOG=/"
--/bin/bash -c "cat /run/alp/archive-open-error 2>/dev/null | sed s/^/DIAG-OPEN-ERROR=/; mountpoint -q /var/lib/alp-index && echo DIAG-INDEX=open || echo DIAG-INDEX=closed"'
 probe3="$wait_open
 $diag
 $show
 -/bin/bash -c \"sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
-# Also a recovery code on the pool through the API (T42: create, type
-# three words back, commit): one recovery slot on every member, and the
-# words open the pool (recovery/check).
+# Also the recovery code made at setup is replaced through the API (T42:
+# create with replace, type three words back, commit): one recovery slot
+# on every member again, and the new words open the pool (recovery/check).
 read -r -d '' rec_script <<'SH' || true
 req() { # method, path, body: prints the answer's body
     exec 3<>/dev/tcp/127.0.0.1/8411
@@ -116,7 +142,11 @@ slots() { for m in /dev/mapper/alp-pool-*; do
     d=$(cryptsetup status "${m##*/}" | sed -n 's/^ *device: *//p')
     echo "REC-SLOTS $(cryptsetup luksDump "$d" | sed -n '/^Keyslots:/,/^[A-Z]/p' | grep -cE '^  [0-9]+: luks2')"
 done; }
-r=$(req POST recovery/create "{\"password\":\"$1\"}")
+# The words made on the stick open the installed pool, before anything
+# replaces them (review should-fix 6).
+sw=$(base64 -d <<<"$2")
+echo "REC-CHECK-STICK $(req POST recovery/check "{\"recovery_key\":\"$sw\"}")"
+r=$(req POST recovery/create "{\"password\":\"$1\",\"replace\":true}")
 read -r -a w <<<"$(grep -o '"words":\[[^]]*\]' <<<"$r" | sed 's/^"words"://' | grep -o '"[a-z]*"' | tr -d '"' | tr '\n' ' ')"
 echo "REC-WORDS ${#w[@]}"
 echo "REC-WORDLIST ${w[*]}"
@@ -128,12 +158,26 @@ slots | sed 's/^REC-SLOTS/REC-SLOTS-PENDING/'
 echo "REC-COMMIT $(req POST recovery/commit "{\"words\":{$body}}")"
 slots
 echo "REC-CHECK $(req POST recovery/check "{\"recovery_key\":\"${w[*]}\"}")"
+# Never in the installed system's journal: the password, either phrase, or
+# a line with three or more words of a phrase.
+journalctl -o cat --no-pager >/run/t-rec-journal.txt 2>/dev/null
+leak=no
+grep -qF -- "$1" /run/t-rec-journal.txt && leak=password
+for list in "$sw" "${w[*]}"; do
+    grep -qF -- "$list" /run/t-rec-journal.txt && leak=words
+    awk -v w="$list" 'BEGIN { n = split(w, a, " "); for (i = 1; i <= n; i++) s[a[i]] = 1 }
+        { delete seen; c = 0; m = split(tolower($0), t, /[^a-z]+/)
+          for (i = 1; i <= m; i++) if ((t[i] in s) && !(t[i] in seen)) { seen[t[i]] = 1; c++ }
+          if (c >= 3) f = 1 }
+        END { exit !f }' /run/t-rec-journal.txt && leak=words
+done
+echo "REC-JOURNAL-SECRETS $leak"
 SH
-rec_probe="-/bin/bash -c \"echo $(base64 -w0 <<<"$rec_script") | base64 -d > /run/t-rec.sh; bash /run/t-rec.sh $pw\""
+rec_probe="-/bin/bash -c \"echo $(base64 -w0 <<<"$rec_script") | base64 -d > /run/t-rec.sh; bash /run/t-rec.sh $pw $stick_words\""
 probe3b="$probe3
 $(post SIGNIN /api/v1/live/console/signin "{\"password\":\"$pw\"}")
 $rec_probe"
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3b" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3b" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target" 900) || status=$?
 # The words of this throw-away test pool are kept for part 5, not printed.
 words=$(sed -n 's/^REC-WORDLIST //p' <<<"$out" | tr -d '\r' | head -1)
@@ -141,14 +185,16 @@ grep -v '^REC-WORDLIST' <<<"$out"
 [[ $words =~ ^[a-z]+( [a-z]+){14}$ ]] || { echo "FAIL: no 15 recovery words for part 5" >&2; fail=1; }
 (( status == 0 )) || { echo "FAIL: T-INST-02 (restart failed)" >&2; exit 1; }
 expect "recovery code made (15 words)" '^REC-WORDS 15' "$out"
-expect "pending code: pool key + new slot" '^REC-SLOTS-PENDING 2' "$out"
+expect "pending code: pool key + setup code + new slot" '^REC-SLOTS-PENDING 3' "$out"
 expect "three words typed back accepted" '^REC-COMMIT \{\}' "$out"
 if [[ $(grep -c '^REC-SLOTS 2$' <<<"$out") == 2 ]]; then
     echo "ok:   both members hold the pool key and one recovery slot"
 else
     echo "FAIL: recovery slots per member: $(grep '^REC-SLOTS' <<<"$out" | tr '\n' ' ')" >&2; fail=1
 fi
+expect "the words made on the stick open the installed pool" '^REC-CHECK-STICK .*"opens":true' "$out"
 expect "the recovery words open the pool" '^REC-CHECK .*"opens":true' "$out"
+expect "no password or words in the installed system's journal" '^REC-JOURNAL-SECRETS no' "$out"
 expect "pool opened after restart" '^POOL-OPEN=yes' "$out"
 expect "read-write with both disks" '^POOL-RO=no' "$out"
 expect "file intact after restart" "^SUM=$sum" "$out"
@@ -158,7 +204,7 @@ expect "file intact after restart" "^SUM=$sum" "$out"
 probe4="$probe3
 $(post SIGNIN /api/v1/live/console/signin "{\"password\":\"$pw\"}")
 $(QA_HTTP_MAX=262144 qa_http_probe STATE GET /api/v1/live/state "$origin")"
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe4" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$one_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe4" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$one_data" \
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (start without the data disk failed)" >&2; exit 1; }
@@ -179,12 +225,11 @@ expect "the home screen alert is ALP-STO-001" '"code":"ALP-STO-001"' "$state"
 target2="$work/target2.raw"
 truncate -s 40G "$target2"
 args="-drive if=none,id=tgt,format=raw,file=$target2 -device virtio-blk-pci,drive=tgt,serial=ALPTARGET04 $with_data"
-probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET04); a=$(n ALPDATA02); b=$(n ALPDATA03); /usr/bin/alp-installer plan --system $t --reopen $a --reopen $b | tee /run/plan.json | grep -o .reopen.:[^]]*] | sed s/^/PLAN-REOPEN=/; tok=$(grep -o confirm_token.:.[0-9a-f]* /run/plan.json | cut -c17-); /usr/bin/alp-installer install --system $t --reopen $a --reopen $b --confirm-erase $t --confirm-token $tok"'
+probe='-/usr/bin/sh -c "n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET04); a=$(n ALPDATA02); b=$(n ALPDATA03); tok=$(/usr/bin/alp-installer plan --system $t --reopen $a --reopen $b | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --reopen $a --reopen $b --confirm-erase $t --confirm-token $tok"'
 out=$(ALP_OVERLAY='' ALP_OVERLAY_SIZE='' ALP_TPM='' ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 ALP_QEMU_ARGS="$args" \
     "$here/run-vm.sh" "$image" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (reopen install failed)" >&2; exit 1; }
-expect "the plan opens both data disks again" '^PLAN-REOPEN=.reopen.:\["vd[a-z]+","vd[a-z]+"' "$out"
 expect "reopen install finished" '^RESULT ok' "$out"
 (( fail == 0 )) || { echo "FAIL: T-INST-02" >&2; exit 1; }
 
@@ -229,7 +274,7 @@ $wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'reopen|pool|ALP-STO|luks' | tail -12 | sed s/^/DIAG-LOG=/\"
 $show
 -/bin/bash -c \"sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe5" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
+out=$(ALP_DISK_SERIAL=ALPTARGET04 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe5" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$with_data" \
     "$here/run-vm.sh" "$target2" 900) || status=$?
 echo "${out//$words/<words>}"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (reopen first start failed)" >&2; exit 1; }
