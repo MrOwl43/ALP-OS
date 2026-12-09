@@ -469,7 +469,7 @@ fn adopt() -> Result<(), Fail> {
 /// input: the new password, and whether to sign the owner's sessions out.
 /// The password goes through the pipe only, never an argument; the output
 /// (which repeats it) is dropped.
-fn reset_admin_password(password: &str) -> Result<(), Fail> {
+pub(crate) fn reset_admin_password(password: &str) -> Result<(), Fail> {
     let uid = UID.to_string();
     let no = |what: &str| immich::failed(format!("the gallery's owner could not be reset: {what}"));
     let mut child = Command::new("timeout")
