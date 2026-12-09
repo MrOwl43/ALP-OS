@@ -26,11 +26,12 @@ publish = false
 # Zeroizing wrappers for secrets (named by spec Section 2 rule 4).
 zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 # Serialization of API and configuration types (named by spec Section 2 rule 1).
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 # Parses TOML: the error-code contract check (tests) and the hardware profile (alpctl live).
 toml = "=1.1.8"
 # JSON for the alpd console API and Immich's API (serde's own JSON crate; MIT OR Apache-2.0).
-serde_json = "=1.0.154"
+# 1.0.157: fixes RUSTSEC-2026-0649, -0650 and -0659; serde 1.0.229 was yanked.
+serde_json = "=1.0.157"
 # QR codes as SVG for the phone address and the chain words (Nayuki's reference
 # implementation, no dependencies; MIT).
 qrcodegen = "=1.8.0"
