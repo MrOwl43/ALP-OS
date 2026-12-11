@@ -6,9 +6,11 @@
 pub mod about;
 pub mod api;
 pub mod i18n;
+pub mod lockminimal;
 pub mod meter;
 pub mod model;
 pub mod msgkind;
+pub mod overload;
 pub mod paging;
 pub mod privacy;
 pub mod resetplan;
