@@ -1284,5 +1284,9 @@
  "msg.filter.technical": "Technical",
  "msg.filter.tips": "Tips",
  "msg.lock.close": "Close",
- "msg.lock.title": "Important change on this archive"
+ "msg.lock.title": "Important change on this archive",
+ "about.password_set": "ALP-OS Password: set",
+ "about.password_unset": "ALP-OS Password: not set",
+ "about.archive_encrypted": "ALP-Archive: encrypted",
+ "about.archive_not_encrypted": "ALP-Archive: not encrypted"
 }
