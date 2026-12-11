@@ -343,7 +343,7 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   const p4 = await open("&screen=settings&term=nopw");
   await p4.click(".setcat:has-text('Advanced')"); await password(p4); await p4.waitForSelector("text=Delete everything and start over");
   await p4.click(".setrow:has-text('Terminal') button"); await password(p4);
-  await p4.waitForSelector("text=The Terminal needs an ALPArchive password");
+  await p4.waitForSelector("text=The Terminal needs an ALP-OS Password");
   if (await p4.locator("iframe").count()) p4.errors.push("framed without a password");
   await done(p4, "stagef-terminal-no-password");
   const p3 = await open("&features=setup_progress&screen=settings");

@@ -35,8 +35,9 @@ pub enum ResetAction {
     ClearPrefs,
     /// Detach and delete all linked phones.
     ClearPhones,
-    /// Remove all messages / logs.
-    ClearMessages,
+    /// Remove messages and logs, but keep one line "reset done" so the
+    /// reset itself stays on record (review S4).
+    ClearMessagesKeepResetNote,
     /// Format all disks (only for `FullWipe`).
     FormatAll,
 }
@@ -62,6 +63,25 @@ pub struct ResetPlan {
     pub actions: Vec<ResetAction>,
 }
 
+impl ResetPlan {
+    /// The daemon must re-check the ALP-OS Password inside the same request
+    /// that resets (never trust only the screen). Always true.
+    pub fn needs_password(&self) -> bool {
+        self.confirm_steps.contains(&ConfirmStep::PasswordPrompt)
+    }
+
+    /// The daemon must also require a short-lived single-use confirm token
+    /// for the last-chance step before it formats anything.
+    pub fn needs_second_confirm(&self) -> bool {
+        self.confirm_steps.contains(&ConfirmStep::LastChance)
+    }
+
+    /// True when the plan formats disks (destructive disk rules apply).
+    pub fn formats_disks(&self) -> bool {
+        self.actions.contains(&ResetAction::FormatAll)
+    }
+}
+
 /// Build a `ResetPlan` for the given `kind`.
 ///
 /// The returned plan follows the order specified in the spec:
@@ -82,7 +102,7 @@ pub fn reset_plan(kind: ResetKind) -> ResetPlan {
         ResetAction::ClearNetwork,
         ResetAction::ClearPrefs,
         ResetAction::ClearPhones,
-        ResetAction::ClearMessages,
+        ResetAction::ClearMessagesKeepResetNote,
     ];
 
     if matches!(kind, ResetKind::FullWipe) {
@@ -101,6 +121,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plan_facts_for_the_daemon() {
+        let d = reset_plan(ResetKind::Disconnect);
+        assert!(d.needs_password() && !d.needs_second_confirm() && !d.formats_disks());
+        let w = reset_plan(ResetKind::FullWipe);
+        assert!(w.needs_password() && w.needs_second_confirm() && w.formats_disks());
+    }
+
+    #[test]
     fn disconnect_order() {
         let plan = reset_plan(ResetKind::Disconnect);
         // Confirm steps
@@ -116,7 +144,7 @@ mod tests {
                 ResetAction::ClearNetwork,
                 ResetAction::ClearPrefs,
                 ResetAction::ClearPhones,
-                ResetAction::ClearMessages,
+                ResetAction::ClearMessagesKeepResetNote,
             ]
         );
     }
@@ -141,7 +169,7 @@ mod tests {
                 ResetAction::ClearNetwork,
                 ResetAction::ClearPrefs,
                 ResetAction::ClearPhones,
-                ResetAction::ClearMessages,
+                ResetAction::ClearMessagesKeepResetNote,
                 ResetAction::FormatAll,
             ]
         );

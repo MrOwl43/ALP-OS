@@ -24,6 +24,8 @@ pub enum Step {
     InstallChoice,
     /// Choose archive location (disk list).
     ArchiveLocation,
+    /// Open an existing archive with the ALP-OS Password or the 15 words.
+    UnlockExisting,
     /// Password entry (required if no existing archive).
     Password,
     /// Question: encrypt the archive?
@@ -57,22 +59,25 @@ pub struct Choices {
     /// `None` means the question has not yet been answered.
     pub encryption_choice: Option<EncryptionChoice>,
 
-    /// If the user presses the “Encrypt my files” button on the *No* confirm screen,
-    /// the next step should be the *Yes* confirm screen.
-    pub jump_to_yes_confirm: bool,
-
     /// Flag that indicates whether the disk must be empty for encryption.
     /// The flag is currently unused by the state‑machine but is exposed so that
     /// the UI can react to the “fallback to B” requirement.
     pub encryption_needs_empty_disk: bool,
 }
 
+impl Choices {
+    /// The small “Encrypt my files” button on the *No* confirm screen: the
+    /// choice becomes Yes, so the words step is reachable only through it.
+    pub fn encrypt_from_no_screen(&mut self) {
+        self.encryption_choice = Some(EncryptionChoice::Yes);
+    }
+}
+
 /// Compute the next step in the wizard given the current step and the
 /// user’s choices.  The function is total – it never returns `None`.
 ///
-/// If the state machine requires a value that has not yet been supplied
-/// (e.g. `EncryptQuestion` without an `encryption_choice`) it panics – this
-/// mirrors the behaviour that the UI layer should guard against.
+/// `EncryptQuestion` without an answer stays on the question (never panics,
+/// never reaches the words).
 pub fn next(step: Step, choices: &Choices) -> Step {
     use EncryptionChoice::*;
     use Step::*;
@@ -84,19 +89,20 @@ pub fn next(step: Step, choices: &Choices) -> Step {
         InstallChoice => ArchiveLocation,
         ArchiveLocation => {
             if choices.existing_archive {
-                Phone
+                UnlockExisting
             } else {
                 Password
             }
         }
+        UnlockExisting => Phone,
         Password => EncryptQuestion,
         EncryptQuestion => match choices.encryption_choice {
             Some(No) => NoConfirmSlide,
             Some(Yes) => YesConfirmSlide,
-            None => panic!("EncryptQuestion requires a choice"),
+            None => EncryptQuestion,
         },
         NoConfirmSlide => {
-            if choices.jump_to_yes_confirm {
+            if choices.encryption_choice == Some(Yes) {
                 YesConfirmSlide
             } else {
                 Phone
@@ -130,15 +136,18 @@ pub fn back(step: Step, choices: &Choices) -> Option<Step> {
         EncryptQuestion => Some(Password),
         NoConfirmSlide => Some(EncryptQuestion),
         YesConfirmSlide => Some(EncryptQuestion),
-        RecoveryWords => Some(YesConfirmSlide),
+        // Once the words were shown there is no way back to a slide that could
+        // create a second code.
+        RecoveryWords => None,
+        UnlockExisting => Some(ArchiveLocation),
         Phone => {
             if choices.existing_archive {
-                Some(ArchiveLocation)
+                Some(UnlockExisting)
             } else {
                 match choices.encryption_choice {
-                    Some(Yes) => Some(YesConfirmSlide),
+                    Some(Yes) => Some(RecoveryWords),
                     Some(No) => Some(NoConfirmSlide),
-                    None => panic!("Phone requires an encryption choice"),
+                    None => Some(EncryptQuestion),
                 }
             }
         }
@@ -156,7 +165,7 @@ mod tests {
     fn walk_flow(start: Step, mut choices: Choices) -> Vec<Step> {
         let mut seq = vec![start];
         let mut current = start;
-        while current != Step::Done {
+        while current != Step::Done && seq.len() < 40 {
             let next = next(current, &choices);
             seq.push(next);
             current = next;
@@ -176,12 +185,13 @@ mod tests {
         assert!(!seq.contains(&Step::RecoveryWords));
         assert_eq!(seq.last(), Some(&Step::Done));
 
-        // After ArchiveLocation we jump straight to Phone.
+        // After ArchiveLocation the existing archive is unlocked, then Phone.
         let idx = seq
             .iter()
             .position(|s| *s == Step::ArchiveLocation)
             .unwrap();
-        assert_eq!(seq[idx + 1], Step::Phone);
+        assert_eq!(seq[idx + 1], Step::UnlockExisting);
+        assert_eq!(seq[idx + 2], Step::Phone);
     }
 
     #[test]
@@ -209,14 +219,45 @@ mod tests {
     }
 
     #[test]
-    fn test_encrypt_my_files_jump() {
+    fn test_encrypt_my_files_button_sets_choice_yes() {
         let mut choices = Choices::default();
         choices.encryption_choice = Some(EncryptionChoice::No);
-        choices.jump_to_yes_confirm = true;
-        let seq = walk_flow(Step::FirstScreen, choices);
-        assert!(seq.contains(&Step::NoConfirmSlide)); // the small button sits on the NO screen
-        assert!(seq.contains(&Step::YesConfirmSlide));
-        assert!(seq.contains(&Step::RecoveryWords));
+        assert_eq!(next(Step::NoConfirmSlide, &choices), Step::Phone);
+        choices.encrypt_from_no_screen();
+        assert_eq!(choices.encryption_choice, Some(EncryptionChoice::Yes));
+        assert_eq!(next(Step::NoConfirmSlide, &choices), Step::YesConfirmSlide);
+        assert_eq!(next(Step::YesConfirmSlide, &choices), Step::RecoveryWords);
+    }
+
+    #[test]
+    fn test_words_only_reachable_with_yes() {
+        for choice in [
+            None,
+            Some(EncryptionChoice::No),
+            Some(EncryptionChoice::Yes),
+        ] {
+            let mut c = Choices::default();
+            c.encryption_choice = choice;
+            let seq = walk_flow(Step::FirstScreen, c);
+            assert_eq!(
+                seq.contains(&Step::RecoveryWords),
+                choice == Some(EncryptionChoice::Yes)
+            );
+        }
+    }
+
+    #[test]
+    fn test_existing_archive_has_unlock_step() {
+        let mut c = Choices::default();
+        c.existing_archive = true;
+        assert_eq!(next(Step::ArchiveLocation, &c), Step::UnlockExisting);
+        assert_eq!(next(Step::UnlockExisting, &c), Step::Phone);
+        assert_eq!(back(Step::Phone, &c), Some(Step::UnlockExisting));
+    }
+
+    #[test]
+    fn test_no_way_back_from_words() {
+        assert_eq!(back(Step::RecoveryWords, &Choices::default()), None);
     }
 
     #[test]
@@ -227,7 +268,7 @@ mod tests {
         // Done -> Phone
         assert_eq!(back(Step::Done, &choices), Some(Step::Phone));
         // Phone -> YesConfirmSlide
-        assert_eq!(back(Step::Phone, &choices), Some(Step::YesConfirmSlide));
+        assert_eq!(back(Step::Phone, &choices), Some(Step::RecoveryWords));
         // YesConfirmSlide -> EncryptQuestion
         assert_eq!(
             back(Step::YesConfirmSlide, &choices),
@@ -259,7 +300,7 @@ mod tests {
     fn test_back_from_phone_existing_archive() {
         let mut choices = Choices::default();
         choices.existing_archive = true;
-        assert_eq!(back(Step::Phone, &choices), Some(Step::ArchiveLocation));
+        assert_eq!(back(Step::Phone, &choices), Some(Step::UnlockExisting));
     }
 
     #[test]
@@ -273,7 +314,7 @@ mod tests {
     fn test_back_from_phone_new_archive_yes() {
         let mut choices = Choices::default();
         choices.encryption_choice = Some(EncryptionChoice::Yes);
-        assert_eq!(back(Step::Phone, &choices), Some(Step::YesConfirmSlide));
+        assert_eq!(back(Step::Phone, &choices), Some(Step::RecoveryWords));
     }
 
     #[test]
@@ -290,19 +331,10 @@ mod tests {
     }
 
     #[test]
-    fn test_next_from_no_confirm_with_jump() {
-        let mut choices = Choices::default();
-        choices.encryption_choice = Some(EncryptionChoice::No);
-        choices.jump_to_yes_confirm = true;
-        assert_eq!(next(Step::NoConfirmSlide, &choices), Step::YesConfirmSlide);
-    }
-
-    #[test]
-    #[should_panic(expected = "EncryptQuestion requires a choice")]
-    fn test_next_from_encrypt_question_without_choice_panics() {
-        let mut choices = Choices::default();
-        // encryption_choice stays None
-        next(Step::EncryptQuestion, &choices);
+    fn test_encrypt_question_without_choice_stays() {
+        let c = Choices::default();
+        assert_eq!(next(Step::EncryptQuestion, &c), Step::EncryptQuestion);
+        assert_eq!(back(Step::Phone, &c), Some(Step::EncryptQuestion));
     }
 
     #[test]
@@ -376,7 +408,7 @@ mod tests {
     fn test_next_from_archive_location_existing() {
         let mut choices = Choices::default();
         choices.existing_archive = true;
-        assert_eq!(next(Step::ArchiveLocation, &choices), Step::Phone);
+        assert_eq!(next(Step::ArchiveLocation, &choices), Step::UnlockExisting);
     }
 
     #[test]

@@ -377,7 +377,7 @@
           if (!pwOk(body.password)) throw E("password.wrong", "That password did not open your archive. Please try again.", 403);
           W.console.state = "open"; W.lock = { state: "open", retry_after_seconds: 0 }; open(); return {};
         case "POST live/archive/forget": W.archive = { state: "none", space: "ok", place: null, size_bytes: 0, free_bytes: 0, job: null, error: null }; return {};
-        case "POST live/phone/reset": throw E("phone.reset_gone", "Phones now use your ALPArchive password.", 410);
+        case "POST live/phone/reset": throw E("phone.reset_gone", "Phones now use your ALP-OS Password.", 410);
         case "POST live/chain/create": fail("chain", "chain.exists", "This computer already has a chain."); W.chain = { state: "member", chain_id: "3f9c2a1be04d7781", role: "created" };
           return { chain_id: "3f9c2a1be04d7781", words: WORDS, qr_text: "alparchive-chain:2:" + WORDS.join("-"), qr_svg: qr(99) };
         case "POST live/chain/join": await sl(1500);

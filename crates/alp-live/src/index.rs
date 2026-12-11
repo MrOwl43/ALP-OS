@@ -686,7 +686,7 @@ pub fn set_serious(password: &str) -> Result<(), Fail> {
         )
     };
     if !is_open() {
-        return Err(Fail::new("locked", "Type your ALPArchive password first."));
+        return Err(Fail::new("locked", "Type your ALP-OS Password first."));
     }
     let mut t = toml::Table::new();
     t.insert("serious".into(), true.into());

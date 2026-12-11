@@ -421,7 +421,7 @@ fn stick_in_setup(require_index: bool, lock_state: &str) -> Result<(), Fail> {
 fn locked() -> Fail {
     Fail::new(
         "locked",
-        "Type your ALPArchive password first to open your archive.",
+        "Type your ALP-OS Password first to open your archive.",
     )
 }
 
@@ -1018,7 +1018,7 @@ impl Live {
         if self.require_index && (index::lock_state() == "setup" || index::protection() == "none") {
             return Err(Fail::new(
                 "terminal.no_password",
-                "Choose an ALPArchive password first to use the Terminal.",
+                "Choose an ALP-OS Password first to use the Terminal.",
             ));
         }
         let pw = password_field(req)?;
@@ -2108,7 +2108,7 @@ impl Live {
             }
             "phone/reset" if post => Err(Fail::new(
                 "phone.reset_gone",
-                "Phones now use your ALPArchive password.",
+                "Phones now use your ALP-OS Password.",
             )),
             "archive/forget" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
                 if Job::running(&lock(&self.archive_job)) {
@@ -4025,7 +4025,7 @@ impl Live {
             ),
             immich::State::Ready if !uses_main => (
                 "ready",
-                Some("Type your ALPArchive password once, so phones can use it.".into()),
+                Some("Type your ALP-OS Password once, so phones can use it.".into()),
             ),
             immich::State::Ready => ("ready", None),
         };

@@ -264,7 +264,7 @@ pub fn password_first(b: &Value, no_password_yet: bool) -> Result<(), Fail> {
     if b["first_start"].as_bool() == Some(true) && no_password_yet {
         return Err(Fail::new(
             "install.password_first",
-            "Choose your ALPArchive password first.",
+            "Choose your ALP-OS Password first.",
         ));
     }
     Ok(())
