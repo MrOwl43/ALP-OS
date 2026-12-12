@@ -832,8 +832,27 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
         return no(Reason::ReadOnly);
     }
     let unfinished = unfinished_install(d) || unfinished_archive(d);
+    // Owner 2026-12-12 (tests on real computers): a disk with some other
+    // operating system may be erased after the warning screens; Windows or
+    // macOS on the computer's own disk is not touched by first setup, and
+    // ALP-OS itself or start media never are.
+    let mut os_line: Option<String> = None;
     if !unfinished && let Some(s) = find_system(d) {
-        return no(Reason::HoldsSystem(s));
+        let found = [s];
+        let erasable = !matches!(s, System::AlpOs | System::StartMedia)
+            && os_policy(&found, d.is_internal(), false) == OsPolicy::AfterWarnings;
+        if !erasable {
+            return no(Reason::HoldsSystem(s));
+        }
+        os_line = Some(format!(
+            "an operating system ({})",
+            Reason::HoldsSystem(s)
+                .text()
+                .trim_start_matches("Holds ")
+                .split('.')
+                .next()
+                .unwrap_or("")
+        ));
     }
     if is_group_fstype(&d.fstype) || d.partitions.iter().any(is_group_member) {
         return no(Reason::DiskGroup);
@@ -878,7 +897,14 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
         } else if unfinished {
             Contents::Files(vec!["an unfinished ALP-OS install".into()])
         } else {
-            contents(d)
+            match (os_line, contents(d)) {
+                (Some(line), Contents::Files(mut v)) => {
+                    v.insert(0, line);
+                    Contents::Files(v)
+                }
+                (Some(line), Contents::Empty) => Contents::Files(vec![line]),
+                (None, c) => c,
+            }
         },
     }
 }
@@ -1012,14 +1038,18 @@ mod tests {
     }
 
     #[test]
-    fn linux_disks_are_never_offered() {
+    fn linux_disks_are_offered_only_with_the_erase_warning() {
+        // Owner 2026-12-12: another operating system may be erased after
+        // the warning screens; the contents line names it.
         let l = run("linux", Some("sdx"));
-        // ESP + ext4 on "Linux filesystem" + swap.
-        assert_eq!(reason_of(&l, "sda"), Reason::HoldsSystem(System::Linux));
-        // Discoverable x86-64 root partition, ESP on another disk.
-        assert_eq!(reason_of(&l, "sdb"), Reason::HoldsSystem(System::Linux));
-        // ESP alone on an otherwise blank disk: an unknown system (fail safe).
-        assert_eq!(reason_of(&l, "sdc"), Reason::HoldsSystem(System::Unknown));
+        for name in ["sda", "sdb", "sdc"] {
+            let (_, contents) = usable(&l, name);
+            assert!(contents.will_erase_files(), "{name} must warn");
+            let Contents::Files(v) = contents else {
+                unreachable!()
+            };
+            assert!(v[0].starts_with("an operating system ("), "{name}: {v:?}");
+        }
     }
 
     #[test]
