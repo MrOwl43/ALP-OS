@@ -738,7 +738,9 @@ impl SetupUi {
         let protect_yes = gtk4::CheckButton::new();
         let protect_no = gtk4::CheckButton::new();
         protect_no.set_group(Some(&protect_yes));
-        protect_yes.set_active(true);
+        // Owner 2026-12-12: the archive stays unencrypted unless the user
+        // chooses to encrypt it.
+        protect_no.set_active(true);
         let choice = |c: &gtk4::CheckButton, title: &str, sub: &str, tag: Option<&str>| {
             let r = adw::ActionRow::builder()
                 .title(match tag {
@@ -759,19 +761,19 @@ impl SetupUi {
         // The trade-off in plain words, and the 15 words said here (UX
         // review 0.2.86, P1 setup 6).
         choices.append(&choice(
+            &protect_no,
+            &t.t("protect.no"),
+            &t.t("protect.no.d"),
+            None,
+        ));
+        choices.append(&choice(
             &protect_yes,
             &text(
                 t,
                 "protect.yes.title",
-                "Yes, protect with a password (recommended)",
+                "Encrypt the archive",
             ),
             &t.t("protect.yes.d"),
-            None,
-        ));
-        choices.append(&choice(
-            &protect_no,
-            &t.t("protect.no"),
-            &t.t("protect.no.d"),
             None,
         ));
         let protect_go = main_button("go-next-symbolic", &t.t("common.continue"));
@@ -1653,9 +1655,8 @@ impl SetupUi {
         let can = setup::can_encrypt(self.pw_choice());
         self.protect_yes.set_sensitive(can);
         self.protect_reason.root.set_visible(!can);
-        if !can {
-            self.protect_no.set_active(true);
-        }
+        // Unlocked is the default every time the page opens.
+        self.protect_no.set_active(true);
         self.protect_pw_box
             .set_visible(can && self.protect_yes.is_active());
         self.protect_pw.set_text("");
