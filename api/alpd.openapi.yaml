@@ -14,6 +14,7 @@ info:
     (x-alp-listeners) and its security. Anything not listed for a listener
     returns 404 there. State-changing requests must send
     Origin http://127.0.0.1:8411 and Content-Type application/json (CSRF).
+    The console API is reachable only over a Unix socket with file permissions.
     See docs/contracts/api-access.md.
 servers:
   - url: /api/v1

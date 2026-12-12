@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A small client for alpd's console API on `127.0.0.1:8411`.
+//! A small client for alpd's console API, over its Unix socket
+//! (`/run/alp/api/console.sock`; `ALP_CONSOLE_TCP` selects loopback TCP for
+//! development).
 //!
 //! alpd answers one request per connection (`Connection: close`) with a
 //! `Content-Length`, so a plain blocking HTTP/1.1 exchange over a local TCP
@@ -11,12 +13,17 @@
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
 /// The console's own origin; alpd refuses a POST without exactly this.
 pub const ORIGIN: &str = "http://127.0.0.1:8411";
 const COOKIE: &str = "alp_console";
+/// alpd's full API: reachable only by the screen's user and root.
+pub const CONSOLE_SOCKET: &str = "/run/alp/api/console.sock";
+/// The console's Host header port (alpd checks it on both transports).
 const PORT: u16 = 8411;
 /// Larger answers are refused (the state is a few tens of KB).
 const MAX_ANSWER: usize = 8 * 1024 * 1024;
@@ -51,23 +58,102 @@ impl ApiError {
 
 /// One console session: the cookie alpd set at sign-in, kept in memory only.
 pub struct Client {
-    addr: SocketAddr,
+    target: Target,
     session: Mutex<Option<zeroize::Zeroizing<String>>>,
+}
+
+/// Where alpd listens.
+enum Target {
+    Unix(PathBuf),
+    Tcp(SocketAddr),
+}
+
+/// One connection to alpd, either kind.
+enum Conn {
+    Unix(UnixStream),
+    Tcp(TcpStream),
+}
+
+impl Conn {
+    fn timeouts(&self, read: Duration, write: Duration) {
+        match self {
+            Conn::Unix(s) => {
+                let _ = s.set_read_timeout(Some(read));
+                let _ = s.set_write_timeout(Some(write));
+            }
+            Conn::Tcp(s) => {
+                let _ = s.set_read_timeout(Some(read));
+                let _ = s.set_write_timeout(Some(write));
+            }
+        }
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Unix(s) => s.read(b),
+            Conn::Tcp(s) => s.read(b),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Unix(s) => s.write(b),
+            Conn::Tcp(s) => s.write(b),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Conn::Unix(s) => s.flush(),
+            Conn::Tcp(s) => s.flush(),
+        }
+    }
+}
+
+/// `ALP_CONSOLE_TCP=127.0.0.1:PORT` (development and the mock only): a
+/// loopback address, anything else is ignored.
+fn tcp_override(v: Option<&str>) -> Option<SocketAddr> {
+    let a: SocketAddr = v?.parse().ok()?;
+    a.ip().is_loopback().then_some(a)
 }
 
 impl Default for Client {
     fn default() -> Self {
-        Self::new(PORT)
+        let env = std::env::var("ALP_CONSOLE_TCP").ok();
+        match tcp_override(env.as_deref()) {
+            Some(a) => Client::with_target(Target::Tcp(a)),
+            None => Client::unix(CONSOLE_SOCKET),
+        }
     }
 }
 
 impl Client {
-    /// A client for alpd on this computer (port given for tests).
+    /// A client for alpd over loopback TCP (port given for tests).
     pub fn new(port: u16) -> Self {
+        Self::with_target(Target::Tcp(SocketAddr::from((Ipv4Addr::LOCALHOST, port))))
+    }
+
+    /// A client for alpd's Unix socket at `path`.
+    pub fn unix(path: impl Into<PathBuf>) -> Self {
+        Self::with_target(Target::Unix(path.into()))
+    }
+
+    fn with_target(target: Target) -> Self {
         Client {
-            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            target,
             session: Mutex::new(None),
         }
+    }
+
+    fn connect(&self) -> Result<Conn, ApiError> {
+        match &self.target {
+            Target::Unix(p) => UnixStream::connect(p).map(Conn::Unix),
+            Target::Tcp(a) => TcpStream::connect_timeout(a, TIMEOUT).map(Conn::Tcp),
+        }
+        .map_err(|_| ApiError::unreachable())
     }
 
     pub fn get(&self, path: &str) -> Result<Value, ApiError> {
@@ -105,10 +191,8 @@ impl Client {
         let mut req = request("GET", &q, None, cookie.as_deref());
         req.truncate(req.len() - 2);
         req += &format!("Range: bytes=0-{}\r\n\r\n", max.saturating_sub(1));
-        let mut s =
-            TcpStream::connect_timeout(&self.addr, TIMEOUT).map_err(|_| ApiError::unreachable())?;
-        let _ = s.set_read_timeout(Some(SLOW_TIMEOUT));
-        let _ = s.set_write_timeout(Some(TIMEOUT));
+        let mut s = self.connect()?;
+        s.timeouts(SLOW_TIMEOUT, TIMEOUT);
         s.write_all(req.as_bytes())
             .map_err(|_| ApiError::unreachable())?;
         let mut raw = Vec::new();
@@ -184,10 +268,8 @@ impl Client {
             .ok()
             .and_then(|s| s.as_ref().map(|c| c.to_string()));
         let req = request(method, path, body, cookie.as_deref());
-        let mut s =
-            TcpStream::connect_timeout(&self.addr, TIMEOUT).map_err(|_| ApiError::unreachable())?;
-        let _ = s.set_read_timeout(Some(timeout));
-        let _ = s.set_write_timeout(Some(TIMEOUT));
+        let mut s = self.connect()?;
+        s.timeouts(timeout, TIMEOUT);
         s.write_all(req.as_bytes())
             .map_err(|_| ApiError::unreachable())?;
         let mut raw = Vec::new();
@@ -363,6 +445,41 @@ mod tests {
         assert!(c.session.lock().unwrap().is_none());
         let seen = server.join().unwrap();
         assert!(seen[1].contains("Cookie: alp_console=s1"));
+    }
+
+    #[test]
+    fn talks_over_a_unix_socket() {
+        let dir = std::env::temp_dir().join(format!("alp-screen-sock-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("console.sock");
+        let _ = std::fs::remove_file(&path);
+        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let v = Client::unix(&path).get("live/state").unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(server.join().unwrap().contains("Host: 127.0.0.1:8411"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            Client::unix(&path).get("live/state").unwrap_err().key,
+            "api.unreachable"
+        );
+    }
+
+    #[test]
+    fn tcp_override_is_loopback_only() {
+        assert!(tcp_override(Some("127.0.0.1:9000")).is_some());
+        assert!(tcp_override(Some("[::1]:9000")).is_some());
+        assert!(tcp_override(Some("10.0.0.5:8411")).is_none());
+        assert!(tcp_override(Some("0.0.0.0:8411")).is_none());
+        assert!(tcp_override(Some("junk")).is_none());
+        assert!(tcp_override(None).is_none());
     }
 
     #[test]

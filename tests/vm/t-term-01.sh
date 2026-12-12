@@ -92,7 +92,7 @@ probe_b64=$(base64 -w0 <<<"$probe")
 read -r -d '' guest <<GUEST || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
-J=(-b /run/tt-jar -c /run/tt-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json')
+J=(--unix-socket /run/alp/api/console.sock -b /run/tt-jar -c /run/tt-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json')
 code() { curl -s -m 60 -o /run/tt-body -w '%{http_code}' "\${J[@]}" "\$@"; }
 ok() { echo "ok:   \$1"; }
 bad() { echo "FAIL: \$1"; }
@@ -107,6 +107,25 @@ echo TT-BEGIN
 note "ttyd: \$(ttyd --version 2>&1 | head -1)"
 for b in cron crond atd at anacron; do command -v "\$b" >/dev/null && bad "\$b is in the image"; done
 ok "checked: no cron or at"
+# The console API is on two sockets whose file permissions are the access
+# control (ADR 0039): the Terminal's user and the photo service's users
+# cannot even connect; the web server's user reaches only the phone socket's
+# three routes.
+[ "\$(stat -c '%a %G' /run/alp/api/console.sock)" = '660 alp-kiosk' ] && ok "console.sock is 660 alp-kiosk" || bad "console.sock: \$(stat -c '%a %G' /run/alp/api/console.sock)"
+[ "\$(stat -c '%a %G' /run/alp/api/phone.sock)" = '660 www-data' ] && ok "phone.sock is 660 www-data" || bad "phone.sock: \$(stat -c '%a %G' /run/alp/api/phone.sock)"
+for who in 58413 50000 65534; do
+  for sock in console phone; do
+    setpriv --reuid=\$who --regid=\$who --clear-groups curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/\$sock.sock "http://127.0.0.1:8411/api/v1/live/gallery/gate"
+    rc=\$?
+    [ "\$rc" != 0 ] && ok "uid \$who cannot connect to \$sock.sock (curl \$rc)" || bad "uid \$who reached \$sock.sock"
+  done
+done
+www() { setpriv --reuid=www-data --regid=www-data --clear-groups curl -s -m 10 -o /dev/null -w '%{http_code}' --unix-socket /run/alp/api/phone.sock "\$@"; }
+[ "\$(www http://127.0.0.1:8411/api/v1/live/state)" = 404 ] && ok "phone.sock: state is 404" || bad "phone.sock serves state"
+[ "\$(www http://127.0.0.1:8411/api/v1/live/console/signin)" = 404 ] && ok "phone.sock: console/signin is 404" || bad "phone.sock serves console/signin"
+[ "\$(www http://127.0.0.1:8411/live/)" = 404 ] && ok "phone.sock: the UI is 404" || bad "phone.sock serves the UI"
+[ "\$(www http://127.0.0.1:8411/api/v1/live/gallery/gate)" = 401 ] && ok "phone.sock: gallery/gate answers (401 when signed out)" || bad "phone.sock: gallery/gate: \$(www http://127.0.0.1:8411/api/v1/live/gallery/gate)"
+setpriv --reuid=www-data --regid=www-data --clear-groups curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && bad "www-data reached console.sock" || ok "www-data cannot connect to console.sock"
 [ -e /var/lib/systemd/linger/alp-term ] && bad "alp-term lingers" || ok "no lingering user manager"
 [ "\$(id -u alp-term)" = 58413 ] && ok "user alp-term is 58413" || bad "alp-term: \$(id alp-term 2>&1)"
 

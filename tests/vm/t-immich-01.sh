@@ -223,7 +223,7 @@ export -f hook
 # pair02, follows its PAIRAGENT lines on the console).
 read -r -d '' agent <<AGENT || true
 A=http://127.0.0.1:8411/api/v1/live
-c() { curl -s -m 60 -b /run/pa-jar -c /run/pa-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 60 -b /run/pa-jar -c /run/pa-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
 say() { echo "PAIRAGENT \$*" >/dev/console; }
 sleep 30
 c -X POST \$A/console/signin -d '{"password":"$pw"}' >/dev/null
@@ -308,7 +308,7 @@ $(qa_http_probe CREATE POST /api/v1/live/archive/create "$origin" "{\"partuuid\"
 /bin/bash -c 'sleep 90'
 "
     fi
-    probe+="-/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8411 && echo API-LISTENING || echo API-NOT-LISTENING'
+    probe+="-/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'
 $(qa_http_probe PAIR POST /api/v1/live/phone/pair "$origin" '{}')"
     [[ $round == 1 ]] && probe+=$'\n'"-/usr/bin/systemd-run --unit=alp-pair-agent /bin/bash -c 'echo $agent_b64 | base64 -d | bash'"
     out=$(ROUND=$round PORT=$port PW=$pw ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=60 ALP_QEMU_ARGS="$args" \

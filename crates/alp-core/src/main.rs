@@ -1,27 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `alpd`: the ALP-OS daemon. For ALP-OS Live it serves the console
-//! listener (`http://127.0.0.1:8411`: the UI and `/api/v1/live/...`,
-//! docs/plans/live-alpha-api.md). The rest of the alpd API follows with
+//! `alpd`: the ALP-OS daemon. For ALP-OS Live it serves the console API
+//! (`/api/v1/live/...`, docs/plans/live-alpha-api.md) on two Unix sockets
+//! under `/run/alp/api/` (`sockets.rs`, ADR 0039); loopback TCP only when
+//! `ALP_CONSOLE_TCP` asks for it. The rest of the alpd API follows with
 //! the installed system (spec Section 9, step 6).
 
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use alp_core::console::Server;
+use alp_core::console::{Server, Surface};
 use alp_core::live_api::Live;
+use alp_core::sockets;
 
-const LISTEN: &str = "127.0.0.1:8411";
 const UI_DIR: &str = "/usr/share/alp/ui";
 
 fn main() {
-    let listener = match TcpListener::bind(LISTEN) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("alpd: cannot listen on {LISTEN}: {e}");
+    let bind = |path: &str, group: &str| {
+        sockets::bind_group(path, group).unwrap_or_else(|e| {
+            eprintln!("alpd: cannot listen on {path}: {e}");
             std::process::exit(1);
-        }
+        })
     };
+    let console = bind(sockets::CONSOLE_SOCKET, sockets::CONSOLE_GROUP);
+    let phone = bind(sockets::PHONE_SOCKET, sockets::PHONE_GROUP);
+    let env_tcp = std::env::var("ALP_CONSOLE_TCP").ok();
+    let tcp = env_tcp
+        .as_deref()
+        .map(|v| match sockets::tcp_addr(Some(v)) {
+            Some(a) => TcpListener::bind(a).unwrap_or_else(|e| {
+                eprintln!("alpd: cannot listen on {a}: {e}");
+                std::process::exit(1);
+            }),
+            None => {
+                eprintln!("alpd: ALP_CONSOLE_TCP must be a loopback address");
+                std::process::exit(1);
+            }
+        });
     let live = Live::new(alp_live::chain::Store::live());
     // Everything slow (hardware check, battery, TPM unlock) runs in the
     // background: the console answers at once (T28).
@@ -40,8 +55,17 @@ fn main() {
         api: Box::new(move |req| live.handle(req)),
     });
     eprintln!(
-        "alpd {}: console on http://{LISTEN}",
-        env!("CARGO_PKG_VERSION")
+        "alpd {}: console on {}, phone on {}{}",
+        env!("CARGO_PKG_VERSION"),
+        sockets::CONSOLE_SOCKET,
+        sockets::PHONE_SOCKET,
+        env_tcp.map_or_else(String::new, |v| format!(", development TCP on {v}"))
     );
-    server.run(listener);
+    let phone_server = Arc::clone(&server);
+    std::thread::spawn(move || phone_server.run_unix(phone, Surface::Phone));
+    if let Some(t) = tcp {
+        let tcp_server = Arc::clone(&server);
+        std::thread::spawn(move || tcp_server.run(t));
+    }
+    server.run_unix(console, Surface::Console);
 }

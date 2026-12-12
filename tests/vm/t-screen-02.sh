@@ -78,7 +78,7 @@ press() {
 }
 webs() { pgrep -fc "alp-screen --web $1" || true; }
 conns() { ss -Htn state established "( dport = :$1 )" 2>/dev/null | wc -l; }
-api() { curl -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:8411/api/v1/live/state; }
+api() { curl --unix-socket /run/alp/api/console.sock -s -o /dev/null -w '%{http_code}' -m 10 http://127.0.0.1:8411/api/v1/live/state; }
 facts() {
     local cg; cg=$(screen_cg)
     echo "active=$(systemctl is-active alp-screen.service) pid=$(systemctl show -p MainPID --value alp-screen.service)" \
@@ -90,16 +90,16 @@ say "BOOT $(facts)"
 # The photo service is ready (up to 20 minutes on a small VM).
 ready=no
 for _ in $(seq 240); do
-    curl -s -m 10 -H "Cookie: $(cat /run/qa-cookie)" http://127.0.0.1:8411/api/v1/live/state | grep -q '"gallery_url":"http' && { ready=yes; break; }
+    curl --unix-socket /run/alp/api/console.sock -s -m 10 -H "Cookie: $(cat /run/qa-cookie)" http://127.0.0.1:8411/api/v1/live/state | grep -q '"gallery_url":"http' && { ready=yes; break; }
     sleep 5
 done
 say "GALLERY-READY $ready"
 # Setup was left in the middle (no recovery code yet): finish it as the
 # screen's own "Finish" does, else Home and the Photos button never show
 # (the gallery address is only taken outside setup; CI run of 2026-12-01).
-fin=$(curl -s -o /dev/null -w '%{http_code}' -m 20 -H "Cookie: $(cat /run/qa-cookie)" -H 'Origin: http://127.0.0.1:8411' \
+fin=$(curl --unix-socket /run/alp/api/console.sock -s -o /dev/null -w '%{http_code}' -m 20 -H "Cookie: $(cat /run/qa-cookie)" -H 'Origin: http://127.0.0.1:8411' \
     -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8411/api/v1/live/setup/finish)
-say "SETUP-FINISH $fin $(curl -s -m 10 -H "Cookie: $(cat /run/qa-cookie)" http://127.0.0.1:8411/api/v1/live/state | grep -o '"finished":[a-z]*' | head -n 1)"
+say "SETUP-FINISH $fin $(curl --unix-socket /run/alp/api/console.sock -s -m 10 -H "Cookie: $(cat /run/qa-cookie)" http://127.0.0.1:8411/api/v1/live/state | grep -o '"finished":[a-z]*' | head -n 1)"
 sleep 10
 say "PRE $(facts)"
 # Test only: the screen takes presses from a file (main.rs test_press).

@@ -21,7 +21,7 @@ image=${1:?usage: t-upd-01.sh <disk-image>}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 origin=http://127.0.0.1:8411
-probe="-/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8411 && echo API-LISTENING || echo API-NOT-LISTENING'
+probe="-/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'
 $(QA_HTTP_TIMEOUT=120 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" '{"password":"alpha-test-password-4"}')
 -/bin/bash -c 'echo PARTS-BEGIN; lsblk -rno PARTLABEL,SIZE,FSTYPE /dev/\$(lsblk -rno PKNAME \$(findmnt -no SOURCE /var/lib/alp) | head -n 1); echo PARTS-END'
 -/bin/bash -c 'ls /usr/lib/systemd/systemd-sysupdate /usr/lib/systemd/systemd-pull >/dev/null 2>&1 && echo SYSUPDATE-yes || echo SYSUPDATE-no; echo TIMERS-\$(systemctl is-enabled systemd-sysupdate.timer systemd-sysupdate-reboot.timer 2>&1 | paste -sd- -); echo \$(grep ^IMAGE_VERSION= /usr/lib/os-release || echo IMAGE_VERSION=none); echo KEYRING-\$(stat -c %s /usr/lib/systemd/import-pubring.gpg)'

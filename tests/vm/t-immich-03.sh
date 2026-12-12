@@ -177,11 +177,8 @@ do_install() { # <target file> <serial> <installer arguments, with $t and $a>
 # The recovery code (T42 flow, as in T-INST-02 part 3), printed for the host.
 read -r -d '' rec_script <<'SH' || true
 req() {
-    exec 3<>/dev/tcp/127.0.0.1/8411
-    printf '%s /api/v1/live/%s HTTP/1.0\r\nHost: 127.0.0.1:8411\r\nOrigin: http://127.0.0.1:8411\r\nCookie: %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
-        "$1" "$2" "$(cat /run/qa-cookie)" "${#3}" "$3" >&3
-    timeout 180 cat <&3 | tr -d '\r' | sed '1,/^$/d'
-    exec 3<&-
+    curl -s -m 180 --unix-socket /run/alp/api/console.sock -X "$1" -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' -H "Cookie: $(cat /run/qa-cookie)" \
+        -d "$3" "http://127.0.0.1:8411/api/v1/live/$2"
 }
 for i in $(seq 150); do mountpoint -q /var/lib/alp-pool/files && break; sleep 2; done
 r=$(req POST recovery/create "{\"password\":\"$1\"}")
@@ -196,11 +193,8 @@ SH
 # Reopen with the words, waiting for the job (as in T-INST-02 part 5).
 read -r -d '' reo_script <<'SH' || true
 req() {
-    exec 3<>/dev/tcp/127.0.0.1/8411
-    printf '%s /api/v1/live/%s HTTP/1.0\r\nHost: 127.0.0.1:8411\r\nOrigin: http://127.0.0.1:8411\r\nCookie: %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
-        "$1" "$2" "$(cat /run/qa-cookie)" "${#3}" "$3" >&3
-    timeout 180 cat <&3 | tr -d '\r' | sed '1,/^$/d'
-    exec 3<&-
+    curl -s -m 180 --unix-socket /run/alp/api/console.sock -X "$1" -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' -H "Cookie: $(cat /run/qa-cookie)" \
+        -d "$3" "http://127.0.0.1:8411/api/v1/live/$2"
 }
 echo "REO-POST $(req POST archive/reopen-pool "{\"words\":\"$1\"}" | head -c 200)" >/dev/console
 for i in $(seq 150); do mountpoint -q /var/lib/alp-pool/files && break; sleep 2; done

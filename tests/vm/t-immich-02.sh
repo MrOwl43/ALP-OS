@@ -172,7 +172,7 @@ for round in 1 2; do
     fi
     probe+="-/usr/bin/systemd-run --unit=alp-restore-agent /bin/bash -c 'echo $agent_b64 | base64 -d | bash -s $round'
 /bin/bash -c 'sleep 60'
--/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8411 && echo API-LISTENING || echo API-NOT-LISTENING'"
+-/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'"
     export ALP_OVERLAY="$work/stick$round.qcow2"
     out=$(ROUND=$round PORT=$port PW=$pw ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=60 ALP_QEMU_ARGS="$args" \
         ALP_HOST_HOOK=hook "$here/run-vm.sh" "$image" 1500) || status=$?

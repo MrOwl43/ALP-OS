@@ -27,7 +27,7 @@ read -r -d '' guest <<'GUEST' || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
 J=/run/pair-test; mkdir -p $J; cd $J
-c() { curl -s -m 30 -b jar -c jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "$@"; }
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 30 -b jar -c jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "$@"; }
 ok() { echo "ok:   $1"; }
 bad() { echo "FAIL: $1"; }
 check() { if grep -qE -- "$2" <<<"$3"; then ok "$1"; else bad "$1: $3"; fi; }

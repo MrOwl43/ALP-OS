@@ -132,11 +132,8 @@ $show
 # on every member again, and the new words open the pool (recovery/check).
 read -r -d '' rec_script <<'SH' || true
 req() { # method, path, body: prints the answer's body
-    exec 3<>/dev/tcp/127.0.0.1/8411
-    printf '%s /api/v1/live/%s HTTP/1.0\r\nHost: 127.0.0.1:8411\r\nOrigin: http://127.0.0.1:8411\r\nCookie: %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
-        "$1" "$2" "$(cat /run/qa-cookie)" "${#3}" "$3" >&3
-    timeout 180 cat <&3 | tr -d '\r' | sed '1,/^$/d'
-    exec 3<&-
+    curl -s -m 180 --unix-socket /run/alp/api/console.sock -X "$1" -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' -H "Cookie: $(cat /run/qa-cookie)" \
+        -d "$3" "http://127.0.0.1:8411/api/v1/live/$2"
 }
 slots() { for m in /dev/mapper/alp-pool-*; do
     d=$(cryptsetup status "${m##*/}" | sed -n 's/^ *device: *//p')
@@ -235,11 +232,8 @@ expect "reopen install finished" '^RESULT ok' "$out"
 
 read -r -d '' reo_script <<'SH' || true
 req() { # method, path, body: prints the answer's body
-    exec 3<>/dev/tcp/127.0.0.1/8411
-    printf '%s /api/v1/live/%s HTTP/1.0\r\nHost: 127.0.0.1:8411\r\nOrigin: http://127.0.0.1:8411\r\nCookie: %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
-        "$1" "$2" "$(cat /run/qa-cookie)" "${#3}" "$3" >&3
-    timeout 180 cat <&3 | tr -d '\r' | sed '1,/^$/d'
-    exec 3<&-
+    curl -s -m 180 --unix-socket /run/alp/api/console.sock -X "$1" -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' -H "Cookie: $(cat /run/qa-cookie)" \
+        -d "$3" "http://127.0.0.1:8411/api/v1/live/$2"
 }
 slots() { for d in $(blkid -t PARTLABEL=alp-data -o device | sort); do
     echo -n "$(cryptsetup luksDump "$d" | sed -n '/^Keyslots:/,/^[A-Z]/p' | grep -cE '^  [0-9]+: luks2')/"

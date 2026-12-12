@@ -87,8 +87,8 @@ export ALP_OVERLAY="$work/stick.qcow2"
 read -r -d '' guest <<GUEST || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
-c() { curl -s -m 120 -b /run/fmt-jar -c /run/fmt-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
-code() { curl -s -m 120 -o /run/fmt-body -w '%{http_code}' -b /run/fmt-jar -c /run/fmt-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 120 -b /run/fmt-jar -c /run/fmt-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+code() { curl --unix-socket /run/alp/api/console.sock -s -m 120 -o /run/fmt-body -w '%{http_code}' -b /run/fmt-jar -c /run/fmt-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
 ok() { echo "ok:   \$1"; }
 bad() { echo "FAIL: \$1"; }
 # Search a raw device for text. -z: NUL ends a "line", so a zeroed disk
