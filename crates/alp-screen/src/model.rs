@@ -756,6 +756,10 @@ pub mod setup {
         Where,
         /// Encrypt the photos, or keep them open.
         Protect,
+        /// "Ready to set up" (UX strategy 0.2.89, owner 2026-12-12): every
+        /// answer in plain words; the only page that sends them, so nothing
+        /// is written or erased before it.
+        Summary,
         /// The password is being saved, or its disk answer applied: a
         /// "please wait" line, no form.
         Saving,
@@ -787,9 +791,9 @@ pub mod setup {
             PwPage::Where
         } else if !a.held {
             PwPage::Password
+        } else if a.encrypt {
+            PwPage::Summary
         } else {
-            // All answered but not sent cannot happen (the last answer
-            // sends it); the question again is the safe page.
             PwPage::Protect
         }
     }
@@ -1962,6 +1966,13 @@ mod tests {
             ..PwAnswers::default()
         };
         assert_eq!(password_page(installed), PwPage::Protect);
+        // Everything answered: the summary, never a send by itself.
+        let answered = PwAnswers {
+            held: true,
+            encrypt: true,
+            ..PwAnswers::default()
+        };
+        assert_eq!(password_page(answered), PwPage::Summary);
         // While it is saved, alpd still says Password (not saved yet) or
         // Where (saved, "Later" not sent yet): the wait page holds.
         let w = json!({"setup": {"place": "choose"}, "lock": {"state": "setup"},

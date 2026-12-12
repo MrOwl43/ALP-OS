@@ -56,7 +56,7 @@ pub(crate) fn step_words(t: &Texts, n: usize, of: usize, name: &str) -> String {
 /// The name of a setup page's step (a text key), see [`step_words`].
 pub(crate) fn step_name(page: &str) -> &'static str {
     match page {
-        p if p == PAGES[7] => "setup.name.protect",
+        p if p == PAGES[7] || p == PAGES[8] => "setup.name.protect",
         p if p == PAGES[0] => "step.3",
         p if p == PAGES[1] || p == crate::where_page::PAGE => "step.4",
         p if p == PAGES[6] || p == PAGES[2] || p == PAGES[3] => "step.5",
@@ -81,7 +81,7 @@ pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
         // 0.2.89 order (spec 4.1): the archive's place, then the password.
         p if p == crate::where_page::PAGE || p == "install" => 4 + stick,
         p if p == PAGES[0] => 5 + stick,
-        p if p == PAGES[7] || p == PAGES[1] || p == PAGES[6] => 6 + stick,
+        p if p == PAGES[7] || p == PAGES[8] || p == PAGES[1] || p == PAGES[6] => 6 + stick,
         p if p == PAGES[2] || p == PAGES[3] => 7 + stick,
         _ => of,
     }
@@ -155,7 +155,7 @@ pub type NameHook = Rc<dyn Fn(String)>;
 pub type FlagHook = Rc<dyn Fn(bool)>;
 
 /// The pages this module adds to the stack.
-const PAGES: [&str; 8] = [
+const PAGES: [&str; 9] = [
     "setup-password",
     "setup-pool",
     "setup-recovery",
@@ -164,6 +164,7 @@ const PAGES: [&str; 8] = [
     "setup-installed",
     "setup-words",
     "setup-protect",
+    "setup-summary",
 ];
 
 pub struct SetupUi {
@@ -269,6 +270,10 @@ pub struct SetupUi {
     protect_back: gtk4::Button,
     /// Back and Continue under the protect choice.
     protect_nav: gtk4::Box,
+    /// "Ready to set up": the answers in words, and the one button that
+    /// sends them (UX strategy 0.2.89).
+    summary_rows: gtk4::ListBox,
+    summary_go: gtk4::Button,
     /// "Saving your password…" on the protect page ([`PwPage::Saving`]).
     protect_wait: gtk4::Box,
     protect_spin: gtk4::Spinner,
@@ -1062,6 +1067,41 @@ impl SetupUi {
             Some(PAGES[7]),
         );
 
+        // "Ready to set up" (UX strategy 0.2.89, owner 2026-12-12): every
+        // answer in words, nothing written or erased before its button.
+        let summary_rows = gtk4::ListBox::builder()
+            .css_classes(["boxed-list"])
+            .selection_mode(gtk4::SelectionMode::None)
+            .build();
+        let summary_go = main_button(
+            "object-select-symbolic",
+            &text(t, "summary.go", "Set up ALP-OS"),
+        );
+        let summary_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let summary_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        summary_nav.append(&summary_back);
+        summary_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        summary_nav.append(&summary_go);
+        stack.add_named(
+            &page(
+                t,
+                1,
+                ("object-select-symbolic", Tone::Ok),
+                &text(t, "summary.title", "Ready to set up"),
+                &text(
+                    t,
+                    "summary.sub",
+                    "Please check this. Nothing has been changed yet.",
+                ),
+                &[summary_rows.upcast_ref(), summary_nav.upcast_ref()],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[8]),
+        );
+
         // 2. Archive being made.
         let bar = gtk4::ProgressBar::builder().show_text(true).build();
         // Until the first percent: a turning spinner and "Starting…", not
@@ -1419,6 +1459,8 @@ impl SetupUi {
             protect_go: protect_go.clone(),
             protect_back: protect_back.clone(),
             protect_nav: protect_nav.clone(),
+            summary_rows,
+            summary_go: summary_go.clone(),
             protect_wait,
             protect_spin,
             back: std::cell::RefCell::new(None),
@@ -1565,6 +1607,18 @@ impl SetupUi {
                 }
             });
             let u = ui.clone();
+            {
+                let u = ui.clone();
+                summary_go.connect_clicked(move |_| u.send_password());
+            }
+            {
+                let u = ui.clone();
+                summary_back.connect_clicked(move |_| {
+                    // One question back: encrypt or keep open, asked again.
+                    u.encrypt.set(None);
+                    u.show_page(PwPage::Protect);
+                });
+            }
             protect_back.connect_clicked(move |_| {
                 // On the encrypt path Back is one view back.
                 if let Some(prev) = setup::protect_back(u.protect_view.get()) {
@@ -1727,7 +1781,7 @@ impl SetupUi {
             // real-computer test: the whole disk chose encryption by itself).
             self.show_page(PwPage::Protect);
         } else {
-            self.send_password();
+            self.show_page(PwPage::Summary);
         }
     }
 
@@ -2237,7 +2291,7 @@ impl SetupUi {
     fn choose_encrypt(&self, yes: bool) {
         self.encrypt.set(Some(yes));
         self.protect_confirm(false);
-        self.send_password();
+        self.show_page(PwPage::Summary);
     }
 
     /// What was answered on this screen, for [`setup::password_page`].
@@ -2321,11 +2375,132 @@ impl SetupUi {
                 self.stack.set_visible_child_name(PAGES[7]);
                 self.protect_go.grab_focus();
             }
+            PwPage::Summary => {
+                self.fill_summary();
+                self.stack.set_visible_child_name(PAGES[8]);
+                self.summary_go.grab_focus();
+            }
             PwPage::Saving => {
                 self.show_saving(true);
                 self.stack.set_visible_child_name(PAGES[7]);
             }
         }
+    }
+
+    /// The "Ready to set up" lines from the answers on this screen.
+    fn fill_summary(&self) {
+        let t = &self.texts;
+        while let Some(c) = self.summary_rows.first_child() {
+            self.summary_rows.remove(&c);
+        }
+        let add =
+            |icon: &str, tone: Tone, title: String, value: String, tag: Option<(String, &str)>| {
+                let row = adw::ActionRow::builder()
+                    .title(gtk4::glib::markup_escape_text(&title).as_str())
+                    .subtitle(gtk4::glib::markup_escape_text(&value).as_str())
+                    .build();
+                row.add_prefix(&style::chip(icon, tone, 20));
+                if let Some((word, class)) = tag {
+                    let l = style::text(&word, &["heading", class], false);
+                    l.set_valign(gtk4::Align::Center);
+                    row.add_suffix(&l);
+                }
+                self.summary_rows.append(&row);
+            };
+        let system = self.system.borrow().clone();
+        add(
+            "computer-symbolic",
+            Tone::Blue,
+            text(t, "summary.system", "ALP-OS goes on"),
+            match &system {
+                Some(d) => text(t, "summary.system.disk", "This computer (disk {disk})")
+                    .replace("{disk}", d),
+                None if self.kept_stick.get() => text(t, "summary.system.stick", "The USB stick"),
+                None => text(t, "summary.system.here", "This computer"),
+            },
+            None,
+        );
+        let erased = text(t, "summary.erased", "Erased and prepared");
+        let kept = text(t, "summary.kept", "Kept as it is");
+        let mut erases = false;
+        let photos = match self.chosen.borrow().clone() {
+            Some(Pick::Folder(_, label)) => Some((label, Some((kept, "success")))),
+            Some(Pick::Pool) => {
+                erases = true;
+                Some((
+                    text(t, "summary.pool", "The disk you pick next"),
+                    Some((erased, "error")),
+                ))
+            }
+            Some(Pick::Later) => {
+                Some((text(t, "summary.later", "Later: no backup disk yet"), None))
+            }
+            Some(Pick::Disks(d)) if !d.erase.is_empty() => {
+                erases = true;
+                Some((d.erase.join(", "), Some((erased, "error"))))
+            }
+            Some(Pick::Disks(d)) if d.choice.get("reopen").is_some() => Some((
+                text(t, "summary.reopen", "Your archive from before"),
+                Some((kept, "success")),
+            )),
+            Some(Pick::Disks(_)) => {
+                Some((text(t, "summary.same", "The same disk as ALP-OS"), None))
+            }
+            None => None,
+        };
+        if let Some((value, tag)) = photos {
+            add(
+                "drive-harddisk-symbolic",
+                Tone::Ok,
+                text(t, "summary.photos", "Photos are kept on"),
+                value,
+                tag,
+            );
+        }
+        let enc = self.encrypt.get() == Some(true);
+        add(
+            if enc {
+                "channel-secure-symbolic"
+            } else {
+                "changes-allow-symbolic"
+            },
+            if enc { Tone::Blue } else { Tone::Warn },
+            text(t, "summary.protection", "Protection"),
+            if enc {
+                text(
+                    t,
+                    "summary.encrypted",
+                    "Encrypted: opens only with your ALP-OS Password",
+                )
+            } else {
+                text(
+                    t,
+                    "summary.open",
+                    "Not encrypted: the disk opens on any computer",
+                )
+            },
+            None,
+        );
+        add(
+            "dialog-password-symbolic",
+            Tone::Bad,
+            text(t, "summary.password", "ALP-OS Password"),
+            if self.no_pw.get() {
+                text(t, "summary.password.none", "None")
+            } else {
+                text(t, "summary.password.set", "Set")
+            },
+            None,
+        );
+        style::set_button_icon_text(
+            &self.summary_go,
+            "object-select-symbolic",
+            &if erases {
+                text(t, "summary.go.erase", "Erase and set up")
+            } else {
+                text(t, "summary.go", "Set up ALP-OS")
+            },
+        );
     }
 
     /// The Where page's answer to the disk picked before the password
@@ -2687,6 +2862,12 @@ impl SetupUi {
                     return true;
                 }
                 PwPage::Protect => PAGES[7],
+                PwPage::Summary => {
+                    if visible.as_deref() != Some(PAGES[8]) {
+                        self.fill_summary();
+                    }
+                    PAGES[8]
+                }
                 PwPage::Saving => {
                     self.show_saving(true);
                     PAGES[7]

@@ -751,11 +751,12 @@
   // plainly what that means and asks for a slide, then offers a password for this screen only.
   function protect() {
     show("protect", (card) => {
-      const yes = h("input", { type: "radio", name: "enc", value: "yes", checked: L.encrypt !== false });
-      const no = h("input", { type: "radio", name: "enc", value: "no", checked: L.encrypt === false });
+      // Owner 2026-12-12: unlocked is the default; encryption only when chosen here.
+      const yes = h("input", { type: "radio", name: "enc", value: "yes", checked: L.encrypt === true });
+      const no = h("input", { type: "radio", name: "enc", value: "no", checked: L.encrypt !== true });
       const opt = (inp, title, sub, tag) => h("label", { class: "choice" }, inp, h("span", { class: "main" }, h("span", { class: "t" }, title, tag ? h("span", { class: "tag" }, tag) : null), h("span", { class: "s" }, sub)));
       const f = h("form", { onsubmit: (ev) => { ev.preventDefault(); if (yes.checked) { L.encrypt = true; goNext(); } else warn(); } },
-        h("div", { class: "choices" }, opt(yes, t("protect.yes"), t("protect.yes.sub"), t("protect.recommended")), opt(no, t("protect.no"), t("protect.no.sub"))),
+        h("div", { class: "choices" }, opt(no, t("protect.no"), t("protect.no.sub")), opt(yes, t("protect.yes"), t("protect.yes.sub"))),
         h("div", { class: "actions" }, h("button", { class: "primary", type: "submit", "data-focus": "" }, t("common.continue")),
           h("button", { class: "link", type: "button", "data-back": "", onclick: () => navigate("network") }, t("common.back"))));
       function warn() {

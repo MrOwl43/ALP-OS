@@ -54,7 +54,8 @@ pub type PoolHook = Box<dyn Fn(bool)>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
     /// The `ALPArchive` folder on this partition (nothing erased).
-    Folder(String),
+    /// With the words the "Ready to set up" page shows for it.
+    Folder(String, String),
     /// "Use the whole disk only for ALPArchive": always encrypted, the
     /// encrypt question is skipped; the disks are erased only after the
     /// install pages' own confirm.
@@ -514,7 +515,12 @@ impl WhereUi {
     fn make(&self) {
         let Some(p) = self.picked() else { return };
         if self.pre.get() {
-            self.picked_pre(Some(Pick::Folder(p.partuuid)));
+            let label = if p.line.is_empty() {
+                p.title.clone()
+            } else {
+                format!("{} · {}", p.title, p.line)
+            };
+            self.picked_pre(Some(Pick::Folder(p.partuuid, label)));
             return;
         }
         self.make_on(p.partuuid);

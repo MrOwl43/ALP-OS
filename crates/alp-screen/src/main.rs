@@ -676,7 +676,7 @@ fn build(app: &adw::Application) {
         *where_.on_applied.borrow_mut() = Some(Box::new(move |ok| s.pick_applied(ok)));
         let (w, i) = (where_.clone(), inst.clone());
         *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
-            Some(where_page::Pick::Folder(id)) => w.create_picked(&id),
+            Some(where_page::Pick::Folder(id, _)) => w.create_picked(&id),
             // The disks are erased only after the install pages' own
             // confirm (fresh plan, slide).
             Some(where_page::Pick::Pool) => i.open_pool(),
