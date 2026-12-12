@@ -15,6 +15,10 @@ a[href="/buy"], a[href^="/buy?"],
 a[href="/utilities"], a[href^="/utilities/"],
 a[href="/workflows"], a[href^="/workflows/"],
 a[href="/locked"], a[href^="/locked/"],
+/* Dead buttons while machine learning and the map are off (usability review) */
+a[href="/people"], a[href^="/people/"],
+a[href="/map"], a[href^="/map/"],
+a[href="/explore"], a[href^="/explore/"],
 a[href="/auth/login"], a[href^="/auth/"] {
   display: none !important;
 }
