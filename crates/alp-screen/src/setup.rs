@@ -1787,7 +1787,11 @@ impl SetupUi {
         self.protect_slide_label.set_label(&if enc {
             text(t, "protect.enc.slide", "Slide to encrypt your ALP-Archive.")
         } else {
-            text(t, "protect.open.slide", "Slide to keep your ALP-Archive unlocked.")
+            text(
+                t,
+                "protect.open.slide",
+                "Slide to keep your ALP-Archive unlocked.",
+            )
         });
         if let Some(p) = self.stack.child_by_name(PAGES[7]) {
             if let Some(i) = style::find_class(&p, "hero-badge").and_downcast::<gtk4::Image>() {
