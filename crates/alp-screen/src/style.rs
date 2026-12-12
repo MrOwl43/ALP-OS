@@ -104,7 +104,7 @@ image { -gtk-icon-size: 16px; }
 .topbar .stat { padding: 0 6px; color: #ffffff; }
 .topbar .stat.tone-warn { color: #ffd479; }
 .topbar .stat.tone-bad { color: #ff9b94; }
-.topbar button { min-height: 32px; min-width: 32px; padding: 0 10px; border-radius: 10px;
+.topbar button { min-height: 40px; min-width: 40px; padding: 0 10px; border-radius: 10px;
   background: transparent; color: #ffffff; box-shadow: none; border: none; }
 .topbar button:hover { background-color: rgba(255,255,255,0.18); }
 .topbar .home-btn { background-color: rgba(255,255,255,0.18); }

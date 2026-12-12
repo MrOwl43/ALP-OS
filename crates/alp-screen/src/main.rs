@@ -1840,8 +1840,12 @@ impl HomeTiles {
         self.photos.set(&number(t.photos), "", false);
         self.room.set(
             &size(t.free_bytes),
-            &texts.fill("where.room", &[("photos", &room_photos(t.free_bytes))]),
-            t.space != "ok",
+            &if t.space_state() == "unknown" {
+                texts.t("home.room.unknown")
+            } else {
+                texts.fill("where.room", &[("photos", &room_photos(t.free_bytes))])
+            },
+            t.space_state() != "ok",
         );
         let phones = if t.phones > 0 {
             texts.fill("status.phones.n", &[("n", &t.phones.to_string())])
@@ -1877,6 +1881,7 @@ impl HomeTiles {
         let note = match t.protection.as_deref() {
             Some("none") => "home.kept.note.none",
             Some("console") => "home.kept.note.console",
+            None => "home.kept.note.unknown",
             _ => "home.kept.note",
         };
         self.kept.set(
@@ -1884,7 +1889,7 @@ impl HomeTiles {
             &texts.t(note),
             false,
         );
-        let open = matches!(t.protection.as_deref(), Some("none" | "console"));
+        let open = matches!(t.protection.as_deref(), Some("none" | "console") | None);
         self.kept.chip.set_icon_name(Some(if open {
             "channel-insecure-symbolic"
         } else {

@@ -898,6 +898,17 @@ pub mod home {
     }
 
     impl Tiles {
+        /// `ok`, `low`, `full`, or `unknown` when alpd says `ok` but no room
+        /// figure exists (0 bytes): the screen must not show a green "all
+        /// good" for numbers it does not have (review U4).
+        pub fn space_state(&self) -> &str {
+            if self.space == "ok" && self.free_bytes == 0 {
+                "unknown"
+            } else {
+                &self.space
+            }
+        }
+
         pub fn from_state(w: &Value) -> Self {
             let ar = &w["archive"];
             let ph = &w["phone"];
@@ -1266,6 +1277,20 @@ pub mod bar {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn space_unknown_is_never_green() {
+        let mut t = home::Tiles {
+            space: "ok".into(),
+            ..Default::default()
+        };
+        assert_eq!(t.space_state(), "unknown");
+        t.free_bytes = 5_000_000_000;
+        assert_eq!(t.space_state(), "ok");
+        t.space = "low".into();
+        t.free_bytes = 0;
+        assert_eq!(t.space_state(), "low");
+    }
 
     #[test]
     fn disk_contents_in_plain_words() {
