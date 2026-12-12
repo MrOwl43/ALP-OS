@@ -463,6 +463,38 @@ pub mod setup {
         pw == PwChoice::Set
     }
 
+    /// The protect page (flow diagram 1, owner 2026-12-12): it opens on
+    /// "stays unlocked"; the locked-padlock button opens the encrypt view,
+    /// where the explanation comes first, then the slide, then the
+    /// ALP-OS Password typed again, and only then the 15 words.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ProtectView {
+        /// Open padlock: keep the archive unlocked (the default).
+        Unlocked,
+        /// Locked padlock: explanation, slide, password.
+        Encrypt,
+    }
+
+    /// The view the protect page opens on, every time.
+    pub fn protect_start() -> ProtectView {
+        ProtectView::Unlocked
+    }
+
+    /// The encrypt view's password field takes input only after the
+    /// slide reached its end.
+    pub fn protect_pw_open(view: ProtectView, slid: bool) -> bool {
+        view == ProtectView::Encrypt && slid
+    }
+
+    /// Continue on the protect page: unlocked needs the slide; encrypt
+    /// needs the slide and a typed password (checked on press).
+    pub fn protect_can_go(view: ProtectView, slid: bool, typed: bool) -> bool {
+        match view {
+            ProtectView::Unlocked => slid,
+            ProtectView::Encrypt => slid && typed,
+        }
+    }
+
     /// The whole disk on the stick (a pool, also a mirror of two) is always
     /// encrypted (ADR 0029), so it needs a system password.
     pub fn whole_disk_allowed(pw: PwChoice) -> bool {
@@ -1275,6 +1307,23 @@ pub mod bar {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn protect_page_opens_unlocked_and_words_need_slide_and_password() {
+        use super::setup::{ProtectView::*, protect_can_go, protect_pw_open, protect_start};
+        assert_eq!(protect_start(), Unlocked);
+        // Unlocked: the slide alone confirms; there is no password field.
+        assert!(!protect_can_go(Unlocked, false, false));
+        assert!(protect_can_go(Unlocked, true, false));
+        assert!(!protect_pw_open(Unlocked, true));
+        // Encrypt: the password opens only after the slide, and Continue
+        // needs both.
+        assert!(!protect_pw_open(Encrypt, false));
+        assert!(protect_pw_open(Encrypt, true));
+        assert!(!protect_can_go(Encrypt, false, true));
+        assert!(!protect_can_go(Encrypt, true, false));
+        assert!(protect_can_go(Encrypt, true, true));
+    }
+
     use super::*;
     use serde_json::json;
 

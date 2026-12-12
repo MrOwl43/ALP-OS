@@ -1835,7 +1835,7 @@ impl HomeTiles {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(2))
             .build();
-        let b_title = style::text(&texts.t("home.open.title"), &["heading"], false);
+        let b_title = style::text(&texts.t("home.unlocked.title"), &["heading"], false);
         let b_text = style::text(&texts.t("home.open.d"), &["dim-label"], false);
         for l in [&b_title, &b_text] {
             l.set_xalign(0.0);

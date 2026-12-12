@@ -236,6 +236,16 @@ pub struct SetupUi {
     protect_note: style::Note,
     /// The encrypt answer counts only at the slide's end.
     protect_slide: gtk4::Scale,
+    /// The words over the slide (keep unlocked, or encrypt).
+    protect_slide_label: gtk4::Label,
+    /// Flow diagram 1 (owner 2026-12-12): "stays unlocked" first, the
+    /// encrypt view only after the locked-padlock button.
+    protect_view: Cell<setup::ProtectView>,
+    /// Unlocked view: open padlock, good and not good, Encrypt button.
+    protect_open: gtk4::Box,
+    /// Encrypt view: what encryption does and cannot do.
+    protect_enc: gtk4::Box,
+    protect_enc_go: gtk4::Button,
     /// The password fields (hidden while "already set" shows).
     pw_form: gtk4::Box,
     /// "System password already set" (or none chosen) and Change.
@@ -786,7 +796,83 @@ impl SetupUi {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(14))
             .build();
-        protect_form.append(&choices);
+        // Flow diagram 1 (owner 2026-12-12): the page opens on "Your
+        // ALP-Archive stays unlocked" with one sentence for and one
+        // against, and a button with a locked padlock to encrypt. The
+        // radio buttons stay as the answer's holders, not on screen.
+        let _ = choices;
+        let protect_open = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .build();
+        protect_open.append(
+            &style::Note::new(
+                "ok",
+                &text(
+                    t,
+                    "protect.open.good",
+                    "Easy to use: there is no extra password to lose, and your files open on any computer.",
+                ),
+            )
+            .root,
+        );
+        protect_open.append(
+            &style::Note::new(
+                "warn",
+                &text(
+                    t,
+                    "protect.open.bad",
+                    "Anyone who connects the disk can open your files.",
+                ),
+            )
+            .root,
+        );
+        let protect_enc_go = style::button(
+            "changes-prevent-symbolic",
+            &text(t, "protect.yes.title", "Encrypt the archive"),
+            &["pill"],
+        );
+        Tone::Blue.apply(&protect_enc_go);
+        // Encrypting later: an explanation behind a "?", not text on the
+        // page (owner 2026-12-12).
+        let later = text(
+            t,
+            "protect.enc.later",
+            "Encrypting later needs a new disk and a copy of your files, so choose now if you want it.",
+        );
+        let enc_row = gtk4::Box::builder()
+            .spacing(style::px(8))
+            .halign(gtk4::Align::Start)
+            .build();
+        enc_row.append(&protect_enc_go);
+        enc_row.append(&style::Help::new(&later, &later).button);
+        protect_open.append(&enc_row);
+        protect_form.append(&protect_open);
+        let protect_enc = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .visible(false)
+            .build();
+        for (kind, k, fallback) in [
+            (
+                "",
+                "protect.enc.does",
+                "Encryption locks the disk with your ALP-OS Password. Someone who takes the disk sees nothing.",
+            ),
+            (
+                "",
+                "protect.enc.words",
+                "You get 15 recovery words. They open the archive if the password is lost.",
+            ),
+            (
+                "bad",
+                "protect.enc.cannot",
+                "If you lose both the password and the 15 words, nobody can open your files, not even us.",
+            ),
+        ] {
+            protect_enc.append(&style::Note::new(kind, &text(t, k, fallback)).root);
+        }
+        protect_form.append(&protect_enc);
         // Setup v3 (owner 2026-12-05): no password, no encryption (said
         // here); encrypting asks the password again; a slide confirms.
         let protect_reason = style::Note::new(
@@ -803,18 +889,24 @@ impl SetupUi {
             &text(t, "protect.retype", "Type your system password again"),
             &protect_pw,
         );
-        protect_form.append(&protect_pw_box);
         let protect_note = style::Note::new("", "");
-        protect_form.append(&protect_note.root);
-        protect_form.append(&style::text(
-            &text(t, "pw.none.slide", "Slide to the end to confirm."),
+        let protect_slide_label = style::text(
+            &text(
+                t,
+                "protect.open.slide",
+                "Slide to keep your ALP-Archive unlocked.",
+            ),
             &["dim-label"],
             false,
-        ));
+        );
+        protect_form.append(&protect_slide_label);
         let protect_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
         style::hold_to_confirm(&protect_slide);
         protect_slide.set_draw_value(false);
         protect_form.append(&protect_slide);
+        // The password comes after the slide (diagram 1).
+        protect_form.append(&protect_pw_box);
+        protect_form.append(&protect_note.root);
         // Keeping the files open: calm and factual, a choice the owner
         // supports for basic users (UX review 0.2.86 re-walk). One short
         // list, then Back and a plain confirm button in the footer; no
@@ -899,9 +991,9 @@ impl SetupUi {
             &page(
                 t,
                 1,
-                ("system-lock-screen-symbolic", Tone::Blue),
-                &t.t("protect.title2"),
-                &t.t("protect.lead"),
+                ("changes-allow-symbolic", Tone::Warn),
+                &text(t, "protect.open.head", "Your ALP-Archive stays unlocked"),
+                &text(t, "protect.open.lead", "Not encrypted"),
                 &[
                     protect_form.upcast_ref(),
                     protect_warn.upcast_ref(),
@@ -1253,6 +1345,11 @@ impl SetupUi {
             protect_pw_box: protect_pw_box.clone(),
             protect_note,
             protect_slide: protect_slide.clone(),
+            protect_slide_label,
+            protect_view: Cell::new(setup::protect_start()),
+            protect_open: protect_open.clone(),
+            protect_enc: protect_enc.clone(),
+            protect_enc_go: protect_enc_go.clone(),
             pw_form: pw_form.clone(),
             pw_set_box: pw_set_box.clone(),
             pw_set_label,
@@ -1342,13 +1439,21 @@ impl SetupUi {
             pw_none_slide.connect_value_changed(move |sl| go.set_sensitive(sl.value() >= 100.0));
             let u = ui.clone();
             pw_none_go.connect_clicked(move |_| u.choose_no_password());
-            let go = protect_go.clone();
-            protect_slide.connect_value_changed(move |sl| go.set_sensitive(sl.value() >= 100.0));
             let u = ui.clone();
-            protect_yes.connect_toggled(move |c| u.protect_pw_box.set_visible(c.is_active()));
+            protect_slide.connect_value_changed(move |_| u.sync_protect_go());
+            let u = ui.clone();
+            protect_pw.connect_changed(move |_| u.sync_protect_go());
+            let u = ui.clone();
+            protect_enc_go.connect_clicked(move |_| {
+                u.set_protect_view(setup::ProtectView::Encrypt);
+            });
             let u = ui.clone();
             protect_go.connect_clicked(move |_| {
-                if u.protect_yes.is_active() {
+                let slid = u.protect_slide.value() >= 100.0;
+                if !slid {
+                    return;
+                }
+                if u.protect_view.get() == setup::ProtectView::Encrypt {
                     // The password typed again must be the one held.
                     let typed = Zeroizing::new(u.protect_pw.text().to_string());
                     let same = u
@@ -1358,8 +1463,8 @@ impl SetupUi {
                         .is_some_and(|h| !h.is_empty() && h.as_str() == typed.as_str());
                     u.protect_pw.set_text("");
                     if !same {
+                        // The slide stays done: only the password again.
                         u.protect_note.say("bad", &u.texts.t("pw.mismatch"));
-                        u.protect_slide.set_value(0.0);
                         u.protect_pw.grab_focus();
                         return;
                     }
@@ -1393,6 +1498,11 @@ impl SetupUi {
             });
             let u = ui.clone();
             protect_back.connect_clicked(move |_| {
+                // From the encrypt view, Back is the unlocked view.
+                if u.protect_view.get() == setup::ProtectView::Encrypt {
+                    u.set_protect_view(setup::ProtectView::Unlocked);
+                    return;
+                }
                 // One question back: the photos' place on the stick, else
                 // the password.
                 u.encrypt.set(None);
@@ -1652,15 +1762,72 @@ impl SetupUi {
     fn sync_protect(&self) {
         let can = setup::can_encrypt(self.pw_choice());
         self.protect_yes.set_sensitive(can);
+        self.protect_enc_go.set_sensitive(can);
         self.protect_reason.root.set_visible(!can);
         // Unlocked is the default every time the page opens.
-        self.protect_no.set_active(true);
-        self.protect_pw_box
-            .set_visible(can && self.protect_yes.is_active());
+        self.set_protect_view(setup::protect_start());
+    }
+
+    /// Shows one view of the protect page (diagram 1): the head (padlock,
+    /// title, lead), the boxes and the slide's words follow it; the slide
+    /// and the typed password start again.
+    fn set_protect_view(&self, view: setup::ProtectView) {
+        use setup::ProtectView::*;
+        self.protect_view.set(view);
+        let enc = view == Encrypt;
+        self.protect_yes.set_active(enc);
+        self.protect_no.set_active(!enc);
+        self.protect_open.set_visible(!enc);
+        self.protect_enc.set_visible(enc);
+        self.protect_pw_box.set_visible(enc);
         self.protect_pw.set_text("");
         self.protect_note.set("");
         self.protect_slide.set_value(0.0);
-        self.protect_go.set_sensitive(false);
+        let t = &self.texts;
+        self.protect_slide_label.set_label(&if enc {
+            text(t, "protect.enc.slide", "Slide to encrypt your ALP-Archive.")
+        } else {
+            text(t, "protect.open.slide", "Slide to keep your ALP-Archive unlocked.")
+        });
+        if let Some(p) = self.stack.child_by_name(PAGES[7]) {
+            if let Some(i) = style::find_class(&p, "hero-badge").and_downcast::<gtk4::Image>() {
+                i.set_icon_name(Some(if enc {
+                    "changes-prevent-symbolic"
+                } else {
+                    "changes-allow-symbolic"
+                }));
+                (if enc { Tone::Blue } else { Tone::Warn }).apply(&i);
+            }
+            if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+                l.set_label(&if enc {
+                    text(t, "protect.yes.title", "Encrypt the archive")
+                } else {
+                    text(t, "protect.open.head", "Your ALP-Archive stays unlocked")
+                });
+            }
+            if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
+                l.set_label(&if enc {
+                    text(t, "protect.enc.lead", "Read this first")
+                } else {
+                    text(t, "protect.open.lead", "Not encrypted")
+                });
+                l.set_visible(true);
+            }
+        }
+        self.sync_protect_go();
+    }
+
+    /// Continue, the password field: by [`setup::protect_can_go`].
+    fn sync_protect_go(&self) {
+        let view = self.protect_view.get();
+        let slid = self.protect_slide.value() >= 100.0;
+        self.protect_pw
+            .set_sensitive(setup::protect_pw_open(view, slid));
+        self.protect_go.set_sensitive(setup::protect_can_go(
+            view,
+            slid,
+            !self.protect_pw.text().is_empty(),
+        ));
     }
 
     /// A click on a done step's dot (owner, 2026-12-01), while nothing is
@@ -1973,8 +2140,10 @@ impl SetupUi {
         if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
             l.set_label(&if on {
                 text(t, "protect.open.title", "Keep your files open?")
+            } else if self.protect_view.get() == setup::ProtectView::Encrypt {
+                text(t, "protect.yes.title", "Encrypt the archive")
             } else {
-                t.t("protect.title2")
+                text(t, "protect.open.head", "Your ALP-Archive stays unlocked")
             });
         }
         if let Some(l) = style::find_class(&p, "lead") {

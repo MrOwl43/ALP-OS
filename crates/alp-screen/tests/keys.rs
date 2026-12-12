@@ -162,3 +162,25 @@ fn key_shaped_literals_exist() {
         "key-like text missing from en.json: {missing:#?}"
     );
 }
+
+#[test]
+fn no_text_key_is_written_twice_in_the_english_texts() {
+    // A JSON object with a key twice parses, and the last one wins: an
+    // earlier text then silently shows the wrong words (0.2.89: the Home
+    // banner showed "Setup is not finished").
+    let src = include_str!("../../../ui/live/i18n/en.json");
+    let mut seen = BTreeSet::new();
+    let mut twice = BTreeSet::new();
+    for line in src.lines() {
+        let l = line.trim_start();
+        if let Some(rest) = l.strip_prefix('"') {
+            if let Some(end) = rest.find("\":") {
+                let k = &rest[..end];
+                if !seen.insert(k.to_string()) {
+                    twice.insert(k.to_string());
+                }
+            }
+        }
+    }
+    assert!(twice.is_empty(), "keys written twice in en.json: {twice:?}");
+}

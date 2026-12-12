@@ -330,7 +330,7 @@
  "home.kept.note.unknown": "Checking…",
  "home.kept_label": "Kept on",
  "home.encrypted_kept_label": "Kept and encrypted on",
- "home.open.title": "Your ALP-Archive is unlocked",
+ "home.unlocked.title": "Your ALP-Archive is unlocked",
  "home.open.d": "Good: it opens by itself and no password can lock you out. Not good: anyone who takes the disk can read the photos.",
  "home.room.unknown": "Checking the free room…",
  "confirm.go": "Continue",
@@ -1298,5 +1298,16 @@
  "topbar.disks": "Disks",
  "topbar.battery": "Battery",
  "topbar.clock": "Date and time",
- "topbar.status": "System status"
+ "topbar.status": "System status",
+ "protect.open.head": "Your ALP-Archive stays unlocked",
+ "protect.open.lead": "Not encrypted",
+ "protect.open.good": "Easy to use: there is no extra password to lose, and your files open on any computer.",
+ "protect.open.bad": "Anyone who connects the disk can open your files.",
+ "protect.open.slide": "Slide to keep your ALP-Archive unlocked.",
+ "protect.enc.lead": "Read this first",
+ "protect.enc.does": "Encryption locks the disk with your ALP-OS Password. Someone who takes the disk sees nothing.",
+ "protect.enc.words": "You get 15 recovery words. They open the archive if the password is lost.",
+ "protect.enc.cannot": "If you lose both the password and the 15 words, nobody can open your files, not even us.",
+ "protect.enc.later": "Encrypting later needs a new disk and a copy of your files, so choose now if you want it.",
+ "protect.enc.slide": "Slide to encrypt your ALP-Archive."
 }
