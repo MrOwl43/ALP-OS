@@ -108,7 +108,7 @@ note "ttyd: \$(ttyd --version 2>&1 | head -1)"
 for b in cron crond atd at anacron; do command -v "\$b" >/dev/null && bad "\$b is in the image"; done
 ok "checked: no cron or at"
 # The console API is on two sockets whose file permissions are the access
-# control (ADR 0039): the Terminal's user and the photo service's users
+# control (ADR 0040): the Terminal's user and the photo service's users
 # cannot even connect; the web server's user reaches only the phone socket's
 # three routes.
 [ "\$(stat -c '%a %G' /run/alp/api/console.sock)" = '660 alp-kiosk' ] && ok "console.sock is 660 alp-kiosk" || bad "console.sock: \$(stat -c '%a %G' /run/alp/api/console.sock)"

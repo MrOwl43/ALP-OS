@@ -147,7 +147,7 @@ alpd may own 8412, and a port clash would stop nginx and phone backup.
 - Its own origin: pages of the photo service's web gallery can never call
   the console API (alpd refuses `Sec-Fetch-Site: same-site`). nginx itself
   reaches alpd only through `phone.sock`, which serves the pairing calls and the
-  gallery gate and nothing else (ADR 0039).
+  gallery gate and nothing else (ADR 0040).
 - The same delete guard as on 443; the page's own sign-in and sign-out
   routes are refused.
 - No credential in the browser. For each `/api/` request nginx asks alpd

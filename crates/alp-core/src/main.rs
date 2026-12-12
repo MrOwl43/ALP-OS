@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `alpd`: the ALP-OS daemon. For ALP-OS Live it serves the console API
 //! (`/api/v1/live/...`, docs/plans/live-alpha-api.md) on two Unix sockets
-//! under `/run/alp/api/` (`sockets.rs`, ADR 0039); loopback TCP only when
+//! under `/run/alp/api/` (`sockets.rs`, ADR 0040); loopback TCP only when
 //! `ALP_CONSOLE_TCP` asks for it. The rest of the alpd API follows with
 //! the installed system (spec Section 9, step 6).
 

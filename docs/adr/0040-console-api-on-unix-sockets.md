@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# 0039 — The console API on Unix sockets
+# 0040 — The console API on Unix sockets
 
 - **Status:** Accepted 2026-12-12.
 - **Date:** 2026-12-12
