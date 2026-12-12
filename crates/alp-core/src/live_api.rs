@@ -4949,30 +4949,23 @@ fn archive_encrypted(
     }
 }
 
-/// `create-pool` on the stick with no encryption (ADR 0029 decision 2):
-/// the archive is the plain folder there, and a pool would erase whole
-/// disks for nothing readable on Windows, so it is refused, unless the
-/// seed opens an unencrypted archive again (nothing is erased then).
-/// `on_stick` unknown (hardware not checked yet) is never guessed.
+/// `create-pool` before the hardware check is done: whether ALP-OS runs
+/// from the stick is never guessed. Owner 2026-12-12 (real-computer test of
+/// 0.2.89): a whole disk may be used without encryption on the stick too
+/// (it was refused before, ADR 0029 decision 2, and the screen then chose
+/// encryption by itself). Encryption is only ever the person's choice.
 fn create_pool_refusal(
     on_stick: Option<bool>,
     encrypted: bool,
     plain_reopen: bool,
 ) -> Option<Fail> {
-    if encrypted || plain_reopen {
+    if encrypted || plain_reopen || on_stick.is_some() {
         return None;
     }
-    match on_stick {
-        Some(false) => None,
-        Some(true) => Some(Fail::new(
-            "archive.pool_needs_encryption",
-            "Without encryption the archive is a folder on your disk, so the disk stays readable on other computers. A pool of whole disks needs encryption.",
-        )),
-        None => Some(Fail::new(
-            "archive.not_ready",
-            "ALPArchive is still checking this computer. Try again in a moment.",
-        )),
-    }
+    Some(Fail::new(
+        "archive.not_ready",
+        "ALPArchive is still checking this computer. Try again in a moment.",
+    ))
 }
 
 /// The hottest temperature sensor, in whole degrees Celsius (hwmon and
@@ -6100,10 +6093,9 @@ mod tests {
     }
 
     #[test]
-    fn no_pool_on_the_stick_without_encryption() {
-        // Stick, no encryption: refused, unless reopening a plain archive.
-        let f = create_pool_refusal(Some(true), false, false).unwrap();
-        assert_eq!(f.key, "archive.pool_needs_encryption");
+    fn a_whole_disk_without_encryption_is_allowed_on_the_stick() {
+        // Owner 2026-12-12: encryption is never forced by the whole disk.
+        assert!(create_pool_refusal(Some(true), false, false).is_none());
         assert!(create_pool_refusal(Some(true), false, true).is_none());
         // Encrypted, or an installed disk: allowed.
         assert!(create_pool_refusal(Some(true), true, false).is_none());

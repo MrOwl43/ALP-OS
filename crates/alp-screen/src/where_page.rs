@@ -165,8 +165,16 @@ impl WhereUi {
             .spacing(8)
             .visible(false)
             .build();
-        pool_box.append(&style::text(&t.t("where.pool.sub"), &["dim-label"], false));
-        pool_box.append(&pool_btn);
+        // The button and a "?" (owner 2026-12-12): what erasing a whole
+        // disk means; encryption is a separate choice.
+        let pool_row = gtk4::Box::builder()
+            .spacing(style::px(8))
+            .halign(gtk4::Align::Start)
+            .build();
+        let pool_help = t.t("where.pool.help");
+        pool_row.append(&pool_btn);
+        pool_row.append(&style::Help::new(&pool_help, &pool_help).button);
+        pool_box.append(&pool_row);
         // No system password: the whole disk (always encrypted, ADR 0029)
         // is greyed with the reason (owner 2026-12-05).
         let pool_reason = style::Note::new(
@@ -385,8 +393,11 @@ impl WhereUi {
         } else {
             alp_screen::model::setup::PwChoice::Set
         });
-        self.pool_btn.set_sensitive(ok);
-        self.pool_reason.root.set_visible(!ok);
+        // The password is required in setup (0.2.89), and the whole disk no
+        // longer forces encryption (owner 2026-12-12): always offered.
+        let _ = ok;
+        self.pool_btn.set_sensitive(true);
+        self.pool_reason.root.set_visible(false);
         self.set_pre(true);
         self.later.set_sensitive(true);
         if self.stack.visible_child_name().as_deref() != Some(PAGE) {

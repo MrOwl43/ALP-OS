@@ -683,7 +683,7 @@
  "wait.archive.slow": "Big or slow disks take longer. Keep the disk plugged in; ALPArchive keeps going.",
  "wait.gallery.slow": "The first start of the photo service sets up its database. This can take a few minutes on a slower computer.",
  "where.looking": "Looking for disks...",
- "where.pool": "Use the whole disk only for ALPArchive",
+ "where.pool": "Erase a disk for ALPArchive",
  "where.pool.sub": "Another way: everything on the chosen disk is erased. Your photos are kept encrypted, and with two disks a copy is kept on each.",
  "recovery.making": "Making your recovery code...",
  "progress.step.disk_check": "Checking the disk...",
@@ -1340,5 +1340,6 @@
  "drivers.found": "A Wi-Fi driver for your {name} can be installed.",
  "drivers.done": "Wi-Fi works now. Choose your network on the next page.",
  "pair.pw.title": "Phone connected",
- "pair.pw.sub": "In the ALPArchive app, type this password once. It is this phone's own password, not your ALP-OS Password."
+ "pair.pw.sub": "In the ALPArchive app, type this password once. It is this phone's own password, not your ALP-OS Password.",
+ "where.pool.help": "Erases everything on a disk (or two disks, to keep a copy on each) and prepares it only for ALPArchive. Use it for a disk ALPArchive cannot use as it is. Encryption is a separate choice on the next pages. Disks with Windows or macOS, and the disk ALP-OS runs from, are never erased here."
 }

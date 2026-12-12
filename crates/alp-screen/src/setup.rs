@@ -1721,25 +1721,10 @@ impl SetupUi {
             self.show_page(PwPage::Where);
         } else if !has_pw {
             self.show_page(PwPage::Password);
-        } else if chosen == Some(Pick::Pool) && self.no_pw.get() {
-            // Never sent: the whole disk needs encryption, encryption a
-            // password (the Where page greys it; ADR 0029).
-            self.pw_note.say(
-                "bad",
-                &text(
-                    &self.texts,
-                    "protect.needs_pw",
-                    "Encryption needs a system password.",
-                ),
-            );
-            self.no_pw.set(false);
-            self.held.borrow_mut().take();
-            self.show_page(PwPage::Password);
-        } else if chosen == Some(Pick::Pool) {
-            // The whole disk is always encrypted: no question.
-            self.encrypt.set(Some(true));
-            self.send_password();
         } else if self.encrypt.get().is_none() {
+            // Also for the whole disk: encryption is only ever the
+            // person's own choice, unlocked by default (owner 2026-12-12,
+            // real-computer test: the whole disk chose encryption by itself).
             self.show_page(PwPage::Protect);
         } else {
             self.send_password();
