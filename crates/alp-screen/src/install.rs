@@ -519,10 +519,11 @@ impl InstallUi {
             .css_classes(["error"])
             .wrap(true)
             .build();
+        // The erase page has a slide: a large Cancel (owner 2026-12-12).
         let back = style::button(
-            "go-previous-symbolic",
-            &text(t, "common.back", "Back"),
-            &["pill"],
+            "window-close-symbolic",
+            &text(t, "common.cancel", "Cancel"),
+            &["pill", "cancel-big"],
         );
         let go = style::button(
             "edit-delete-symbolic",

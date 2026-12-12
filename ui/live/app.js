@@ -346,7 +346,7 @@
         slideConfirm(t("enc.3.slide"), async () => {
           try { await alp.encryptArchive(pw); pw = null; watch(); } catch (e) { res.replaceChildren(banner("bad", e)); }
         }),
-        h("div", { class: "row" }, h("button", { class: "secondary", type: "button", "data-back": "", onclick: () => { pw = null; closeModal(); } }, t("common.cancel"))));
+        h("div", { class: "row" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: () => { pw = null; closeModal(); } }, t("common.cancel"))));
     };
     const watch = () => {
       const line = h("p", { class: "fine" }), bar = h("progress", { max: 100, value: 0 });
@@ -750,7 +750,7 @@
         card.replaceChildren(hero("warn"), h("h1", { class: "unprotected" }, t("protect.warn.title")), h("p", { class: "sub" }, t("protect.warn.sub")),
           h("ul", { class: "warnlist" }, h("li", {}, t("protect.warn.1")), h("li", {}, t("protect.warn.2")), h("li", {}, t("protect.warn.3"))),
           slideConfirm(t("protect.warn.slide"), () => { L.encrypt = false; goNext(); }),
-          h("div", { class: "actions" }, h("button", { class: "link", type: "button", "data-back": "", onclick: () => route(true) }, t("protect.warn.back"))));
+          h("div", { class: "actions" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: () => route(true) }, t("common.cancel"))));
       }
       card.append(hero("lock"), h("h1", {}, t("protect.title")), h("p", { class: "sub" }, t("protect.sub")), f);
     });
@@ -1129,7 +1129,7 @@
         try { await alp.pairApprove(r.id); closeModal(); await refresh(); if (current) current.update(S); }
         catch (e) { err.replaceChildren(banner("bad", e)); }
       }),
-      h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-back": "", onclick: async () => { try { await alp.pairReject(r.id); } catch (e) { /* gone already */ } closeModal(); } }, t("pair.approve.no"))));
+      h("div", { class: "row" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: async () => { try { await alp.pairReject(r.id); } catch (e) { /* gone already */ } closeModal(); } }, t("common.cancel"))));
   }
   // The pairing QR (ADR 0017), for the ALPArchive app; it lives 5 minutes.
   function phone() {
@@ -1529,7 +1529,7 @@
       card.append(h("div", { class: "dcols" }, cfg.lose && cfg.lose.length ? dlist("lose", "danger.lose", cfg.lose) : null, cfg.keep && cfg.keep.length ? dlist("keep", "danger.keep", cfg.keep) : null));
       if (cfg.warn) card.append(h("p", { class: "dcannot" }, cfg.warn));
       if (cfg.extra) card.querySelector("h1").before(h("div", { class: "dextra" }, cfg.extra));
-      const res = h("div"), cancel = h("button", { class: "link", type: "button", "data-back": "", "data-focus": "", onclick: cfg.onCancel }, t("common.cancel"));
+      const res = h("div"), cancel = h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", "data-focus": "", onclick: cfg.onCancel }, t("common.cancel"));
       let control;
       if (cfg.slide) {
         control = slideConfirm(cfg.slide, async () => {

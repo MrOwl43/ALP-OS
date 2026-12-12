@@ -603,11 +603,14 @@ pub fn danger(ctx: &Ctx, d: Danger) {
     if let Some(w) = &d.warn {
         kids.push(style::text(w, &["error"], true).upcast());
     }
-    let cancel = gtk4::Button::builder()
-        .label(ctx.t("common.cancel"))
-        .css_classes(["flat", "pill"])
-        .halign(gtk4::Align::Center)
-        .build();
+    // A large Cancel, always in view at the bottom (owner 2026-12-12:
+    // every slide screen can be cancelled).
+    let cancel = style::button(
+        "window-close-symbolic",
+        &ctx.t("common.cancel"),
+        &["pill", "cancel-big"],
+    );
+    cancel.set_halign(gtk4::Align::Center);
     let handle = Rc::new(DangerHandle {
         ctx: ctx.clone(),
         note: style::Note::new("bad", ""),
@@ -637,11 +640,10 @@ pub fn danger(ctx: &Ctx, d: Danger) {
         }
     }
     kids.push(handle.note.root.clone().upcast());
-    kids.push(cancel.clone().upcast());
     let cb = d.on_cancel.clone();
     cancel.connect_clicked(move |_| cb());
     let refs: Vec<&gtk4::Widget> = kids.iter().collect();
-    let page = style::scroll(&style::panel(&refs, 760));
+    let page = style::panel_pinned(&refs, cancel.upcast_ref(), 760);
     ctx.show_page("danger", &page);
     match &d.confirm {
         Confirm::Slide(_) => {

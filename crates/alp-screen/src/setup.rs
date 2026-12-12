@@ -264,6 +264,9 @@ pub struct SetupUi {
     protect_warn: gtk4::Box,
     protect_form: gtk4::Box,
     protect_go: gtk4::Button,
+    /// Back, or a large Cancel while a slide is shown (owner 2026-12-12:
+    /// every slide screen can always be cancelled).
+    protect_back: gtk4::Button,
     /// Back and Continue under the protect choice.
     protect_nav: gtk4::Box,
     /// "Saving your password…" on the protect page ([`PwPage::Saving`]).
@@ -1410,6 +1413,7 @@ impl SetupUi {
             pw_none_box: pw_none_box.clone(),
             pw_none_slide: pw_none_slide.clone(),
             protect_go: protect_go.clone(),
+            protect_back: protect_back.clone(),
             protect_nav: protect_nav.clone(),
             protect_wait,
             protect_spin,
@@ -1853,6 +1857,7 @@ impl SetupUi {
         self.protect_slide_label.set_visible(slide);
         self.protect_slide.set_visible(slide);
         self.protect_hint.set_visible(slide);
+        style::cancel_role(&self.protect_back, slide, &self.texts);
         self.protect_pw_box.set_visible(view == Password);
         self.protect_pw.set_text("");
         self.protect_note.set("");

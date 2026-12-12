@@ -159,6 +159,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
   border: none; box-shadow: 0 1px 2px rgba(0,0,0,0.06), 0 22px 56px rgba(8,16,60,0.35); }
 .panel { padding: 32px 40px; min-height: 440px; }
 .setup-list { min-height: 240px; }
+/* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
+.cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
 .window-card { padding: 0; background-color: #f7f7fa; }
 
 /* Frosted glass tiles on the wallpaper (home, sign-in) */
@@ -730,6 +732,17 @@ pub fn set_button_text(b: &gtk4::Button, text: &str) {
     }
 }
 
+/// Changes the icon and the words of a [`button`].
+pub fn set_button_icon_text(b: &gtk4::Button, icon_name: &str, text: &str) {
+    match b.child().and_downcast::<adw::ButtonContent>() {
+        Some(c) => {
+            c.set_icon_name(icon_name);
+            c.set_label(text);
+        }
+        None => b.set_label(text),
+    }
+}
+
 /// A text label; `center` for headings, left for reading text.
 pub fn text(s: &str, classes: &[&str], center: bool) -> gtk4::Label {
     gtk4::Label::builder()
@@ -1139,6 +1152,19 @@ pub fn field(label: &str, entry: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible
     b.append(&l);
     b.append(entry);
     b
+}
+
+/// A large Cancel for a page that shows a slide to confirm (owner
+/// 2026-12-12: such a page can always be cancelled, with a big button at
+/// the bottom). `on` false gives the button back its Back look.
+pub fn cancel_role(b: &gtk4::Button, on: bool, t: &alp_screen::i18n::Texts) {
+    if on {
+        set_button_icon_text(b, "window-close-symbolic", &t.t("common.cancel"));
+        b.add_css_class("cancel-big");
+    } else {
+        set_button_icon_text(b, "go-previous-symbolic", &t.t("common.back"));
+        b.remove_css_class("cancel-big");
+    }
 }
 
 #[cfg(test)]

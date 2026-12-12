@@ -732,3 +732,6 @@ body[data-view=home] .lv .lv-ico, body[data-view=home] .tbtn.lvb .lv-action .lv-
 @media (max-width: 700px) { .zonecols { grid-template-columns: 1fr; } .zonelist { block-size: 11rem; } }
 .lk-note { margin: .2rem 0 0; font-size: .9rem; color: var(--ink2); }
 .lk-hidden { display: inline-flex; align-items: center; gap: .35rem; font-weight: 500; opacity: .85; } .lk-hidden .ico { inline-size: 14px; block-size: 14px; }
+
+/* Every slide screen: a large Cancel at the bottom; the action can always be cancelled (owner 2026-12-12). */
+.btn-cancel { min-block-size: 3rem; min-inline-size: 14rem; font-weight: 700; font-size: 1.05rem; }
