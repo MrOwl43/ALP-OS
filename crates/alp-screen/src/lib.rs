@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod api;
+pub mod holdkey;
 pub mod i18n;
 pub mod lockminimal;
 pub mod meter;

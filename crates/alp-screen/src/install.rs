@@ -493,6 +493,7 @@ impl InstallUi {
             ),
         );
         let slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        style::hold_to_confirm(&slide);
         slide.set_draw_value(false);
         let slide_hint = gtk4::Label::builder()
             .label(text(

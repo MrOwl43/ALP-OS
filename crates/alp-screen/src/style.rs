@@ -620,6 +620,59 @@ pub fn name(w: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible>), text: &str) {
     w.set_tooltip_text(Some(text));
 }
 
+/// Keyboard path for a slide (review U6): hold Enter or Space for two
+/// seconds and the slide fills; releasing early empties it. The slide's own
+/// `value_changed` handlers then run exactly as for a drag.
+pub fn hold_to_confirm(slide: &gtk4::Scale) {
+    use alp_screen::holdkey;
+    let key = gtk4::EventControllerKey::new();
+    let started: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
+    {
+        let s = slide.clone();
+        let started = started.clone();
+        key.connect_key_pressed(move |_, k, _, _| {
+            if !matches!(
+                k,
+                gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter | gtk4::gdk::Key::space
+            ) {
+                return glib::Propagation::Proceed;
+            }
+            if started.get().is_none() {
+                started.set(Some(std::time::Instant::now()));
+                let s = s.clone();
+                let started = started.clone();
+                glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                    let Some(t) = started.get() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let ms = t.elapsed().as_millis() as u64;
+                    s.set_value(holdkey::value_after(ms));
+                    if holdkey::confirmed(ms) {
+                        glib::ControlFlow::Break
+                    } else {
+                        glib::ControlFlow::Continue
+                    }
+                });
+            }
+            glib::Propagation::Stop
+        });
+    }
+    {
+        let s = slide.clone();
+        key.connect_key_released(move |_, _, _, _| {
+            if let Some(t) = started.take() {
+                if !holdkey::confirmed(t.elapsed().as_millis() as u64) {
+                    s.set_value(0.0);
+                }
+            }
+        });
+    }
+    slide.add_controller(key);
+    slide.update_property(&[gtk4::accessible::Property::Description(
+        "Or hold Enter for two seconds",
+    )]);
+}
+
 pub fn icon(name: &str, size: i32) -> gtk4::Image {
     let i = gtk4::Image::from_icon_name(name);
     i.set_pixel_size(px(size));

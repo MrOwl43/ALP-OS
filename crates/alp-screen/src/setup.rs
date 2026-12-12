@@ -675,6 +675,7 @@ impl SetupUi {
         pw_set_box.append(&pw_set_label.root);
         pw_set_box.append(&pw_change);
         let pw_none_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        style::hold_to_confirm(&pw_none_slide);
         pw_none_slide.set_draw_value(false);
         let pw_none_go = gtk4::Button::builder()
             .label(text(t, "pw.none.ask", "Continue without a password"))
@@ -768,11 +769,7 @@ impl SetupUi {
         ));
         choices.append(&choice(
             &protect_yes,
-            &text(
-                t,
-                "protect.yes.title",
-                "Encrypt the archive",
-            ),
+            &text(t, "protect.yes.title", "Encrypt the archive"),
             &t.t("protect.yes.d"),
             None,
         ));
@@ -815,6 +812,7 @@ impl SetupUi {
             false,
         ));
         let protect_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        style::hold_to_confirm(&protect_slide);
         protect_slide.set_draw_value(false);
         protect_form.append(&protect_slide);
         // Keeping the files open: calm and factual, a choice the owner
