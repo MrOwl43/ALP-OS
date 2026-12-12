@@ -791,6 +791,16 @@ impl StartUi {
                 format!("{} {}", t.t("hw.net.wifi"), t.t("hw.net.wifi.sub")),
             ),
             Net::Waiting => ("network-wired-symbolic", t.t("net.waiting_address")),
+            // Owner 2026-12-12: a Wi-Fi card with a working driver is good
+            // news even before a network is chosen.
+            Net::None { wifi_present: true } => (
+                "network-wireless-symbolic",
+                text(
+                    t,
+                    "hw.net.wifiready",
+                    "Wi-Fi works. Choose your network on the next page.",
+                ),
+            ),
             Net::None { .. } => ("network-offline-symbolic", t.t("hw.net.none")),
         };
         self.net_row.set_subtitle(&glib::markup_escape_text(&value));
@@ -799,11 +809,16 @@ impl StartUi {
         // No network: the line under "This computer is ready" says a cable
         // lets ALP-OS install Wi-Fi drivers (older MacBooks) and more
         // (owner 2026-12-12); one line, so page one still fits 1366 x 768.
+        // Only when no Wi-Fi card works, or a known card misses its driver.
+        let driver_missing = w["network"]["drivers"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|d| d["installed"] == false));
+        let cable_note = match start::net(&w) {
+            Net::None { wifi_present } => !wifi_present || driver_missing,
+            _ => false,
+        };
         self.ready
-            .set_subtitle(&glib::markup_escape_text(&if matches!(
-                start::net(&w),
-                Net::None { .. }
-            ) {
+            .set_subtitle(&glib::markup_escape_text(&if cable_note {
                 text(
                     t,
                     "welcome.cable.d",

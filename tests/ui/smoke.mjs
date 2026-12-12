@@ -108,10 +108,10 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   await page.waitForSelector(".words");
   await done(page, "flow-recovery-replace");
 }
-// 4. settings: all nine categories, Advanced asks for the password
+// 4. settings: every category (Family Chain is hidden until ready, owner 2026-12-12), Advanced asks for the password
 {
   const page = await open("&screen=settings");
-  for (const c of ["Phones", "Password & Recovery", "Backup Disk", "Family Chain", "Network", "Display & Input", "Power", "About"]) {
+  for (const c of ["Phones", "Password & Recovery", "Backup Disk", "Network", "Display & Input", "Power", "About"]) {
     await page.click(`.setcat:has-text('${c}')`); await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(out, "settings-" + c.replace(/\W+/g, "-").toLowerCase() + ".png") });
   }

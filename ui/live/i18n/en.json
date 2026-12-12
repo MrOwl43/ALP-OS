@@ -1341,5 +1341,6 @@
  "drivers.done": "Wi-Fi works now. Choose your network on the next page.",
  "pair.pw.title": "Phone connected",
  "pair.pw.sub": "In the ALPArchive app, type this password once. It is this phone's own password, not your ALP-OS Password.",
- "where.pool.help": "Erases everything on a disk (or two disks, to keep a copy on each) and prepares it only for ALPArchive. Use it for a disk ALPArchive cannot use as it is. Encryption is a separate choice on the next pages. Disks with Windows or macOS, and the disk ALP-OS runs from, are never erased here."
+ "where.pool.help": "Erases everything on a disk (or two disks, to keep a copy on each) and prepares it only for ALPArchive. Use it for a disk ALPArchive cannot use as it is. Encryption is a separate choice on the next pages. Disks with Windows or macOS, and the disk ALP-OS runs from, are never erased here.",
+ "hw.net.wifiready": "Wi-Fi works. Choose your network on the next page."
 }

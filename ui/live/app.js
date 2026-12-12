@@ -635,6 +635,8 @@
   function netCheck(s) {   // the row pattern: "Network", a short value, the sentence under it in grey
     if (s.net.online && s.net.kind === "wired") return { level: "ok", icon: "wired", value: t("hw.net.v.cable"), sub: t("hw.net.cable") };
     if (s.net.online) return { level: "ok", icon: "wifi", value: t("hw.net.v.wifi"), sub: t("hw.net.wifi") + " " + t("hw.net.wifi.sub") };
+    // Owner 2026-12-12: a Wi-Fi card with a working driver is good news even before a network is chosen.
+    if (s.net.wifiPresent) return { level: "ok", icon: "wifi", value: t("hw.net.v.wifi"), sub: t("hw.net.wifiready") };
     return { level: "note", icon: "wifioff", value: t("hw.net.v.none"), sub: t("hw.net.none") };
   }
   function welcome() {
@@ -663,7 +665,8 @@
         h("button", { class: "secondary zonebtn", type: "button", onclick: () => zonePicker(() => route(true)) }, zoneName(S.prefs.timeZone), iconEl("chevron"))));
       if (netRow) list.append(netRow);
       // No network: a cable lets ALP-OS install Wi-Fi drivers (older MacBooks) and more (owner 2026-12-12).
-      if (!S.net.online) list.append(h("li", { class: "cablerow" }, legendIcon("note"), iconEl("wired"),
+      // Only when no Wi-Fi card works or its driver is missing (owner 2026-12-12).
+      if (!S.net.online && (!S.net.wifiPresent || (S.net.drivers || []).some((d) => !d.installed))) list.append(h("li", { class: "cablerow" }, legendIcon("note"), iconEl("wired"),
         h("span", { class: "name" }, h("span", { class: "fine" }, t("welcome.cable.d")))));
       // A known Wi-Fi chip without its driver: Install once a network is there; setup asks no password (ADR 0042).
       const drv = (S.net.drivers || []).find((d) => !d.installed), dj = S.net.driversJob;
