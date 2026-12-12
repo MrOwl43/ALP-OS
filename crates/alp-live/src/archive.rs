@@ -816,6 +816,40 @@ pub fn probe(p: &Part) -> Result<Probe, String> {
     Ok(pr)
 }
 
+/// Names a freshly erased disk may hold at its top: the file system's
+/// own (`lost+found`, Windows' `System Volume Information`, trash
+/// folders) and our unfinished archive folder from a failed try.
+fn only_leftovers<S: AsRef<str>>(names: &[S]) -> bool {
+    names.iter().all(|n| {
+        let n = n.as_ref();
+        matches!(n, "lost+found" | "System Volume Information" | "$RECYCLE.BIN" | DIR)
+            || n.starts_with(".Trash")
+    })
+}
+
+/// Encryption only on an erased whole disk (owner decision 2026-12-12):
+/// the partition is the only one on its disk and holds nothing but what
+/// an erased disk holds ([`only_leftovers`]), with no archive in it. Read
+/// with a read-only mount; any doubt (unreadable) is "no".
+pub fn looks_erased(p: &Part, parts: &[Part]) -> bool {
+    if parts.iter().filter(|o| o.disk == p.disk).count() != 1 {
+        return false;
+    }
+    let at = format!("{PROBE_MNT}/{}", p.name);
+    if mount(p, &at, false).is_err() {
+        return false;
+    }
+    let root = Path::new(&at);
+    let names: Option<Vec<String>> = fs::read_dir(root).ok().map(|d| {
+        d.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    });
+    let empty = kind_at(root).is_none() && names.is_some_and(|n| only_leftovers(&n));
+    let _ = unmount(&at);
+    empty
+}
+
 /// The two kinds of archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -3632,6 +3666,15 @@ mod tests {
             size_bytes: 500_000_000_000,
             read_only: false,
         }
+    }
+
+    #[test]
+    fn an_erased_disk_holds_only_the_file_systems_own_folders() {
+        assert!(only_leftovers::<&str>(&[]));
+        assert!(only_leftovers(&["lost+found"]));
+        assert!(only_leftovers(&["System Volume Information", ".Trash-1000", DIR]));
+        assert!(!only_leftovers(&["lost+found", "DCIM"]));
+        assert!(!only_leftovers(&["photo.jpg"]));
     }
 
     fn free(bytes: u64) -> Probe {

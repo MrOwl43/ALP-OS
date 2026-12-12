@@ -1375,5 +1375,7 @@
  "phone.chip.ready": "The gallery is ready. Your phone can sign in now.",
  "phone.pw.later": "Shown here as soon as the gallery is ready",
  "phone.check": "Check connection",
- "hw.net.needsdriver": "This Wi-Fi chip needs a driver. Connect a network cable once, then press Install."
+ "hw.net.needsdriver": "This Wi-Fi chip needs a driver. Connect a network cable once, then press Install.",
+ "err.archive.needs_whole": "To encrypt, the disk must be erased and prepared for ALPArchive first. Choose \"Erase and prepare this disk\", or set up without encryption.",
+ "protect.yes.erase": "Encryption needs a disk that is erased and prepared for ALPArchive."
 }

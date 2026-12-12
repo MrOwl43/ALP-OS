@@ -758,7 +758,7 @@
       const no = h("input", { type: "radio", name: "enc", value: "no", checked: L.encrypt !== true });
       const opt = (inp, title, sub, tag) => h("label", { class: "choice" }, inp, h("span", { class: "main" }, h("span", { class: "t" }, title, tag ? h("span", { class: "tag" }, tag) : null), h("span", { class: "s" }, sub)));
       const f = h("form", { onsubmit: (ev) => { ev.preventDefault(); if (yes.checked) { L.encrypt = true; goNext(); } else warn(); } },
-        h("div", { class: "choices" }, opt(no, t("protect.no"), t("protect.no.sub")), opt(yes, t("protect.yes"), t("protect.yes.sub"))),
+        h("div", { class: "choices" }, opt(no, t("protect.no"), t("protect.no.sub")), opt(yes, t("protect.yes"), t("protect.yes.sub") + " " + t("protect.yes.erase"))),
         h("div", { class: "actions" }, h("button", { class: "primary", type: "submit", "data-focus": "" }, t("common.continue")),
           h("button", { class: "link", type: "button", "data-back": "", onclick: () => navigate("network") }, t("common.back"))));
       function warn() {

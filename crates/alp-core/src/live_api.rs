@@ -3417,6 +3417,15 @@ impl Live {
         if let Some(why) = archive::refusal(&p, Some(&pr)) {
             return Err(Fail::new("archive.refused", why.reason).with_code(why.code));
         }
+        // Encryption only on an erased whole disk (owner decision
+        // 2026-12-12): an encrypted archive is never made as a folder
+        // beside files that are already on a disk.
+        if !index::plain() && !archive::looks_erased(&p, &archive::partitions()) {
+            return Err(Fail::new(
+                "archive.needs_whole",
+                "To encrypt, the disk must be erased and prepared for ALPArchive first. Choose \"Erase and prepare this disk\", or set up without encryption.",
+            ));
+        }
         if pw.is_some() && index::plain() {
             return Err(Fail::new(
                 "archive.serious_plain",
