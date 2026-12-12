@@ -1326,5 +1326,15 @@
  "set.immichapp": "Allow the Immich app",
  "set.immichapp.d": "Back up with the Immich phone app directly, while the ALPArchive app is not out yet.",
  "set.immichapp.help": "With this on, a phone that knows the address and a phone password can back up without being approved on this screen, and the connection is less protected on your home network. Turn it off once every phone uses the ALPArchive app.",
- "welcome.cable.d": "Wi-Fi not working? Connect a network cable: ALP-OS can then install Wi-Fi drivers and more."
+ "welcome.cable.d": "Wi-Fi not working? Connect a network cable: ALP-OS can then install Wi-Fi drivers and more.",
+ "drivers.title": "Drivers",
+ "drivers.installed": "Installed",
+ "drivers.missing": "No driver yet",
+ "drivers.install": "Install",
+ "drivers.remove": "Remove",
+ "drivers.pw": "Change a driver",
+ "drivers.danger.title": "Install this driver?",
+ "drivers.danger.lead": "A driver runs with full access to this computer. ALP-OS downloads it from the maker's address and checks it before it goes in.",
+ "drivers.danger.keep": "Your photos and settings. Remove brings the computer back to how it was.",
+ "drivers.danger.slide": "Slide to install"
 }

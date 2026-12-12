@@ -2165,6 +2165,22 @@
                 i.checked = false;
                 if (await confirmPassword("confirm.strictoff")) strictOffDanger();
               }))) : null,
+            // Drivers (ADR 0042): known Wi-Fi chips whose driver files the computer downloads itself.
+            S.net.drivers.length ? h("h2", {}, t("drivers.title")) : null,
+            S.net.drivers.length ? group(...S.net.drivers.map((d) => {
+              const job = S.net.driversJob, busy = job && job.state === "running";
+              const sub = busy ? job.message : d.installed ? t("drivers.installed") : job && job.state === "failed" ? job.message : t("drivers.missing") + " · " + d.limits;
+              const act = async () => {
+                const pw = await confirmPassword("drivers.pw"); if (!pw) return;
+                if (d.installed) { try { await alp.driverRemove(d.pci_id, pw); await refresh(); route(true); } catch (e) { fail(e); } return; }
+                dangerScreen({ title: t("drivers.danger.title"), lead: t("drivers.danger.lead"), lose: [], keep: [t("drivers.danger.keep")],
+                  slide: t("drivers.danger.slide"), onCancel: () => openSettings("advanced"),
+                  onConfirm: async () => { await alp.driverInstall(d.pci_id, pw); await refresh(); openSettings("advanced"); } });
+              };
+              const b = btn(t(d.installed ? "drivers.remove" : "drivers.install"), act, d.installed ? "link" : undefined);
+              if (busy) b.disabled = true;
+              return row("Wi-Fi · " + d.name, sub, b);
+            })) : null,
             group(row(t("admin.reset"), t("admin.reset.d"), btn(t("admin.reset.btn"), startOver, "secondary btn-danger-s")))];
         },
       };

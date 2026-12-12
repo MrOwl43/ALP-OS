@@ -53,7 +53,7 @@
       update: w.update || null,   // feature update (ADR 0026): { supported, current, checked, newer: { version, state }, error, job }
       hw: { canRun: hw.verdict !== "fail", verdict: hw.verdict, machine: hw.machine, reportSaved: !!hw.report_file, pending: !!hw.pending, checks: hw.checks || [], specs: hw.specs || null },
       net: { online: !!nw.online, address: nw.address, wifiPresent: !!nw.wifi_present, wpa3Off: !!nw.wpa3_off, kind: wired ? "wired" : wifi ? "wifi" : null,
-        ssid: wifi && wifi.ssid, signal: wifi && wifi.signal, waiting: ports.some((p) => p.state === "waiting"), job: nw.job, addresses: addrs },
+        ssid: wifi && wifi.ssid, signal: wifi && wifi.signal, waiting: ports.some((p) => p.state === "waiting"), job: nw.job, addresses: addrs, drivers: nw.drivers || [], driversJob: nw.drivers_job || null },
       lock: { state: (w.lock || {}).state, wait: (w.lock || {}).retry_after_seconds || 0, tpm: (w.lock || {}).tpm || "none", protection: (w.lock || {}).protection || null },
       console: { state: (w.console || {}).state || "open", idle: (w.console || {}).idle_lock_seconds || 300, hidden: Array.isArray((w.console || {}).hidden) ? w.console.hidden : [] },
       index: { size: (w.index || {}).size_bytes || 0, free: (w.index || {}).free_bytes || 0, space: (w.index || {}).space || "ok" },
@@ -88,6 +88,9 @@
     state: async () => normalize(await raw("GET", "live/state")),
     wifiNetworks: async () => (await raw("GET", "live/wifi/networks")).networks,
     wifiConnect: (ssid, password) => raw("POST", "live/wifi/connect", { ssid, password }),
+    // Wi-Fi firmware installed on the computer (ADR 0042).
+    driverInstall: (pci_id, password) => raw("POST", "live/drivers/install", { pci_id, password }),
+    driverRemove: (pci_id, password) => raw("POST", "live/drivers/remove", { pci_id, password }),
     disks: async () => (await raw("GET", "live/disks")).disks,   // NOT in the real API yet: see docs/plans/live-ux.md
     candidates: async () => (await raw("GET", "live/archive/candidates")).candidates,
     // Storage v2 (ADR 0014): no size; the archive grows into the disk.

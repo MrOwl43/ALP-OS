@@ -57,6 +57,11 @@ pub struct AdvancedUi {
     pub page: adw::PreferencesPage,
     files_row: adw::ActionRow,
     term_row: adw::ActionRow,
+    /// Settings > Advanced > Drivers and its rows, rebuilt when the state's
+    /// list changes.
+    drivers: adw::PreferencesGroup,
+    driver_rows: RefCell<Vec<adw::ActionRow>>,
+    drivers_seen: RefCell<String>,
     /// "Allow the Immich app": on while the phone connection is not strict.
     immich_app: adw::SwitchRow,
     /// The switch is being set from the state, not by the person.
@@ -173,6 +178,14 @@ impl AdvancedUi {
         phones_group.add(&immich_app);
         page.add(&phones_group);
 
+        // Drivers (ADR 0042): known Wi-Fi chips whose driver files the
+        // computer downloads itself. Rows come from the state.
+        let drivers = adw::PreferencesGroup::builder()
+            .title(text(&ctx.texts, "drivers.title", "Drivers"))
+            .visible(false)
+            .build();
+        page.add(&drivers);
+
         let danger_group = adw::PreferencesGroup::new();
         let reset_row = row(
             &ctx.t("admin.reset"),
@@ -196,6 +209,9 @@ impl AdvancedUi {
             files_row,
             term_row,
             immich_app: immich_app.clone(),
+            drivers,
+            driver_rows: RefCell::new(Vec::new()),
+            drivers_seen: RefCell::new(String::new()),
             quiet: Cell::new(false),
             until: Cell::new(None),
             protected: Cell::new(true),
@@ -303,6 +319,7 @@ impl AdvancedUi {
         if open {
             self.set_immich_app(!alp_screen::set::Phones::from_state(w).strict);
         }
+        self.draw_drivers(w);
         self.disks.update(w);
         self.files.update(w);
         let run = self.reset.borrow().clone();
@@ -310,6 +327,131 @@ impl AdvancedUi {
             self.follow_reset(&r, w);
         }
         self.follow_terminal(w);
+    }
+
+    // -------------------------------------------------------------- drivers
+
+    fn draw_drivers(self: &Rc<Self>, w: &Value) {
+        let list = w["network"]["drivers"].clone();
+        let job = &w["network"]["drivers_job"];
+        let key = format!("{list}{}{}", job["state"], job["message"]);
+        if *self.drivers_seen.borrow() == key {
+            return;
+        }
+        *self.drivers_seen.borrow_mut() = key;
+        for r in self.driver_rows.borrow_mut().drain(..) {
+            self.drivers.remove(&r);
+        }
+        let items = list.as_array().cloned().unwrap_or_default();
+        self.drivers.set_visible(!items.is_empty());
+        let running = job["state"].as_str() == Some("running");
+        for d in items {
+            let (Some(id), Some(name)) = (d["pci_id"].as_str(), d["name"].as_str()) else {
+                continue;
+            };
+            let installed = d["installed"].as_bool().unwrap_or(false);
+            let r = crate::icon_row(
+                &format!("Wi-Fi · {name}"),
+                "network-wireless-symbolic",
+                Tone::Blue,
+            );
+            let sub = if running {
+                job["message"].as_str().unwrap_or_default().to_string()
+            } else if installed {
+                text(&self.ctx.texts, "drivers.installed", "Installed")
+            } else if job["state"].as_str() == Some("failed") {
+                job["message"].as_str().unwrap_or_default().to_string()
+            } else {
+                format!(
+                    "{} · {}",
+                    text(&self.ctx.texts, "drivers.missing", "No driver yet"),
+                    d["limits"].as_str().unwrap_or_default()
+                )
+            };
+            r.set_subtitle(&esc(&sub));
+            let b = if installed {
+                style::button(
+                    "edit-delete-symbolic",
+                    &text(&self.ctx.texts, "drivers.remove", "Remove"),
+                    &["flat"],
+                )
+            } else {
+                style::button(
+                    "folder-download-symbolic",
+                    &text(&self.ctx.texts, "drivers.install", "Install"),
+                    &["suggested-action"],
+                )
+            };
+            b.set_valign(gtk4::Align::Center);
+            b.set_sensitive(!running);
+            let (m, id) = (self.clone(), id.to_string());
+            b.connect_clicked(move |b| {
+                let (m2, id2) = (m.clone(), id.clone());
+                dialogs::ask_password(&m.ctx, b, "drivers.pw", move |pw| {
+                    if installed {
+                        let c = m2.ctx.clone();
+                        m2.ctx.post(
+                            "live/drivers/remove",
+                            json!({"pci_id": id2, "password": pw.as_str()}),
+                            move |r| match r {
+                                Ok(_) => c.refresh(),
+                                Err(e) => c.fail(&e),
+                            },
+                        );
+                    } else {
+                        m2.driver_danger(&id2, pw);
+                    }
+                });
+            });
+            r.add_suffix(&b);
+            self.drivers.add(&r);
+            self.driver_rows.borrow_mut().push(r);
+        }
+    }
+
+    /// The warning before a driver goes in (diagram wifi-drivers, 3).
+    fn driver_danger(&self, id: &str, pw: Zeroizing<String>) {
+        let ctx = &self.ctx;
+        let t = &ctx.texts;
+        let (c1, c2, id) = (ctx.clone(), ctx.clone(), id.to_string());
+        let pw = Rc::new(pw);
+        dialogs::danger(
+            ctx,
+            Danger {
+                step: None,
+                title: text(t, "drivers.danger.title", "Install this driver?"),
+                lead: text(
+                    t,
+                    "drivers.danger.lead",
+                    "A driver runs with full access to this computer. ALP-OS downloads it from the maker's address and checks it before it goes in.",
+                ),
+                lose: vec![],
+                keep: vec![text(
+                    t,
+                    "drivers.danger.keep",
+                    "Your photos and settings. Remove brings the computer back to how it was.",
+                )],
+                warn: None,
+                confirm: Confirm::Slide(text(t, "drivers.danger.slide", "Slide to install")),
+                working: None,
+                on_cancel: Rc::new(move || c1.back_to("advanced")),
+                on_confirm: Rc::new(move |h| {
+                    let c = c2.clone();
+                    c2.post(
+                        "live/drivers/install",
+                        json!({"pci_id": id, "password": pw.as_str()}),
+                        move |r| match r {
+                            Ok(_) => {
+                                c.refresh();
+                                c.back_to("advanced");
+                            }
+                            Err(e) => h.fail(&e),
+                        },
+                    );
+                }),
+                extra: None,
+            },
+        );
     }
 
     // ----------------------------------------------------- Immich app switch
