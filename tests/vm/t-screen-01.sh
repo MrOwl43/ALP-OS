@@ -134,6 +134,8 @@ probe="/bin/sleep 30
 -/usr/bin/sh -c 'echo $first | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'journalctl -b -u alp-screen.service -o cat --no-pager | tail -15 | sed s/^/SCREEN-LOG=/'
 -/usr/bin/sh -c 'journalctl -b _UID=988 -o cat --no-pager | tail -25 | sed s/^/SCREEN-USER-LOG=/'
+-/usr/bin/sh -c 'journalctl -b -u alp-screen.service -o cat --no-pager | grep -i -e exited -e Failed -e dumped -e signal | head -5 | sed s/^/SCREEN-EXIT=/'
+-/usr/bin/sh -c 'journalctl -b _UID=988 -o cat --no-pager | grep -i -e panick -e abort -e critical -e segfault -e error | head -15 | sed s/^/SCREEN-ERR=/'
 -/usr/bin/sh -c 'ps -eo pid,user,args | grep -E \"cage|alp-screen\" | grep -v grep | sed s/^/SCREEN-PS=/'
 -/usr/bin/sh -c '{ ls -l /dev/dri; dmesg | grep -iE \"drm|bochs|fb0\" | tail -8; } | sed s/^/SCREEN-DRM=/'"
 
