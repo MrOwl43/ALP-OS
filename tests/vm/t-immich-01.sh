@@ -289,7 +289,9 @@ del=\$(code -b /run/pa-jar -X DELETE \$G/api/assets)
 out=\$(code -b /run/pa-jar -X POST \$G/api/auth/logout)
 c -X POST \$A/console/lock -d '{}' >/dev/null
 locked=\$(code -b /run/pa-jar \$G/api/users/me)
-say "GAL gu=\$gu page=\$page css=\$css cssf=\$cssf me=\$me leak=\$leak anon=\$anon gate=\$gate del=\$del out=\$out locked=\$locked end"
+# What alpd said about the family account (shown when the check fails).
+fam=\$(journalctl -b -u alpd -o cat 2>/dev/null | grep -i 'family account\|phones now sign' | tail -3 | tr '\n' '|')
+say "GAL gu=\$gu page=\$page css=\$css cssf=\$cssf me=\$me leak=\$leak anon=\$anon gate=\$gate del=\$del out=\$out locked=\$locked end fam=\$fam"
 AGENT
 agent_b64=$(base64 -w0 <<<"$agent")
 

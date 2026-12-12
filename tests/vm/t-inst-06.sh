@@ -13,7 +13,8 @@
 #    install/prepare again resumes (the index made before is opened, the
 #    LUKS mappings the killed run left are closed first), the words are
 #    shown and typed back, finish closes everything.
-# 2. First start of the installed disk with the same TPM: nothing is asked,
+# 2. First start of the installed disk with the same TPM: the TPM is not used
+#    (ADR 0038), the ALP-OS Password opens it,
 #    the archive opens, the seed is gone and the record says encrypted.
 # Test data stays under 1 GB (owner rule until the beta).
 #
@@ -63,7 +64,11 @@ if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the outp
 # Part 2: first start of the installed disk.
 export ALP_OVERLAY="$work/installed.qcow2" ALP_OVERLAY_SIZE=40G ALP_TPM=1 ALP_TPM_STATE="$work/tpm"
 with_data="-drive if=none,id=dat,format=raw,file=$data -device virtio-blk-pci,drive=dat,serial=ALPDATA02"
-probe2='-/bin/bash -c "for i in $(seq 150); do mountpoint -q /var/lib/alp-pool/files && break; sleep 2; done; mountpoint -q /var/lib/alp-pool/files && echo POOL-OPEN=yes || echo POOL-OPEN=no"
+# No TPM auto-unlock (ADR 0038): the ALP-OS Password opens the archive.
+unlock='-/bin/bash -c "for i in $(seq 90); do [ -S /run/alp/api/console.sock ] && break; sleep 2; done; sleep 5"'"
+$(QA_HTTP_TIMEOUT=120 qa_http_probe UNLOCK POST /api/v1/live/unlock http://127.0.0.1:8411 "{\"password\":\"$pw\"}")"
+probe2="$unlock
+"'-/bin/bash -c "for i in $(seq 150); do mountpoint -q /var/lib/alp-pool/files && break; sleep 2; done; mountpoint -q /var/lib/alp-pool/files && echo POOL-OPEN=yes || echo POOL-OPEN=no"
 -/bin/bash -c "mountpoint -q /var/lib/alp-index && echo INDEX=open || echo INDEX=closed"
 -/bin/bash -c "journalctl -b -u alp-live-index.service -u alp-live-archive.service -o cat --no-pager | tail -15 | sed s/^/DIAG-LOG=/"
 -/bin/bash -c "test -e /var/lib/alp/firstboot-seed.toml && echo SEED=yes || echo SEED=no"
@@ -73,8 +78,8 @@ out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-06 (first start failed)" >&2; exit 1; }
-expect "the TPM sealed from the stick opens the index" '^INDEX=open' "$out"
-expect "the archive opened without a question" '^POOL-OPEN=yes' "$out"
+expect "the password opens the index" '^INDEX=open' "$out"
+expect "the archive opened after the password" '^POOL-OPEN=yes' "$out"
 expect "seed removed" '^SEED=no' "$out"
 # An encrypted record leaves "encrypted" out (or says true); never false.
 if grep -q '^RECORD-ENCRYPTED = false' <<<"$out"; then echo "FAIL: the record says not encrypted" >&2; fail=1; else echo "ok:   the record does not say unencrypted"; fi

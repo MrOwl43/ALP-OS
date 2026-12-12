@@ -13,11 +13,11 @@
 #    password (encrypted index, TPM slot sealed from the stick, LUKS2 pool),
 #    the 15 words (one wrong check refused, then confirmed), install/finish.
 # 2. The installed disk starts (stick out, no network) with both data disks
-#    and the same TPM: the index opens with the TPM sealed from the stick,
-#    no password typed; passes when the pool is RAID1 for data and metadata,
+#    and the same TPM: the TPM is not used (ADR 0038), the ALP-OS Password
+#    sent to live/unlock opens the index; passes when the pool is RAID1 for data and metadata,
 #    the seed is gone, the record is written, and a 200 MB test file lands
 #    in the archive.
-# 3. Restart: the index opens with the TPM, the pool opens by itself, the
+# 3. Restart: the password opens the index and the pool, the
 #    file is intact; the recovery code is replaced through the API.
 # 4. Restart without the second data disk: read-only (degraded),
 #    the file is still readable.
@@ -97,12 +97,18 @@ show='-/bin/bash -c "btrfs filesystem df /run/alp/pool | sed s/^/DF=/"
 -/bin/bash -c "grep -q ALPDATA03 /var/lib/alp/pool.toml && echo RECORD-NAMES=yes || echo RECORD-NAMES=no"
 -/bin/bash -c "findmnt -no SOURCE /var/lib/alp-index/immich | grep -q @immich && echo IMMICH-ON-POOL=yes || echo IMMICH-ON-POOL=no"'
 
-# Part 2: first start of the installed disk: nothing is asked; the TPM
-# slot sealed from the stick opens the index.
+# No TPM auto-unlock (ADR 0038): every start of the encrypted archive
+# asks for the ALP-OS Password; the screen sends it to live/unlock.
+unlock='-/bin/bash -c "for i in $(seq 90); do [ -S /run/alp/api/console.sock ] && break; sleep 2; done; sleep 5"'"
+$(QA_HTTP_TIMEOUT=120 post UNLOCK /api/v1/live/unlock "{\"password\":\"$pw\"}")"
+
+# Part 2: first start of the installed disk: the password is asked (a TPM
+# is present but not used) and opens the index.
 diag='-/bin/bash -c "for u in alp-live-index alp-live-archive alp-immich; do echo DIAG-UNIT $u $(systemctl is-active $u.service); done"
 -/bin/bash -c "journalctl -b -u alp-live-index.service -u alp-live-archive.service -o cat --no-pager | tail -15 | sed s/^/DIAG-LOG=/"
 -/bin/bash -c "cat /run/alp/archive-open-error 2>/dev/null | sed s/^/DIAG-OPEN-ERROR=/; mountpoint -q /var/lib/alp-index && echo DIAG-INDEX=open || echo DIAG-INDEX=closed"'
-probe2="$wait_open
+probe2="$unlock
+$wait_open
 $diag
 $show
 -/bin/bash -c \"head -c 200M /dev/urandom > /var/lib/alp-pool/files/t.bin && sync && sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""
@@ -110,7 +116,8 @@ out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe2" ALP
     "$here/run-vm.sh" "$target" 900) || status=$?
 echo "$out"
 (( status == 0 )) || { echo "FAIL: T-INST-02 (first start failed)" >&2; exit 1; }
-expect "the TPM sealed from the stick opens the index" '^DIAG-INDEX=open' "$out"
+expect "the password unlocks the installed system" '^UNLOCK-BEGIN' "$out"
+expect "the password opens the index" '^DIAG-INDEX=open' "$out"
 expect "pool opened" '^POOL-OPEN=yes' "$out"
 expect "data is RAID1" '^DF=Data, RAID1' "$out"
 expect "metadata is RAID1" '^DF=Metadata, RAID1' "$out"
@@ -122,8 +129,9 @@ sum=$(sed -n 's/^SUM=\([0-9a-f]\{64\}\).*/\1/p' <<<"$out" | head -1)
 if [[ -n $sum ]]; then echo "ok:   test file written"; else echo "FAIL: test file written" >&2; fail=1; fi
 (( fail == 0 )) || { echo "FAIL: T-INST-02" >&2; exit 1; }
 
-# Part 3: restart; the TPM opens the index, the pool opens by itself.
-probe3="$wait_open
+# Part 3: restart; the password opens the index, the pool follows.
+probe3="$unlock
+$wait_open
 $diag
 $show
 -/bin/bash -c \"sha256sum /var/lib/alp-pool/files/t.bin | sed s/^/SUM=/\""

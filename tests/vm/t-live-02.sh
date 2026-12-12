@@ -14,8 +14,8 @@
 #   T09: two setup steps are marked skipped (an unknown name is refused);
 #   boot 2 still lists them.
 # Boot 2 (same stick, overlay kept):
-#   case "tpm" (swtpm, state kept across boots): the archive reopens without
-#     the password;
+#   case "tpm" (swtpm, state kept across boots): the chip is not used (ADR
+#     0038), the password is asked and opens the archive;
 #   case "password" (no TPM): the state says the password is needed; wrong
 #     passwords are refused (403) and back off (429); POST unlock opens it.
 # Boot 3 (case "password" only, needs the recovery key from boot 1): a fresh
@@ -168,9 +168,13 @@ grep -q -E '"lock": ?\{' <<<"$(block "$out1" STATE1)" || qa_skip "T-LIVE-02: liv
 
 local probe2
 if [[ $mode == tpm ]]; then
+# ADR 0038: a chip is present but never opens the archive; the
+# ALP-OS Password does.
 probe2="$(sl 40)
 $(get STATE3 /api/v1/live/state)
--/usr/bin/sh -c \"echo TPMDIAG-BEGIN; journalctl -b -u alpd --no-pager | grep -i 'security chip'; ls -l /dev/tpmrm0; echo TPMDIAG-END\"
+$(QA_HTTP_TIMEOUT=90 post UNLOCK /api/v1/live/unlock "$(pwjson "$pw")")
+$(sl 40)
+$(get STATE4 /api/v1/live/state)
 $readfile"
 else
 probe2="$(get STATE3 /api/v1/live/state)
@@ -252,9 +256,10 @@ expect_archive_open "archive open after create" "$(block "$out1" STATE2)"
 expect "internal disk is read-only" "$out1" '^1\s*$'
 expect "write to the internal disk is refused" "$out1" 'Operation not permitted|Read-only'
 if [[ $mode == tpm ]]; then
-expect "TPM: state says the chip is used" "$(block "$out2" STATE3)" '"tpm": ?"on"'
-expect "TPM: lock open after restart (no password asked)" "$(block "$out2" STATE3)" '"lock": ?\{[^}]*"state": ?"open"'
-expect_archive_open "TPM: archive open after restart without a password" "$(block "$out2" STATE3)"
+expect "TPM present: the chip is not used (ADR 0038)" "$(block "$out2" STATE3)" '"tpm": ?"none"'
+expect "TPM present: password needed after restart" "$(block "$out2" STATE3)" '"lock": ?\{[^}]*"state": ?"locked"'
+expect "TPM present: the password unlocks" "$(block "$out2" UNLOCK)" '^HTTP/1\.[01] 200'
+expect_archive_open "TPM present: archive open after unlock" "$(block "$out2" STATE4)"
 else
 expect "no TPM: password needed after restart" "$(block "$out2" STATE3)" '"lock": ?\{[^}]*"state": ?"locked"'
 for n in 1 2 3 4 5; do expect "wrong password $n refused (403)" "$(block "$out2" BAD$n)" '^HTTP/1\.[01] 403'; done
