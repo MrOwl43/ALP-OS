@@ -25,6 +25,24 @@ local program can set. The access control must be something a local program cann
   (`image/mkosi.profiles/live/extra/.../alpd.service.d/console-tcp.conf`) sets it to `127.0.0.1:8411`.
 - Port 8411 stays in the firewall's local-only list (harmless; the Live line uses it).
 
+## Who can reach what
+
+```text
+                       /run/alp/api/ (0711, root)
+                      +----------------------------------------------+
+  alp-screen -------->| console.sock  0660 alp-kiosk   full API + UI |
+  (user alp-kiosk,    |                                              |
+   root tools)        |                                    alpd      |
+                      |                                              |
+  nginx ------------->| phone.sock    0660 www-data    3 routes only |
+  (user www-data)     |   pair/v1/request, pair/v1/status,           |
+                      |   gallery/gate  (anything else: 404)         |
+                      +----------------------------------------------+
+
+  Terminal (alp-term) and the photo service's users: no permission on
+  either socket, so they cannot connect.
+```
+
 ## Consequences
 
 - The Terminal user and the photo service's users cannot connect to either socket (tested in T-TERM-01).
