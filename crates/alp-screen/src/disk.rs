@@ -69,15 +69,23 @@ impl DiskUi {
         space_group.add(&col);
         page.add(&space_group);
 
-        let enc_row = crate::icon_row(&ctx.t("enc.row"), "system-lock-screen-symbolic", Tone::Teal);
-        enc_row.set_subtitle(&ctx.t("set.enc.d"));
-        let enc_btn = style::button("go-next-symbolic", &ctx.t("enc.row.go"), &[]);
-        enc_btn.set_valign(gtk4::Align::Center);
-        enc_row.add_suffix(&enc_btn);
+        // An open archive cannot be encrypted in place for now (owner,
+        // 2026-12-12): an honest line, no button (UX gate 0.2.89 pass 7).
+        // A later version copies it to a new encrypted disk.
+        let enc_row = crate::icon_row(
+            &crate::setup::text(&ctx.texts, "enc.later.title", "Not encrypted"),
+            "channel-insecure-symbolic",
+            Tone::Grey,
+        );
+        enc_row.set_subtitle(&crate::setup::text(
+            &ctx.texts,
+            "enc.later.d",
+            "Encrypting an archive that already has photos comes in a later version.",
+        ));
         let enc_group = adw::PreferencesGroup::new();
         enc_group.add(&enc_row);
         page.add(&enc_group);
-        enc_btn.connect_clicked(move |_| account.start_encrypt());
+        let _ = &account;
 
         // The disk's own actions (UX review 0.2.86, P1 daily 3): alpd's
         // `disks/check` and `disks/eject`, on the Disks page.

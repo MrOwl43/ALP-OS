@@ -517,6 +517,9 @@ impl AccountUi {
     // ------------------------------------------------ encrypt later
 
     /// "Encrypt later": three screens (what happens, the password, a slide).
+    // Not offered for now (owner 2026-12-12: an open archive is not
+    // encrypted in place); kept for the later copy-to-a-new-disk flow.
+    #[allow(dead_code)]
     pub fn start_encrypt(self: &Rc<Self>) {
         self.encrypt_step1();
     }

@@ -1834,7 +1834,9 @@ impl HomeTiles {
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(style::px(14))
             .halign(gtk4::Align::Center)
-            .css_classes(["glass"])
+            // One white card like the reminders (UX gate 0.2.89 pass 7:
+            // the translucent pill was hard to read).
+            .css_classes(["reminders", "open-banner"])
             .visible(false)
             .build();
         let lock_icon = gtk4::Image::from_icon_name("channel-insecure-symbolic");
@@ -1844,7 +1846,16 @@ impl HomeTiles {
             .spacing(style::px(2))
             .build();
         let b_title = style::text(&texts.t("home.unlocked.title"), &["heading"], false);
-        let b_text = style::text(&texts.t("home.open.d"), &["dim-label"], false);
+        // One sentence; the good and the bad behind "?".
+        let b_text = style::text(
+            &crate::setup::text(
+                texts,
+                "home.open.short",
+                "Anyone who takes the disk can read the photos.",
+            ),
+            &["dim-label"],
+            false,
+        );
         for l in [&b_title, &b_text] {
             l.set_xalign(0.0);
             l.set_wrap(true);
@@ -1854,6 +1865,10 @@ impl HomeTiles {
         words.append(&b_text);
         banner.append(&lock_icon);
         banner.append(&words);
+        let more = texts.t("home.open.d");
+        let help = style::Help::new(&more, &more);
+        help.button.set_valign(gtk4::Align::Center);
+        banner.append(&help.button);
         HomeTiles {
             grid,
             banner,

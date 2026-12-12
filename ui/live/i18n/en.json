@@ -1270,7 +1270,7 @@
  "set.power.off.title": "Turn the computer off",
  "home.kept.here": "This computer",
  "home.kept.note.none": "Not encrypted",
- "home.kept.note.console": "Not encrypted, password for the screen only",
+ "home.kept.note.console": "Not encrypted",
  "msg.kind.tip": "Tip",
  "msg.kind.info": "Info",
  "msg.kind.error": "Problem",
@@ -1319,5 +1319,8 @@
  "slide.hold": "Or hold Enter for two seconds.",
  "welcome.language.only": "More languages later",
  "welcome.lead.short": "A quick check first. Nothing on this computer has been changed yet.",
- "install.reopen.open": "Open this archive"
+ "install.reopen.open": "Open this archive",
+ "enc.later.title": "Not encrypted",
+ "enc.later.d": "Encrypting an archive that already has photos comes in a later version.",
+ "home.open.short": "Anyone who takes the disk can read the photos."
 }

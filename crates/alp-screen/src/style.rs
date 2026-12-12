@@ -374,6 +374,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .msg-chip.msg-change .msg-chip-dot { background-color: #d35b0c; }
 .need-row { border-radius: 14px; padding: 10px 12px; background-color: #fff7e8; border: 1px solid rgba(179,92,0,0.25); }
 .reminders { border-radius: 18px; padding: 6px 4px; background-color: rgba(255,255,255,0.94); }
+.open-banner { padding: 12px 18px; color: #1d1d22; }
+.open-banner image { color: #b35c00; }
 
 /* The photo frame */
 .saver { background-color: #000000; }

@@ -69,7 +69,6 @@ impl TopBar {
             .visible(false)
             .build();
         let start = gtk4::Box::builder().spacing(style::px(12)).build();
-        start.append(&home);
         start.append(&title);
         start.append(&tag);
 
@@ -140,6 +139,8 @@ impl TopBar {
             clock_btn.upcast_ref(),
             errors.upcast_ref(),
             settings.upcast_ref(),
+            // Home sits left of the power button (spec R21).
+            home.upcast_ref(),
             power.upcast_ref(),
         ] {
             end.append(w);
