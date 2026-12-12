@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0041 — Recovery opens the archive with its own keys; nothing is re-keyed during recovery
 
-- **Status:** Proposed 2026-12-12 (owner direction 13:18; design for approval, no code yet).
+- **Status:** Accepted 2026-12-12 (owner, option B), on the condition that it opens no new way to dump files or keys.
 - **Related:** ADR 0011 (index), 0013 (recovery words), 0032/0034 (setup order), 0037 (secret folder), 0038 (no TPM),
   0.2.89 spec 4.1 ("existing archive found: open with password or 15 words").
 
@@ -53,6 +53,17 @@ index header carries the same password and recovery slots (same volume key).
 - **Changing keys later (Settings, after recovery finished):** add the new slot, test it, remove the old one, in that
   order, on the index and on the backup container (and pool members for the words). A cut leaves both, never neither.
 - **Secret folder (ADR 0037):** default mode is inside the restored keys; with its own password it stays unrecoverable.
+
+## Security (owner condition)
+
+- Everything in the container is encrypted by cryptsetup (LUKS2, argon2id); nothing readable is stored beside it except
+  what a LUKS header already shows. No key, password or setting is ever written in the clear.
+- Someone holding an encrypted archive disk can already try guesses against the pool's recovery slots; the container
+  adds a password slot of the same strength (argon2id, same memory cost as the index), so it adds no easier way in.
+- Unencrypted archive: the container makes the ALP-OS Password guessable offline from the archive disk, where today it
+  is only on the system disk. Photos there are readable anyway; the settings and pairings inside are what it protects.
+  The setup text keeps saying "use a password you do not use anywhere else".
+- The container is opened only by alpd during recovery or a key change, over the local socket; never served by the API.
 
 ## VERIFY before building
 
