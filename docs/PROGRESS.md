@@ -15,6 +15,12 @@ Decisions (owner, 2026-12-09 to 2026-12-12):
 - **Disk rule** (tests move to real computers): no operating system found: usable. Another operating system: erase only
   after warnings (names what is on it). Windows or macOS on the computer's own internal disk: refused in first setup;
   later only via Settings > Advanced (not built yet). ALP-OS itself and start media are never erased.
+- **No TPM** (ADR 0038): an encrypted archive always asks for the ALP-OS Password; old TPM slots are removed at the
+  next sign-in.
+- Audit fixes done: Delete everything needs the single-use last-chance token by default (screen and web console send
+  it at the final slide); the kiosk gallery origin refuses key, session, share-link and oauth routes; abuse limits count
+  an IPv6 /64 as one client. Open: local API without a password (socket and presence token), per-route policy table,
+  alpd sandbox, one password for everything (phones), identity keys of an open archive.
 - Vocabulary: ALP-OS (system), ALP-Archive (photos), "ALP-OS Password" (test `tests/vocabulary.rs`).
 - Two resets (plan in `resetplan.rs`): Reset ALP-OS Settings (yellow) and Delete everything (red). alpd checks the
   password in the same request; Delete everything also needs a single-use last-chance token (`reset/confirm`,

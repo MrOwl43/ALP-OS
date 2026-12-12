@@ -28,3 +28,16 @@ VERIFY before building: cryptsetup version in Debian trixie, loop-file resize wh
 - Delete = password + single-use confirm token (same mechanism as `reset/confirm`), then the container is overwritten and removed.
 - The gallery shows the folder only while unlocked and locks it again after sign-out or idle time.
 - Order: pure state machine first, then the daemon API behind a flag, then the screens after the flow is approved.
+
+## Added after the security audit (2026-12-12): what must hold before any code
+
+1. **Metadata must stay inside.** If the gallery shows Secret items, thumbnails, previews, search vectors, EXIF (places),
+   file names, albums and face data would sit in the open archive's database and thumbnail folders. The Secret space
+   therefore needs its own gallery storage (own library root and database) on the secret volume. Until that exists the
+   folder is a file vault, not a gallery section, and the UI must not call it "double encryption".
+2. **Lock means unmount.** Locking closes open files and stops services that hold them before it unmounts (a lazy
+   unmount leaves access). While open it is visible to root and the photo service.
+3. **Btrfs and a container file:** needs NOCOW for the file (no data checksums, no self-heal for it), fixed size or a
+   resize step, no consistent snapshot while open. Check the real limits first.
+4. **Key handling:** the passphrase travels only over the local socket (see the audit's API fix); swap and hibernation
+   are off. Creation asks the passphrase twice and test-unlocks before the first file is accepted (no recovery exists).
