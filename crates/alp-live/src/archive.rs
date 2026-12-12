@@ -3217,6 +3217,19 @@ pub fn sfdisk_plan_for(dev: &str, disk_bytes: u64, linux: bool) -> (Vec<String>,
 }
 
 /// Something of this disk is mounted (never erase it then).
+/// The disk or one of its partitions is held by another block device (an
+/// open LUKS mapping, RAID or LVM): an open pool disk shows no mount of its
+/// own, only this (a mirror's second disk included).
+pub(crate) fn disk_held(disk: &str) -> bool {
+    let base = Path::new("/sys/block").join(disk);
+    let held = |dir: &Path| fs::read_dir(dir.join("holders")).is_ok_and(|mut r| r.next().is_some());
+    held(&base)
+        || fs::read_dir(&base).is_ok_and(|r| {
+            r.flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(disk) && held(&e.path()))
+        })
+}
+
 pub(crate) fn disk_in_use(disk: &str) -> bool {
     let dev = format!("/dev/{disk}");
     fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {

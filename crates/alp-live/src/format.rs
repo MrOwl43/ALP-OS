@@ -176,7 +176,7 @@ pub fn check(disk_id: &str, shown: &[String]) -> Result<String, PrepareRefusal> 
         now.as_deref(),
         &parts,
         rec.as_deref(),
-        archive::disk_in_use(name),
+        archive::disk_in_use(name) || archive::disk_held(name),
         shown,
         crate::disks::is_system(name),
     )?;
