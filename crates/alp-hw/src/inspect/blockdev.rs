@@ -640,6 +640,41 @@ impl Contents {
     }
 }
 
+/// What first setup may do with a disk that holds an operating system
+/// (owner, 2026-12-12, tests on real computers). Not wired into the
+/// verdicts yet: today every system makes a disk unusable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OsPolicy {
+    /// No operating system found: the disk may be used.
+    Free,
+    /// An operating system was found: formatting is offered only after the
+    /// warning screens, the ALP-OS Password and the slide.
+    AfterWarnings,
+    /// Windows or macOS on the computer's own internal disk: first setup
+    /// does not format it; only Settings > Advanced > disk options may,
+    /// later.
+    BlockedInSetup,
+}
+
+/// The policy for one disk. `found` is what [`partition_systems`] saw
+/// (most specific first or any order), `internal` is true for a disk built
+/// into the computer (not USB or removable), `from_settings` is true when
+/// the request comes from Settings > Advanced instead of first setup.
+pub fn os_policy(found: &[System], internal: bool, from_settings: bool) -> OsPolicy {
+    // The ALP-OS system disk of the running system is never offered.
+    if found.is_empty() {
+        return OsPolicy::Free;
+    }
+    let desktop = found
+        .iter()
+        .any(|s| matches!(s, System::Windows | System::MacOs));
+    if desktop && internal && !from_settings {
+        OsPolicy::BlockedInSetup
+    } else {
+        OsPolicy::AfterWarnings
+    }
+}
+
 /// Why a disk cannot be used. One per disk: the first that applies, in
 /// this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -869,6 +904,17 @@ pub fn discover(lsblk_json: &str, ctx: &Context) -> Result<Vec<Assessed>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn os_policy_rules() {
+        use super::{OsPolicy::*, System::*, os_policy};
+        assert_eq!(os_policy(&[], true, false), Free);
+        assert_eq!(os_policy(&[Linux], true, false), AfterWarnings);
+        assert_eq!(os_policy(&[Windows], false, false), AfterWarnings);
+        assert_eq!(os_policy(&[Windows], true, false), BlockedInSetup);
+        assert_eq!(os_policy(&[Linux, MacOs], true, false), BlockedInSetup);
+        assert_eq!(os_policy(&[Windows], true, true), AfterWarnings);
+    }
+
     use super::*;
 
     const GB: u64 = 1_000_000_000;
