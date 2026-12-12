@@ -23,3 +23,6 @@ pub mod start;
 pub mod topbar_layout;
 pub mod updatecheck;
 pub mod webview;
+pub mod home_status;
+pub mod secretfolder;
+pub mod slide_alt;
