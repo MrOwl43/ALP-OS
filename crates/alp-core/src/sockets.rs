@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The console API's Unix sockets (ADR 0039): file permissions decide who may
+//! The console API's Unix sockets (ADR 0040): file permissions decide who may
 //! talk to alpd.
 //!
 //! - `console.sock`, mode 0660, group of the screen's user: the full API.

@@ -173,13 +173,11 @@ fn no_text_key_is_written_twice_in_the_english_texts() {
     let mut twice = BTreeSet::new();
     for line in src.lines() {
         let l = line.trim_start();
-        if let Some(rest) = l.strip_prefix('"') {
-            if let Some(end) = rest.find("\":") {
-                let k = &rest[..end];
-                if !seen.insert(k.to_string()) {
-                    twice.insert(k.to_string());
-                }
-            }
+        if let Some(rest) = l.strip_prefix('"')
+            && let Some(end) = rest.find("\":")
+            && !seen.insert(rest[..end].to_string())
+        {
+            twice.insert(rest[..end].to_string());
         }
     }
     assert!(twice.is_empty(), "keys written twice in en.json: {twice:?}");

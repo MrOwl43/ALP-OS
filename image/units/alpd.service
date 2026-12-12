@@ -22,7 +22,7 @@ RestartSec=2
 TimeoutStopSec=10s
 # Runs as root: it creates and opens the encrypted archive (cryptsetup,
 # losetup, mount) and joins Wi-Fi. It listens on two Unix sockets in
-# /run/alp/api (ADR 0039); loopback TCP only where a drop-in sets
+# /run/alp/api (ADR 0040); loopback TCP only where a drop-in sets
 # ALP_CONSOLE_TCP (the frozen Live profile).
 # No ProtectHome=/PrivateTmp=: they give alpd its own mount namespace, and
 # the index and archive it mounts must be seen by the rest of the system

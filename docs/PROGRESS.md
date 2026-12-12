@@ -4,7 +4,7 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
 ## 0.2.89 state (2026-12-12)
 
-Console API on Unix sockets (ADR 0039, branch `claude/project-thread-fd66ke`): alpd serves `/run/alp/api/console.sock`
+Console API on Unix sockets (ADR 0040): alpd serves `/run/alp/api/console.sock`
 (0660, group alp-kiosk: the screen, `alpctl` health check, tests) and `phone.sock` (0660, group www-data: nginx; only
 `pair/v1/request`, `pair/v1/status`, `gallery/gate`, else 404). nginx uses `proxy_pass http://unix:...`. TCP 8411 exists
 only with `ALP_CONSOLE_TCP` (loopback; set only by the frozen Live profile's drop-in, its Chromium kiosk needs it).
