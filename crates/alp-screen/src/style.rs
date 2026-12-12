@@ -660,10 +660,11 @@ pub fn hold_to_confirm(slide: &gtk4::Scale) {
     {
         let s = slide.clone();
         key.connect_key_released(move |_, _, _, _| {
-            if let Some(t) = started.take() {
-                if !holdkey::confirmed(t.elapsed().as_millis() as u64) {
-                    s.set_value(0.0);
-                }
+            let early = started
+                .take()
+                .is_some_and(|t| !holdkey::confirmed(t.elapsed().as_millis() as u64));
+            if early {
+                s.set_value(0.0);
             }
         });
     }
