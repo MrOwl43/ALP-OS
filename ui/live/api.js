@@ -125,6 +125,7 @@
       return r;
     },
     recoveryCommit: (words) => raw("POST", "live/recovery/commit", { words }),
+    recoverySkipCheck: () => raw("POST", "live/recovery/commit", { skip_check: true }),   // the 3-word check is optional (0.2.89)
     recoveryDiscard: () => raw("POST", "live/recovery/discard", {}),
     setupProgress: (body) => raw("POST", "live/setup/progress", body),   // T09 (feature setup_progress)
     setupFinish: () => raw("POST", "live/setup/finish", {}),   // T09 without setup_progress: a restart does not start setup again

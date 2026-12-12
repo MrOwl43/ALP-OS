@@ -1688,7 +1688,10 @@
           h("h2", {}, t("recovery.confirm.title")), h("p", { class: "fine" }, t("recovery.confirm.sub")),
           h("div", { class: "wordin three" }, pos.map((n, i) => h("div", { class: "field c-rec" }, h("label", { for: "cw" + n, class: "codelabel c-rec" }, t("recovery.confirm.n", { n })), ins[i]))), res,
           h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, t("recovery.confirm.go")),
-            h("button", { class: "link", type: "button", onclick: showWords }, t("recovery.confirm.again"))));
+            h("button", { class: "link", type: "button", onclick: showWords }, t("recovery.confirm.again")),
+            h("button", { class: "link later", type: "button", onclick: async () => {   // the check is optional (UX strategy 0.2.89)
+              res.replaceChildren(waitLine(t("recovery.confirming"), "wait.generic.slow", 30));
+              try { await alp.recoverySkipCheck(); committed = true; await refresh(); finish(); } catch (e) { confirmWords(e); } } }, t("recovery.confirm.skip"))));
         body.replaceChildren(f); ins[0].focus();
       }
       function finish() {

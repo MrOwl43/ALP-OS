@@ -1323,7 +1323,15 @@ pub mod pairing {
             line(true, "conn.addr", &addrs.join(", "))
         }];
         let web = c["nginx_active"].as_bool().unwrap_or(false);
-        out.push(line(web, if web { "conn.server" } else { "conn.server.off" }, ""));
+        out.push(line(
+            web,
+            if web {
+                "conn.server"
+            } else {
+                "conn.server.off"
+            },
+            "",
+        ));
         for x in c["served"].as_array().into_iter().flatten() {
             let a = x["address"].as_str().unwrap_or_default();
             let key = match (x["ok"].as_bool(), x["answers"].as_bool()) {
@@ -1489,7 +1497,9 @@ mod tests {
             ("warn", "phone.gallery_starting")
         );
         assert_eq!(
-            chip(&json!({"ready": false, "immich": {"state": "ready", "reason": "Getting the phone password ready."}})),
+            chip(
+                &json!({"ready": false, "immich": {"state": "ready", "reason": "Getting the phone password ready."}})
+            ),
             ("warn", "")
         );
         assert_eq!(
@@ -1497,7 +1507,9 @@ mod tests {
             ("bad", "phone.gallery_failed")
         );
         assert_eq!(
-            chip(&json!({"ready": false, "immich": {"state": "off", "reason": "Set up the archive first."}})),
+            chip(
+                &json!({"ready": false, "immich": {"state": "off", "reason": "Set up the archive first."}})
+            ),
             ("bad", "")
         );
     }
@@ -1514,7 +1526,11 @@ mod tests {
         let keys: Vec<_> = l.iter().map(|x| (x.ok, x.key)).collect();
         assert_eq!(
             keys,
-            [(true, "conn.addr"), (true, "conn.server"), (false, "conn.cert.silent")]
+            [
+                (true, "conn.addr"),
+                (true, "conn.server"),
+                (false, "conn.cert.silent")
+            ]
         );
         assert_eq!(l[0].arg, "192.168.1.5");
         let l = connection_lines(&json!({}));

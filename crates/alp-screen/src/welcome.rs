@@ -802,10 +802,9 @@ impl StartUi {
                 ),
             ),
             // A known chip without its driver says so (UX strategy 0.2.89).
-            Net::None { .. } if driver_missing(&w) => (
-                "network-offline-symbolic",
-                t.t("hw.net.needsdriver"),
-            ),
+            Net::None { .. } if driver_missing(&w) => {
+                ("network-offline-symbolic", t.t("hw.net.needsdriver"))
+            }
             Net::None { .. } => ("network-offline-symbolic", t.t("hw.net.none")),
         };
         self.net_row.set_subtitle(&glib::markup_escape_text(&value));
