@@ -769,7 +769,8 @@ pub mod setup {
         /// `password/setup` is out, or it was accepted and the disk answer
         /// is still being applied.
         pub saving: bool,
-        /// The disk question is part of this setup (running from the stick).
+        /// The disk question is part of this setup (running from the
+        /// stick, installing, or an installed system choosing its disks).
         pub place: bool,
         /// The disk question was answered (a disk, the whole disk, or Later).
         pub chosen: bool,
@@ -777,13 +778,15 @@ pub mod setup {
         pub encrypt: bool,
     }
 
+    /// Setup order (0.2.89 spec 4.1, owner 2026-12-12): where the archive
+    /// goes first, then the ALP-OS Password, then encrypt or keep open.
     pub fn password_page(a: PwAnswers) -> PwPage {
         if a.saving {
             PwPage::Saving
-        } else if !a.held {
-            PwPage::Password
         } else if a.place && !a.chosen {
             PwPage::Where
+        } else if !a.held {
+            PwPage::Password
         } else {
             // All answered but not sent cannot happen (the last answer
             // sends it); the question again is the safe page.
@@ -1898,10 +1901,10 @@ mod tests {
             "archive": {"encrypted": false}})));
     }
 
-    /// Laptop report 0.2.88 (stick, first start): password, disk step,
-    /// "Later", encrypt. The password is asked once, the answers survive
-    /// every state read while it is saved, and nothing moves on by itself
-    /// before it is saved.
+    /// Laptop report 0.2.88 (stick, first start), in the 0.2.89 order:
+    /// disk step ("Later"), password, encrypt. The password is asked once,
+    /// the answers survive every state read while it is saved, and nothing
+    /// moves on by itself before it is saved.
     #[test]
     fn the_password_is_asked_once_and_setup_waits_for_it() {
         use super::setup::{PwAnswers, PwPage, Step, password_page, saving_holds, step_with};
@@ -1909,19 +1912,26 @@ mod tests {
             place: true,
             ..PwAnswers::default()
         };
-        // Nothing typed yet: the password form.
-        assert_eq!(password_page(stick), PwPage::Password);
-        // Typed: the disk question, then encrypt or keep open.
+        // Nothing answered yet: where the archive goes, first.
+        assert_eq!(password_page(stick), PwPage::Where);
+        // A place chosen: the password form, then encrypt or keep open.
+        let placed = PwAnswers {
+            chosen: true,
+            ..stick
+        };
+        assert_eq!(password_page(placed), PwPage::Password);
+        let later = PwAnswers {
+            held: true,
+            ..placed
+        };
+        assert_eq!(password_page(later), PwPage::Protect);
+        // A password typed before the place (Back to the place page) does
+        // not skip the place question.
         let typed = PwAnswers {
             held: true,
             ..stick
         };
         assert_eq!(password_page(typed), PwPage::Where);
-        let later = PwAnswers {
-            chosen: true,
-            ..typed
-        };
-        assert_eq!(password_page(later), PwPage::Protect);
         // Answered: the password is being saved. "Please wait", never the
         // empty password form again (the typed password is no longer
         // held: it went out with the call).

@@ -78,8 +78,9 @@ pub(crate) fn steps_total(place: bool, open: bool) -> usize {
 pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
     let stick = usize::from(place);
     match page {
-        p if p == PAGES[0] => 4 + stick,
-        p if p == crate::where_page::PAGE || p == "install" => 5 + stick,
+        // 0.2.89 order (spec 4.1): the archive's place, then the password.
+        p if p == crate::where_page::PAGE || p == "install" => 4 + stick,
+        p if p == PAGES[0] => 5 + stick,
         p if p == PAGES[7] || p == PAGES[1] || p == PAGES[6] => 6 + stick,
         p if p == PAGES[2] || p == PAGES[3] => 7 + stick,
         _ => of,
@@ -1590,21 +1591,15 @@ impl SetupUi {
                 if u.sending.get() {
                     return;
                 }
-                // Setup v3: installing, back to "Which disk?" with every
-                // answer kept (the password shows as "already set").
-                let installing = u.system.borrow().is_some();
-                let to_system = u.back_to_system.borrow().clone();
-                if installing && let Some(f) = to_system {
+                // 0.2.89 order: back to where the archive goes (asked
+                // again, its plan must be fresh); without that question,
+                // the step before.
+                if u.asks_place() {
                     u.chosen.borrow_mut().take();
-                    u.kept_stick.set(false);
-                    f();
-                    return;
-                }
-                // Leaving the place step's choice open again.
-                u.forget_answers();
-                u.kept_stick.set(false);
-                if let Some(f) = u.back.borrow().as_ref() {
-                    f(u.place.get());
+                    u.pw_note.set("");
+                    u.show_page(PwPage::Where);
+                } else {
+                    u.back_before_place();
                 }
             });
             let u = ui.clone();
@@ -1700,33 +1695,26 @@ impl SetupUi {
         self.next_question();
     }
 
-    /// After the password: the photos' place (on the stick), then encrypt
-    /// or keep open, then the password is sent. A question answered
-    /// before (a retry after an error) is not asked again.
+    /// Whether this setup asks where the archive goes (running from the
+    /// stick, installing, or an installed system choosing its disks).
+    fn asks_place(&self) -> bool {
+        self.system.borrow().is_some() || self.place.get() || self.choose.get()
+    }
+
+    /// The next question (0.2.89 spec 4.1, owner 2026-12-12): where the
+    /// archive goes, then the ALP-OS Password, then encrypt or keep open,
+    /// then the password is sent. A question answered before (a retry
+    /// after an error) is not asked again.
     fn next_question(&self) {
         let chosen = self.chosen.borrow().clone();
-        let system = self.system.borrow().clone();
-        if let (Some(sys), None) = (system, &chosen) {
-            // Setup v3: where the photos are kept on the installed system
-            // (the install pages; nothing is erased there).
-            let hook = self.show_install_photos.borrow().clone();
-            if let Some(f) = hook {
-                f(sys);
-            }
-        } else if self.place.get() && chosen.is_none() {
-            let hook = self.show_where_pre.borrow().clone();
-            if let Some(f) = hook {
-                f(self.no_pw.get());
-            }
-        } else if self.choose.get() && chosen.is_none() {
-            // Installed: where the photos are kept (ADR 0032).
-            if let Some(f) = self.show_disks.borrow().as_ref() {
-                f(true);
-            }
+        let has_pw = self.held.borrow().is_some() || self.no_pw.get();
+        if chosen.is_none() && self.asks_place() {
+            self.show_page(PwPage::Where);
+        } else if !has_pw {
+            self.show_page(PwPage::Password);
         } else if chosen == Some(Pick::Pool) && self.no_pw.get() {
             // Never sent: the whole disk needs encryption, encryption a
             // password (the Where page greys it; ADR 0029).
-            self.chosen.borrow_mut().take();
             self.pw_note.say(
                 "bad",
                 &text(
@@ -1735,6 +1723,8 @@ impl SetupUi {
                     "Encryption needs a system password.",
                 ),
             );
+            self.no_pw.set(false);
+            self.held.borrow_mut().take();
             self.show_page(PwPage::Password);
         } else if chosen == Some(Pick::Pool) {
             // The whole disk is always encrypted: no question.
@@ -1750,11 +1740,31 @@ impl SetupUi {
     /// The Where page's answer before the password is sent (`None`: Back).
     pub fn picked(&self, p: Option<Pick>) {
         match p {
-            None => self.back_to_password(),
+            // Back from the first question of this step: the step before.
+            None => self.back_before_place(),
             Some(p) => {
                 *self.chosen.borrow_mut() = Some(p);
                 self.next_question();
             }
+        }
+    }
+
+    /// Back from the archive's place (or from the password when there is
+    /// no place question): installing, to "Which disk?" with the answers
+    /// kept; else the place step's choice open again.
+    fn back_before_place(&self) {
+        let installing = self.system.borrow().is_some();
+        let to_system = self.back_to_system.borrow().clone();
+        if installing && let Some(f) = to_system {
+            self.chosen.borrow_mut().take();
+            self.kept_stick.set(false);
+            f();
+            return;
+        }
+        self.forget_answers();
+        self.kept_stick.set(false);
+        if let Some(f) = self.back.borrow().as_ref() {
+            f(self.place.get());
         }
     }
 
@@ -1988,13 +1998,8 @@ impl SetupUi {
         *self.system.borrow_mut() = Some(system);
         self.kept_stick.set(true);
         self.pw_note.set("");
-        if self.held.borrow().is_some() || self.no_pw.get() {
-            // "System password already set": straight on (Change is on the
-            // password page, reached with Back).
-            self.next_question();
-        } else {
-            self.show_page(PwPage::Password);
-        }
+        // 0.2.89 order: the photos' place next, then the password.
+        self.next_question();
     }
 
     /// Setup v3, the loading page: the installer erases the confirmed
@@ -2186,15 +2191,16 @@ impl SetupUi {
         PAGES[1]
     }
 
-    /// "Keep running from this USB stick" in the place step: on to the
-    /// password page; nothing is installed or erased.
+    /// "Keep running from this USB stick" in the place step: on to where
+    /// the archive goes, then the password; nothing is installed or erased.
     pub fn keep_stick(&self) {
         self.system.borrow_mut().take();
         self.kept_stick.set(true);
         self.forget_answers();
         self.pw_note.set("");
-        self.stack.set_visible_child_name(PAGES[0]);
-        self.pw1.grab_focus();
+        // 0.2.89 order: where the archive goes on the stick, then the
+        // password.
+        self.next_question();
     }
 
     /// Was the stick kept on this screen (see [`setup::step_with`])?
@@ -2242,7 +2248,7 @@ impl SetupUi {
         PwAnswers {
             held: self.held.borrow().is_some(),
             saving: self.sending.get(),
-            place: self.place.get(),
+            place: self.asks_place(),
             chosen: self.chosen.borrow().is_some(),
             encrypt: self.encrypt.get().is_some(),
         }
@@ -2297,10 +2303,17 @@ impl SetupUi {
                             f(sys);
                         }
                     }
-                    None => {
+                    None if self.place.get() => {
                         let hook = self.show_where_pre.borrow().clone();
                         if let Some(f) = hook {
                             f(self.no_pw.get());
+                        }
+                    }
+                    // Installed (ADR 0032): the photos disks on the
+                    // install pages, before the password is sent.
+                    None => {
+                        if let Some(f) = self.show_disks.borrow().as_ref() {
+                            f(true);
                         }
                     }
                 }
@@ -2652,30 +2665,15 @@ impl SetupUi {
                 }
                 return true;
             }
-            // Password, then (stick) the photos' place, then encrypt or
-            // keep open; the password is sent last (owner, 0.2.87). The
-            // page comes from the answers on this screen, never from the
-            // state alone ([`setup::password_page`]).
-            // Installed with a 0.2.87 "choose" seed (ADR 0032, read for one
-            // more release): the photos disks on the install pages.
-            Step::Password
-                if self.choose.get()
-                    && !self.sending.get()
-                    && self.held.borrow().is_some()
-                    && self.chosen.borrow().is_none() =>
-            {
-                let on_install = visible
-                    .as_deref()
-                    .is_some_and(|v| v == "install" || v.starts_with("install-"));
-                if !on_install && let Some(f) = self.show_disks.borrow().as_ref() {
-                    f(true);
-                }
-                return true;
-            }
+            // The archive's place (stick: the Where page; installing or
+            // installed: the install pages), then the password, then
+            // encrypt or keep open; the password is sent last (0.2.89
+            // spec 4.1). The page comes from the answers on this screen,
+            // never from the state alone ([`setup::password_page`]).
             Step::Password => match setup::password_page(self.answers()) {
                 PwPage::Password => PAGES[0],
                 PwPage::Where => {
-                    let installing = self.system.borrow().is_some();
+                    let installing = self.system.borrow().is_some() || self.choose.get();
                     let on_where = visible.as_deref() == Some(crate::where_page::PAGE)
                         || (installing
                             && visible
@@ -3048,16 +3046,16 @@ mod tests {
     fn steps_follow_the_setup_v3_order() {
         let w = crate::where_page::PAGE;
         // Welcome 1, Network 2, Time zone 3 (its own page, setup v3), place
-        // 4, password, photos' place, encrypt, recovery, phone.
-        let stick: Vec<usize> = [PAGES[0], w, PAGES[7], PAGES[2], PAGES[4]]
+        // 4, photos' place, password, encrypt, recovery, phone (0.2.89).
+        let stick: Vec<usize> = [w, PAGES[0], PAGES[7], PAGES[2], PAGES[4]]
             .iter()
             .map(|p| page_step(p, true, 9))
             .collect();
         assert_eq!(stick, [5, 6, 7, 8, 9]);
         assert_eq!(page_step(PAGES[1], true, 9), 7);
-        // Installed (ADR 0032): password, photos disks, encrypt (archive or
+        // Installed (ADR 0032): photos disks, password, encrypt (archive or
         // old words with it), recovery, phone.
-        let inst: Vec<usize> = [PAGES[0], "install", PAGES[7], PAGES[2], PAGES[4]]
+        let inst: Vec<usize> = ["install", PAGES[0], PAGES[7], PAGES[2], PAGES[4]]
             .iter()
             .map(|p| page_step(p, false, 8))
             .collect();
