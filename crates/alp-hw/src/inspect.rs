@@ -641,13 +641,23 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
         .filter(|n| n.kind == NicKind::Wired && n.working)
         .collect();
     let wifi = r.nics.iter().any(|n| n.kind == NicKind::Wireless);
+    // Owner 2026-12-12 (real-computer test): Wi-Fi that works (its driver
+    // brought an interface up) is a good network too, cable or not; the
+    // note stays only when no network adapter works.
+    let wifi_working: Vec<&Nic> = r
+        .nics
+        .iter()
+        .filter(|n| n.kind == NicKind::Wireless && n.working)
+        .collect();
     let names = |ns: &[&Nic]| {
         ns.iter()
             .map(|n| format!("{} ({})", n.name, n.driver))
             .collect::<Vec<_>>()
             .join(", ")
     };
-    v.push(if wired.is_empty() {
+    v.push(if wired.is_empty() && !wifi_working.is_empty() {
+        check("Wired network", Status::Ok, names(&wifi_working), "")
+    } else if wired.is_empty() {
         check(
             "Wired network",
             Status::Note,
@@ -1035,6 +1045,32 @@ mod tests {
         );
         let memory = checks.iter().find(|c| c.item == "Memory").unwrap();
         assert_eq!(memory.advice, "ALPArchive needs at least 4 GB of memory.");
+    }
+
+    #[test]
+    fn working_wifi_is_a_good_network_without_a_cable() {
+        let t = Tree::new("wifi-only");
+        t.file("proc/meminfo", "MemTotal: 8000000 kB\n");
+        let mut r = inspect(&t.roots(None));
+        let nic = |working| Nic {
+            name: "wlan0".into(),
+            kind: NicKind::Wireless,
+            driver: "b43".into(),
+            usb: false,
+            working,
+        };
+        let net = |r: &HwReport| {
+            assess(r, MIN)
+                .into_iter()
+                .find(|c| c.item == "Wired network")
+                .unwrap()
+                .status
+        };
+        r.nics = vec![nic(true)];
+        assert_eq!(net(&r), Status::Ok);
+        // The chip is there but no driver brought it up: still the note.
+        r.nics = vec![nic(false)];
+        assert_eq!(net(&r), Status::Note);
     }
 
     #[test]
