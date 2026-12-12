@@ -57,6 +57,10 @@ pub struct AdvancedUi {
     pub page: adw::PreferencesPage,
     files_row: adw::ActionRow,
     term_row: adw::ActionRow,
+    /// "Allow the Immich app": on while the phone connection is not strict.
+    immich_app: adw::SwitchRow,
+    /// The switch is being set from the state, not by the person.
+    quiet: Cell<bool>,
     until: Cell<Option<Instant>>,
     protected: Cell<bool>,
     place: RefCell<String>,
@@ -147,6 +151,28 @@ impl AdvancedUi {
         tools.add(&log_row);
         page.add(&tools);
 
+        // Phones (owner 2026-12-12): the stock Immich app is allowed by
+        // default until the ALPArchive app ships; then the default turns
+        // off. Turning it on weakens protection: password, warning, slide.
+        // Turning it off is at once.
+        let phones_group = adw::PreferencesGroup::new();
+        let immich_app = adw::SwitchRow::builder()
+            .title(text(&ctx.texts, "set.immichapp", "Allow the Immich app"))
+            .subtitle(esc(&text(&ctx.texts,
+                "set.immichapp.d",
+                "Back up with the Immich phone app directly, while the ALPArchive app is not out yet.",
+            )))
+            .build();
+        immich_app.add_prefix(&style::chip("phone-symbolic", Tone::Violet, 20));
+        let risk = text(
+            &ctx.texts,
+            "set.immichapp.help",
+            "With this on, a phone that knows the address and a phone password can back up without being approved on this screen, and the connection is less protected on your home network. Turn it off once every phone uses the ALPArchive app.",
+        );
+        immich_app.add_suffix(&style::Help::new(&risk, &risk).button);
+        phones_group.add(&immich_app);
+        page.add(&phones_group);
+
         let danger_group = adw::PreferencesGroup::new();
         let reset_row = row(
             &ctx.t("admin.reset"),
@@ -169,6 +195,8 @@ impl AdvancedUi {
             page,
             files_row,
             term_row,
+            immich_app: immich_app.clone(),
+            quiet: Cell::new(false),
             until: Cell::new(None),
             protected: Cell::new(true),
             place: RefCell::new(String::new()),
@@ -193,6 +221,14 @@ impl AdvancedUi {
         {
             let m = me.clone();
             term_btn.connect_clicked(move |_| m.start_terminal());
+        }
+        {
+            let m = me.clone();
+            me.immich_app.connect_active_notify(move |row| {
+                if !m.quiet.get() {
+                    m.immich_app_changed(row.is_active());
+                }
+            });
         }
         {
             let m = me.clone();
@@ -261,6 +297,12 @@ impl AdvancedUi {
             .unwrap_or_default();
         self.files_row.set_visible(set::has(w, "media_files"));
         self.term_row.set_visible(set::has(w, "terminal"));
+        // alpd answers the mode only while the archive is open.
+        let open = alp_screen::model::setup::phones_can_connect(w);
+        self.immich_app.set_sensitive(open);
+        if open {
+            self.set_immich_app(!alp_screen::set::Phones::from_state(w).strict);
+        }
         self.disks.update(w);
         self.files.update(w);
         let run = self.reset.borrow().clone();
@@ -268,6 +310,73 @@ impl AdvancedUi {
             self.follow_reset(&r, w);
         }
         self.follow_terminal(w);
+    }
+
+    // ----------------------------------------------------- Immich app switch
+
+    fn set_immich_app(&self, on: bool) {
+        self.quiet.set(true);
+        self.immich_app.set_active(on);
+        self.quiet.set(false);
+    }
+
+    fn immich_app_changed(self: &Rc<Self>, on: bool) {
+        let ctx = self.ctx.clone();
+        if !on {
+            let me = self.clone();
+            ctx.post("live/pair/strict", json!({"on": true}), move |r| {
+                if let Err(e) = r {
+                    me.set_immich_app(true);
+                    me.ctx.fail(&e);
+                } else {
+                    me.ctx.note.set("");
+                    me.ctx.refresh();
+                }
+            });
+            return;
+        }
+        self.set_immich_app(false);
+        let me = self.clone();
+        dialogs::ask_password(&ctx, &self.immich_app, "confirm.strictoff", move |_pw| {
+            me.immich_app_danger();
+        });
+    }
+
+    fn immich_app_danger(&self) {
+        let ctx = &self.ctx;
+        let (c1, c2) = (ctx.clone(), ctx.clone());
+        dialogs::danger(
+            ctx,
+            Danger {
+                step: None,
+                title: ctx.t("danger.strict.title"),
+                lead: ctx.t("danger.strict.lead"),
+                lose: vec![ctx.t("danger.strict.lose")],
+                keep: vec![ctx.t("danger.strict.keep")],
+                warn: None,
+                confirm: Confirm::Slide(ctx.t("danger.strict.slide")),
+                working: None,
+                on_cancel: Rc::new(move || c1.back_to("advanced")),
+                on_confirm: Rc::new(move |h| {
+                    let c = c2.clone();
+                    c2.post("live/pair/strict", json!({"on": false}), move |r| match r {
+                        Ok(_) => {
+                            c.refresh();
+                            let c3 = c.clone();
+                            dialogs::done_page(
+                                &c,
+                                &c.t("danger.strict.ok"),
+                                None,
+                                None,
+                                move || c3.back_to("advanced"),
+                            );
+                        }
+                        Err(e) => h.fail(&e),
+                    });
+                }),
+                extra: None,
+            },
+        );
     }
 
     // ------------------------------------------------------------ terminal

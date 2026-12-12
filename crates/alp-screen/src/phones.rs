@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Settings > Phones (0.2.7): the phones signed in (with when they last
 //! backed up) and the phones paired with the app, each with Disconnect
-//! (asks for the password), "Only paired phones" (turning it off: password,
-//! warning, slide) and Add phone.
+//! (asks for the password) and Add phone. The phone connection switch
+//! ("Allow the Immich app") is in Settings > Advanced.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use alp_screen::set::{self, Phones};
@@ -14,7 +14,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::{Value, json};
 
-use crate::dialogs::{self, Confirm, Ctx, Danger};
+use crate::dialogs::{self, Ctx};
 use crate::style::{self, Tone};
 
 pub struct PhonesUi {
@@ -23,15 +23,12 @@ pub struct PhonesUi {
     list: adw::PreferencesGroup,
     rows: RefCell<Vec<gtk4::Widget>>,
     empty: adw::ActionRow,
-    strict: adw::SwitchRow,
     /// Opens the pairing pages (wired in main.rs).
     pub connect_phone: gtk4::Button,
     /// "What a phone needs": says why "Add a phone" waits without an
     /// open archive.
     add: adw::ActionRow,
     last: RefCell<Option<(Phones, Option<String>)>>,
-    /// The switch is being set from the state, not by the person.
-    quiet: Cell<bool>,
 }
 
 fn device_icon(kind: &str) -> &'static str {
@@ -72,35 +69,19 @@ impl PhonesUi {
         list.add(&empty);
         page.add(&list);
 
-        let strict = adw::SwitchRow::builder()
-            .title(ctx.t("pair.strict"))
-            .subtitle(ctx.t("set.strict.d"))
-            .build();
-        strict.add_prefix(&style::chip("security-high-symbolic", Tone::Ok, 20));
-        let more = adw::PreferencesGroup::new();
-        more.add(&strict);
-        page.add(&more);
+        // The phone connection switch is in Settings > Advanced ("Allow the
+        // Immich app", owner 2026-12-12).
 
-        let ui = Rc::new(PhonesUi {
+        Rc::new(PhonesUi {
             ctx: ctx.clone(),
             page,
             list,
             rows: RefCell::new(Vec::new()),
             empty,
-            strict,
             connect_phone,
             add: add.clone(),
             last: RefCell::new(None),
-            quiet: Cell::new(false),
-        });
-        let u = ui.clone();
-        ui.strict.connect_active_notify(move |row| {
-            if u.quiet.get() {
-                return;
-            }
-            u.strict_changed(row.is_active());
-        });
-        ui
+        })
     }
 
     /// Reads the state (rebuilds the list only when it changed).
@@ -181,9 +162,6 @@ impl PhonesUi {
             self.list.add(&r);
             self.rows.borrow_mut().push(r.upcast());
         }
-        self.quiet.set(true);
-        self.strict.set_active(p.strict);
-        self.quiet.set(false);
         *self.last.borrow_mut() = Some((p, zone));
     }
 
@@ -223,70 +201,5 @@ impl PhonesUi {
             });
         });
         row.add_suffix(&b);
-    }
-
-    fn strict_changed(self: &Rc<Self>, on: bool) {
-        let ctx = self.ctx.clone();
-        if on {
-            let me = self.clone();
-            ctx.post("live/pair/strict", json!({"on": true}), move |r| {
-                if let Err(e) = r {
-                    me.reset_switch(false);
-                    me.ctx.fail(&e);
-                } else {
-                    me.ctx.note.set("");
-                    me.ctx.refresh();
-                }
-            });
-            return;
-        }
-        // Turning it off weakens protection: password, warning, slide.
-        self.reset_switch(true);
-        let (me, ctx2) = (self.clone(), ctx.clone());
-        dialogs::ask_password(&ctx, &self.strict, "confirm.strictoff", move |_pw| {
-            me.strict_off_danger(&ctx2);
-        });
-    }
-
-    fn reset_switch(&self, on: bool) {
-        self.quiet.set(true);
-        self.strict.set_active(on);
-        self.quiet.set(false);
-    }
-
-    fn strict_off_danger(&self, ctx: &Ctx) {
-        let (c1, c2) = (ctx.clone(), ctx.clone());
-        dialogs::danger(
-            ctx,
-            Danger {
-                step: None,
-                title: ctx.t("danger.strict.title"),
-                lead: ctx.t("danger.strict.lead"),
-                lose: vec![ctx.t("danger.strict.lose")],
-                keep: vec![ctx.t("danger.strict.keep")],
-                warn: None,
-                confirm: Confirm::Slide(ctx.t("danger.strict.slide")),
-                working: None,
-                on_cancel: Rc::new(move || c1.back_to("phones")),
-                on_confirm: Rc::new(move |h| {
-                    let c = c2.clone();
-                    c2.post("live/pair/strict", json!({"on": false}), move |r| match r {
-                        Ok(_) => {
-                            c.refresh();
-                            let c3 = c.clone();
-                            dialogs::done_page(
-                                &c,
-                                &c.t("danger.strict.ok"),
-                                None,
-                                None,
-                                move || c3.back_to("phones"),
-                            );
-                        }
-                        Err(e) => h.fail(&e),
-                    });
-                }),
-                extra: None,
-            },
-        );
     }
 }

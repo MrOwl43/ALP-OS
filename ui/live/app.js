@@ -1987,7 +1987,7 @@
           (() => { const i = h("span", { class: "sq sq-" + col, "aria-hidden": "true" }); i.innerHTML = ICON[ic] || ICON.settings; return i; })(), h("span", {}, t("cat." + k)))));
       card.append(h("div", { class: "settings" }, side, h("div", { class: "setmain" }, h("h1", {}, t("cat." + L.setCat)), err, pane)));
       // 0.2.5 addendum: every setting row has an icon from the one set.
-      const ROW_ICON = { "about.build": "log", "about.version": "info", "upd.title": "refresh", "admin.reset": "refresh", "enc.row": "lock", "pair.strict": "lock", "pc.battery.now": "battery",
+      const ROW_ICON = { "about.build": "log", "about.version": "info", "upd.title": "refresh", "admin.reset": "refresh", "enc.row": "lock", "set.immichapp": "phone", "pc.battery.now": "battery",
         "set.addphone": "phone", "set.disk": "disk", "set.disks": "disk", "set.enc": "key", "set.files": "folder", "set.lockafter": "lock", "set.natural": "trackpad",
         "set.saver": "gallery", "set.term": "wrench", "status.network": "wifi", "status.off": "power", "set.zone": "info", "set.lang": "info",
         "set.lockshow.phones": "phone", "set.lockshow.network": "wifi", "set.lockshow.space": "disk", "set.lockshow.backup": "check" };
@@ -2007,12 +2007,8 @@
             ...devs.map((d) => row([iconEl(DEVICE_ICON[d.kind] || "phone"), deviceLine(d)], t("set.dev.row", { when: when(d) }), btn(t("set.dev.disconnect"), disconnect(() => alp.removeDevice(d.id)), "link"))),
             ...S.pairing.devices.map((d) => row([iconEl("phone"), deviceLine(d)], t("pair.dev.paired"), btn(t("set.dev.disconnect"), disconnect(() => alp.pairRevoke(d.serial)), "link")))]
             : [h("p", { class: "d" }, t("dev.none"))])),
-          group(row(t("pair.strict"), t("set.strict.d"), sw(S.pairing.strict, t("pair.strict"), async (i) => {
-            if (i.checked) { try { await alp.pairStrict(true); await refresh(); } catch (e) { i.checked = false; fail(e); } return; }
-            i.checked = true;   // turning it off weakens protection: password, warning, slide (UX spec 7)
-            if (await confirmPassword("confirm.strictoff")) strictOffDanger();
-          })),
-          row(t("set.addphone"), t("set.addphone.d"), btn(t("set.open"), () => { L.phoneDone = false; navigate("phone"); })))];
+          // The phone connection switch is in Advanced ("Allow the Immich app", owner 2026-12-12).
+          group(row(t("set.addphone"), t("set.addphone.d"), btn(t("set.open"), () => { L.phoneDone = false; navigate("phone"); })))];
         },
         password() {
           const enc = encrypted(S), made = S.recoveryMade ? new Date(S.recoveryMade).toLocaleDateString() : null;
@@ -2156,8 +2152,17 @@
           const startOver = async () => { const pw = await confirmPassword("reset.pw.title"); if (pw) resetDanger(pw, 1); };
           return [group(row(t("set.disks"), t("set.disks.d"), btn(t("set.open"), () => navigate("disks"))),
             has("media_files") ? row(t("set.files"), t("set.files.d"), btn(t("set.open"), () => navigate("files"))) : null,
-            has("terminal") ? row(t("set.term"), t("set.term.d"), btn(t("set.open"), openTerminal)) : null,
-            row(t("admin.reset"), t("admin.reset.d"), btn(t("admin.reset.btn"), startOver, "secondary btn-danger-s")))];
+            has("terminal") ? row(t("set.term"), t("set.term.d"), btn(t("set.open"), openTerminal)) : null),
+            // Allowed by default until the ALPArchive app ships (owner 2026-12-12). On weakens
+            // protection: password, warning, slide; off is at once. alpd answers only while open.
+            S.pairing && S.arch.state === "open" ? group(row(t("set.immichapp"), t("set.immichapp.d"),
+              h("details", { class: "help" }, h("summary", { "aria-label": t("set.immichapp.help") }, "?"), h("p", { class: "d" }, t("set.immichapp.help"))),
+              sw(!S.pairing.strict, t("set.immichapp"), async (i) => {
+                if (!i.checked) { try { await alp.pairStrict(true); await refresh(); } catch (e) { i.checked = true; fail(e); } return; }
+                i.checked = false;
+                if (await confirmPassword("confirm.strictoff")) strictOffDanger();
+              }))) : null,
+            group(row(t("admin.reset"), t("admin.reset.d"), btn(t("admin.reset.btn"), startOver, "secondary btn-danger-s")))];
         },
       };
       pane.replaceChildren(...[].concat(P[L.setCat]()).filter(Boolean));
@@ -2692,8 +2697,8 @@
   // UX spec 7: turning off "Only paired phones" weakens protection: password (asked before), warning, slide.
   function strictOffDanger() {
     dangerScreen({ title: t("danger.strict.title"), lead: t("danger.strict.lead"), lose: [t("danger.strict.lose")], keep: [t("danger.strict.keep")],
-      slide: t("danger.strict.slide"), onCancel: () => openSettings("phones"),
-      onConfirm: async () => { await alp.pairStrict(false); await refresh(); dangerDone(t("danger.strict.ok"), () => openSettings("phones")); } });
+      slide: t("danger.strict.slide"), onCancel: () => openSettings("advanced"),
+      onConfirm: async () => { await alp.pairStrict(false); await refresh(); dangerDone(t("danger.strict.ok"), () => openSettings("advanced")); } });
   }
   // UX spec 7 (feature password_change): current password, the new one twice, a warning (every phone signs in
   // again), a slide. The server changes everything in one step (security review 5).
