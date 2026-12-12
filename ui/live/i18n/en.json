@@ -1316,5 +1316,6 @@
  "protect.enc.pw.lead": "The same password you chose a moment ago.",
  "protect.why.slide": "Slide to the end first.",
  "protect.why.pw": "Type your ALP-OS Password first.",
- "slide.hold": "Or hold Enter for two seconds."
+ "slide.hold": "Or hold Enter for two seconds.",
+ "welcome.language.only": "More languages later"
 }

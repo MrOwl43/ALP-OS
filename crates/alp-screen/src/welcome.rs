@@ -164,9 +164,9 @@ pub struct StartUi {
     /// "This computer is ready", with the checks inside (Details).
     ready: adw::ExpanderRow,
     ready_chip: gtk4::Image,
-    /// For the Screen window (resolution and scale) from Welcome.
-    ctx: RefCell<Option<crate::dialogs::Ctx>>,
+    /// Resolution and scale on Welcome.
     screen: RefCell<Option<Rc<crate::display::ScreenRows>>>,
+    screen_slot: gtk4::Box,
     net_row: adw::ActionRow,
     net_icon: gtk4::Image,
     small: style::Note,
@@ -236,27 +236,27 @@ impl StartUi {
             Tone::Teal,
         );
         lang_row.set_subtitle(&text(t, "welcome.language.english", "English"));
+        // Not a control (UX gate 0.2.89 P1-5: it looked clickable): say
+        // plainly that there is nothing to choose yet.
+        lang_row.set_activatable(false);
+        lang_row.add_suffix(&style::text(
+            &text(t, "welcome.language.only", "More languages later"),
+            &["dim-label"],
+            false,
+        ));
         // Resolution and scale, before anything else is read (owner,
-        // 0.2.86 test: the screen sometimes opens too small).
-        let screen_row = row(
-            &text(t, "welcome.screen", "Screen"),
-            "video-display-symbolic",
-            Tone::Blue,
-        );
-        screen_row.set_subtitle(&text(t, "welcome.screen.d", "Resolution and size of text"));
-        let screen_btn = button("go-next-symbolic", &t.t("set.zone.change"), false);
-        screen_row.add_suffix(&screen_btn);
+        // 0.2.86 test: the screen sometimes opens too small). Shown on the
+        // page itself (spec R24, UX gate 0.2.89 P1-5), filled by set_ctx.
+        let screen_slot = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
         let net_row = adw::ActionRow::builder()
             .title(t.t("hw.item.network"))
             .build();
         let net_icon = style::chip("network-wired-symbolic", Tone::Blue, 20);
         net_row.add_prefix(&net_icon);
         ready.add_row(&net_row);
-        let facts = group_of(&[
-            ready.upcast_ref(),
-            lang_row.upcast_ref(),
-            screen_row.upcast_ref(),
-        ]);
+        let facts = group_of(&[ready.upcast_ref(), lang_row.upcast_ref()]);
         let small = style::Note::new("bad", "");
         let welcome_go = button("go-next-symbolic", &t.t("common.continue"), true);
         welcome_go.set_halign(gtk4::Align::End);
@@ -289,6 +289,7 @@ impl StartUi {
                     small.root.upcast_ref(),
                     hw_list.upcast_ref(),
                     facts.upcast_ref(),
+                    screen_slot.upcast_ref(),
                     foot.upcast_ref(),
                     welcome_go.upcast_ref(),
                 ],
@@ -433,8 +434,8 @@ impl StartUi {
             hw_list,
             hw_rows: RefCell::new(Vec::new()),
             hw_key: RefCell::new(String::new()),
-            ctx: RefCell::new(None),
             screen: RefCell::new(None),
+            screen_slot,
             net_row,
             net_icon,
             ready: ready.clone(),
@@ -479,8 +480,6 @@ impl StartUi {
                 u.welcomed.set(true);
                 u.open_network(false);
             });
-            let u = ui.clone();
-            screen_btn.connect_clicked(move |_| u.open_screen());
             let u = ui.clone();
             look.connect_clicked(move |_| u.look());
             let u = ui.clone();
@@ -552,52 +551,14 @@ impl StartUi {
         true
     }
 
-    /// What the Screen window needs (set once Settings exist).
+    /// Resolution and scale on Welcome (set once Settings exist).
     pub fn set_ctx(&self, ctx: crate::dialogs::Ctx) {
-        self.ctx.replace(Some(ctx));
-    }
-
-    /// Resolution and scale in a small window over Welcome.
-    fn open_screen(self: &Rc<Self>) {
-        let Some(ctx) = self.ctx.borrow().clone() else {
-            return;
-        };
-        let rows = crate::display::ScreenRows::new(&ctx);
-        rows.update(&self.last.borrow());
-        let done = style::button(
-            "object-select-symbolic",
-            &self.texts.t("common.done"),
-            &["suggested-action", "pill"],
-        );
-        done.set_halign(gtk4::Align::End);
-        let col = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(16))
-            .margin_top(style::px(20))
-            .margin_bottom(style::px(20))
-            .margin_start(style::px(24))
-            .margin_end(style::px(24))
-            .build();
-        col.append(&rows.group);
-        col.append(&done);
-        let d = adw::Dialog::builder()
-            .title(text(&self.texts, "welcome.screen", "Screen"))
-            .content_width(style::px(620))
-            .child(&col)
-            .default_widget(&done)
-            .build();
-        let d2 = d.clone();
-        done.connect_clicked(move |_| {
-            d2.close();
-        });
-        let u = self.clone();
-        d.connect_closed(move |_| {
-            if let Ok(mut s) = u.screen.try_borrow_mut() {
-                *s = None;
-            }
-        });
-        self.screen.replace(Some(rows));
-        d.present(Some(&self.stack));
+        if self.screen.borrow().is_none() {
+            let rows = crate::display::ScreenRows::new(&ctx);
+            rows.update(&self.last.borrow());
+            self.screen_slot.append(&rows.group);
+            self.screen.replace(Some(rows));
+        }
     }
 
     /// Setup steps 1 to 3 on the stick or a new installed disk: shows
