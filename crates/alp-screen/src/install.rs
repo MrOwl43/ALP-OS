@@ -112,6 +112,9 @@ pub struct DisksPick {
     pub erase: Vec<String>,
     /// The plan's `confirm_token`.
     pub token: String,
+    /// A disk to erase holds files: the "Ready to set up" page asks for
+    /// the slide (the only confirm, UX strategy 0.2.89).
+    pub holds_files: bool,
 }
 
 /// Gets the first start's answer ([`InstallUi::on_first_pick`]).
@@ -136,6 +139,8 @@ pub struct InstallUi {
     setup_system: RefCell<Option<String>>,
     /// First start, password not sent yet: the pages only ask.
     pre: std::cell::Cell<bool>,
+    /// The plan shown says a disk to erase holds files.
+    holds_files: std::cell::Cell<bool>,
     progress_title: gtk4::Label,
     mode: std::cell::Cell<Mode>,
     view: std::cell::Cell<View>,
@@ -580,6 +585,7 @@ impl InstallUi {
             on_system_pick: RefCell::new(None),
             setup_system: RefCell::new(None),
             pre: std::cell::Cell::new(false),
+            holds_files: std::cell::Cell::new(false),
             progress_title,
             mode: std::cell::Cell::new(Mode::Settings),
             view: std::cell::Cell::new(View::Place),
@@ -822,6 +828,7 @@ impl InstallUi {
             choice: self.choice.borrow().json(),
             erase: self.shown.borrow().clone(),
             token: self.token.borrow().clone(),
+            holds_files: self.holds_files.get(),
         };
         if let Some(f) = self.on_first_pick.borrow().as_ref() {
             f(Some(pick));
@@ -1385,6 +1392,7 @@ impl InstallUi {
                     choice: self.choice.borrow().json(),
                     erase: Vec::new(),
                     token: p.confirm_token.clone(),
+                    holds_files: false,
                 };
                 self.start_first(&pick);
             }
@@ -1472,19 +1480,26 @@ impl InstallUi {
             ));
         }
         // Files on a disk: the strong warning and the slide. Blank disks:
-        // the button alone.
+        // the button alone. Picked before the setup's last questions, the
+        // slide waits for the "Ready to set up" page (its only confirm).
         let strong = p.strong_warning;
+        self.holds_files.set(strong);
+        let later =
+            matches!(self.mode.get(), Mode::FirstStart | Mode::SetupPhotos) && self.pre.get();
+        let slide_here = strong && !later;
         self.warning.root.set_visible(strong);
-        self.slide.set_visible(strong);
-        self.slide_hint.set_visible(strong);
+        self.slide.set_visible(slide_here);
+        self.slide_hint.set_visible(slide_here);
         self.slide.set_value(0.0);
-        self.go.set_sensitive(!strong);
+        self.go.set_sensitive(!slide_here);
         self.confirm_note.set_label("");
         self.sync_next();
         // Keeping the stick installs nothing: the button says what it does.
         style::set_button_text(
             &self.go,
-            &if self.mode.get() == Mode::SetupPhotos {
+            &if self.mode.get() == Mode::SetupPhotos
+                || (self.mode.get() == Mode::FirstStart && self.pre.get())
+            {
                 // Setup v3: erased on the loading page, after the last
                 // question (encrypt or keep open).
                 text(t, "install.go.v3", "Continue")

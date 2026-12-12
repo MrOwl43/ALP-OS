@@ -274,6 +274,12 @@ pub struct SetupUi {
     /// sends them (UX strategy 0.2.89).
     summary_rows: gtk4::ListBox,
     summary_go: gtk4::Button,
+    summary_back: gtk4::Button,
+    /// Disks that hold files are erased: the slide to the end (the only
+    /// confirm), then the button.
+    summary_warn: style::Note,
+    summary_slide: gtk4::Scale,
+    summary_slide_hint: gtk4::Label,
     /// "Saving your password…" on the protect page ([`PwPage::Saving`]).
     protect_wait: gtk4::Box,
     protect_spin: gtk4::Spinner,
@@ -1078,6 +1084,17 @@ impl SetupUi {
             &text(t, "summary.go", "Set up ALP-OS"),
         );
         let summary_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let summary_warn = style::Note::new("bad", "");
+        let summary_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        style::hold_to_confirm(&summary_slide);
+        summary_slide.set_draw_value(false);
+        summary_slide.set_visible(false);
+        let summary_slide_hint = style::text(
+            &text(t, "summary.slide", "Slide to the end to erase these disks."),
+            &["dim-label", "caption"],
+            true,
+        );
+        summary_slide_hint.set_visible(false);
         let summary_nav = gtk4::Box::builder()
             .spacing(style::px(12))
             .css_classes(["pin"])
@@ -1096,7 +1113,13 @@ impl SetupUi {
                     "summary.sub",
                     "Please check this. Nothing has been changed yet.",
                 ),
-                &[summary_rows.upcast_ref(), summary_nav.upcast_ref()],
+                &[
+                    summary_rows.upcast_ref(),
+                    summary_warn.root.upcast_ref(),
+                    summary_slide.upcast_ref(),
+                    summary_slide_hint.upcast_ref(),
+                    summary_nav.upcast_ref(),
+                ],
                 crate::style::SETUP_W,
             ),
             Some(PAGES[8]),
@@ -1464,6 +1487,10 @@ impl SetupUi {
             protect_nav: protect_nav.clone(),
             summary_rows,
             summary_go: summary_go.clone(),
+            summary_back: summary_back.clone(),
+            summary_warn,
+            summary_slide: summary_slide.clone(),
+            summary_slide_hint,
             protect_wait,
             protect_spin,
             back: std::cell::RefCell::new(None),
@@ -1613,6 +1640,12 @@ impl SetupUi {
             {
                 let u = ui.clone();
                 summary_go.connect_clicked(move |_| u.send_password());
+            }
+            {
+                // The slide only counts at the very end.
+                let u = ui.clone();
+                summary_slide
+                    .connect_value_changed(move |s| u.summary_go.set_sensitive(s.value() >= 100.0));
             }
             {
                 let u = ui.clone();
@@ -2397,7 +2430,11 @@ impl SetupUi {
             PwPage::Summary => {
                 self.fill_summary();
                 self.stack.set_visible_child_name(PAGES[8]);
-                self.summary_go.grab_focus();
+                if self.summary_slide.is_visible() {
+                    self.summary_slide.grab_focus();
+                } else {
+                    self.summary_go.grab_focus();
+                }
             }
             PwPage::Saving => {
                 self.show_saving(true);
@@ -2528,6 +2565,26 @@ impl SetupUi {
             },
             None,
         );
+        // Disks with files on them: the strong warning and the slide here,
+        // the only confirm (UX strategy 0.2.89), with a large Cancel.
+        let strong = matches!(&*self.chosen.borrow(), Some(Pick::Disks(d)) if d.holds_files && !d.erase.is_empty());
+        self.summary_warn.say(
+            "bad",
+            &if strong {
+                text(
+                    t,
+                    "summary.files",
+                    "These disks hold files. Everything on them is erased for good.",
+                )
+            } else {
+                String::new()
+            },
+        );
+        self.summary_slide.set_value(0.0);
+        self.summary_slide.set_visible(strong);
+        self.summary_slide_hint.set_visible(strong);
+        self.summary_go.set_sensitive(!strong);
+        style::cancel_role(&self.summary_back, strong, t);
         style::set_button_icon_text(
             &self.summary_go,
             "object-select-symbolic",
