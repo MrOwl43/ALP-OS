@@ -1060,6 +1060,9 @@ pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i3
     let scrolled = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .propagate_natural_height(true)
+        // A bar that is always drawn: a cut page must show that it goes on
+        // (UX gate pass 8), not only on hover.
+        .overlay_scrolling(false)
         .child(&content)
         .vexpand(true)
         .build();

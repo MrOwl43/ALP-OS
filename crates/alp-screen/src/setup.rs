@@ -648,10 +648,9 @@ impl SetupUi {
         // P1 setup 7): nothing is sent, only the two fields are compared.
         let pw_len = Tick::new(&text(t, "pw.tick.length", "At least 8 characters"));
         let pw_same = Tick::new(&text(t, "pw.tick.match", "Both match"));
-        let ticks = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(6))
-            .build();
+        // Side by side: one line, so the footer never covers it at 1366 x 768
+        // (UX gate pass 8).
+        let ticks = gtk4::Box::builder().spacing(style::px(18)).build();
         ticks.append(&pw_len.root);
         ticks.append(&pw_same.root);
         {
@@ -825,28 +824,26 @@ impl SetupUi {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
             .build();
-        protect_open.append(
-            &style::Note::new(
-                "ok",
-                &text(
-                    t,
-                    "protect.open.good",
-                    "Easy to use: there is no extra password to lose, and your files open on any computer.",
-                ),
-            )
-            .root,
+        // One line on the page, the good side behind the "?" (UX gate
+        // pass 8: two notices pushed the slide below a 1366 x 768 screen).
+        let good = text(
+            t,
+            "protect.open.good",
+            "Easy to use: there is no extra password to lose, and your files open on any computer.",
         );
-        protect_open.append(
-            &style::Note::new(
-                "warn",
-                &text(
-                    t,
-                    "protect.open.bad",
-                    "Anyone who connects the disk can open your files.",
-                ),
-            )
-            .root,
+        let open_row = gtk4::Box::builder().spacing(style::px(8)).build();
+        let open_bad = style::Note::new(
+            "warn",
+            &text(
+                t,
+                "protect.open.bad",
+                "Anyone who connects the disk can open your files.",
+            ),
         );
+        open_bad.root.set_hexpand(true);
+        open_row.append(&open_bad.root);
+        open_row.append(&style::Help::new(&good, &good).button);
+        protect_open.append(&open_row);
         let protect_enc_go = style::button(
             "changes-prevent-symbolic",
             &text(t, "protect.yes.title", "Encrypt the archive"),
@@ -1907,6 +1904,8 @@ impl SetupUi {
         self.sync_protect_go();
         if view == Password {
             self.protect_pw.grab_focus();
+        } else if slide {
+            style::reveal(&self.protect_hint);
         }
     }
 
