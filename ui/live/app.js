@@ -2167,7 +2167,11 @@
             else desc = t(u.checked ? "upd.none" : "upd.ask");
             updRow = row(t("upd.title"), desc, msg, ...ctl);
           }
-          return [group(row(t("about.version"), [S.sys.release || "ALP-OS", prot].filter(Boolean).join(" · ")), S.sys.build ? row(t("about.build"), h("span", { dir: "ltr" }, S.sys.build)) : null, updRow),
+          // Security (owner 2026-12-12): a padlock that follows the archive's real protection, with words.
+          const secKey = S.lock.state === "locked" ? "locked" : S.arch.state !== "open" || typeof S.arch.encrypted !== "boolean" ? "unknown" : S.arch.encrypted ? "encrypted" : "open";
+          const secRow = row([iconEl("lock"), t("about.sec")], t("about.sec." + secKey));
+          secRow.classList.add("sec-" + secKey);
+          return [group(row(t("about.version"), [S.sys.release || "ALP-OS", prot].filter(Boolean).join(" · ")), secRow, S.sys.build ? row(t("about.build"), h("span", { dir: "ltr" }, S.sys.build)) : null, updRow),
             h("h2", {}, t("about.hw")), group(specList()),
             h("h2", {}, t("about.credits")), group(h("p", { class: "d" }, t("about.credits.d")), h("ul", { class: "credits" }, CREDITS.map(([n, l, what]) => h("li", {}, h("b", {}, n), " · " + l + " · " + t(what)))))];
         },

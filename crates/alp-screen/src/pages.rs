@@ -360,6 +360,9 @@ pub struct AboutUi {
     pub page: adw::PreferencesPage,
     version: adw::ActionRow,
     build: adw::ActionRow,
+    /// Security: a padlock that follows the archive's protection.
+    security: adw::ActionRow,
+    security_icon: gtk4::Image,
     update: adw::ActionRow,
     update_btn: gtk4::Button,
     update_spin: gtk4::Spinner,
@@ -386,6 +389,9 @@ impl AboutUi {
             Tone::Grey,
         );
         build.set_visible(false);
+        let security = adw::ActionRow::builder().title(ctx.t("about.sec")).build();
+        let security_icon = style::chip("dialog-question-symbolic", Tone::Grey, 20);
+        security.add_prefix(&security_icon);
         let update = row(
             &ctx.t("upd.title"),
             "",
@@ -402,6 +408,7 @@ impl AboutUi {
         update.add_suffix(&update_spin);
         update.add_suffix(&update_btn);
         g.add(&version);
+        g.add(&security);
         g.add(&build);
         g.add(&update);
         page.add(&g);
@@ -430,6 +437,8 @@ impl AboutUi {
             page,
             version,
             build,
+            security,
+            security_icon,
             update,
             update_btn,
             update_spin,
@@ -503,6 +512,21 @@ impl AboutUi {
             .collect::<Vec<_>>()
             .join(" · ");
         self.version.set_subtitle(&line);
+        let (icon, tone, key) = alp_screen::model::security::of(w).parts();
+        self.security_icon.set_icon_name(Some(icon));
+        for tc in [Tone::Ok, Tone::Warn, Tone::Bad, Tone::Blue, Tone::Grey] {
+            self.security_icon.remove_css_class(tc.class());
+        }
+        self.security_icon.add_css_class(
+            match tone {
+                "blue" => Tone::Blue,
+                "warn" => Tone::Warn,
+                _ => Tone::Grey,
+            }
+            .class(),
+        );
+        self.security
+            .set_subtitle(&gtk4::glib::markup_escape_text(&t.t(key)));
         match w["system"]["build"].as_str().filter(|b| !b.is_empty()) {
             Some(b) => {
                 self.build.set_subtitle(b);

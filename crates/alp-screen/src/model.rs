@@ -850,6 +850,66 @@ pub mod setup {
 
 /// The places for the archive on the Where page (alpd's
 /// `archive/candidates`, the 0.2.7 web page's list).
+/// Settings > About > Security (owner 2026-12-12): a padlock that always
+/// matches the archive's real protection, with words (never colour only).
+pub mod security {
+    use serde_json::Value;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Security {
+        /// Encrypted: opens with the ALP-OS Password or the 15 words.
+        Encrypted,
+        /// Not encrypted: anyone with the disk can open the files.
+        Open,
+        /// Locked: the ALP-OS Password opens it.
+        Locked,
+        /// No archive disk to check (missing, not set up yet, failed).
+        Unknown,
+    }
+
+    impl Security {
+        /// The padlock icon, its tone class word and the text key.
+        pub fn parts(self) -> (&'static str, &'static str, &'static str) {
+            match self {
+                Self::Encrypted => ("channel-secure-symbolic", "blue", "about.sec.encrypted"),
+                Self::Open => ("changes-allow-symbolic", "warn", "about.sec.open"),
+                Self::Locked => ("system-lock-screen-symbolic", "grey", "about.sec.locked"),
+                Self::Unknown => ("dialog-question-symbolic", "grey", "about.sec.unknown"),
+            }
+        }
+    }
+
+    pub fn of(w: &Value) -> Security {
+        if w["lock"]["state"].as_str() == Some("locked") {
+            return Security::Locked;
+        }
+        if w["archive"]["state"].as_str() != Some("open") {
+            return Security::Unknown;
+        }
+        match w["archive"]["encrypted"].as_bool() {
+            Some(true) => Security::Encrypted,
+            Some(false) => Security::Open,
+            None => Security::Unknown,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        #[test]
+        fn the_padlock_follows_the_archive() {
+            let w = |lock: &str, st: &str, enc: Value| json!({"lock": {"state": lock}, "archive": {"state": st, "encrypted": enc}});
+            assert_eq!(of(&w("open", "open", json!(true))), Security::Encrypted);
+            assert_eq!(of(&w("open", "open", json!(false))), Security::Open);
+            assert_eq!(of(&w("locked", "open", json!(true))), Security::Locked);
+            assert_eq!(of(&w("open", "missing", json!(null))), Security::Unknown);
+            assert_eq!(of(&w("open", "open", json!(null))), Security::Unknown);
+        }
+    }
+}
+
 pub mod place {
     use serde_json::Value;
 

@@ -735,3 +735,8 @@ body[data-view=home] .lv .lv-ico, body[data-view=home] .tbtn.lvb .lv-action .lv-
 
 /* Every slide screen: a large Cancel at the bottom; the action can always be cancelled (owner 2026-12-12). */
 .btn-cancel { min-block-size: 3rem; min-inline-size: 14rem; font-weight: 700; font-size: 1.05rem; }
+
+/* Settings > About > Security (owner 2026-12-12): the padlock's colour follows the protection; the words always say it. */
+.setrow.sec-encrypted .lbl svg { color: #2f6fd6; }
+.setrow.sec-open .lbl svg { color: #c77700; }
+.setrow.sec-locked .lbl svg, .setrow.sec-unknown .lbl svg { color: #6b7280; }

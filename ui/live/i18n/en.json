@@ -1363,5 +1363,10 @@
  "summary.open": "Not encrypted: the disk opens on any computer",
  "summary.password": "ALP-OS Password",
  "summary.password.set": "Set",
- "summary.password.none": "None"
+ "summary.password.none": "None",
+ "about.sec": "Security",
+ "about.sec.encrypted": "Encrypted. Opens with your ALP-OS Password or your 15 words.",
+ "about.sec.open": "Not encrypted. Anyone with the disk can open your files.",
+ "about.sec.locked": "Locked. Type your ALP-OS Password to open it.",
+ "about.sec.unknown": "Can't check right now. The archive disk isn't connected."
 }
