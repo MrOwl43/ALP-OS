@@ -11,13 +11,42 @@ user's choice.
 
 **Status: alpha, 0.2.89 in development.** Releases so far are Live alphas that run
 from a USB stick (latest release: 0.2.7). The 0.2.8 line adds the installed system
-(install to disk, disk management, mirrored disks, a native screen). 0.2.89 work:
-a clearer setup (ALP-OS Password first, then an explicit question about
-encrypting the ALP-Archive; it stays unlocked by default), two kinds of reset with confirmations checked by the
-daemon, an overview of phone backups, a disk rule for real computers (no operating system: usable;
-another one: erase only after warnings; Windows or macOS on the internal disk: not in first
-setup), a planned always-encrypted Secret folder, and a review-driven pass on wording and
-accessibility. Not for real photos yet.
+(install to disk, disk management, mirrored disks, a native screen). Not for real
+photos yet.
+
+### Setup in 0.2.89
+
+Setup asks first and changes nothing until the end:
+
+1. **Hello:** a check of the computer (a working Wi-Fi card counts as a good
+   network, a cable is not required), the network, and the city and time.
+2. **Decide:** where ALP-OS lives (this computer or the USB stick), where the
+   photos are kept, the ALP-OS Password, and whether to encrypt.
+   - Every disk shows what it is and what can be done with it. Any disk can be
+     erased and prepared for ALPArchive, except the disk ALP-OS runs from and
+     a computer's own disk with Windows or macOS on it.
+   - An ALPArchive from before can be opened again instead.
+   - Files stay unlocked by default. Encryption is offered only when the photos
+     go on a whole disk that is erased and prepared; a folder added to a disk
+     that keeps its files is never encrypted. An encrypted archive asks for the
+     ALP-OS Password at every start and gives 15 recovery words.
+3. **Ready to set up:** one summary of every answer in words (what is erased,
+   whether the files are encrypted). Only this page starts the work.
+4. **Connect:** pair a phone. Its address and its own phone password are ready
+   as soon as the archive exists; uploads start once the gallery is ready. The
+   gallery never waits forever: after 10 minutes it offers Restart gallery.
+
+For now the standard Immich phone app connects over the home network ("Allow
+the Immich app" in Settings > Advanced, on by default, plain HTTP on the local
+network only). It will default to off when the ALPArchive app ships, which
+connects only over a paired, encrypted connection. Each phone gets its own
+password; the ALP-OS Password is never stored on a phone.
+
+Also in 0.2.89: two kinds of reset with confirmations checked by the daemon,
+Wi-Fi driver installs for some older computers (downloaded on the device, never
+shipped in the image), a Security row in Settings > About that shows whether the
+archive is encrypted, a planned always-encrypted Secret folder, and a
+review-driven pass on wording and accessibility.
 
 ## Principles
 
