@@ -1370,5 +1370,6 @@
  "about.sec.locked": "Locked. Type your ALP-OS Password to open it.",
  "about.sec.unknown": "Can't check right now. The archive disk isn't connected.",
  "gallery.restart": "Restart gallery",
- "gallery.stuck.title": "The gallery didn't start"
+ "gallery.stuck.title": "The gallery didn't start",
+ "protect.needs_whole": "To encrypt, the disk must be erased and prepared for ALPArchive. Go back and choose \"Erase a disk for ALPArchive\" to encrypt."
 }

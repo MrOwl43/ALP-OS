@@ -1876,9 +1876,23 @@ impl SetupUi {
     /// The encrypt page for the password answer: Encrypt greyed with the
     /// reason when there is no password; the slide back at the start.
     fn sync_protect(&self) {
-        let can = setup::can_encrypt(self.pw_choice());
+        let pw_ok = setup::can_encrypt(self.pw_choice());
+        // Owner 2026-12-12: encryption only on a whole disk that is erased
+        // and prepared; a folder on a disk that keeps its files stays
+        // unlocked.
+        let whole = self.whole_disk();
+        let can = pw_ok && whole;
         self.protect_yes.set_sensitive(can);
         self.protect_enc_go.set_sensitive(can);
+        self.protect_reason.set(&if !whole {
+            text(
+                &self.texts,
+                "protect.needs_whole",
+                "To encrypt, the disk must be erased and prepared for ALPArchive. Go back and choose \"Erase a disk for ALPArchive\" to encrypt.",
+            )
+        } else {
+            text(&self.texts, "protect.needs_pw", "Encryption needs a system password.")
+        });
         self.protect_reason.root.set_visible(!can);
         // Unlocked is the default every time the page opens.
         self.set_protect_view(setup::protect_start());
@@ -2384,6 +2398,23 @@ impl SetupUi {
                 self.show_saving(true);
                 self.stack.set_visible_child_name(PAGES[7]);
             }
+        }
+    }
+
+    /// The photos go on a whole disk that is erased and prepared (the only
+    /// case encryption is offered, owner 2026-12-12): the whole-disk pick,
+    /// disks erased on the install pages, or the disk ALP-OS is installed
+    /// on (erased by the install).
+    fn whole_disk(&self) -> bool {
+        match self.chosen.borrow().as_ref() {
+            Some(Pick::Pool) => true,
+            Some(Pick::Disks(d)) => {
+                d.choice.get("reopen").is_none()
+                    && (!d.erase.is_empty() || self.system.borrow().is_some())
+            }
+            Some(Pick::Folder(..) | Pick::Later) => false,
+            // No place question here: only with the install on this disk.
+            None => self.system.borrow().is_some(),
         }
     }
 
