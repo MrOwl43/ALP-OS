@@ -4,13 +4,20 @@
 ***!PLEASE DO NOT USE THIS OS WITH YOUR REAL FILES, Alpha Version - DEV TEST ONLY!****
 
 ALP-OS is the operating system of ALPArchive: an open source, immutable appliance
-Linux that turns a PC into a private, always-encrypted home archive. The first
-product is automatic phone backup over the home network, with
-[Immich](https://immich.app) as the gallery.
+Linux that turns a dedicated PC into a private home archive server. The first
+product is automatic phone backup over the home network, with a photo gallery
+([Immich](https://immich.app)) as its engine. Encryption of the archive is the
+user's choice.
 
-**Status: alpha (ALP-OS Live 0.2.5).** Live runs from a USB stick: it checks the
-computer, creates an encrypted archive on an external disk, and pairs phones for
-backup. It never writes to the computer's own disks. Not for real photos yet.
+**Status: alpha, 0.2.89 in development.** Releases so far are Live alphas that run
+from a USB stick (latest release: 0.2.7). The 0.2.8 line adds the installed system
+(install to disk, disk management, mirrored disks, a native screen). 0.2.89 work:
+a clearer setup (ALP-OS Password first, then an explicit question about
+encrypting the ALP-Archive; it stays unlocked by default), two kinds of reset with confirmations checked by the
+daemon, an overview of phone backups, a disk rule for real computers (no operating system: usable;
+another one: erase only after warnings; Windows or macOS on the internal disk: not in first
+setup), a planned always-encrypted Secret folder, and a review-driven pass on wording and
+accessibility. Not for real photos yet.
 
 ## Principles
 
@@ -23,7 +30,8 @@ backup. It never writes to the computer's own disks. Not for real photos yet.
 
 - `docs/spec.md`: the implementation specification (split copy in `docs/spec/`).
 - `docs/adr/`: architecture decisions.
-- `docs/ALPHA-0.2.5.md`: release notes of the current alpha.
+- `docs/adr/0036-file-encryption-verify.md`: the open choice on how files are encrypted.
+- `docs/qa/`: parity and test checklists.
 - `docs/COLLABORATION.md`: how to work on the code.
 - `justfile`: `just check` (lint and unit tests), `just build-image` (the Live image).
 

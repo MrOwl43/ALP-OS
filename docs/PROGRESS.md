@@ -2,6 +2,22 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## 0.2.89 decisions (2026-12-12; the code is on the working branch, not on main yet)
+
+- The archive is **not encrypted by default**. Setup steers to "Keep my files unlocked"; encrypting is an explicit
+  button with a locked padlock: explanation window, slide, ALP-OS Password, 15 recovery words (the words exist only on
+  that path). Disk encryption (LUKS) stays; no "encrypt later without formatting" promise until a method is proven
+  (ADR 0036).
+- **No TPM auto-unlock** (ADR 0038): an encrypted archive always asks for the ALP-OS Password at every start.
+- **Secret folder** (planned, ADR 0037): always encrypted, own password, never recoverable, only deletable; it needs
+  its own gallery storage, otherwise thumbnails and metadata leak.
+- **Disk rule** (tests on real computers): no operating system found: usable. Another operating system: erase only
+  after warnings. Windows or macOS on the computer's own internal disk: not formatted in first setup (later only via
+  Settings > Advanced). ALP-OS itself and start media are never erased.
+- Vocabulary: ALP-OS (system), ALP-Archive (photos), "ALP-OS Password".
+- Delete everything needs a single-use last-chance confirmation checked by alpd, besides the password.
+- Gate list for the release: `docs/qa/release-gates-0.2.89.md` (working branch).
+
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 
 - The photos' disk list (`archive/candidates`) answers before the password is saved (it was
