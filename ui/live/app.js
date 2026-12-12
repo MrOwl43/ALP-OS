@@ -1982,7 +1982,8 @@
   // Like macOS System Settings: a sidebar of nine categories, the chosen one on the right. Each row: a title, one or
   // two grey lines that say what it does for the person now, and one control.
   function deviceLine(d) { return [d.name || t("dev.unknown"), d.os].filter(Boolean).join(" · "); }
-  const SET_CATS = [["phones", "phone", "blue"], ["password", "key", "red"], ["disk", "disk", "green"], ["chain", "elephant", "gold"], ["network", "wifi", "sky"],
+  // Owner 2026-12-12: Family Chain ("chain") stays out of Settings until the feature is ready.
+  const SET_CATS = [["phones", "phone", "blue"], ["password", "key", "red"], ["disk", "disk", "green"], ["network", "wifi", "sky"],
     ["display", "screen", "purple"], ["time", "clock", "teal"], ["power", "power", "grey"], ["about", "logo", "black"], ["advanced", "wrench", "slate"]];
   function openSettings(cat) { L.setCat = cat; if (current && current.name === "settings") route(true); else navigate("settings"); }
   // T26: Advanced asks for the ALP password once; the permission ends after 10 minutes without use.

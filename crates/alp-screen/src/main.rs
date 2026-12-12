@@ -1496,6 +1496,9 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         line.append(&gtk4::Label::builder().label(&name).xalign(0.0).build());
         let row = gtk4::ListBoxRow::builder().child(&line).name(key).build();
         row.update_property(&[gtk4::accessible::Property::Label(&name)]);
+        // Owner 2026-12-12: Family Chain stays out of Settings until the
+        // feature is ready (the page is kept, only its row is hidden).
+        row.set_visible(key != "chain");
         list.append(&row);
         cat_rows.push((key.to_string(), row.clone()));
     }
