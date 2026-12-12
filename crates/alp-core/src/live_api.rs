@@ -264,6 +264,9 @@ fn recovery_positions() -> Result<[usize; 3], Fail> {
     recovery_positions()
 }
 
+/// Key of the reset confirmation in [`format::Confirms`] (not a disk id).
+const RESET_CONFIRM_ID: &str = "reset:everything";
+
 pub struct Live {
     /// The hardware check, made in the background at start
     /// ([`Live::watch_hardware`]): alpd answers before it is done (T28).
@@ -302,6 +305,10 @@ pub struct Live {
     recovery_expired: AtomicBool,
     /// One-time format confirmations (review R4), dropped at lock and sign-in.
     confirms: Mutex<format::Confirms>,
+    /// 0.2.89 (review S1): "Delete everything" needs the single-use
+    /// last-chance token from `POST reset/confirm`. Off until the screen
+    /// sends it; the daemon enforces it as soon as it is on.
+    require_reset_confirm: bool,
     /// The archive disk's own health from the last background check
     /// (`healthy`, `wear`, `failing`; None: unknown). Set and cleared only
     /// by that check (review R7).
@@ -779,6 +786,7 @@ impl Live {
             pending_recovery: Mutex::new(None),
             recovery_expired: AtomicBool::new(false),
             confirms: Mutex::new(format::Confirms::default()),
+            require_reset_confirm: false,
             archive_health: Mutex::new(None),
             rec: ARCHIVE_RECOVERY,
             password_ok: index::check,
@@ -2031,6 +2039,7 @@ impl Live {
             "password/check" if post => password_field(req)
                 .and_then(|pw| self.check_password(&pw))
                 .map(|()| Response::json(200, &json!({}))),
+            "reset/confirm" if post => self.reset_confirm(req),
             "reset" if post => self.reset(req),
             "archive/cancel" if post => self
                 .need_open()
@@ -2194,6 +2203,7 @@ impl Live {
             | "archive/cancel"
             | "password/check"
             | "reset"
+            | "reset/confirm"
             | "phone/pair"
             | "phone/connection"
             | "phone/devices/remove"
@@ -3732,6 +3742,18 @@ impl Live {
         }
     }
 
+    /// `POST reset/confirm`: the second ("last chance") step of Delete
+    /// everything. Needs the password again; answers a single-use token
+    /// that `POST reset` takes within the confirm limit. Wipes nothing.
+    fn reset_confirm(&self, req: &Request) -> Result<Response, Fail> {
+        let pw = password_field(req)?;
+        self.check_password(&pw)?;
+        let token = lock(&self.confirms)
+            .issue(RESET_CONFIRM_ID, RESET_CONFIRM_ID.to_string())
+            .ok_or_else(|| Fail::new("internal", "The confirmation could not be prepared."))?;
+        Ok(Response::json(200, &json!({"confirm": token})))
+    }
+
     /// `POST reset`: "Delete everything and start over" (owner 2026-10-24).
     /// Only with the admin password (same back-off as sign-in), never while
     /// an archive job runs. Deletes the archive's own files on the backup
@@ -3745,6 +3767,20 @@ impl Live {
     fn reset(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        if self.require_reset_confirm {
+            // The password was checked in this same request; the format also
+            // needs the single-use "last chance" token (review S1).
+            let given = field(&body(req)?, "confirm")
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            if !lock(&self.confirms).take(RESET_CONFIRM_ID, RESET_CONFIRM_ID, &given) {
+                return Err(Fail::new(
+                    "reset.confirm",
+                    "Please confirm the last warning again, then try once more.",
+                ));
+            }
+        }
         let job = Job::start("reset", "deleting", "Deleting the archive…", Some(0));
         let answer = job.json();
         {
@@ -6181,6 +6217,59 @@ mod tests {
         );
         assert!(e["error"]["retry_after_seconds"].as_u64().unwrap() > 0);
         assert_eq!(WIPED.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn reset_with_confirm_needs_the_single_use_token() {
+        let inner = Arc::try_unwrap(live("reset-confirm")).ok().unwrap();
+        let l = Arc::new(Live {
+            require_reset_confirm: true,
+            wipe: |_| Ok("deleted".into()),
+            ..inner
+        });
+        let pw = r#"{"password": "right password"}"#;
+        // No token, or a made-up one: refused, nothing erased, job slot free.
+        let (s, e) = call(&l, "POST", "reset", pw);
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (400, Some("reset.confirm"))
+        );
+        let (s, e) = call(
+            &l,
+            "POST",
+            "reset",
+            r#"{"password": "right password", "confirm": "00000000000000000000000000000001"}"#,
+        );
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (400, Some("reset.confirm"))
+        );
+        // The token needs the password too.
+        let (s, _) = call(&l, "POST", "reset/confirm", r#"{"password": "guess"}"#);
+        assert_eq!(s, 403);
+        let (s, r) = call(&l, "POST", "reset/confirm", pw);
+        assert_eq!(s, 200);
+        let token = r["confirm"].as_str().unwrap().to_string();
+        // A wrong password with a good token still refuses (and the token
+        // is not used up by a request that failed before it).
+        let body_ok = format!(r#"{{"password": "right password", "confirm": "{token}"}}"#);
+        let body_bad = format!(r#"{{"password": "guess", "confirm": "{token}"}}"#);
+        assert_eq!(call(&l, "POST", "reset", &body_bad).0, 403);
+        assert_eq!(call(&l, "POST", "reset", &body_ok).0, 202);
+        let t = Instant::now();
+        while lock(&l.archive_job)
+            .as_ref()
+            .is_some_and(|j| j.state == "running")
+            && t.elapsed() < Duration::from_secs(10)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Single use: the same token cannot wipe again.
+        let (s, e) = call(&l, "POST", "reset", &body_ok);
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (400, Some("reset.confirm"))
+        );
     }
 
     #[test]
