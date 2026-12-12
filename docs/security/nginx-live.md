@@ -179,3 +179,15 @@ alpd's gate. Pages are fetched uncompressed from the photo service so the
 link can be added. The file is static, read-only in the image, and holds no
 script.
 
+
+## Port 80 for the stock Immich app (2026-12-12)
+
+Owner decision: while the ALPArchive app is not out, "Allow the Immich app"
+(compatibility mode, on by default) also serves the Immich API over plain
+HTTP on port 80, because the stock app does not trust the device's own
+certificate. The same delete guard (`$alp_deny`), login rate limit and
+upload pause apply as on 443. Strict mode, or no mode file at all (fail
+closed), answers 403/404 there, leaving only the certificate page. The phone
+page then shows `http://` addresses and skips the certificate step. Checked
+with nginx 1.24 against a stub backend: compat proxies, strict and missing
+mode file refuse, DELETE is refused in both.

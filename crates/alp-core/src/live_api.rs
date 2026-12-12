@@ -3054,7 +3054,9 @@ impl Live {
         phone["server_url"] = if phone["account"].is_null() {
             Value::Null
         } else {
-            address.map(server_url).into()
+            address
+                .map(|a| immich_app_url(&server_url(a), pairing::strict()))
+                .into()
         };
         (c.state.clone(), phone)
     }
@@ -4212,7 +4214,11 @@ impl Live {
         let ready = reason.is_none();
         // No chain behind the scenes any more: the owner got a chain code he
         // never asked for (2026-10-30). A chain starts only from Settings.
-        let url = address.as_deref().map(server_url);
+        let strict = pairing::strict();
+        let url = address
+            .as_deref()
+            .map(|a| immich_app_url(&server_url(a), strict));
+        let urls: Vec<String> = urls.iter().map(|u| immich_app_url(u, strict)).collect();
         let cert_url = address.as_deref().map(|a| format!("http://{a}/"));
         Ok(Response::json(
             200,
@@ -4477,6 +4483,18 @@ fn recovery_fail(e: &str) -> Fail {
 
 fn server_url(address: &str) -> String {
     format!("https://{address}")
+}
+
+/// The address the stock Immich app uses: with "Allow the Immich app" on
+/// (compatibility mode) plain HTTP on port 80, which nginx serves only in
+/// that mode (owner 2026-12-12: local, less protected HTTP until the
+/// ALPArchive app ships; the app does not trust the device's own
+/// certificate). Strict mode keeps HTTPS.
+fn immich_app_url(url: &str, strict: bool) -> String {
+    match url.strip_prefix("https://") {
+        Some(rest) if !strict => format!("http://{rest}"),
+        _ => url.to_string(),
+    }
 }
 
 fn no_wifi() -> Fail {
@@ -5683,6 +5701,13 @@ mod tests {
             ])
         );
         assert_eq!(addresses_json(&[]), json!([]));
+    }
+
+    #[test]
+    fn the_immich_app_gets_http_only_when_allowed() {
+        assert_eq!(immich_app_url("https://10.0.0.5", false), "http://10.0.0.5");
+        assert_eq!(immich_app_url("https://10.0.0.5", true), "https://10.0.0.5");
+        assert_eq!(immich_app_url("http://x", true), "http://x");
     }
 
     #[test]
