@@ -172,11 +172,12 @@ struct ImmichCache {
     kicked: Option<Instant>,
 }
 
-/// The main password, kept in memory only until the family account uses
-/// it (T23: phones sign in with the main password). Taken by the worker.
+/// Whether the family account still has to get its phone password (the
+/// ALP-OS Password is never given to the photo service, audit 0.2.89 H4).
+/// Taken by the worker.
 #[derive(Default)]
 struct FamilySync {
-    pending: Mutex<Option<zeroize::Zeroizing<String>>>,
+    pending: Mutex<bool>,
     worker: AtomicBool,
     /// One change of the family account at a time (the worker and
     /// `phone/pair` would otherwise each make a key and delete the other's).
@@ -184,13 +185,14 @@ struct FamilySync {
 }
 
 impl FamilySync {
-    /// Give the family account `pw` (once; nothing if it has it already).
-    fn apply(&self, pw: &str) -> Result<(), Fail> {
+    /// Give the family account the phone password (once; nothing if it has
+    /// it already).
+    fn apply(&self) -> Result<(), Fail> {
         let _one = lock(&self.busy);
-        if immich::family_uses_main_password() {
+        if immich::family_has_phone_password() {
             return Ok(());
         }
-        immich::set_family_password(pw)
+        immich::set_family_password()
     }
 }
 
@@ -953,9 +955,10 @@ impl Live {
         }
     }
 
-    /// The main password was typed and is right: the family account gets
-    /// it as its password (T23) once Immich answers. Kept in memory only,
-    /// at most 45 minutes; nothing when the family uses it already.
+    /// The main password was typed and is right: the disk binding is made
+    /// and the family account gets its own random phone password once Immich
+    /// answers (nothing when it has it already). The typed password is not
+    /// kept for the family account.
     fn main_password_typed(&self, pw: &str) {
         if !self.require_index {
             return;
@@ -972,14 +975,14 @@ impl Live {
                 eprintln!("alpd: password reopening not set: {e}");
             }
         });
-        if immich::family_uses_main_password() {
+        if immich::family_has_phone_password() {
             return;
         }
         {
             // Under the lock: the worker clears `pending` and ends under it
             // too, so a password is never left without a worker to take it.
             let mut pending = lock(&self.family.pending);
-            *pending = Some(zeroize::Zeroizing::new(pw.to_string()));
+            *pending = true;
             if self.family.worker.swap(true, Ordering::SeqCst) {
                 return;
             }
@@ -988,15 +991,15 @@ impl Live {
         std::thread::spawn(move || {
             let t = Instant::now();
             while t.elapsed() < Duration::from_secs(45 * 60) && index::is_open() {
-                if lock(&fam.pending).is_none() {
+                if !*lock(&fam.pending) {
                     break;
                 }
                 // Not while the gallery is being put back (ADR 0025): the
                 // family account comes back with it.
                 if immich::ping() && !immich_restore::pending() {
-                    if let Some(pw) = lock(&fam.pending).take() {
-                        match fam.apply(&pw) {
-                            Ok(()) => eprintln!("alpd: phones now sign in with the main password"),
+                    if std::mem::take(&mut *lock(&fam.pending)) {
+                        match fam.apply() {
+                            Ok(()) => eprintln!("alpd: phones now sign in with the phone password"),
                             Err(e) => eprintln!("alpd: family account not changed: {}", e.message),
                         }
                     }
@@ -1005,7 +1008,7 @@ impl Live {
                 std::thread::sleep(Duration::from_secs(10));
             }
             let mut pending = lock(&fam.pending);
-            *pending = None;
+            *pending = false;
             fam.worker.store(false, Ordering::SeqCst);
         });
     }
@@ -1358,8 +1361,6 @@ impl Live {
                 index::encrypt_in_place(&pw, &mut |m| say(&job::Update::step("encrypting", m, 15)))
                     .map_err(failed)?;
                 index::set_encrypt_step(Some("archive")).map_err(failed)?;
-                // Phones sign in with the ALP password from now on.
-                immich::forget_family_password();
                 if let Err(e) = admin::set_password(&pw) {
                     eprintln!("alpd: maintenance login not set: {e}");
                 }
@@ -3998,14 +3999,9 @@ impl Live {
         if let Some(pw) = &typed {
             self.check_password(pw)?;
         }
-        // Level 1 (ADR 0016): no ALP password; phones use the random phone
-        // password made at setup, shown here.
-        let phone_pw = index::phone_password().map(zeroize::Zeroizing::new);
-        let typed = if phone_pw.is_some() {
-            phone_pw.clone()
-        } else {
-            typed
-        };
+        // Phones use their own random phone password (never the ALP-OS
+        // Password); it is shown once the family account has it.
+        let phone_pw = immich::phone_password().filter(|_| immich::family_has_phone_password());
         let ports = live::ports();
         let urls: Vec<String> = addresses_json(&ports)
             .as_array()
@@ -4022,20 +4018,17 @@ impl Live {
         } else {
             immich::state()
         };
-        let mut uses_main = immich::family_uses_main_password();
-        if st == immich::State::Ready
-            && !uses_main
-            && let Some(pw) = &typed
-        {
-            match self.family.apply(pw) {
+        let mut uses_main = immich::family_has_phone_password();
+        if st == immich::State::Ready && !uses_main && index::is_open() {
+            match self.family.apply() {
                 Ok(()) => {
                     uses_main = true;
-                    *lock(&self.family.pending) = None;
+                    *lock(&self.family.pending) = false;
                 }
                 Err(e) => eprintln!("alpd: family account not changed: {}", e.message),
             }
         }
-        let waiting_for_worker = lock(&self.family.pending).is_some();
+        let waiting_for_worker = *lock(&self.family.pending);
         let (word, reason): (&str, Option<String>) = match &st {
             _ if paused => (
                 "paused",
@@ -4068,11 +4061,11 @@ impl Live {
             ),
             immich::State::Ready if !uses_main => (
                 "ready",
-                Some("Type your ALP-OS Password once, so phones can use it.".into()),
+                Some("Getting the phone password ready. Please wait a moment.".into()),
             ),
             immich::State::Ready => ("ready", None),
         };
-        let needs_password = st == immich::State::Ready && !uses_main && !waiting_for_worker;
+        let needs_password = false;
         let reason = if address.is_none() {
             Some(
                 "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
@@ -4102,8 +4095,8 @@ impl Live {
                 "ready": ready, "needs_password": needs_password,
                 "server_url": url, "addresses": urls,
                 "email": immich::FAMILY_EMAIL,
-                "password": phone_pw.as_deref().map(|p| p.as_str()),
-                "uses_main_password": phone_pw.is_none(),
+                "password": phone_pw.as_ref().map(|p| p.as_str()),
+                "uses_main_password": false,
                 "immich": {"state": word, "reason": reason},
                 "qr_text": url.as_deref().filter(|_| ready),
                 "qr_svg": url.as_deref().filter(|_| ready).map(qr::svg),

@@ -675,27 +675,55 @@ fn family_key_path() -> PathBuf {
     Path::new(SECRETS).join("family-api-key")
 }
 
-/// Present once the family account's password is the main ALP password.
-/// The family account's password must be set again (encrypt later, ADR
-/// 0018: the phone password of an unprotected stick gives way to the ALP
-/// password).
-pub fn forget_family_password() {
-    let _ = fs::remove_file(family_main_marker());
+/// The phone password: random, made by alpd, and the family account's
+/// only password in the photo service (audit 0.2.89, H4). The ALP-OS
+/// Password never goes to the photo service or to a phone. Kept in the
+/// secrets folder so the Phones screen can show it.
+fn phone_password_file() -> PathBuf {
+    Path::new(SECRETS).join("phone-password")
 }
 
-fn family_main_marker() -> PathBuf {
-    Path::new(SECRETS).join("family-uses-main-password")
+/// Set once the family account has the current phone password. The marker
+/// of the old design (`family-uses-main-password`) is not looked at: an
+/// index from before the change gets its new password at the first sign-in.
+fn family_phone_marker() -> PathBuf {
+    Path::new(SECRETS).join("family-has-phone-password")
 }
 
-/// Before T23 the family had its own password, kept here; removed when
-/// the main password takes over.
+/// Before T23 the family had its own password, kept here.
 fn family_password_path() -> PathBuf {
     Path::new(SECRETS).join("family-password")
 }
 
-/// Phones sign in with the main ALP password (T23 done for this index).
-pub fn family_uses_main_password() -> bool {
-    family_main_marker().exists() && family_key_path().exists()
+/// The family account has the phone password.
+pub fn family_has_phone_password() -> bool {
+    family_phone_marker().exists() && family_key_path().exists()
+}
+
+/// The phone password, when one was made.
+pub fn phone_password() -> Option<Zeroizing<String>> {
+    fs::read_to_string(phone_password_file())
+        .ok()
+        .map(|s| Zeroizing::new(s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+}
+
+/// The phone password; a new one is made if there is none yet.
+fn ensure_phone_password() -> Result<Zeroizing<String>, Fail> {
+    if let Some(p) = phone_password() {
+        return Ok(p);
+    }
+    let r = random_bytes::<12>()?;
+    let p = Zeroizing::new(crate::index::easy_password(r.as_ref()));
+    write_secret(&phone_password_file(), &format!("{}\n", p.as_str()))?;
+    Ok(p)
+}
+
+/// A new phone password (the phones sign in again).
+pub fn new_phone_password() -> Result<(), Fail> {
+    let _ = fs::remove_file(family_phone_marker());
+    let _ = fs::remove_file(phone_password_file());
+    set_family_password()
 }
 
 /// Sign in as `email`, run `f` with the bearer header, sign out.
@@ -717,15 +745,19 @@ fn signed_in<T>(email: &str, pw: &str, f: impl FnOnce(&str) -> Result<T, Fail>) 
     res
 }
 
-/// Phones sign in with the main ALP password (owner, T23): make the
-/// family account, or give it `main` as its password. Then keep only a
-/// key of the family account for alpd's own calls (older keys of alpd are
-/// deleted), never the password. Phones signed in stay signed in.
-/// `main` must already be checked against the index; it is never logged.
-pub fn set_family_password(main: &str) -> Result<(), Fail> {
+/// Make the family account, or give it the phone password. Then keep only
+/// a key of the family account for alpd's own calls, never the password.
+/// When the account already existed its phones are signed out (they sign
+/// in again with the phone password). The ALP-OS Password is not an
+/// argument on purpose: it never reaches the photo service.
+pub fn set_family_password() -> Result<(), Fail> {
+    let main = ensure_phone_password()?;
+    let main = main.as_str();
     let key = admin_key()?;
     let auth = api_key_header(&key);
-    let r = match family_id(&key)? {
+    let id = family_id(&key)?;
+    let existed = id.is_some();
+    let r = match id {
         Some(id) => call(
             "PUT",
             &format!("/admin/users/{id}"),
@@ -772,7 +804,12 @@ pub fn set_family_password(main: &str) -> Result<(), Fail> {
             .ok_or_else(|| failed(key_refused(r.status, r.json().as_ref())))
     })?;
     write_secret(&family_key_path(), &family_key)?;
-    write_secret(&family_main_marker(), "1\n")?;
+    if existed {
+        // A new password does not end the sessions of phones signed in with
+        // the old one: end them all (the new key is no session).
+        let _ = call("DELETE", "/sessions", &api_key_header(&family_key), None);
+    }
+    write_secret(&family_phone_marker(), "1\n")?;
     let _ = fs::remove_file(family_password_path());
     Ok(())
 }
@@ -1266,6 +1303,32 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    /// The ALP-OS Password never reaches the photo service (audit 0.2.89,
+    /// H4): the family account is set with no password argument, and what
+    /// phones are given is made by `easy_password`.
+    #[test]
+    fn the_family_account_takes_no_password_argument() {
+        let f: fn() -> Result<(), super::Fail> = super::set_family_password;
+        let _ = f;
+        let r = super::random_bytes::<12>().unwrap();
+        let p = crate::index::easy_password(r.as_ref());
+        assert_eq!(p.len(), 12);
+        assert!(
+            p.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        );
+    }
+
+    /// The old marker means "has the ALP-OS Password": it must not count as
+    /// having the phone password, so an old index migrates at its first
+    /// sign-in.
+    #[test]
+    fn the_old_marker_does_not_count() {
+        assert_ne!(
+            super::family_phone_marker().file_name(),
+            Some(std::ffi::OsStr::new("family-uses-main-password"))
+        );
+    }
     #[test]
     fn a_refused_key_says_why_without_control_characters() {
         let v = serde_json::json!({"message": "Bad\nrequest", "statusCode": 400});
