@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0036 — Encrypt files, not the disk: VERIFY result and open choice
 
-- **Status:** Proposed 2026-12-11 (needs the owner's decision; no screen may promise file encryption before it is accepted).
+- **Status:** Accepted 2026-12-12 (owner): option B now; A1/A2 re-examined later.
 - **Date:** 2026-12-11
 - **Spec reference:** 0.2.89 spec section 2; security review item S2.
 
@@ -47,3 +47,20 @@ a file-level archive.
 Keys: the ALP-OS Password wraps the key, the 15 words are an independent
 second wrapper, never derived from the password. No key material and no
 words when the user chooses no encryption.
+
+## Decision (owner, 2026-12-12)
+
+- Keep today's LUKS path (option B) for archive encryption. Gocryptfs (A1)
+  and later fscrypt on Btrfs (A2) are examined again later.
+- The default archive is **not encrypted**; encryption is a feature only for
+  users who want it. The setup UI and wording guide the user to keep the
+  archive unencrypted (the encrypt question stays explicit, with the plain
+  consequence text, and the 15 words exist only on the Yes path).
+- "Encrypt later" is not promised as a no-format feature until A1 or A2 is
+  accepted. Screens must not claim it.
+- **Secret folder (planned, beta):** always encrypted with its own password,
+  in both modes, so an encrypted archive holds it twice (double encryption).
+  It needs its own mechanism that does not depend on the archive choice
+  (design task for the next ADR; candidates: gocryptfs on that folder only,
+  or an encrypted container file). It must be available and safe, never
+  recoverable by the ALP-OS Password or the 15 words.
