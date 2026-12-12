@@ -3578,6 +3578,10 @@ impl Live {
         }
         if self.require_index {
             format::check(&disk_id, &shown).map_err(format_refusal)?;
+            // Flow diagram 5: a disk with an operating system is erased only
+            // when the red confirm and the password come in this request.
+            let w = format::disk_warnings(&disk_id, &shown).map_err(format_refusal)?;
+            os_erase_allowed(&w, &b)?;
         }
         let job = Job::start("disk.format", "checking", "Checking the disk…", Some(0));
         {
@@ -4429,6 +4433,20 @@ pub(crate) struct FormatReq {
 
 type FormatFn = fn(&FormatReq, job::Progress) -> Result<String, job::End>;
 type CheckFn = fn(&str, &AtomicBool, job::Progress) -> Result<String, job::End>;
+
+/// `os_erase: true` must come with a format of a disk that holds an
+/// operating system (the client showed the red warning).
+fn os_erase_allowed(warnings: &[&str], b: &Value) -> Result<(), Fail> {
+    if format::needs_os_confirm(warnings)
+        && b.get("os_erase").and_then(Value::as_bool) != Some(true)
+    {
+        return Err(Fail::new(
+            "format.os_confirm",
+            "This disk holds an operating system. Confirm the red warning to erase it.",
+        ));
+    }
+    Ok(())
+}
 
 fn format_disk(r: &FormatReq, say: job::Progress) -> Result<String, job::End> {
     format::format(&r.disk_id, &r.shown, r.mode, r.fs, &r.label, &r.cancel, say)
@@ -5722,6 +5740,24 @@ mod tests {
             (409, "recovery.old_archive", recovery::OLD_ARCHIVE)
         );
         assert_eq!(recovery_fail("gocryptfs failed").key, "recovery.failed");
+    }
+
+    #[test]
+    fn an_os_disk_needs_os_erase_in_the_same_request() {
+        use alp_live::format::{WARN_ALPARCHIVE, WARN_SYSTEM, WARN_WINDOWS};
+        let no = json!({});
+        let yes = json!({"os_erase": true});
+        let text = json!({"os_erase": "true"});
+        assert_eq!(
+            super::os_erase_allowed(&[WARN_SYSTEM], &no)
+                .unwrap_err()
+                .key,
+            "format.os_confirm"
+        );
+        assert!(super::os_erase_allowed(&[WARN_WINDOWS], &text).is_err());
+        assert!(super::os_erase_allowed(&[WARN_WINDOWS], &yes).is_ok());
+        assert!(super::os_erase_allowed(&[WARN_ALPARCHIVE], &no).is_ok());
+        assert!(super::os_erase_allowed(&[], &no).is_ok());
     }
 
     #[test]

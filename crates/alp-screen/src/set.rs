@@ -595,6 +595,14 @@ pub fn estimate(v: &Value) -> Estimate {
 }
 
 impl Estimate {
+    /// The disk holds an operating system (alpd's `system`, `windows` or
+    /// `bitlocker` warning): alpd wants `os_erase` with the format.
+    pub fn needs_os_confirm(&self) -> bool {
+        self.warnings
+            .iter()
+            .any(|w| matches!(w.as_str(), "system" | "windows" | "bitlocker"))
+    }
+
     /// Minutes a secure erase takes, at least 1.
     pub fn secure_minutes(&self) -> u64 {
         (self.secure_seconds as f64 / 60.0).round().max(1.0) as u64
@@ -621,6 +629,11 @@ pub fn format_body(
     });
     if !label.is_empty() {
         b["label"] = Value::String(label.to_string());
+    }
+    // Flow diagram 5: the warnings shown said the disk holds an operating
+    // system, so the slide confirmed erasing it.
+    if est.needs_os_confirm() {
+        b["os_erase"] = Value::Bool(true);
     }
     b
 }
@@ -1446,6 +1459,14 @@ mod tests {
             format_body(&d, "quick", "pw", "", "ext4", &est)
                 .get("label")
                 .is_none()
+        );
+        // No operating system: no os_erase; with one: the flag goes along.
+        assert!(b.get("os_erase").is_none());
+        let os = estimate(&json!({"confirm": "tok", "warnings": ["alparchive_folder", "windows"]}));
+        assert!(os.needs_os_confirm());
+        assert_eq!(
+            format_body(&d, "quick", "pw", "", "ext4", &os)["os_erase"],
+            json!(true)
         );
     }
 

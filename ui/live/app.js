@@ -2463,6 +2463,8 @@
       slide: t("fmt.slide"), bar: "format", working: t("fmt.working"), onCancel: () => { pw = ""; disks(d.id); },
       onConfirm: async () => {
         const extra = has("disks") ? { fs, confirm: est.confirm } : {};
+        // Flow diagram 5: a disk with an operating system is erased only with this flag.
+        if ((est.warnings || []).some((w) => ["system", "windows", "bitlocker"].includes(w))) extra.os_erase = true;
         try { await alp.format(d.disk_id, parts, mode, pw, label || undefined, extra); }
         catch (e) { if (e.key === "format.confirm_stale") { pw = ""; Errs.add({ level: "warn", text: t("fmt.stale") }); return formatDisk(d); } throw e; }
         pw = "";

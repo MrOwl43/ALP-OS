@@ -252,6 +252,24 @@ pub fn warnings(
     w
 }
 
+/// Warnings that mean the disk holds (or held) an operating system: a
+/// format then needs the red confirm (`os_erase`) and the password in the
+/// same request (flow diagram 5, owner 2026-12-12).
+pub fn needs_os_confirm(warnings: &[&str]) -> bool {
+    warnings
+        .iter()
+        .any(|w| matches!(*w, WARN_SYSTEM | WARN_WINDOWS | WARN_BITLOCKER))
+}
+
+/// The warnings of a disk as `estimate` gives them, without the speed
+/// guess (cheap enough for the format request itself).
+pub fn disk_warnings(disk_id: &str, shown: &[String]) -> Result<Vec<&'static str>, PrepareRefusal> {
+    let name = check(disk_id, shown)?;
+    let all = archive::candidates();
+    let mine: Vec<_> = all.iter().filter(|(p, _)| p.disk == name).collect();
+    Ok(warnings(&mine))
+}
+
 /// Bytes in use, from the read-only looks of the candidates (pure).
 pub fn bytes_used(entries: &[&(Part, Result<archive::Probe, archive::Refusal>)]) -> Option<u64> {
     let seen: Vec<u64> = entries
@@ -581,6 +599,16 @@ pub fn binding(disk_id: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_operating_system_needs_the_red_confirm() {
+        use super::*;
+        assert!(needs_os_confirm(&[WARN_SYSTEM]));
+        assert!(needs_os_confirm(&[WARN_ALPARCHIVE, WARN_WINDOWS]));
+        assert!(needs_os_confirm(&[WARN_BITLOCKER]));
+        assert!(!needs_os_confirm(&[]));
+        assert!(!needs_os_confirm(&[WARN_ALPARCHIVE, WARN_ALP_POOL]));
+    }
+
     use super::*;
 
     fn part(name: &str, uuid: &str, external: bool) -> Part {
