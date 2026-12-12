@@ -1,0 +1,67 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# 0041 — Recovery opens the archive with its own keys; nothing is re-keyed during recovery
+
+- **Status:** Proposed 2026-12-12 (owner direction 13:18; design for approval, no code yet).
+- **Related:** ADR 0011 (index), 0013 (recovery words), 0032/0034 (setup order), 0037 (secret folder), 0038 (no TPM),
+  0.2.89 spec 4.1 ("existing archive found: open with password or 15 words").
+
+## Owner requirements
+
+1. When setup finds an old archive, it is opened with what the user already has: the 15 words or the ALP-OS Password.
+   Each of the two must open the whole archive on its own.
+2. No new password and no new words during recovery. The system's settings come back from the archive itself.
+3. Changing the words or the ALP-OS Password is offered only in Settings, and only after recovery has fully finished
+   (changing keys in the middle of a recovery risks losing everything).
+4. Settings > Advanced security: replace the 15 words; replace the ALP-OS Password. Replacing the password asks for
+   3 words from the recovery sheet. An archive without encryption has no words: there the current password is asked.
+
+## What the code does today (checked 2026-12-12)
+
+- Encrypted pool members (LUKS2): slot 0 holds a random pool key; the pool key lives in the index on the system disk.
+  The recovery words have their own slots on every member, so **the words alone open the archive**.
+- The index (LUKS2 on the system disk) has only a password slot. It also holds Immich's database and thumbnails.
+  **The ALP-OS Password alone does not open the archive when the system disk is lost**: it only ever opened the index.
+- `archive/reopen-pool` runs after a NEW password was set, checks the words, then replaces slot 0 on every member with a
+  new pool key (`rekey_with_recovery`). That is the re-keying during recovery the owner wants gone.
+- Immich already writes a nightly database dump to `backups/` on the archive (kept 14 days).
+
+## Options
+
+| | Idea | For | Against |
+|---|---|---|---|
+| A | Password slot on every pool member too (cryptsetup argon2id), next to the recovery slots | simple; password and words each open the pool | settings, phone pairings and Immich state are not restored; password change must touch every member |
+| B | **System backup on the archive**: a small LUKS2 container file holding a copy of the index's secrets and settings, with two key slots (ALP-OS Password, recovery words); the index header is backed up beside it | either key restores the same system; no new keys; uses cryptsetup only (luksFormat, luksHeaderBackup/Restore) | one more thing to keep in step (written at idle after each change) |
+| C | Ask a new password first, then the words (today) | no work | against requirements 1 to 3 |
+
+**Recommendation: B.** Both keys reach everything; the old password keeps working after recovery because the restored
+index header carries the same password and recovery slots (same volume key).
+
+## Design (option B)
+
+- **Backup container:** `/.alp-system/backup.luks` on the archive (top-level, not shown in Files), LUKS2 made by
+  cryptsetup, key slot 1 = ALP-OS Password, key slot 2 = recovery words (encrypted archives only). Inside: pool key,
+  settings, phone pairing records, the index header backup, a pointer to the newest Immich database dump.
+- **Kept in step:** written atomically (new file, fsync, rename) at idle time after any change to keys, settings or
+  pairings, and nightly. A version number inside; recovery uses the newest complete copy.
+- **Unencrypted archive:** the container still exists with the password slot only (pairings and settings are private
+  even when photos are not encrypted).
+- **Recovery flow (setup):** location > old archive found > "Open your archive" (ALP-OS Password or 15 words) >
+  open backup container > make the new index with the restored header (same keys) > restore its contents and the
+  newest Immich dump > open the pool with the original pool key > Phone. No password page, no words page.
+- **Order and power cuts:** nothing on the archive disks is written until the backup opened and checked; the new
+  index is made on the new system disk only. A cut restarts recovery from the start; the archive is never changed.
+- **Changing keys later (Settings, after recovery finished):** add the new slot, test it, remove the old one, in that
+  order, on the index and on the backup container (and pool members for the words). A cut leaves both, never neither.
+- **Secret folder (ADR 0037):** default mode is inside the restored keys; with its own password it stays unrecoverable.
+
+## VERIFY before building
+
+- cryptsetup `luksHeaderBackup`/`luksHeaderRestore` onto a partition of another size (index sizes differ); else
+  `luksFormat --volume-key-file` from the stored volume key, inside the encrypted container only.
+- Immich v3.3.3 database restore from its own dump into a fresh instance (ADR on Immich restore already tested `podman exec`).
+- Power-cut tests in the VM harness (when VM runs are allowed again).
+
+## Consequences
+
+Setup gains one page ("Open your archive") and loses the new-password and words pages on the recovery path. The
+`archive/reopen-pool` re-keying is removed once B works; until then 0.2.89 keeps today's path.
