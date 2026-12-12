@@ -6567,3 +6567,7 @@ mod tests {
         assert_eq!(l.idle_lock(), Duration::from_secs(60));
     }
 }
+
+#[cfg(test)]
+#[path = "live_api_random_hex_tests.rs"]
+mod live_api_random_hex_tests;

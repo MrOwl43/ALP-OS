@@ -5,6 +5,9 @@
 
 pub mod about;
 pub mod api;
+pub mod backup_status;
+pub mod diskadvice;
+pub mod displaymodes;
 pub mod firstscreen;
 pub mod holdkey;
 pub mod home_status;
@@ -15,6 +18,7 @@ pub mod model;
 pub mod msgkind;
 pub mod overload;
 pub mod paging;
+pub mod phones_tile;
 pub mod privacy;
 pub mod resetplan;
 pub mod secretfolder;
