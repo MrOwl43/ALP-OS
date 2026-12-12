@@ -28,6 +28,8 @@ pub enum PairMsg {
     Answered(Result<Value, ApiError>),
     /// `phone/pair`: what the free photo app (Immich) needs to connect.
     Immich(Result<Value, ApiError>),
+    /// After an approval: the phone password to type in the app.
+    PhonePassword(Result<Value, ApiError>),
 }
 
 /// A drawing area that paints the QR code held in `cells` (black on white,
@@ -88,6 +90,9 @@ pub struct PairUi {
     back_to: RefCell<String>,
     /// Requests the user answered: not shown again while alpd catches up.
     answered: RefCell<Vec<String>>,
+    /// The last answer was an approval (then the phone password shows).
+    approved_last: Cell<bool>,
+    pw_code: gtk4::Label,
 }
 
 fn label(text: &str, classes: &[&str]) -> gtk4::Label {
@@ -166,11 +171,13 @@ impl PairUi {
                 }
             })
         };
-        let refuse = gtk4::Button::builder()
-            .label(t("pair.approve.no"))
-            .css_classes(["flat"])
-            .halign(gtk4::Align::Center)
-            .build();
+        // A large Cancel: not connecting this phone (owner 2026-12-12).
+        let refuse = style::button(
+            "window-close-symbolic",
+            &t("common.cancel"),
+            &["pill", "cancel-big"],
+        );
+        refuse.set_halign(gtk4::Align::Center);
         let approve_note = label("", &["error"]);
         let code_box = gtk4::Box::builder()
             .css_classes(["paper"])
@@ -195,6 +202,34 @@ impl PairUi {
         ));
         stack.add_named(&ap, Some("pair-approve"));
 
+        // After an approval: the phone's own password for the app (never
+        // the ALP-OS Password; the app asks for it once).
+        let pw_code = label("", &["word", "code-big"]);
+        pw_code.set_wrap(false);
+        pw_code.set_selectable(true);
+        let pw_box = gtk4::Box::builder()
+            .css_classes(["paper"])
+            .halign(gtk4::Align::Center)
+            .build();
+        pw_box.append(&pw_code);
+        let pw_done = style::button(
+            "object-select-symbolic",
+            &t("common.done"),
+            &["suggested-action", "pill"],
+        );
+        pw_done.set_halign(gtk4::Align::Center);
+        let pp = style::scroll(&style::panel(
+            &[
+                style::hero("object-select-symbolic", Tone::Ok).upcast_ref(),
+                label(&t("pair.pw.title"), &["title-1"]).upcast_ref(),
+                label(&t("pair.pw.sub"), &["lead"]).upcast_ref(),
+                pw_box.upcast_ref(),
+                pw_done.upcast_ref(),
+            ],
+            560,
+        ));
+        stack.add_named(&pp, Some("pair-password"));
+
         let ui = Rc::new(PairUi {
             texts,
             client,
@@ -216,6 +251,8 @@ impl PairUi {
             current: RefCell::new(None),
             back_to: RefCell::new("home".into()),
             answered: RefCell::new(Vec::new()),
+            approved_last: Cell::new(false),
+            pw_code,
         });
         *me.borrow_mut() = Rc::downgrade(&ui);
         {
@@ -238,6 +275,12 @@ impl PairUi {
         {
             let u = ui.clone();
             refuse.connect_clicked(move |_| u.answer("live/pair/reject"));
+            let u = ui.clone();
+            pw_done.connect_clicked(move |_| {
+                u.pw_code.set_label("");
+                let back = u.back_to.borrow().clone();
+                u.stack.set_visible_child_name(&back);
+            });
         }
         ui
     }
@@ -287,6 +330,7 @@ impl PairUi {
             return;
         };
         self.answered.borrow_mut().push(p.id.clone());
+        self.approved_last.set(path == "live/pair/approve");
         let id = p.id;
         self.call(move |c| PairMsg::Answered(c.post(path, &json!({ "id": id }))));
     }
@@ -333,7 +377,27 @@ impl PairUi {
                 self.qr_note.set_label(&self.err(e));
                 self.again.set_visible(true);
             }
-            PairMsg::Answered(Ok(_)) => self.leave_approve(),
+            PairMsg::Answered(Ok(_)) => {
+                self.leave_approve();
+                if self.approved_last.get() {
+                    self.call(|c| {
+                        PairMsg::PhonePassword(c.post_slow("live/phone/pair", &json!({})))
+                    });
+                }
+            }
+            PairMsg::PhonePassword(r) => {
+                // Shown only when alpd has the phone's own password; with
+                // none yet, the app's own screen says what to do.
+                if let Some(pw) = r.ok().as_ref().and_then(|v| {
+                    v["password"]
+                        .as_str()
+                        .filter(|_| v["uses_main_password"] != json!(true))
+                        .map(str::to_string)
+                }) {
+                    self.pw_code.set_label(&pw);
+                    self.stack.set_visible_child_name("pair-password");
+                }
+            }
             PairMsg::Answered(Err(e)) => {
                 self.approve_note.set_label(&self.err(e));
                 self.slide.rearm();

@@ -20,7 +20,9 @@ fn every_screen_slide_has_a_big_cancel() {
             continue;
         }
         let s = fs::read_to_string(&p).unwrap();
-        let builds_slide = s.contains("hold_to_confirm(&") || s.contains("Slide::new(ctx");
+        let builds_slide = s.contains("hold_to_confirm(&")
+            || s.contains("Slide::new(ctx")
+            || s.contains("Slide::with_texts(");
         if !builds_slide {
             continue;
         }
@@ -46,7 +48,7 @@ fn every_console_slide_has_a_big_cancel() {
             continue;
         }
         checked += 1;
-        let near = lines[i.saturating_sub(5)..(i + 10).min(lines.len())].join("\n");
+        let near = lines[i.saturating_sub(5)..(i + 16).min(lines.len())].join("\n");
         assert!(
             near.contains("btn-cancel"),
             "app.js line {}: slide to confirm without a large Cancel",

@@ -1338,5 +1338,7 @@
  "drivers.danger.keep": "Your photos and settings. Remove brings the computer back to how it was.",
  "drivers.danger.slide": "Slide to install",
  "drivers.found": "A Wi-Fi driver for your {name} can be installed.",
- "drivers.done": "Wi-Fi works now. Choose your network on the next page."
+ "drivers.done": "Wi-Fi works now. Choose your network on the next page.",
+ "pair.pw.title": "Phone connected",
+ "pair.pw.sub": "In the ALPArchive app, type this password once. It is this phone's own password, not your ALP-OS Password."
 }

@@ -1135,7 +1135,13 @@
     sheet(h("h2", { style: "margin-top:0" }, t("pair.approve.title", { name: r.name || r.model || t("dev.unknown") })),
       h("p", { class: "fine" }, t("pair.approve.sub")), h("div", { class: "pcode", dir: "ltr" }, r.code), err,
       slideConfirm(t("pair.approve.slide"), async () => {
-        try { await alp.pairApprove(r.id); closeModal(); await refresh(); if (current) current.update(S); }
+        try {
+          await alp.pairApprove(r.id); closeModal(); await refresh(); if (current) current.update(S);
+          // The phone's own password for the app (never the ALP-OS Password), shown once alpd has it.
+          const v = await alp.pair().catch(() => null);
+          if (v && v.password && v.uses_main_password !== true) sheet(h("h2", { style: "margin-top:0" }, t("pair.pw.title")), h("p", { class: "fine" }, t("pair.pw.sub")),
+            h("div", { class: "pcode", dir: "ltr" }, v.password), h("div", { class: "row" }, h("button", { class: "primary", type: "button", onclick: closeModal }, t("common.done"))));
+        }
         catch (e) { err.replaceChildren(banner("bad", e)); }
       }),
       h("div", { class: "row" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: async () => { try { await alp.pairReject(r.id); } catch (e) { /* gone already */ } closeModal(); } }, t("common.cancel"))));
