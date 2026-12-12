@@ -951,6 +951,13 @@ impl Live {
             self.check_password(&pw)?;
         }
         if !install {
+            // Not under a running install (its files would be pulled away).
+            if Job::running(&lock(&self.driver_job)) {
+                return Err(Fail::new(
+                    "driver.busy",
+                    "A driver is being installed. Try again when it is done.",
+                ));
+            }
             wifidriver::remove(&pci_id)?;
             return Ok(Response::json(200, &json!({})));
         }
