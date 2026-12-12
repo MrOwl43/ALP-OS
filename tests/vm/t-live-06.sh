@@ -61,6 +61,7 @@ export ALP_OVERLAY="$work/stick.qcow2"
 read -r -d '' guest <<GUEST || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
+curl() { command curl --unix-socket /run/alp/api/console.sock "\$@"; }
 J=(-b /run/md-jar -c /run/md-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json')
 code() { curl -s -m 60 -o /run/md-body -w '%{http_code}' "\${J[@]}" "\$@"; }
 # GET a file: headers to /run/md-head, body to /run/md-body, status printed.

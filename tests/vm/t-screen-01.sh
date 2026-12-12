@@ -60,6 +60,7 @@ export -f shoot
 # First start, no password, no network (the VM has no network card).
 first=$(base64 -w0 <<'EOF'
 A=http://127.0.0.1:8411/api/v1/live
+curl() { command curl --unix-socket /run/alp/api/console.sock "$@"; }
 H='Origin: http://127.0.0.1:8411'
 J='Content-Type: application/json'
 # alpd answers on its console socket only (ADR 0040).
