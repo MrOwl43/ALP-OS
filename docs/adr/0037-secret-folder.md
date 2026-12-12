@@ -1,13 +1,17 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# 0037 — Secret folder: always encrypted, own password
+# 0037 — Secret folder: always encrypted, optional own password
 
 - **Status:** Proposed 2026-12-12 (design only; no code until accepted and the VERIFY items are done).
-- **Spec reference:** 0.2.89 spec 3.7; owner decision 2026-12-12 (double encryption).
+- **Spec reference:** 0.2.89 spec 3.7; owner decisions 2026-12-12 (double encryption; default key and optional own password, 13:21-13:22).
 
 ## Requirements (owner)
 
 1. Available and safe in both modes: unencrypted archive, and encrypted archive (then encrypted twice).
-2. Own password, different from the ALP-OS Password; not recoverable (not with the ALP-OS Password, not with the 15 words); only deletable.
+2. Locked by default with the ALP-OS Password (then the normal recovery, the 15 words or the ALP-OS Password, opens it too).
+   The user may add a separate Secret Folder Password. With it the folder is truly secret: only that password opens it;
+   not the ALP-OS Password, not the 15 words, not us. Lost = only deletable.
+2a. Shown in its own colour used nowhere else in the product: neon purple with black diagonal stripes (caution tape),
+   so it is never mistaken for a normal folder. Orange stays the warning colour.
 3. Offered in Settings, never in setup. Files appear only in the gallery under "Secret folder" after an extra password screen.
 
 ## Options
@@ -23,7 +27,10 @@ VERIFY before building: cryptsetup version in Debian trixie, loop-file resize wh
 
 ## Rules for the build
 
-- The secret passphrase derives only the secret volume's key (argon2id via cryptsetup); it is never stored, never logged, never wrapped by the TPM or by the 15 words.
+- Default mode: the volume's key is held with the archive's other keys (opened by the ALP-OS Password or the 15 words).
+- Own-password mode: adding the Secret Folder Password adds its LUKS keyslot, test-unlocks with it, then removes the
+  default keyslot, in that order (a power cut in between leaves both, never neither). The passphrase derives only the
+  secret volume's key (argon2id via cryptsetup); it is never stored, never logged, never wrapped by the 15 words.
 - Wrong-password back-off shares the sign-in counter type.
 - Delete = password + single-use confirm token (same mechanism as `reset/confirm`), then the container is overwritten and removed.
 - The gallery shows the folder only while unlocked and locks it again after sign-out or idle time.
@@ -40,4 +47,4 @@ VERIFY before building: cryptsetup version in Debian trixie, loop-file resize wh
 3. **Btrfs and a container file:** needs NOCOW for the file (no data checksums, no self-heal for it), fixed size or a
    resize step, no consistent snapshot while open. Check the real limits first.
 4. **Key handling:** the passphrase travels only over the local socket (see the audit's API fix); swap and hibernation
-   are off. Creation asks the passphrase twice and test-unlocks before the first file is accepted (no recovery exists).
+   are off. Adding the Secret Folder Password asks it twice and test-unlocks before the default key is removed (no recovery exists).
