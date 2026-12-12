@@ -3331,6 +3331,9 @@ impl Live {
     fn external_disk(&self, disk_id: &str) -> Result<(), Fail> {
         match archive::disk_of_id(disk_id) {
             Some(name) if self.require_index && !disks::is_external(name) => Err(disk_locked()),
+            // An id that does not resolve is refused (review M2): a race or
+            // an odd name must never mean "go ahead".
+            None if self.require_index => Err(disk_locked()),
             _ => Ok(()),
         }
     }
@@ -4617,9 +4620,15 @@ fn ct_eq(a: &str, b: &str) -> bool {
 fn random_hex() -> zeroize::Zeroizing<String> {
     use std::io::Read;
     let mut b = zeroize::Zeroizing::new([0u8; 32]);
-    // /dev/urandom does not fail on Linux once booted; an empty token would
-    // never match a cookie (ct_eq on length 0 vs. 64 hex characters).
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b[..]));
+    // /dev/urandom does not fail on Linux once booted. If it ever does, the
+    // token is EMPTY (never the all-zero array, review M1): an empty token
+    // never matches a cookie (ct_eq on length 0 vs. 64 hex characters).
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b[..]))
+        .is_err()
+    {
+        return zeroize::Zeroizing::new(String::new());
+    }
     zeroize::Zeroizing::new(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
