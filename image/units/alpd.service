@@ -16,6 +16,11 @@ LockPersonality=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
 LimitCORE=0
+# Only the sockets alpd really uses: local sockets (systemd, iwd, the two
+# API sockets), the network for the photo service and update checks, and
+# netlink for addresses and links.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectHostname=yes
 ExecStart=/usr/bin/alpd
 Restart=always
 RestartSec=2
