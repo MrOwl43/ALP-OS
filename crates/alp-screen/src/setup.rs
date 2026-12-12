@@ -744,7 +744,9 @@ impl SetupUi {
             &page(
                 t,
                 1,
-                ("dialog-password-symbolic", Tone::Blue),
+                // No hero tile: the two fields and their ticks must fit
+                // 1366 x 768 at 125% (UX gate pass 9).
+                ("", Tone::Blue),
                 &t.t("pw.title"),
                 &text(
                     t,
@@ -955,6 +957,8 @@ impl SetupUi {
             &["dim-label", "caption"],
             false,
         );
+        // Room under the hint, so the scroll's edge never cuts it (UX pass 9).
+        protect_hint.set_margin_bottom(style::px(12));
         protect_form.append(&protect_hint);
         // The password comes after the slide (diagram 1).
         protect_form.append(&protect_pw_box);
