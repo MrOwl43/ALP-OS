@@ -664,6 +664,11 @@ fn write_map_locked() -> Result<(), Fail> {
 }
 
 /// Strict mode chosen (kept in the index; compatibility mode otherwise).
+///
+/// No flag means compatibility mode: the stock Immich app can back up
+/// ("Allow the Immich app" on, owner 2026-12-12). When the ALPArchive app
+/// ships, new setups write the flag so strict becomes the default; existing
+/// archives keep what they have.
 pub fn strict() -> bool {
     Path::new(TLS_DIR).join("strict").exists()
 }
