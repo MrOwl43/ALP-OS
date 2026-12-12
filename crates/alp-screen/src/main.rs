@@ -1758,6 +1758,8 @@ impl Tile {
 /// mostly empty).
 struct HomeTiles {
     grid: gtk4::Grid,
+    /// Open-padlock banner: shown only while the archive is not encrypted.
+    banner: gtk4::Box,
     /// The tiles as buttons, in the order photos, room, phones, health,
     /// kept.
     buttons: [gtk4::Button; 5],
@@ -1820,8 +1822,33 @@ impl HomeTiles {
             };
             grid.attach(b, col as i32, row, 2, 1);
         }
+        let banner = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(style::px(14))
+            .halign(gtk4::Align::Center)
+            .css_classes(["glass"])
+            .visible(false)
+            .build();
+        let lock_icon = gtk4::Image::from_icon_name("channel-insecure-symbolic");
+        lock_icon.set_pixel_size(style::px(28));
+        let words = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(2))
+            .build();
+        let b_title = style::text(&texts.t("home.open.title"), &["heading"], false);
+        let b_text = style::text(&texts.t("home.open.d"), &["dim-label"], false);
+        for l in [&b_title, &b_text] {
+            l.set_xalign(0.0);
+            l.set_wrap(true);
+            l.set_max_width_chars(70);
+        }
+        words.append(&b_title);
+        words.append(&b_text);
+        banner.append(&lock_icon);
+        banner.append(&words);
         HomeTiles {
             grid,
+            banner,
             buttons,
             photos,
             room,
@@ -1834,6 +1861,8 @@ impl HomeTiles {
     fn show(&self, texts: &Texts, t: &model::home::Tiles) {
         use model::home::{number, room_photos, size};
         self.grid.set_visible(t.show);
+        self.banner
+            .set_visible(t.show && t.protection.as_deref() == Some("none"));
         if !t.show {
             return;
         }
@@ -1953,6 +1982,7 @@ fn home_layout(
     page.append(&head);
     page.append(alert);
     page.append(reminders);
+    page.append(&tiles.banner);
     page.append(&tiles.grid);
     page.append(&actions);
     style::scroll(
