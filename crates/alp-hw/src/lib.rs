@@ -21,6 +21,7 @@ pub mod firstboot;
 pub mod inspect;
 pub mod profile;
 pub mod safety;
+pub mod wifidrivers;
 
 /// Error from a backend. `code` is a user-facing code from
 /// `errors/catalog.toml` (e.g. `"ALP-STO-001"`); `detail` is technician

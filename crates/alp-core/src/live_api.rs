@@ -2712,6 +2712,20 @@ impl Live {
                 "wpa3_off": wifi::wpa3_off(),
                 "addresses": addresses_json(&ports),
                 "job": wifi_job,
+                // Known Wi-Fi chips whose driver files may not be shipped
+                // and are installed on the computer (ADR 0042).
+                "drivers": alp_hw::wifidrivers::found(
+                    std::path::Path::new("/sys"),
+                    std::path::Path::new(alp_hw::wifidrivers::FIRMWARE_DIR),
+                )
+                .iter()
+                .map(|f| json!({
+                    "pci_id": f.chip.pci_id,
+                    "name": f.chip.name,
+                    "limits": f.chip.limits,
+                    "installed": f.installed,
+                }))
+                .collect::<Vec<_>>(),
             },
             "system": {"battery": lock(&self.battery).clone(), "release": release(), "build": build()},
             "pairing": self.pairing_json(),
