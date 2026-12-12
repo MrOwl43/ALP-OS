@@ -8,6 +8,14 @@ After=alp-live-state.service alp-live-report.service alp-live-archive.service ne
 Wants=alp-live-state.service
 
 [Service]
+# Hardening that cannot change what alpd mounts, formats or starts (audit
+# 0.2.89, review M4). More (ProtectSystem, a system call filter, address
+# families) needs a VM boot with the real flows first, so it is not set yet.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+LimitCORE=0
 ExecStart=/usr/bin/alpd
 Restart=always
 RestartSec=2
