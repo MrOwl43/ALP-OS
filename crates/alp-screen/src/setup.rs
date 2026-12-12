@@ -380,7 +380,10 @@ pub(crate) fn page_at(
         .orientation(gtk4::Orientation::Vertical)
         .spacing(style::px(10))
         .build();
-    head.append(&style::hero(icon, tone));
+    // No icon (page one, which must fit 1366 x 768): no hero tile.
+    if !icon.is_empty() {
+        head.append(&style::hero(icon, tone));
+    }
     head.append(&style::text(title, &["title-1"], true));
     if !lead.is_empty() {
         head.append(&style::text(lead, &["lead"], true));

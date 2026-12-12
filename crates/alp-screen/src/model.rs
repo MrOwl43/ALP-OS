@@ -741,9 +741,9 @@ pub mod setup {
         w["archive"]["state"].as_str() == Some("open")
     }
 
-    /// The page the password step shows (owner's 0.2.87 order: password,
-    /// then the photos' disk on the stick, then encrypt or keep open; the
-    /// password is sent last). alpd says `Password` until it is saved, so
+    /// The page the password step shows (0.2.89 order: the photos' place,
+    /// then the password, then encrypt or keep open; the password is sent
+    /// last). alpd says `Password` until it is saved, so
     /// this comes from what was answered on the screen, never from a
     /// state read alone (laptop report 0.2.88: an empty password form came
     /// back while the password was being saved, then setup moved on by

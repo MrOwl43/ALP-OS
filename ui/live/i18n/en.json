@@ -1317,5 +1317,6 @@
  "protect.why.slide": "Slide to the end first.",
  "protect.why.pw": "Type your ALP-OS Password first.",
  "slide.hold": "Or hold Enter for two seconds.",
- "welcome.language.only": "More languages later"
+ "welcome.language.only": "More languages later",
+ "welcome.lead.short": "A quick check first. Nothing on this computer has been changed yet."
 }

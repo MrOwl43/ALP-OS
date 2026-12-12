@@ -333,14 +333,26 @@ pub struct ScreenRows {
     modes_asked: Cell<bool>,
     last: RefCell<Option<DisplayPrefs>>,
     quiet: Cell<bool>,
+    compact: bool,
 }
 
 impl ScreenRows {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
+        Self::build(ctx, false)
+    }
+
+    /// For setup page one, which must fit a 1366 x 768 screen without
+    /// scrolling (UX gate 0.2.89 pass 3): no group title, no row captions.
+    pub fn compact(ctx: &Ctx) -> Rc<Self> {
+        Self::build(ctx, true)
+    }
+
+    fn build(ctx: &Ctx, compact: bool) -> Rc<Self> {
         let t = &ctx.texts;
-        let group = adw::PreferencesGroup::builder()
-            .title(crate::setup::text(t, "disp.screen", "Screen"))
-            .build();
+        let group = adw::PreferencesGroup::new();
+        if !compact {
+            group.set_title(&crate::setup::text(t, "disp.screen", "Screen"));
+        }
         let res = adw::ComboRow::builder()
             .title(ctx.t("set.res"))
             .subtitle(ctx.t("disp.res.loading"))
@@ -348,7 +360,12 @@ impl ScreenRows {
             .visible(false)
             .build();
         res.add_prefix(&style::chip("video-display-symbolic", Tone::Blue, 20));
-        group.add(&res);
+        if compact {
+            res.set_subtitle("");
+        }
+        if !compact {
+            group.add(&res);
+        }
         let scale = adw::ComboRow::builder()
             .title(crate::setup::text(t, "disp.scale", "Scale"))
             .subtitle(crate::setup::text(
@@ -359,7 +376,12 @@ impl ScreenRows {
             .model(&gtk4::StringList::new(&[]))
             .build();
         scale.add_prefix(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
-        group.add(&scale);
+        if compact {
+            scale.set_subtitle("");
+        }
+        if !compact {
+            group.add(&scale);
+        }
         let note = style::Note::new("bad", "");
         note.root.set_margin_top(style::px(8));
         group.add(&note.root);
@@ -373,7 +395,10 @@ impl ScreenRows {
             modes_asked: Cell::new(false),
             last: RefCell::new(None),
             quiet: Cell::new(false),
+            compact,
         });
+        // Compact: the group holds only the error line, shown with it.
+        u.group.set_visible(!compact);
         u.fill_scales();
         {
             let v = u.clone();
@@ -399,6 +424,7 @@ impl ScreenRows {
                     move |res| match res {
                         Ok(_) => {
                             v2.note.set("");
+                            v2.group.set_visible(!v2.compact);
                             v2.ctx.refresh();
                         }
                         Err(e) => v2.fail(&e),
@@ -421,7 +447,14 @@ impl ScreenRows {
         u
     }
 
+    /// The resolution and scale rows, for a list of the caller's own
+    /// ([`ScreenRows::compact`] leaves them out of its group).
+    pub fn rows(&self) -> [&adw::ComboRow; 2] {
+        [&self.res, &self.scale]
+    }
+
     fn fail(&self, e: &alp_screen::api::ApiError) {
+        self.group.set_visible(true);
         self.note.say("bad", &self.ctx.err_text(e));
     }
 
@@ -488,7 +521,9 @@ impl ScreenRows {
             if let Some(i) = modes.iter().position(|m| m.current) {
                 self.res.set_selected(i as u32);
             }
-            self.res.set_subtitle(&sub);
+            if !self.compact {
+                self.res.set_subtitle(&sub);
+            }
         });
         *self.modes.borrow_mut() = modes;
     }

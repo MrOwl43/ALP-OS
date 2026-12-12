@@ -496,9 +496,13 @@ fn build(app: &adw::Application) {
     );
     let tiles = HomeTiles::new(&texts);
 
+    // Not homogeneous in height: the tallest page (Settings, Home) must
+    // not set the minimum height of the window, or a setup page on a
+    // 1366 x 768 screen runs off the bottom (UX gate 0.2.89 pass 3).
     let stack = gtk4::Stack::builder()
         .transition_type(gtk4::StackTransitionType::Crossfade)
         .transition_duration(150)
+        .vhomogeneous(false)
         .vexpand(true)
         .build();
     let ctx = dialogs::Ctx {

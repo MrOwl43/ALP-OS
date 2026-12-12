@@ -167,6 +167,7 @@ pub struct StartUi {
     /// Resolution and scale on Welcome.
     screen: RefCell<Option<Rc<crate::display::ScreenRows>>>,
     screen_slot: gtk4::Box,
+    facts: gtk4::ListBox,
     net_row: adw::ActionRow,
     net_icon: gtk4::Image,
     small: style::Note,
@@ -235,15 +236,14 @@ impl StartUi {
             "preferences-desktop-locale-symbolic",
             Tone::Teal,
         );
-        lang_row.set_subtitle(&text(t, "welcome.language.english", "English"));
         // Not a control (UX gate 0.2.89 P1-5: it looked clickable): say
-        // plainly that there is nothing to choose yet.
-        lang_row.set_activatable(false);
-        lang_row.add_suffix(&style::text(
-            &text(t, "welcome.language.only", "More languages later"),
-            &["dim-label"],
-            false,
+        // plainly that there is nothing to choose yet, on one line.
+        lang_row.set_subtitle(&format!(
+            "{} · {}",
+            text(t, "welcome.language.english", "English"),
+            text(t, "welcome.language.only", "More languages later")
         ));
+        lang_row.set_activatable(false);
         // Resolution and scale, before anything else is read (owner,
         // 0.2.86 test: the screen sometimes opens too small). Shown on the
         // page itself (spec R24, UX gate 0.2.89 P1-5), filled by set_ctx.
@@ -261,27 +261,20 @@ impl StartUi {
         let welcome_go = button("go-next-symbolic", &t.t("common.continue"), true);
         welcome_go.set_halign(gtk4::Align::End);
         welcome_go.add_css_class("pin");
-        let foot = style::text(
-            &text(
-                t,
-                "welcome.footer.yet",
-                "Nothing on this computer has been changed yet.",
-            ),
-            &["dim-label"],
-            true,
-        );
         stack.add_named(
             &page_at(
                 t,
                 1,
-                ("computer-symbolic", Tone::Blue),
+                // No hero icon: page one must fit 1366 x 768 at 125%.
+                ("", Tone::Blue),
                 &t.t("welcome.title"),
-                // Says what this page is: a check, then the setup (owner,
-                // 0.2.87).
+                // Says what this page is (owner, 0.2.87) and that nothing
+                // changed yet, in the lead so page one fits 1366 x 768
+                // (UX gate 0.2.89 pass 3).
                 &text(
                     t,
-                    "welcome.lead.check",
-                    "First, a quick check of this computer. Then we set things up together.",
+                    "welcome.lead.short",
+                    "A quick check first. Nothing on this computer has been changed yet.",
                 ),
                 &[
                     // First: when the computer is too small, nothing else
@@ -290,7 +283,6 @@ impl StartUi {
                     hw_list.upcast_ref(),
                     facts.upcast_ref(),
                     screen_slot.upcast_ref(),
-                    foot.upcast_ref(),
                     welcome_go.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
@@ -436,6 +428,7 @@ impl StartUi {
             hw_key: RefCell::new(String::new()),
             screen: RefCell::new(None),
             screen_slot,
+            facts: facts.clone(),
             net_row,
             net_icon,
             ready: ready.clone(),
@@ -554,8 +547,13 @@ impl StartUi {
     /// Resolution and scale on Welcome (set once Settings exist).
     pub fn set_ctx(&self, ctx: crate::dialogs::Ctx) {
         if self.screen.borrow().is_none() {
-            let rows = crate::display::ScreenRows::new(&ctx);
+            let rows = crate::display::ScreenRows::compact(&ctx);
             rows.update(&self.last.borrow());
+            // In the same list as the language (page one must fit 1366 x
+            // 768 without scrolling); the group keeps only the error line.
+            for r in rows.rows() {
+                self.facts.append(r);
+            }
             self.screen_slot.append(&rows.group);
             self.screen.replace(Some(rows));
         }
