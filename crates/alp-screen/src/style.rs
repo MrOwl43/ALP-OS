@@ -83,6 +83,9 @@ image { -gtk-icon-size: 16px; }
 
 /* Text */
 .dim-label { opacity: 1; color: #4a4a52; }
+/* Row captions: libadwaita dims them to about 3:1 on white; 4.5:1 needed (UX gate 0.2.89). */
+row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
+.glass row .subtitle { color: rgba(255,255,255,0.9); }
 .alp .title-1 { font-size: 23pt; font-weight: 700; letter-spacing: -0.2px; }
 .alp .title-2 { font-size: 17pt; font-weight: 700; }
 .alp .title-3 { font-size: 14pt; font-weight: 600; }
