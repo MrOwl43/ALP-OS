@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, format, immich, immich_restore, index,
-    job, live, pairing, pool, prefs, qr, recovery, update, wifi,
+    job, live, pairing, pool, prefs, qr, recovery, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -281,6 +281,8 @@ pub struct Live {
     ssid: Arc<Mutex<Option<String>>>,
     chain: chain::Store,
     wifi_job: Mutex<Option<Job>>,
+    /// Installing or removing a Wi-Fi driver (ADR 0042).
+    driver_job: Mutex<Option<Job>>,
     archive_job: Mutex<Option<Job>>,
     /// Updates in place (ADR 0026): what the last check found, and the job
     /// of a check or of writing a new version.
@@ -774,6 +776,7 @@ impl Live {
             ssid: Arc::new(Mutex::new(None)),
             chain,
             wifi_job: Mutex::new(None),
+            driver_job: Mutex::new(None),
             archive_job: Mutex::new(None),
             update: Mutex::new(UpdateCache::default()),
             networks: Mutex::new(Vec::new()),
@@ -934,6 +937,61 @@ impl Live {
     }
 
     /// Check the admin password (sign-in, delete, empty trash).
+    /// Installs or removes a Wi-Fi driver (ADR 0042). During setup there
+    /// is no password yet; afterwards the ALP-OS Password comes with the
+    /// request, checked like every other change of the system.
+    fn driver(self: &Arc<Self>, req: &Request, install: bool) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let pci_id = field(&b, "pci_id")?
+            .as_str()
+            .ok_or_else(|| Fail::new("request.json", "\"pci_id\" must be text."))?
+            .to_string();
+        if index::lock_state() != "setup" {
+            let pw = password_field(req)?;
+            self.check_password(&pw)?;
+        }
+        if !install {
+            wifidriver::remove(&pci_id)?;
+            return Ok(Response::json(200, &json!({})));
+        }
+        {
+            let mut j = lock(&self.driver_job);
+            if Job::running(&j) {
+                return Err(Fail::new(
+                    "driver.busy",
+                    "A driver is already being installed.",
+                ));
+            }
+            *j = Some(Job::start(
+                "driver.install",
+                "download",
+                "Downloading the driver files…",
+                None,
+            ));
+        }
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            let set = |f: &dyn Fn(&mut Job)| {
+                if let Some(j) = lock(&me.driver_job).as_mut() {
+                    f(j);
+                }
+            };
+            let say = |m: &str| set(&|j| j.message = m.to_string());
+            match wifidriver::install(&pci_id, &say) {
+                Ok(()) => set(&|j| {
+                    j.state = "done";
+                    j.message = "Wi-Fi works now.".into();
+                }),
+                Err(e) => set(&|j| {
+                    j.state = "failed";
+                    j.message = e.message.clone();
+                    j.error = Some(e.clone());
+                }),
+            }
+        });
+        Ok(Response::json(202, &json!({})))
+    }
+
     fn check_password(&self, pw: &str) -> Result<(), Fail> {
         self.password_wait()?;
         match (self.password_ok)(pw) {
@@ -1941,6 +1999,8 @@ impl Live {
                 .and_then(|()| self.gallery(req, true)),
             "wifi/networks" if get => self.networks(),
             "wifi/connect" if post => self.wifi_connect(req),
+            "drivers/install" if post => self.driver(req, true),
+            "drivers/remove" if post => self.driver(req, false),
             "password/setup" if post => self.password_setup(req),
             "unlock" if post => self.unlock(req),
             // The Where page asks for this list right after the password
@@ -2170,6 +2230,8 @@ impl Live {
             | "unlock"
             | "wifi/networks"
             | "wifi/connect"
+            | "drivers/install"
+            | "drivers/remove"
             | "archive/candidates"
             | "archive/create"
             | "archive/create-pool"
@@ -2726,6 +2788,7 @@ impl Live {
                     "installed": f.installed,
                 }))
                 .collect::<Vec<_>>(),
+                "drivers_job": lock(&self.driver_job).as_ref().map(Job::json),
             },
             "system": {"battery": lock(&self.battery).clone(), "release": release(), "build": build()},
             "pairing": self.pairing_json(),
