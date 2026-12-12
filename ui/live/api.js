@@ -187,7 +187,7 @@
     chainCode: () => raw("GET", "live/chain/code"),
     chainLeave: () => raw("POST", "live/chain/leave", {}),
     cancelArchive: () => raw("POST", "live/archive/cancel", {}),
-    reset: (password) => raw("POST", "live/reset", { password }),     // 202 { job } (job "reset"); an older alpd answers 200
+    reset: async (password) => { const t = await raw("POST", "live/reset/confirm", { password }); return raw("POST", "live/reset", { password, confirm: t.confirm }); },     // 202 { job } (job "reset"); an older alpd answers 200
     powerOff: (restart) => raw("POST", "live/power/off", restart === true ? { restart: true } : {}),   // 202 { job } (power.off); an older alpd answers {}
   };
 })();

@@ -306,8 +306,8 @@ pub struct Live {
     /// One-time format confirmations (review R4), dropped at lock and sign-in.
     confirms: Mutex<format::Confirms>,
     /// 0.2.89 (review S1): "Delete everything" needs the single-use
-    /// last-chance token from `POST reset/confirm`. Off until the screen
-    /// sends it; the daemon enforces it as soon as it is on.
+    /// last-chance token from `POST reset/confirm`. On in production (audit
+    /// H1: fail closed); both clients fetch the token at the final slide.
     require_reset_confirm: bool,
     /// The archive disk's own health from the last background check
     /// (`healthy`, `wear`, `failing`; None: unknown). Set and cleared only
@@ -786,7 +786,7 @@ impl Live {
             pending_recovery: Mutex::new(None),
             recovery_expired: AtomicBool::new(false),
             confirms: Mutex::new(format::Confirms::default()),
-            require_reset_confirm: false,
+            require_reset_confirm: true,
             archive_health: Mutex::new(None),
             rec: ARCHIVE_RECOVERY,
             password_ok: index::check,
@@ -6159,6 +6159,21 @@ mod tests {
         assert_eq!((s, e["error"]["key"].as_str()), (409, Some("archive.busy")));
     }
 
+    /// The body of `POST reset` as the clients send it: the password and
+    /// the single-use token from `reset/confirm`.
+    fn reset_body(l: &Arc<Live>) -> String {
+        let (_, r) = call(
+            l,
+            "POST",
+            "reset/confirm",
+            r#"{"password": "right password"}"#,
+        );
+        format!(
+            r#"{{"password": "right password", "confirm": "{}"}}"#,
+            r["confirm"].as_str().unwrap_or("")
+        )
+    }
+
     #[test]
     fn reset_needs_the_password_and_backs_off() {
         static WIPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -6181,11 +6196,13 @@ mod tests {
             ..Arc::try_unwrap(live("reset2")).ok().unwrap()
         });
         start_job(&l);
-        let (s, e) = call(&l, "POST", "reset", r#"{"password": "right password"}"#);
+        let body = reset_body(&l);
+        let (s, e) = call(&l, "POST", "reset", &body);
         assert_eq!((s, e["error"]["key"].as_str()), (409, Some("archive.busy")));
         assert_eq!(WIPED.load(Ordering::SeqCst), 0);
         *lock(&l.archive_job) = None;
-        let (s, r) = call(&l, "POST", "reset", r#"{"password": "right password"}"#);
+        let body = reset_body(&l);
+        let (s, r) = call(&l, "POST", "reset", &body);
         assert_eq!((s, r["job"]["id"].as_str()), (202, Some("reset")));
         // A job now (the wipe of an unprotected stick takes minutes).
         let t = Instant::now();
@@ -6210,7 +6227,8 @@ mod tests {
                 403
             );
         }
-        let (s, e) = call(&l, "POST", "reset", r#"{"password": "right password"}"#);
+        let body = reset_body(&l);
+        let (s, e) = call(&l, "POST", "reset", &body);
         assert_eq!(
             (s, e["error"]["key"].as_str()),
             (429, Some("password.wait"))

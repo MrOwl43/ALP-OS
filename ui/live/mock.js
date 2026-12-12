@@ -233,6 +233,7 @@
           if (fmtJob) { fmtJob.cancel = true; tick(); return { job: W.archive.job }; }
           if (W.archive.state !== "creating") throw E("archive.not_creating", "No archive is being made.", 409);
           W.archive = Object.assign(base().archive, { state: "none" }); jobStart = 0; return {};
+        case "POST live/reset/confirm": return { confirm: "00000000000000000000000000000001" };
         case "POST live/reset": await sl(1500);
           if (!pwOk(body.password)) throw E("password.wrong", "That password is not right. Please try again.", 403);
           if (failOnce === "reset") { failOnce = null; throw E("reset.busy", "ALPArchive is busy right now. Please try again in a minute.", 409); }

@@ -529,7 +529,18 @@ impl AdvancedUi {
                         let secret = Zeroizing::new(pw.as_str().to_string());
                         let m = m.clone();
                         m.ctx.clone().run(
-                            move |c| c.post("live/reset", &json!({"password": secret.as_str()})),
+                            move |c| {
+                                // The last-chance token first (the daemon
+                                // checks the password again), then the reset.
+                                let t = c.post(
+                                    "live/reset/confirm",
+                                    &json!({"password": secret.as_str()}),
+                                )?;
+                                c.post(
+                                    "live/reset",
+                                    &json!({"password": secret.as_str(), "confirm": t["confirm"]}),
+                                )
+                            },
                             move |r| match r {
                                 Err(e) => h.fail(&e),
                                 Ok(v) => {
