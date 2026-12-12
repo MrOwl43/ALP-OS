@@ -29,12 +29,15 @@ Setup asks first and changes nothing until the end:
    - Files stay unlocked by default. Encryption is offered only when the photos
      go on a whole disk that is erased and prepared; a folder added to a disk
      that keeps its files is never encrypted. An encrypted archive asks for the
-     ALP-OS Password at every start and gives 15 recovery words.
+     ALP-OS Password at every start and gives 15 recovery words. Typing three
+     of them back is offered as a check, and can be skipped.
 3. **Ready to set up:** one summary of every answer in words (what is erased,
-   whether the files are encrypted). Only this page starts the work.
-4. **Connect:** pair a phone. Its address and its own phone password are ready
-   as soon as the archive exists; uploads start once the gallery is ready. The
-   gallery never waits forever: after 10 minutes it offers Restart gallery.
+   whether the files are encrypted). Only this page starts the work; disks
+   that hold files are confirmed here with a slide.
+4. **Connect:** pair a phone. Its address and QR code show at once, with a
+   line that says when the gallery is ready and a Check connection button; the
+   phone's own password appears once the gallery is ready. The gallery never
+   waits forever: after 10 minutes it offers Restart gallery.
 
 For now the standard Immich phone app connects over the home network ("Allow
 the Immich app" in Settings > Advanced, on by default, plain HTTP on the local
