@@ -16,6 +16,6 @@
 | Home open-padlock banner and the encrypt path | open |
 | Parity checklist against the previous version (`docs/qa/parity-0.2.7.md`) | done 2026-12-12 (0.2.89 check; open items named there) |
 | Screenshot rig fixed (each file must differ) and the UX review gate | rig works; UX gate APPROVED (conditional) 2026-12-12: real-computer check of Done, resets, Disks format, existing-archive unlock before the release |
-| Fresh first-start VM test (CI) and full VM suite before a test build | first run 2026-12-12: T-SCREEN-01 found one screen restart at first start; diagnosing (re-run with exit reason) |
+| Fresh first-start VM test (CI) and full VM suite before a test build | 2026-12-12: run 1 T-SCREEN-01 failed on one quick screen restart at first start; run 2 T-SCREEN-01 PASSED. T-SCREEN-02: the photo service was not ready in the slow VM (boot 1656 s) and the screen restarted once 3 s after a restart (it came back at once). Owner: no more VM runs; real-computer tests by the owner |
 | cargo audit / deny result attached | clean 2026-12-12 (cargo-audit 0.22.2, cargo-deny 0.20.2; only a duplicate system-deps warning) |
 | Security scan of the release candidate | to do before the real release |
