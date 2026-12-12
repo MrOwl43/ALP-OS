@@ -4,7 +4,7 @@
 ***!PLEASE DO NOT USE THIS OS WITH YOUR REAL FILES, Alpha Version - DEV TEST ONLY!****
 
 ALP-OS is the operating system of ALPArchive: an open source, immutable appliance
-Linux that turns a PC into a private, always-encrypted home archive. The first
+Linux that turns a PC into a private home archive. The first
 product is automatic phone backup over the home network, with
 [Immich](https://immich.app) as the gallery.
 
