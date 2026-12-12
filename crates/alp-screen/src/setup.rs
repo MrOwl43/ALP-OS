@@ -294,6 +294,10 @@ pub struct SetupUi {
     words_answered: Cell<bool>,
     // Recovery code.
     rec_pw: gtk4::PasswordEntry,
+    /// "Set up later" under the words: only from Settings, never in first
+    /// setup (only those who encrypt get the words, and they must keep
+    /// them; UX gate pass 1).
+    rec_later_box: gtk4::Box,
     rec_ask: gtk4::Box,
     rec_make: gtk4::Button,
     rec_what: style::Note,
@@ -1207,6 +1211,7 @@ impl SetupUi {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(2))
             .css_classes(["pin"])
+            .visible(false)
             .build();
         rec_later_box.append(&rec_later);
         rec_later_box.append(&style::text(
@@ -1432,6 +1437,7 @@ impl SetupUi {
             words_busy: Cell::new(false),
             words_answered: Cell::new(false),
             rec_pw,
+            rec_later_box: rec_later_box.clone(),
             rec_ask,
             rec_make,
             rec_what,
@@ -2485,6 +2491,7 @@ impl SetupUi {
     /// `answer` is a code just made by Replace (its words show at once).
     pub fn open_recovery(&self, answer: Option<Value>) {
         self.standalone.set(true);
+        self.rec_later_box.set_visible(true);
         self.wipe_words();
         self.rec_note.set("");
         self.stack.set_visible_child_name(PAGES[2]);
@@ -2513,6 +2520,7 @@ impl SetupUi {
     /// discarded (the old one keeps working).
     fn leave_standalone(&self, discard: bool) {
         self.standalone.set(false);
+        self.rec_later_box.set_visible(false);
         self.wipe_words();
         if discard {
             self.call(|c| SetupMsg::Saved(c.post("live/recovery/discard", &json!({}))));
@@ -2563,6 +2571,7 @@ impl SetupUi {
                 return true;
             }
             self.standalone.set(false);
+            self.rec_later_box.set_visible(false);
         }
         if !matches!(
             step,
