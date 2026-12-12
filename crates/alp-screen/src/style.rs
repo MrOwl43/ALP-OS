@@ -152,7 +152,7 @@ image { -gtk-icon-size: 16px; }
 .alp .card, .panel, .window-card { background-color: #ffffff; color: #1d1d1f; border-radius: 22px;
   border: none; box-shadow: 0 1px 2px rgba(0,0,0,0.06), 0 22px 56px rgba(8,16,60,0.35); }
 .panel { padding: 32px 40px; min-height: 440px; }
-.setup-list { min-height: 420px; }
+.setup-list { min-height: 240px; }
 .window-card { padding: 0; background-color: #f7f7fa; }
 
 /* Frosted glass tiles on the wallpaper (home, sign-in) */

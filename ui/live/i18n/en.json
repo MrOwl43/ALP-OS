@@ -277,7 +277,7 @@
  "phone.cert.ios": "iPhone: allow the download, install the profile in Settings, then turn it on under About > Certificate Trust Settings. Then restart the phone.",
  "phone.cert.next": "Done, next",
  "phone.cert.qr.alt": "Picture that downloads the ALPArchive certificate",
- "recovery.title": "Your recovery code",
+ "recovery.title": "Your ALP-Archive Recovery Code",
  "recovery.key": "Recovery code",
  "recovery.keep": "These words are shown only now and never again. Take a photo of the QR code or write the words down.",
  "recovery.qr.alt": "Picture of the recovery code",
