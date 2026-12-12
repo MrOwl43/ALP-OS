@@ -962,6 +962,9 @@ pub mod home {
         /// How the archive is protected: `none`, `console`, `password` or
         /// `strong` (`lock.protection`; unknown in a very old alpd).
         pub protection: Option<String>,
+        /// The archive's files are not encrypted (open padlock on Home),
+        /// whatever the password: [`super::setup::locked_files`] is false.
+        pub open_files: bool,
         /// The computer's hottest sensor in °C, when alpd measures it
         /// (`system.temperature_c`).
         pub temperature_c: Option<i64>,
@@ -1002,6 +1005,7 @@ pub mod home {
             };
             let place = &ar["place"];
             Tiles {
+                open_files: !super::setup::locked_files(w),
                 show: !matches!(state, "none" | "failed" | "creating" | "missing"),
                 photos: ph["photos"].as_u64().unwrap_or(0),
                 free_bytes: ar["free_bytes"].as_u64().unwrap_or(0),
@@ -1383,6 +1387,16 @@ mod tests {
         assert_eq!(protect_why(Slide, false, false), Some("protect.why.slide"));
         assert_eq!(protect_why(Password, true, false), Some("protect.why.pw"));
         assert_eq!(protect_why(Explain, false, false), None);
+    }
+
+    #[test]
+    fn the_open_padlock_follows_encryption_not_the_password() {
+        let open = home::Tiles::from_state(&json!({"archive": {"state": "open",
+            "encrypted": false}, "lock": {"protection": "password"}}));
+        assert!(open.open_files);
+        let locked = home::Tiles::from_state(&json!({"archive": {"state": "open",
+            "encrypted": true}, "lock": {"protection": "password"}}));
+        assert!(!locked.open_files);
     }
 
     #[test]

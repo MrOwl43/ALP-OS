@@ -1302,8 +1302,9 @@ impl SetupUi {
         // link (setup v3, ADR 0034; UX review 0.2.86, P1 setup 10).
         let phone_connect = main_button("phone-symbolic", &text(t, "phone.step.go", "Connect"));
         let finish = gtk4::Button::builder()
-            .label(text(t, "phone.step.later", "Skip"))
-            .css_classes(["flat", "quiet-link", "pin"])
+            .label(text(t, "phone.step.later", "Skip for now"))
+            // A real button, not a link (UX gate 0.2.89 pass 6).
+            .css_classes(["pill", "pin"])
             .halign(gtk4::Align::Center)
             .build();
         let phone_note = style::Note::new("bad", "");
@@ -3075,7 +3076,7 @@ mod tests {
         let t = texts();
         assert_eq!(t.t("phone.step.title"), "All ready! Connect a phone?");
         assert_eq!(t.t("phone.step.go"), "Connect");
-        assert_eq!(t.t("phone.step.later"), "Skip");
+        assert_eq!(t.t("phone.step.later"), "Skip for now");
     }
 
     #[test]

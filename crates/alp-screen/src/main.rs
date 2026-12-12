@@ -556,7 +556,11 @@ fn build(app: &adw::Application) {
     }
 
     stack.add_named(&lock_page, Some("lock"));
-    stack.add_named(&home_page, Some("home"));
+    // Scrolls when the screen is small for the text size (1366 x 768 at
+    // 125%: the bottom buttons must stay reachable, UX gate 0.2.89).
+    let home_scroll = style::scroll(&home_page);
+    home_scroll.add_css_class("home-scroll");
+    stack.add_named(&home_scroll, Some("home"));
     stack.add_named(&settings_page, Some("settings"));
     let gallery = photos::PhotosUi::new(&texts);
     stack.add_named(&gallery.page, Some("gallery"));
@@ -1865,8 +1869,9 @@ impl HomeTiles {
     fn show(&self, texts: &Texts, t: &model::home::Tiles) {
         use model::home::{number, room_photos, size};
         self.grid.set_visible(t.show);
-        self.banner
-            .set_visible(t.show && t.protection.as_deref() == Some("none"));
+        // Keyed on "files not encrypted", not on "no password" (UX gate
+        // 0.2.89 pass 6: a password with open files showed no banner).
+        self.banner.set_visible(t.show && t.open_files);
         if !t.show {
             return;
         }
