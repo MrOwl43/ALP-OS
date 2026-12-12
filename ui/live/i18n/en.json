@@ -1288,5 +1288,10 @@
  "about.password_set": "ALP-OS Password: set",
  "about.password_unset": "ALP-OS Password: not set",
  "about.archive_encrypted": "ALP-Archive: encrypted",
- "about.archive_not_encrypted": "ALP-Archive: not encrypted"
+ "about.archive_not_encrypted": "ALP-Archive: not encrypted",
+ "topbar.network": "Network",
+ "topbar.disks": "Disks",
+ "topbar.battery": "Battery",
+ "topbar.clock": "Date and time",
+ "topbar.status": "System status"
 }

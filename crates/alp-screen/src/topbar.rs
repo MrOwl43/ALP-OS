@@ -123,6 +123,15 @@ impl TopBar {
         let disk_btn = stat_btn(disk.upcast_ref());
         let battery_btn = stat_btn(battery.upcast_ref());
         let clock_btn = stat_btn(clock.upcast_ref());
+        // Review A4: every icon-only button has an accessible name. The
+        // network and disk tooltips are live text, so only the label is set.
+        net_btn.update_property(&[gtk4::accessible::Property::Label(
+            &texts.t("topbar.network"),
+        )]);
+        disk_btn.update_property(&[gtk4::accessible::Property::Label(&texts.t("topbar.disks"))]);
+        style::name(&battery_btn, &texts.t("topbar.battery"));
+        style::name(&clock_btn, &texts.t("topbar.clock"));
+        style::name(&errors, &texts.t("topbar.status"));
         let end = gtk4::Box::builder().spacing(style::px(4)).build();
         for w in [
             net_btn.upcast_ref::<gtk4::Widget>(),

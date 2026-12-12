@@ -82,7 +82,7 @@ window.alp {
 image { -gtk-icon-size: 16px; }
 
 /* Text */
-.dim-label { opacity: 1; color: #5c5c66; }
+.dim-label { opacity: 1; color: #4a4a52; }
 .alp .title-1 { font-size: 23pt; font-weight: 700; letter-spacing: -0.2px; }
 .alp .title-2 { font-size: 17pt; font-weight: 700; }
 .alp .title-3 { font-size: 14pt; font-weight: 600; }
@@ -159,7 +159,7 @@ image { -gtk-icon-size: 16px; }
 .glass { background-color: rgba(255,255,255,0.14); border-radius: 20px;
   border: 1px solid rgba(255,255,255,0.20); color: #ffffff; }
 .glass label { color: #ffffff; }
-.glass .caption-up, .glass .dim-label { color: rgba(255,255,255,0.82); }
+.glass .caption-up, .glass .dim-label { color: rgba(255,255,255,0.95); }
 .glass .warning { color: #ffd479; }
 .glass.tile-photos { background-color: rgba(255,255,255,0.20); }
 /* Home tiles are buttons (0.2.87): no frame of their own, the glass
