@@ -1,7 +1,7 @@
 # ADR 0042: Wi-Fi drivers that may not be shipped are installed on the computer
 
-- **Status:** proposed (owner approved the flow 2026-12-12; driver choice for
-  BCM4331 open, see "Decision needed")
+- **Status:** accepted (owner approved the flow and chose b43 for BCM4331,
+  2026-12-12)
 - **Context:** older MacBooks (2011 to 2015) carry Broadcom Wi-Fi chips such
   as the BCM4331 (PCI 14e4:4331). The image already ships the firmware Debian
   may redistribute (`firmware-brcm80211` and others, ADR 0008), but that
@@ -52,7 +52,7 @@
    module always does).
 7. Every install and removal is written to the activity log.
 
-## Decision needed (owner)
+## Driver for BCM4331 (owner chose b43, 2026-12-12)
 
 For BCM4331: the open `b43` driver first (works with Secure Boot, nothing is
 built on the computer, but 2.4 GHz only, at most 54 Mbit/s on the air),
@@ -67,3 +67,10 @@ next to the router rarely needs more, and a cable stays the fast option.
   immutable system.
 - A tiny allowlist of chips and sources has to be kept up to date.
 - The first Wi-Fi on such a computer always needs a cable once.
+- On the start stick (Live) the state lives in memory, so a driver
+  installed during setup is offered again once ALP-OS runs from the disk.
+- Code: `alp_hw::wifidrivers` (known chips), `alp_live::wifidriver`
+  (download, check, install, remove), alpd `drivers/install` and
+  `drivers/remove`. The checksum in `wifidriver.rs` is empty until it is
+  checked against trixie's `firmware-b43-installer`; until then the
+  install refuses with "not ready".
