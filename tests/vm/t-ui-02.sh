@@ -6,11 +6,9 @@
 #
 # Boot 1: password set and archive created through the API (as the setup
 #   screens do), on an external disk (`-device usb-storage`).
-# Boot 2 (overlay kept), for two cases: "tpm" (swtpm, state kept: the index
-#   opens by itself, then the archive and Immich start), "plain" (ADR 0016
-#   level 1: no password, the archive is the plain folder ALPArchive/files)
-#   and "password" (no
-#   TPM: the console asks for the password):
+# Boot 2 (overlay kept), two cases: "plain" (ADR 0016 level 1: no password, the archive is the
+#   plain folder ALPArchive/files) and "password" (the console asks for the password; the TPM
+#   auto-unlock case was removed 2026-12-12, an encrypted index always asks):
 #   - alpd answers the page, a UI file and the state within 5 s each;
 #   - the kiosk screen is not blank (QEMU screendump, saved as
 #     t-ui-02-<case>.png next to the image or in ALP_QA_OUT).
@@ -135,7 +133,7 @@ $(timed UI-STATE /api/v1/live/state)
 
 rc=0
 # ALP_UI02_CASES="tpm plain" runs only those.
-for c in ${ALP_UI02_CASES:-tpm password plain}; do
+for c in ${ALP_UI02_CASES:-password plain}; do
     run_case "$c" || rc=1
 done
 (( rc == 0 )) || { echo "FAIL: T-UI-02" >&2; exit 1; }

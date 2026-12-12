@@ -817,7 +817,7 @@
           res.replaceChildren(banner("bad", e)); pw.focus();
         }
       } }, h("div", { class: "field c-alp" }, codeLabel("alp", "pw", t("pw.label")), h("div", { class: "input-row" }, pw, eyeBtn([pw]))), res,
-        h("div", { class: "actions" }, go), h("p", { class: "fine" }, S.lock.tpm === "off" ? t("unlock.tpm_off") : t("unlock.forgot")));
+        h("div", { class: "actions" }, go), h("p", { class: "fine" }, t("unlock.forgot")));
       card.append(codeHero("alp"), h("h1", {}, t("unlock.title")), h("p", { class: "sub" }, t("unlock.sub")), f);
       if (S.lock.wait > 0) wait(S.lock.wait);
     }, { foot: t("unlock.foot") });

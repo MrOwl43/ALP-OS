@@ -1854,7 +1854,7 @@ impl Live {
                     systemctl(&["start", "--no-block", immich::UNIT]);
                 }
                 self.main_password_typed(&pw);
-                // Seal a new TPM slot for the next start (takes a few seconds).
+                // Forget any TPM slot an earlier version sealed (a few seconds).
                 std::thread::spawn(move || index::tpm_refresh(&pw));
                 Ok(self.sign_in(Response::json(200, &json!({}))))
             }

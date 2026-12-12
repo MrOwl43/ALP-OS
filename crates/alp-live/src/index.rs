@@ -8,7 +8,8 @@
 //! the archive. No own cryptography: cryptsetup does it; the password goes
 //! to cryptsetup's stdin only (never argv, environment or a log).
 //!
-//! TPM2 auto-unlock (owner decision 2026-10-19 item 2, ADR 0012): when the
+//! No TPM auto-unlock (owner decision 2026-12-12; the 2026-10-19 item 2 and
+//! ADR 0012 are reversed). Old text kept for history: when the
 //! computer has a TPM 2.0 chip, `systemd-cryptenroll` adds a key slot sealed
 //! to PCR 7 (Secure Boot state; see `TPM_PCRS` for why not PCR 4). The
 //! password slot stays as the fallback; after a password unlock the TPM slot
@@ -66,13 +67,6 @@ pub const TYPE_UUID: &str = "A3E1C6B2-5B7E-4F0A-9C1D-6B2F0E8A4D11";
 pub const LABEL: &str = "alp-index";
 pub const MIN_PASSWORD: usize = 8;
 pub const MAX_PASSWORD: usize = 128;
-/// PCRs the TPM key slot is sealed to: PCR 7 (Secure Boot state), the
-/// systemd-cryptenroll default. PCR 4 was dropped for the alpha: with it the
-/// unseal failed after a restart on CI ("Operation not permitted", run
-/// 39276905738) while it passed in the run before, so its value is not
-/// stable between our boots; it would also break automatic unlock after every
-/// image update. Signed PCR 11 policies come with image signing.
-pub const TPM_PCRS: &str = "7";
 /// With a typed password, cryptsetup must not try the systemd-tpm2 token
 /// (an external token plugin): `open --test-passphrase` then succeeded with
 /// any password on a TPM stick, so sign-in and recovery/create took a wrong
@@ -596,67 +590,43 @@ pub fn tpm_present() -> bool {
     fs::read_to_string("/sys/class/tpm/tpm0/tpm_version_major").is_ok_and(|v| v.trim() == "2")
 }
 
-/// `none` (no chip), `on` (the chip opens the index at start), `off`, or
-/// `disabled` (serious encryption: the password at every start).
+/// Always `none`: ALP-OS does not use a security chip (owner decision
+/// 2026-12-12, reverses the 2026-10-19 TPM2 auto-unlock). The password (or
+/// the 15 words) is typed at every start of an encrypted archive. The
+/// function stays so older alpd answers and clients keep their shape.
 pub fn tpm_state() -> &'static str {
-    let flag = |k: &str| config().and_then(|t| t.get(k)?.as_bool()) == Some(true);
-    if !tpm_present() || plain() {
-        "none"
-    } else if flag("tpm_disabled") {
-        "disabled"
-    } else if flag("tpm") {
-        "on"
-    } else {
-        "off"
-    }
+    "none"
 }
 
-/// Seal a new TPM key slot (the old one is wiped after the new one is
-/// made). `password` unlocks the volume for systemd-cryptenroll and goes to
-/// its stdin only (`--unlock-key-file=/dev/stdin`).
-fn tpm_enroll(dev: &str, password: &str) -> Result<(), String> {
+/// Remove a TPM key slot an earlier version sealed (`password` unlocks the
+/// volume for systemd-cryptenroll and goes to its stdin only).
+fn tpm_wipe(dev: &str, password: &str) -> Result<(), String> {
     run_stdin(
         "systemd-cryptenroll",
-        &[
-            "--wipe-slot=tpm2",
-            "--tpm2-device=auto",
-            &format!("--tpm2-pcrs={TPM_PCRS}"),
-            // Empty: never bind to a pcrlock policy. systemd-cryptenroll 257
-            // picks /var/lib/systemd/pcrlock.json by itself when it exists,
-            // and on Live /var is gone after a restart ("Couldn't find
-            // pcrlock policy for volume", CI run 39263126351).
-            "--tpm2-pcrlock=",
-            "--unlock-key-file=/dev/stdin",
-            dev,
-        ],
+        &["--wipe-slot=tpm2", "--unlock-key-file=/dev/stdin", dev],
         password,
     )
     .map(drop)
 }
 
-/// After the password opened the index: seal a TPM slot again if this
-/// computer has a chip. Never fails the unlock; the result is remembered.
+/// After the password opened the index: forget any TPM key slot an earlier
+/// version made, so a stolen computer cannot open the archive by itself.
+/// Never seals a new one. Never fails the unlock.
 pub fn tpm_refresh(password: &str) {
-    if !tpm_present() || plain() {
+    if plain() {
         return;
     }
-    if serious() {
-        // Decided inside the encrypted index, so editing the plain config
-        // on the stick cannot turn auto-unlock back on.
-        let _ = set_config("tpm", false.into());
+    let _ = set_config("tpm", false.into());
+    let _ = set_config("tpm_disabled", true.into());
+    if !tpm_present() {
         return;
     }
     let Ok((name, _)) = index_partition() else {
         return;
     };
-    let ok = match tpm_enroll(&format!("/dev/{name}"), password) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("ALP-OS Live: TPM auto-unlock not set: {e}");
-            false
-        }
-    };
-    let _ = set_config("tpm", ok.into());
+    if let Err(e) = tpm_wipe(&format!("/dev/{name}"), password) {
+        eprintln!("ALP-OS Live: old TPM slot not removed: {e}");
+    }
 }
 
 fn settings_path() -> PathBuf {
