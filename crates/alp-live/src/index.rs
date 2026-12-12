@@ -900,6 +900,7 @@ pub fn setup(password: &str, say: &mut dyn FnMut(&str)) -> Result<(), Fail> {
     t.insert("mount".into(), MNT.into());
     t.insert("tpm".into(), false.into());
     write_atomic(&config_path(), &t.to_string()).map_err(internal)?;
+    let _ = fs::remove_file(setup_marker());
     if tpm_present() {
         say("Letting this computer's security chip open it…");
         tpm_refresh(password);
@@ -955,7 +956,9 @@ fn plain_format(dev: &str, partuuid: &str, password: Option<&str>) -> Result<(),
         "none"
     };
     t.insert("protection".into(), level.into());
-    write_atomic(&config_path(), &t.to_string())
+    write_atomic(&config_path(), &t.to_string())?;
+    let _ = fs::remove_file(setup_marker());
+    Ok(())
 }
 
 /// The index partition for a first start: made by systemd-repart in the
@@ -993,6 +996,7 @@ fn new_partition(say: &mut dyn FnMut(&str)) -> Result<(String, String), Fail> {
         .iter()
         .find(|(_, _, t)| t.eq_ignore_ascii_case(TYPE_UUID))
         .cloned();
+    let existing_was_found = existing.is_some();
     let part = match existing {
         Some(p) => p,
         None => {
@@ -1016,6 +1020,21 @@ fn new_partition(say: &mut dyn FnMut(&str)) -> Result<(String, String), Fail> {
         }
     };
     let (name, partuuid, _) = part;
+    if existing_was_found {
+        let h = holds(&format!("/dev/{name}"));
+        if !reuse_allowed(setup_marker().exists(), wipe_pending().is_some(), h) {
+            eprintln!(
+                "alpd: the index partition holds a volume but no config names it ({h:?}); not formatting it"
+            );
+            return Err(Fail::new(
+                "index.exists",
+                "This stick already holds an archive index, but its settings file is missing. Nothing was erased.",
+            ));
+        }
+    }
+    // From here the partition may be formatted: a retry after a power cut
+    // must be allowed to go on.
+    write_atomic(&setup_marker(), &format!("{partuuid}\n")).map_err(internal)?;
     Ok((name, partuuid))
 }
 
@@ -1178,6 +1197,83 @@ fn wipe_marker() -> PathBuf {
     Path::new(STATE_DIR).join("live/index-wipe-pending")
 }
 
+/// Written before a first setup touches the index partition, removed once
+/// the config says it is set up. A cut-off setup leaves it, so the retry may
+/// start again; without it, a partition that still holds a volume is not
+/// formatted (audit 0.2.89, review M3).
+fn setup_marker() -> PathBuf {
+    Path::new(STATE_DIR).join("live/index-setup-started")
+}
+
+/// What the index partition holds, as far as reusing it is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// Nothing: no signature, or an encrypted volume with every key slot gone.
+    Nothing,
+    /// A filesystem or an encrypted volume that can still be opened.
+    Volume,
+    /// It could not be read: treated like a volume.
+    Unknown,
+}
+
+/// May a first setup format the partition it found? Pure. A cut-off setup
+/// (marker), a wipe still to finish, or an empty partition: yes. Anything
+/// that still holds a volume while the config that names it is missing:
+/// no, the config may only be lost.
+fn reuse_allowed(marker: bool, wipe_pending: bool, holds: Holds) -> bool {
+    marker || wipe_pending || holds == Holds::Nothing
+}
+
+/// Active key slots in `cryptsetup luksDump` text (LUKS2 `  0: luks2` lines
+/// under "Keyslots:").
+fn luks_active_slots(dump: &str) -> usize {
+    let mut in_slots = false;
+    let mut n = 0;
+    for l in dump.lines() {
+        if l.starts_with("Keyslots:") {
+            in_slots = true;
+        } else if l.chars().next().is_some_and(|c| !c.is_whitespace()) {
+            in_slots = false;
+        } else if in_slots {
+            let t = l.trim_start();
+            let (num, rest) = t.split_once(':').unwrap_or(("", ""));
+            if l.starts_with("  ")
+                && !l.starts_with("   ")
+                && !num.is_empty()
+                && num.bytes().all(|b| b.is_ascii_digit())
+                && rest.trim_start().starts_with("luks")
+            {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+fn holds(dev: &str) -> Holds {
+    match Command::new("blkid")
+        .args(["-p", "-s", "TYPE", "-o", "value", dev])
+        .output()
+    {
+        // blkid -p on an empty partition exits 0 with no TYPE, or 2.
+        Ok(o) if o.status.success() || o.status.code() == Some(2) => {
+            let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if t.is_empty() {
+                Holds::Nothing
+            } else if t == "crypto_LUKS" {
+                match run("cryptsetup", &["luksDump", dev]) {
+                    Ok(d) if luks_active_slots(&d) == 0 => Holds::Nothing,
+                    Ok(_) => Holds::Volume,
+                    Err(_) => Holds::Unknown,
+                }
+            } else {
+                Holds::Volume
+            }
+        }
+        _ => Holds::Unknown,
+    }
+}
+
 /// A wipe cut off by a power cut (or only partly done), still to finish:
 /// the PARTUUID of the partition.
 pub fn wipe_pending() -> Option<String> {
@@ -1292,6 +1388,28 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_partition_with_a_volume_is_not_formatted_without_a_reason() {
+        use super::Holds::*;
+        // Config lost, volume there, no cut-off setup, no wipe: refuse.
+        assert!(!super::reuse_allowed(false, false, Volume));
+        assert!(!super::reuse_allowed(false, false, Unknown));
+        // Empty, or an encrypted volume whose keys were erased: fine.
+        assert!(super::reuse_allowed(false, false, Nothing));
+        // A setup cut off by a power cut may go on, a wipe may finish.
+        assert!(super::reuse_allowed(true, false, Volume));
+        assert!(super::reuse_allowed(false, true, Unknown));
+    }
+
+    #[test]
+    fn key_slots_are_counted_from_the_dump() {
+        let with = "LUKS header information\nKeyslots:\n  0: luks2\n\tKey:        512 bits\n  1: luks2\n\tKey: x\nTokens:\n  0: systemd-tpm2\nDigests:\n  0: pbkdf2\n";
+        assert_eq!(super::luks_active_slots(with), 2);
+        let none = "LUKS header information\nKeyslots:\nTokens:\nDigests:\n  0: pbkdf2\n";
+        assert_eq!(super::luks_active_slots(none), 0);
+        assert_eq!(super::luks_active_slots(""), 0);
+    }
+
     #[test]
     fn only_a_stick_with_room_gets_update_slots() {
         assert_eq!(repart_dir(None), REPART_DIR);
