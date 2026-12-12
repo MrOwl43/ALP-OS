@@ -764,7 +764,7 @@ pub fn set_family_password(main: &str) -> Result<(), Fail> {
             "POST",
             "/api-keys",
             bearer,
-            Some(&json!({"name": FAMILY_KEY_NAME, "permissions": ["all"]})),
+            Some(&json!({"name": FAMILY_KEY_NAME, "permissions": FAMILY_PERMISSIONS})),
         )?
         .json()
         .and_then(|v| v["secret"].as_str().map(str::to_string))
@@ -778,6 +778,99 @@ pub fn set_family_password(main: &str) -> Result<(), Fail> {
 }
 
 const FAMILY_KEY_NAME: &str = "alpd-family";
+
+/// What the family key may do (audit 0.2.89, review H2). The gallery pages
+/// in the console reach the photo service with this key, so a script in
+/// those pages holds exactly these rights: viewing, organising and uploading
+/// photos, and nothing that makes another credential or a public link
+/// (API keys, sessions beyond ending one, shared links, partners, PIN codes,
+/// administration, libraries, jobs, queues, backups, system settings,
+/// licences, workflows, plugins). Names from Immich v3.3.3
+/// (server/src/enum.ts, `Permission`): re-check them with every Immich bump
+/// (a name that no longer exists makes the key request fail, which the
+/// image tests catch at the family account step). `session.delete` stays
+/// because alpd itself signs a phone out with this key.
+pub(crate) const FAMILY_PERMISSIONS: &[&str] = &[
+    "activity.create",
+    "activity.delete",
+    "activity.read",
+    "activity.statistics",
+    "activity.update",
+    "album.create",
+    "album.delete",
+    "album.download",
+    "album.read",
+    "album.statistics",
+    "album.update",
+    "albumAsset.create",
+    "albumAsset.delete",
+    "archive.read",
+    "asset.copy",
+    "asset.create",
+    "asset.delete",
+    "asset.derive",
+    "asset.download",
+    "asset.edit.create",
+    "asset.edit.delete",
+    "asset.edit.get",
+    "asset.read",
+    "asset.statistics",
+    "asset.update",
+    "asset.upload",
+    "asset.view",
+    "assetFile.download",
+    "assetFile.read",
+    "duplicate.delete",
+    "duplicate.read",
+    "face.create",
+    "face.delete",
+    "face.read",
+    "face.update",
+    "folder.read",
+    "map.read",
+    "map.search",
+    "memory.create",
+    "memory.delete",
+    "memory.read",
+    "memory.statistics",
+    "memory.update",
+    "memoryAsset.create",
+    "memoryAsset.delete",
+    "notification.delete",
+    "notification.read",
+    "notification.update",
+    "person.create",
+    "person.delete",
+    "person.merge",
+    "person.read",
+    "person.reassign",
+    "person.statistics",
+    "person.update",
+    "server.about",
+    "server.statistics",
+    "server.storage",
+    "session.delete",
+    "stack.create",
+    "stack.delete",
+    "stack.read",
+    "stack.update",
+    "tag.asset",
+    "tag.create",
+    "tag.delete",
+    "tag.read",
+    "tag.update",
+    "timeline.download",
+    "timeline.read",
+    "user.read",
+    "userConfig.read",
+    "userOnboarding.delete",
+    "userOnboarding.read",
+    "userOnboarding.update",
+    "userPreference.read",
+    "userPreference.update",
+    "userProfileImage.read",
+    "sync.stream",
+];
 
 /// Where the device's CA and nginx's certificate live: in the encrypted
 /// index (ADR 0015), made by `/usr/lib/alp/alp-live-tls`.
@@ -1150,6 +1243,59 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_family_key_cannot_make_other_credentials_or_links() {
+        // Review H2: a script in the gallery page holds this key's rights.
+        for bad in [
+            "apiKey",
+            "session.create",
+            "session.read",
+            "session.update",
+            "session.lock",
+            "sharedLink",
+            "partner",
+            "pinCode",
+            "auth",
+            "adminUser",
+            "adminConfig",
+            "adminSession",
+            "job",
+            "queue",
+            "library",
+            "backup",
+            "systemConfig",
+            "systemMetadata",
+            "serverLicense",
+            "userLicense",
+            "workflow",
+            "plugin",
+            "albumUser",
+            "user.update",
+        ] {
+            assert!(
+                !super::FAMILY_PERMISSIONS.iter().any(|p| p.starts_with(bad)),
+                "the family key must not hold {bad}"
+            );
+        }
+        // alpd's own calls as the family: delete, trash, sign a phone out.
+        for need in [
+            "asset.read",
+            "asset.delete",
+            "session.delete",
+            "asset.upload",
+        ] {
+            assert!(super::FAMILY_PERMISSIONS.contains(&need), "{need}");
+        }
+        let mut sorted = super::FAMILY_PERMISSIONS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            super::FAMILY_PERMISSIONS.len(),
+            "no duplicates"
+        );
+    }
+
     #[test]
     fn a_link_in_place_of_a_folder_is_refused() {
         use super::ensure_dir;
