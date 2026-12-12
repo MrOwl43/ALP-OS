@@ -164,7 +164,7 @@ pub struct InstallUi {
     /// Archive disk rows by name: the system disk cannot also be one.
     data_checks: RefCell<Vec<(String, adw::ActionRow, gtk4::CheckButton)>>,
     /// Old archive disk rows: ticking one keeps new archive disks out.
-    reopen_checks: RefCell<Vec<(adw::ActionRow, gtk4::CheckButton)>>,
+    reopen_checks: RefCell<Vec<(adw::ActionRow, gtk4::ToggleButton)>>,
     /// The disk list last shown (names the kept disks on the confirm page).
     disks: RefCell<Vec<Disk>>,
     /// "Keep running from this USB stick" is picked.
@@ -443,7 +443,7 @@ impl InstallUi {
             .build();
         let next = style::button(
             "go-next-symbolic",
-            &text(t, "common.next", "Next"),
+            &text(t, "common.continue", "Continue"),
             &["suggested-action", "pill"],
         );
         next.set_sensitive(false);
@@ -860,7 +860,10 @@ impl InstallUi {
                 "setup.name.place",
             ),
             Mode::FirstStart => (5, crate::setup::steps_total(false, false), "step.4"),
-            Mode::SetupPhotos | Mode::Settings | Mode::Pool => (0, 0, ""),
+            // The photos' place in setup v3: the step after "Where should
+            // ALPArchive run?" (0.2.89 order, before the password).
+            Mode::SetupPhotos => (5, crate::setup::steps_total(true, false), "step.4"),
+            Mode::Settings | Mode::Pool => (0, 0, ""),
         };
         for name in ["install", "install-confirm"] {
             let Some(p) = self.stack.child_by_name(name) else {
@@ -1169,10 +1172,15 @@ impl InstallUi {
                     )
                 ))
                 .build();
-            let c = gtk4::CheckButton::new();
+            // A clear button, not a tick box (UX gate 0.2.89 pass 5).
+            let c = gtk4::ToggleButton::builder()
+                .label(text(t, "install.reopen.open", "Open this archive"))
+                .valign(gtk4::Align::Center)
+                .css_classes(["pill"])
+                .build();
             badge(&row, d);
             row.add_prefix(&style::chip("drive-harddisk-symbolic", Tone::Ok, 20));
-            row.add_prefix(&c);
+            row.add_suffix(&c);
             row.set_activatable_widget(Some(&c));
             let (u, name) = (self.clone(), d.name.clone());
             c.connect_toggled(move |c| {

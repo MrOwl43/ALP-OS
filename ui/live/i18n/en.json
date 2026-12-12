@@ -1184,8 +1184,8 @@
  "disk.kind.hdd": "HDD",
  "disk.kind.usb": "USB",
  "disk.kind.card": "Card",
- "install.kind.ssd": "SSDs are not the best place to keep files for many years. A hard disk (HDD) is better for the archive.",
- "install.kind.usb": "USB disks, sticks and cards are easy to unplug by mistake and wear out sooner. A hard disk (HDD) inside the computer is better for the archive.",
+ "install.kind.ssd": "A hard disk (HDD) keeps files for many years better than an SSD.",
+ "install.kind.usb": "USB disks are easy to unplug by mistake and wear out sooner than a hard disk (HDD).",
  "install.kind.good": "Recommended",
  "install.on_system": "Your photos will be kept on the system disk.",
  "act.title": "Live activity",
@@ -1220,7 +1220,7 @@
  "install.system.title2": "Which disk should ALPArchive go on?",
  "install.system.sub2": "The disk you pick is erased; grey disks are never touched.",
  "install.photos.title": "Where should your photos be kept?",
- "install.reopen.title2": "Open your old archive",
+ "install.reopen.title2": "Your old ALP-Archive",
  "install.data.title2": "New disks for your photos",
  "install.data.sub2": "Ticked disks are erased; with none ticked, your photos stay on the ALPArchive disk.",
  "install.refresh": "Refresh",
@@ -1318,5 +1318,6 @@
  "protect.why.pw": "Type your ALP-OS Password first.",
  "slide.hold": "Or hold Enter for two seconds.",
  "welcome.language.only": "More languages later",
- "welcome.lead.short": "A quick check first. Nothing on this computer has been changed yet."
+ "welcome.lead.short": "A quick check first. Nothing on this computer has been changed yet.",
+ "install.reopen.open": "Open this archive"
 }
