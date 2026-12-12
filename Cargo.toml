@@ -26,7 +26,7 @@ publish = false
 # Zeroizing wrappers for secrets (named by spec Section 2 rule 4).
 zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 # Serialization of API and configuration types (named by spec Section 2 rule 1).
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 # Parses TOML: the error-code contract check (tests) and the hardware profile (alpctl live).
 toml = "=1.1.8"
 # JSON for the alpd console API and Immich's API (serde's own JSON crate; MIT OR Apache-2.0).

@@ -16,7 +16,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, chown};
 use std::os::unix::net::UnixListener;
-use std::path::{Component, Path};
+use std::path::Path;
 
 pub const API_DIR: &str = "/run/alp/api";
 pub const CONSOLE_SOCKET: &str = "/run/alp/api/console.sock";
@@ -41,11 +41,14 @@ pub fn tcp_addr(v: Option<&str>) -> Option<SocketAddr> {
     a.ip().is_loopback().then_some(a)
 }
 
-/// A socket path is absolute and has no `.` or `..` parts.
+/// A socket path is absolute and has no `.`, `..` or empty parts. Looked at
+/// as text: `Path::components` drops a `.` in the middle, so it cannot see one.
 fn path_ok(p: &Path) -> bool {
-    p.is_absolute()
-        && p.components()
-            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+    let Some(s) = p.to_str() else { return false };
+    let Some(rest) = s.strip_prefix('/') else {
+        return false;
+    };
+    !rest.is_empty() && rest.split('/').all(|seg| !matches!(seg, "" | "." | ".."))
 }
 
 /// Make the folder (0711, root) and bind `path` as a socket of mode 0660,
