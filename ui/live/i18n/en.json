@@ -1039,7 +1039,7 @@
  "hw.net.wifi": "Wi-Fi works.",
  "hw.net.wifi.sub": "A network cable is even faster and steadier, if you have one.",
  "hw.net.cable": "Connected with a cable. Best choice.",
- "hw.net.none": "No network yet. A network cable also works.",
+ "hw.net.none": "No network found. Connect a network cable.",
  "hw.net.connect": "Connect to Wi-Fi",
  "phone.others": "Other ways to connect",
  "phone.qr.new": "Show a new code",
@@ -1374,5 +1374,6 @@
  "protect.needs_whole": "To encrypt, the disk must be erased and prepared for ALPArchive. Go back and choose \"Erase a disk for ALPArchive\" to encrypt.",
  "phone.chip.ready": "The gallery is ready. Your phone can sign in now.",
  "phone.pw.later": "Shown here as soon as the gallery is ready",
- "phone.check": "Check connection"
+ "phone.check": "Check connection",
+ "hw.net.needsdriver": "This Wi-Fi chip needs a driver. Connect a network cable once, then press Install."
 }

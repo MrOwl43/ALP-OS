@@ -637,7 +637,9 @@
     if (s.net.online) return { level: "ok", icon: "wifi", value: t("hw.net.v.wifi"), sub: t("hw.net.wifi") + " " + t("hw.net.wifi.sub") };
     // Owner 2026-12-12: a Wi-Fi card with a working driver is good news even before a network is chosen.
     if (s.net.wifiPresent) return { level: "ok", icon: "wifi", value: t("hw.net.v.wifi"), sub: t("hw.net.wifiready") };
-    return { level: "note", icon: "wifioff", value: t("hw.net.v.none"), sub: t("hw.net.none") };
+    // A known chip without its driver says so (UX strategy 0.2.89).
+    const needsDriver = (s.net.drivers || []).some((d) => !d.installed);
+    return { level: "note", icon: "wifioff", value: t("hw.net.v.none"), sub: t(needsDriver ? "hw.net.needsdriver" : "hw.net.none") };
   }
   function welcome() {
     show("welcome", (card) => {

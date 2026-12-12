@@ -801,6 +801,11 @@ impl StartUi {
                     "Wi-Fi works. Choose your network on the next page.",
                 ),
             ),
+            // A known chip without its driver says so (UX strategy 0.2.89).
+            Net::None { .. } if driver_missing(&w) => (
+                "network-offline-symbolic",
+                t.t("hw.net.needsdriver"),
+            ),
             Net::None { .. } => ("network-offline-symbolic", t.t("hw.net.none")),
         };
         self.net_row.set_subtitle(&glib::markup_escape_text(&value));
@@ -810,11 +815,8 @@ impl StartUi {
         // lets ALP-OS install Wi-Fi drivers (older MacBooks) and more
         // (owner 2026-12-12); one line, so page one still fits 1366 x 768.
         // Only when no Wi-Fi card works, or a known card misses its driver.
-        let driver_missing = w["network"]["drivers"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|d| d["installed"] == false));
         let cable_note = match start::net(&w) {
-            Net::None { wifi_present } => !wifi_present || driver_missing,
+            Net::None { wifi_present } => !wifi_present || driver_missing(&w),
             _ => false,
         };
         self.ready
@@ -1433,6 +1435,13 @@ impl WifiDlg {
             self.entry.grab_focus();
         }
     }
+}
+
+/// A known Wi-Fi chip whose driver is not installed (`network.drivers`).
+fn driver_missing(w: &Value) -> bool {
+    w["network"]["drivers"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|d| d["installed"] == false))
 }
 
 #[cfg(test)]
