@@ -64,3 +64,29 @@ is still open (named in the cell). Screenshots are in the shared folder
 | Power | battery, shut down, restart | power | ok | pass: set-power (11e5ed1). `ui-p1-0286`: titles "Start the computer again" / "Turn the computer off" with one line each; buttons "Restart now" / "Switch off" |
 | About | version, update | about | ok | pass: set-about (updates, hardware and credits, 11e5ed1). `ui-p1-0286`: the update line in plain words with the version ("You have the latest version (0.2.86).", "Version 0.2.90 is ready to install.") |
 | Advanced | disks, files, terminal, reset, install | install | ok (10-minute password gate; install row kept) | pass: disks, files, terminal-starting, reset-1, install (see the rows above) |
+
+## 0.2.89 check (2026-12-12, branch head 5d2f9a4)
+
+Method: the UX gate passes 1 to 8 on the real `alp-screen` against the mock
+alpd at 1366x768 (and 125% text), plus a re-read of every row above for
+what 0.2.89 changed. **pass** = seen working in a UX pass or a local
+screenshot; **open** = known gap, named; **real** = needs a real computer
+(the mock cannot run it).
+
+| Item | 0.2.89 state | Check |
+|---|---|---|
+| Welcome | one card, no hero; resolution and scale on the page; 1080p and up start at 125%; with no network the line "Wi-Fi not working? Connect a network cable…"; an Install row for a known Wi-Fi chip without its driver (ADR 0042) | pass (UX pass 8; cable line local shot at 1366x768 125%) |
+| Network, time zone | unchanged; zone page "Choose your city" | pass |
+| Place, disks | location first (spec 4.1): install or stick, then where the photos go, then the password | pass (UX pass 5 to 7) |
+| Old archive | "Open this archive" button; opening with its own password or words | pass for the words; "Use my password instead" open (needs ADR 0041) |
+| Password | required; ticks side by side | pass after fix 7ed4849 (UX re-check pending) |
+| Encrypt question | opens on "stays unlocked"; slide with a large Cancel | pass after fix 7ed4849 and 4548b76 (UX re-check pending) |
+| Recovery words | only when encrypted | pass |
+| Phone | one sentence, "Skip for now" | pass (UX pass 6) |
+| Done page | unchanged | open: UX review not done |
+| Home | open-padlock banner as one white card with "?"; tiles scroll on a small screen | pass (UX pass 7) |
+| Every slide screen | a large Cancel at the bottom, always in view (owner 2026-12-12); test `slide_cancel.rs` | pass (test) |
+| Settings > Phones | list, add phone, disconnect; the phone switch moved to Advanced | pass (code) |
+| Settings > Advanced | disks, files, terminal, activity log, "Allow the Immich app" (on by default), Drivers, reset | pass (code); Drivers install refuses "not ready" until the firmware checksum is filled in (ADR 0042) |
+| Reset everything, Disks format | unchanged flows; now with the large Cancel | real |
+| "Reset ALP-OS Settings" (yellow, diagram 4) | not built | open (needs ADR 0041) |
