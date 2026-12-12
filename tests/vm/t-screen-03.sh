@@ -40,7 +40,7 @@ expect() { # label, ERE, output
 # signed in, as the screen is.
 common='set -u
 A=http://127.0.0.1:8411/api/v1/live
-c() { curl -s -m 600 -b /run/s3-jar -c /run/s3-jar -H "Origin: http://127.0.0.1:8411" -H "Content-Type: application/json" "$@"; }
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 600 -b /run/s3-jar -c /run/s3-jar -H "Origin: http://127.0.0.1:8411" -H "Content-Type: application/json" "$@"; }
 st() { c -m 30 "$A/state"; }
 wait_files() {
     for _ in $(seq 120); do mountpoint -q /var/lib/alp-pool/files && break; sleep 5; done

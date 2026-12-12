@@ -39,7 +39,7 @@ pwjson() { printf '{"password":"%s"}' "$1"; }
 # Retries only while alpd has not bound the port yet (Type=simple: the probe
 # can come first); the time is that of the answer.
 timed() { # tag, path
-    echo "-/usr/bin/curl -s -o /dev/null -m 20 --retry 10 --retry-delay 1 --retry-connrefused -w '$1 %{http_code} %{time_total}\\n' http://127.0.0.1:8411$2"
+    echo "-/usr/bin/curl --unix-socket /run/alp/api/console.sock -s -o /dev/null -m 20 --retry 10 --retry-delay 1 --retry-connrefused -w '$1 %{http_code} %{time_total}\\n' http://127.0.0.1:8411$2"
 }
 
 # shellcheck disable=SC2329  # runs as ALP_HOST_HOOK (exported)

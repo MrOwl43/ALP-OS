@@ -50,7 +50,7 @@ pwjson() { printf '{"password":"%s"}' "$1"; }
 post() { qa_http_probe "$1" POST "$2" "$origin" "$3"; }
 get() { qa_http_probe "$1" GET "$2"; }
 # Sleep, but not when the API is not there (keeps the SKIP case fast).
-sl() { echo "/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8411 2>/dev/null || exit 0; sleep $1'"; }
+sl() { echo "/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state || exit 0; sleep $1'"; }
 
 # T42: the recovery code in two steps, run in the guest (curl, the console
 # cookie of the probes). A code made and confirmed opens; a second create
@@ -61,7 +61,7 @@ rcycle() { # password
 local g
 read -r -d '' g <<GUEST || true
 A=http://127.0.0.1:8411/api/v1/live
-c() { curl -s -m 120 -H "Cookie: \$(cat /run/qa-cookie)" -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 120 -H "Cookie: \$(cat /run/qa-cookie)" -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
 words() { tr -d '\n' | grep -o '"words": *\[[^]]*\]' | sed 's/^"words"//' | grep -o '"[a-z]*"' | tr -d '"'; }
 phr() { echo "\$1" | words | tr '\n' ' '; }
 commit() {
@@ -140,7 +140,7 @@ mkfs.ext4 -q -F -E offset=$((2048 * 512)) "$external" $((46137344 / 2))k
 
 args="-drive if=virtio,format=raw,file=$internal -drive if=none,id=ext,format=raw,file=$external -device qemu-xhci -device usb-storage,drive=ext"
 export ALP_OVERLAY="$work/stick.qcow2" ALP_TPM=$tpm ALP_TPM_STATE="$work/tpm"
-local alive="-/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8411 && echo API-LISTENING || echo API-NOT-LISTENING'"
+local alive="-/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'"
 local readfile="-/usr/bin/cat /var/lib/alp-pool/files/test.txt"
 
 local probe1

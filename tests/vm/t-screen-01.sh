@@ -125,8 +125,8 @@ EOF
 probe="/bin/sleep 30
 -/usr/bin/sh -c 'systemctl is-active alp-screen.service | sed s/^/SCREEN-ACTIVE=/'
 -/usr/bin/sh -c 'systemctl show -p NRestarts --value alp-screen.service | sed s/^/SCREEN-RESTARTS=/'
--/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -o place.:.[a-z]* | grep -v null | sed s/^/PLACE=/'
--/usr/bin/sh -c 'curl -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -q temperature_c && echo TEMP-KEY=yes || echo TEMP-KEY=no'
+-/usr/bin/sh -c 'curl --unix-socket /run/alp/api/console.sock -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -o place.:.[a-z]* | grep -v null | sed s/^/PLACE=/'
+-/usr/bin/sh -c 'curl --unix-socket /run/alp/api/console.sock -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -q temperature_c && echo TEMP-KEY=yes || echo TEMP-KEY=no'
 -/usr/bin/sh -c 'echo $measure | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'echo $iconcheck | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'echo $walk | base64 -d | /bin/sh'

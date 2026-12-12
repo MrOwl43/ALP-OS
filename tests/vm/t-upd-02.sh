@@ -74,7 +74,7 @@ $testkey"
 # update), as a script run in the guest: look for updates, install, and
 # follow state.update until the version is on the stick.
 api_script=$(base64 -w0 <<'SCRIPT'
-api() { curl -s -m 20 -H "Origin: http://127.0.0.1:8411" -H "Cookie: $(cat /run/qa-cookie)" "$@"; }
+api() { curl --unix-socket /run/alp/api/console.sock -s -m 20 -H "Origin: http://127.0.0.1:8411" -H "Cookie: $(cat /run/qa-cookie)" "$@"; }
 post() { api -X POST -H "Content-Type: application/json" -d "{}" "http://127.0.0.1:8411/api/v1/live/update/$1" | head -c 300; echo; }
 newer() { api http://127.0.0.1:8411/api/v1/live/state | grep -o '"newer":{[^}]*}' | head -n 1; }
 wait_for() { # state word, tries of 2 s
@@ -199,7 +199,7 @@ echo "PASS: T-UPD-03"
 # T-UPD-04: the power is cut while the new version is being written.
 fail() { echo "FAIL: T-UPD-04: $*" >&2; exit 1; }
 cut_script=$(base64 -w0 <<'SCRIPT'
-api() { curl -s -m 20 -H "Origin: http://127.0.0.1:8411" -H "Cookie: $(cat /run/qa-cookie)" "$@"; }
+api() { curl --unix-socket /run/alp/api/console.sock -s -m 20 -H "Origin: http://127.0.0.1:8411" -H "Cookie: $(cat /run/qa-cookie)" "$@"; }
 post() { api -X POST -H "Content-Type: application/json" -d "{}" "http://127.0.0.1:8411/api/v1/live/update/$1" >/dev/null; }
 update() { api http://127.0.0.1:8411/api/v1/live/state | grep -o '"update":{.*'; }
 post check

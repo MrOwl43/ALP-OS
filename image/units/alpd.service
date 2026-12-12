@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [Unit]
-Description=ALP-OS daemon: console UI and API on http://127.0.0.1:8411
+Description=ALP-OS daemon: console API on /run/alp/api/*.sock
 # The archive and Wi-Fi code it runs needs Live's state on the stick.
 # Not after tpm2.target (T44): waiting for it could hold the console up;
 # alpd waits for /dev/tpmrm0 itself, in the background (index::tpm_unlock).
@@ -21,7 +21,9 @@ Restart=always
 RestartSec=2
 TimeoutStopSec=10s
 # Runs as root: it creates and opens the encrypted archive (cryptsetup,
-# losetup, mount) and joins Wi-Fi. It listens on loopback only.
+# losetup, mount) and joins Wi-Fi. It listens on two Unix sockets in
+# /run/alp/api (ADR 0039); loopback TCP only where a drop-in sets
+# ALP_CONSOLE_TCP (the frozen Live profile).
 # No ProtectHome=/PrivateTmp=: they give alpd its own mount namespace, and
 # the index and archive it mounts must be seen by the rest of the system
 # (units, Immich). Found in the VM: alp-live-index.service failed because

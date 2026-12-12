@@ -4,6 +4,14 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
 ## 0.2.89 state (2026-12-12)
 
+Console API on Unix sockets (ADR 0039, branch `claude/project-thread-fd66ke`): alpd serves `/run/alp/api/console.sock`
+(0660, group alp-kiosk: the screen, `alpctl` health check, tests) and `phone.sock` (0660, group www-data: nginx; only
+`pair/v1/request`, `pair/v1/status`, `gallery/gate`, else 404). nginx uses `proxy_pass http://unix:...`. TCP 8411 exists
+only with `ALP_CONSOLE_TCP` (loopback; set only by the frozen Live profile's drop-in, its Chromium kiosk needs it).
+Tests: cargo fmt, clippy, workspace tests, shellcheck pass. NOT run: VM scenarios and `nginx -t` (no /dev/kvm and no
+nginx on the build VM): T-TERM-01 (new socket checks), T-PAIR-01, T-SCREEN-*, T-IMMICH-*, T-INST-*, T-UPD-*, T-LIVE-*
+and the other scripts switched to `curl --unix-socket` need a CI run.
+
 Decisions (owner, 2026-12-09 to 2026-12-12):
 - The archive is **not encrypted by default**. Setup steers to "Keep my files unlocked"; encrypting is an explicit
   button with a locked padlock: explanation window > slide > ALP-OS Password > 15 recovery words. The words exist

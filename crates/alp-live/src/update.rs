@@ -422,10 +422,10 @@ pub fn bless() -> Result<(), String> {
 /// good.
 pub fn healthy() -> Result<(), String> {
     use std::io::{Read, Write};
-    use std::net::TcpStream;
+    use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
     let ask = || -> Result<(), String> {
-        let mut s = TcpStream::connect("127.0.0.1:8411").map_err(|e| e.to_string())?;
+        let mut s = UnixStream::connect("/run/alp/api/console.sock").map_err(|e| e.to_string())?;
         let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
         s.write_all(b"GET /api/v1/live/state HTTP/1.0\r\nHost: 127.0.0.1:8411\r\n\r\n")
             .map_err(|e| e.to_string())?;

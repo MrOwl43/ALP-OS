@@ -34,7 +34,7 @@ export ALP_OVERLAY="$work/stick.qcow2"
 read -r -d '' guest <<GUEST || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
-c() { curl -s -m 60 -b /run/enc-jar -c /run/enc-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 60 -b /run/enc-jar -c /run/enc-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
 ok() { echo "ok:   \$1"; }
 bad() { echo "FAIL: \$1"; }
 echo ENC-BEGIN

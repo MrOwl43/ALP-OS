@@ -834,6 +834,8 @@ pub fn boot_log_text(now: &str) -> String {
         "curl",
         &[
             "-s",
+            "--unix-socket",
+            "/run/alp/api/console.sock",
             "-o",
             "/dev/null",
             "-m",

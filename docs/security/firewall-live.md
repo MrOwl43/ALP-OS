@@ -10,8 +10,9 @@ VM; the image has nftables 1.1.3 and uses no newer syntax).
 1. `lo` accepted.
 2. Packets from the network to `127.0.0.0/8` or `::1` dropped (spoofs).
 3. TCP 2283, 5432, 6379, 8410, 8411, 8412, 8413 dropped from the network by an
-   explicit rule, not only by their 127.0.0.1 bind address. The console API
-   (8411) is never reachable from the LAN even if a service binds wrongly.
+   explicit rule, not only by their 127.0.0.1 bind address. The console API is on
+   Unix sockets (ADR 0039); 8411 stays in the list for the Live line's loopback
+   listener and is never reachable from the LAN even if a service binds wrongly.
 4. Established/related accepted, invalid dropped.
 5. ICMP errors, echo, IPv6 neighbour discovery, router adverts, MLD queries
    from the link (needed for IPv6 multicast/mDNS), DHCPv6 from the link.

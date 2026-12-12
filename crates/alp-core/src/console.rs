@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The console listener (`docs/contracts/api-access.md`): plain HTTP/1.1 on
-//! `127.0.0.1:8411` only, for the kiosk browser on the computer's own
-//! screen. Serves the static UI and hands `/api/` requests to a handler.
+//! Unix sockets whose file permissions are the access control: the console
+//! socket for the computer's own screen (full API and the static UI), the
+//! phone socket for nginx (three routes only, [`phone_allows`]). Loopback TCP
+//! is an opt-in for development (`ALP_CONSOLE_TCP`, see `sockets.rs`).
+//! Hands `/api/` requests to a handler.
 //!
 //! std only: one thread per connection, one request per connection
 //! (`Connection: close`). Rules enforced here for every request: the Host
@@ -10,7 +13,8 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,6 +76,25 @@ impl Response {
     }
 }
 
+/// Which listener a request came in on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// The screen's socket (or the development TCP port): the whole API.
+    Console,
+    /// nginx's socket: only [`phone_allows`] routes.
+    Phone,
+}
+
+const PREFIX: &str = "/api/v1/live/";
+
+/// The only routes the phone socket serves: the two pairing calls and the
+/// gallery gate. Exact paths; anything else (a query string is already cut
+/// off, a trailing slash or a different case is a different path) is `false`.
+pub fn phone_allows(path: &str) -> bool {
+    path.strip_prefix(PREFIX)
+        .is_some_and(|r| matches!(r, "pair/v1/request" | "pair/v1/status" | "gallery/gate"))
+}
+
 pub type Handler = dyn Fn(&Request) -> Response + Send + Sync;
 
 pub struct Server {
@@ -80,26 +103,52 @@ pub struct Server {
 }
 
 impl Server {
-    /// Accept connections forever.
+    /// Accept connections forever on the development TCP port.
     pub fn run(self: Arc<Self>, listener: TcpListener) {
-        for stream in listener.incoming().flatten() {
+        for s in listener.incoming().flatten() {
             let me = Arc::clone(&self);
-            std::thread::spawn(move || me.connection(stream));
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
+                me.connection(s, Surface::Console);
+            });
         }
     }
 
-    fn connection(&self, mut s: TcpStream) {
-        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-        let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
+    /// Accept connections forever on a Unix socket.
+    pub fn run_unix(self: Arc<Self>, listener: UnixListener, surface: Surface) {
+        for s in listener.incoming().flatten() {
+            let me = Arc::clone(&self);
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
+                me.connection(s, surface);
+            });
+        }
+    }
+
+    fn connection(&self, mut s: impl Read + Write, surface: Surface) {
         let resp = match read_request(&mut s) {
-            Ok(req) => self.handle(&req),
+            Ok(req) => self.handle_on(&req, surface),
             Err(r) => r,
         };
         let _ = write_response(&mut s, &resp);
     }
 
-    /// Everything after reading: checks, then the API or a file.
+    /// A request on the console surface.
     pub fn handle(&self, req: &Request) -> Response {
+        self.handle_on(req, Surface::Console)
+    }
+
+    /// Everything after reading: the surface's allowlist, the browser
+    /// checks (still enforced for the web console in development, no longer
+    /// the security boundary), then the API or a file.
+    pub fn handle_on(&self, req: &Request, surface: Surface) -> Response {
+        // The phone socket answers 404 before anything else looks at the
+        // request, so no handler, file or check is reachable from it.
+        if surface == Surface::Phone && !phone_allows(&req.path) {
+            return Response::error(404, "request.not_found", "Not found.");
+        }
         if !req.header("host").is_some_and(|h| HOSTS.contains(&h)) {
             return Response::error(421, "request.forbidden", "Wrong host.");
         }
@@ -354,6 +403,101 @@ mod tests {
         fs::write(d.join("live/app.js"), "x").unwrap();
         fs::write(d.join("secret.txt"), "no").unwrap();
         d
+    }
+
+    #[test]
+    fn phone_allowlist_is_exact() {
+        for ok in [
+            "/api/v1/live/pair/v1/request",
+            "/api/v1/live/pair/v1/status",
+            "/api/v1/live/gallery/gate",
+        ] {
+            assert!(phone_allows(ok), "{ok}");
+        }
+        for no in [
+            "",
+            "/",
+            "/api/v1/live/state",
+            "/api/v1/live/pair/v1/request/",
+            "/api/v1/live/pair/v1/requests",
+            "/api/v1/live/pair/v1/",
+            "/api/v1/live/pair/v1/create",
+            "/api/v1/live/gallery/gate/",
+            "/api/v1/live/gallery/key",
+            "/api/v1/live//gallery/gate",
+            "/api/v1/live/../live/state",
+            "/api/v1/live/gallery/gate/../../state",
+            "/api/v1/live/%67allery/gate",
+            "/API/V1/LIVE/GALLERY/GATE",
+            "api/v1/live/gallery/gate",
+            "/live/",
+            "/live/index.html",
+        ] {
+            assert!(!phone_allows(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn phone_surface_refuses_before_the_handler() {
+        let d = ui();
+        let s = server(&d);
+        let h = "Host: 127.0.0.1:8411\r\n";
+        for p in ["/api/v1/live/state", "/live/", "/live/app.js", "/"] {
+            let r = s.handle_on(
+                &req(&format!("GET {p} HTTP/1.1\r\n{h}\r\n")),
+                Surface::Phone,
+            );
+            assert_eq!(r.status, 404, "{p}");
+            let r = s.handle_on(
+                &req(&format!("POST {p} HTTP/1.1\r\n{h}\r\n")),
+                Surface::Phone,
+            );
+            assert_eq!(r.status, 404, "{p}");
+            // The same path on the console surface is not a 404 (it is
+            // served, redirected or answered by the handler).
+        }
+        let ok = s.handle_on(
+            &req(&format!(
+                "POST /api/v1/live/pair/v1/request HTTP/1.1\r\n{h}Content-Length: 2\r\n\r\n{{}}"
+            )),
+            Surface::Phone,
+        );
+        assert_eq!(ok.status, 200);
+        let gate = s.handle_on(
+            &req(&format!(
+                "GET /api/v1/live/gallery/gate HTTP/1.1\r\n{h}\r\n"
+            )),
+            Surface::Phone,
+        );
+        assert_eq!(gate.status, 200);
+    }
+
+    #[test]
+    fn serves_over_unix_sockets_by_surface() {
+        use std::os::unix::net::UnixStream;
+        let d = std::env::temp_dir().join(format!("alpd-sock-e2e-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let s = Arc::new(server(&ui()));
+        let ask = |path: &Path, raw: &str| {
+            let mut c = UnixStream::connect(path).unwrap();
+            c.write_all(raw.as_bytes()).unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            out.lines().next().unwrap_or("").to_string()
+        };
+        let console = d.join("console.sock");
+        let phone = d.join("phone.sock");
+        for (p, surface) in [(&console, Surface::Console), (&phone, Surface::Phone)] {
+            let l = crate::sockets::bind(p, None).unwrap();
+            let me = Arc::clone(&s);
+            std::thread::spawn(move || me.run_unix(l, surface));
+        }
+        let state = "GET /api/v1/live/state HTTP/1.1\r\nHost: 127.0.0.1:8411\r\n\r\n";
+        let gate = "GET /api/v1/live/gallery/gate HTTP/1.1\r\nHost: 127.0.0.1:8411\r\n\r\n";
+        assert!(ask(&console, state).contains(" 200 "));
+        assert!(ask(&phone, state).contains(" 404 "));
+        assert!(ask(&phone, gate).contains(" 200 "));
+        let _ = fs::remove_dir_all(&d);
     }
 
     fn req(raw: &str) -> Request {

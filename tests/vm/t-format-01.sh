@@ -109,7 +109,7 @@ args="-drive if=none,id=ext,format=raw,file=$disk -device qemu-xhci -device usb-
 probe="$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" "{\"password\":\"$pw\"}")
 $(qa_http_probe CREATE POST /api/v1/live/archive/create "$origin" "{\"partuuid\":\"$part\",\"size_bytes\":1073741824,\"alp_password\":\"$pw\"}")
 /bin/bash -c 'sleep 60'
--/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8411 && echo API-LISTENING || echo API-NOT-LISTENING'"
+-/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'"
 status=0
 out=$(PORT=$port PW=$pw ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=60 ALP_QEMU_ARGS="$args" \
     ALP_HOST_HOOK=hook "$here/run-vm.sh" "$image" 900) || status=$?

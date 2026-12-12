@@ -72,8 +72,8 @@ export ALP_OVERLAY="$work/stick.qcow2"
 read -r -d '' guest <<GUEST || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
-c() { curl -s -m 90 -b /run/rst-jar -c /run/rst-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
-code() { curl -s -m 90 -o /run/rst-body -w '%{http_code}' -b /run/rst-jar -c /run/rst-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 90 -b /run/rst-jar -c /run/rst-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+code() { curl --unix-socket /run/alp/api/console.sock -s -m 90 -o /run/rst-body -w '%{http_code}' -b /run/rst-jar -c /run/rst-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
 ok() { echo "ok:   \$1"; }
 bad() { echo "FAIL: \$1"; }
 # The archive job's block in live/state: "job":{... "id":"archive.create", ... "state":"…"}.
@@ -183,7 +183,7 @@ marker="ALP-T-LIVE-04-MARKER-$RANDOM$RANDOM"
 read -r -d '' guest3 <<GUEST || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
-c() { curl -s -m 90 -b /run/w-jar -c /run/w-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 90 -b /run/w-jar -c /run/w-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
 ok() { echo "ok:   \$1"; }
 bad() { echo "FAIL: \$1"; }
 # Search a raw device for text. -z: NUL ends a "line", so a zeroed disk

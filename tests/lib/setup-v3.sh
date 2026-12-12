@@ -13,11 +13,8 @@
 # Usage (in the guest): setup-v3.sh <password|console|none> <password> <system-serial> [data-serial...]
 set -u
 req() { # method, path, body: prints the answer's body
-    exec 3<>/dev/tcp/127.0.0.1/8411
-    printf '%s /api/v1/live/%s HTTP/1.0\r\nHost: 127.0.0.1:8411\r\nOrigin: http://127.0.0.1:8411\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s' \
-        "$1" "$2" "${#3}" "$3" >&3
-    timeout 600 cat <&3 | tr -d '\r' | sed '1,/^$/d'
-    exec 3<&-
+    curl -s -m 600 --unix-socket /run/alp/api/console.sock -X "$1" -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' \
+        -d "$3" "http://127.0.0.1:8411/api/v1/live/$2"
 }
 name() { basename "$(readlink -f "/dev/disk/by-id/virtio-$1")"; }
 level=${1:?protection} pw=${2-} sys=$(name "${3:?system serial}")

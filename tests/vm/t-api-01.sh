@@ -20,7 +20,7 @@ p_api=$(qa_free_port)
 p_immich=$(qa_free_port)
 nic="user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$p_api-:8411,hostfwd=tcp:127.0.0.1:$p_immich-:2283"
 
-probe="-/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/8411 && echo API-LISTENING || echo API-NOT-LISTENING'
+probe="-/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'
 $(qa_http_probe STATE GET /api/v1/live/state)
 $(qa_http_probe BADORIGIN POST /api/v1/live/wifi/connect http://evil.example '{}')
 $(qa_http_probe NOORIGIN POST /api/v1/live/wifi/connect '' '{}')"
