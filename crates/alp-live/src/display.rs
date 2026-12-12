@@ -78,13 +78,19 @@ pub fn parse_edid(b: &[u8]) -> Option<Edid> {
 /// The suggested UI scale (percent): about 96 effective dots per inch,
 /// rounded down to an offered step (owner, 0.2.86 test: rounding to the
 /// nearest gave 175% on a 14" 1080p panel, too large; a step down is what
-/// the usual desktop settings suggest).
+/// the usual desktop settings suggest). Screens 1920 pixels wide or more
+/// start at 125% at least (owner, 2026-12-12: text was too small at 1080p).
 pub fn auto_scale(width_mm: Option<u32>, width_px: Option<u32>) -> u16 {
+    let floor = if width_px.is_some_and(|px| px >= 1920) {
+        125
+    } else {
+        100
+    };
     let (Some(mm), Some(px)) = (width_mm, width_px) else {
-        return 100;
+        return floor;
     };
     if mm == 0 || px == 0 {
-        return 100;
+        return floor;
     }
     let dpi = f64::from(px) * 25.4 / f64::from(mm);
     let want = dpi / 96.0 * 100.0;
@@ -93,10 +99,10 @@ pub fn auto_scale(width_mm: Option<u32>, width_px: Option<u32>) -> u16 {
     SCALES
         .iter()
         .copied()
-        // Never below 100% on its own: the smaller steps are a choice.
-        .filter(|s| *s >= 100 && f64::from(*s) <= want + 1.0)
+        // Never below the floor on its own: the smaller steps are a choice.
+        .filter(|s| *s >= floor && f64::from(*s) <= want + 1.0)
         .max()
-        .unwrap_or(100)
+        .unwrap_or(floor)
 }
 
 /// The connected screen, from sysfs (the first connected connector).
@@ -422,12 +428,13 @@ mod tests {
         // Rounded down, never up (owner, 0.2.86 test).
         assert_eq!(auto_scale(Some(309), Some(1920)), 150); // 14" laptop (was 175)
         assert_eq!(auto_scale(Some(344), Some(1920)), 125); // 15.6" laptop
-        assert_eq!(auto_scale(Some(531), Some(1920)), 100); // 24" monitor
+        assert_eq!(auto_scale(Some(531), Some(1920)), 125); // 24" monitor: 1080p floor
         assert_eq!(auto_scale(Some(597), Some(3840)), 150); // 27" 4K
         assert_eq!(auto_scale(Some(600), Some(1366)), 100); // under 96 dpi
         assert_eq!(auto_scale(Some(1200), Some(1366)), 100); // never below 100%
         assert_eq!(auto_scale(Some(290), Some(3840)), 200); // capped
-        assert_eq!(auto_scale(None, Some(1920)), 100);
+        assert_eq!(auto_scale(None, Some(1920)), 125);
+        assert_eq!(auto_scale(None, Some(1366)), 100);
     }
 
     #[test]

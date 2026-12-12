@@ -42,7 +42,8 @@ pub struct DisplayUi {
 /// bigger or smaller on the first screen or in Settings > Display).
 pub fn apply_scale(w: &Value) {
     let p = DisplayPrefs::from_state(w);
-    style::set_scale(p.scale.unwrap_or(1.0));
+    // No saved choice: the size alpd suggests for this screen.
+    style::set_scale(p.scale.or(p.auto_scale).unwrap_or(1.0));
 }
 
 impl DisplayUi {
@@ -440,7 +441,8 @@ impl ScreenRows {
         }
         *self.last.borrow_mut() = Some(p.clone());
         self.quiet.set(true);
-        self.scale.set_selected(set::scale_index(p.scale) as u32);
+        self.scale
+            .set_selected(set::scale_index(p.scale.or(p.auto_scale)) as u32);
         self.quiet.set(false);
         if p.modes && !self.modes_asked.get() {
             self.modes_asked.set(true);
