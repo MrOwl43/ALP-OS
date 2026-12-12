@@ -221,16 +221,15 @@ jobs:
   # the dev VM). xz-compressed: one file must stay under GitHub's 2 GiB, and
   # Rufus and balenaEtcher write .img.xz directly.
   release-image:
-    # Only from main: the "release" environment holds the update signing key
-    # (ADR 0026 item 7). In the repository settings that environment allows
-    # only the main branch and asks the owner to approve each run, so a
-    # workflow file on another branch cannot read the key.
+    # Build only (audit 0.2.89, review M6): no signing key and no write
+    # access in this job, so nothing the build runs (the whole toolchain and
+    # tools/update-files.sh) can read the key or publish. The signed publish
+    # is the job `release-publish` below. Only from main.
     if: ${{ inputs.release_version && github.ref == 'refs/heads/main' }}
-    environment: release
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install image build tools (exact versions)
@@ -273,6 +272,46 @@ jobs:
           sha256sum "$name" "$name.xz" > "$name.sha256"
           cat "$name.sha256"
           ls -l "$name.xz"
+      - name: Update files (unsigned)
+        env:
+          VERSION: ${{ inputs.release_version }}
+        run: |
+          tools/update-files.sh out/alp-os.raw "$(tools/update-version.sh "$VERSION")" out/update
+      - name: Hand the files to the publish job
+        env:
+          VERSION: ${{ inputs.release_version }}
+        run: |
+          mkdir -p out/handover
+          cp "out/ALP-OS-Live-alpha-${VERSION}.img.xz" "out/ALP-OS-Live-alpha-${VERSION}.img.sha256" out/handover/
+          cp out/update/* out/handover/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: out/handover/
+          retention-days: 1
+          if-no-files-found: error
+
+  # The only job that holds the update signing key (ADR 0026 item 7). The
+  # "release" environment allows only the main branch and asks the owner to
+  # approve each run. It builds nothing and runs no script of the repository:
+  # it checks the handed-over files against their hashes, publishes the stick
+  # image, signs SHA256SUMS and uploads the update files.
+  release-publish:
+    needs: release-image
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # gh instead of a download action: one action less to pin and trust in
+      # the job that holds the key.
+      - name: Fetch the build's files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --name release-files --dir handover
       - name: Publish (pre-release)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -290,7 +329,7 @@ jobs:
           fi
           gh release create "alpha-${VERSION}" --target "$GITHUB_SHA" --prerelease \
             --title "ALP-OS Live alpha ${VERSION}" --notes "$notes" \
-            "out/${name}.xz" "out/${name}.sha256"
+            "handover/${name}.xz" "handover/${name}.sha256"
       # Updates in place (ADR 0026): the same root, hash partition and UKI as
       # update files, with a signed SHA256SUMS, on the rolling release
       # "updates" that sticks ask (image/extra/usr/lib/sysupdate.d). Skipped
@@ -307,7 +346,11 @@ jobs:
             echo "::notice::No update key yet: this release has a stick image only, no update files."
             exit 0
           fi
-          tools/update-files.sh out/alp-os.raw "$(tools/update-version.sh "$VERSION")" out/update
+          # What was handed over must be what the build made: the three update
+          # files are checked against the SHA256SUMS the build wrote.
+          (cd handover && sha256sum --check --strict SHA256SUMS)
+          mkdir -p out/update
+          cp handover/alp-os_* handover/SHA256SUMS out/update/
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
           mkdir -m 700 "$GNUPGHOME"
           trap 'gpgconf --kill all; rm -rf "$RUNNER_TEMP/gnupg"' EXIT
