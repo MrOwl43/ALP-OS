@@ -3480,6 +3480,16 @@ impl Live {
         }
     }
 
+    /// Not the disk ALP-OS runs from (formatting, owner 2026-12-12: a
+    /// computer's own disks too, after the same warnings).
+    fn not_system_disk(&self, disk_id: &str) -> Result<(), Fail> {
+        match archive::disk_of_id(disk_id) {
+            Some(name) if self.require_index && disks::is_system(name) => Err(disk_locked()),
+            None if self.require_index => Err(disk_locked()),
+            _ => Ok(()),
+        }
+    }
+
     fn external_disk(&self, disk_id: &str) -> Result<(), Fail> {
         match archive::disk_of_id(disk_id) {
             Some(name) if self.require_index && !disks::is_external(name) => Err(disk_locked()),
@@ -3643,7 +3653,7 @@ impl Live {
     fn disks_format_estimate(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let (disk_id, shown) = disk_and_parts(&b)?;
-        self.external_disk(&disk_id)?;
+        self.not_system_disk(&disk_id)?;
         if Job::running(&lock(&self.archive_job)) {
             return Err(busy());
         }
@@ -3676,7 +3686,7 @@ impl Live {
     fn disks_format(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let (disk_id, shown) = disk_and_parts(&b)?;
-        self.external_disk(&disk_id)?;
+        self.not_system_disk(&disk_id)?;
         let mode = field(&b, "mode")?
             .as_str()
             .and_then(format::mode)

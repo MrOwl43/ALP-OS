@@ -3,8 +3,9 @@
 //! (owner, 2026-11-03), under the Security and Network Expert's conditions
 //! (ux-0.2.4-security-review.md section 4; review of patch 0005):
 //!
-//! - Only an external (USB) disk. Never the stick, the computer's own
-//!   disks, or the disk the archive is on: the server checks this again at
+//! - Any disk but the one ALP-OS runs from or the disk the archive is on
+//!   (owner 2026-12-12: a computer's own disks too, from Settings >
+//!   Advanced, after the same warnings): the server checks this again at
 //!   the call, by disk id (`diskseq`) and PARTUUID, whatever the screen
 //!   sent. A disk with anything mounted (an open Import or Files view) is
 //!   refused until it is ejected.
@@ -129,6 +130,7 @@ pub fn decision(
     archive: Option<&str>,
     in_use: bool,
     shown: &[String],
+    system_disk: bool,
 ) -> Result<(), PrepareRefusal> {
     if now != Some(disk_id) || parts.is_empty() {
         return Err(PrepareRefusal::NotFound);
@@ -141,8 +143,8 @@ pub fn decision(
         return Err(PrepareRefusal::Changed);
     }
     let no = |m: &str| Err(PrepareRefusal::Refused(m.into()));
-    if parts.iter().any(|p| !p.external) {
-        return no("The computer's own disks are never formatted here.");
+    if system_disk {
+        return no("ALP-OS runs from this disk. It is never formatted here.");
     }
     if let Some(a) = archive
         && parts.iter().any(|p| p.partuuid.eq_ignore_ascii_case(a))
@@ -176,6 +178,7 @@ pub fn check(disk_id: &str, shown: &[String]) -> Result<String, PrepareRefusal> 
         rec.as_deref(),
         archive::disk_in_use(name),
         shown,
+        crate::disks::is_system(name),
     )?;
     Ok(name.to_string())
 }
@@ -219,9 +222,40 @@ const LINUX_SYSTEM_TYPES: [&str; 3] = [
     "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F", // swap
 ];
 
+/// Warnings from the partition types alone (nothing mounted or read): a
+/// computer's own disks are never probed, so this is all that is known
+/// about them. Windows or macOS data (NTFS, BitLocker, APFS, HFS+, the
+/// Windows/EFI types) counts as Windows; Linux types as a system.
+pub fn type_warnings(parts: &[&Part]) -> Vec<&'static str> {
+    let mut w = Vec::new();
+    let mut add = |x| {
+        if !w.contains(&x) {
+            w.push(x);
+        }
+    };
+    for p in parts {
+        let t = p.type_uuid.to_ascii_uppercase();
+        let fs = p.fs_type.to_ascii_lowercase();
+        if LINUX_SYSTEM_TYPES.contains(&t.as_str()) {
+            add(WARN_SYSTEM);
+        } else if archive::OS_TYPES.contains(&t.as_str())
+            || matches!(fs.as_str(), "ntfs" | "apfs" | "hfsplus" | "hfs")
+        {
+            add(WARN_WINDOWS);
+        }
+        if fs == "bitlocker" {
+            add(WARN_BITLOCKER);
+        }
+        if archive::pool_member(p) {
+            add(WARN_ALP_POOL);
+        }
+    }
+    w
+}
+
 /// Warnings for a disk from its candidates (read-only looks, as in
-/// `archive/candidates`). Formatting such a disk is allowed (it is
-/// external); the user must only see what is on it.
+/// `archive/candidates`). Formatting such a disk is allowed; the user
+/// must only see what is on it.
 pub fn warnings(
     entries: &[&(Part, Result<archive::Probe, archive::Refusal>)],
 ) -> Vec<&'static str> {
@@ -265,9 +299,23 @@ pub fn needs_os_confirm(warnings: &[&str]) -> bool {
 /// guess (cheap enough for the format request itself).
 pub fn disk_warnings(disk_id: &str, shown: &[String]) -> Result<Vec<&'static str>, PrepareRefusal> {
     let name = check(disk_id, shown)?;
+    Ok(all_warnings(&name))
+}
+
+/// The candidates' warnings plus those of the partition types (a
+/// computer's own disk has no candidates: it is never probed).
+fn all_warnings(name: &str) -> Vec<&'static str> {
     let all = archive::candidates();
     let mine: Vec<_> = all.iter().filter(|(p, _)| p.disk == name).collect();
-    Ok(warnings(&mine))
+    let mut w = warnings(&mine);
+    let parts = archive::partitions();
+    let own: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
+    for x in type_warnings(&own) {
+        if !w.contains(&x) {
+            w.push(x);
+        }
+    }
+    w
 }
 
 /// Bytes in use, from the read-only looks of the candidates (pure).
@@ -297,7 +345,7 @@ pub fn estimate(disk_id: &str, shown: &[String]) -> Result<Estimate, PrepareRefu
         size_bytes,
         bytes_per_second,
         secure_secs: wipe::estimate_secs(size_bytes, bytes_per_second),
-        warnings: warnings(&mine),
+        warnings: all_warnings(&name),
         bytes_used: bytes_used(&mine),
     })
 }
@@ -422,7 +470,7 @@ fn run(
     let dev = Path::new("/dev").join(disk);
     // The same disk, still external (review R2), before each write.
     let same = || {
-        (archive::disk_key(disk) == disk_id && crate::disks::is_external(disk))
+        (archive::disk_key(disk) == disk_id && !crate::disks::is_system(disk))
             .then_some(())
             .ok_or_else(|| "the disk was unplugged; nothing was erased on another disk".to_string())
     };
@@ -636,8 +684,9 @@ mod tests {
         let a = part("sdb1", "aaaa", true);
         let b = part("sdb2", "bbbb", true);
         let ps = [&a, &b];
-        let ok =
-            |arch, used, s: &[&str]| decision("sdb-7", Some("sdb-7"), &ps, arch, used, &shown(s));
+        let ok = |arch, used, s: &[&str]| {
+            decision("sdb-7", Some("sdb-7"), &ps, arch, used, &shown(s), false)
+        };
         assert_eq!(ok(None, false, &["bbbb", "aaaa"]), Ok(()));
         // Swapped or re-plugged disk, or partitions changed since the list.
         assert_eq!(
@@ -647,7 +696,8 @@ mod tests {
                 &ps,
                 None,
                 false,
-                &shown(&["aaaa", "bbbb"])
+                &shown(&["aaaa", "bbbb"]),
+                false,
             ),
             Err(PrepareRefusal::NotFound)
         );
@@ -662,22 +712,54 @@ mod tests {
             ok(None, true, &["aaaa", "bbbb"]),
             Err(PrepareRefusal::Refused(m)) if m.contains("Eject")
         ));
-        // An internal disk, or a write-protected one.
+        // A computer's own disk may be formatted (owner 2026-12-12); the
+        // disk ALP-OS runs from never.
         let i = part("sda1", "iiii", false);
+        assert_eq!(
+            decision(
+                "sda-1",
+                Some("sda-1"),
+                &[&i],
+                None,
+                false,
+                &shown(&["iiii"]),
+                false
+            ),
+            Ok(())
+        );
         assert!(matches!(
-            decision("sda-1", Some("sda-1"), &[&i], None, false, &shown(&["iiii"])),
-            Err(PrepareRefusal::Refused(m)) if m.contains("own disks")
+            decision("sda-1", Some("sda-1"), &[&i], None, false, &shown(&["iiii"]), true),
+            Err(PrepareRefusal::Refused(m)) if m.contains("ALP-OS runs from")
         ));
         let mut r = part("sdb1", "rrrr", true);
         r.read_only = true;
         assert!(matches!(
-            decision("sdb-7", Some("sdb-7"), &[&r], None, false, &shown(&["rrrr"])),
+            decision("sdb-7", Some("sdb-7"), &[&r], None, false, &shown(&["rrrr"]), false),
             Err(PrepareRefusal::Refused(m)) if m.contains("write-protected")
         ));
         assert_eq!(
-            decision("sdb-7", Some("sdb-7"), &[], None, false, &[]),
+            decision("sdb-7", Some("sdb-7"), &[], None, false, &[], false),
             Err(PrepareRefusal::NotFound)
         );
+    }
+
+    #[test]
+    fn an_own_disk_is_warned_about_from_its_types_alone() {
+        let mut win = part("sda3", "w", false);
+        win.fs_type = "ntfs".into();
+        let mut esp = part("sda1", "e", false);
+        esp.type_uuid = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b".into();
+        let mut root = part("sda2", "r", false);
+        root.type_uuid = "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709".into();
+        let mut mac = part("sdc1", "m", false);
+        mac.fs_type = "apfs".into();
+        let data = part("sdd1", "d", false);
+        assert_eq!(type_warnings(&[&win]), [WARN_WINDOWS]);
+        assert_eq!(type_warnings(&[&esp]), [WARN_WINDOWS]);
+        assert_eq!(type_warnings(&[&root]), [WARN_SYSTEM]);
+        assert_eq!(type_warnings(&[&mac]), [WARN_WINDOWS]);
+        assert!(type_warnings(&[&data]).is_empty());
+        assert!(needs_os_confirm(&type_warnings(&[&win, &data])));
     }
 
     #[test]

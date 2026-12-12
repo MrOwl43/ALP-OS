@@ -81,7 +81,10 @@ pub fn protect_disks() -> i32 {
         if known && class == crate::disks::Class::Stick {
             continue;
         }
-        if class == crate::disks::Class::External && crate::format::formatting(&d.id.0) {
+        // Any disk but the system's own while a format job writes it
+        // (owner 2026-12-12: a computer's own disks may be formatted from
+        // Settings > Advanced too).
+        if class != crate::disks::Class::Stick && crate::format::formatting(&d.id.0) {
             continue;
         }
         // A disk without partitions holds the archive itself: `allowed` is

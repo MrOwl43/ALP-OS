@@ -100,6 +100,15 @@ pub fn classes_in(r: &alp_hw::inspect::HwReport) -> Vec<(&DiskInfo, Class)> {
     v
 }
 
+/// Is the disk with kernel name `disk` the one ALP-OS runs from (the
+/// stick, or the installed system's disk)? Looked up again each time.
+pub fn is_system(disk: &str) -> bool {
+    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+    classes_in(&r)
+        .iter()
+        .any(|(d, c)| d.id.0 == disk && *c == Class::Stick)
+}
+
 /// Is the disk with kernel name `disk` External right now? Looked up again
 /// from the system each time (the screen's word is never trusted).
 pub fn is_external(disk: &str) -> bool {
@@ -233,11 +242,13 @@ pub fn lock_reason(
 ) -> Option<&'static str> {
     match class {
         Class::Stick => Some("stick"),
-        Class::Internal => Some("internal_live"),
-        Class::External if backup => Some("backup"),
-        Class::External if write_protected => Some("write_protected"),
-        Class::External if open => Some("open"),
-        Class::External => None,
+        // Owner 2026-12-12: a computer's own disk is no longer "offline":
+        // it is locked only for the same reasons as a USB disk (formatting
+        // it warns about Windows or macOS on it first).
+        _ if backup => Some("backup"),
+        _ if write_protected => Some("write_protected"),
+        _ if open => Some("open"),
+        _ => None,
     }
 }
 
@@ -659,13 +670,10 @@ mod tests {
             lock_reason(Class::Stick, false, false, false),
             Some("stick")
         );
-        assert_eq!(
-            lock_reason(Class::Internal, false, false, false),
-            Some("internal_live")
-        );
+        assert_eq!(lock_reason(Class::Internal, false, false, false), None);
         assert_eq!(
             lock_reason(Class::Internal, true, true, true),
-            Some("internal_live")
+            Some("backup")
         );
         assert_eq!(
             lock_reason(Class::External, true, true, true),
@@ -819,11 +827,10 @@ mod tests {
                 let open = i & 4 != 0;
                 let expected = match class {
                     Class::Stick => Some("stick"),
-                    Class::Internal => Some("internal_live"),
-                    Class::External if backup => Some("backup"),
-                    Class::External if write_protected => Some("write_protected"),
-                    Class::External if open => Some("open"),
-                    Class::External => None,
+                    _ if backup => Some("backup"),
+                    _ if write_protected => Some("write_protected"),
+                    _ if open => Some("open"),
+                    _ => None,
                 };
                 let actual = lock_reason(class, backup, write_protected, open);
                 assert_eq!(

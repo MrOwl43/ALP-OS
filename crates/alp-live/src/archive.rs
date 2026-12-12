@@ -248,7 +248,7 @@ pub struct Probe {
 /// Microsoft reserved/recovery, Windows dynamic disks (LDM metadata and
 /// data) and Storage Spaces, Linux root and /usr (Discoverable Partitions:
 /// x86-64, x86, arm64).
-const OS_TYPES: [&str; 12] = [
+pub(crate) const OS_TYPES: [&str; 12] = [
     "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
     "E3C9E316-0B5C-4DB8-817D-F92DF00215AE",
     "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC",
@@ -3325,7 +3325,7 @@ pub(crate) fn erase_and_format(
     // ... and still an external disk (ADR 0022; review R2: checked again
     // right before every write).
     let same = || {
-        (disk_key(disk) == disk_id && crate::disks::is_external(disk))
+        (disk_key(disk) == disk_id && !crate::disks::is_system(disk))
             .then_some(())
             .ok_or_else(|| "the disk was unplugged; nothing was erased on another disk".to_string())
     };

@@ -2400,8 +2400,9 @@
     }
     return ds.map((d) => {
       const role = d.role === "backup" || (archDisk && d.name === archDisk) ? "backup" : d.role === "system" || d.kind === "stick" ? "system" : "other";
-      const lock = d.kind === "internal" ? "internal_live" : d.lock || (role === "system" ? "stick" : role === "backup" ? "backup" : null);
-      return Object.assign({}, d, { role, lock, locked: !!lock, offline: d.kind === "internal" });
+      // Owner 2026-12-12: a computer's own disk is a disk like any other; only an older alpd (no "lock" key) keeps it offline.
+      const lock = d.lock !== undefined ? d.lock || (role === "system" ? "stick" : role === "backup" ? "backup" : null) : d.kind === "internal" ? "internal_live" : role === "system" ? "stick" : role === "backup" ? "backup" : null;
+      return Object.assign({}, d, { role, lock, locked: !!lock, offline: lock === "internal_live" });
     });
   }
   const DISK_LOCK_HINT = { stick: "disks.lock.startover", backup: "disks.lock.startover", write_protected: "disks.lock.wp", open: "disks.lock.open" };
@@ -2444,7 +2445,7 @@
         row("heart", "disks.health", d.health ? [LEVELS.includes(d.level) && d.level !== "ok" ? legendIcon(d.level) : null, " ", t("disks.health." + d.health)] : null);   // level: alpd's legend level for this disk
         row("chip", "disks.temp", d.temperature_c != null ? t("disks.temp.v", { n: Math.round(d.temperature_c) }) : null);
         const acts = h("div", { class: "dm-acts" }), res = h("div");
-        const canFormat = !d.locked && d.kind === "external" && d.disk_id;
+        const canFormat = !d.locked && d.kind !== "stick" && d.disk_id;
         if (canFormat) acts.append(h("button", { class: "secondary", type: "button", "data-ico": "", onclick: () => formatDisk(d) }, iconEl("erase"), t("fmt.go")));
         else acts.append(h("div", { class: "dm-locked" }, iconEl("lock"), h("span", {}, t("fmt.go.locked")), h("span", { class: "fine" }, t(DISK_LOCK_HINT[d.lock] || (d.disk_id ? "disks.lock.other" : "disks.refused.empty")))));
         if (has("disk_eject") && d.kind === "external" && d.lock !== "backup" && d.lock !== "open")

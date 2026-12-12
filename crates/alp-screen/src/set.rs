@@ -460,8 +460,11 @@ pub struct DiskItem {
 
 impl DiskItem {
     /// The computer's own disk: listed, never chosen.
+    /// Only an older alpd still says a computer's own disk is "offline"
+    /// (`internal_live`); since 0.2.89 it is a disk like any other, with
+    /// its state and actions (owner 2026-12-12).
     pub fn offline(&self) -> bool {
-        self.kind == "internal"
+        self.lock.as_deref() == Some("internal_live")
     }
 
     /// The name to show: the model, else the kernel name.
@@ -477,7 +480,9 @@ impl DiskItem {
 
     /// Only an unlocked external disk with an id can be formatted.
     pub fn can_format(&self) -> bool {
-        self.lock.is_none() && self.kind == "external" && !self.id.is_empty()
+        // A computer's own disk too (owner 2026-12-12); alpd warns about
+        // Windows or macOS on it and never formats the system's disk.
+        self.lock.is_none() && self.kind != "stick" && !self.id.is_empty()
     }
 
     /// The partition ids the format call must name (exactly what was shown).
@@ -527,8 +532,12 @@ pub fn disks(v: &Value) -> Vec<DiskItem> {
             a.iter()
                 .map(|d| {
                     let kind = s(&d["kind"]).unwrap_or_else(|| "external".into());
-                    let lock = s(&d["lock"])
-                        .or_else(|| (kind == "internal").then(|| "internal_live".into()));
+                    // An older alpd sends no `lock` for a computer's own
+                    // disk: it was never usable there.
+                    let lock = match d.get("lock") {
+                        Some(l) => s(l),
+                        None => (kind == "internal").then(|| "internal_live".into()),
+                    };
                     DiskItem {
                         id: s(&d["id"]).unwrap_or_default(),
                         name: s(&d["name"]).unwrap_or_default(),
@@ -1414,6 +1423,11 @@ mod tests {
         assert_eq!(d[1].title(), "sdc");
         assert!(d[2].offline() && d[2].lock.as_deref() == Some("internal_live"));
         assert_eq!(d[0].part_ids(), ["p1"]);
+        // 0.2.89 alpd: a computer's own disk with no lock is usable.
+        let v = json!({"disks": [
+            {"id": "i", "name": "sda", "kind": "internal", "role": "other", "lock": null}]});
+        let d = disks(&v);
+        assert!(!d[0].offline() && d[0].can_format() && !d[0].can_eject());
     }
 
     #[test]
@@ -1635,7 +1649,7 @@ mod tests {
             for lock in &locks {
                 for id in &ids {
                     let d = item(kind, *lock, id);
-                    let expected_format = lock.is_none() && *kind == "external" && !id.is_empty();
+                    let expected_format = lock.is_none() && *kind != "stick" && !id.is_empty();
                     assert!(
                         d.can_format() == expected_format,
                         "can_format mismatch: kind={}, lock={:?}, id={}",
