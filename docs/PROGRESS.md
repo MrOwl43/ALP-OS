@@ -2,6 +2,33 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## 0.2.89 state (2026-12-12)
+
+Decisions (owner, 2026-12-09 to 2026-12-12):
+- The archive is **not encrypted by default**. Setup steers to "Keep my files unlocked"; encrypting is an explicit
+  button with a locked padlock: explanation window > slide > ALP-OS Password > 15 recovery words. The words exist
+  only on that path (tested). Home shows an open-padlock banner that explains the trade-off and offers "Encrypt the
+  archive". Disk encryption (LUKS) stays; no "encrypt later without formatting" promise until a method is proven
+  (ADR 0036; gocryptfs or the newer kernel feature may come later).
+- **Secret folder** (planned, ADR 0037): always encrypted, own password, in both modes (twice inside an encrypted
+  archive), never recoverable, only deletable.
+- **Disk rule** (tests move to real computers): no operating system found: usable. Another operating system: erase only
+  after warnings (names what is on it). Windows or macOS on the computer's own internal disk: refused in first setup;
+  later only via Settings > Advanced (not built yet). ALP-OS itself and start media are never erased.
+- Vocabulary: ALP-OS (system), ALP-Archive (photos), "ALP-OS Password" (test `tests/vocabulary.rs`).
+- Two resets (plan in `resetplan.rs`): Reset ALP-OS Settings (yellow) and Delete everything (red). alpd checks the
+  password in the same request; Delete everything also needs a single-use last-chance token (`reset/confirm`,
+  switched on when the screen sends it).
+- Accessibility: names for every top bar button, 40 px targets, better contrast, hold Enter or Space for two seconds
+  as a keyboard way to confirm a slide.
+
+Done in code: pure logic with tests (setup flow, resets, privacy line, overload, minimal lock screen, first screen,
+settings privacy, update check, top bar layout), Home never shows a green figure it does not have, setup default
+unlocked, disk policy in `alp-hw`.
+Open: wire the pure modules into the screens, Home banner and the encrypt-later path, verb buttons, error texts with a
+next step, token rewrite of `style.rs`, secret folder code, parity checklist, first-start VM test, security scan.
+Gate list: `docs/qa/release-gates-0.2.89.md`.
+
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 
 - The photos' disk list (`archive/candidates`) answers before the password is saved (it was

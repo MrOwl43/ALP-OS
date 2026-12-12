@@ -13,8 +13,10 @@ user's choice.
 from a USB stick (latest release: 0.2.7). The 0.2.8 line adds the installed system
 (install to disk, disk management, mirrored disks, a native screen). 0.2.89 work:
 a clearer setup (ALP-OS Password first, then an explicit question about
-encrypting the ALP-Archive), two kinds of reset with confirmations checked by the
-daemon, an overview of phone backups, and a review-driven pass on wording and
+encrypting the ALP-Archive; it stays unlocked by default), two kinds of reset with confirmations checked by the
+daemon, an overview of phone backups, a disk rule for real computers (no operating system: usable;
+another one: erase only after warnings; Windows or macOS on the internal disk: not in first
+setup), a planned always-encrypted Secret folder, and a review-driven pass on wording and
 accessibility. Not for real photos yet.
 
 ## Principles
