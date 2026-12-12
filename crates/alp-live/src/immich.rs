@@ -760,16 +760,16 @@ pub fn set_family_password(main: &str) -> Result<(), Fail> {
         for id in old {
             let _ = call("DELETE", &format!("/api-keys/{id}"), bearer, None);
         }
-        call(
+        let r = call(
             "POST",
             "/api-keys",
             bearer,
             Some(&json!({"name": FAMILY_KEY_NAME, "permissions": FAMILY_PERMISSIONS})),
-        )?
-        .json()
-        .and_then(|v| v["secret"].as_str().map(str::to_string))
-        .map(Zeroizing::new)
-        .ok_or_else(|| failed("The photo service did not give ALPArchive a key."))
+        )?;
+        r.json()
+            .and_then(|v| v["secret"].as_str().map(str::to_string))
+            .map(Zeroizing::new)
+            .ok_or_else(|| failed(key_refused(r.status, r.json().as_ref())))
     })?;
     write_secret(&family_key_path(), &family_key)?;
     write_secret(&family_main_marker(), "1\n")?;
@@ -778,6 +778,29 @@ pub fn set_family_password(main: &str) -> Result<(), Fail> {
 }
 
 const FAMILY_KEY_NAME: &str = "alpd-family";
+
+/// Why the photo service gave no key, for alpd's log: its status and its
+/// own error words (an error answer holds no secret; the key itself only
+/// comes in a successful answer, which never reaches here).
+fn key_refused(status: u16, body: Option<&Value>) -> String {
+    // Immich's validation errors come as a list of messages.
+    let said = body
+        .map(|v| match &v["message"] {
+            Value::String(s) => s.clone(),
+            Value::Array(a) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("; "),
+            _ => v["error"].as_str().unwrap_or("").to_string(),
+        })
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect::<String>();
+    format!("The photo service did not give ALPArchive a key (answer {status}: {said}).")
+}
 
 /// What the family key may do (audit 0.2.89, review H2). The gallery pages
 /// in the console reach the photo service with this key, so a script in
@@ -1243,6 +1266,16 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_key_says_why_without_control_characters() {
+        let v = serde_json::json!({"message": "Bad\nrequest", "statusCode": 400});
+        assert_eq!(
+            super::key_refused(400, Some(&v)),
+            "The photo service did not give ALPArchive a key (answer 400: Badrequest)."
+        );
+        assert!(super::key_refused(500, None).contains("answer 500: )"));
+    }
+
     #[test]
     fn the_family_key_cannot_make_other_credentials_or_links() {
         // Review H2: a script in the gallery page holds this key's rights.
