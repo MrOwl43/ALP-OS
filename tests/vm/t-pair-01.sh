@@ -26,6 +26,7 @@ image=${1:?usage: t-pair-01.sh <disk-image>}
 read -r -d '' guest <<'GUEST' || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
+curl() { command curl --unix-socket /run/alp/api/console.sock "$@"; }
 J=/run/pair-test; mkdir -p $J; cd $J
 c() { curl --unix-socket /run/alp/api/console.sock -s -m 30 -b jar -c jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "$@"; }
 ok() { echo "ok:   $1"; }

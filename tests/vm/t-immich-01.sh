@@ -276,6 +276,7 @@ G=http://127.0.0.1:8412
 code() { curl -s -m 30 -o /dev/null -w '%{http_code}' "\$@"; }
 c -X POST \$A/console/signin -d '{"password":"$pw"}' >/dev/null
 gu=\$(c \$A/state | tr -d '\n' | grep -c '"gallery_url": *"http://127.0.0.1:8412/"')
+say "GALDBG \$(c \$A/state | tr -d '\\n ' | grep -o '.immich.:{[^}]*}' | head -c 400)"
 page=\$(code \$G/)
 # The pages carry the console's stylesheet, also when the browser asks for a
 # compressed answer, and the stylesheet is served.
