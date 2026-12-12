@@ -867,13 +867,37 @@ impl Help {
         }
         button.add_controller(hover);
         {
+            // A tap, a click or Enter/Space on the focused "?" opens the
+            // bubble; the same again closes it (UX gate pass 1: it must
+            // work without a mouse and be closable). It also closes by
+            // itself after a while.
             let p = pop.clone();
             button.connect_clicked(move |_| {
+                if p.is_visible() && p.opacity() >= 1.0 {
+                    p.popdown();
+                    return;
+                }
                 fade_in(&p);
                 let p = p.clone();
-                gtk4::glib::timeout_add_seconds_local_once(8, move || p.popdown());
+                gtk4::glib::timeout_add_seconds_local_once(12, move || p.popdown());
             });
         }
+        {
+            // Escape closes it from the keyboard.
+            let key = gtk4::EventControllerKey::new();
+            let p = pop.clone();
+            key.connect_key_pressed(move |_, k, _, _| {
+                if k == gtk4::gdk::Key::Escape && p.is_visible() {
+                    p.popdown();
+                    return gtk4::glib::Propagation::Stop;
+                }
+                gtk4::glib::Propagation::Proceed
+            });
+            button.add_controller(key);
+        }
+        // The bubble opens below the "?", so the sentence it explains
+        // (beside or above it) stays readable.
+        pop.set_position(gtk4::PositionType::Bottom);
         let h = Help { button, words };
         h.set(more, spoken);
         h

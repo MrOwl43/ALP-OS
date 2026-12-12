@@ -768,8 +768,8 @@
  "pw.none.chosen": "No system password (chosen)",
  "pw.set.title": "System password already set",
  "pw.change": "Change",
- "protect.needs_pw": "Encryption needs a system password.",
- "protect.retype": "Type your system password again",
+ "protect.needs_pw": "Encryption needs an ALP-OS Password.",
+ "protect.retype": "Type your ALP-OS Password again",
  "setup.installing": "Installing ALPArchive…",
  "setup.installing.sub": "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
  "setup.preparing": "Preparing your archive…",
@@ -1309,5 +1309,12 @@
  "protect.enc.words": "You get 15 recovery words. They open the archive if the password is lost.",
  "protect.enc.cannot": "If you lose both the password and the 15 words, nobody can open your files, not even us.",
  "protect.enc.later": "Encrypting later needs a new disk and a copy of your files, so choose now if you want it.",
- "protect.enc.slide": "Slide to encrypt your ALP-Archive."
+ "protect.enc.slide": "Slide to encrypt your ALP-Archive.",
+ "protect.enc.does1": "Encryption locks your files with your ALP-OS Password, and you get 15 recovery words.",
+ "protect.enc.slide.lead": "Confirm that you want it encrypted",
+ "protect.enc.pw.head": "Type your ALP-OS Password",
+ "protect.enc.pw.lead": "The same password you chose a moment ago.",
+ "protect.why.slide": "Slide to the end first.",
+ "protect.why.pw": "Type your ALP-OS Password first.",
+ "slide.hold": "Or hold Enter for two seconds."
 }

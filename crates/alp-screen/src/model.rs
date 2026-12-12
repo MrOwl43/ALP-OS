@@ -463,16 +463,21 @@ pub mod setup {
         pw == PwChoice::Set
     }
 
-    /// The protect page (flow diagram 1, owner 2026-12-12): it opens on
-    /// "stays unlocked"; the locked-padlock button opens the encrypt view,
-    /// where the explanation comes first, then the slide, then the
-    /// ALP-OS Password typed again, and only then the 15 words.
+    /// The protect page (flow diagram 1, owner 2026-12-12; UX gate pass 1:
+    /// one question per view). It opens on "stays unlocked"; the
+    /// locked-padlock button starts the encrypt path: explanation, then
+    /// the slide, then the ALP-OS Password typed again, and only then the
+    /// 15 words.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ProtectView {
-        /// Open padlock: keep the archive unlocked (the default).
+        /// Open padlock: keep the archive unlocked (the default), slide.
         Unlocked,
-        /// Locked padlock: explanation, slide, password.
-        Encrypt,
+        /// Locked padlock: what encryption does, one sentence and a "?".
+        Explain,
+        /// Locked padlock: the red warning and the slide.
+        Slide,
+        /// The ALP-OS Password typed again.
+        Password,
     }
 
     /// The view the protect page opens on, every time.
@@ -480,18 +485,51 @@ pub mod setup {
         ProtectView::Unlocked
     }
 
-    /// The encrypt view's password field takes input only after the
-    /// slide reached its end.
-    pub fn protect_pw_open(view: ProtectView, slid: bool) -> bool {
-        view == ProtectView::Encrypt && slid
+    /// The view after Continue on the encrypt path (`None`: the answer is
+    /// given, the page is done).
+    pub fn protect_next(view: ProtectView) -> Option<ProtectView> {
+        use ProtectView::*;
+        match view {
+            Explain => Some(Slide),
+            Slide => Some(Password),
+            Unlocked | Password => None,
+        }
     }
 
-    /// Continue on the protect page: unlocked needs the slide; encrypt
-    /// needs the slide and a typed password (checked on press).
+    /// The view Back goes to (`None`: leave the page).
+    pub fn protect_back(view: ProtectView) -> Option<ProtectView> {
+        use ProtectView::*;
+        match view {
+            Unlocked => None,
+            Explain => Some(Unlocked),
+            Slide => Some(Explain),
+            Password => Some(Slide),
+        }
+    }
+
+    /// The slide shows on these views only.
+    pub fn protect_has_slide(view: ProtectView) -> bool {
+        matches!(view, ProtectView::Unlocked | ProtectView::Slide)
+    }
+
+    /// Continue on the protect page: a slide view needs the slide at its
+    /// end, the password view a typed password (checked on press).
     pub fn protect_can_go(view: ProtectView, slid: bool, typed: bool) -> bool {
         match view {
-            ProtectView::Unlocked => slid,
-            ProtectView::Encrypt => slid && typed,
+            ProtectView::Unlocked | ProtectView::Slide => slid,
+            ProtectView::Explain => true,
+            ProtectView::Password => typed,
+        }
+    }
+
+    /// Why Continue cannot be pressed yet (a text key), shown beside it.
+    pub fn protect_why(view: ProtectView, slid: bool, typed: bool) -> Option<&'static str> {
+        if protect_can_go(view, slid, typed) {
+            None
+        } else if view == ProtectView::Password {
+            Some("protect.why.pw")
+        } else {
+            Some("protect.why.slide")
         }
     }
 
@@ -1307,25 +1345,42 @@ pub mod bar {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn protect_page_opens_unlocked_and_words_need_slide_and_password() {
-        use super::setup::{ProtectView::*, protect_can_go, protect_pw_open, protect_start};
-        assert_eq!(protect_start(), Unlocked);
-        // Unlocked: the slide alone confirms; there is no password field.
-        assert!(!protect_can_go(Unlocked, false, false));
-        assert!(protect_can_go(Unlocked, true, false));
-        assert!(!protect_pw_open(Unlocked, true));
-        // Encrypt: the password opens only after the slide, and Continue
-        // needs both.
-        assert!(!protect_pw_open(Encrypt, false));
-        assert!(protect_pw_open(Encrypt, true));
-        assert!(!protect_can_go(Encrypt, false, true));
-        assert!(!protect_can_go(Encrypt, true, false));
-        assert!(protect_can_go(Encrypt, true, true));
-    }
-
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn protect_page_opens_unlocked_and_words_need_slide_and_password() {
+        use super::setup::{
+            ProtectView::*, protect_back, protect_can_go, protect_has_slide, protect_next,
+            protect_start, protect_why,
+        };
+        assert_eq!(protect_start(), Unlocked);
+        // Unlocked: the slide alone confirms.
+        assert!(!protect_can_go(Unlocked, false, false));
+        assert!(protect_can_go(Unlocked, true, false));
+        assert_eq!(protect_next(Unlocked), None);
+        // Encrypt path: explanation, slide, password, in that order only.
+        assert_eq!(protect_next(Explain), Some(Slide));
+        assert_eq!(protect_next(Slide), Some(Password));
+        assert_eq!(protect_next(Password), None);
+        assert!(protect_can_go(Explain, false, false));
+        assert!(!protect_can_go(Slide, false, true));
+        assert!(protect_can_go(Slide, true, false));
+        assert!(!protect_can_go(Password, true, false));
+        assert!(protect_can_go(Password, false, true));
+        // Back walks the same path back to the unlocked view, then leaves.
+        assert_eq!(protect_back(Password), Some(Slide));
+        assert_eq!(protect_back(Slide), Some(Explain));
+        assert_eq!(protect_back(Explain), Some(Unlocked));
+        assert_eq!(protect_back(Unlocked), None);
+        // One question per view: the slide only where it is the question.
+        assert!(protect_has_slide(Unlocked) && protect_has_slide(Slide));
+        assert!(!protect_has_slide(Explain) && !protect_has_slide(Password));
+        // A disabled Continue says why.
+        assert_eq!(protect_why(Slide, false, false), Some("protect.why.slide"));
+        assert_eq!(protect_why(Password, true, false), Some("protect.why.pw"));
+        assert_eq!(protect_why(Explain, false, false), None);
+    }
 
     #[test]
     fn space_unknown_is_never_green() {
