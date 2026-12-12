@@ -1371,5 +1371,8 @@
  "about.sec.unknown": "Can't check right now. The archive disk isn't connected.",
  "gallery.restart": "Restart gallery",
  "gallery.stuck.title": "The gallery didn't start",
- "protect.needs_whole": "To encrypt, the disk must be erased and prepared for ALPArchive. Go back and choose \"Erase a disk for ALPArchive\" to encrypt."
+ "protect.needs_whole": "To encrypt, the disk must be erased and prepared for ALPArchive. Go back and choose \"Erase a disk for ALPArchive\" to encrypt.",
+ "phone.chip.ready": "The gallery is ready. Your phone can sign in now.",
+ "phone.pw.later": "Shown here as soon as the gallery is ready",
+ "phone.check": "Check connection"
 }

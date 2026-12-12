@@ -30,6 +30,8 @@ pub enum PairMsg {
     Immich(Result<Value, ApiError>),
     /// After an approval: the phone password to type in the app.
     PhonePassword(Result<Value, ApiError>),
+    /// "Check connection": what a phone meets on this network.
+    Checked(Result<Value, ApiError>),
 }
 
 /// A drawing area that paints the QR code held in `cells` (black on white,
@@ -403,6 +405,7 @@ impl PairUi {
                 self.slide.rearm();
             }
             PairMsg::Immich(r) => self.immich_answer(r),
+            PairMsg::Checked(r) => self.show_check(r),
         }
     }
 
@@ -508,8 +511,7 @@ impl PairUi {
                     im.stages.set_visible_child_name("pw");
                     return;
                 }
-                im.status.set_label(&self.err(e));
-                im.status.set_visible(true);
+                im.status.say("bad", &self.err(e));
                 self.poll_immich();
                 return;
             }
@@ -550,8 +552,10 @@ impl PairUi {
         let own_pw = v["password"]
             .as_str()
             .filter(|_| v["uses_main_password"] != json!(true));
+        // Never the ALP-OS Password: each phone has its own password,
+        // shown here once the gallery has made it.
         im.password
-            .set_label(&own_pw.map_or_else(|| t.t("phone.use_alp"), str::to_string));
+            .set_label(&own_pw.map_or_else(|| t.t("phone.pw.later"), str::to_string));
         if v["needs_password"] == json!(true) {
             im.pw_note.set_label("");
             im.stages.set_visible_child_name("pw");
@@ -563,18 +567,44 @@ impl PairUi {
         }
         let ready = v["ready"].as_bool().unwrap_or(false);
         let reason = v["immich"]["reason"].as_str().unwrap_or_default();
-        let state = v["immich"]["state"].as_str().unwrap_or_default();
-        let line = match state {
-            _ if ready => String::new(),
-            _ if !reason.is_empty() => reason.to_string(),
-            "starting" => t.t("phone.gallery_starting"),
-            "failed" => t.t("phone.gallery_failed"),
-            _ => t.t("phone.preparing"),
+        let (kind, key) = pairing::chip(&v);
+        let line = if key.is_empty() {
+            reason.to_string()
+        } else {
+            t.t(key)
         };
-        im.status.set_label(&line);
-        im.status.set_visible(!line.is_empty());
+        im.status.say(kind, &line);
         if !ready {
             self.poll_immich();
+        }
+    }
+
+    /// "Check connection": asks alpd what a phone meets, line by line.
+    fn check(self: &Rc<Self>) {
+        let n = &self.im.check_note;
+        n.say("", &self.texts.t("conn.checking"));
+        while let Some(c) = self.im.check_lines.first_child() {
+            self.im.check_lines.remove(&c);
+        }
+        self.im.check.set_sensitive(false);
+        self.call(|c| PairMsg::Checked(c.get("live/phone/connection")));
+    }
+
+    fn show_check(&self, r: Result<Value, ApiError>) {
+        let im = &self.im;
+        im.check.set_sensitive(true);
+        let c = match r {
+            Ok(c) => c,
+            Err(e) => {
+                im.check_note.say("bad", &self.err(e));
+                return;
+            }
+        };
+        im.check_note.set("");
+        for l in pairing::connection_lines(&c) {
+            let text = self.texts.fill(l.key, &[("a", &l.arg)]);
+            let n = style::Note::new(if l.ok { "ok" } else { "bad" }, &text);
+            im.check_lines.append(&n.root);
         }
     }
 
@@ -611,7 +641,11 @@ struct ImmichPage {
     addrs: gtk4::Label,
     email: gtk4::Label,
     password: gtk4::Label,
-    status: gtk4::Label,
+    /// How far the gallery is (always shown: starting, ready, failed).
+    status: style::Note,
+    check: gtk4::Button,
+    check_note: style::Note,
+    check_lines: gtk4::Box,
     pw_entry: gtk4::PasswordEntry,
     pw_go: gtk4::Button,
     pw_note: gtk4::Label,
@@ -745,9 +779,8 @@ impl ImmichPage {
         qr_frame.append(&qr);
         conn.append(&qr_frame);
         conn.append(&style::text(&t("phone.qr.caption"), &["dim-label"], true));
-        let status = style::text("", &["lead"], true);
-        status.set_visible(false);
-        conn.append(&status);
+        let status = style::Note::new("warn", "");
+        conn.append(&status.root);
         let addrs = mono("");
         let email = mono("");
         let password = mono("");
@@ -776,6 +809,18 @@ impl ImmichPage {
             4,
             &[left_label(&t("phone.connect.backup"), &[]).upcast_ref()],
         ));
+        // "Check connection" (UX strategy 0.2.89): the same lines as the
+        // web console's check, for when the app cannot find ALPArchive.
+        let check = style::button("network-wired-symbolic", &t("phone.check"), &["pill"]);
+        check.set_halign(gtk4::Align::Start);
+        conn.append(&check);
+        let check_note = style::Note::new("", "");
+        conn.append(&check_note.root);
+        let check_lines = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        conn.append(&check_lines);
         stages.add_named(&conn, Some("connect"));
 
         // The ALP password once, so phones can sign in with it.
@@ -864,6 +909,9 @@ impl ImmichPage {
             email,
             password,
             status,
+            check,
+            check_note,
+            check_lines,
             pw_entry,
             pw_go,
             pw_note,
@@ -881,6 +929,8 @@ impl ImmichPage {
             };
             u.im.stages.set_visible_child_name(next);
         });
+        let u = ui.clone();
+        self.check.connect_clicked(move |_| u.check());
         let u = ui.clone();
         self.cert_next
             .connect_clicked(move |_| u.im.stages.set_visible_child_name("connect"));
@@ -934,6 +984,10 @@ impl ImmichPage {
         self.addrs.set_label("");
         *self.cells.borrow_mut() = None;
         *self.cert_cells.borrow_mut() = None;
-        self.status.set_visible(false);
+        self.status.set("");
+        self.check_note.set("");
+        while let Some(c) = self.check_lines.first_child() {
+            self.check_lines.remove(&c);
+        }
     }
 }

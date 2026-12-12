@@ -1263,7 +1263,7 @@
         } else {   // connect: QR code or the address typed, then email and ALP password
           const list = addresses();
           const pwBox = R && R.password && R.uses_main_password !== true ? h("div", { class: "addr pw", dir: "ltr" }, R.password)   // older alpd: family password
-            : h("div", { class: "pwnote c-alp" }, codeIcon("alp"), t("phone.use_alp"));
+            : h("div", { class: "pwnote" }, t("phone.pw.later"));   // never the ALP-OS Password: each phone has its own
           body.replaceChildren(h("div", { class: "pair" },
             R && R.qr_svg ? h("figure", { class: "qrbox" }, svgImg(R.qr_svg, "qr", t("phone.qr.alt")), h("figcaption", { class: "fine" }, t("phone.qr.caption"))) : h("div", { class: "qr qr-none" }, iconEl("qr")),
             h("div", {}, h("h2", { style: "margin-top:0" }, t("phone.connect.title")),
@@ -1272,7 +1272,8 @@
                 h("li", {}, t("phone.connect.address"), list.length ? h("div", { class: "addrs" }, list.map((u) => h("div", { class: "addr", dir: "ltr" }, u))) : h("div", { class: "banner warn" }, t("phone.noaddress"))),
                 h("li", {}, t("phone.connect.signin"), h("dl", { class: "kv" }, h("dt", {}, t("phone.email")), h("dd", { dir: "ltr" }, (R && R.email) || S.phone.account || "family@alparchive.local"),
                   h("dt", {}, t("phone.password")), h("dd", {}, pwBox))),
-                h("li", {}, t("phone.connect.backup"))))));
+                h("li", {}, t("phone.connect.backup"))),
+              h("button", { class: "secondary", type: "button", onclick: () => { help.classList.remove("hidden"); checkConnection(); } }, t("phone.check")))));
           if (R && R.certificate_sha256 && !help.querySelector(".sha")) help.firstChild.append(" ", t("phone.cert"), " ", h("span", { class: "sha", dir: "ltr" }, R.certificate_sha256));
         }
       }

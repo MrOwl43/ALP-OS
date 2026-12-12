@@ -1275,6 +1275,69 @@ pub mod pairing {
     pub fn left(seconds: u64) -> (String, String) {
         ((seconds / 60).to_string(), format!("{:02}", seconds % 60))
     }
+
+    /// The status line on the phone step (`POST phone/pair`): its kind
+    /// ("ok", "warn", "bad") and its catalog key, or alpd's own reason
+    /// (empty key) when it gave one. Shown always, so the person sees the
+    /// gallery go from starting to ready while setting up the app.
+    pub fn chip(pair: &Value) -> (&'static str, &'static str) {
+        if pair["ready"].as_bool().unwrap_or(false) {
+            return ("ok", "phone.chip.ready");
+        }
+        let has_reason = pair["immich"]["reason"]
+            .as_str()
+            .is_some_and(|r| !r.is_empty());
+        match pair["immich"]["state"].as_str().unwrap_or_default() {
+            "failed" if has_reason => ("bad", ""),
+            "failed" => ("bad", "phone.gallery_failed"),
+            "paused" | "off" => ("bad", ""),
+            _ if has_reason => ("warn", ""),
+            "starting" => ("warn", "phone.gallery_starting"),
+            _ => ("warn", "phone.preparing"),
+        }
+    }
+
+    /// One line of "Check connection" (`GET phone/connection`): good or
+    /// not, its catalog key, and the address it names (if any). Same
+    /// lines as the web console's check.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Line {
+        pub ok: bool,
+        pub key: &'static str,
+        pub arg: String,
+    }
+
+    pub fn connection_lines(c: &Value) -> Vec<Line> {
+        let addrs: Vec<&str> = c["addresses"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let line = |ok, key, arg: &str| Line {
+            ok,
+            key,
+            arg: arg.to_string(),
+        };
+        let mut out = vec![if addrs.is_empty() {
+            line(false, "conn.addr.none", "")
+        } else {
+            line(true, "conn.addr", &addrs.join(", "))
+        }];
+        let web = c["nginx_active"].as_bool().unwrap_or(false);
+        out.push(line(web, if web { "conn.server" } else { "conn.server.off" }, ""));
+        for x in c["served"].as_array().into_iter().flatten() {
+            let a = x["address"].as_str().unwrap_or_default();
+            let key = match (x["ok"].as_bool(), x["answers"].as_bool()) {
+                (Some(true), _) => "conn.cert",
+                (_, Some(false)) => "conn.cert.silent",
+                _ => "conn.cert.bad",
+            };
+            out.push(line(key == "conn.cert", key, a));
+        }
+        if c["only_paired_phones"] == serde_json::json!(true) {
+            out.push(line(true, "conn.strict", ""));
+        }
+        out
+    }
 }
 
 /// The top bar (the 0.2.7 console's system bar, T18/T57): network and
@@ -1416,6 +1479,49 @@ pub mod bar {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_phone_step_says_how_far_the_gallery_is() {
+        use super::pairing::chip;
+        use serde_json::json;
+        assert_eq!(chip(&json!({"ready": true})), ("ok", "phone.chip.ready"));
+        assert_eq!(
+            chip(&json!({"ready": false, "immich": {"state": "starting"}})),
+            ("warn", "phone.gallery_starting")
+        );
+        assert_eq!(
+            chip(&json!({"ready": false, "immich": {"state": "ready", "reason": "Getting the phone password ready."}})),
+            ("warn", "")
+        );
+        assert_eq!(
+            chip(&json!({"ready": false, "immich": {"state": "failed"}})),
+            ("bad", "phone.gallery_failed")
+        );
+        assert_eq!(
+            chip(&json!({"ready": false, "immich": {"state": "off", "reason": "Set up the archive first."}})),
+            ("bad", "")
+        );
+    }
+
+    #[test]
+    fn check_connection_lists_address_server_and_certificate() {
+        use super::pairing::connection_lines;
+        use serde_json::json;
+        let l = connection_lines(&json!({
+            "addresses": ["192.168.1.5"], "nginx_active": true,
+            "served": [{"address": "192.168.1.5", "ok": false, "answers": false}],
+            "only_paired_phones": false,
+        }));
+        let keys: Vec<_> = l.iter().map(|x| (x.ok, x.key)).collect();
+        assert_eq!(
+            keys,
+            [(true, "conn.addr"), (true, "conn.server"), (false, "conn.cert.silent")]
+        );
+        assert_eq!(l[0].arg, "192.168.1.5");
+        let l = connection_lines(&json!({}));
+        assert_eq!(l[0].key, "conn.addr.none");
+        assert!(!l[1].ok);
+    }
+
     use super::*;
     use serde_json::json;
 

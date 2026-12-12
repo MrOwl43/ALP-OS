@@ -4238,13 +4238,18 @@ impl Live {
         lock(&self.immich).at = None;
         // The certificate nginx sends must name the addresses the phone uses
         // (0.2.5 field report): otherwise no QR, and the screen says why.
-        let reason = if reason.is_none() && address.is_some() && index::is_open() {
+        // Checked even while the gallery starts: the QR (the address) is
+        // shown at once when the address and its certificate are right
+        // (0.2.89 setup: the phone step does not wait for the gallery).
+        let cert_err = if address.is_some() && index::is_open() {
             immich::certificate_for(&live::addresses(&ports))
                 .err()
                 .map(|e| e.message)
         } else {
-            reason
+            None
         };
+        let qr_ok = address.is_some() && cert_err.is_none();
+        let reason = reason.or(cert_err);
         let ready = reason.is_none();
         // No chain behind the scenes any more: the owner got a chain code he
         // never asked for (2026-10-30). A chain starts only from Settings.
@@ -4263,8 +4268,8 @@ impl Live {
                 "password": phone_pw.as_ref().map(|p| p.as_str()),
                 "uses_main_password": false,
                 "immich": {"state": word, "reason": reason},
-                "qr_text": url.as_deref().filter(|_| ready),
-                "qr_svg": url.as_deref().filter(|_| ready).map(qr::svg),
+                "qr_text": url.as_deref().filter(|_| qr_ok),
+                "qr_svg": url.as_deref().filter(|_| qr_ok).map(qr::svg),
                 "certificate_sha256": immich::certificate_sha256(),
                 "certificate_url": cert_url,
                 "certificate_qr_svg": cert_url.as_deref().map(qr::svg),
