@@ -182,6 +182,8 @@ struct FamilySync {
     /// One change of the family account at a time (the worker and
     /// `phone/pair` would otherwise each make a key and delete the other's).
     busy: Mutex<()>,
+    /// Why the last try was refused, for the gallery's waiting screen.
+    last_error: Mutex<Option<String>>,
 }
 
 impl FamilySync {
@@ -195,6 +197,9 @@ impl FamilySync {
         immich::set_family_password()
     }
 }
+
+/// How long the family worker waits after a refused try.
+const FAMILY_RETRY: Duration = Duration::from_secs(30);
 
 /// How long a new recovery code waits for its words to be confirmed.
 /// Writing 15 words down carefully can take a while (0.2.7 laptop test:
@@ -1040,12 +1045,20 @@ impl Live {
                 eprintln!("alpd: password reopening not set: {e}");
             }
         });
+        self.start_family_worker();
+    }
+
+    /// Give the family account its phone password in the background, once
+    /// the photo service answers. A refused try is tried again every
+    /// [`FAMILY_RETRY`] (0.2.89 real-computer test: one early refusal left
+    /// the gallery "still starting" for good, because nothing tried again).
+    fn start_family_worker(&self) {
         if immich::family_has_phone_password() {
             return;
         }
         {
             // Under the lock: the worker clears `pending` and ends under it
-            // too, so a password is never left without a worker to take it.
+            // too, so a request is never left without a worker to take it.
             let mut pending = lock(&self.family.pending);
             *pending = true;
             if self.family.worker.swap(true, Ordering::SeqCst) {
@@ -1055,6 +1068,7 @@ impl Live {
         let fam = Arc::clone(&self.family);
         std::thread::spawn(move || {
             let t = Instant::now();
+            let mut tries = 0u32;
             while t.elapsed() < Duration::from_secs(45 * 60) && index::is_open() {
                 if !*lock(&fam.pending) {
                     break;
@@ -1062,13 +1076,24 @@ impl Live {
                 // Not while the gallery is being put back (ADR 0025): the
                 // family account comes back with it.
                 if immich::ping() && !immich_restore::pending() {
-                    if std::mem::take(&mut *lock(&fam.pending)) {
-                        match fam.apply() {
-                            Ok(()) => eprintln!("alpd: phones now sign in with the phone password"),
-                            Err(e) => eprintln!("alpd: family account not changed: {}", e.message),
+                    tries += 1;
+                    match fam.apply() {
+                        Ok(()) => {
+                            *lock(&fam.pending) = false;
+                            *lock(&fam.last_error) = None;
+                            eprintln!("alpd: phones now sign in with the phone password");
+                            break;
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "alpd: family account not ready yet (try {tries}): {}",
+                                e.message
+                            );
+                            *lock(&fam.last_error) = Some(e.message.clone());
+                            std::thread::sleep(FAMILY_RETRY);
+                            continue;
                         }
                     }
-                    break;
                 }
                 std::thread::sleep(Duration::from_secs(10));
             }
@@ -2942,6 +2967,17 @@ impl Live {
         } else {
             c.starting_since = None;
         }
+        // The gallery waits for the family account's key: when the photo
+        // service is up, set up and has none, make it (no password needed:
+        // the family account only ever gets the random phone password).
+        if self.require_index
+            && st == immich::State::Ready
+            && index::lock_state() == "open"
+            && immich::family_key().is_none()
+            && !immich_restore::pending()
+        {
+            self.start_family_worker();
+        }
         let secs = c.starting_since.map(|t| t.elapsed().as_secs());
         let (word, error) = match &st {
             immich::State::Off => ("off", Value::Null),
@@ -2965,6 +3001,11 @@ impl Live {
                 Some("This backup disk holds a gallery from before. Choose whether to bring it back.".to_string())
             } else if restoring {
                 Some("Bringing your gallery back from the backup disk. This can take some minutes.".to_string())
+            } else if st == immich::State::Ready && immich::family_key().is_none() {
+                Some(lock(&self.family.last_error).clone().map_or_else(
+                    || "Preparing the gallery for the family. This takes a moment.".to_string(),
+                    |e| format!("Preparing the gallery for the family. Trying again: {e}"),
+                ))
             } else {
                 secs.map(immich::detail)
             },
