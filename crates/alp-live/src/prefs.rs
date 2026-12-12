@@ -496,11 +496,11 @@ mod tests {
         let prefs = parse(r#"{"time_zone": "../etc"}"#);
         assert_eq!(prefs.time_zone, None, "parse invalid time_zone -> None");
 
-        // time_zone "Europe/Lisbon" kept
-        let prefs = parse(r#"{"time_zone": "Europe/Lisbon"}"#);
+        // time_zone "Etc/GMT-1" kept
+        let prefs = parse(r#"{"time_zone": "Etc/GMT-1"}"#);
         assert_eq!(
             prefs.time_zone,
-            Some("Europe/Lisbon".to_string()),
+            Some("Etc/GMT-1".to_string()),
             "parse valid time_zone"
         );
 
@@ -531,7 +531,7 @@ mod tests {
             natural_scrolling: false,
             ui_scale: Some(150),
             idle_lock_seconds: 900,
-            time_zone: Some("Europe/Lisbon".to_string()),
+            time_zone: Some("Etc/GMT-1".to_string()),
             clock_local: true,
             lock_hide: vec!["network"],
             ..Prefs::default()

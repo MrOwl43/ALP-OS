@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn clock_helpers_edges() {
         // zone_shape tests
-        assert!(zone_shape("Europe/Lisbon"));
+        assert!(zone_shape("Etc/GMT-1"));
         assert!(zone_shape("UTC"));
         assert!(zone_shape("America/Argentina/Buenos_Aires"));
         assert!(zone_shape("Etc/GMT+3"));
@@ -241,7 +241,7 @@ mod tests {
         assert!(!zone_shape("/Europe"));
         assert!(!zone_shape("Europe/"));
         assert!(!zone_shape("a/b/c/d"));
-        assert!(!zone_shape("Europe/Lisbon.bak"));
+        assert!(!zone_shape("Etc/GMT-1.bak"));
 
         // parse_offset tests
         assert_eq!(parse_offset("+0100"), Some(3600));
