@@ -665,6 +665,14 @@
       // No network: a cable lets ALP-OS install Wi-Fi drivers (older MacBooks) and more (owner 2026-12-12).
       if (!S.net.online) list.append(h("li", { class: "cablerow" }, legendIcon("note"), iconEl("wired"),
         h("span", { class: "name" }, h("span", { class: "fine" }, t("welcome.cable.d")))));
+      // A known Wi-Fi chip without its driver: Install once a network is there; setup asks no password (ADR 0042).
+      const drv = (S.net.drivers || []).find((d) => !d.installed), dj = S.net.driversJob;
+      if (drv && (S.net.online || (dj && dj.state === "running"))) {
+        const busy = dj && dj.state === "running", sub = busy || (dj && dj.state === "failed") ? dj.message : drv.limits;
+        const b = h("button", { class: "secondary", type: "button", onclick: async () => { b.disabled = true; try { await alp.driverInstall(drv.pci_id); await refresh(); route(true); } catch (e) { b.disabled = false; fail(e); } } }, t("drivers.install"));
+        if (busy) b.disabled = true;
+        list.append(h("li", { class: "driverrow" }, legendIcon("note"), iconEl("wifi"), h("span", { class: "name" }, h("span", {}, t("drivers.found", { name: drv.name })), h("span", { class: "fine" }, sub)), b));
+      }
       // alpd answers before its hardware check is done (T28): show that it runs, then redraw.
       const pending = S.hw.pending;
       if (pending) list.append(h("li", {}, iconEl("refresh"), h("span", { class: "name" }, t("hw.checking"))));
@@ -672,7 +680,8 @@
       card.append(hero("logo"), h("h1", {}, t("welcome.title")), h("p", { class: "sub" }, t("welcome.sub")), list, notes,
         pending ? null : techDetails(tech), h("p", { class: "fine" }, t("welcome.footer")),
         h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => { L.welcomed = true; goNext(); } }, t("common.continue"))));
-      return { update(s) { if (pending && !s.hw.pending) route(true); else if (s.net.online + "|" + s.net.kind !== net0) route(true); } };
+      const drv0 = JSON.stringify([S.net.drivers, S.net.driversJob]);
+      return { update(s) { if (pending && !s.hw.pending) route(true); else if (s.net.online + "|" + s.net.kind !== net0) route(true); else if (JSON.stringify([s.net.drivers, s.net.driversJob]) !== drv0) route(true); } };
     });
   }
   function toosmall() {

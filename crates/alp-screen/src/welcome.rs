@@ -32,6 +32,8 @@ pub enum StartMsg {
     Networks(Result<Value, ApiError>),
     Joined(Result<Value, ApiError>),
     ZoneSaved(Result<Value, ApiError>),
+    /// The answer to "Install" on a Wi-Fi driver (ADR 0042).
+    Driver(Result<Value, ApiError>),
 }
 
 /// The early setup page still to show (Welcome, Network, the time zone),
@@ -169,6 +171,12 @@ pub struct StartUi {
     screen_slot: gtk4::Box,
     facts: gtk4::ListBox,
     net_row: adw::ActionRow,
+    /// A known Wi-Fi chip without its driver, with Install (ADR 0042;
+    /// diagram wifi-drivers, 1): shown once a network is there.
+    driver_row: adw::ActionRow,
+    driver_btn: gtk4::Button,
+    driver_id: RefCell<String>,
+    driver_err: RefCell<Option<String>>,
     net_icon: gtk4::Image,
     small: style::Note,
     welcome_go: gtk4::Button,
@@ -256,7 +264,20 @@ impl StartUi {
         let net_icon = style::chip("network-wired-symbolic", Tone::Blue, 20);
         net_row.add_prefix(&net_icon);
         ready.add_row(&net_row);
-        let facts = group_of(&[ready.upcast_ref(), lang_row.upcast_ref()]);
+        let driver_row = adw::ActionRow::builder().visible(false).build();
+        driver_row.add_prefix(&style::chip("network-wireless-symbolic", Tone::Blue, 20));
+        let driver_btn = button(
+            "folder-download-symbolic",
+            &text(t, "drivers.install", "Install"),
+            false,
+        );
+        driver_btn.set_valign(gtk4::Align::Center);
+        driver_row.add_suffix(&driver_btn);
+        let facts = group_of(&[
+            ready.upcast_ref(),
+            driver_row.upcast_ref(),
+            lang_row.upcast_ref(),
+        ]);
         let small = style::Note::new("bad", "");
         let welcome_go = button("go-next-symbolic", &t.t("common.continue"), true);
         welcome_go.set_halign(gtk4::Align::End);
@@ -430,6 +451,10 @@ impl StartUi {
             screen_slot,
             facts: facts.clone(),
             net_row,
+            driver_row,
+            driver_btn: driver_btn.clone(),
+            driver_id: RefCell::new(String::new()),
+            driver_err: RefCell::new(None),
             net_icon,
             ready: ready.clone(),
             ready_chip,
@@ -467,6 +492,10 @@ impl StartUi {
             zone_steps,
         });
 
+        {
+            let u = ui.clone();
+            driver_btn.connect_clicked(move |_| u.install_driver());
+        }
         {
             let u = ui.clone();
             welcome_go.connect_clicked(move |_| {
@@ -766,6 +795,7 @@ impl StartUi {
         };
         self.net_row.set_subtitle(&glib::markup_escape_text(&value));
         self.net_icon.set_icon_name(Some(icon));
+        self.draw_driver(&w);
         // No network: the line under "This computer is ready" says a cable
         // lets ALP-OS install Wi-Fi drivers (older MacBooks) and more
         // (owner 2026-12-12); one line, so page one still fits 1366 x 768.
@@ -1167,6 +1197,65 @@ impl StartUi {
         }
     }
 
+    /// The Install row for a known Wi-Fi chip without its driver: only with
+    /// a network (a cable), during setup no password is asked (ADR 0042).
+    fn draw_driver(&self, w: &Value) {
+        let t = &self.texts;
+        let missing = w["network"]["drivers"].as_array().and_then(|a| {
+            a.iter()
+                .find(|d| !d["installed"].as_bool().unwrap_or(true))
+                .cloned()
+        });
+        let job = &w["network"]["drivers_job"];
+        let state = job["state"].as_str().unwrap_or("");
+        let online = w["network"]["online"].as_bool().unwrap_or(false);
+        let Some(d) = missing.filter(|_| online || state == "running") else {
+            // Installed now (or no known chip): the row goes.
+            self.driver_row
+                .set_visible(state == "done" && self.driver_row.is_visible());
+            if state == "done" {
+                self.driver_row
+                    .set_subtitle(&glib::markup_escape_text(&text(
+                        t,
+                        "drivers.done",
+                        "Wi-Fi works now. Choose your network on the next page.",
+                    )));
+                self.driver_btn.set_visible(false);
+            }
+            return;
+        };
+        let name = d["name"].as_str().unwrap_or_default();
+        *self.driver_id.borrow_mut() = d["pci_id"].as_str().unwrap_or_default().to_string();
+        self.driver_row.set_title(&glib::markup_escape_text(
+            &t.fill("drivers.found", &[("name", name)]),
+        ));
+        let sub = if state == "running" {
+            job["message"].as_str().unwrap_or_default().to_string()
+        } else if let Some(e) = self.driver_err.borrow().clone() {
+            e
+        } else if state == "failed" {
+            job["message"].as_str().unwrap_or_default().to_string()
+        } else {
+            d["limits"].as_str().unwrap_or_default().to_string()
+        };
+        self.driver_row
+            .set_subtitle(&glib::markup_escape_text(&sub));
+        self.driver_btn.set_visible(true);
+        self.driver_btn.set_sensitive(state != "running");
+        self.driver_row.set_visible(true);
+    }
+
+    fn install_driver(&self) {
+        *self.driver_err.borrow_mut() = None;
+        self.driver_btn.set_sensitive(false);
+        let id = self.driver_id.borrow().clone();
+        let (c, tx) = (self.client.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let r = c.post("live/drivers/install", &json!({ "pci_id": id }));
+            let _ = tx.send(Msg::Start(StartMsg::Driver(r)));
+        });
+    }
+
     pub fn handle(&self, m: StartMsg) {
         let err = |e: &ApiError| self.texts.err(&e.key, &e.message);
         match m {
@@ -1179,6 +1268,11 @@ impl StartUi {
                         self.wifi_note.say("bad", &err(&e));
                     }
                 }
+            }
+            StartMsg::Driver(r) => {
+                *self.driver_err.borrow_mut() = r.err().map(|e| err(&e));
+                let w = self.last.borrow().clone();
+                self.draw_driver(&w);
             }
             StartMsg::Joined(r) => {
                 // Accepted: the state's job tells the rest (draw_network).

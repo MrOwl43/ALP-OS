@@ -1336,5 +1336,7 @@
  "drivers.danger.title": "Install this driver?",
  "drivers.danger.lead": "A driver runs with full access to this computer. ALP-OS downloads it from the maker's address and checks it before it goes in.",
  "drivers.danger.keep": "Your photos and settings. Remove brings the computer back to how it was.",
- "drivers.danger.slide": "Slide to install"
+ "drivers.danger.slide": "Slide to install",
+ "drivers.found": "A Wi-Fi driver for your {name} can be installed.",
+ "drivers.done": "Wi-Fi works now. Choose your network on the next page."
 }
