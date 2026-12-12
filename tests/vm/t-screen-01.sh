@@ -63,8 +63,6 @@ A=http://127.0.0.1:8411/api/v1/live
 curl() { command curl --unix-socket /run/alp/api/console.sock "$@"; }
 H='Origin: http://127.0.0.1:8411'
 J='Content-Type: application/json'
-# alpd answers on its console socket only (ADR 0040).
-curl() { command curl --unix-socket /run/alp/api/console.sock "$@"; }
 echo "INSTALL-DISKS=$(curl -s -o /dev/null -w '%{http_code}' -m 60 "$A/install/disks")"
 # The photos' disk step comes after the password is typed but before it is
 # sent (0.2.87 order): its list must answer (laptop report 0.2.88).
