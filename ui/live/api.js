@@ -58,7 +58,7 @@
       console: { state: (w.console || {}).state || "open", idle: (w.console || {}).idle_lock_seconds || 300, hidden: Array.isArray((w.console || {}).hidden) ? w.console.hidden : [] },
       index: { size: (w.index || {}).size_bytes || 0, free: (w.index || {}).free_bytes || 0, space: (w.index || {}).space || "ok" },
       arch: { state: ar.state, encrypted: typeof ar.encrypted === "boolean" ? ar.encrypted : null, space: ar.space || "ok", health: ar.health || null, recovery: ar.recovery || "none", passwordReopen: ar.password_reopen !== false, serious: !!ar.serious, job: ar.job, place: ar.place, size: ar.size_bytes || 0, free: ar.free_bytes || 0, error: ar.error },
-      immich: { state: im.state, restoreAsk: !!im.restore_ask, detail: im.detail || null, consoleUrl: im.console_url || null, galleryUrl: im.gallery_url || null, error: im.error || null, startingFor: im.seconds_starting == null ? null : im.seconds_starting },
+      immich: { state: im.state, stuck: !!im.stuck, restoreAsk: !!im.restore_ask, detail: im.detail || null, consoleUrl: im.console_url || null, galleryUrl: im.gallery_url || null, error: im.error || null, startingFor: im.seconds_starting == null ? null : im.seconds_starting },
       pairing: { window: (w.pairing || {}).window_seconds || null, pending: (w.pairing || {}).pending || [], devices: ((w.pairing || {}).devices || []).filter((d) => !d.revoked), strict: !!(w.pairing || {}).strict },
       phone: { url: ph.server_url, account: ph.account, paired: !!ph.paired, phones: ph.phones || 0, photos: ph.photos || 0, last: ph.last_upload, devices: ph.devices || [], now: ph.connected_now || [] },
       chain: { state: ch.state, role: ch.role, id: ch.chain_id },
@@ -89,6 +89,7 @@
     wifiNetworks: async () => (await raw("GET", "live/wifi/networks")).networks,
     wifiConnect: (ssid, password) => raw("POST", "live/wifi/connect", { ssid, password }),
     // Wi-Fi firmware installed on the computer (ADR 0042).
+    galleryRestart: () => raw("POST", "live/gallery/restart", {}),
     driverInstall: (pci_id, password) => raw("POST", "live/drivers/install", { pci_id, password }),
     driverRemove: (pci_id, password) => raw("POST", "live/drivers/remove", { pci_id, password }),
     disks: async () => (await raw("GET", "live/disks")).disks,   // NOT in the real API yet: see docs/plans/live-ux.md

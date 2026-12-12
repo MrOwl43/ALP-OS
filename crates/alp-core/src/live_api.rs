@@ -198,6 +198,10 @@ impl FamilySync {
     }
 }
 
+/// Starting this long (or failed): the gallery is "not starting" and the
+/// screen offers Restart gallery (UX strategy 0.2.89).
+const GALLERY_STUCK_SECS: u64 = 600;
+
 /// How long the family worker waits after a refused try.
 const FAMILY_RETRY: Duration = Duration::from_secs(30);
 
@@ -2065,6 +2069,17 @@ impl Live {
                 Ok(Response::json(202, &json!({"clock": clock_json()})))
             }),
             "clock/base" if post => self.clock_base(req),
+            // UX strategy 0.2.89: the way out of a gallery that did not start.
+            "gallery/restart" if post => {
+                systemctl(&["restart", "--no-block", immich::UNIT]);
+                {
+                    let mut c = lock(&self.immich);
+                    c.starting_since = None;
+                    c.at = None;
+                }
+                eprintln!("alpd: gallery restart asked on the console");
+                Ok(Response::json(202, &json!({})))
+            }
             // Feature restore_ask (ADR 0025): `{"restore": true|false}`.
             "gallery/restore" if post => body(req)
                 .and_then(|b| {
@@ -2330,6 +2345,7 @@ impl Live {
             | "archive/encrypt"
             | "archive/recover"
             | "gallery/delete"
+            | "gallery/restart"
             | "gallery/trash/empty" => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
@@ -2993,14 +3009,22 @@ impl Live {
         // Feature restore_ask: on an archive that is not encrypted the
         // person is asked first (`POST gallery/restore`).
         let restore_ask = restoring && immich_restore::asking();
+        // No endless spinner (UX strategy 0.2.89): after this long the
+        // gallery counts as not starting and the screen offers Restart.
+        let stuck = !restoring
+            && (matches!(st, immich::State::Failed(_))
+                || secs.is_some_and(|s| s >= GALLERY_STUCK_SECS));
         c.state = json!({
             "state": word, "error": error,
             "restoring": restoring,
             "restore_ask": restore_ask,
+            "stuck": stuck,
             "detail": if restore_ask {
                 Some("This backup disk holds a gallery from before. Choose whether to bring it back.".to_string())
             } else if restoring {
                 Some("Bringing your gallery back from the backup disk. This can take some minutes.".to_string())
+            } else if stuck && st == immich::State::Starting {
+                Some("The gallery didn't start after 10 minutes. Press Restart gallery. If it happens again, save the log for help.".to_string())
             } else if st == immich::State::Ready && immich::family_key().is_none() {
                 Some(lock(&self.family.last_error).clone().map_or_else(
                     || "Preparing the gallery for the family. This takes a moment.".to_string(),

@@ -1790,6 +1790,8 @@
       // T16: the gallery opens inside the console, below the top bar (home button = the way back).
       const gal = h("button", { class: "primary", type: "button", "data-focus": "", onclick: () => navigate("gallery") }, t("home.gallery"));
       const galWait = waitLine(t("home.gallery.starting"), "wait.gallery.slow", 240);
+      // UX strategy 0.2.89: a gallery that did not start gets a way out, never an endless wait.
+      const galRestart = h("button", { class: "primary hidden", type: "button", onclick: async () => { galRestart.disabled = true; try { await alp.galleryRestart(); } catch (e) { galRestart.disabled = false; } await refresh(); } }, t("gallery.restart"));
       const remBox = h("div");
       // Feature restore_ask (ADR 0025): a backup disk that is not encrypted holds a gallery from before; the person decides.
       const restoreBox = h("div", { class: "reminders" });
@@ -1798,7 +1800,7 @@
         h("button", { class: "secondary", onclick: () => navigate("settings") }, t("home.settings")),
         has("media_import") ? h("button", { class: "secondary", type: "button", "data-ico": "download", onclick: () => refusedWhileCritical() || navigate("import") }, t("import.go")) : null,
         S.lock.state === "setup" ? null : h("button", { class: "secondary", onclick: lockNow }, t("home.lock")));
-      card.append(dot, title, sub, warn, remBox, lookAgain, other, restoreBox, galWait, tiles, menu);
+      card.append(dot, title, sub, warn, remBox, lookAgain, other, restoreBox, galWait, galRestart, tiles, menu);
       const tile = (k, v, small, note) => h("div", { class: "tile" }, h("div", { class: "k" }, k), h("div", { class: "v" + (small ? " small" : ""), dir: small ? "ltr" : null }, v), note ? h("div", { class: "k" }, note) : null);
       return { update(s) {
         const rem = reminders(s), empty = ["none", "failed", "creating"].includes(s.arch.state);
@@ -1823,7 +1825,8 @@
             h("div", {}, h("b", {}, t("restore.ask.title")), h("span", { class: "d" }, t("restore.ask.text"))), h("div", { class: "restore-ask-btns" }, yes, no))] : []));
         }
         galWait.classList.toggle("hidden", miss || empty || s.immich.state !== "starting" || askRestore);
-        galWait.why(s.immich.detail);   // T21: e.g. "Unpacking the photo service for the first time…"
+        galWait.why(s.immich.detail);
+        galRestart.classList.toggle("hidden", !s.immich.stuck || miss || empty);   // T21: e.g. "Unpacking the photo service for the first time…"
         const place = s.arch.place ? (s.arch.place.label || s.arch.place.name) : "–";
         const hl = health(s);
         // Design review 1: the tile behind a problem carries the legend mark in its corner.

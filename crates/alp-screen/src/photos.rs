@@ -23,6 +23,10 @@ pub struct PhotosUi {
     line: gtk4::Label,
     spin: gtk4::Spinner,
     retry: gtk4::Button,
+    /// "Restart gallery" once alpd says it is not starting (UX strategy
+    /// 0.2.89: no wait without a way out).
+    restart: gtk4::Button,
+    on_restart: RefCell<Option<Box<dyn Fn()>>>,
     texts: Rc<Texts>,
     /// The running gallery window (at most one).
     child: RefCell<Option<WebChild>>,
@@ -46,6 +50,13 @@ impl PhotosUi {
         );
         retry.set_halign(gtk4::Align::Center);
         retry.set_visible(false);
+        let restart = style::button(
+            "view-refresh-symbolic",
+            &texts.t("gallery.restart"),
+            &["pill", "suggested-action"],
+        );
+        restart.set_halign(gtk4::Align::Center);
+        restart.set_visible(false);
         let page = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .vexpand(true)
@@ -57,6 +68,7 @@ impl PhotosUi {
                 line.upcast_ref(),
                 spin.upcast_ref(),
                 retry.upcast_ref(),
+                restart.upcast_ref(),
             ],
             560,
         )));
@@ -66,10 +78,21 @@ impl PhotosUi {
             line,
             spin,
             retry: retry.clone(),
+            restart: restart.clone(),
+            on_restart: RefCell::new(None),
             texts: texts.clone(),
             child: RefCell::new(None),
             last: RefCell::new(None),
             on_home: RefCell::new(None),
+        });
+        let u = Rc::downgrade(&ui);
+        restart.connect_clicked(move |b| {
+            if let Some(u) = u.upgrade()
+                && let Some(f) = u.on_restart.borrow().as_ref()
+            {
+                b.set_sensitive(false);
+                f();
+            }
         });
         let u = Rc::downgrade(&ui);
         retry.connect_clicked(move |_| {
@@ -81,6 +104,10 @@ impl PhotosUi {
             }
         });
         ui
+    }
+
+    pub fn set_on_restart(&self, f: impl Fn() + 'static) {
+        *self.on_restart.borrow_mut() = Some(Box::new(f));
     }
 
     pub fn set_on_home(&self, f: impl Fn() + 'static) {
@@ -141,12 +168,22 @@ impl PhotosUi {
     /// The gallery is not ready yet: says why and waits (0.2.87 report:
     /// the Photos button used to stay hidden with no word). main.rs opens
     /// the gallery by itself once alpd gives its address.
-    pub fn show_waiting(&self, why: &str) {
+    /// Waiting for the gallery; `stuck`: alpd says it is not starting, so
+    /// the spinner stops and Restart gallery shows.
+    pub fn show_waiting(&self, why: &str, stuck: bool) {
         self.close();
-        self.title.set_label(&self.texts.t("gallery.wait.title"));
+        self.title.set_label(&self.texts.t(if stuck {
+            "gallery.stuck.title"
+        } else {
+            "gallery.wait.title"
+        }));
         self.line.set_label(why);
-        self.spin.set_visible(true);
+        self.spin.set_visible(!stuck);
         self.retry.set_visible(false);
+        if stuck && !self.restart.is_visible() {
+            self.restart.set_sensitive(true);
+        }
+        self.restart.set_visible(stuck);
     }
 
     fn show_opening(&self) {
@@ -154,6 +191,7 @@ impl PhotosUi {
         self.line.set_label(&self.texts.t("gallery.opening"));
         self.spin.set_visible(true);
         self.retry.set_visible(false);
+        self.restart.set_visible(false);
     }
 
     fn show_stopped(&self) {

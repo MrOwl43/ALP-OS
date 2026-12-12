@@ -1368,5 +1368,7 @@
  "about.sec.encrypted": "Encrypted. Opens with your ALP-OS Password or your 15 words.",
  "about.sec.open": "Not encrypted. Anyone with the disk can open your files.",
  "about.sec.locked": "Locked. Type your ALP-OS Password to open it.",
- "about.sec.unknown": "Can't check right now. The archive disk isn't connected."
+ "about.sec.unknown": "Can't check right now. The archive disk isn't connected.",
+ "gallery.restart": "Restart gallery",
+ "gallery.stuck.title": "The gallery didn't start"
 }

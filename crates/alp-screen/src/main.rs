@@ -89,6 +89,8 @@ struct Ui {
     lock: LockUi,
     home: HomeUi,
     gallery_url: RefCell<Option<String>>,
+    /// alpd says the gallery is not starting (Restart gallery shows).
+    gallery_stuck: Cell<bool>,
     /// Why there is no gallery yet (alpd's words), for the Photos page.
     gallery_why: RefCell<String>,
     gallery: Rc<photos::PhotosUi>,
@@ -589,6 +591,7 @@ fn build(app: &adw::Application) {
         lock,
         home,
         gallery_url: RefCell::new(None),
+        gallery_stuck: Cell::new(false),
         gallery_why: RefCell::new(String::new()),
         gallery: gallery.clone(),
         tiles,
@@ -825,12 +828,26 @@ fn build(app: &adw::Application) {
             .set_on_home(move || u.stack.set_visible_child_name("home"));
     }
     {
+        // "Restart gallery" (UX strategy 0.2.89): alpd restarts the photo
+        // service; the state then shows it starting again.
+        let (client, tx) = (client.clone(), tx.clone());
+        ui.gallery.set_on_restart(move || {
+            let (client, tx) = (client.clone(), tx.clone());
+            std::thread::spawn(move || {
+                let _ = client.post("live/gallery/restart", &json!({}));
+                let _ = tx.send(Msg::State(client.get("live/state")));
+            });
+        });
+    }
+    {
         let (u, client) = (ui.clone(), client.clone());
         ui.home.photos_btn.connect_clicked(move |_| {
             let url = u.gallery_url.borrow().clone();
             match url {
                 Some(url) => u.gallery.open(&url, &client),
-                None => u.gallery.show_waiting(&u.gallery_why.borrow()),
+                None => u
+                    .gallery
+                    .show_waiting(&u.gallery_why.borrow(), u.gallery_stuck.get()),
             }
             u.stack.set_visible_child_name("gallery");
         });
@@ -1213,11 +1230,13 @@ fn handle(ui: &Ui, m: Msg) {
                     model::gallery::Why::Words(s) => s,
                 };
                 *ui.gallery_why.borrow_mut() = why.clone();
+                let stuck = w["immich"]["stuck"].as_bool() == Some(true);
+                ui.gallery_stuck.set(stuck);
                 ui.health.note_state(&w);
                 let on_photos = ui.stack.visible_child_name().as_deref() == Some("gallery");
                 let had = ui.gallery_url.borrow().clone();
                 match (&url, on_photos) {
-                    (None, true) => ui.gallery.show_waiting(&why),
+                    (None, true) => ui.gallery.show_waiting(&why, stuck),
                     (Some(u), true) if had.is_none() => {
                         let c = ui.client.clone();
                         ui.gallery.open(u, &c);
