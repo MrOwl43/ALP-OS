@@ -766,6 +766,22 @@ impl StartUi {
         };
         self.net_row.set_subtitle(&glib::markup_escape_text(&value));
         self.net_icon.set_icon_name(Some(icon));
+        // No network: the line under "This computer is ready" says a cable
+        // lets ALP-OS install Wi-Fi drivers (older MacBooks) and more
+        // (owner 2026-12-12); one line, so page one still fits 1366 x 768.
+        self.ready
+            .set_subtitle(&glib::markup_escape_text(&if matches!(
+                start::net(&w),
+                Net::None { .. }
+            ) {
+                text(
+                    t,
+                    "welcome.cable.d",
+                    "Wi-Fi not working? Connect a network cable: ALP-OS can then install Wi-Fi drivers and more.",
+                )
+            } else {
+                text(t, "welcome.details", "Details")
+            }));
     }
 
     fn draw_network(&self) {

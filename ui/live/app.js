@@ -662,6 +662,9 @@
         h("span", { class: "name" }, h("span", {}, t("set.clock")), h("span", { class: "fine" }, clockText(S, true) + (S.clock.synced ? "" : " · " + t("clock.unsure")))),
         h("button", { class: "secondary zonebtn", type: "button", onclick: () => zonePicker(() => route(true)) }, zoneName(S.prefs.timeZone), iconEl("chevron"))));
       if (netRow) list.append(netRow);
+      // No network: a cable lets ALP-OS install Wi-Fi drivers (older MacBooks) and more (owner 2026-12-12).
+      if (!S.net.online) list.append(h("li", { class: "cablerow" }, legendIcon("note"), iconEl("wired"),
+        h("span", { class: "name" }, h("span", { class: "fine" }, t("welcome.cable.d")))));
       // alpd answers before its hardware check is done (T28): show that it runs, then redraw.
       const pending = S.hw.pending;
       if (pending) list.append(h("li", {}, iconEl("refresh"), h("span", { class: "name" }, t("hw.checking"))));
