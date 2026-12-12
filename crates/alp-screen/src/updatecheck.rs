@@ -1,6 +1,5 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
 // ────────────────────────────────────────────────────────────────────────
-// src/updatecheck.rs
+// crates/alp-screen/src/updatecheck.rs
 // ────────────────────────────────────────────────────────────────────────
 
 use std::time::{Duration, Instant};
@@ -20,20 +19,11 @@ pub enum NextAction {
 ///
 /// * `last_success` – the instant of the last **successful** check, if any.
 /// * `backoff_until` – a deadline that the scheduler must respect before trying again
-///   after a failure.  `None` means “no back‑off in effect”.
-#[derive(Debug, Clone, Copy)]
+///   after a failure. `None` means “no back‑off in effect”.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct LastCheck {
     pub last_success: Option<Instant>,
     pub backoff_until: Option<Instant>,
-}
-
-impl Default for LastCheck {
-    fn default() -> Self {
-        Self {
-            last_success: None,
-            backoff_until: None,
-        }
-    }
 }
 
 /// Pure scheduler.
@@ -44,12 +34,7 @@ impl Default for LastCheck {
 /// * `user_setting` – whether the user has enabled automatic checks.
 ///
 /// Returns a `NextAction` describing what the updater should do *right now*.
-pub fn schedule(
-    now: Instant,
-    last: LastCheck,
-    network_up: bool,
-    user_setting: bool,
-) -> NextAction {
+pub fn schedule(now: Instant, last: LastCheck, network_up: bool, user_setting: bool) -> NextAction {
     // 1. User disabled auto‑checks → nothing to do.
     if !user_setting {
         return NextAction::Disabled;
@@ -62,10 +47,10 @@ pub fn schedule(
     }
 
     // 3. Back‑off in effect → honour it.
-    if let Some(deadline) = last.backoff_until {
-        if now < deadline {
-            return NextAction::WaitUntil(deadline);
-        }
+    if let Some(deadline) = last.backoff_until
+        && now < deadline
+    {
+        return NextAction::WaitUntil(deadline);
     }
 
     // 4. Determine when the next normal check is due.
@@ -101,4 +86,103 @@ pub fn backoff(now: Instant, attempt: u32) -> Instant {
     let exp = 1u32 << attempt; // 2^attempt
     let dur = BASE * exp;
     now + dur.min(MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn user_setting_disabled() {
+        let now = Instant::now();
+        let last = LastCheck::default();
+        let act = schedule(now, last, true, false);
+        assert_eq!(act, NextAction::Disabled);
+    }
+
+    #[test]
+    fn network_down_wait() {
+        let now = Instant::now();
+        let last = LastCheck::default();
+        let act = schedule(now, last, false, true);
+        match act {
+            NextAction::WaitUntil(deadline) => {
+                assert!(deadline > now);
+                assert!(deadline <= now + Duration::from_secs(5 * 60));
+            }
+            _ => panic!("expected WaitUntil"),
+        }
+    }
+
+    #[test]
+    fn never_checked_check_now() {
+        let now = Instant::now();
+        let last = LastCheck::default(); // last_success == None
+        let act = schedule(now, last, true, true);
+        assert_eq!(act, NextAction::CheckNow);
+    }
+
+    #[test]
+    fn check_due_wait() {
+        let now = Instant::now();
+        let last_success = now - Duration::from_secs(30 * 60); // 30 min ago
+        let last = LastCheck {
+            last_success: Some(last_success),
+            backoff_until: None,
+        };
+        let act = schedule(now, last, true, true);
+        match act {
+            NextAction::WaitUntil(deadline) => {
+                assert_eq!(deadline, last_success + Duration::from_secs(60 * 60));
+            }
+            _ => panic!("expected WaitUntil"),
+        }
+    }
+
+    #[test]
+    fn check_due_now() {
+        let now = Instant::now();
+        let last_success = now - Duration::from_secs(61 * 60); // 61 min ago
+        let last = LastCheck {
+            last_success: Some(last_success),
+            backoff_until: None,
+        };
+        let act = schedule(now, last, true, true);
+        assert_eq!(act, NextAction::CheckNow);
+    }
+
+    #[test]
+    fn backoff_wait() {
+        let now = Instant::now();
+        let backoff_until = now + Duration::from_secs(10 * 60); // 10 min in future
+        let last = LastCheck {
+            last_success: Some(now - Duration::from_secs(70 * 60)),
+            backoff_until: Some(backoff_until),
+        };
+        let act = schedule(now, last, true, true);
+        match act {
+            NextAction::WaitUntil(deadline) => {
+                assert_eq!(deadline, backoff_until);
+            }
+            _ => panic!("expected WaitUntil due to back‑off"),
+        }
+    }
+
+    #[test]
+    fn backoff_computation() {
+        let now = Instant::now();
+
+        // first failure → 5 min
+        assert_eq!(backoff(now, 0), now + Duration::from_secs(5 * 60));
+
+        // second failure → 10 min
+        assert_eq!(backoff(now, 1), now + Duration::from_secs(10 * 60));
+
+        // third failure → 20 min
+        assert_eq!(backoff(now, 2), now + Duration::from_secs(20 * 60));
+
+        // large attempt → capped at 1 h
+        assert_eq!(backoff(now, 10), now + Duration::from_secs(60 * 60));
+    }
 }

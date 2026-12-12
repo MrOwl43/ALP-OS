@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod api;
+pub mod firstscreen;
 pub mod holdkey;
 pub mod i18n;
 pub mod lockminimal;
@@ -16,7 +17,9 @@ pub mod paging;
 pub mod privacy;
 pub mod resetplan;
 pub mod set;
+pub mod settings_privacy;
 pub mod setupflow;
 pub mod start;
 pub mod topbar_layout;
+pub mod updatecheck;
 pub mod webview;
