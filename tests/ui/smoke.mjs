@@ -471,6 +471,45 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   await done(page, "setup-signin-again");
 }
 
+// 0.2.89 setup order (owner 2026-12-12, like the screen): the backup disk, the password, encrypt or not, then
+// "Ready to set up" is the only step that changes anything. Encryption only on a disk that is erased and prepared;
+// that erase is confirmed on the summary with a slide and a large Cancel.
+async function toPlace(page) {
+  await page.locator("#card button.primary").first().click(); await page.waitForTimeout(500);
+  if ((await view(page)) === "network") { await page.locator("#card button.link.later").first().click(); await page.waitForTimeout(500); }
+  if ((await view(page)) !== "where") page.errors.push("setup does not ask for the place first: " + (await view(page)));
+}
+async function typePw(page) {
+  await page.fill("#p1", "a-good-password1"); await page.fill("#p2", "a-good-password1");
+  await page.locator("#card button.primary[type=submit]").click(); await page.waitForTimeout(500);
+}
+{
+  const page = await open("");
+  await toPlace(page);
+  await page.locator("#card button.primary[type=submit]").click(); await page.waitForTimeout(500);
+  if ((await view(page)) !== "password") page.errors.push("no password after the place");
+  await typePw(page);
+  if (!(await page.locator("input[value=yes]").isDisabled())) page.errors.push("encryption offered for a folder beside files");
+  await page.locator("#card button.primary[type=submit]").click(); await slide(page); await page.waitForTimeout(500);
+  if ((await view(page)) !== "summary") page.errors.push("no summary page");
+  if (!(await text(page)).includes("Kept as it is")) page.errors.push("summary does not say the disk is kept");
+  await page.locator("#card button.primary").click(); await page.waitForTimeout(3000);
+  if ((await view(page)) === "summary") page.errors.push("summary did not set up");
+  await done(page, "setup-0289-folder");
+}
+{
+  const page = await open("");
+  await toPlace(page);
+  await page.locator("#card button:has-text('Prepare this disk')").click(); await page.waitForTimeout(500);
+  await typePw(page);
+  await page.check("input[value=yes]"); await page.locator("#card button.primary[type=submit]").click(); await page.waitForTimeout(500);
+  if ((await view(page)) !== "summary") page.errors.push("no summary page");
+  if (!(await page.locator(".btn-cancel").count())) page.errors.push("erase on the summary without a large Cancel");
+  await slide(page); await page.waitForTimeout(6000);
+  if ((await view(page)) !== "recovery") page.errors.push("encrypted setup did not go on to the recovery words: " + (await view(page)));
+  await done(page, "setup-0289-prepare-encrypt");
+}
+
 await browser.close(); server.close();
 if (failures.length) { console.log(`FAIL: T-UI-SMOKE (${failures.length})`); process.exit(1); }
 console.log("PASS: T-UI-SMOKE");

@@ -9,6 +9,9 @@
   // comes in the next version. Immich is in the image again (T03, ADR 0015).
   const PHONE_NEXT = false;
   let setupPw = null;   // see password(): only between setting the password and making the archive
+  // 0.2.89 order (owner 2026-12-12, like the screen): the place, the password and encrypt or not are only asked;
+  // "Ready to set up" sends them. Until then the typed password stays in memory here, never stored.
+  let heldPw = null;
   const L = { welcomed: false, phoneDone: false, recoveryDone: false, finished: false, mode: "setup", signed: false, view: null, pair: null, wifi: null, seed: null,
     skip: {}, exited: false, net: { chosen: null, pw: "", nets: null }, disk: { partuuid: null, size: null }, pwd: { a: "", b: "" }, netFrom: false, netBack: null };
   // No "Prepare this disk": the owner decided ALPArchive never erases an external disk.
@@ -491,7 +494,7 @@
   /* ---------- screen frame ---------- */
   // T22: connecting the phone is the last step before "All set", after the recovery code.
   function stepOf(name) {
-    return L.mode === "setup" ? { welcome: 1, toosmall: 1, network: 2, protect: 3, password: 3, where: 4, progress: 4, recovery: 5, phone: 6, done: 7 }[name] : undefined;
+    return L.mode === "setup" ? { welcome: 1, toosmall: 1, network: 2, protect: 3, password: 3, summary: 3, where: 4, progress: 4, recovery: 5, phone: 6, done: 7 }[name] : undefined;
   }
   const STEP_VIEW = { 1: "welcome", 2: "network", 3: "password", 4: "where", 5: "recovery", 6: "phone", 7: "done" };
   const STEP_SKIP = { 2: "network", 3: "password", 4: "where", 5: "recovery", 6: "phone" };
@@ -505,7 +508,8 @@
   // levels the step is not offered at all, not even in the step row.
   const encrypted = (s) => s.lock.protection === "password" || s.lock.protection === "strong";
   const recoveryStep = () => (S.lock.state === "setup" ? L.encrypt !== false : encrypted(S));
-  const visibleSteps = () => [1, 2, 3, 4, 5, 6, 7].filter((i) => i !== 5 || recoveryStep());
+  // 0.2.89 order: the backup disk (4) is chosen before the password (3).
+  const visibleSteps = () => [1, 2, 4, 3, 5, 6, 7].filter((i) => i !== 5 || recoveryStep());
   // Jump to any step. Steps that need an earlier one show what they need first.
   function jumpStep(i) {
     closeModal();
@@ -591,10 +595,14 @@
       if (L.view) return L.view;
       if (!L.welcomed) return "welcome";
       if (!S.net.online && !L.skip.network) return "network";
-      // T35 (ADR 0016): first the one question "encrypt your backup disk?", then the password that fits the answer.
-      if (S.lock.state === "setup" && L.encrypt === undefined) return "protect";
-      if (S.lock.state === "setup" && !L.skip.password) return "password";
       const st = S.arch.state;
+      // 0.2.89 order: where the photos go, the ALP-OS Password, encrypt or not, then one summary that does it all.
+      if (S.lock.state === "setup") {
+        if (!L.place && (st === "none" || st === "failed")) return L.skip.where ? (L.place = { kind: "later" }, "password") : "where";
+        if (heldPw === null && !L.nopw) return "password";
+        if (L.encrypt === undefined && !(L.place && /^(reopen|recover)$/.test(L.place.kind))) return "protect";
+        return "summary";
+      }
       if (st === "creating") return "progress";
       if ((st === "none" || st === "failed") && !L.skip.where) return "where";
       if (st === "missing") return "home";
@@ -616,7 +624,7 @@
     if (powerOffDone) return;   // the shutdown screen stays
     const name = computeScreen();
     if (!force && current && current.name === name) { current.update(S); return; }
-    ({ welcome, toosmall, unlock, protect, password, network, where, progress, phone, recovery, done, lock, home, settings, disks, admin, chain, "chain-seed": chainSeed, "chain-join": chainJoin, confirm: confirmPage, gallery, computer, import: importScreen, format: disks, files })[name]();
+    ({ welcome, toosmall, unlock, protect, password, summary, network, where, progress, phone, recovery, done, lock, home, settings, disks, admin, chain, "chain-seed": chainSeed, "chain-join": chainJoin, confirm: confirmPage, gallery, computer, import: importScreen, format: disks, files })[name]();
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const goNext = () => { L.view = null; route(true); };
@@ -754,20 +762,85 @@
   function protect() {
     show("protect", (card) => {
       // Owner 2026-12-12: unlocked is the default; encryption only when chosen here.
-      const yes = h("input", { type: "radio", name: "enc", value: "yes", checked: L.encrypt === true });
-      const no = h("input", { type: "radio", name: "enc", value: "no", checked: L.encrypt !== true });
+      // Encryption only on a disk that is erased and prepared (owner 2026-12-12): otherwise the choice is shown but off.
+      const whole = !!(L.place && L.place.kind === "prepare");
+      const yes = h("input", { type: "radio", name: "enc", value: "yes", checked: whole && L.encrypt === true, disabled: !whole });
+      const no = h("input", { type: "radio", name: "enc", value: "no", checked: !whole || L.encrypt !== true });
       const opt = (inp, title, sub, tag) => h("label", { class: "choice" }, inp, h("span", { class: "main" }, h("span", { class: "t" }, title, tag ? h("span", { class: "tag" }, tag) : null), h("span", { class: "s" }, sub)));
       const f = h("form", { onsubmit: (ev) => { ev.preventDefault(); if (yes.checked) { L.encrypt = true; goNext(); } else warn(); } },
         h("div", { class: "choices" }, opt(no, t("protect.no"), t("protect.no.sub")), opt(yes, t("protect.yes"), t("protect.yes.sub") + " " + t("protect.yes.erase"))),
         h("div", { class: "actions" }, h("button", { class: "primary", type: "submit", "data-focus": "" }, t("common.continue")),
-          h("button", { class: "link", type: "button", "data-back": "", onclick: () => navigate("network") }, t("common.back"))));
+          h("button", { class: "link", type: "button", "data-back": "", onclick: () => { heldPw = null; L.nopw = false; navigate("password"); } }, t("common.back"))));
       function warn() {
         card.replaceChildren(hero("warn"), h("h1", { class: "unprotected" }, t("protect.warn.title")), h("p", { class: "sub" }, t("protect.warn.sub")),
           h("ul", { class: "warnlist" }, h("li", {}, t("protect.warn.1")), h("li", {}, t("protect.warn.2")), h("li", {}, t("protect.warn.3"))),
           slideConfirm(t("protect.warn.slide"), () => { L.encrypt = false; goNext(); }),
-          h("div", { class: "actions" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: () => route(true) }, t("common.cancel"))));
+          h("div", { class: "actions" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: () => route(true) }, t("common.cancel")),
+            // Like the screen: no ALP-OS Password at all, only with the files unlocked (level 1).
+            h("button", { class: "link later", type: "button", onclick: () => { L.encrypt = false; L.nopw = true; heldPw = null; goNext(); } }, t("pw.none.go"))));
       }
-      card.append(hero("lock"), h("h1", {}, t("protect.title")), h("p", { class: "sub" }, t("protect.sub")), f);
+      card.append(hero("lock"), h("h1", {}, t("protect.title")), h("p", { class: "sub" }, t("protect.sub")), f,
+        whole ? null : h("p", { class: "fine" }, t("protect.needs_whole.web")));
+    });
+  }
+  // "Ready to set up" (UX strategy 0.2.89, like the screen): every answer in words; only this button changes anything.
+  function summary() {
+    show("summary", (card) => {
+      const P = L.place || { kind: "later" }, name = (c) => (c && (c.label || c.name || c.disk_model)) || "";
+      const enc = L.encrypt === true, erases = P.kind === "prepare";
+      const row = (icon, title, value, tag) => h("li", {}, iconEl(icon), h("span", { class: "name" }, h("span", {}, title), h("span", { class: "fine" }, value)),
+        tag ? h("span", { class: "state " + tag[1] }, tag[0]) : h("span", { class: "state" }));
+      const photos = { folder: [name(P.c), [t("summary.kept"), "ok"]], prepare: [name(P.c), [t("summary.erased"), "bad"]],
+        reopen: [t("summary.reopen"), [t("summary.kept"), "ok"]], recover: [t("summary.reopen"), [t("summary.kept"), "ok"]], later: [t("summary.later"), null] }[P.kind];
+      const list = h("ul", { class: "checks summary" },
+        row("disk", t("summary.photos"), photos[0], photos[1]),
+        /^(reopen|recover)$/.test(P.kind) ? null : row("lock", t("summary.protection"), t(enc ? "summary.encrypted" : "summary.open")),
+        row("key", t("summary.password"), t(L.nopw ? "summary.password.none" : "summary.password.set")));
+      const res = h("div");
+      const go = h("button", { class: "primary", type: "button", "data-focus": "", onclick: () => run() }, t(erases ? "summary.go.erase" : "summary.go"));
+      const back = () => { if (/^(reopen|recover)$/.test(P.kind)) { heldPw = null; navigate("password"); } else { L.encrypt = undefined; L.nopw = false; navigate("protect"); } };
+      card.append(hero("check"), h("h1", {}, t("summary.title")), h("p", { class: "sub" }, t("summary.sub")), list, res);
+      if (erases) {   // the only confirm of the erase: the warning, the slide and a large Cancel
+        go.disabled = true;
+        card.append(h("div", { class: "banner bad" }, h("div", {}, t("summary.files"), h("ul", {}, (P.lose || []).map((x) => h("li", { dir: "ltr" }, x))))),
+          slideConfirm(t("summary.slide"), () => run()),
+          h("div", { class: "actions" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: back }, t("common.cancel"))));
+      } else {
+        card.append(h("div", { class: "actions" }, go, h("button", { class: "link", type: "button", "data-back": "", onclick: back }, t("common.back"))));
+      }
+      let busy = false;
+      async function run() {
+        if (busy) return; busy = true; go.disabled = true;
+        const pw = L.nopw ? "" : heldPw || "", protection = L.nopw ? "none" : L.encrypt === false ? "console" : undefined;
+        res.replaceChildren(waitLine(t("pw.working"), "wait.pw.slow", 30));
+        try {
+          await alp.setupPassword(pw, protection);
+          heldPw = null; L.pwd = { a: "", b: "" }; await refresh(); L.signed = true;
+          if (P.kind === "folder") await alp.createArchive(P.c.partuuid, false, null, protection ? null : pw);
+          else if (P.kind === "reopen") await alp.reopenWithPassword(P.c.partuuid, P.pw);
+          else if (P.kind === "recover") await alp.recoverArchive(P.c.partuuid, P.key, P.pp);
+          else if (P.kind === "prepare") {
+            res.replaceChildren(waitLine(t("danger.prepare.working"), "wait.generic.slow", 120));
+            await alp.prepareDisk(P.c.disk_id, P.parts, pw);
+            for (const until = Date.now() + 20 * 60000; ;) {   // job disk.prepare (about a minute)
+              if (Date.now() > until) throw { key: "disk.failed" };
+              await sleep(1000); await refresh();
+              const j = S.arch.job;
+              if (!j || j.id !== "disk.prepare" || j.state === "running") continue;
+              if (j.state === "failed") throw j.error || { key: "disk.failed" };
+              break;
+            }
+            const fresh = (await alp.candidates()).find((x) => x.usable && x.disk === P.c.disk);
+            if (!fresh) throw { key: "disk.failed" };
+            await alp.createArchive(fresh.partuuid, false, null, protection ? null : pw);
+          } else L.skip.where = true;
+          L.place = undefined; P.pw = P.key = P.pp = null; await refresh(); goNext();
+        } catch (e) {
+          // The password may be set already: the Where page then goes on from here (nothing else was changed).
+          busy = false; go.disabled = false; await refresh().catch(() => {}); if (S.lock.state !== "setup") L.place = undefined;
+          res.replaceChildren(banner("bad", e), h("div", { class: "actions" }, h("button", { class: "secondary", type: "button", onclick: goNext }, t("common.continue"))));
+        }
+      }
     });
   }
   function password() {
@@ -778,7 +851,8 @@
             h("button", { class: "link", "data-back": "", onclick: () => navigate("network") }, t("common.back"))));
         return;
       }
-      const plain = L.encrypt === false;   // T35: unprotected; the password only guards this screen
+      // 0.2.89 order: the password comes before encrypt or not, and is only held here; "Ready to set up" sends it.
+      const plain = false;
       const p1 = h("input", { type: "password", id: "p1", autocomplete: "new-password", maxlength: 128, "data-focus": "" });
       const p2 = h("input", { type: "password", id: "p2", autocomplete: "new-password", maxlength: 128 });
       const hint = h("p", { class: "fine pwhint", "aria-live": "polite" }), res = h("div");
@@ -792,23 +866,14 @@
       p1.value = L.pwd.a; p2.value = L.pwd.b;     // typed text survives Back/Forward within this session
       p1.addEventListener("input", () => { L.pwd.a = p1.value; check(); }); p2.addEventListener("input", () => { L.pwd.b = p2.value; check(); });
       const f = h("form", { onsubmit: async (ev) => {
-        ev.preventDefault(); if (go.disabled) return; go.disabled = true;
-        res.replaceChildren(waitLine(t("pw.working"), "wait.pw.slow", 30));
-        // Level 3 (ADR 0016): kept in memory until the archive is made, so the password can reopen it right away.
-        try { await alp.setupPassword(p1.value, plain ? "console" : undefined); setupPw = plain ? null : p1.value; p1.value = p2.value = ""; L.pwd = { a: "", b: "" }; await refresh(); L.signed = true; goNext(); }
-        catch (e) { res.replaceChildren(banner("bad", e)); go.disabled = false; }
+        ev.preventDefault(); if (go.disabled) return;
+        heldPw = p1.value; L.nopw = false; p1.value = p2.value = ""; L.pwd = { a: "", b: "" }; goNext();
       } },
         h("div", { class: "field c-alp" }, codeLabel("alp", "p1", t("pw.label")), h("div", { class: "input-row" }, p1, eyeBtn([p1, p2]))),
         h("div", { class: "field c-alp" }, codeLabel("alp", "p2", t("pw.again")), p2), hint,
         h("div", { class: "banner warn" }, h("div", {}, t(plain ? "pw.plain.warning" : "pw.warning"))), res,
-        h("div", { class: "actions" }, go, h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-back": "", onclick: () => { L.encrypt = undefined; navigate("protect"); } }, t("common.back")),
-          plain ? h("button", { class: "link later", type: "button", onclick: nopw }, t("pw.plain.none")) : null)));
-      // Level 1: no password at all (the warning was confirmed on the screen before).
-      async function nopw() {
-        res.replaceChildren(waitLine(t("pw.plain.working"), "wait.pw.slow", 30));
-        try { await alp.setupPassword("", "none"); L.pwd = { a: "", b: "" }; await refresh(); L.signed = true; goNext(); }
-        catch (e) { res.replaceChildren(banner("bad", e)); }
-      }
+        h("div", { class: "actions" }, go, h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-back": "", onclick: () => { L.place = undefined; L.skip.where = false; navigate("where"); } }, t("common.back")),
+          null)));   // no password at all: on the "keep unlocked" warning (protect), like the screen
       card.append(codeHero("alp"), h("h1", {}, t(plain ? "pw.plain.title" : "pw.title")), h("p", { class: "sub" }, t(plain ? "pw.plain.sub" : "pw.sub")), f); check();
     }, { foot: t("pw.foot") });
   }
@@ -954,13 +1019,9 @@
   /* ---------- 3. where to keep the archive + progress ---------- */
   function where() {
     show("where", (card, cur) => {
-      if (S.lock.state === "setup") {   // the archive is locked with the password, so it cannot exist before it
-        card.append(codeHero("alp"), h("h1", {}, t("where.needpw.title")), h("p", { class: "sub" }, t("where.needpw.sub")),
-          h("div", { class: "actions" }, h("button", { class: "primary", "data-focus": "", onclick: () => { L.skip.password = false; navigate("password"); } }, t("where.needpw.go")),
-            h("div", { class: "row" }, h("button", { class: "link", "data-back": "", onclick: () => stepBack("password") }, t("common.back")),
-              h("button", { class: "link later", onclick: () => { setupPw = null; skipStep("where"); } }, t("common.later")))));
-        return;
-      }
+      // 0.2.89 order: before the password the place is only chosen; "Ready to set up" makes it.
+      const pickMode = S.lock.state === "setup";
+      const prevStep = pickMode ? "network" : "password";
       if (S.arch.state === "open") {   // already done: never ask again
         const nm = S.arch.place ? S.arch.place.label || S.arch.place.name : "";
         card.append(hero("disk"), h("h1", {}, t("where.done.title")), h("p", { class: "sub" }, t("where.done.sub", { name: nm })),
@@ -988,7 +1049,7 @@
       scan();
       function list(err) {
         card.classList.remove("frame-rec");
-        const f = h("form", { onsubmit: (ev) => { ev.preventDefault(); const c = cands.find((x) => x.partuuid === f.elements.c.value); if (c) { picking = true; L.disk.partuuid = c.partuuid; confirmStep(c); } } });
+        const f = h("form", { onsubmit: (ev) => { ev.preventDefault(); const c = cands.find((x) => x.partuuid === f.elements.c.value); if (c) { picking = true; L.disk.partuuid = c.partuuid; if (pickMode) { L.place = { kind: "folder", c }; goNext(); } else confirmStep(c); } } });
         const fs = h("fieldset", { class: "list" }, h("legend", { class: "sr" }, t("where.title")));
         const firstOk = cands.findIndex((c) => c.usable), blocked = [];
         picking = false;
@@ -1011,7 +1072,7 @@
               c.has_archive ? h("span", { class: "hint" }, t("where.hint.archive")) : null,
               c.can_prepare ? h("span", { class: "hint" }, t("where.prepare.hint")) : null),
             c.has_archive ? h("span", { class: "side" }, h("button", { class: "secondary", type: "button", onclick: () => { picking = true; reopenPwStep(c); } }, t("where.reopen.short")))
-              : c.can_prepare && !blocked.some((b) => b.dataset.disk === c.disk) ? h("span", { class: "side" }, h("button", { class: "secondary", type: "button", onclick: () => prepareDisk(c) }, t("where.prepare"))) : null));
+              : c.can_prepare && !blocked.some((b) => b.dataset.disk === c.disk) ? h("span", { class: "side" }, h("button", { class: "secondary", type: "button", onclick: () => (pickMode ? pickPrepare(c) : prepareDisk(c)) }, t("where.prepare"))) : null));
           blocked[blocked.length - 1].dataset.disk = c.disk;
         });
         if (!cands.length) f.append(h("div", { class: "plug" }, h("div", { class: "plugicon", "aria-hidden": "true" }, "\u23CF"), h("p", { class: "t" }, t("where.nodisk")), h("p", { class: "fine" }, t("where.plug")), h("p", { class: "waiting" }, h("span", { class: "spinner" }), t("where.plug.waiting"))));
@@ -1022,7 +1083,7 @@
         }
         if (err) f.append(banner("bad", err));
         f.append(h("div", { class: "actions" }, firstOk >= 0 ? h("button", { class: "primary", type: "submit" }, t("common.continue")) : null,
-          h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-back": "", onclick: () => stepBack("password") }, t("common.back")),
+          h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-back": "", onclick: () => stepBack(prevStep) }, t("common.back")),
           h("button", { class: "link later", type: "button", onclick: () => { setupPw = null; skipStep("where"); } }, t("common.later")))), h("p", { class: "fine later-note" }, t("where.later.note")));
         body.replaceChildren(f); (f.querySelector("input:checked") || f.querySelector(".link")).focus();
       }
@@ -1030,6 +1091,7 @@
       function reopenPwStep(c) {
         const pw = h("input", { type: "password", id: "rop", autocomplete: "off", "data-focus": "" }), res = h("div");
         const f = h("form", { onsubmit: async (ev) => { ev.preventDefault(); if (!pw.value) return;
+          if (pickMode) { L.place = { kind: "reopen", c, pw: pw.value }; pw.value = ""; goNext(); return; }   // opened on "Ready to set up"
           try { await alp.reopenWithPassword(c.partuuid, pw.value); pw.value = ""; await refresh(); route(true); }
           catch (e) { res.replaceChildren(banner("bad", e)); } } },
           h("h2", {}, t("where.reopen")), h("p", { class: "fine" }, t("where.reopenpw.sub", { name: c.label || c.name })),
@@ -1045,6 +1107,7 @@
         const f = h("form", { onsubmit: async (ev) => { ev.preventDefault(); const v = key.value.trim(); if (!v) return;
           const tw = v.toLowerCase().split(/[\s,]+/).filter(Boolean);
           if (tw.length === 8 && !tw.every((x) => /^[cbdefghijklnrtuv]{8}$/.test(x))) { res.replaceChildren(banner("bad", { key: "recovery.chain_code" })); return; }   // a chain code, not a recovery code
+          if (pickMode) { L.place = { kind: "recover", c, key: v, pp: pp.value }; key.value = pp.value = ""; goNext(); return; }
           try { await alp.recoverArchive(c.partuuid, v, pp.value); await refresh(); route(true); }
           catch (e) { res.replaceChildren(banner("bad", e, e.key === "recovery.word_unknown" && e.index ? t("err.recovery.word_unknown_n", { n: e.index }) : null)); } } },
           h("h2", {}, t("where.reopen")), h("p", { class: "fine" }, t("where.reopen.sub", { name: c.label || c.name })),
@@ -1071,6 +1134,14 @@
           h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, t("where.create")),
             h("button", { class: "link", type: "button", "data-back": "", onclick: () => { sig = ""; scan(); } }, t("common.back"))));
         body.replaceChildren(f); f.querySelector(".primary").focus();
+      }
+      // Before the password: the disk is only chosen; "Ready to set up" erases it after its warning and slide.
+      function pickPrepare(c) {
+        picking = true;
+        const parts = cands.filter((x) => x.disk === c.disk);
+        const item = (x) => [x.label || x.name, x.fs ? String(x.fs).toUpperCase() : t("where.prepare.nofs"), fmtGB(x.size_bytes)].join(" · ");
+        L.place = { kind: "prepare", c, parts: parts.map((x) => x.partuuid), lose: parts.map(item) };
+        goNext();
       }
       // "Prepare this disk": password, a warning listing every partition that will be erased, slide to confirm.
       async function prepareDisk(c) {
