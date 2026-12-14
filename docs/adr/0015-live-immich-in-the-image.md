@@ -113,3 +113,87 @@
 - The system image is much bigger; every Immich update is a system update.
 - The first start of a new archive takes minutes (database set-up).
 - Phones trust the device CA once; a new address needs no new install.
+
+## Addendum 2026-12-14: start the unpack early, at full speed
+
+**Problem (laptop, build 0.2.89):** on first boot the phone app got 502
+for about 19 minutes (`Immich_log_2026-12-11T005937.272276.log`); later
+boots also took minutes. Causes found in the start chain:
+
+1. The unpack (`alp-immich-load`, about 2.5 GB into the store in the
+   index) began only after the **archive** was open, although the store
+   does not live on the archive.
+2. `immich-images.service` ran with `Nice=10` and
+   `IOSchedulingClass=idle`: on a USB stick the idle class is starved by
+   any other disk use (journal, screen), so the unpack crawled.
+3. After 10 minutes of "starting" alpd called the start stuck and offered
+   "Restart gallery"; a restart stopped the user manager and threw the
+   half-done unpack away.
+4. Postgres and valkey use `Notify=healthy` with `HealthInterval=30s`.
+   podman 5.4.2 runs the first check at the container's start (too early)
+   and the next one 30 s later (`libpod/healthcheck_linux.go`
+   `startTimer`), so every boot waited about 30 s for nothing.
+5. While Immich was down nginx answered phones with a bare 502 page.
+
+**Decision (owner: unpack as early as possible, at full speed, and show
+progress; not "ship it pre-unpacked"):**
+
+- New system unit `alp-immich-images.service`: needs only the index
+  (`PartOf=`/`After=alp-live-index.service`). alpd starts it right after
+  the index opens (setup password step, unlock, boot with an open index;
+  not while encrypting later is pending). `alpctl live immich
+  prepare-store` binds the index's immich folder at the user's home and
+  makes the progress file; then linger, `user@50000.service`, and the
+  user's `immich-images.service`. Only the unpack runs early: the photo
+  service itself (`alp-immich.service`, the pod, nginx) still waits for the
+  archive (rule of 2026-12-05). `user@50000.service` now waits for the
+  index only; the pod's units keep their archive conditions and
+  `alp-immich.service` starts them by name. `alp-immich.service` wants the
+  new unit and is ordered after it (at shutdown the pod stops before the
+  manager), and is `PartOf=` it.
+- `immich-images.service`: no `Nice=`, `IOSchedulingClass=best-effort`,
+  `IOSchedulingPriority=7`: full speed when alone, gives way to the screen.
+- Progress: while podman unpacks an image the loader counts the layers
+  podman has finished (its `overlay-layers/layers.json`, by blob digest or
+  by the config's `diff_ids`) every 3 s, so the bar moves inside the big
+  server image. alpd shows "Unpacking the photo service: N% done (once
+  after setup or an update)…" on the setup phone step (screen and web
+  console, via `immich.detail` / the pairing reason) and the gallery's
+  waiting page. If the layer list cannot be read, progress falls back to
+  whole images. The loader logs "immich: <image> unpacked in N s".
+- While the loader is busy alpd's "stuck" clock (and its restart kick)
+  waits; the 10 minutes start when the unpack ended.
+- Postgres and valkey get a startup check every 2 s
+  (`HealthStartupCmd`, `HealthStartupInterval=2s`, no retry limit): when it
+  passes podman starts the regular check at once (`recreateHealthCheckTimer`),
+  so the unit is ready a moment after the service answers.
+- nginx (443): a 502 from Immich on `/api/`, the login and
+  `/.well-known/immich` becomes 503 with `Retry-After: 30` and an
+  Immich-shaped JSON body ("ALPArchive is starting its photo service…").
+  The pairing route is unchanged.
+- Images already in the store were skipped before (pinned ID check); kept.
+
+**Expected timings (estimates, to be measured):** first boot: the unpack
+now overlaps the rest of setup (choosing the disk, password, archive
+creation); without the idle class it should take a few minutes on a USB
+3 stick instead of about 20. Later boots: about 25 s less waiting for the
+database and cache, and the manager start and image check overlap the
+archive opening.
+
+**Measure (CI and the laptop):** T-IMMICH-01 prints `TIMING` lines (seconds
+from the console API to the first photo-service answer per round; unit
+start times of the unpack, the archive and the photo service; the
+loader's "unpacked in" lines) and fails on a 502 while the service
+starts. On the laptop: `journalctl -b _UID=50000 | grep "unpacked in"`,
+`systemd-analyze` times of `alp-immich-images.service`,
+`alp-live-archive.service` and `alp-immich.service`, and how long the
+phone app shows "starting" on first and later boots.
+
+**Not verified (VERIFY on CI / laptop):** the layer-list progress on real
+podman (falls back to whole images if the names differ); `HealthStartup*`
+through Quadlet 5.4.2 with `Notify=healthy`; the user manager started by
+`alp-immich-images.service` while the archive is missing (pod units skip
+on their conditions, `immich-images.service` runs); the Immich app's
+behaviour on the 503 answer. Known limit: if the archive closes while the
+unpack runs, `alp-immich.service` stops the manager and the unpack goes on
+only when the photo service starts again.

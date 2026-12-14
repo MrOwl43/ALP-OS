@@ -55,8 +55,11 @@ done
 # shellcheck disable=SC2153
 hook() {
     local base="https://127.0.0.1:$PORT" c="curl -sk -m 60" tries=0
-    local code
+    local code t0=$SECONDS
     until code=$($c -o /dev/null -w '%{http_code}' "$base/api/server/ping"); [[ $code == 200 ]]; do
+        # While the photo service starts, nginx answers 503 "starting"
+        # (ADR 0015 addendum 2026-12-14), never a bare 502.
+        [[ $code == 502 ]] && { echo "FAIL: nginx answered 502 while the photo service started (want 503)" >&2; return 1; }
         if (( ++tries >= 150 )); then
             # 403 without a client certificate = "Only paired phones" is on (T-PAIR-02 turns it off in round 1).
             [[ $code == 403 ]] && echo "FAIL: strict mode is on at this start (round $1): turning it off in round 1 did not last" >&2
@@ -65,6 +68,11 @@ hook() {
         sleep 2
     done
     echo "ok:   Immich answers through the proxy on 443 (round $ROUND)"
+    # Measured start time (ADR 0015 addendum 2026-12-14): seconds from the
+    # host first asking (the console API is up) to the photo service's first
+    # answer. Reported, not judged: CI machines differ from the laptop. The
+    # guest's journal has "immich: <image> unpacked in N s" for round 1.
+    echo "TIMING: T-IMMICH-01 round $ROUND: photo service answered after $((SECONDS - t0)) s of waiting"
     # T34: / shows that the certificate works; nothing else outside the API.
     if [[ $ROUND == 1 ]]; then
         $c "$base/" | grep -q 'The connection is safe' || { echo "FAIL: no ALPArchive page at / on 443" >&2; return 1; }
@@ -295,6 +303,13 @@ fam=\$(journalctl -b -u alpd -o cat 2>/dev/null | grep -i 'family account\|phone
 say "GAL gu=\$gu page=\$page css=\$css cssf=\$cssf me=\$me leak=\$leak anon=\$anon gate=\$gate del=\$del out=\$out locked=\$locked end fam=\$fam"
 AGENT
 agent_b64=$(base64 -w0 <<<"$agent")
+# Guest side of the start-time measurement (see the probe below).
+# shellcheck disable=SC2016  # runs in the guest
+timing='m() { systemctl show -p ActiveEnterTimestampMonotonic --value "$1"; }
+echo "TIMING unpack-unit=$(m alp-immich-images.service) archive=$(m alp-live-archive.service)" \
+    "photos=$(m alp-immich.service) load=$(tr "\n" " " </run/alp/immich/load-status 2>/dev/null)" \
+    "$(journalctl -b -o cat _UID=50000 2>/dev/null | grep "unpacked in" | tr "\n" " ")"'
+timing_b64=$(base64 -w0 <<<"$timing")
 
 status=0
 for round in 1 2; do
@@ -312,7 +327,12 @@ $(qa_http_probe CREATE POST /api/v1/live/archive/create "$origin" "{\"partuuid\"
 "
     fi
     probe+="-/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'
-$(qa_http_probe PAIR POST /api/v1/live/phone/pair "$origin" '{}')"
+"
+    # Measured, not judged (ADR 0015 addendum 2026-12-14): the unpack starts
+    # when the index opens, before the archive (round 1: SETUP before CREATE).
+    probe+="-/bin/bash -c 'echo $timing_b64 | base64 -d | bash'
+"
+    probe+="$(qa_http_probe PAIR POST /api/v1/live/phone/pair "$origin" '{}')"
     [[ $round == 1 ]] && probe+=$'\n'"-/usr/bin/systemd-run --unit=alp-pair-agent /bin/bash -c 'echo $agent_b64 | base64 -d | bash'"
     out=$(ROUND=$round PORT=$port PW=$pw ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=60 ALP_QEMU_ARGS="$args" \
         ALP_HOST_HOOK=hook "$here/run-vm.sh" "$image" 600) || status=$?

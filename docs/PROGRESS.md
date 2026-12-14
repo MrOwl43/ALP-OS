@@ -43,6 +43,15 @@ Open: wire the pure modules into the screens, Home banner and the encrypt-later 
 next step, token rewrite of `style.rs`, secret folder code, parity checklist, first-start VM test, security scan.
 Gate list: `docs/qa/release-gates-0.2.89.md`.
 
+## Photo service start speed (2026-12-14, branch M/photo-start-speed)
+
+Laptop 0.2.89: phones got 502 for ~19 min on first boot. Now (ADR 0015 addendum 2026-12-14): the image unpack
+starts when the index opens (`alp-immich-images.service`, before the archive exists), at full speed (no idle I/O
+class), with a real percentage on the setup phone step and the gallery page; the 10-minute "stuck" clock waits
+while it unpacks; Postgres/valkey are ready ~25 s sooner (startup health check); nginx answers 503 "starting"
+instead of 502. Checked: cargo tests/clippy, shellcheck 0.11.0, nginx -t + 503 answer in Debian trixie. NOT run:
+T-IMMICH-01 (prints TIMING lines now, fails on 502), T-IMMICH-03; laptop timings to measure (see the addendum).
+
 ## Remote access (T79, was T73 before the merge with the Files plan; 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)
 
 - Done: ADR 0033 (iroh tunnel inside the app; one name alparchive.local; tunnel door
