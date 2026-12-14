@@ -626,7 +626,7 @@ fn build(app: &adw::Application) {
         *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_zone()));
         // Back from the protect step: the place step, or the time zone.
         let (st, i) = (start.clone(), inst.clone());
-        *ui.setup.back.borrow_mut() = Some(Box::new(move |place| {
+        *ui.setup.back.borrow_mut() = Some(Rc::new(move |place| {
             if place {
                 i.open_setup();
             } else {
@@ -691,7 +691,7 @@ fn build(app: &adw::Application) {
         // Installed, first start: where the photos are kept, on the
         // install pages (`true`: before the password is sent).
         let i = inst.clone();
-        *ui.setup.show_disks.borrow_mut() = Some(Box::new(move |pre| i.open_first(pre)));
+        *ui.setup.show_disks.borrow_mut() = Some(Rc::new(move |pre| i.open_first(pre)));
         let s = ui.setup.clone();
         *ui.inst.on_first_pick.borrow_mut() =
             Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));

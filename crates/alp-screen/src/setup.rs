@@ -141,11 +141,11 @@ pub type StepHook = Box<dyn Fn(&Step)>;
 
 /// Back from the protect step: `true` when the place step is part of this
 /// setup (wired in main.rs).
-pub type BackHook = Box<dyn Fn(bool)>;
+pub type BackHook = Rc<dyn Fn(bool)>;
 
 /// Opens the install pages for the first start's photos disks: `true`
 /// before the password is sent (wired in main.rs).
-pub type DisksHook = Box<dyn Fn(bool)>;
+pub type DisksHook = Rc<dyn Fn(bool)>;
 
 /// A hook taken out of its cell before the call (no borrow held while it
 /// runs): a disk's name.
@@ -1849,7 +1849,8 @@ impl SetupUi {
         }
         self.forget_answers();
         self.kept_stick.set(false);
-        if let Some(f) = self.back.borrow().as_ref() {
+        let back = self.back.borrow().clone();
+        if let Some(f) = back {
             f(self.place.get());
         }
     }
@@ -2415,7 +2416,8 @@ impl SetupUi {
                     // Installed (ADR 0032): the photos disks on the
                     // install pages, before the password is sent.
                     None => {
-                        if let Some(f) = self.show_disks.borrow().as_ref() {
+                        let show = self.show_disks.borrow().clone();
+                        if let Some(f) = show {
                             f(true);
                         }
                     }
@@ -2448,7 +2450,8 @@ impl SetupUi {
     /// disks erased on the install pages, or the disk ALP-OS is installed
     /// on (erased by the install).
     fn whole_disk(&self) -> bool {
-        match self.chosen.borrow().as_ref() {
+        let chosen = self.chosen.borrow().clone();
+        match chosen.as_ref() {
             Some(Pick::Pool) => true,
             Some(Pick::Disks(d)) => {
                 d.choice.get("reopen").is_none()
@@ -2496,7 +2499,8 @@ impl SetupUi {
         let erased = text(t, "summary.erased", "Erased and prepared");
         let kept = text(t, "summary.kept", "Kept as it is");
         let mut erases = false;
-        let photos = match self.chosen.borrow().clone() {
+        let chosen = self.chosen.borrow().clone();
+        let photos = match chosen {
             Some(Pick::Folder(_, label)) => Some((label, Some((kept, "success")))),
             Some(Pick::Pool) => {
                 erases = true;

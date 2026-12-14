@@ -1245,9 +1245,10 @@ impl StartUi {
         self.driver_row.set_title(&glib::markup_escape_text(
             &t.fill("drivers.found", &[("name", name)]),
         ));
+        let driver_err = self.driver_err.borrow().clone();
         let sub = if state == "running" {
             job["message"].as_str().unwrap_or_default().to_string()
-        } else if let Some(e) = self.driver_err.borrow().clone() {
+        } else if let Some(e) = driver_err {
             e
         } else if state == "failed" {
             job["message"].as_str().unwrap_or_default().to_string()
