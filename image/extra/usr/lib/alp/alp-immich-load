@@ -8,14 +8,42 @@
 # minutes only on first start and after a system update changes an image.
 # The ID is the config digest, which names every layer: it pins the image.
 # Progress goes to /run/alp/immich/load-status (made for us by `alpctl
-# live immich prepare`; alpd shows it on the waiting screen, T21):
-# key=value lines state (checking|loading|done|failed), part, parts,
-# bytes_done, bytes_total. Best effort: never fails the load.
+# live immich prepare-store`; alpd shows it on the setup phone step and the
+# waiting screen, T21): key=value lines state (checking|loading|done|
+# failed), part, parts, bytes_done, bytes_total. bytes count the shipped
+# (compressed) blobs; while an image unpacks, the layers podman has
+# finished count as done, so the bar moves inside the big server image too
+# (ADR 0015 addendum 2026-12-14). Best effort: never fails the load.
 set -eu
 dir=/usr/lib/alp/immich-images
 status=/run/alp/immich/load-status
+work=$(mktemp -d)
 say() { { [ -w "$status" ] && printf '%s\n' "$@" >"$status"; } 2>/dev/null || true; }
-trap 'say state=failed' EXIT
+trap 'say state=failed; rm -rf "$work"' EXIT
+# The store's own list of finished layers (containers/storage: an entry
+# loses its "incomplete" flag and gets its digests when the layer is
+# written). Read only, for the progress.
+layers=$(podman info --format '{{.Store.GraphRoot}}' 2>/dev/null || true)/overlay-layers/layers.json
+# How many of image <folder>'s blob bytes are in the store already: blobs
+# named in the layer list by their own digest, or else the share of the
+# config's uncompressed layer digests (diff_ids) found there.
+in_store() { # <folder> <config hex>
+    [ -r "$layers" ] || { echo 0; return; }
+    b=0 n=0 k=0 j=0
+    for f in "$1"/*; do
+        h=${f##*/}
+        case $h in manifest.json | version | "$2") continue ;; esac
+        s=$(wc -c <"$f")
+        n=$((n + s))
+        if grep -q "sha256:$h" "$layers"; then b=$((b + s)); fi
+    done
+    for u in $(grep -o 'sha256:[0-9a-f]\{64\}' "$1/$2" 2>/dev/null || true); do
+        k=$((k + 1))
+        if grep -q "$u" "$layers"; then j=$((j + 1)); fi
+    done
+    if [ "$k" -gt 0 ] && [ $((n * j / k)) -gt "$b" ]; then b=$((n * j / k)); fi
+    echo "$b"
+}
 [ -f "$dir/list" ] || { echo "immich: no images in this system image" >&2; exit 1; }
 say state=checking
 parts=$(grep -c . "$dir/list" || true)
@@ -32,11 +60,23 @@ while read -r name ref _index _amd64 config; do
     fi
     say state=loading "part=$part" "parts=$parts" "bytes_done=$done_bytes" "bytes_total=${total:-0}"
     echo "immich: loading $ref (first start or update; this can take some minutes)"
-    got=$(podman pull -q "dir:$dir/$name" | tail -n 1)
+    start=$(date +%s)
+    podman pull -q "dir:$dir/$name" >"$work/out" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 3
+        say state=loading "part=$part" "parts=$parts" \
+            "bytes_done=$((done_bytes + $(in_store "$dir/$name" "$id")))" "bytes_total=${total:-0}"
+    done
+    wait "$pid"
+    got=$(tail -n 1 "$work/out")
     [ "$got" = "$id" ] || { echo "immich: FAIL: $name loaded as $got, want $id" >&2; exit 1; }
+    # Measured on every start that unpacks (laptop and CI, ADR 0015 addendum).
+    echo "immich: $name unpacked in $(($(date +%s) - start)) s (${size:-0} bytes shipped)"
     podman tag "$id" "$ref"
     done_bytes=$((done_bytes + ${size:-0}))
 done <"$dir/list"
 trap - EXIT
+rm -rf "$work"
 say state=done
 # Images of earlier system versions are not removed in the alpha.

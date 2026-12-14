@@ -794,7 +794,7 @@ fn out_bounded(secs: u32, cmd: &str, args: &[&str]) -> String {
 }
 
 /// ALPArchive's own units, in start order.
-const BOOT_UNITS: [&str; 13] = [
+const BOOT_UNITS: [&str; 14] = [
     "alp-live-protect.service",
     "alp-live-state.service",
     "alp-live-report.service",
@@ -803,6 +803,7 @@ const BOOT_UNITS: [&str; 13] = [
     "alp-live-screen.service",
     "alp-live-index.service",
     "alp-live-archive.service",
+    "alp-immich-images.service",
     "alp-immich.service",
     "user@50000.service",
     "nginx.service",
