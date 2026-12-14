@@ -21,6 +21,10 @@ NoNewPrivileges=true
 DropCapability=NET_RAW
 HealthCmd=valkey-cli ping
 HealthInterval=30s
+# As Postgres (immich-postgres.container): ready on the first answer, not
+# 30 s after the container started.
+HealthStartupCmd=valkey-cli ping
+HealthStartupInterval=2s
 Notify=healthy
 
 [Service]
