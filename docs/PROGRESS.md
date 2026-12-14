@@ -43,6 +43,24 @@ Open: wire the pure modules into the screens, Home banner and the encrypt-later 
 next step, token rewrite of `style.rs`, secret folder code, parity checklist, first-start VM test, security scan.
 Gate list: `docs/qa/release-gates-0.2.89.md`.
 
+## Remote access (T79, was T73 before the merge with the Files plan; 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)
+
+- Done: ADR 0033 (iroh tunnel inside the app; one name alparchive.local; tunnel door
+  127.0.0.1:8414, always strict; UDP 8415 home network only). `tunnel/` workspace (alp-tunnel,
+  test phone alp-tunnel-sim, deny.toml), pairing fields (tid/r, tunnel_id, signed tunnel block
+  from alp-live-tls), alpd `POST tunnel` + watcher, Settings > Phones switch, unit, user, nginx,
+  nftables, CI job `tunnel`. App side: Alparchive-mobile branch `remote-access` (Rust door +
+  Kotlin wiring + cargo-ndk build).
+- Checked: alp-screen builds (GTK container); tunnel tests (Mac); alp-live/alp-core tests 233 ok (x86_64 container);
+  check-live-tls and check-network (Debian container); T-REMOTE-01 14/14 (tests/ci, image
+  nginx + dev relay + alp-tunnel + test phones); app core-tests 48 ok (Gradle container);
+  end to end on a Mac (phone door -> local iroh-relay -> alp-tunnel, home address dead: 30 MB
+  byte for byte, revoke closes the open tunnel at once). Review round 1 fixed, round 2: merge
+  (notes in ADR 0033 "Review round 2").
+- Not yet: image build, VM test with the real firewall and unit (T-REMOTE-02), APK build
+  (manual Android CI) and a real phone (needs owner DECISION 11, relay host).
+- Base commits of 0.2.87 (eedf913, 980cd21: merges naming a claude branch) fail
+  check-commit-messages.sh; not from this branch.
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 
 - The photos' disk list (`archive/candidates`) answers before the password is saved (it was

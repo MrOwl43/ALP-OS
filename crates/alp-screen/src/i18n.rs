@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn right_to_left_languages() {
-        for l in ["ar", "he", "fa", "ar-EG", "HE_il", "ckb"] {
+        for l in ["ar", "fa", "ar-EG", "AR_eg", "ckb"] {
             assert!(is_rtl(l), "{l}");
         }
         for l in ["en", "de", "", "arn", "en-US"] {

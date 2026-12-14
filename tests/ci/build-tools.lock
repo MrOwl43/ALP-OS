@@ -13,6 +13,9 @@ erofs-utils=1.9.1-1
 just=1.45.0-1
 mkosi=26-3
 mtools=4.0.49-1
+# musl-gcc for the C parts of alp-tunnel's crypto library (ring), built
+# static like alpd (ADR 0007, ADR 0033); Launchpad, resolute amd64, 2026-12-01.
+musl-tools=1.2.5-3build1
 ovmf=2025.11-3ubuntu7.4
 python3-yaml=6.0.3-1build1
 # 1ubuntu3.4 is a phased update (CI installs phased updates, ci.yml); ovmf depends
@@ -38,7 +41,7 @@ systemd-ukify=259.9-0ubuntu0.1
 # The runner image ships systemd-sysv at the newest version; pinned so it
 # cannot conflict with the pinned systemd again (run 40853097606).
 systemd-sysv=259.9-0ubuntu0.1
-util-linux=2.41.3-3ubuntu2.2
+util-linux=2.41.3-3ubuntu2.4
 # T-FORMAT-01 makes its sample pictures and clips with these (0.2.7: the
 # format test set; ffmpeg for every codec, heif-enc for HEIC).
 ffmpeg=7:8.0.1-3ubuntu2

@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Remote access (ADR 0033): the tunnel program and its test phone. Its own
+# workspace and lockfile on purpose: iroh pulls about 320 crates, none of
+# which may reach alpd (root). `just tunnel-check` runs its tests and checks.
+[workspace]
+resolver = "3"
+members = ["alp-tunnel", "alp-tunnel-sim"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+# Each dependency needs a one-line justification (spec Section 2 rule 3).
+# The tunnel itself: QUIC between keys, hole punching, our own relay
+# (ADR 0033; trial step 1, docs/plans/remote-access.md). MIT OR Apache-2.0.
+# Only TLS (ring): no port mapping (no UPnP, NAT-PMP or PCP: spec overview), no metrics.
+iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
+# iroh's runtime; also the TCP side and the reload signal. MIT.
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "time", "sync", "fs"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[profile.release]
+# Small static binaries in the image; a panic ends the process and systemd
+# restarts it.
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -13,3 +13,20 @@ bootable USB image" / "The USB image boots into the kiosk session". Per ADR
 0006 the installer is the hybrid ISO and the USB image is ALP-OS Live. No
 work is blocked: streams follow ADR 0006. Please adjust those two sentences
 in the next spec edit.
+
+## 10. Licences for the tunnel's building blocks: answered 2026-12-01
+
+Owner: yes (Option A). Recorded in ADR 0033, "Owner decisions".
+
+## 11. Where the relay runs (remote access, DECISION 1 of the plan)
+
+Away from home, phones that cannot reach the home directly go through a
+relay. It sees two internet addresses and encrypted packets, never a photo
+or a key. Needed only for the real-phone test (trial step 2) and later the
+product; development uses a relay in Docker and in CI.
+
+- Option A (recommended): one small cloud server of ours with a public
+  address and a name (a few dollars a month), running the open source
+  `iroh-relay`, allowing only ids we approve.
+- Option B: run the trial relay at home behind a forwarded port (free, but
+  tests a path real families would not have).

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "alp-tunnel-sim"
+description = "Test only: a phone stand-in that offers a local port through the tunnel (T-REMOTE-01). Never in the image."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+iroh.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

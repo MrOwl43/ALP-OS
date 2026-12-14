@@ -65,6 +65,10 @@ pub struct Prefs {
     /// What the lock screen leaves out, from [`LOCK_ITEMS`]; alpd then does
     /// not send it to a locked console at all.
     pub lock_hide: Vec<&'static str>,
+    /// "Reach my archive away from home" (ADR 0033 §10), off by default.
+    /// Set only through `POST tunnel` (which starts or stops the service),
+    /// never through `POST prefs`; shown in `state.tunnel`.
+    pub remote_access: bool,
     /// The home screen's information notices the person closed, from
     /// [`HOME_NOTES`]. A problem's notice can never be hidden.
     pub home_hide: Vec<&'static str>,
@@ -81,6 +85,7 @@ impl Default for Prefs {
             time_zone: None,
             clock_local: false,
             lock_hide: Vec::new(),
+            remote_access: false,
             home_hide: Vec::new(),
         }
     }
@@ -203,6 +208,10 @@ impl Prefs {
                 .get("lock_hide")
                 .and_then(lock_hide_of)
                 .unwrap_or(d.lock_hide),
+            remote_access: v
+                .get("remote_access")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.remote_access),
             home_hide: v
                 .get("home_hide")
                 .and_then(|h| names_of(h, &HOME_NOTES))
@@ -232,6 +241,7 @@ impl Prefs {
                 "refresh_mhz": m.refresh_mhz, "screen": screen}),
             None => Value::Null,
         };
+        v["remote_access"] = self.remote_access.into();
         v
     }
 

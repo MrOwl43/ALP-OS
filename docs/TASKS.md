@@ -64,5 +64,7 @@ edit the Status column in that branch). Owner decisions:
 | T76 | "Archive only": files, folders, cameras or date ranges kept and searchable in Files but hidden from the gallery and phones; rules for future imports; undo any time (VERIFY the photo service's archived visibility) (owner, 2026-12-06) | `immich.rs`, API, `alp-screen` | open (later) |
 | T77 | Premium, future: personal device spaces: each person sees only their own devices in the gallery, optionally in a separate encrypted container with its own password and 15 words; project never holds a key; block 5 ADR and security review first (owner, 2026-12-06) | block 5, `alp-crypto`, `immich.rs` | open (future, premium) |
 | T78 | Premium, far future: full device backup including settings and app data, to restore a new device; research only (owner, 2026-12-06) | research | open (far future) |
+| T79 | Remote access (owner, 2026-12-01): reach the archive away from home through an iroh tunnel inside the ALPArchive app (ADR 0033, `docs/plans/remote-access.md`): `alp-tunnel` service, tunnel door, pairing fields, Settings switch; app side in Alparchive-mobile | `tunnel/`, `crates/alp-live` (pairing, prefs), `crates/alp-core`, `image/`, `alp-screen` | claimed by claude, branch claude/remote-access; goes to: official |
 
 Owner rule (2026-10-25): development focuses on advanced mode first; each task notes whether it goes to advanced mode or the official (default) product.
+

@@ -616,6 +616,14 @@ pub fn admin_key() -> Result<Zeroizing<String>, Fail> {
         "",
         Some(&json!({"email": ADMIN_EMAIL, "name": "ALPArchive", "password": password.as_str()})),
     )?;
+    if r.status == 400 {
+        // The owner exists but its password is gone: alpd's own sign-up
+        // whose answer was lost (a slow first start passed the 30 s
+        // timeout, trial 2026-12-09). The database is on this stick's
+        // index, so the owner is ours: give it a new password and go on.
+        crate::immich_restore::reset_admin_password(&password)?;
+        return key_as_admin(&password);
+    }
     if r.status != 201 {
         return Err(failed(
             "The photo service already has an owner that this stick does not know. Code for help: immich admin.",

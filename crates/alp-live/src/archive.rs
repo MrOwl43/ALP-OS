@@ -822,8 +822,10 @@ pub fn probe(p: &Part) -> Result<Probe, String> {
 fn only_leftovers<S: AsRef<str>>(names: &[S]) -> bool {
     names.iter().all(|n| {
         let n = n.as_ref();
-        matches!(n, "lost+found" | "System Volume Information" | "$RECYCLE.BIN" | DIR)
-            || n.starts_with(".Trash")
+        matches!(
+            n,
+            "lost+found" | "System Volume Information" | "$RECYCLE.BIN" | DIR
+        ) || n.starts_with(".Trash")
     })
 }
 
@@ -3672,7 +3674,11 @@ mod tests {
     fn an_erased_disk_holds_only_the_file_systems_own_folders() {
         assert!(only_leftovers::<&str>(&[]));
         assert!(only_leftovers(&["lost+found"]));
-        assert!(only_leftovers(&["System Volume Information", ".Trash-1000", DIR]));
+        assert!(only_leftovers(&[
+            "System Volume Information",
+            ".Trash-1000",
+            DIR
+        ]));
         assert!(!only_leftovers(&["lost+found", "DCIM"]));
         assert!(!only_leftovers(&["photo.jpg"]));
     }

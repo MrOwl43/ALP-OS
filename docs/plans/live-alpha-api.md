@@ -4,6 +4,35 @@
 Status: contract for UX and QA, 2026-10-19 (lead developer). Changes are
 listed here, newest first, before the code changes.
 
+- 2026-12-05 (ADR 0033 §16, same phone paired again; additive):
+  `pair/v1/request` takes an optional `phone_ref` (64 hex characters,
+  upper case accepted; anything else: `pair.phone_ref`). Approving such a
+  request removes listed phones with the same `phone_ref`, as
+  `pair/revoke` does. `state.pairing.pending[]` gains `again: true|false`
+  (a listed phone has this request's `phone_ref`). `state.pairing.devices[].added`
+  (RFC 3339, already sent) is now shown on the Phones page.
+- 2026-12-01 (T79, remote access, ADR 0033; additive, feature `tunnel`):
+  1. Pairing: the QR URI gains `tid=<home tunnel id>` and, when a relay is
+     set, `r=<relay URL>`. `pair/v1/request` takes an optional
+     `tunnel_id` (the phone's iroh endpoint id: 64 lower-case hex
+     characters, as iroh prints it; anything else: `pair.tunnel_id`). `state.pairing.devices[]`
+     gains `remote: true|false` (a tunnel id is registered).
+  2. Identity (`/.well-known/alparchive/identity` and `pair/v1/status`)
+     gains `tunnel: {id, relay, seq, sig}`; `sig` is K_id's Ed25519
+     signature (base64) over
+     `"alparchive-tunnel-v1\n<K_id>\n<id>\n<relay>\n<seq>\n"` (`relay` ""
+     when none). Phones refuse a lower `seq` than one they have seen.
+  3. `state.tunnel`: `{on, relay, status, phones}`; `status` is `off`,
+     `starting`, `online` or `relay_unreachable`; `phones` is the number of
+     phones connected now. Locked view: `{on, status}` only.
+  4. `POST tunnel {on, relay?, password?}` → `{tunnel}`; `password` (the
+     ALP password) is required whenever `on` is true (`password.wrong`,
+     `password.wait`; `tunnel.no_password` when no password was chosen). `relay` is an `https://` URL
+     or `""` for our default relay; errors `tunnel.relay` (not a valid
+     https URL), `tunnel.no_relay` (on, but no relay known),
+     `tunnel.not_ready` (index not open). Turning it on starts
+     `alp-tunnel.service`; off stops it.
+
 - 2026-11-14 (additive): feature `connection_check` says that `GET
   phone/connection` exists; the console shows its answer in plain lines
   under "My phone cannot connect". No change to the answer itself.

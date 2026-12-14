@@ -20,6 +20,7 @@ use crate::live_install;
 use crate::live_media;
 use crate::live_target;
 use crate::live_terminal;
+use crate::live_tunnel;
 
 const PREFIX: &str = "/api/v1/live/";
 /// Seconds an Immich answer is reused by `GET state` (it is polled often).
@@ -505,6 +506,9 @@ fn status_for(key: &str) -> u16 {
         "request.forbidden" => 403,
         "phone.reset_gone" => 410,
         "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
+        "tunnel.relay" => 422,
+        "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
+        "tunnel.failed" => 500,
         "terminal.failed" => 500,
         "index.missing" => 404,
         "index.failed" => 500,
@@ -1113,6 +1117,88 @@ impl Live {
         let c = lock(&self.console);
         let idle = self.idle_lock();
         c.token.is_some() && c.last.is_some_and(|t| t.elapsed() < idle)
+    }
+
+    /// `POST tunnel {on, relay?, password?}` (ADR 0033, feature `tunnel`): the
+    /// switch "Reach my archive away from home" and the family's own relay
+    /// (`""`: ours). Turning it on starts `alp-tunnel.service`; off stops it.
+    /// Every call with `on: true` needs the ALP password (review should-fix
+    /// 3): it opens the archive to the internet, as the Terminal opens a shell.
+    fn tunnel_set(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        if b["on"].as_bool() == Some(true) {
+            if self.require_index
+                && (index::lock_state() == "setup" || index::protection() == "none")
+            {
+                return Err(Fail::new(
+                    "tunnel.no_password",
+                    "Choose an ALPArchive password first to reach your archive away from home.",
+                ));
+            }
+            let pw = password_field(req)?;
+            self.check_password(&pw)?;
+        }
+        if self.require_index && !index::is_open() {
+            return Err(Fail::new(
+                "tunnel.not_ready",
+                "Unlock ALPArchive first; remote access keeps its key there.",
+            ));
+        }
+        let on = field(&b, "on")?
+            .as_bool()
+            .ok_or_else(|| Fail::new("request.invalid", "\"on\" must be true or false."))?;
+        if let Some(r) = b.get("relay").filter(|r| !r.is_null()) {
+            let r = r
+                .as_str()
+                .ok_or_else(|| Fail::new("tunnel.relay", "The relay address must be text."))?;
+            live_tunnel::set_relay(r.trim(), &live::addresses(&live::ports()))?;
+        }
+        if on && live_tunnel::relay().is_none() {
+            return Err(live_tunnel::no_relay());
+        }
+        let mut p = lock(&self.prefs);
+        let mut next = p.clone();
+        next.remote_access = on;
+        if self.require_index {
+            archive::state_ready().map_err(|e| {
+                Fail::new(
+                    "state.not_ready",
+                    format!("The setting was not saved: {e}."),
+                )
+            })?;
+        }
+        next.save_to(&self.prefs_file).map_err(|e| {
+            eprintln!("alpd: prefs not saved: {e}");
+            Fail::new("internal", "The setting was not saved. Please try again.")
+        })?;
+        *p = next;
+        drop(p);
+        if on {
+            // A new relay reaches a running tunnel through a restart.
+            live_tunnel::start()?;
+        } else {
+            live_tunnel::stop();
+        }
+        Ok(Response::json(
+            200,
+            &json!({"tunnel": live_tunnel::state_json(on, false)}),
+        ))
+    }
+
+    /// Background: remote access follows the switch and the index (on
+    /// only while both are), every 10 s.
+    pub fn watch_tunnel(self: &Arc<Self>) {
+        if !live_tunnel::available() {
+            return;
+        }
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                let on = lock(&me.prefs).remote_access;
+                live_tunnel::reconcile(on, index::is_open());
+            }
+        });
     }
 
     /// `POST terminal/start {password}` (docs/plans/live-terminal.md, T5):
@@ -2014,6 +2100,7 @@ impl Live {
                 Response::json(200, &json!({}))
             }),
             "terminal/start" if post && live_terminal::available() => self.terminal_start(req),
+            "tunnel" if post && live_tunnel::available() => self.tunnel_set(req),
             "terminal/stop" if post && live_terminal::available() => body(req).map(|_| {
                 live_terminal::stop();
                 Response::json(200, &json!({}))
@@ -2359,6 +2446,9 @@ impl Live {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             "terminal/start" | "terminal/stop" if live_terminal::available() => {
+                return Response::error(405, "request.method", "Not allowed here.");
+            }
+            "tunnel" if live_tunnel::available() => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             _ => return Response::error(404, "request.not_found", "Not found."),
@@ -2789,6 +2879,8 @@ impl Live {
             "window_seconds": p.window_left(),
             "pending": p.pending().iter().map(|r| json!({
                 "id": r.id, "name": r.name, "model": r.model, "os": r.os, "code": r.code,
+                // ADR 0033 §16: approving replaces this phone's old entry.
+                "again": open && r.paired_before(),
             })).collect::<Vec<_>>(),
             "devices": if open { pairing::devices().iter().map(pairing::Device::json).collect() } else { vec![] },
             "strict": open && pairing::strict(),
@@ -2796,6 +2888,7 @@ impl Live {
     }
 
     fn full_state(&self) -> Value {
+        let remote_access = lock(&self.prefs).remote_access;
         let ports = live::ports();
         let dev = wifi::device();
         let ssid = lock(&self.ssid).clone();
@@ -2868,6 +2961,7 @@ impl Live {
             "display": display::state_json(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
+            "tunnel": live_tunnel::state_json(remote_access, false),
             "index": self.space_json(index::MNT, index::is_open()),
             "archive": self.archive_state(),
             // Installed system (ADR 0028): "waiting" until the first start
@@ -4791,6 +4885,9 @@ fn features() -> Vec<&'static str> {
     if live_terminal::available() {
         f.push("terminal");
     }
+    if live_tunnel::available() {
+        f.push("tunnel");
+    }
     f
 }
 
@@ -5167,6 +5264,8 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
     v["phone"]["connected_now"] = json!([]);
     v["pairing"]["pending"] = json!([]);
     v["pairing"]["devices"] = json!([]);
+    // Remote access: whether it is on and its status, nothing else.
+    v["tunnel"] = json!({"on": v["tunnel"]["on"], "status": v["tunnel"]["status"]});
     if let Some(devs) = v["phone"]["devices"].as_array_mut() {
         for d in devs {
             for k in ["id", "app_version"] {
@@ -5701,7 +5800,13 @@ mod tests {
         // The three-word check is optional (UX strategy 0.2.89): skipping
         // it commits the waiting code, and only a waiting one.
         assert_eq!(
-            key(&call(&l, "POST", "recovery/commit", r#"{"skip_check": true}"#)).1,
+            key(&call(
+                &l,
+                "POST",
+                "recovery/commit",
+                r#"{"skip_check": true}"#
+            ))
+            .1,
             Some("recovery.no_pending")
         );
         assert_eq!(
@@ -5715,7 +5820,13 @@ mod tests {
             200
         );
         assert_eq!(
-            key(&call(&l, "POST", "recovery/commit", r#"{"skip_check": false}"#)).1,
+            key(&call(
+                &l,
+                "POST",
+                "recovery/commit",
+                r#"{"skip_check": false}"#
+            ))
+            .1,
             Some("request.json"),
             "no words and no skip"
         );
