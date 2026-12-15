@@ -2482,7 +2482,7 @@
       return Object.assign({}, d, { role, lock, locked: !!lock, offline: lock === "internal_live" });
     });
   }
-  const DISK_LOCK_HINT = { stick: "disks.lock.startover", backup: "disks.lock.startover", write_protected: "disks.lock.wp", open: "disks.lock.open" };
+  const DISK_LOCK_HINT = { stick: "disks.lock.startover", backup: "disks.lock.backup", archive_locked: "disks.lock.archive_locked", archive_closed: "disks.lock.archive_closed", write_protected: "disks.lock.wp", open: "disks.lock.open" };
   const diskTitle = (d) => d.model && d.model !== d.name ? d.model : d.name || d.id;
   // Partition bar: width by size, colour by role (Archive, ALPArchive stick, Other, Free).
   function partBar(d) {

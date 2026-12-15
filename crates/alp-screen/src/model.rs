@@ -1035,6 +1035,9 @@ pub mod home {
         /// What the owner hid from the lock screen (`console.hidden`:
         /// phones, network, space, backup).
         pub hidden: Vec<String>,
+        /// The archive waits for the ALP-OS Password (`archive.state`
+        /// `locked`, an encrypted archive after a restart; ADR 0038).
+        pub archive_locked: bool,
     }
 
     impl Tiles {
@@ -1070,6 +1073,7 @@ pub mod home {
             let place = &ar["place"];
             Tiles {
                 open_files: !super::setup::locked_files(w),
+                archive_locked: state == "locked",
                 show: !matches!(state, "none" | "failed" | "creating" | "missing"),
                 photos: ph["photos"].as_u64().unwrap_or(0),
                 free_bytes: ar["free_bytes"].as_u64().unwrap_or(0),
@@ -1451,6 +1455,7 @@ pub mod bar {
                 }
                 "open" => Some(("tray.disk.ok", Tone::Ok)),
                 "missing" => Some(("tray.disk.missing", Tone::Bad)),
+                "locked" => Some(("tray.disk.locked", Tone::Warn)),
                 "creating" => Some(("tray.disk.creating", Tone::Warn)),
                 "none" | "failed" => Some(("tray.disk.none", Tone::Warn)),
                 _ => None,
@@ -1653,7 +1658,12 @@ mod tests {
         assert_eq!(off.net, bar::Net::Waiting);
         assert_eq!(off.ip, None);
         assert_eq!(off.battery, None);
-        assert_eq!(off.disk, None);
+        // Owner report 0.2.89: a locked archive says what opens it, not
+        // nothing.
+        assert_eq!(off.disk, Some(("tray.disk.locked", bar::Tone::Warn)));
+        let t = home::Tiles::from_state(&json!({"archive": {"state": "locked"}}));
+        assert!(t.archive_locked);
+        assert!(!home::Tiles::from_state(&json!({"archive": {"state": "open"}})).archive_locked);
         let cable = bar::Bar::from_state(&json!({
             "network": {"online": true, "address": "10.1.1.1", "ports": [
                 {"kind": "wired", "state": "connected"},

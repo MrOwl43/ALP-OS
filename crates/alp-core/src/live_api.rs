@@ -605,6 +605,9 @@ fn archive_set_up() -> bool {
     archive::record().is_some() || pool::record().is_some()
 }
 
+/// The unit that opens Live's archive (and the installed system's pool).
+const ARCHIVE_UNIT: &str = "alp-live-archive.service";
+
 fn systemctl(args: &[&str]) {
     let _ = Command::new("systemctl").args(args).status();
 }
@@ -1803,6 +1806,64 @@ impl Live {
                 std::thread::sleep(Duration::from_secs(5));
                 immich_restore::tick();
                 immich_restore::backup_tick();
+            }
+        });
+    }
+
+    /// Background (owner report 0.2.89: the archive's disk looked locked
+    /// after a restart): the archive opens once at start (`auto_unlock`, or
+    /// `unlock` after the password). A USB disk that shows up later (slow to
+    /// spin up, or plugged in afterwards) was never opened. Every 5 s, when
+    /// that start failed and the archive's disk is here now, start the
+    /// archive unit again, once per plug-in (`archive::retry_open`); the
+    /// photo service follows as at start.
+    pub fn watch_archive_disk(self: &Arc<Self>) {
+        if !self.require_index {
+            return;
+        }
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            let mut tried: Option<String> = None;
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                // The cheap facts first: systemd and the disk list are asked
+                // only while the archive is set up, unlocked and closed.
+                let (index_open, set_up, open) = (
+                    index::is_open(),
+                    archive::record().is_some(),
+                    archive::is_open(),
+                );
+                let busy = Job::running(&lock(&me.archive_job));
+                if !index_open || !set_up || open || busy {
+                    continue;
+                }
+                let unit_failed = Command::new("systemctl")
+                    .args(["is-failed", "--quiet", ARCHIVE_UNIT])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                let now = if unit_failed {
+                    archive::archive_disk_key()
+                } else {
+                    None
+                };
+                let f = archive::OpenRetry {
+                    index_open,
+                    set_up,
+                    open,
+                    busy,
+                    unit_failed,
+                    disk_now: now.as_deref(),
+                    tried: tried.as_deref(),
+                };
+                if archive::retry_open(f) {
+                    eprintln!(
+                        "alpd: the archive's disk is here now ({}); opening the archive again",
+                        now.as_deref().unwrap_or_default()
+                    );
+                    systemctl(&["start", "--no-block", ARCHIVE_UNIT]);
+                    systemctl(&["start", "--no-block", immich::UNIT]);
+                    tried = now;
+                }
             }
         });
     }

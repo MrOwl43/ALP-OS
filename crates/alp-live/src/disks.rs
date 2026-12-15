@@ -232,11 +232,42 @@ pub fn archive_disk_health() -> Option<&'static str> {
     .health
 }
 
-/// Why a disk cannot be changed now, most important first: the stick, an
-/// internal disk (Live), the archive's disk, write-protected, open.
+/// Whether a disk holds this stick's archive, and how that archive is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveOn {
+    /// Not the archive's disk.
+    No,
+    /// The archive's disk, and the archive is open (in use).
+    Open,
+    /// The archive's disk; the archive waits for the ALP-OS Password (the
+    /// index on the stick is locked, ADR 0038).
+    Locked,
+    /// The archive's disk; the archive is not open for another reason
+    /// (the disk came late, a repair failed, ...).
+    Closed,
+}
+
+impl ArchiveOn {
+    /// From the facts `list_json` reads: the disk holds the archive's
+    /// partition, the archive is open, the index is open.
+    pub fn of(holds_archive: bool, archive_open: bool, index_open: bool) -> Self {
+        match (holds_archive, archive_open, index_open) {
+            (false, _, _) => ArchiveOn::No,
+            (true, true, _) => ArchiveOn::Open,
+            (true, false, false) => ArchiveOn::Locked,
+            (true, false, true) => ArchiveOn::Closed,
+        }
+    }
+}
+
+/// Why a disk cannot be changed now, most important first: the stick, the
+/// open archive's disk, write-protected, the archive's disk while the
+/// archive waits for the password or is closed, open (mounted). Each value
+/// has its own words and next step on the screen (owner report 0.2.89: a
+/// disk only said "locked", without why or what to do).
 pub fn lock_reason(
     class: Class,
-    backup: bool,
+    archive: ArchiveOn,
     write_protected: bool,
     open: bool,
 ) -> Option<&'static str> {
@@ -245,8 +276,12 @@ pub fn lock_reason(
         // Owner 2026-12-12: a computer's own disk is no longer "offline":
         // it is locked only for the same reasons as a USB disk (formatting
         // it warns about Windows or macOS on it first).
-        _ if backup => Some("backup"),
+        _ if archive == ArchiveOn::Open => Some("backup"),
+        // A closed archive on a write-protected disk: the switch is what
+        // keeps it closed, so that is what the person needs to know.
         _ if write_protected => Some("write_protected"),
+        _ if archive == ArchiveOn::Locked => Some("archive_locked"),
+        _ if archive == ArchiveOn::Closed => Some("archive_closed"),
         _ if open => Some("open"),
         _ => None,
     }
@@ -284,6 +319,7 @@ pub fn list_json() -> Value {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
     let parts = archive::partitions();
     let backup_part = archive::record().map(|r| r.partuuid);
+    let (archive_open, index_open) = (archive::is_open(), crate::index::is_open());
     let disks: Vec<Value> = classes_in(&r)
         .into_iter()
         .map(|(d, class)| {
@@ -300,7 +336,8 @@ pub fn list_json() -> Value {
                 (_, true) => "backup",
                 _ => "other",
             };
-            let lock = lock_reason(class, backup, write_protected, open);
+            let archive = ArchiveOn::of(backup, archive_open, index_open);
+            let lock = lock_reason(class, archive, write_protected, open);
             let s = smart(name, &key, d.transport == DiskTransport::Usb);
             let level = health_level(s.health, backup);
             json!({
@@ -666,28 +703,65 @@ mod tests {
 
     #[test]
     fn locks_in_order() {
+        use ArchiveOn::*;
+        assert_eq!(lock_reason(Class::Stick, No, false, false), Some("stick"));
+        assert_eq!(lock_reason(Class::Internal, No, false, false), None);
         assert_eq!(
-            lock_reason(Class::Stick, false, false, false),
-            Some("stick")
-        );
-        assert_eq!(lock_reason(Class::Internal, false, false, false), None);
-        assert_eq!(
-            lock_reason(Class::Internal, true, true, true),
+            lock_reason(Class::Internal, Open, true, true),
             Some("backup")
         );
         assert_eq!(
-            lock_reason(Class::External, true, true, true),
+            lock_reason(Class::External, Open, true, true),
             Some("backup")
         );
         assert_eq!(
-            lock_reason(Class::External, false, true, true),
+            lock_reason(Class::External, No, true, true),
+            Some("write_protected")
+        );
+        assert_eq!(lock_reason(Class::External, No, false, true), Some("open"));
+        assert_eq!(lock_reason(Class::External, No, false, false), None);
+    }
+
+    /// Owner report 0.2.89: after a restart the archive's disk said only
+    /// "locked". Each state of its archive now has its own reason.
+    #[test]
+    fn the_archive_disk_says_why_it_is_locked() {
+        use ArchiveOn::*;
+        assert_eq!(ArchiveOn::of(false, true, true), No);
+        assert_eq!(ArchiveOn::of(true, true, true), Open);
+        assert_eq!(ArchiveOn::of(true, false, false), Locked);
+        assert_eq!(ArchiveOn::of(true, false, true), Closed);
+        let ext = Class::External;
+        // Encrypted, before the password: "type your ALP-OS Password".
+        assert_eq!(
+            lock_reason(ext, Locked, false, false),
+            Some("archive_locked")
+        );
+        // Not open although the index is: the disk came late or failed.
+        assert_eq!(
+            lock_reason(ext, Closed, false, false),
+            Some("archive_closed")
+        );
+        assert_eq!(
+            lock_reason(ext, Closed, false, true),
+            Some("archive_closed")
+        );
+        // A write-protect switch is what keeps a closed archive closed.
+        assert_eq!(
+            lock_reason(ext, Locked, true, false),
             Some("write_protected")
         );
         assert_eq!(
-            lock_reason(Class::External, false, false, true),
-            Some("open")
+            lock_reason(ext, Closed, true, false),
+            Some("write_protected")
         );
-        assert_eq!(lock_reason(Class::External, false, false, false), None);
+        // In use: only Start over erases it.
+        assert_eq!(lock_reason(ext, Open, false, true), Some("backup"));
+        // The stick stays the stick.
+        assert_eq!(
+            lock_reason(Class::Stick, Locked, false, false),
+            Some("stick")
+        );
     }
 
     #[test]
@@ -819,25 +893,28 @@ mod tests {
 
     #[test]
     fn lock_reason_full_table() {
+        use ArchiveOn::*;
         let classes = [Class::Stick, Class::External, Class::Internal];
         for &class in &classes {
-            for i in 0..8 {
-                let backup = i & 1 != 0;
-                let write_protected = i & 2 != 0;
-                let open = i & 4 != 0;
-                let expected = match class {
-                    Class::Stick => Some("stick"),
-                    _ if backup => Some("backup"),
-                    _ if write_protected => Some("write_protected"),
-                    _ if open => Some("open"),
-                    _ => None,
-                };
-                let actual = lock_reason(class, backup, write_protected, open);
-                assert_eq!(
-                    actual, expected,
-                    "class={:?}, backup={}, write_protected={}, open={}",
-                    class, backup, write_protected, open
-                );
+            for archive in [No, Open, Locked, Closed] {
+                for i in 0..4 {
+                    let write_protected = i & 1 != 0;
+                    let open = i & 2 != 0;
+                    let expected = match class {
+                        Class::Stick => Some("stick"),
+                        _ if archive == Open => Some("backup"),
+                        _ if write_protected => Some("write_protected"),
+                        _ if archive == Locked => Some("archive_locked"),
+                        _ if archive == Closed => Some("archive_closed"),
+                        _ if open => Some("open"),
+                        _ => None,
+                    };
+                    let actual = lock_reason(class, archive, write_protected, open);
+                    assert_eq!(
+                        actual, expected,
+                        "class={class:?}, archive={archive:?}, write_protected={write_protected}, open={open}"
+                    );
+                }
             }
         }
     }
