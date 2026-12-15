@@ -53,8 +53,8 @@
   // The photo service starting, with the plain sentences alpd gives (immich.detail, 2026-10-26).
   let immStart = 0;
   const startImmich = () => { immStart = Date.now(); Object.assign(W.immich, { state: "starting", console_url: null, restore_ask: p.get("restore") === "ask" && FEATURES.includes("restore_ask") }); };
-  const IMM_DETAIL = ["Unpacking the photo service for the first time (about 2.5 GB): part 1 of 3, 0.4 GB of 2.5 GB…", "Unpacking the photo service for the first time (about 2.5 GB): part 2 of 3, 1.1 GB of 2.5 GB…",
-    "Unpacking the photo service for the first time (about 2.5 GB): part 3 of 3, 2.1 GB of 2.5 GB…", "Starting the photo service…", "Still starting: the first start sets up the photo database. This can take a few minutes more."];
+  const IMM_DETAIL = ["Unpacking the photo service: 16% done (once after setup or an update)…", "Unpacking the photo service: 44% done (once after setup or an update)…",
+    "Unpacking the photo service: 84% done (once after setup or an update)…", "Starting the photo service…", "Still starting: the first start sets up the photo database. This can take a few minutes more."];
   let offStart = 0;   // power/off: the job's steps, then alpd stops answering
   let needPw = false;
   let jobStart = 0, pairStart = 0, pw = null, prepStart = 0, prepared = false;   // pw: the password chosen in setup (null = accept anything but "wrong")

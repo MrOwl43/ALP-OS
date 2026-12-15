@@ -609,6 +609,14 @@ fn systemctl(args: &[&str]) {
     let _ = Command::new("systemctl").args(args).status();
 }
 
+/// The index is open: unpack the photo service's images now, while setup
+/// still asks for the backup disk (or the archive opens on a later boot).
+/// Only the unpack; the photo service waits for the archive (ADR 0015
+/// addendum 2026-12-14).
+fn start_unpack() {
+    systemctl(&["start", "--no-block", immich::IMAGES_UNIT]);
+}
+
 /// Seconds the photo service may take to stop at shutdown (its database
 /// gets a clean stop in a few seconds; a slow USB disk needs more).
 const IMMICH_STOP_SECS: u64 = 35;
@@ -846,6 +854,11 @@ impl Live {
                         }
                     );
                     systemctl(&["start", "alp-live-index.service"]);
+                    // Encrypting goes on after the password (unlock); the
+                    // stick must not be busy with the unpack then.
+                    if index::encrypt_step().is_none() {
+                        start_unpack();
+                    }
                     if archive_set_up() {
                         systemctl(&["start", "--no-block", "alp-live-archive.service"]);
                         systemctl(&["start", "--no-block", immich::UNIT]);
@@ -1545,6 +1558,10 @@ impl Live {
                 let failed = |e: String| job::End::failed(archive::CODE_ENCRYPT, "encrypting", e);
                 index::set_encrypt_step(Some("index")).map_err(failed)?;
                 systemctl(&["stop", immich::UNIT]);
+                // The unpack holds the index (its home bind) and must not
+                // write while the stick is encrypted; Immich's start below
+                // brings it back (alp-immich.service wants it).
+                systemctl(&["stop", immich::IMAGES_UNIT]);
                 systemctl(&["stop", "nginx.service"]);
                 say(&job::Update::step("encrypting", "Locking the stick with your password…", 10));
                 index::encrypt_in_place(&pw, &mut |m| say(&job::Update::step("encrypting", m, 15)))
@@ -1989,6 +2006,7 @@ impl Live {
                 eprintln!("alpd: {s}")
             })?;
             systemctl(&["start", "alp-live-index.service"]);
+            start_unpack();
             match &pw {
                 Some(p) => {
                     self.main_password_typed(p);
@@ -2008,6 +2026,7 @@ impl Live {
         index::check_password(&pw)?;
         index::setup(&pw, &mut |s| eprintln!("alpd: {s}"))?;
         systemctl(&["start", "alp-live-index.service"]);
+        start_unpack();
         self.main_password_typed(&pw);
         if let Err(e) = admin::set_password(&pw) {
             eprintln!("alpd: maintenance login not set: {e}");
@@ -2037,11 +2056,14 @@ impl Live {
                     // Encrypt later was cut off (ADR 0018): it goes on now,
                     // Immich only at its end.
                     self.start_encrypt(zeroize::Zeroizing::new(pw.to_string()));
-                } else if archive_set_up() {
-                    // Opens the archive with the key from the index; Immich
-                    // follows (the archive unit wants it; T14).
-                    systemctl(&["start", "--no-block", "alp-live-archive.service"]);
-                    systemctl(&["start", "--no-block", immich::UNIT]);
+                } else {
+                    start_unpack();
+                    if archive_set_up() {
+                        // Opens the archive with the key from the index;
+                        // Immich follows (the archive unit wants it; T14).
+                        systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+                        systemctl(&["start", "--no-block", immich::UNIT]);
+                    }
                 }
                 self.main_password_typed(&pw);
                 // Forget any TPM slot an earlier version sealed (a few seconds).
@@ -3068,6 +3090,13 @@ impl Live {
         };
         let st = immich::state();
         if st == immich::State::Starting {
+            // An unpack that is moving is not a stuck start: the 10-minute
+            // clock (and the restart kick) begin when it ended. Restarting
+            // the gallery in the middle threw the unpack away (ADR 0015
+            // addendum 2026-12-14).
+            if immich::load_now().is_some_and(|l| immich::load_busy(&l)) {
+                c.starting_since = Some(Instant::now());
+            }
             let since = *c.starting_since.get_or_insert_with(Instant::now);
             // Nobody started it (e.g. alpd restarted): start it, at
             // most once a minute, never while paused for space.

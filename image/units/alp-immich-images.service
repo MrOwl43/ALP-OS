@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Unpacks Immich's images as soon as the index is open (ADR 0015,
+# addendum 2026-12-14): the image store lives in the index, not on the
+# archive, so the unpack (about 2.5 GB, minutes) runs while setup still
+# asks for the backup disk, and on later boots while the archive opens.
+# Only the unpack: the photo service itself (alp-immich.service) still
+# waits for the archive (PROGRESS 2026-12-05: no photo service before the
+# archive is open). alpd starts this unit right after it opened the index
+# (and alp-immich.service wants it); it stops before the index closes.
+# Prepare binds the index's immich folder at the user's home and makes the
+# progress file; the user's manager then runs immich-images.service, which
+# alp-immich.service's pod units wait for (After=).
+[Unit]
+Description=ALP-OS Live: unpack the photo service's images
+After=alp-live-index.service
+PartOf=alp-live-index.service
+ConditionPathIsMountPoint=/var/lib/alp-index
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/alpctl live immich prepare-store
+# Lingering keeps the manager up without a session (alp-immich.service
+# explains why); the drop-in user@50000.service.d holds a manager back
+# until the index is open.
+ExecStart=/usr/bin/loginctl enable-linger immich
+ExecStart=/usr/bin/systemctl start user@50000.service
+# Asked for by name: a manager that came up before the bind above skipped
+# it on its condition. --no-block: the unpack runs on in the manager.
+ExecStart=-/usr/sbin/runuser -u immich -- /usr/bin/env XDG_RUNTIME_DIR=/run/user/50000 /usr/bin/systemctl --user --no-block start immich-images.service
+# alp-immich.service (After= this unit) has stopped the pod by now.
+ExecStop=-/usr/bin/loginctl disable-linger immich
+ExecStop=/usr/bin/systemctl stop user@50000.service
+ExecStopPost=/usr/bin/alpctl live immich cleanup-store
+TimeoutStartSec=180
+TimeoutStopSec=90

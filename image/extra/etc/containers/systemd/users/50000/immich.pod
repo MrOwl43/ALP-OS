@@ -6,6 +6,13 @@
 # only while the index and the archive are open.
 [Unit]
 Description=Immich pod (ALPArchive photo service)
+# Creating the pod writes to the image store (its pause image). Never while
+# the images unpack: a second podman that opens the store removes the
+# pull's half-written ("incomplete") layer, and the pull fails with "layer
+# not known" (CI run 49393969576, T-IMMICH-03, once the unpack started
+# early; ADR 0015 addendum 2026-12-14).
+Requires=immich-images.service
+After=immich-images.service
 # Never write to the RAM-backed /var: only with the index (home) and the
 # archive (originals) bound by `alpctl live immich prepare`.
 ConditionPathIsMountPoint=/var/lib/immich
