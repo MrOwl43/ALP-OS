@@ -517,6 +517,7 @@ fn status_for(key: &str) -> u16 {
         "index.missing" => 404,
         "index.failed" => 500,
         "internal" | "immich.failed" | "reset.failed" => 500,
+        "reset.installed" | "reset.pool" | "reset.running" => 409,
         _ => 400,
     }
 }
@@ -2211,6 +2212,11 @@ impl Live {
             "wifi/connect" if post => self.wifi_connect(req),
             "drivers/install" if post => self.driver(req, true),
             "drivers/remove" if post => self.driver(req, false),
+            // A reset erasing the stick, or the restart after it: a new
+            // setup or install would race the erase or be cut by the
+            // restart (review S1).
+            "password/setup" | "install/start" if post && self.resetting() => Err(reset_running()),
+            p if post && INSTALL_TARGET.contains(&p) && self.resetting() => Err(reset_running()),
             "password/setup" if post => self.password_setup(req),
             "unlock" if post => self.unlock(req),
             // The Where page asks for this list right after the password
@@ -2427,25 +2433,10 @@ impl Live {
                 .and_then(|()| body(req))
                 .and_then(|_| self.chain.leave())
                 .map(|()| Response::json(200, &json!({}))),
-            "power/off" if post && index::encrypting() => Err(Fail::new(
-                "encrypt.running",
-                "ALPArchive is being encrypted. Turn off the system when it is done, or the next start goes on with it.",
-            )),
-            // A version half written is only thrown away, but the person
-            // would have to download it again.
-            "power/off"
-                if post
-                    && lock(&self.update)
-                        .job
-                        .as_ref()
-                        .is_some_and(|j| j.id == "update.apply" && j.state == "running") =>
-            {
-                Err(Fail::new(
-                    "update.running",
-                    "A new version is being written. Turn off the system when it is done.",
-                ))
-            }
-            "power/off" if post => self.power_off(req),
+            "power/off" if post => match self.power_refusal() {
+                Some(f) => Err(f),
+                None => self.power_off(req),
+            },
             "state"
             | "password/setup"
             | "unlock"
@@ -3078,8 +3069,12 @@ impl Live {
         };
         if Job::running(&job) {
             // Preparing a disk holds the shared job slot; no archive yet.
-            let prep = job.as_ref().is_some_and(|j| j.id == "disk.prepare");
-            return none_json(if prep { "none" } else { "creating" }, None);
+            // Nor while "Delete everything" runs (it deletes the archive
+            // first, then erases the stick and waits for its restart).
+            let none = job
+                .as_ref()
+                .is_some_and(|j| j.id == "disk.prepare" || j.id == "reset");
+            return none_json(if none { "none" } else { "creating" }, None);
         }
         if !index::is_open() {
             return none_json(if archive_set_up() { "locked" } else { "none" }, None);
@@ -4053,12 +4048,9 @@ impl Live {
                 }
                 Err(job::End::Failed { code, message, .. }) => {
                     let f = if j.id == "reset" {
-                        Fail::new(
-                            "reset.failed",
-                            format!(
-                                "ALPArchive could not delete everything: {message}. Please try again."
-                            ),
-                        )
+                        // Already a whole sentence that says what to do
+                        // (`reset_outcome`): "try again" only where it can work.
+                        Fail::new("reset.failed", message.clone())
                     } else if j.id == "archive.reopen" && message == archive::RECOVERY_WRONG {
                         Fail::new(
                             "recovery.wrong",
@@ -4116,6 +4108,7 @@ impl Live {
     /// everything. Needs the password again; answers a single-use token
     /// that `POST reset` takes within the confirm limit. Wipes nothing.
     fn reset_confirm(&self, req: &Request) -> Result<Response, Fail> {
+        reset_allowed(self.on_stick(), pool::record().is_some())?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
         let token = lock(&self.confirms)
@@ -4135,6 +4128,7 @@ impl Live {
     /// The console is signed out at once; `lock.state` is `setup` when the
     /// job is `done`, and the job's message says what happened on the disk.
     fn reset(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        reset_allowed(self.on_stick(), pool::record().is_some())?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
         if self.require_reset_confirm {
@@ -4174,13 +4168,42 @@ impl Live {
                     .map_err(|f| job::End::failed(archive::CODE_RESET, "erasing", f.message))?;
                 Ok(())
             });
+            let restart = restart_after_reset(&res, me.require_index);
             if res.is_ok() {
                 eprintln!("alpd: reset done: {what}");
                 *lock(&me.recovery) = None;
                 *lock(&me.paused) = false;
                 lock(&me.immich).at = None;
+                // The file is gone; what is in memory must not write the
+                // old preferences back before the restart.
+                *lock(&me.prefs) = prefs::Prefs::default();
+                let mut message = format!("Done: {what}.");
+                if restart {
+                    // Still `running` meanwhile, so the screen and the web
+                    // console stay on the reset page with what happened on
+                    // the backup disk, and nothing new starts (`resetting`).
+                    if let Some(j) = lock(&me.archive_job).as_mut() {
+                        j.step = "restarting".into();
+                        j.percent = Some(100);
+                        j.message = format!("{message} The computer restarts in a few seconds.");
+                        j.moved = Instant::now();
+                    }
+                    std::thread::sleep(RESET_RESTART_PAUSE);
+                    match me.power_refusal() {
+                        None => {
+                            eprintln!("alpd: restarting after the reset");
+                            message.push_str(" The computer restarts now.");
+                            me.start_power(true);
+                        }
+                        Some(f) => {
+                            eprintln!("alpd: no restart after the reset: {}", f.message);
+                            message =
+                                format!("{message} The computer was not restarted: {}", f.message);
+                        }
+                    }
+                }
                 if let Some(j) = lock(&me.archive_job).as_mut() {
-                    j.message = format!("Done: {what}.");
+                    j.message = message;
                 }
             }
             me.finish(&res);
@@ -4485,9 +4508,18 @@ impl Live {
     fn power_off(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let restart = b.get("restart").and_then(Value::as_bool).unwrap_or(false);
+        Ok(Response::json(
+            202,
+            &json!({"job": self.start_power(restart)}),
+        ))
+    }
+
+    /// Start the power job (`power.restart` or `power.off`) unless one runs
+    /// already; answers the running job. Also used after a reset.
+    fn start_power(self: &Arc<Self>, restart: bool) -> Value {
         let mut pj = lock(&self.power_job);
         if let Some(j) = pj.as_ref() {
-            return Ok(Response::json(202, &json!({"job": j.json()})));
+            return j.json();
         }
         let id = if restart {
             "power.restart"
@@ -4503,7 +4535,47 @@ impl Live {
         }
         let me = Arc::clone(self);
         std::thread::spawn(move || me.shut_down(restart));
-        Ok(Response::json(202, &json!({"job": answer})))
+        answer
+    }
+
+    /// Does ALP-OS run from the USB stick? From the hardware check, or
+    /// asked now while that has not answered yet (`None`: not known).
+    fn on_stick(&self) -> Option<bool> {
+        let known = lock(&self.hardware)["on_stick"].as_bool();
+        known.or_else(|| hardware_json()["on_stick"].as_bool())
+    }
+
+    /// Why the computer must not restart or turn off now, if so: asked
+    /// for `POST power/off` and for the restart after a reset.
+    fn power_refusal(&self) -> Option<Fail> {
+        if index::encrypting() {
+            return Some(Fail::new(
+                "encrypt.running",
+                "ALPArchive is being encrypted. Turn off the system when it is done, or the next start goes on with it.",
+            ));
+        }
+        // A version half written is only thrown away, but the person
+        // would have to download it again.
+        if lock(&self.update)
+            .job
+            .as_ref()
+            .is_some_and(|j| j.id == "update.apply" && j.state == "running")
+        {
+            return Some(Fail::new(
+                "update.running",
+                "A new version is being written. Turn off the system when it is done.",
+            ));
+        }
+        None
+    }
+
+    /// A reset still runs (it erases the stick, or waits for its restart),
+    /// or the computer is restarting or turning off.
+    fn resetting(&self) -> bool {
+        lock(&self.power_job).is_some() || {
+            let g = lock(&self.archive_job);
+            Job::running(&g) && g.as_ref().is_some_and(|j| j.id == "reset")
+        }
     }
 
     fn power_step(&self, step: &str, message: &str, percent: u8) {
@@ -4924,13 +4996,95 @@ fn reset_everything(say: job::Progress) -> Result<String, Fail> {
         u.done_bytes = Some(done);
         u.total_bytes = Some(total);
         say(&u);
-    })
-    .map_err(failed)?;
-    archive::clear_setup_done();
-    prefs::clear();
-    // The method actually used goes into the result (review W3).
-    Ok(format!("{what}; the stick: {how}"))
+    });
+    // Once the index is forgotten (its config is gone), the rest of the old
+    // setup goes too, also when erasing it stopped part-way (the next setup
+    // finishes that): a start that asks for a password nobody has, or that
+    // skips setup, must never follow (owner's 0.2.89 report).
+    let forgotten = index::configured().is_none();
+    let forget = forgotten.then(archive::forget_first_setup);
+    reset_outcome(&what, how, forgotten, forget)
 }
+
+/// The end of a reset, after the archive part. Pure. `index`: what the
+/// stick's reset said; `forgotten`: no config names an index any more;
+/// `forget`: removing the old setup's other files (tried only then).
+///
+/// - Config still there: nothing was erased on the stick and its password
+///   still works, so a failure can be tried again.
+/// - Config gone: the stick is at first setup whatever happens now (the
+///   password cannot be checked any more, so "try again" is impossible).
+///   An erase that stopped part-way is finished by the next setup: done,
+///   said in the result, and the computer restarts. Only files of the old
+///   setup that cannot be removed fail the job (review S3).
+/// - The method actually used goes into the result (review W3).
+fn reset_outcome(
+    what: &str,
+    index: Result<String, String>,
+    forgotten: bool,
+    forget: Option<Result<(), String>>,
+) -> Result<String, Fail> {
+    let failed = |m: String| Fail::new("reset.failed", m);
+    match (index, forgotten, forget) {
+        (_, true, Some(Err(f))) => Err(failed(format!(
+            "ALPArchive could not delete everything: {f}. Restart the computer to set it up again; if this message comes back, write ALP-OS to the stick again."
+        ))),
+        (Ok(how), _, _) => Ok(format!("{what}; the stick: {how}")),
+        (Err(e), true, _) => Ok(format!(
+            "{what}; the stick is not fully erased yet ({e}): the next setup finishes erasing it first"
+        )),
+        (Err(e), false, _) => Err(failed(format!(
+            "ALPArchive could not delete everything: {e}. Nothing more was deleted; please try again."
+        ))),
+    }
+}
+
+fn reset_running() -> Fail {
+    Fail::new(
+        "reset.running",
+        "ALPArchive is being deleted and then restarts. Please wait for the restart.",
+    )
+}
+
+/// May "Delete everything" run? Pure. `on_stick`: ALP-OS runs from the
+/// USB stick (`None`: not known). `pool`: a photos pool on whole disks
+/// prepared by ALPArchive (`pool.toml`). The reset only knows the stick's
+/// index and the folder archive.
+///
+/// - An installed computer (or one not known to run from the stick): its
+///   pool and record would stay, still open with the recovery words, and
+///   the next setup could not finish (no key, no installer seed). The
+///   owner's decision (0.2.89 report, option A): refused, reinstall instead.
+/// - A whole disk kept from the stick (ADR 0029): the same pool problem;
+///   refused until a pool's reset is designed.
+fn reset_allowed(on_stick: Option<bool>, pool: bool) -> Result<(), Fail> {
+    if on_stick != Some(true) {
+        return Err(Fail::new(
+            "reset.installed",
+            "Start over is not available on an installed ALPArchive, so nothing was deleted. To start over, reinstall from the USB stick.",
+        ));
+    }
+    if pool {
+        return Err(Fail::new(
+            "reset.pool",
+            "Start over cannot erase photo disks prepared by ALPArchive yet, so nothing was deleted. To start over, write ALP-OS to the USB stick again and set it up from the beginning.",
+        ));
+    }
+    Ok(())
+}
+
+/// Restart the computer by itself after `POST reset`? Only when everything
+/// was deleted (a failure stays on the screen with its reason, and Try
+/// again is possible), and only on a real system (`real`: not the tests).
+/// The restart starts a fresh screen, web page and alpd at first setup
+/// (owner's 0.2.89 report: Start over did not restart).
+fn restart_after_reset(res: &Result<(), job::End>, real: bool) -> bool {
+    real && res.is_ok()
+}
+
+/// How long the finished reset's message ("Done: …", what happened on the
+/// backup disk) stays on the screen before the restart starts.
+const RESET_RESTART_PAUSE: Duration = Duration::from_secs(8);
 
 /// Held while `password/setup` runs (see there).
 static SETUP: Mutex<()> = Mutex::new(());
@@ -6636,6 +6790,11 @@ mod tests {
         assert_eq!((s, e["error"]["key"].as_str()), (409, Some("archive.busy")));
     }
 
+    /// Start over runs only from the stick (owner's decision, 0.2.89).
+    fn from_stick(l: &Arc<Live>) {
+        lock(&l.hardware)["on_stick"] = true.into();
+    }
+
     /// The body of `POST reset` as the clients send it: the password and
     /// the single-use token from `reset/confirm`.
     fn reset_body(l: &Arc<Live>) -> String {
@@ -6655,6 +6814,16 @@ mod tests {
     fn reset_needs_the_password_and_backs_off() {
         static WIPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let l = live("reset");
+        // Not known to run from the stick (an installed computer): refused
+        // before anything else, nothing deleted.
+        for path in ["reset/confirm", "reset"] {
+            let (s, e) = call(&l, "POST", path, r#"{"password": "right password"}"#);
+            assert_eq!(
+                (s, e["error"]["key"].as_str()),
+                (409, Some("reset.installed"))
+            );
+        }
+        from_stick(&l);
         // No password, a wrong one, or a busy job: nothing is deleted
         // (`wipe` panics in this test unless replaced below).
         let (s, e) = call(&l, "POST", "reset", "{}");
@@ -6672,12 +6841,14 @@ mod tests {
             },
             ..Arc::try_unwrap(live("reset2")).ok().unwrap()
         });
+        from_stick(&l);
         start_job(&l);
         let body = reset_body(&l);
         let (s, e) = call(&l, "POST", "reset", &body);
         assert_eq!((s, e["error"]["key"].as_str()), (409, Some("archive.busy")));
         assert_eq!(WIPED.load(Ordering::SeqCst), 0);
         *lock(&l.archive_job) = None;
+        lock(&l.prefs).idle_lock_seconds = 42;
         let body = reset_body(&l);
         let (s, r) = call(&l, "POST", "reset", &body);
         assert_eq!((s, r["job"]["id"].as_str()), (202, Some("reset")));
@@ -6697,6 +6868,12 @@ mod tests {
             assert_eq!(j.message, "Done: the archive file was deleted.");
         }
         assert_eq!(WIPED.load(Ordering::SeqCst), 1);
+        // The old preferences in memory go with the file (nothing writes
+        // them back before the restart).
+        assert_eq!(*lock(&l.prefs), prefs::Prefs::default());
+        // Not a real system (tests): no restart. With one, the job would
+        // have stayed `running` through the pause and said so.
+        assert!(lock(&l.power_job).is_none());
         // Wrong passwords: after five, wait (shared with sign-in and check).
         for _ in 0..5 {
             assert_eq!(
@@ -6715,6 +6892,115 @@ mod tests {
     }
 
     #[test]
+    fn the_computer_restarts_only_after_everything_was_deleted() {
+        // Owner's 0.2.89 report: "Start over" did not restart, and the next
+        // start was not a first start.
+        assert!(restart_after_reset(&Ok(()), true));
+        // A failure stays on the screen with its reason (Try again).
+        let failed = Err(job::End::failed(archive::CODE_RESET, "erasing", "no"));
+        assert!(!restart_after_reset(&failed, true));
+        assert!(!restart_after_reset(&Err(job::End::Cancelled), true));
+        // Never in the tests (`require_index` off).
+        assert!(!restart_after_reset(&Ok(()), false));
+        // The finished reset stays readable for a moment, but not long.
+        assert!((3..=15).contains(&RESET_RESTART_PAUSE.as_secs()));
+    }
+
+    #[test]
+    fn a_reset_never_ends_with_a_password_that_opens_nothing() {
+        let done = |r: Result<String, Fail>| r.unwrap();
+        let fail = |r: Result<String, Fail>| r.unwrap_err().message;
+        // Everything erased: the method goes into the result.
+        assert_eq!(
+            done(reset_outcome(
+                "the archive was deleted",
+                Ok("wiped".into()),
+                true,
+                Some(Ok(()))
+            )),
+            "the archive was deleted; the stick: wiped"
+        );
+        // Nothing erased on the stick (its config still names it): the
+        // password still works, so trying again works.
+        let m = fail(reset_outcome("x", Err("busy".into()), false, None));
+        assert!(m.contains("busy") && m.contains("please try again"), "{m}");
+        // The config is gone but the erase stopped part-way: the stick is at
+        // setup, which finishes the erase. Done (and the restart follows),
+        // never "try again" (the password cannot be checked any more).
+        let m = done(reset_outcome("x", Err("cut".into()), true, Some(Ok(()))));
+        assert!(
+            m.contains("cut") && m.contains("next setup finishes"),
+            "{m}"
+        );
+        // A file of the old setup that stays (a read-only stick): failed,
+        // and it says how to go on, not "try again".
+        let m = fail(reset_outcome(
+            "x",
+            Ok("wiped".into()),
+            true,
+            Some(Err("admin.pwd: EROFS".into())),
+        ));
+        assert!(m.contains("admin.pwd") && !m.contains("try again"), "{m}");
+    }
+
+    #[test]
+    fn start_over_runs_only_from_the_stick_without_a_pool() {
+        // Owner's decision (0.2.89, option A): an installed computer, or one
+        // not known to run from the stick, reinstalls instead.
+        assert!(reset_allowed(Some(true), false).is_ok());
+        for (on_stick, pool) in [(Some(false), true), (Some(false), false), (None, false)] {
+            let f = reset_allowed(on_stick, pool).unwrap_err();
+            assert_eq!((f.key, status_for(f.key)), ("reset.installed", 409));
+            assert!(
+                f.message.contains("reinstall from the USB stick"),
+                "{}",
+                f.message
+            );
+        }
+        // A whole disk kept from the stick: the pool cannot be erased yet.
+        let f = reset_allowed(Some(true), true).unwrap_err();
+        assert_eq!((f.key, status_for(f.key)), ("reset.pool", 409));
+        assert!(f.message.contains("nothing was deleted"));
+    }
+
+    #[test]
+    fn nothing_new_starts_while_a_reset_erases_or_restarts() {
+        let l = live("resetting");
+        let busy = |l: &Arc<Live>| {
+            for (path, body) in [
+                ("password/setup", r#"{"password":"a new password 1"}"#),
+                ("install/start", "{}"),
+            ] {
+                let (s, e) = call(l, "POST", path, body);
+                assert_eq!(
+                    (s, e["error"]["key"].as_str()),
+                    (409, Some("reset.running")),
+                    "{path}"
+                );
+            }
+        };
+        *lock(&l.archive_job) = Some(Job::start(
+            "reset",
+            "erasing",
+            "Erasing the stick…",
+            Some(40),
+        ));
+        busy(&l);
+        // No archive is being made meanwhile (review round 2).
+        assert_eq!(l.archive_state()["state"], "none");
+        // The restart after it.
+        *lock(&l.archive_job) = None;
+        *lock(&l.power_job) = Some(Job::start("power.restart", "immich", "…", Some(10)));
+        busy(&l);
+        // A failed reset holds nothing up.
+        *lock(&l.power_job) = None;
+        let mut j = Job::start("reset", "erasing", "…", Some(40));
+        j.state = "failed";
+        *lock(&l.archive_job) = Some(j);
+        assert!(!l.resetting());
+    }
+
+    #[test]
     fn reset_with_confirm_needs_the_single_use_token() {
         let inner = Arc::try_unwrap(live("reset-confirm")).ok().unwrap();
         let l = Arc::new(Live {
@@ -6722,6 +7008,7 @@ mod tests {
             wipe: |_| Ok("deleted".into()),
             ..inner
         });
+        from_stick(&l);
         let pw = r#"{"password": "right password"}"#;
         // No token, or a made-up one: refused, nothing erased, job slot free.
         let (s, e) = call(&l, "POST", "reset", pw);

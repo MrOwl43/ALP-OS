@@ -1183,6 +1183,12 @@ fn show_time(ui: &LockUi) {
 fn handle(ui: &Ui, m: Msg) {
     match m {
         Msg::State(Ok(w)) if ui.power.update(&w) => redraw_bar(ui),
+        // "Delete everything" erases, then waits for its restart: its page
+        // stays in front of the setup and sign-in pages (review S2).
+        Msg::State(Ok(w)) if ui.set.adv.resetting(&w) => {
+            ui.set.adv.update(&w);
+            redraw_bar(ui);
+        }
         Msg::State(Err(_)) if ui.power.active() => ui.power.gone(),
         Msg::PowerStart(restart) => ui.power.start(restart),
         Msg::Power(r) => ui.power.answer(r),

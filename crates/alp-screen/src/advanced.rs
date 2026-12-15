@@ -13,7 +13,8 @@
 //!   Leaving the page ends the session (alpd also ends it on lock and
 //!   after a quiet time).
 //! - Reset: password, two warnings with a button, then the slide, then a
-//!   progress page that follows the `reset` job until setup starts again.
+//!   progress page that follows the `reset` job; when it is done, alpd
+//!   restarts the computer and setup starts after the restart.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -864,7 +865,7 @@ impl AdvancedUi {
     }
 
     /// The reset job: erasing can take many minutes on a big stick. It is
-    /// done when the lock state is `setup` again.
+    /// done when the lock state is `setup` again; alpd then restarts.
     fn reset_progress(self: &Rc<Self>, first: Option<&str>) {
         let ctx = &self.ctx;
         let hero = style::hero("view-refresh-symbolic", Tone::Warn);
@@ -901,6 +902,11 @@ impl AdvancedUi {
             last: RefCell::new(String::new()),
         }));
         ctx.refresh();
+    }
+
+    /// This screen's reset page follows a reset that still runs.
+    pub fn resetting(&self, w: &Value) -> bool {
+        self.reset.borrow().is_some() && set::reset_running(w)
     }
 
     fn follow_reset(self: &Rc<Self>, r: &Rc<ResetRun>, w: &Value) {
@@ -941,12 +947,16 @@ impl AdvancedUi {
             *self.reset.borrow_mut() = None;
             let last = r.last.borrow().clone();
             let c = ctx.clone();
+            // alpd restarts the computer by itself a few seconds later (its
+            // power job then takes the whole screen); the button only asks
+            // for it sooner. Setup starts after the restart, never on this
+            // screen's old state (owner's 0.2.89 report).
             dialogs::done_page(
                 ctx,
                 &ctx.t("reset.ok"),
                 (!last.is_empty()).then_some(last.as_str()),
                 Some(&ctx.t("reset.go")),
-                move || c.refresh(),
+                move || crate::pages::power_off(&c, true),
             );
         }
     }

@@ -1098,6 +1098,43 @@ disk fails, the index is not touched. Errors before the job:
 `403 password.wrong`, `429 password.wait`, `409 archive.busy` (a job runs).
 A failed job: `reset.failed`, code `ALP-STO-121`.
 
+(Changed 2026-12-14, owner's 0.2.89 report: the next start was not a first
+start, and nothing restarted.)
+
+- **Never a password that opens nothing.** An encrypted index now goes in
+  the same order as an unprotected one: the wipe marker
+  (`index-wipe-pending`, the PARTUUID) first, then the config (synced),
+  then `cryptsetup erase` and `wipefs`, then the marker goes. A power cut
+  or a failed erase after the config is gone lands at setup, which
+  overwrites the whole partition before it formats anything.
+- **Nothing of the old setup stays.** Once the config is gone, so are
+  `live/setup-done`, `live/setup-skipped`, `live/prefs.json` and the
+  maintenance login's `live/admin.pwd` (and its `.tmp`)
+  (`archive::FIRST_SETUP_FORGETS`), also when the erase stopped part-way;
+  alpd's preferences in memory are reset. Wi-Fi networks stay.
+- **Outcomes.** Config still there (nothing erased on the stick): `failed`,
+  "please try again" (the password still works). Config gone: the stick is
+  at setup whatever happens; an unfinished erase is said in the result and
+  finished by the next setup. Only an old-setup file that cannot be removed
+  fails then, with "restart the computer" instead of "try again".
+- **Restart.** When everything is deleted, the job stays `running` at step
+  `restarting` (percent 100, message "Done: …. The computer restarts in a
+  few seconds.") for about 8 s, then becomes `done` while alpd starts the
+  usual `power.restart` job (`state.power.job`). An encryption or an update
+  being written refuses that restart as it refuses `power/off`; the
+  message then says so. Meanwhile `password/setup`, `install/start` and
+  the install-target calls answer `409 reset.running`. The screen keeps
+  its reset page in front until the restart; the web console follows any
+  `state.power.job` (also one asked for on the screen) with its
+  shutdown page. Setup starts after the restart.
+- **Only from the stick** (owner's decision 2026-12-15, option A): on an
+  installed computer, or when it is not known that ALP-OS runs from the
+  stick, `reset` and `reset/confirm` answer `409 reset.installed` before
+  the password is checked, nothing deleted: "To start over, reinstall from
+  the USB stick." Its photos pool (`pool.toml` and the disks) has no reset
+  yet. A whole disk kept from the stick (a pool there too) answers
+  `409 reset.pool` the same way.
+
 ### `POST /api/v1/live/archive/recover` → 202 `{ "job": Job }`
 
 Body `{ "partuuid": "…", "recovery_key": "…" }`. Only when this stick has

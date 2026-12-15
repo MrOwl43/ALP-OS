@@ -706,7 +706,9 @@
   // Shutdown (T15): "Shutting down…" with the steps of the power.off job. alpd stops last, so requests are expected
   // to fail at the end; the last message stays. If the screen is still on long after, say it is safe to switch off.
   const OFF_STEPS = ["immich", "archive", "index", "saving", "off"];
-  async function powerOff(again) {
+  // `running`: a power job alpd started by itself (after "Delete everything") or another console asked for: follow
+  // it, ask for nothing.
+  async function powerOff(again, running) {
     const restart = again === true;   // also called as a click handler: only a real `true` restarts (feature update)
     closeModal(); stopSaver(); stopPolling(); setConn(false);
     if (current && current.stop) current.stop();
@@ -714,7 +716,7 @@
     document.body.dataset.view = "off"; document.getElementById("steps").replaceChildren(); renderTray();
     document.getElementById("foot").textContent = "";
     const card = document.getElementById("card"); card.className = "card";
-    let job = null;
+    let job = running || null;
     const list = h("ol", { class: "offsteps" }), line = waitLine(t("off.now"), "off.slow", 100), end = h("div");
     const draw = () => {
       const at = job ? OFF_STEPS.indexOf(job.step) : -1, fin = job && job.state === "done";
@@ -723,7 +725,7 @@
       if (job && job.message) line.now(job.message);
     };
     card.replaceChildren(hero("power"), h("h1", {}, t(restart ? "off.title.restart" : "off.title")), list, line, end); draw();
-    try { const r = await alp.powerOff(restart); if (r && r.job) job = r.job; }
+    if (!running) try { const r = await alp.powerOff(restart); if (r && r.job) job = r.job; }
     catch (e) {
       if (e.key !== "api.unreachable") {   // refused: say so, and let the person go back
         powerOffDone = false; line.remove();
@@ -2793,11 +2795,12 @@
         advancedUntil = 0; hist.length = 0;
         if (r && r.job) return resetProgress(r.job);   // 202: job "reset" (an unprotected stick is erased for real)
         await refresh(); detectMode();
-        dangerDone(t("reset.ok"), () => { L.view = null; L.welcomed = false; route(true); }, t("reset.go"));
+        dangerDone(t("reset.ok"), () => powerOff(true), t("reset.go"));
       } });
   }
   // The reset job: erasing can take many minutes on a big stick. It is done when lock.state is setup again; the
-  // job's last message says what happened on the backup disk.
+  // job's last message says what happened on the backup disk. alpd then restarts the computer by itself (the poll
+  // loop shows its power job); the button only asks for it sooner. Setup starts after the restart.
   function resetProgress(job) {
     show("reset", (card) => {
       const bar = h("i"), wrap = h("div", { class: "progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100 }, bar);
@@ -2813,7 +2816,7 @@
         if (last && last.state === "failed") { fin = true; line.remove(); end.replaceChildren(banner("bad", last.error || { key: "reset.failed", message: last.message })); return; }
         if (s.lock.state === "setup" && (!j || j.state === "done")) {
           fin = true; detectMode();
-          dangerDone(t("reset.ok"), () => { L.view = null; L.welcomed = false; route(true); }, t("reset.go"), last && last.state === "done" ? last.message : null);
+          dangerDone(t("reset.ok"), () => powerOff(true), t("reset.go"), last && last.state === "done" ? last.message : null);
         }
       } };
     }, { foot: "" });
@@ -2877,6 +2880,8 @@
   async function loop() {
     if (powerOffDone) return;   // the shutdown screen polls by itself
     if (await refresh() && current) {
+      // Restarting or switching off, asked elsewhere or by alpd itself (after "Delete everything"): that screen.
+      if (S.power && S.power.job && S.power.job.id) { powerOff(S.power.job.id === "power.restart", S.power.job); return; }
       if (current.name === "progress" && S.arch.state !== "creating") route(true);
       else if (L.mode === "everyday" && ((!L.signed && current.name !== "lock" && current.name !== "unlock" && current.name !== "confirm") || (L.signed && current.name === "lock"))) route(true);
       else if (L.mode === "setup" && setupSignIn() !== (current.name === "lock")) route(true);
