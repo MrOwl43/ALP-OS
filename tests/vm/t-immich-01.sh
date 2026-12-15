@@ -220,7 +220,11 @@ export -f hook qa_phone_pw
 # pair02, follows its PAIRAGENT lines on the console).
 read -r -d '' agent <<AGENT || true
 A=http://127.0.0.1:8411/api/v1/live
-c() { curl --unix-socket /run/alp/api/console.sock -s -m 60 -b /run/pa-jar -c /run/pa-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; }
+# alpd keeps one console session: a sign-in here ends the phone-password
+# probe's (qa_phone_pw_probe), so every request hands the current cookie on
+# to it in /run/qa-cookie.
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 60 -b /run/pa-jar -c /run/pa-jar -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' "\$@"; local r=\$?
+awk -F'\t' '\$6=="alp_console"{print "alp_console="\$7}' /run/pa-jar 2>/dev/null > /run/qa-cookie.pa; [ -s /run/qa-cookie.pa ] && mv /run/qa-cookie.pa /run/qa-cookie; return \$r; }
 say() { echo "PAIRAGENT \$*" >/dev/console; }
 sleep 30
 c -X POST \$A/console/signin -d '{"password":"$pw"}' >/dev/null
