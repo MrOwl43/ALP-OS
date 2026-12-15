@@ -633,6 +633,8 @@
   const goNext = () => { L.view = null; route(true); };
   // Back on a setup step: the step before it during setup; once setup was left, where it was opened from (T32).
   const stepBack = (prev) => (L.mode === "everyday" ? goBack("home") : navigate(prev));
+  // Owner 2026-12-14 (like the screen, model::setup::leave_after): after "Set up ALP-OS" a page without Back says why.
+  const noBack = (key) => h("p", { class: "fine noback" }, t(key));
 
   /* ---------- 1. welcome + hardware ---------- */
   // A "Technical details" row: collapsed by default, a chevron, the plain sentence stays outside (0.2.5 addendum).
@@ -1188,7 +1190,7 @@
         catch (e) { cancel.disabled = false; cancel.textContent = t("progress.cancel"); cerr.replaceChildren(banner("bad", e)); }
       } }, t("progress.cancel"));
       card.append(hero("lock"), h("h1", {}, t("progress.title")), h("p", { class: "sub" }, t("progress.sub")), wrap, pct, h("div", { class: "banner warn" }, h("div", {}, t("key.warning"))), cerr,
-        h("div", { class: "actions" }, cancel, h("p", { class: "fine later-note" }, t("progress.cancel.note"))));
+        h("div", { class: "actions" }, cancel, h("p", { class: "fine later-note" }, t("setup.cancel.making"))));
       return { update(s) {
         const j = s.arch.job || {}, p = Math.max(5, j.percent || 0);
         bar.style.inlineSize = p + "%"; wrap.setAttribute("aria-valuenow", p);
@@ -1232,17 +1234,20 @@
   function phone() {
     show("phone", (card, cur) => {
       const setup = L.mode === "setup";
-      const backFn = () => (setup ? navigate(recoveryStep() ? "recovery" : "where") : (L.phoneDone = true, goBack("settings")));
+      // In setup the archive is made: no way back from here, like the screen (setup.noback.phone).
+      const backFn = () => { L.phoneDone = true; goBack("settings"); };
       const laterBtn = () => (setup ? h("button", { class: "secondary later", type: "button", onclick: () => { skipStep("phone"); } }, t("common.later")) : null);
       if (S.arch.state !== "open") return needsDisk(card, 6);
       if (!S.net.online) {   // the phone finds ALPArchive through the home network
         card.append(hero("phone"), h("h1", {}, t("phone.title")), h("p", { class: "sub" }, t("phone.needs_net")),
           h("div", { class: "actions" }, h("button", { class: "primary", "data-focus": "", onclick: () => { L.skip.network = false; navigate("network"); } }, t("phone.needs_net.go")),
-            h("div", { class: "row" }, h("button", { class: "link", "data-back": "", onclick: backFn }, t("common.back")), laterBtn())));
+            h("div", { class: "row" }, setup ? null : h("button", { class: "link", "data-back": "", onclick: backFn }, t("common.back")), laterBtn()),
+            setup ? noBack("setup.noback.phone") : null));
         return;
       }
       const go = h("button", { class: "primary", type: "button", disabled: setup && !S.phone.paired, onclick: () => { L.phoneDone = true; setup ? goNext() : goBack("settings"); } }, setup ? t("common.continue") : t("common.done"));
       const stageBack = h("button", { class: "secondary", type: "button", "data-back": "", onclick: () => (stage > 0 ? render(stage - 1) : backFn()) }, t("common.back"));
+      const phoneWhy = setup ? noBack("setup.noback.phone") : null;   // setup: Back only inside the phone steps
       const body = h("div", { class: "phonebody" });
       const status = waitLine(t("phone.waiting"), "phone.slow", 300);
       const help = h("div", { class: "banner warn hidden" }, h("div", {}, t("phone.help")));
@@ -1263,6 +1268,7 @@
         h("div", { class: "toolbar bottom" }, stageBack, laterBtn(), go));
       let stopped = false, R = null, stage = 0, pairT = null, pwAsked = false, sig = "", qrTick = null, qrOpen = false;
       cur.stop = () => { stopped = true; clearTimeout(pairT); clearInterval(qrTick); if (qrOpen) alp.pairClose().catch(() => {}); };
+      if (phoneWhy) card.append(phoneWhy);
       async function openAppQr() {
         clearInterval(qrTick); appLeft.textContent = "";
         try {
@@ -1333,6 +1339,7 @@
       const appTile = (os, store) => h("div", { class: "apptile" }, iconEl("download"), h("div", {}, h("b", {}, t("phone.app." + os)), h("span", { class: "fine" }, t("phone.app.store", { store, app: t("phone.app.name") }))));
       function render(n) {
         stage = n; card.classList.toggle("phone-connect", n > 0);   // more room for the QR code and the address
+        stageBack.hidden = setup && n === 0; if (phoneWhy) phoneWhy.hidden = n > 0;
         if (n === 0) {   // which app
           body.replaceChildren(h("h2", {}, t("phone.app.title")), h("div", { class: "apps" }, appTile("android", "Google Play"), appTile("iphone", "App Store")),
             h("p", { class: "fine" }, t("phone.app.which")),
@@ -1738,8 +1745,8 @@
         if (S.arch.recovery === "set") {   // a code exists: never make another one from here
           body.replaceChildren(h("p", { class: "sub" }, made ? t("recovery.exists.on", { date: made }) : t("recovery.exists")),
             h("div", { class: "actions" }, h("button", { class: "primary", "data-focus": "", onclick: leave }, setup ? t("common.continue") : t("common.done")),
-              h("button", { class: "secondary", type: "button", onclick: checkRecovery }, t("set.recovery.check")),
-              setup ? h("button", { class: "link", "data-back": "", onclick: () => navigate("where") }, t("common.back")) : null));
+              h("button", { class: "secondary", type: "button", onclick: checkRecovery }, t("set.recovery.check"))),
+            setup ? noBack("setup.noback.words") : null);
           return;
         }
         body.replaceChildren(h("p", { class: "sub" }, t(strong ? "recovery.intro.strong" : "recovery.intro.password")),
@@ -1747,7 +1754,8 @@
           h("div", { class: "actions" }, h("button", { class: "primary", "data-focus": "", onclick: () => make() }, t(strong ? "recovery.show" : "recovery.make")),
             setup ? h("button", { class: "link later", type: "button", onclick: later }, t(strong ? "common.later" : "recovery.notnow"))
               : h("button", { class: "link", type: "button", "data-back": "", onclick: leave }, t(strong ? "common.back" : "recovery.notnow")),
-            setup && strong ? h("p", { class: "fine later-note" }, t("recovery.later.note")) : null));
+            setup && strong ? h("p", { class: "fine later-note" }, t("recovery.later.note")) : null),
+          setup ? noBack("setup.noback.words") : null);
       }
       function askPassphrase(pw, err) {   // serious encryption: the code also needs an extra passphrase
         const a = h("input", { type: "password", id: "ppa", autocomplete: "new-password", "data-focus": "" }), b = h("input", { type: "password", id: "ppb", autocomplete: "new-password" });
@@ -1787,7 +1795,8 @@
           h("div", { class: "seed recov" }, h("div", {}, h("div", { class: "codelabel c-rec", style: "margin:0 0 .4rem" }, codeIcon("rec"), t("recovery.key")), shown,
             h("p", { class: "fine" }, t("recovery.keep")), S.arch.serious ? h("p", { class: "fine" }, t("recovery.pp.note")) : null),
             h("figure", { class: "qrbox" }, svgImg(code.qr_svg, "qr", t("recovery.qr.alt")), h("figcaption", { class: "fine" }, t("recovery.photo")))),
-          h("div", { class: "actions" }, h("label", { class: "check" }, ok, " ", t("recovery.saved")), go));
+          h("div", { class: "actions" }, h("label", { class: "check" }, ok, " ", t("recovery.saved")), go),
+          setup ? noBack("setup.noback.words") : null);
       }
       // Proof the words were kept: the server picks 3 positions; only then is the new code swapped in.
       function confirmWords(err) {
@@ -1802,7 +1811,7 @@
           h("h2", {}, t("recovery.confirm.title")), h("p", { class: "fine" }, t("recovery.confirm.sub")),
           h("div", { class: "wordin three" }, pos.map((n, i) => h("div", { class: "field c-rec" }, h("label", { for: "cw" + n, class: "codelabel c-rec" }, t("recovery.confirm.n", { n })), ins[i]))), res,
           h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, t("recovery.confirm.go")),
-            h("button", { class: "link", type: "button", onclick: showWords }, t("recovery.confirm.again")),
+            h("button", { class: "link", type: "button", "data-back": "", onclick: showWords }, t("common.back")),
             h("button", { class: "link later", type: "button", onclick: async () => {   // the check is optional (UX strategy 0.2.89)
               res.replaceChildren(waitLine(t("recovery.confirming"), "wait.generic.slow", 30));
               try { await alp.recoverySkipCheck(); committed = true; await refresh(); finish(); } catch (e) { confirmWords(e); } } }, t("recovery.confirm.skip"))));

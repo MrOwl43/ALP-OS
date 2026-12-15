@@ -183,7 +183,7 @@ impl WhereUi {
             &crate::setup::text(
                 t,
                 "where.pool.needs_pw",
-                "Using the whole disk always encrypts it, and encryption needs a system password. Go back to set one, or keep your photos in a folder.",
+                "Using the whole disk always encrypts it, and encryption needs an Archive Lock Password (your ALP-OS Password). Go back to set one, or keep your photos in a folder.",
             ),
         );
         pool_reason.root.set_visible(false);
