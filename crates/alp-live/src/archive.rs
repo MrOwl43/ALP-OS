@@ -46,10 +46,51 @@ pub fn set_setup_done() -> Result<(), String> {
     write_atomic(SETUP_DONE, "done\n")
 }
 
-/// Forget it (reset everything: the next start is a first start).
-pub fn clear_setup_done() {
-    let _ = fs::remove_file(SETUP_DONE);
-    let _ = fs::remove_file(SETUP_SKIPPED);
+/// What "Delete everything" removes from the system's own storage
+/// ([`STATE_DIR`]) once the index is forgotten, so the next start is a
+/// first start (owner's 0.2.89 report: a reset must never leave a
+/// password, a "setup finished" mark or settings of the old ALPArchive
+/// behind). The index config and the archive record are not here: their
+/// own resets remove them after what they name is destroyed. Kept: an
+/// unfinished stick wipe (`index-wipe-pending`, the next setup finishes
+/// it), the index's own setup marker (`index.rs` decides on it), the last
+/// job's text (diagnosis, no secret), Wi-Fi networks and
+/// drivers (this computer's, "Your files and programs on this computer").
+pub const FIRST_SETUP_FORGETS: &[&str] = &[
+    // Setup finished or left (T09), and the steps put off.
+    "live/setup-done",
+    "live/setup-skipped",
+    // The screen's preferences (time zone, scale, idle lock, hidden items).
+    "live/prefs.json",
+    // The maintenance login's password hash (`admin`, tty2): the old
+    // ALPArchive password, which must not open anything afterwards; and
+    // its temporary file, left when writing it was cut off (`admin.rs`).
+    "live/admin.pwd",
+    "live/admin.pwd.tmp",
+];
+
+/// Forget the first setup in `state_dir` (see [`FIRST_SETUP_FORGETS`]).
+/// Running it again, or after a part of it ran, is harmless; any file that
+/// stays is an error (it would be the old setup's).
+pub fn forget_first_setup_in(state_dir: &Path) -> Result<(), String> {
+    for rel in FIRST_SETUP_FORGETS {
+        let f = state_dir.join(rel);
+        match fs::remove_file(&f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", f.display())),
+        }
+    }
+    let live = state_dir.join("live");
+    if live.is_dir() {
+        sync_dir(&live)?;
+    }
+    Ok(())
+}
+
+/// [`forget_first_setup_in`] on this system's own storage.
+pub fn forget_first_setup() -> Result<(), String> {
+    forget_first_setup_in(Path::new(STATE_DIR))
 }
 const SETUP_SKIPPED: &str = "/var/lib/alp/live/setup-skipped";
 /// The setup steps that can be put off (T09).
@@ -3599,6 +3640,65 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reset_forgets_every_file_of_the_first_setup() {
+        // The real paths of what a reset must not leave behind (0.2.89
+        // report: the next start must be a first start, with no password).
+        let forgets: Vec<String> = super::FIRST_SETUP_FORGETS
+            .iter()
+            .map(|r| format!("{}/{r}", super::STATE_DIR))
+            .collect();
+        for want in [
+            super::SETUP_DONE.to_string(),
+            super::SETUP_SKIPPED.to_string(),
+            crate::prefs::PATH.to_string(),
+            crate::admin::pwd_file(),
+        ] {
+            assert!(forgets.contains(&want), "{want} is not forgotten");
+        }
+        // Never what still names something to destroy, or the wipe still
+        // to finish: the next setup needs them.
+        for keep in [
+            "live/index.toml",
+            "live/archive.toml",
+            "live/index-wipe-pending",
+            "live/index-setup-started",
+            "pool.toml",
+        ] {
+            assert!(!super::FIRST_SETUP_FORGETS.contains(&keep), "{keep}");
+        }
+    }
+
+    #[test]
+    fn forgetting_the_first_setup_is_safe_to_run_again() {
+        use std::fs;
+        let d = std::env::temp_dir().join(format!("alp-forget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("live")).unwrap();
+        for f in super::FIRST_SETUP_FORGETS {
+            fs::write(d.join(f), "old").unwrap();
+        }
+        for keep in ["live/index-wipe-pending", "live/last-job.txt"] {
+            fs::write(d.join(keep), "kept").unwrap();
+        }
+        super::forget_first_setup_in(&d).unwrap();
+        for f in super::FIRST_SETUP_FORGETS {
+            assert!(!d.join(f).exists(), "{f} left");
+        }
+        for keep in ["live/index-wipe-pending", "live/last-job.txt"] {
+            assert!(d.join(keep).exists(), "{keep} removed");
+        }
+        // Again (a retry after a failure part-way), and on a fresh state
+        // without a live/ folder: nothing to do, no error.
+        super::forget_first_setup_in(&d).unwrap();
+        let _ = fs::remove_dir_all(&d);
+        super::forget_first_setup_in(&d).unwrap();
+        // A file that cannot be removed is an error, never ignored.
+        fs::create_dir_all(d.join("live/admin.pwd/x")).unwrap();
+        assert!(super::forget_first_setup_in(&d).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_archive_allowance_names_one_plug_in_of_one_disk() {
         assert_eq!(parse_allowance("sdb1 sdb-17\n"), Some(("sdb1", "sdb-17")));

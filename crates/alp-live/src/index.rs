@@ -1166,6 +1166,17 @@ pub fn reset(progress: crate::wipe::Progress) -> Result<String, String> {
         clear_plain_cache();
         finish_wipe(&partuuid, progress)?.describe().to_string()
     } else {
+        // Same order as above (owner's 0.2.89 report, review B1): the
+        // config must never outlive the key slots, or the next start asks
+        // for a password that opens nothing and Delete everything cannot
+        // run again. So the marker first, then the config goes (synced),
+        // then the key slots. A power cut or a failed erase from here on
+        // lands at setup, which overwrites the whole partition before it
+        // formats anything (`new_partition`).
+        write_atomic(&wipe_marker(), &format!("{partuuid}\n"))?;
+        fs::remove_file(config_path()).map_err(|e| e.to_string())?;
+        clear_plain_cache();
+        sync_state_dir()?;
         run(
             "cryptsetup",
             &["erase", "--batch-mode", &format!("/dev/{name}")],
@@ -1176,8 +1187,8 @@ pub fn reset(progress: crate::wipe::Progress) -> Result<String, String> {
         if let Err(e) = run("wipefs", &["--all", "--quiet", &format!("/dev/{name}")]) {
             eprintln!("ALP-OS Live: reset: the index header stays (no key slots): {e}");
         }
-        fs::remove_file(config_path()).map_err(|e| e.to_string())?;
-        clear_plain_cache();
+        // Every key slot is gone: nothing is left to overwrite.
+        fs::remove_file(wipe_marker()).map_err(|e| e.to_string())?;
         "encrypted: every key slot destroyed".to_string()
     };
     sync_state_dir()?;
