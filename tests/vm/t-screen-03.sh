@@ -38,6 +38,7 @@ expect() { # label, ERE, output
 
 # Guest side, as root: a cookie jar so the calls after the password are
 # signed in, as the screen is.
+# shellcheck disable=SC2016  # the $... must reach the guest literally
 common='set -u
 A=http://127.0.0.1:8411/api/v1/live
 c() { curl --unix-socket /run/alp/api/console.sock -s -m 600 -b /run/s3-jar -c /run/s3-jar -H "Origin: http://127.0.0.1:8411" -H "Content-Type: application/json" "$@"; }

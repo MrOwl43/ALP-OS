@@ -12,7 +12,8 @@ mkdir -p "$cache"
 while read -r sum dest url; do
     [[ -z $sum || $sum == \#* ]] && continue
     f="$cache/$sum"
-    if ! echo "$sum  $f" | sha256sum -c --status - 2>/dev/null; then
+    # Not cached yet: download (sha256sum would print "FAILED open or read").
+    if ! { [[ -f $f ]] && echo "$sum  $f" | sha256sum -c --status - >/dev/null 2>&1; }; then
         rm -f "$f.part"
         curl -fsSL --retry 4 --retry-delay 2 -o "$f.part" "$url"
         echo "$sum  $f.part" | sha256sum -c --quiet - || { echo "fetch.sh: checksum mismatch for $url" >&2; rm -f "$f.part"; exit 1; }
