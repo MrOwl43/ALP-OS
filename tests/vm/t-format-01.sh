@@ -49,9 +49,12 @@ hook() {
         (( ++tries < 150 )) || { echo "FAIL: Immich does not answer on 443 (last answer: $code)" >&2; return 1; }
         sleep 2
     done
-    local token _try
+    # Since 0.2.89 a phone signs in with the phone password from the pairing
+    # answer, never the ALP-OS Password (qa_phone_pw_probe in the probe).
+    local token _try phonepw
+    phonepw=$(qa_phone_pw 600) || { echo "FAIL: the pairing answer gave no phone password" >&2; return 1; }
     for _try in $(seq 30); do
-        token=$($c -H 'Content-Type: application/json' -d "$(jq -nc --arg p "$PW" '{email:"family@alparchive.local",password:$p}')" \
+        token=$($c -H 'Content-Type: application/json' -d "$(jq -nc --arg p "$phonepw" '{email:"family@alparchive.local",password:$p}')" \
             "$base/api/auth/login" | jq -r .accessToken 2>/dev/null || true)
         [[ -n $token && $token != null ]] && break
         sleep 10
@@ -102,12 +105,13 @@ hook() {
     done <"$T_WORK/ids.txt"
     return "$bad"
 }
-export -f hook
+export -f hook qa_phone_pw
 
 port=$(qa_free_port)
 args="-drive if=none,id=ext,format=raw,file=$disk -device qemu-xhci -device usb-storage,drive=ext -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:443"
 probe="$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" "{\"password\":\"$pw\"}")
 $(qa_http_probe CREATE POST /api/v1/live/archive/create "$origin" "{\"partuuid\":\"$part\",\"size_bytes\":1073741824,\"alp_password\":\"$pw\"}")
+$(qa_phone_pw_probe 900)
 /bin/bash -c 'sleep 60'
 -/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'"
 status=0
@@ -115,5 +119,5 @@ out=$(PORT=$port PW=$pw ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PRO
     ALP_HOST_HOOK=hook "$here/run-vm.sh" "$image" 900) || status=$?
 grep -E '^(FORMAT|ok:|note:) ' <<<"$out" || true
 if grep -q 'API-NOT-LISTENING' <<<"$out"; then qa_skip "T-FORMAT-01: live API is not in this image yet"; fi
-(( status == 0 )) || { tail -n 40 <<<"$out" >&2; echo "FAIL: T-FORMAT-01" >&2; exit 1; }
+(( status == 0 )) || { tail -n 40 <<<"$out" | qa_mask_phone_pw >&2; echo "FAIL: T-FORMAT-01" >&2; exit 1; }
 echo "PASS: T-FORMAT-01"
