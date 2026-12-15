@@ -12,6 +12,10 @@
 # qa_free_port         print an unused TCP port on 127.0.0.1
 # qa_hmp <socket> <cmd>  send one QEMU monitor command
 # qa_http_probe ...    one ALP_PROBE line that does an HTTP request on the guest's loopback
+# qa_phone_pw_probe [s] one ALP_PROBE line: a guest agent that waits for the phone
+#                      password in live/phone/pair and writes it on the console
+# qa_phone_pw [s]      in a host hook: print that phone password (fails with why)
+# qa_mask_phone_pw     filter: the phone password out of VM output kept in logs
 
 qa_skip() {
     echo "SKIP: $*"
@@ -69,4 +73,52 @@ start=2048, size=46137344, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$uuid
 SFDISK
     mkfs.ext4 -q -F -E offset=$((2048 * 512)) "$disk" $((46137344 / 2))k
     echo "$uuid"
+}
+
+# Since 0.2.89 a phone signs in to the photo service as the family account
+# with its own random phone password, never the ALP-OS Password (audit 0.2.89
+# H4). alpd puts it in the live/phone/pair answer only once the family
+# account has it, a while after the photo service is up. The agent asks
+# every 5 s (with the probe's console cookie, /run/qa-cookie) for at most
+# <seconds> (default 900) and writes "PHONEPW <password>" on the console, or
+# "PHONEPW-NONE" lines with the answer's photo-service block and alpd's own
+# lines about the family account. The password is a throwaway of the test VM;
+# qa_mask_phone_pw keeps it out of the CI log all the same.
+qa_phone_pw_probe() { # [seconds]
+    local agent
+    # shellcheck disable=SC2016  # runs in the guest
+    agent='say() { echo "$*" >/dev/console; }
+end=$((SECONDS + $1)); r=
+while [ "$SECONDS" -lt "$end" ]; do
+    ck=; [ -s /run/qa-cookie ] && ck="Cookie: $(cat /run/qa-cookie)"
+    r=$(curl -s -m 60 --unix-socket /run/alp/api/console.sock -X POST -H "Origin: http://127.0.0.1:8411" \
+        -H "$ck" -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8411/api/v1/live/phone/pair)
+    p=$(printf %s "$r" | grep -o "\"password\":\"[^\"]*\"" | head -n 1 | cut -d "\"" -f 4)
+    if [ -n "$p" ]; then say "PHONEPW $p"; exit 0; fi
+    sleep 5
+done
+why=$(printf %s "$r" | grep -o "\"immich\":{[^}]*}" | head -n 1)
+say "PHONEPW-NONE after $1 s: ${why:-$(printf %s "$r" | head -c 200)}"
+journalctl -b -u alpd -o cat 2>/dev/null | grep -iE "family|phone password" | tail -n 5 | sed "s/^/PHONEPW-NONE alpd: /" >/dev/console'
+    printf '%s' "-/usr/bin/systemd-run --unit=alp-phonepw /bin/bash -c 'echo $(base64 -w0 <<<"$agent") | base64 -d | bash -s ${1:-900}'"
+}
+
+qa_phone_pw() { # [seconds]: uses ALP_SERIAL_LOG (host hook of run-vm.sh)
+    local i p
+    for ((i = 0; i < ${1:-900}; i += 2)); do
+        p=$(grep -ao 'PHONEPW [A-Za-z0-9._~+/=-]*' "$ALP_SERIAL_LOG" 2>/dev/null | tail -n 1 | cut -d' ' -f2)
+        [[ -n $p ]] && { printf '%s\n' "$p"; return 0; }
+        if grep -aq 'PHONEPW-NONE' "$ALP_SERIAL_LOG" 2>/dev/null; then
+            sleep 2 # alpd's lines follow
+            grep -a 'PHONEPW-NONE' "$ALP_SERIAL_LOG" | tr -d '\r' >&2
+            return 1
+        fi
+        sleep 2
+    done
+    echo "no phone password on the console after ${1:-900} s" >&2
+    return 1
+}
+
+qa_mask_phone_pw() {
+    sed -E 's/PHONEPW [A-Za-z0-9._~+\/=-]+/PHONEPW <phone password>/g; s/"password":"[^"]*"/"password":"<phone password>"/g'
 }
