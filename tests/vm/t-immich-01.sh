@@ -145,7 +145,8 @@ pair02() { # base, immich token
     mark() { # word, seconds: wait for "PAIRAGENT <word>" on the console
         local i
         for ((i = 0; i < $2; i++)); do
-            grep -a "PAIRAGENT $1" "$ALP_SERIAL_LOG" 2>/dev/null | tail -n 1 | tr -d '\r' | grep . && return 0
+            # The whole word: "GAL" must not match the agent's "GALDBG" line.
+            grep -a "PAIRAGENT $1" "$ALP_SERIAL_LOG" 2>/dev/null | tr -d '\r' | grep -E "PAIRAGENT $1( |$)" | tail -n 1 | grep . && return 0
             sleep 1
         done
         return 1
