@@ -281,7 +281,8 @@
   let errPanel = null, errDetail = null;
   function needsYou(s) {
     const out = [];
-    if (s.arch.state === "missing") out.push([t("needs.disk"), t("needs.disk.do"), () => { closeErrors(); goHome(); }]);
+    // Name the disk when alpd knows which one is not connected (field report 0.2.89).
+    if (s.arch.state === "missing") out.push([(s.arch.missingDisks || []).length ? t("needs.disk.named", { name: s.arch.missingDisks.join(", ") }) : t("needs.disk"), t("needs.disk.do"), () => { closeErrors(); goHome(); }]);
     if (s.arch.state === "open" && encrypted(s) && s.arch.recovery !== "set" && L.signed) out.push([t("needs.recovery"), t("needs.recovery.do"), () => { closeErrors(); L.mode === "setup" ? jumpStep(5) : navigate("recovery"); }]);
     if (L.mode === "everyday") reminders(s).filter(([st]) => st !== "recovery").forEach(([st, key]) => out.push([t(key), t("home.rem.do"), () => { closeErrors(); resumeSetup(st); }]));
     return out;

@@ -1049,6 +1049,7 @@ mod tests {
         "_empty",
         "alp-state",
         "alp-index",
+        "ALP-REPORT",
     ];
 
     fn mock() -> Mock {
@@ -1306,13 +1307,14 @@ mod tests {
     }
 
     /// The installed system started from `sdc`: its alp-state is mounted
-    /// and it has its own empty alp-data partition `sdc8`.
+    /// and it has its own empty alp-data partition `sdc9` (after the
+    /// report drive, partition 8).
     fn installed_mock() -> (Vec<Assessed>, Mock) {
         let mut v: Value = serde_json::from_str(HOME).unwrap();
         for d in v["blockdevices"].as_array_mut().unwrap() {
             if d["name"] == "sdc" {
                 d["children"].as_array_mut().unwrap().push(serde_json::json!({
-                    "name": "sdc8", "path": "/dev/sdc8", "type": "part",
+                    "name": "sdc9", "path": "/dev/sdc9", "type": "part",
                     "size": 20_000_000_000u64, "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
                     "partlabel": "alp-data", "fstype": null, "label": null,
                     "mountpoints": [null]
@@ -1359,11 +1361,11 @@ mod tests {
         assert!(!seed.choose_archive);
         assert_eq!(seed.members.len(), 1);
         assert_eq!(seed.members[0].by_id, "ata-DISK_sdc");
-        // sdc8: the 8th partition the mock reads back on sdc.
+        // sdc9: the 9th partition the mock reads back on sdc.
         assert_eq!(
             seed.members[0].partition_uuid,
             serde_json::from_str::<Value>(&parts_json("sdc", &[SYSTEM, &["alp-data"]].concat()))
-                .unwrap()["blockdevices"][0]["children"][7]["partuuid"]
+                .unwrap()["blockdevices"][0]["children"][8]["partuuid"]
         );
         assert_eq!(seed.plan_digest, [1; 32]);
     }

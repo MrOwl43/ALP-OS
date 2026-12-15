@@ -154,7 +154,7 @@ impl PowerUi {
         self.title.set_label(&if self.restart.get() {
             text(t, "power.restarting", "Restarting…")
         } else {
-            text(t, "power.stopping", "Switching off…")
+            text(t, "power.stopping", "Shutting down…")
         });
         self.bar.set_fraction(f64::from(percent) / 100.0);
         self.line.set_label(message);
@@ -216,7 +216,7 @@ impl PowerUi {
         self.line.set_label(&if self.restart.get() {
             text(&self.texts, "power.gone.restart", "Restarting now…")
         } else {
-            text(&self.texts, "power.gone.off", "Turning off now…")
+            text(&self.texts, "power.gone.off", "Shutting down now…")
         });
     }
 

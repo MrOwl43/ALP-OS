@@ -272,7 +272,7 @@ impl PowerUi {
         restart_btn.set_valign(gtk4::Align::Center);
         restart.add_suffix(&restart_btn);
         let off = row(
-            &crate::setup::text(&ctx.texts, "set.power.off.title", "Turn the computer off"),
+            &crate::setup::text(&ctx.texts, "set.power.off.title", "Shut down the computer"),
             &ctx.t("set.off.d"),
             "system-shutdown-symbolic",
             Tone::Warn,

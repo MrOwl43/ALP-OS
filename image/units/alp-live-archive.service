@@ -21,6 +21,10 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/usr/bin/udevadm settle --timeout=30
 ExecStart=/usr/bin/alpctl live archive open
+# udev settle (30 s) plus up to 60 s waiting for a late USB photos disk
+# (crates/alp-live/src/pool.rs, MEMBER_WAIT_SECS; field report 0.2.89),
+# plus unlocking and mounting.
+TimeoutStartSec=3min
 ExecStop=/usr/bin/alpctl live archive close
 # A Btrfs unmount (old archives) on a slow USB disk can take minutes
 # (review S10), but a shutdown must end (T15): alpd closes the archive
