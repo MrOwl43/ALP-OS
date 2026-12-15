@@ -1167,6 +1167,18 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.log.set_zone(dialogs::zone_of(&w));
             }
             ui.open.set(s.open);
+            // An encrypted archive locked at start: the Archive Lock Password.
+            let field = ui.texts.t(s.sign_in_key());
+            if ui.lock.password.placeholder_text().as_deref() != Some(field.as_str()) {
+                ui.lock.password.set_placeholder_text(Some(&field));
+                // Wide enough for the longer name.
+                ui.lock
+                    .password
+                    .set_width_chars(i32::try_from(field.chars().count()).unwrap_or(0));
+                ui.lock
+                    .password
+                    .update_property(&[gtk4::accessible::Property::Label(&field)]);
+            }
             ui.idle_secs
                 .set(w["console"]["idle_lock_seconds"].as_u64().unwrap_or(300));
             *ui.zone.borrow_mut() = w["prefs"]["time_zone"].as_str().map(str::to_string);

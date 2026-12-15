@@ -114,6 +114,8 @@ pub enum SetupMsg {
     InstallStarted(Result<Value, ApiError>),
     /// Setup v3: `install/prepare` answered.
     Prepared(Result<Value, ApiError>),
+    /// `archive/cancel` answered (the state then shows the stop).
+    Cancelled(Result<Value, ApiError>),
 }
 
 /// Where a click on a done step leads when it is not one of this module's
@@ -294,6 +296,11 @@ pub struct SetupUi {
     pool_spin: gtk4::Spinner,
     pool_line: style::Note,
     pool_retry: gtk4::Button,
+    /// Stops a plain folder being made (`archive/cancel`), the only work
+    /// alpd can still stop after "Set up ALP-OS" ([`setup::leave_after`]).
+    pool_cancel: gtk4::Button,
+    /// What Cancel does, or why going back is not possible here.
+    pool_why: gtk4::Label,
     pool_asked: Cell<bool>,
     // Old archive opened again with its recovery words.
     words: Vec<gtk4::Entry>,
@@ -322,6 +329,8 @@ pub struct SetupUi {
     rec_keep: style::Note,
     rec_saved: gtk4::Button,
     rec_note: style::Note,
+    /// Why there is no Back from the words (first setup only).
+    rec_why: gtk4::Label,
     asked: Cell<[usize; 3]>,
     confirm_labels: [gtk4::Label; 3],
     confirm_entries: [gtk4::Entry; 3],
@@ -438,6 +447,18 @@ fn quiet_button(s: &str) -> gtk4::Button {
         .label(s)
         .css_classes(["flat", "pill", "pin"])
         .build()
+}
+
+/// Why a page after the point of no return has no Back
+/// ([`setup::Leave::Stay`]): a quiet line in the pinned footer.
+fn why_line(t: &Texts, key: &str, fallback: &str) -> gtk4::Label {
+    let l = style::text(
+        &text(t, key, fallback),
+        &["dim-label", "caption", "pin"],
+        true,
+    );
+    l.set_justify(gtk4::Justification::Center);
+    l
 }
 
 /// One line of a live tick list: a grey dot until the rule is met, then a
@@ -893,7 +914,7 @@ impl SetupUi {
             &text(
                 t,
                 "protect.enc.does1",
-                "Encryption locks your files with your ALP-OS Password, and you get 15 recovery words.",
+                "Encryption locks your files with your Archive Lock Password (your ALP-OS Password), and you get 15 recovery words.",
             ),
         );
         does.root.set_hexpand(true);
@@ -902,7 +923,7 @@ impl SetupUi {
             text(
                 t,
                 "protect.enc.does",
-                "Encryption locks the disk with your ALP-OS Password. Someone who takes the disk sees nothing.",
+                "Encryption locks the disk with your Archive Lock Password (your ALP-OS Password). Someone who takes the disk sees nothing.",
             ),
             text(
                 t,
@@ -936,7 +957,11 @@ impl SetupUi {
         // here); encrypting asks the password again; a slide confirms.
         let protect_reason = style::Note::new(
             "",
-            &text(t, "protect.needs_pw", "Encryption needs a system password."),
+            &text(
+                t,
+                "protect.needs_pw",
+                "Encryption needs an Archive Lock Password, which is your ALP-OS Password.",
+            ),
         );
         protect_reason.root.set_visible(false);
         protect_form.append(&protect_reason.root);
@@ -945,7 +970,11 @@ impl SetupUi {
             .hexpand(true)
             .build();
         let protect_pw_box = style::field(
-            &text(t, "protect.retype", "Type your ALP-OS Password again"),
+            &text(
+                t,
+                "protect.retype",
+                "Type your Archive Lock Password (your ALP-OS Password) again",
+            ),
             &protect_pw,
         );
         let protect_note = style::Note::new("", "");
@@ -1143,6 +1172,14 @@ impl SetupUi {
         let pool_line = style::Note::new("", "");
         let pool_retry = main_button("view-refresh-symbolic", &t.t("common.tryagain"));
         pool_retry.set_visible(false);
+        let pool_cancel = gtk4::Button::builder()
+            .label(t.t("common.cancel"))
+            .css_classes(["pill", "pin"])
+            .halign(gtk4::Align::Center)
+            .visible(false)
+            .build();
+        let pool_why = why_line(t, "setup.noback.making", "");
+        pool_why.set_visible(false);
         stack.add_named(
             &page(
                 t,
@@ -1159,6 +1196,8 @@ impl SetupUi {
                     bar.upcast_ref(),
                     pool_line.root.upcast_ref(),
                     pool_retry.upcast_ref(),
+                    pool_cancel.upcast_ref(),
+                    pool_why.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1240,6 +1279,12 @@ impl SetupUi {
                     words_bar.upcast_ref(),
                     words_go.upcast_ref(),
                     words_foot.root.upcast_ref(),
+                    why_line(
+                        t,
+                        "setup.noback.reopen",
+                        "No way back from here: ALP-OS is already installed with this disk kept, and your ALP-OS Password is saved.",
+                    )
+                    .upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1295,6 +1340,11 @@ impl SetupUi {
             true,
         ));
         let rec_note = style::Note::new("bad", "");
+        let rec_why = why_line(
+            t,
+            "setup.noback.words",
+            "No way back from here: your archive is already made and locked, and these words are its spare key. Write them down before you go on.",
+        );
         stack.add_named(
             &page(
                 t,
@@ -1311,6 +1361,7 @@ impl SetupUi {
                     rec_note.root.upcast_ref(),
                     rec_saved.upcast_ref(),
                     rec_later_box.upcast_ref(),
+                    rec_why.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1332,7 +1383,15 @@ impl SetupUi {
                 .build()
         });
         let confirm_go = main_button("object-select-symbolic", &t.t("recovery.confirm.go"));
-        let confirm_again = quiet_button(&t.t("recovery.confirm.again"));
+        // Back shows the same words again (nothing is made twice).
+        let confirm_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let confirm_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        confirm_nav.append(&confirm_back);
+        confirm_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        confirm_nav.append(&confirm_go);
         // The check is optional (UX strategy 0.2.89, owner 2026-12-12).
         let confirm_skip = quiet_button(&t.t("recovery.confirm.skip"));
         let confirm_note = style::Note::new("bad", "");
@@ -1358,8 +1417,7 @@ impl SetupUi {
                 &[
                     grid.upcast_ref(),
                     confirm_note.root.upcast_ref(),
-                    confirm_go.upcast_ref(),
-                    confirm_again.upcast_ref(),
+                    confirm_nav.upcast_ref(),
                     confirm_skip.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
@@ -1399,6 +1457,12 @@ impl SetupUi {
                     phone_done.upcast_ref(),
                     finish.upcast_ref(),
                     phone_note.root.upcast_ref(),
+                    why_line(
+                        t,
+                        "setup.noback.phone",
+                        "No way back from here: your archive is set up. You can connect a phone now or later.",
+                    )
+                    .upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1428,6 +1492,12 @@ impl SetupUi {
                     )
                     .upcast_ref(),
                     restart.upcast_ref(),
+                    why_line(
+                        t,
+                        "setup.noback.installed",
+                        "ALP-OS is already installed on this computer's disk, so the earlier steps cannot be changed here. To start over, install again from the USB stick.",
+                    )
+                    .upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             )),
@@ -1508,6 +1578,8 @@ impl SetupUi {
             pool_spin,
             pool_line,
             pool_retry,
+            pool_cancel,
+            pool_why,
             pool_asked: Cell::new(false),
             words,
             words_form,
@@ -1528,6 +1600,7 @@ impl SetupUi {
             rec_keep,
             rec_saved,
             rec_note,
+            rec_why,
             asked: Cell::new([0; 3]),
             confirm_labels,
             confirm_entries,
@@ -1713,6 +1786,12 @@ impl SetupUi {
                 }
             });
             let u = ui.clone();
+            ui.pool_cancel.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                b.set_label(&u.texts.t("progress.cancelling"));
+                u.call(|c| SetupMsg::Cancelled(c.post("live/archive/cancel", &json!({}))));
+            });
+            let u = ui.clone();
             ui.words_go.connect_clicked(move |_| u.reopen());
             if let Some(last) = ui.words.last() {
                 let u = ui.clone();
@@ -1753,7 +1832,7 @@ impl SetupUi {
                 });
             }
             let u = ui.clone();
-            confirm_again.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
+            confirm_back.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
             let u = ui.clone();
             confirm_skip.connect_clicked(move |_| u.commit_skip());
             let u = ui.clone();
@@ -1930,7 +2009,7 @@ impl SetupUi {
                 "To encrypt, the disk must be erased and prepared for ALPArchive. Go back and choose \"Erase a disk for ALPArchive\" to encrypt.",
             )
         } else {
-            text(&self.texts, "protect.needs_pw", "Encryption needs a system password.")
+            text(&self.texts, "protect.needs_pw", "Encryption needs an Archive Lock Password, which is your ALP-OS Password.")
         });
         self.protect_reason.root.set_visible(!can);
         // Unlocked is the default every time the page opens.
@@ -1981,7 +2060,7 @@ impl SetupUi {
                 l.set_label(&match view {
                     Unlocked => text(t, "protect.open.head", "Your ALP-Archive stays unlocked"),
                     Explain | Slide => text(t, "protect.yes.title", "Encrypt the archive"),
-                    Password => text(t, "protect.enc.pw.head", "Type your ALP-OS Password"),
+                    Password => text(t, "protect.enc.pw.head", "Type your Archive Lock Password"),
                 });
             }
             if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
@@ -1996,7 +2075,7 @@ impl SetupUi {
                     Password => text(
                         t,
                         "protect.enc.pw.lead",
-                        "The same password you chose a moment ago.",
+                        "It is your ALP-OS Password: the same password you chose a moment ago.",
                     ),
                 });
                 l.set_visible(true);
@@ -2160,6 +2239,32 @@ impl SetupUi {
         style::set_button_text(&self.pool_retry, &text(&self.texts, "common.back", "Back"));
         self.install_back.set(true);
         self.pool_retry.set_visible(true);
+        self.pool_cancel.set_visible(false);
+        self.pool_why.set_visible(false);
+    }
+
+    /// The loading page after "Set up ALP-OS": Cancel while alpd can still
+    /// stop the work, otherwise the words why going back is not possible
+    /// ([`setup::leave_after`]); neither once it failed (its own button
+    /// then says what to do).
+    fn sync_pool_leave(&self, step: &Step, failed: bool) {
+        use setup::Leave;
+        let leave = setup::after_of(step, false).map(setup::leave_after);
+        let cancel = leave == Some(Leave::Cancel) && !failed;
+        if !cancel {
+            self.pool_cancel.set_sensitive(true);
+            self.pool_cancel.set_label(&self.texts.t("common.cancel"));
+        }
+        self.pool_cancel.set_visible(cancel);
+        let why = match leave {
+            Some(Leave::Cancel) => Some("setup.cancel.making"),
+            Some(Leave::Stay(key)) => Some(key),
+            _ => None,
+        };
+        if let Some(key) = why {
+            self.pool_why.set_label(&self.texts.t(key));
+        }
+        self.pool_why.set_visible(why.is_some() && !failed);
     }
 
     /// The loading page's Back after a stop: the photos question again
@@ -2266,6 +2371,7 @@ impl SetupUi {
                         style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
                         self.install_back.set(true);
                         self.pool_retry.set_visible(true);
+                        self.pool_why.set_visible(false);
                     }
                 }
                 if *prep == Prep::Ready && !self.finish_sent.get() {
@@ -2547,7 +2653,7 @@ impl SetupUi {
                 text(
                     t,
                     "summary.encrypted",
-                    "Encrypted: opens only with your ALP-OS Password",
+                    "Encrypted: opens only with your Archive Lock Password (your ALP-OS Password)",
                 )
             } else {
                 text(
@@ -2788,6 +2894,7 @@ impl SetupUi {
     pub fn open_recovery(&self, answer: Option<Value>) {
         self.standalone.set(true);
         self.rec_later_box.set_visible(true);
+        self.rec_why.set_visible(false);
         self.wipe_words();
         self.rec_note.set("");
         self.stack.set_visible_child_name(PAGES[2]);
@@ -2817,6 +2924,7 @@ impl SetupUi {
     fn leave_standalone(&self, discard: bool) {
         self.standalone.set(false);
         self.rec_later_box.set_visible(false);
+        self.rec_why.set_visible(true);
         self.wipe_words();
         if discard {
             self.call(|c| SetupMsg::Saved(c.post("live/recovery/discard", &json!({}))));
@@ -2868,6 +2976,7 @@ impl SetupUi {
             }
             self.standalone.set(false);
             self.rec_later_box.set_visible(false);
+            self.rec_why.set_visible(true);
         }
         if !matches!(
             step,
@@ -2935,7 +3044,10 @@ impl SetupUi {
             }
             // Setup v3: installing and preparing, still from the stick.
             Step::Preparing(Prep::Words) if visible.as_deref() == Some(PAGES[3]) => PAGES[3],
-            Step::Preparing(prep) => self.show_prep(prep),
+            Step::Preparing(prep) => {
+                self.sync_pool_leave(step, matches!(prep, Prep::Failed(_)));
+                self.show_prep(prep)
+            }
             // Password set, disks not chosen yet (a restart in between, or
             // they could not be prepared): the install pages, which stay
             // while in use (their progress page too).
@@ -2989,7 +3101,9 @@ impl SetupUi {
                 percent,
                 message,
                 failed,
+                ..
             } => {
+                self.sync_pool_leave(step, failed.is_some());
                 self.bar.set_fraction(f64::from(*percent) / 100.0);
                 self.bar.set_text(Some(&format!("{percent} %")));
                 let starting = *percent == 0 && failed.is_none();
@@ -3177,6 +3291,13 @@ impl SetupUi {
                         self.show_page(PwPage::Password);
                         self.pw_note.say("bad", &error_text(t, &e));
                     }
+                }
+            }
+            SetupMsg::Cancelled(r) => {
+                if let Err(e) = r {
+                    self.pool_line.say("bad", &error_text(t, &e));
+                    self.pool_cancel.set_sensitive(true);
+                    self.pool_cancel.set_label(&t.t("common.cancel"));
                 }
             }
             SetupMsg::PoolStarted(r) => {
