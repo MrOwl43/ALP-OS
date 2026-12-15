@@ -16,6 +16,7 @@ pub mod lockminimal;
 pub mod meter;
 pub mod model;
 pub mod msgkind;
+pub mod netset;
 pub mod overload;
 pub mod paging;
 pub mod phones_tile;
