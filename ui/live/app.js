@@ -1256,9 +1256,10 @@
         h("div", { class: "techd-body" }, h("p", { class: "fine" }, t("pair.temporary")), body));
       card.append(hero("phone"), h("h1", {}, t("phone.title")), h("p", { class: "sub" }, t(setup ? "phone.sub" : "phone.sub.more")), appBox, status, okBox, others,
         h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-ico": "", onclick: () => { if (!help.classList.toggle("hidden")) checkConnection(); } }, t("phone.help.toggle"))), help,
-        h("div", { class: "toolbar bottom" }, stageBack, laterBtn(), go), phoneWhy);
+        h("div", { class: "toolbar bottom" }, stageBack, laterBtn(), go));
       let stopped = false, R = null, stage = 0, pairT = null, pwAsked = false, sig = "", qrTick = null, qrOpen = false;
       cur.stop = () => { stopped = true; clearTimeout(pairT); clearInterval(qrTick); if (qrOpen) alp.pairClose().catch(() => {}); };
+      if (phoneWhy) card.append(phoneWhy);
       async function openAppQr() {
         clearInterval(qrTick); appLeft.textContent = "";
         try {

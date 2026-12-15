@@ -1456,13 +1456,13 @@ impl SetupUi {
                     phone_connect.upcast_ref(),
                     phone_done.upcast_ref(),
                     finish.upcast_ref(),
-                    phone_note.root.upcast_ref(),
                     why_line(
                         t,
                         "setup.noback.phone",
                         "No way back from here: your archive is set up. You can connect a phone now or later.",
                     )
                     .upcast_ref(),
+                    phone_note.root.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
