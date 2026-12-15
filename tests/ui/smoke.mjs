@@ -278,7 +278,9 @@ for (const q of ["", "&features=recovery_commit,events"]) {
     if (!(await row.count())) { page.errors.push("not viewable: " + name); continue; }
     await row.click();
     if (await page.locator(".dm-acts button:has-text('Format')").count()) page.errors.push("Format offered on " + name);
-    if (!(await page.locator(".dm-locked:has-text('Start over')").count())) page.errors.push("no lock reason on " + name);
+    // Each locked disk says its own reason (0.2.89 report), never only the generic line.
+    const why = (await page.locator(".dm-locked .fine").allTextContents()).join(" ");
+    if (!why || why.includes("This disk cannot be erased here.")) page.errors.push("no lock reason on " + name + ": " + why);
   }
   if (q && !(await page.locator(".dm-off .dm-item.off").count())) page.errors.push("old alpd: internal disk not offline");
   if (!q) await page.click("button.dm-item:has-text('Ultra')");
