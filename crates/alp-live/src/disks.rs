@@ -4,7 +4,7 @@
 //!
 //! - **Stick:** the disk the running system booted from.
 //! - **External:** a whole physical disk on the USB bus that is not the
-//!   stick. Ejected and checked here. Since ADR 0046 (proposed) the
+//!   stick. Ejected and checked here. Since ADR 0046 the
 //!   archive may also be on an Internal disk (`archive::place_allowed`).
 //! - **Internal:** everything else: NVMe, SATA, MMC/eMMC and SD readers on
 //!   the board, virtio, Thunderbolt, eSATA, any unknown transport, and any

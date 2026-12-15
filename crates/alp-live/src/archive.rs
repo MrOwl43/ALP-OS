@@ -67,6 +67,11 @@ pub const FIRST_SETUP_FORGETS: &[&str] = &[
     // its temporary file, left when writing it was cut off (`admin.rs`).
     "live/admin.pwd",
     "live/admin.pwd.tmp",
+    // Settings > Network (ADR 0045) and its temporary file: owner decision
+    // 2026-12-15, a fixed address does not stay after "Delete everything";
+    // the next start is automatic (DHCP) again.
+    "live/network.json",
+    "live/network.tmp",
 ];
 
 /// Forget the first setup in `state_dir` (see [`FIRST_SETUP_FORGETS`]).
@@ -3268,7 +3273,7 @@ pub fn candidates() -> Vec<(Part, Result<Probe, Refusal>)> {
         })
         .map(|(p, _)| p.disk.as_str())
         .collect();
-    // ADR 0046 (proposed): the computer's own disks only on a computer
+    // ADR 0046: the computer's own disks only on a computer
     // whose own disks show no other system at all (Windows' Fast Startup
     // keeps every built-in volume in its saved image, not only C:).
     let own_risk = own_disks_risk(
@@ -4840,7 +4845,7 @@ mod tests {
         }));
     }
 
-    /// ADR 0046 (proposed): the archive may be on any disk but the one
+    /// ADR 0046: the archive may be on any disk but the one
     /// ALP-OS runs from; an operating system on the disk still refuses it.
     #[test]
     fn the_archive_may_be_on_any_disk_but_the_system_disk() {

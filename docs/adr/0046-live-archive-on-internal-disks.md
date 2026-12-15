@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0046 — ALP-OS Live may keep the archive on the computer's own disks
 
-- **Status:** Proposed 2026-12-15. Waits for the owner's OK. Changes a project rule: since the 2026-10-19
+- **Status:** Accepted 2026-12-15 (owner's OK, same day). Changes a project rule: since the 2026-10-19
   live-alpha decision ("internal disks stay read-only, always"), Live kept the archive only on a USB disk.
 - **Date:** 2026-12-15
 - **Branch:** `M/live-internal-archive`

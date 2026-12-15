@@ -154,9 +154,9 @@ reason (ADR 0031 already leaves such networks without mDNS).
   to 30 s plus the mount, usually about a second), also without a stored
   file (the unit's condition is checked when it would run). Accepted: alpd
   and everything after it waited for the same mount already.
-- "Start over" (reset) does not know this file yet; whether a fixed address
-  should survive "Delete everything" is an owner question (the box stays
-  reachable if it does).
+- "Delete everything" forgets this file and its temporary file (owner
+  decision 2026-12-15, `FIRST_SETUP_FORGETS`): the next start is automatic
+  (DHCP) again, a truly fresh start. The box may get another address.
 - No error catalog code is added: every refusal is an input message shown
   next to the form; the automatic way back is logged (`journalctl -t
   alpd`).

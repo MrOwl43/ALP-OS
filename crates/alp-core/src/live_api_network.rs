@@ -441,6 +441,21 @@ pub(super) fn test_ports() -> Vec<PortMac> {
 
 #[cfg(test)]
 mod tests {
+    /// Owner decision 2026-12-15: "Delete everything" forgets the network
+    /// settings, so the next start is automatic again.
+    #[test]
+    fn a_reset_forgets_the_network_settings() {
+        let forgets: Vec<String> = alp_live::archive::FIRST_SETUP_FORGETS
+            .iter()
+            .map(|r| format!("{}/{r}", alp_live::archive::STATE_DIR))
+            .collect();
+        let stored = std::path::Path::new(alp_network::STORED);
+        for want in [stored.to_path_buf(), stored.with_extension("tmp")] {
+            let want = want.display().to_string();
+            assert!(forgets.contains(&want), "{want} is not forgotten");
+        }
+    }
+
     use super::*;
     use crate::live_api::PREFIX;
 
