@@ -1256,6 +1256,27 @@ Behind the console sign-in like every route (`401 console.locked`).
   and when alpd restarts. Then nothing listens on 8413: the old address
   answers nothing.
 
+### Maintenance terminal (feature `admin_shell`, ADR 0043, 2026-12-14)
+
+The screen opens it with Ctrl+Alt+Shift+T: a shell as `admin` on tty3, with
+sudo (which asks the ALP-OS Password again). Behind the console sign-in.
+
+- `POST admin-shell/start {password}` → 200 `{}`; alpd has switched the
+  computer to tty3. `409 admin_shell.no_password` when no ALP-OS Password
+  was chosen (checked before the password); then the password in the
+  sign-in counter and back-off (`403 password.wrong`, `429 password.wait`);
+  `404 admin_shell.unavailable` without the unit; `409 admin_shell.running`;
+  `500 admin_shell.failed` when the unit or the switch to tty3 failed.
+- `POST admin-shell/stop {}` → 200 `{}`, also when no session runs.
+- State: `admin_shell: {"state": "off" | "running"}`.
+- Ends on `exit`, when the console locks (also its idle lock), after the
+  "Lock after" time without typing on tty3 (typing there keeps the console
+  signed in), after one hour, and with alpd. Then tty1 comes back to the
+  front. Each start and end is an `admin_shell` event (`started`,
+  `stopped`) and a line in `/var/lib/alp/live/admin-shell.log` (UTC time,
+  `opened`/`closed`, fixed reason); `500 admin_shell.failed` also when that
+  line cannot be written.
+
 ## Other errors
 
 `404 request.not_found`, `405 request.method`, `400 request.json` (body is

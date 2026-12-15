@@ -37,6 +37,9 @@ fn main() {
                 std::process::exit(1);
             }
         });
+    // A maintenance terminal of an earlier alpd ends before anything is
+    // served (ADR 0043, review B1).
+    alp_core::live_admin_shell::end_leftover();
     let live = Live::new(alp_live::chain::Store::live());
     // Everything slow (hardware check, battery, TPM unlock) runs in the
     // background: the console answers at once (T28).

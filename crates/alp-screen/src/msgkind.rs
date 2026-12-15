@@ -24,11 +24,13 @@ pub const ALL: [Kind; 5] = [
 ];
 
 /// Keys that map a message to the `Change` kind.
-pub const CHANGE_KEYS: [&str; 4] = [
+pub const CHANGE_KEYS: [&str; 5] = [
     "recovery.replace",
     "password.change",
     "encryption.on",
     "encryption.off",
+    // The maintenance terminal was opened (ADR 0043).
+    "admin_shell.open",
 ];
 
 impl Kind {
@@ -149,6 +151,8 @@ mod tests {
     fn test_kind_mapping() {
         // Change
         let m = msg("any", Lv::Bad, Some("password.change"));
+        assert_eq!(kind_of(&m), Kind::Change);
+        let m = msg("adminsh:1", Lv::Info, Some("admin_shell.open"));
         assert_eq!(kind_of(&m), Kind::Change);
 
         // Approve: id starts with need:

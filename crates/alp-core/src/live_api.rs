@@ -16,6 +16,7 @@ use alp_live::{
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
+use crate::live_admin_shell;
 use crate::live_install;
 use crate::live_media;
 use crate::live_target;
@@ -506,6 +507,9 @@ fn status_for(key: &str) -> u16 {
         "request.forbidden" => 403,
         "phone.reset_gone" => 410,
         "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
+        "admin_shell.running" | "admin_shell.no_password" => 409,
+        "admin_shell.unavailable" => 404,
+        "admin_shell.failed" => 500,
         "tunnel.relay" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
@@ -1111,6 +1115,16 @@ impl Live {
         });
     }
 
+    /// Use of the console without a request (typing in the maintenance
+    /// terminal): its idle timer starts again, only while still signed in.
+    fn console_in_use(&self) {
+        let fresh = self.console_fresh();
+        let mut c = lock(&self.console);
+        if fresh && c.token.is_some() {
+            c.last = Some(Instant::now());
+        }
+    }
+
     /// Signed in now, without a request (the Terminal's watcher). Uses the
     /// same "Lock after" time as the console, so both lock together.
     fn console_fresh(&self) -> bool {
@@ -1217,6 +1231,41 @@ impl Live {
         let me = Arc::clone(self);
         let url = live_terminal::start(move || me.console_fresh())?;
         Ok(Response::json(200, &json!({"url": url})))
+    }
+
+    /// `POST admin-shell/start {password}` (ADR 0043): the maintenance
+    /// terminal, an `admin` shell on tty3 with sudo. Off without an ALP-OS
+    /// Password (owner decision); the password again each time, in the
+    /// same counter and back-off as sign-in.
+    fn admin_shell_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        if self.require_index && (index::lock_state() == "setup" || index::protection() == "none") {
+            return Err(Fail::new(
+                "admin_shell.no_password",
+                "The maintenance terminal needs an ALP-OS Password. Choose one first.",
+            ));
+        }
+        let pw = password_field(req)?;
+        self.check_password(&pw)?;
+        if !live_admin_shell::available() {
+            return Err(Fail::new(
+                "admin_shell.unavailable",
+                "This system has no maintenance terminal.",
+            ));
+        }
+        // sudo checks the admin password file: make it match the ALP-OS
+        // Password just checked (it may be missing or older; review N4).
+        if self.require_index
+            && let Err(e) = admin::set_password(&pw)
+        {
+            eprintln!("alpd: admin shell: sudo password not refreshed: {e}");
+        }
+        let (a, b, c) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+        live_admin_shell::start(live_admin_shell::Console {
+            signed_in: Box::new(move || a.console_fresh()),
+            in_use: Box::new(move || b.console_in_use()),
+            lock_after: Box::new(move || c.idle_lock()),
+        })?;
+        Ok(Response::json(200, &json!({})))
     }
 
     fn signin(&self, req: &Request) -> Result<Response, Fail> {
@@ -2092,14 +2141,21 @@ impl Live {
             "console/lock" if post => body(req).map(|_| {
                 *lock(&self.console) = Console::default();
                 lock(&self.confirms).clear();
-                // The Terminal ends with the console (plan rule 5).
+                // The Terminal ends with the console (plan rule 5), and
+                // so does the maintenance terminal (ADR 0043).
                 live_terminal::stop();
+                live_admin_shell::stop("screen locked");
                 // Words shown on the screen are wiped there; the code
                 // they belong to must not be confirmed by someone else.
                 let _ = self.recovery_cancel();
                 Response::json(200, &json!({}))
             }),
             "terminal/start" if post && live_terminal::available() => self.terminal_start(req),
+            "admin-shell/start" if post => self.admin_shell_start(req),
+            "admin-shell/stop" if post => body(req).map(|_| {
+                live_admin_shell::stop("stopped from the screen");
+                Response::json(200, &json!({}))
+            }),
             "tunnel" if post && live_tunnel::available() => self.tunnel_set(req),
             "terminal/stop" if post && live_terminal::available() => body(req).map(|_| {
                 live_terminal::stop();
@@ -2446,6 +2502,9 @@ impl Live {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             "terminal/start" | "terminal/stop" if live_terminal::available() => {
+                return Response::error(405, "request.method", "Not allowed here.");
+            }
+            "admin-shell/start" | "admin-shell/stop" => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             "tunnel" if live_tunnel::available() => {
@@ -2961,6 +3020,7 @@ impl Live {
             "display": display::state_json(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
+            "admin_shell": live_admin_shell::state_json(),
             "tunnel": live_tunnel::state_json(remote_access, false),
             "index": self.space_json(index::MNT, index::is_open()),
             "archive": self.archive_state(),
@@ -4884,6 +4944,9 @@ fn features() -> Vec<&'static str> {
     }
     if live_terminal::available() {
         f.push("terminal");
+    }
+    if live_admin_shell::available() {
+        f.push("admin_shell");
     }
     if live_tunnel::available() {
         f.push("tunnel");
@@ -6904,6 +6967,83 @@ mod tests {
         lock(&l.prefs).idle_lock_seconds = 60;
         assert!(!l.console_fresh());
         assert_eq!(l.idle_lock(), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_maintenance_terminal_needs_the_password_each_time() {
+        let l = live("admin-shell");
+        // Only POST.
+        assert_eq!(call(&l, "GET", "admin-shell/start", "").0, 405);
+        assert_eq!(call(&l, "GET", "admin-shell/stop", "").0, 405);
+        // No password field, or a wrong one: refused, and wrong ones count.
+        let (s, e) = call(&l, "POST", "admin-shell/start", "{}");
+        assert_eq!((s, e["error"]["key"].as_str()), (400, Some("request.json")));
+        for _ in 0..5 {
+            let (s, e) = call(&l, "POST", "admin-shell/start", r#"{"password": "nope"}"#);
+            assert_eq!(
+                (s, e["error"]["key"].as_str()),
+                (403, Some("password.wrong"))
+            );
+        }
+        // The same wait as sign-in, also for the right password now.
+        let (s, e) = call(
+            &l,
+            "POST",
+            "admin-shell/start",
+            r#"{"password": "right password"}"#,
+        );
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (429, Some("password.wait"))
+        );
+        assert_eq!(
+            call(
+                &l,
+                "POST",
+                "console/signin",
+                r#"{"password": "right password"}"#
+            )
+            .0,
+            429
+        );
+    }
+
+    #[test]
+    fn the_right_password_reaches_the_unit_check() {
+        let l = live("admin-shell-ok");
+        let (s, e) = call(
+            &l,
+            "POST",
+            "admin-shell/start",
+            r#"{"password": "right password"}"#,
+        );
+        // This machine has no unit: the check passed and nothing started.
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (404, Some("admin_shell.unavailable"))
+        );
+        assert_eq!(call(&l, "POST", "admin-shell/stop", "{}").0, 200);
+        let (_, st) = call(&l, "GET", "state", "");
+        assert_eq!(st["admin_shell"]["state"], "off");
+    }
+
+    #[test]
+    fn typing_keeps_only_a_signed_in_console_open() {
+        let l = live("admin-shell-use");
+        // Signed out: nothing is revived.
+        l.console_in_use();
+        assert!(lock(&l.console).last.is_none());
+        {
+            let mut c = lock(&l.console);
+            c.token = Some(zeroize::Zeroizing::new("t".into()));
+            c.last = Instant::now().checked_sub(Duration::from_secs(200));
+        }
+        l.console_in_use();
+        assert!(lock(&l.console).last.unwrap().elapsed() < Duration::from_secs(5));
+        // Expired (default lock after 300 s): stays expired.
+        lock(&l.console).last = Instant::now().checked_sub(Duration::from_secs(400));
+        l.console_in_use();
+        assert!(!l.console_fresh());
     }
 }
 

@@ -521,6 +521,61 @@ impl AdvancedUi {
         );
     }
 
+    // ------------------------------------------------ maintenance terminal
+
+    /// Ctrl+Alt+Shift+T (ADR 0043): the maintenance terminal, an `admin`
+    /// shell on tty3 with sudo, after the ALP-OS Password. Off (with a word
+    /// why) when this computer has no ALP-OS Password.
+    pub fn admin_shell(self: &Rc<Self>) {
+        let w = self.state.borrow().clone();
+        if !set::has(&w, "admin_shell") {
+            return;
+        }
+        let ctx = &self.ctx;
+        if matches!(w["lock"]["protection"].as_str(), None | Some("none")) {
+            let c = ctx.clone();
+            dialogs::done_page(
+                ctx,
+                &ctx.t("err.admin_shell.no_password"),
+                None,
+                Some(&ctx.t("term.set_password")),
+                move || c.back_to("password"),
+            );
+            return;
+        }
+        let m = self.clone();
+        dialogs::ask_password(ctx, &ctx.stack, "adminsh.pw", move |pw| {
+            let m2 = m.clone();
+            m.ctx.run(
+                move |c| c.post("live/admin-shell/start", &json!({"password": pw.as_str()})),
+                move |r| m2.admin_shell_answer(r),
+            );
+        });
+    }
+
+    /// The session runs (from the state): the photo frame waits, alpd
+    /// decides when the console locks.
+    pub fn admin_shell_running(&self) -> bool {
+        self.state.borrow()["admin_shell"]["state"].as_str() == Some("running")
+    }
+
+    fn admin_shell_answer(self: &Rc<Self>, r: Result<Value, alp_screen::api::ApiError>) {
+        let ctx = &self.ctx;
+        match r {
+            // alpd switched the computer to tty3. The orange message stays
+            // until the signed-in owner closes it (ADR 0035).
+            Ok(_) => {
+                let t = ctx.t("adminsh.opened");
+                let id = format!("adminsh:{}", dialogs::now());
+                let mut m = set::Msg::new(&id, set::Lv::Info, &t);
+                m.key = Some("admin_shell.open".into());
+                ctx.errs.borrow_mut().add(m, dialogs::now());
+                let _ = ctx.tx.send(crate::Msg::ErrorsChanged);
+            }
+            Err(e) => ctx.fail(&e),
+        }
+    }
+
     // ------------------------------------------------------------ terminal
 
     fn start_terminal(self: &Rc<Self>) {
