@@ -698,6 +698,14 @@ pub fn job(w: &Value, id: &str) -> Option<JobView> {
     })
 }
 
+/// "Delete everything" still runs: it erases, or waits for the restart
+/// that follows it (alpd keeps the job `running` until then). Its page then
+/// stays in front of the setup and sign-in pages, which would otherwise
+/// start on this screen's old state (owner's 0.2.89 report).
+pub fn reset_running(w: &Value) -> bool {
+    job(w, "reset").is_some_and(|j| matches!(j.state.as_str(), "running" | "cancelling"))
+}
+
 /// One block of the partition bar: `role` is `backup`, `system`, `other` or
 /// `free`; `part` points into the disk's partitions.
 #[derive(Debug, Clone, PartialEq)]
@@ -1212,6 +1220,21 @@ pub fn idle_over(idle_seconds: u64, since_last_touch: u64, in_gallery: bool) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_reset_page_stays_until_the_restart() {
+        let w = |state: &str, step: &str| {
+            serde_json::json!({"lock": {"state": "setup"},
+                "archive": {"job": {"id": "reset", "state": state, "step": step}}})
+        };
+        assert!(super::reset_running(&w("running", "erasing")));
+        assert!(super::reset_running(&w("running", "restarting")));
+        assert!(!super::reset_running(&w("failed", "erasing")));
+        assert!(!super::reset_running(&w("done", "restarting")));
+        let other =
+            serde_json::json!({"archive": {"job": {"id": "archive.create", "state": "running"}}});
+        assert!(!super::reset_running(&other));
+    }
+
     use super::*;
     use serde_json::json;
 
