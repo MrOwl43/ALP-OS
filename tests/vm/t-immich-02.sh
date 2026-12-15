@@ -83,9 +83,12 @@ hook() {
         [[ $back == *"key=1"* ]] || { echo "FAIL: alpd has no key for the restored gallery (${back#*RESTAGENT })" >&2; return 1; }
         echo "ok:   the restore ended and alpd has its key again"
     fi
-    local token _try
+    # Since 0.2.89 a phone signs in with the phone password from the pairing
+    # answer, never the ALP-OS Password (qa_phone_pw_probe in the probe).
+    local token _try phonepw
+    phonepw=$(qa_phone_pw 900) || { echo "FAIL: the pairing answer gave no phone password (round $ROUND)" >&2; return 1; }
     for _try in $(seq 30); do
-        token=$($c -H 'Content-Type: application/json' -d "$(jq -nc --arg p "$PW" '{email:"family@alparchive.local",password:$p}')" \
+        token=$($c -H 'Content-Type: application/json' -d "$(jq -nc --arg p "$phonepw" '{email:"family@alparchive.local",password:$p}')" \
             "$base/api/auth/login" | jq -r .accessToken 2>/dev/null || true)
         [[ -n $token && $token != null ]] && break
         sleep 10
@@ -125,7 +128,7 @@ hook() {
     small "$base" "$token" "$id" || { echo "FAIL: no small picture after 4 minutes (answer $code)" >&2; return 1; }
     echo "ok:   the small pictures are made again"
 }
-export -f hook
+export -f hook qa_phone_pw
 
 # In the guest: say on the console when the backup file is there (boot 1),
 # and when the restore ended (boot 2), with alpd's own lines about it.
@@ -170,13 +173,14 @@ for round in 1 2; do
         probe+="$(qa_http_probe REOPEN POST /api/v1/live/archive/recover "$origin" "{\"partuuid\":\"$part\",\"alp_password\":\"$pw\"}")
 "
     fi
+    probe+="$(qa_phone_pw_probe 1500)"$'\n'
     probe+="-/usr/bin/systemd-run --unit=alp-restore-agent /bin/bash -c 'echo $agent_b64 | base64 -d | bash -s $round'
 /bin/bash -c 'sleep 60'
 -/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'"
     export ALP_OVERLAY="$work/stick$round.qcow2"
     out=$(ROUND=$round PORT=$port PW=$pw ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=60 ALP_QEMU_ARGS="$args" \
         ALP_HOST_HOOK=hook "$here/run-vm.sh" "$image" 1500) || status=$?
-    echo "$out"
+    qa_mask_phone_pw <<<"$out"
     if grep -q 'API-NOT-LISTENING' <<<"$out"; then qa_skip "T-IMMICH-02: live API is not in this image yet"; fi
     (( status == 0 )) || { echo "FAIL: T-IMMICH-02 round $round" >&2; exit 1; }
 done

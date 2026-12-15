@@ -74,15 +74,12 @@ hook() {
     local json email password token
     json=$(sed -n '/PAIR-BEGIN/,/PAIR-END/p' "$ALP_SERIAL_LOG" | tr -d '\r' | sed '1,/^$/d;/PAIR-END/d' | tail -n 1)
     email=$(jq -r '.email // .user // .account.email' <<<"$json")
-    password=$(jq -r '.password // .account.password' <<<"$json")
-    # Since T23 phones sign in with the ALP password (the answer says
-    # uses_main_password and carries no password).
-    if [[ $password == null || -z $password ]] && jq -e '.uses_main_password == true' <<<"$json" >/dev/null 2>&1; then
-        password=$PW
-    fi
-    [[ -n $email && $email != null && -n $password && $password != null ]] \
+    # Since 0.2.89 the phone signs in with its own phone password, never the
+    # ALP-OS Password: the pairing answer carries it once the family account
+    # has it (the guest agent of qa_phone_pw_probe waits for that).
+    password=$(qa_phone_pw 600) || { echo "FAIL: live/phone/pair gave no phone password (round $ROUND)" >&2; return 1; }
+    [[ -n $email && $email != null && -n $password ]] \
         || { echo "FAIL: live/phone/pair gave no login" >&2; return 1; }
-    # The family account takes the ALP password a moment after Immich is up.
     local _try
     for _try in $(seq 18); do
         token=$($c -H 'Content-Type: application/json' -d "$(jq -nc --arg e "$email" --arg p "$password" '{email:$e,password:$p}')" \
@@ -216,7 +213,7 @@ pair02() { # base, immich token
     echo "ok:   T-GAL-01: the gallery answers on 8412 only while the console is signed in; no delete, no key in the browser"
 }
 export -f pair02
-export -f hook
+export -f hook qa_phone_pw
 
 # T-PAIR-02's console side in the guest: sign in, open a pairing window,
 # approve the first phone, then strict mode, then revoke it (the host side,
@@ -311,12 +308,13 @@ $(qa_http_probe CREATE POST /api/v1/live/archive/create "$origin" "{\"partuuid\"
 /bin/bash -c 'sleep 90'
 "
     fi
+    probe+="$(qa_phone_pw_probe 600)"$'\n'
     probe+="-/bin/bash -c 'curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/console.sock http://127.0.0.1:8411/api/v1/live/state && echo API-LISTENING || echo API-NOT-LISTENING'
 $(qa_http_probe PAIR POST /api/v1/live/phone/pair "$origin" '{}')"
     [[ $round == 1 ]] && probe+=$'\n'"-/usr/bin/systemd-run --unit=alp-pair-agent /bin/bash -c 'echo $agent_b64 | base64 -d | bash'"
     out=$(ROUND=$round PORT=$port PW=$pw ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=60 ALP_QEMU_ARGS="$args" \
         ALP_HOST_HOOK=hook "$here/run-vm.sh" "$image" 600) || status=$?
-    echo "$out"
+    qa_mask_phone_pw <<<"$out"
     if grep -q 'API-NOT-LISTENING' <<<"$out"; then qa_skip "T-IMMICH-01: live API is not in this image yet"; fi
     (( status == 0 )) || { echo "FAIL: T-IMMICH-01 round $round" >&2; exit 1; }
 done
