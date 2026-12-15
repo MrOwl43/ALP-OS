@@ -28,7 +28,10 @@ fn power_off_says_shut_down() {
             "switching off",
             "turning off",
         ] {
-            assert!(!lower.contains(old), "{name}: use \"Shut down\" instead of {old:?}");
+            assert!(
+                !lower.contains(old),
+                "{name}: use \"Shut down\" instead of {old:?}"
+            );
         }
     }
 }
