@@ -4,7 +4,8 @@
 //!
 //! - **Stick:** the disk the running system booted from.
 //! - **External:** a whole physical disk on the USB bus that is not the
-//!   stick. The only class Live ever writes, formats, checks or opens.
+//!   stick. Ejected and checked here. Since ADR 0046 (proposed) the
+//!   archive may also be on an Internal disk (`archive::place_allowed`).
 //! - **Internal:** everything else: NVMe, SATA, MMC/eMMC and SD readers on
 //!   the board, virtio, Thunderbolt, eSATA, any unknown transport, and any
 //!   disk whose facts could not be read. When unsure, a disk is Internal.
@@ -107,6 +108,17 @@ pub fn is_system(disk: &str) -> bool {
     classes_in(&r)
         .iter()
         .any(|(d, c)| d.id.0 == disk && *c == Class::Stick)
+}
+
+/// May ALP-OS write to the disk with kernel name `disk` (archive, prepare)?
+/// Never the disk ALP-OS runs from, and nothing at all when the stick is
+/// not found (fail closed, as `classes` does). Looked up again each time.
+pub fn may_write(disk: &str) -> bool {
+    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+    r.disks.iter().any(|d| d.is_system_disk)
+        && !classes_in(&r)
+            .iter()
+            .any(|(d, c)| d.id.0 == disk && *c == Class::Stick)
 }
 
 /// Is the disk with kernel name `disk` External right now? Looked up again
