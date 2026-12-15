@@ -971,6 +971,34 @@ fn build(app: &adw::Application) {
         .css_classes(["alp"])
         .build();
     win.fullscreen();
+    // Ctrl+Alt+Shift+T: the maintenance terminal (ADR 0043), only on a
+    // signed-in screen after setup; it asks the ALP-OS Password.
+    {
+        let key = gtk4::EventControllerKey::new();
+        key.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let u = ui.clone();
+        key.connect_key_pressed(move |_, k, code, mods| {
+            use gtk4::gdk::ModifierType as M;
+            let held = |m: M| mods.contains(m);
+            let other = mods.intersects(M::SUPER_MASK | M::HYPER_MASK | M::META_MASK);
+            let letter = k.to_lower().to_unicode();
+            if alp_screen::set::admin_shell_keys(
+                letter,
+                code,
+                held(M::CONTROL_MASK),
+                held(M::ALT_MASK),
+                held(M::SHIFT_MASK),
+                other,
+            ) && u.open.get()
+                && !u.in_setup.get()
+            {
+                u.set.adv.admin_shell();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        win.add_controller(key);
+    }
     // ALP_SCREEN_MEASURE=1: print the smallest width of the window and of
     // every page, then quit without showing a window (a page wider than a
     // 1280 px screen pushes the whole window off a small laptop screen; UX
@@ -1038,6 +1066,12 @@ fn touch(ui: &Rc<Ui>) {
 /// Starts the photo frame (and locks) when the switch is on and the screen
 /// was not used for the lock time. The gallery waits at least 30 minutes.
 fn check_saver(ui: &Rc<Ui>) {
+    // The maintenance terminal runs on tty3 (ADR 0043): this screen sees
+    // no input meanwhile; alpd decides when the console locks.
+    if ui.set.adv.admin_shell_running() {
+        ui.last_touch.set(std::time::Instant::now());
+        return;
+    }
     let setup = ui.in_setup.get() && !ui.setup.is_standalone();
     if !ui.local.get().saver || !ui.open.get() || setup || ui.saver.running() {
         return;

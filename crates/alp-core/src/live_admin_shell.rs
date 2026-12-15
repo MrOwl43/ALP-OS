@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The maintenance terminal (ADR 0043): a shell as the maintenance user
+//! `admin` on its own text console (tty3), opened from the screen with
+//! Ctrl+Alt+Shift+T after the ALP-OS Password. Root actions go through
+//! `sudo`, which asks the password again (docs/security/admin-account.md).
+//!
+//! alpd checks the password (live_api.rs), starts and stops
+//! `alp-admin-shell.service`, and switches the screen to tty3 and back with
+//! logind. The session ends with the console sign-in, after the "Lock
+//! after" time without typing on tty3, on `exit`, and after an hour
+//! (`RuntimeMaxSec=`). Every start and end is an event and a journal line.
+//!
+//! Only a start alpd asked for can run (review B1): alpd writes a one-time
+//! ticket just before `systemctl start`, and the unit's first step deletes
+//! it; a start without one (a restart through `PartOf=`, anyone's
+//! `systemctl start`) fails. A session left by an earlier alpd is ended
+//! when alpd starts ([`end_leftover`]).
+//!
+//! The lasting record (owner decision 2026-12-15, ADR 0043): every opening
+//! and closing is a line in `/var/lib/alp/live/admin-shell.log` on the
+//! stick (root, 0600, appended and synced), UTC time and a fixed reason,
+//! never anything typed. It stands in for the audit ledger until that
+//! exists (spec block 6; `LedgerEvent::AdminShellOpened` / `Closed`). No
+//! opening without its line: when the line cannot be written, the
+//! terminal does not open.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use alp_live::archive::{self, STATE_DIR};
+use alp_live::events;
+use alp_live::fail::Fail;
+use serde_json::{Value, json};
+
+pub const UNIT: &str = "alp-admin-shell.service";
+const UNIT_FILE: &str = "/usr/lib/systemd/system/alp-admin-shell.service";
+/// The one-time start ticket (root, 0600); the unit's `ExecStartPre=`
+/// removes it and fails without it.
+const TICKET: &str = "/run/alp/admin-shell.ok";
+/// The session's text console (the unit's `TTYPath=`).
+const TTY: &str = "/dev/tty3";
+const VT: &str = "3";
+/// The screen's console (alp-screen.service / alp-kiosk.service).
+const SCREEN_VT: &str = "1";
+/// Which console is in front (`tty3`).
+const ACTIVE: &str = "/sys/class/tty/tty0/active";
+/// Journal tag of the session's start and end (and its command lines).
+const TAG: &str = "alp-admin-shell";
+const START_SECS: u64 = 15;
+/// Input on tty3 this recent counts as use of the console. The kernel
+/// moves the access time in 8-second steps.
+const IN_USE: Duration = Duration::from_secs(20);
+
+/// Why the session ended, when something other than the watcher ended it.
+static WHY: Mutex<Option<&'static str>> = Mutex::new(None);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// One start or stop at a time.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Offered when the image carries the unit (both profiles do).
+pub fn available() -> bool {
+    Path::new(UNIT_FILE).exists()
+}
+
+/// At alpd's start, before it serves: a session of an earlier alpd has no
+/// console sign-in and no watcher, so it ends, and the screen comes back.
+pub fn end_leftover() {
+    if !available() {
+        return;
+    }
+    let _ = fs::remove_file(TICKET);
+    let was_active = unit_active();
+    // Always: a unit still "activating" is not active yet (round 2 note).
+    stop_unit();
+    if was_active {
+        eprintln!("alpd: admin shell: ended a session left by an earlier alpd");
+        record_end("left by an earlier alpd");
+    } else if fs::read_to_string(log_file()).is_ok_and(|t| ends_open(&t)) {
+        // The earlier alpd stopped with the session (PartOf=) before it
+        // could write the end.
+        record_end("ended with alpd");
+    }
+    if active_vt().as_deref() == Some("tty3") {
+        let _ = switch_to(SCREEN_VT);
+    }
+}
+
+/// `admin_shell` in the state.
+pub fn state_json() -> Value {
+    json!({"state": if RUNNING.load(Ordering::SeqCst) { "running" } else { "off" }})
+}
+
+/// What the watcher does next.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The console is signed out, or tty3 saw no typing for the lock time.
+    End,
+    /// Someone types on tty3: keep the console signed in.
+    InUse,
+    Wait,
+}
+
+/// `typed_ago`: time since the last input on tty3 (or since the start).
+pub fn next_step(signed_in: bool, typed_ago: Duration, lock_after: Duration) -> Step {
+    if !signed_in || typed_ago >= lock_after {
+        Step::End
+    } else if typed_ago < IN_USE {
+        Step::InUse
+    } else {
+        Step::Wait
+    }
+}
+
+/// Hooks into the console sign-in, called every two seconds while the
+/// session runs.
+pub struct Console {
+    pub signed_in: Box<dyn Fn() -> bool + Send>,
+    /// Typing on tty3 is use of the console (its idle timer starts again).
+    pub in_use: Box<dyn Fn() + Send>,
+    pub lock_after: Box<dyn Fn() -> Duration + Send>,
+}
+
+/// `admin-shell/start`, after alpd checked the console sign-in and the
+/// password: start the unit and bring tty3 to the front.
+pub fn start(console: Console) -> Result<(), Fail> {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if RUNNING.load(Ordering::SeqCst) || unit_active() {
+        return Err(Fail::new(
+            "admin_shell.running",
+            "The maintenance terminal is already open (Ctrl+Alt+F3).",
+        ));
+    }
+    let failed = || {
+        Fail::new(
+            "admin_shell.failed",
+            "The maintenance terminal could not start.",
+        )
+    };
+    // The lasting record first: no opening without its line.
+    if let Err(e) = keep_line("opened", "ALP-OS Password checked") {
+        eprintln!("alpd: admin shell: lasting record not written, not opening: {e}");
+        return Err(failed());
+    }
+    let failed_start = |what: &str| {
+        eprintln!("alpd: admin shell: {what}");
+        stop_unit();
+        record_end("did not start");
+        failed()
+    };
+    if let Err(e) = write_ticket() {
+        return Err(failed_start(&format!("start ticket: {}", e.kind())));
+    }
+    let started = run_bounded("systemctl", &["start", UNIT], START_SECS);
+    // Used by the unit, or never to be used.
+    let _ = fs::remove_file(TICKET);
+    if !started || !unit_active() {
+        return Err(failed_start("the unit did not start"));
+    }
+    if !switch_to(VT) {
+        return Err(failed_start("could not switch to tty3"));
+    }
+    *lock_why() = None;
+    RUNNING.store(true, Ordering::SeqCst);
+    record_event("started");
+    let since = Instant::now();
+    std::thread::spawn(move || watch(&console, since));
+    Ok(())
+}
+
+/// `admin-shell/stop` and the console lock: end the session, if any.
+/// `why` goes into the lasting record.
+pub fn stop(why: &'static str) {
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if RUNNING.load(Ordering::SeqCst) || unit_active() {
+        lock_why().get_or_insert(why);
+        stop_unit();
+    }
+}
+
+fn lock_why() -> std::sync::MutexGuard<'static, Option<&'static str>> {
+    WHY.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn watch(c: &Console, started: Instant) {
+    let mut why = "exit or the one-hour limit";
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if !unit_active() {
+            break;
+        }
+        let signed_in = (c.signed_in)();
+        match next_step(signed_in, typed_ago(started), (c.lock_after)()) {
+            Step::End => {
+                eprintln!("alpd: admin shell: console locked or no typing, ending the session");
+                why = if signed_in {
+                    "no typing"
+                } else {
+                    "screen locked"
+                };
+                break;
+            }
+            Step::InUse => (c.in_use)(),
+            Step::Wait => {}
+        }
+    }
+    // Never leave a session nobody watches: try until it is gone (outside
+    // TURN, so a console lock never waits on this). RUNNING stays set
+    // meanwhile, so no new session can start.
+    while unit_active() {
+        stop_unit();
+        if unit_active() {
+            eprintln!("alpd: admin shell: the session did not stop, trying again");
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+    // The end under TURN: a new start cannot slip in between and be
+    // switched away from (review S6).
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    RUNNING.store(false, Ordering::SeqCst);
+    if active_vt().as_deref() == Some("tty3") {
+        let _ = switch_to(SCREEN_VT);
+    }
+    let why = lock_why().take().unwrap_or(why);
+    record_end(why);
+}
+
+/// The one-time start ticket: root only, created fresh.
+fn write_ticket() -> std::io::Result<()> {
+    let _ = fs::remove_file(TICKET);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(TICKET)?;
+    f.write_all(b"1\n")?;
+    f.sync_all()
+}
+
+/// Time since the last input on tty3, never more than since the start (an
+/// old access time from before the session does not count). Fails safe:
+/// an unreadable time counts as no typing since the start.
+fn typed_ago(started: Instant) -> Duration {
+    let since_start = started.elapsed();
+    let since_input = fs::metadata(TTY)
+        .and_then(|m| m.accessed())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .unwrap_or(Duration::MAX);
+    since_input.min(since_start)
+}
+
+fn active_vt() -> Option<String> {
+    fs::read_to_string(ACTIVE)
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+/// logind switches seat0's console (root only; no new package).
+fn switch_to(vt: &str) -> bool {
+    run_bounded(
+        "busctl",
+        &[
+            "call",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1/seat/seat0",
+            "org.freedesktop.login1.Seat",
+            "SwitchTo",
+            "u",
+            vt,
+        ],
+        5,
+    )
+}
+
+fn stop_unit() {
+    if !run_bounded("systemctl", &["stop", UNIT], START_SECS) {
+        let _ = run_bounded("systemctl", &["kill", "--signal=SIGKILL", UNIT], 5);
+    }
+}
+
+fn unit_active() -> bool {
+    run_bounded("systemctl", &["is-active", "--quiet", UNIT], 5)
+}
+
+/// The end in every record: the lasting line, the event and the journal.
+fn record_end(why: &'static str) {
+    if let Err(e) = keep_line("closed", why) {
+        eprintln!("alpd: admin shell: lasting record not written: {e}");
+    }
+    record_event("stopped");
+}
+
+/// The lasting record's file on the stick.
+pub fn log_file() -> String {
+    format!("{STATE_DIR}/live/admin-shell.log")
+}
+
+/// One line of the lasting record on the stick, only when the stick's own
+/// storage is mounted there (never a file on the read-only system).
+fn keep_line(what: &'static str, why: &'static str) -> Result<(), String> {
+    archive::state_ready()?;
+    append_line(Path::new(&log_file()), &log_line(events::now(), what, why))
+        .map_err(|e| e.to_string())
+}
+
+/// The record's last line is an opening with no closing after it.
+fn ends_open(text: &str) -> bool {
+    text.lines()
+        .last()
+        .is_some_and(|l| l.split(' ').nth(1) == Some("opened"))
+}
+
+/// `2026-12-15T10:00:00Z opened ALP-OS Password checked`. Only fixed words:
+/// nothing typed, never the password.
+fn log_line(unix: u64, what: &'static str, why: &'static str) -> String {
+    format!("{} {what} {why}\n", utc_text(unix))
+}
+
+/// Append one line (root, 0600, synced to disk). The file only grows:
+/// never truncated or rewritten here.
+fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+    let new = !path.exists();
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    f.write_all(line.as_bytes())?;
+    f.sync_all()?;
+    if new && let Some(dir) = path.parent() {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Seconds since 1970 as `YYYY-MM-DDTHH:MM:SSZ` (the civil-date algorithm,
+/// March-based years, as `immich::unix_of_iso` uses the other way round).
+fn utc_text(unix: u64) -> String {
+    let days = unix / 86_400;
+    let secs = unix % 86_400;
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + u64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+/// An event (alpd's log and an `ALP-EVENT` journal line) and a line under
+/// the session's own tag.
+fn record_event(result: &'static str) {
+    events::record(events::Event {
+        at: events::now(),
+        kind: "admin_shell",
+        disk: String::new(),
+        size_bytes: 0,
+        mode: None,
+        fs: None,
+        result,
+        code: None,
+    });
+    let msg = format!("maintenance terminal {result}");
+    let _ = run_bounded("logger", &["-t", TAG, "--", &msg], 5);
+}
+
+/// Run a command for at most `secs`; true when it ended well in time.
+fn run_bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
+    let Ok(mut child) = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let t = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) if t.elapsed() < Duration::from_secs(secs) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOCK: Duration = Duration::from_secs(300);
+
+    #[test]
+    fn a_locked_console_ends_the_session() {
+        assert_eq!(next_step(false, Duration::ZERO, LOCK), Step::End);
+    }
+
+    #[test]
+    fn no_typing_for_the_lock_time_ends_it() {
+        assert_eq!(next_step(true, LOCK, LOCK), Step::End);
+        assert_eq!(next_step(true, LOCK * 2, LOCK), Step::End);
+    }
+
+    #[test]
+    fn recent_typing_is_use_of_the_console() {
+        assert_eq!(next_step(true, Duration::from_secs(9), LOCK), Step::InUse);
+        assert_eq!(next_step(true, Duration::from_secs(60), LOCK), Step::Wait);
+    }
+
+    #[test]
+    fn a_short_lock_time_still_ends_first() {
+        let short = Duration::from_secs(10);
+        assert_eq!(next_step(true, Duration::from_secs(12), short), Step::End);
+    }
+
+    #[test]
+    fn the_time_since_typing_never_exceeds_the_session() {
+        // No tty3 here (or an old access time): bounded by the start.
+        let t = typed_ago(Instant::now());
+        assert!(t < Duration::from_secs(1), "{t:?}");
+    }
+
+    #[test]
+    fn utc_times_read_right() {
+        assert_eq!(utc_text(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_text(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_text(1_765_800_000), "2025-12-15T12:00:00Z");
+        assert_eq!(utc_text(4_102_444_799), "2099-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn a_record_line_is_time_what_and_why() {
+        assert_eq!(
+            log_line(1_765_800_000, "opened", "ALP-OS Password checked"),
+            "2025-12-15T12:00:00Z opened ALP-OS Password checked\n"
+        );
+        assert_eq!(
+            log_line(0, "closed", "screen locked"),
+            "1970-01-01T00:00:00Z closed screen locked\n"
+        );
+    }
+
+    #[test]
+    fn an_opening_without_its_closing_is_found() {
+        let open = log_line(1, "opened", "ALP-OS Password checked");
+        let closed = log_line(2, "closed", "no typing");
+        assert!(ends_open(&open));
+        assert!(!ends_open(&format!("{open}{closed}")));
+        assert!(!ends_open(""));
+    }
+
+    #[test]
+    fn the_record_only_grows_and_stays_private() {
+        let dir = std::env::temp_dir().join(format!("alp-admin-log-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("admin-shell.log");
+        // An older file, made readable by mistake: kept, and made private.
+        fs::write(&path, "older line\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        append_line(&path, &log_line(1, "opened", "ALP-OS Password checked")).unwrap();
+        append_line(&path, &log_line(2, "closed", "exit or the one-hour limit")).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text,
+            "older line\n\
+             1970-01-01T00:00:01Z opened ALP-OS Password checked\n\
+             1970-01-01T00:00:02Z closed exit or the one-hour limit\n"
+        );
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // A new file is private from the start.
+        let fresh = dir.join("fresh.log");
+        append_line(&fresh, "x\n").unwrap();
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_state_is_off_without_a_session() {
+        assert_eq!(state_json().to_string(), r#"{"state":"off"}"#);
+    }
+}

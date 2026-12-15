@@ -66,6 +66,13 @@ waits for the phone password. T-PAIR-01 (QR vs identity) and T-SCREEN-01 (screen
 not in this branch's files. Run 49442535435 (after the fix): the photo service starts in both; both tests then
 stop on the family account: no phone password in the pairing answer (T-IMMICH-01), T-IMMICH-03 still signs in with
 the ALP-OS Password. Pre-existing on the 0.2.89 line (run 48923960849, T-GAL-01 gu=0): needs its own fix.
+## Maintenance terminal (2026-12-14, branch M/dev-terminal, ADR 0043)
+
+Ctrl+Alt+Shift+T on the signed-in screen > ALP-OS Password > alpd starts `alp-admin-shell.service` (bash as `admin`
+on tty3, sudo with the same password) and switches to tty3. Off without an ALP-OS Password. Ends on exit, screen lock,
+"Lock after" without typing, 1 h. Event + journal + orange message + lasting record
+`/var/lib/alp/live/admin-shell.log` (interim until the audit ledger, block 6, exists). Tests: alpd unit tests; T-TERM-01 extended (CI
+run needed). VERIFY on the laptop: the shortcut reaches the screen under cage; typing keeps the session open.
 
 ## Remote access (T79, was T73 before the merge with the Files plan; 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)
 
