@@ -23,12 +23,32 @@ fn main() {
         ["live", "update", rest @ ..] => alp_live::update::cli(rest),
         // Setup v3 (ADR 0034): only alpd starts it, in its own mount namespace.
         ["live", "target", rest @ ..] => alp_live::target::cli(rest),
+        // Settings > Network at start (alp-network-config.service, ADR 0045).
+        ["network", "write"] => network_write(),
         _ => {
             eprintln!(
-                "usage: alpctl live report | screen | screen-back | splash | protect-disks | diag | bootlog | term-logs | archive … | index … | immich … | update … | target …"
+                "usage: alpctl live report | screen | screen-back | splash | protect-disks | diag | bootlog | term-logs | archive … | index … | immich … | update … | target … | alpctl network write"
             );
             2
         }
     };
     std::process::exit(code);
+}
+
+/// Writes the stored network settings as systemd-networkd runtime files.
+/// A stored file that cannot be read or is refused counts as the defaults
+/// (automatic), so the computer still gets an address from the router.
+fn network_write() -> i32 {
+    use std::path::Path;
+    let s = alp_network::load(Path::new(alp_network::STORED)).unwrap_or_else(|e| {
+        eprintln!("alpctl: network settings not used (automatic instead): {e}");
+        alp_network::Settings::default()
+    });
+    match alp_network::write(Path::new(alp_network::RUN_DIR), &s) {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("alpctl: network settings not written: {e}");
+            1
+        }
+    }
 }
