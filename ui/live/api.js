@@ -53,7 +53,10 @@
       update: w.update || null,   // feature update (ADR 0026): { supported, current, checked, newer: { version, state }, error, job }
       hw: { canRun: hw.verdict !== "fail", verdict: hw.verdict, machine: hw.machine, reportSaved: !!hw.report_file, pending: !!hw.pending, checks: hw.checks || [], specs: hw.specs || null },
       net: { online: !!nw.online, address: nw.address, wifiPresent: !!nw.wifi_present, wpa3Off: !!nw.wpa3_off, kind: wired ? "wired" : wifi ? "wifi" : null,
-        ssid: wifi && wifi.ssid, signal: wifi && wifi.signal, waiting: ports.some((p) => p.state === "waiting"), job: nw.job, addresses: addrs, drivers: nw.drivers || [], driversJob: nw.drivers_job || null },
+        ssid: wifi && wifi.ssid, signal: wifi && wifi.signal, waiting: ports.some((p) => p.state === "waiting"), job: nw.job, addresses: addrs, drivers: nw.drivers || [], driversJob: nw.drivers_job || null,
+        // Settings > Network (feature network_settings, ADR 0045): the kept IPv4 mode and the seconds left for a change
+        // waiting for Keep.
+        ipv4Mode: nw.ipv4_mode === "manual" ? "manual" : "dhcp", settingsPending: Number.isInteger(nw.settings_pending) ? nw.settings_pending : null },
       lock: { state: (w.lock || {}).state, wait: (w.lock || {}).retry_after_seconds || 0, tpm: (w.lock || {}).tpm || "none", protection: (w.lock || {}).protection || null },
       console: { state: (w.console || {}).state || "open", idle: (w.console || {}).idle_lock_seconds || 300, hidden: Array.isArray((w.console || {}).hidden) ? w.console.hidden : [] },
       index: { size: (w.index || {}).size_bytes || 0, free: (w.index || {}).free_bytes || 0, space: (w.index || {}).space || "ok" },
@@ -140,6 +143,12 @@
     displayModes: async () => (await raw("GET", "live/display/modes")).modes || [],
     displayMode: (id) => raw("POST", "live/display/mode", { id }),   // reverts by itself after 15 s unless kept
     displayKeep: () => raw("POST", "live/display/mode/keep", {}),
+    // Settings > Network (feature network_settings, ADR 0045): automatic or a fixed address and DNS servers. A change
+    // needs the password where one exists and goes back by itself after revert_in seconds unless kept.
+    netSettings: () => raw("GET", "live/network/settings"),
+    netApply: (body) => raw("POST", "live/network/settings", body),
+    netKeep: () => raw("POST", "live/network/settings/keep", {}),
+    netRevert: () => raw("POST", "live/network/settings/revert", {}),
     // T52: quick or secure format of an external disk (job disk.format, cancel through archive/cancel while erasing).
     formatEstimate: (disk_id, partuuids) => raw("POST", "live/disks/format/estimate", { disk_id, partuuids }),
     // T58 (feature disks): extra fields only when set, so an older alpd gets exactly what it knew.
