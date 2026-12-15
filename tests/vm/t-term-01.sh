@@ -311,7 +311,9 @@ sleep 3
 inj "$pw"
 sleep 4
 journalctl -b -o cat _COMM=sudo | grep -q 'TTY=tty3 ; .*COMMAND=/usr/bin/true' && ok "sudo works on tty3" || bad "sudo on tty3: \$(journalctl -b -o cat _COMM=sudo | tail -3)"
-journalctl -b -o cat | grep -q 'pam_access.*admin' && bad "pam_access refused admin: \$(journalctl -b -o cat | grep 'pam_access' | tail -2)"
+# A refusal only: the audit's own sudo line names pam_access as a grantor
+# with res=success (CI run 49512123164).
+journalctl -b -o cat | grep -qE 'pam_access.*(denied|res=failed).*admin|pam_access.*admin.*(denied|res=failed)' && bad "pam_access refused admin: \$(journalctl -b -o cat | grep 'pam_access' | tail -2)"
 journalctl -b -t alp-admin-shell -o cat | grep -q 'command: sudo true' && ok "the command line is in the journal" || bad "sudo true not logged"
 journalctl -b -o cat | grep -qF "$pw" && bad "the password is in the journal" || ok "the password is not in the journal"
 [ "\$(code -X POST \$A/console/lock -d '{}')" = 200 ] && ok "console lock" || bad "console lock: \$(cat /run/tt-body)"
