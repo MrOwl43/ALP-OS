@@ -1199,6 +1199,20 @@ pub fn prefs_path() -> std::path::PathBuf {
     base.join("alp-screen").join("prefs.json")
 }
 
+/// Ctrl+Alt+Shift+T and no other modifier (ADR 0043). `letter` is the
+/// key's lower-case character; `keycode` (XKB, the T key's place: 28) also
+/// counts, so the shortcut works on a Hebrew or Russian layout too.
+pub fn admin_shell_keys(
+    letter: Option<char>,
+    keycode: u32,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    other: bool,
+) -> bool {
+    ctrl && alt && shift && !other && (letter == Some('t') || keycode == 28)
+}
+
 /// `D•••'s iPhone` style shortening is the lock screen's; here only the
 /// seconds a person has been idle decide the saver.
 pub fn idle_over(idle_seconds: u64, since_last_touch: u64, in_gallery: bool) -> bool {
@@ -1214,6 +1228,26 @@ pub fn idle_over(idle_seconds: u64, since_last_touch: u64, in_gallery: bool) -> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_maintenance_shortcut_needs_all_four_keys() {
+        let t = Some('t');
+        assert!(admin_shell_keys(t, 28, true, true, true, false));
+        // Another layout: the same key, another letter.
+        assert!(admin_shell_keys(
+            Some('\u{5d0}'),
+            28,
+            true,
+            true,
+            true,
+            false
+        ));
+        assert!(!admin_shell_keys(t, 28, true, true, false, false));
+        assert!(!admin_shell_keys(t, 28, true, false, true, false));
+        assert!(!admin_shell_keys(t, 28, false, true, true, false));
+        assert!(!admin_shell_keys(t, 28, true, true, true, true));
+        assert!(!admin_shell_keys(Some('r'), 27, true, true, true, false));
+    }
 
     #[test]
     fn features_are_read_by_name() {
