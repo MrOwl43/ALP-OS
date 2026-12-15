@@ -102,5 +102,13 @@ run 192.168.1.5 >/dev/null; [[ $(tun relay) == https://new.example.org/ ]] && tu
     ok "the CA endorsement fields stay in the published identity" || bad "published identity lost its fields"
 cd - >/dev/null
 
+# Runs at the same time (alpd's pairing and the photo service's start): each
+# one makes a new server certificate for a new address, and none fails.
+pids=()
+for i in 11 12 13 14 15 16; do "$tool" 192.168.1.5 "192.168.1.$i" >/dev/null 2>"$w/err$i" & pids+=($!); done
+par=0; for p in "${pids[@]}"; do wait "$p" || par=1; done
+(( par == 0 )) && openssl verify -CAfile "$ALP_TLS_DIR/ca.crt" "$ALP_TLS_DIR/server.crt" >/dev/null &&
+    ok "runs at the same time all succeed" || bad "a run at the same time failed: $(cat "$w"/err1[1-6])"
+
 (( fail == 0 )) || { echo "FAIL: alp-live-tls clock checks" >&2; exit 1; }
 echo "PASS: alp-live-tls clock checks"
