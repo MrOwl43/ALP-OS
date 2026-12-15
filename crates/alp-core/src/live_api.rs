@@ -4283,9 +4283,6 @@ impl Live {
         if let Some(pw) = &typed {
             self.check_password(pw)?;
         }
-        // Phones use their own random phone password (never the ALP-OS
-        // Password); it is shown once the family account has it.
-        let phone_pw = immich::phone_password().filter(|_| immich::family_has_phone_password());
         let ports = live::ports();
         let urls: Vec<String> = addresses_json(&ports)
             .as_array()
@@ -4312,6 +4309,10 @@ impl Live {
                 Err(e) => eprintln!("alpd: family account not changed: {}", e.message),
             }
         }
+        // Phones use their own random phone password (never the ALP-OS
+        // Password); it is shown once the family account has it, also when
+        // the account was made just now, in this very request.
+        let phone_pw = immich::phone_password().filter(|_| immich::family_has_phone_password());
         let waiting_for_worker = *lock(&self.family.pending);
         let (word, reason): (&str, Option<String>) = match &st {
             _ if paused => (

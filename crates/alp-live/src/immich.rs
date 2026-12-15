@@ -854,10 +854,12 @@ fn key_refused(status: u16, body: Option<&Value>) -> String {
 /// (API keys, sessions beyond ending one, shared links, partners, PIN codes,
 /// administration, libraries, jobs, queues, backups, system settings,
 /// licences, workflows, plugins). Names from Immich v3.3.3
-/// (server/src/enum.ts, `Permission`): re-check them with every Immich bump
-/// (a name that no longer exists makes the key request fail, which the
-/// image tests catch at the family account step). `session.delete` stays
-/// because alpd itself signs a phone out with this key.
+/// (server/src/enum.ts, `Permission`, copied to `immich-permissions.txt`
+/// and checked by a unit test): one name the photo service does not know
+/// makes it refuse the whole key (answer 400), and then the family account
+/// never gets its phone password (CI 2026-12-12 to 12-15: `asset.create`,
+/// commented out in that enum; uploads need `asset.upload`).
+/// `session.delete` stays because alpd itself signs a phone out with this key.
 pub(crate) const FAMILY_PERMISSIONS: &[&str] = &[
     "activity.create",
     "activity.delete",
@@ -874,7 +876,6 @@ pub(crate) const FAMILY_PERMISSIONS: &[&str] = &[
     "albumAsset.delete",
     "archive.read",
     "asset.copy",
-    "asset.create",
     "asset.delete",
     "asset.derive",
     "asset.download",
@@ -1397,6 +1398,45 @@ mod tests {
             sorted.len(),
             super::FAMILY_PERMISSIONS.len(),
             "no duplicates"
+        );
+    }
+
+    /// Every right of the family key is one the pinned photo service knows:
+    /// one unknown name makes it refuse the whole key, and phones never get
+    /// their password (CI 2026-12-12 to 12-15, `asset.create`). The list is
+    /// Immich's own (`immich-permissions.txt`); the version it was taken
+    /// from must be the one in images.lock, so a bump makes this fail until
+    /// the list is fetched again.
+    #[test]
+    fn the_family_key_rights_exist_in_the_pinned_immich() {
+        let list = include_str!("immich-permissions.txt");
+        let known: Vec<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        assert!(known.len() > 100, "the list was read");
+        for p in super::FAMILY_PERMISSIONS {
+            assert!(
+                known.contains(p),
+                "the photo service does not know the right {p}"
+            );
+        }
+        assert!(!known.contains(&"asset.create"));
+        let from = list
+            .lines()
+            .find_map(|l| l.strip_prefix("# Immich "))
+            .and_then(|l| l.split_whitespace().next())
+            .expect("the list names its Immich version");
+        let lock = include_str!("../../../image/immich/images.lock");
+        let pinned = lock
+            .lines()
+            .find(|l| l.starts_with("immich-server "))
+            .and_then(|l| l.split_whitespace().nth(2))
+            .expect("images.lock pins immich-server");
+        assert_eq!(
+            from, pinned,
+            "fetch immich-permissions.txt again for the new Immich"
         );
     }
 
