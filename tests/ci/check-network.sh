@@ -150,6 +150,27 @@ check "firewall: the tunnel door 8414 is local only" "firewall: 8414 is not in L
 check "firewall: input policy drop" "firewall: policy drop missing" \
     grep -qx 'type filter hook input priority filter; policy drop;' <<<"$active"
 
+# Settings > Network (ADR 0045): the stored settings become networkd runtime
+# files before networkd starts, after the stick's state is mounted; the
+# fixed-address file sorts before the DHCP files (the first match wins).
+unit=$root/image/units/alp-network-config.service
+check "network settings unit: before networkd, after the state mount" \
+    "network settings unit: needs Before=systemd-networkd.service and After=alp-live-state.service" \
+    bash -c '[[ $(grep -c "^Before=.*systemd-networkd.service" "$1") == 1 && $(grep -c "^After=alp-live-state.service" "$1") == 1 ]]' _ "$unit"
+check "network settings unit: started at boot" "network settings unit: not in sysinit.target.wants" \
+    test -L "$root/image/units/sysinit.target.wants/alp-network-config.service"
+check "network settings unit: a failure does not hold networkd (no Requires/BindsTo)" \
+    "network settings unit: networkd must not depend on it" \
+    bash -c '! grep -qE "^(Requires|BindsTo|RequiredBy)=" "$1"' _ "$unit"
+# networkd applies the first matching file by name: every .network file
+# the image ships must sort after the fixed-address file.
+early=$(for f in "${files[@]}"; do n=$(basename "$f"); [[ "70-alp-manual.network" < "$n" ]] || echo "$n"; done)
+check "fixed-address file sorts before every image .network file" \
+    "these image .network files sort before 70-alp-manual.network and would win: $early" \
+    test -z "$early"
+check "alp-network writes the file name checked here" "crates/alp-network: MANUAL_FILE is not 70-alp-manual.network" \
+    grep -q 'pub const MANUAL_FILE: &str = "70-alp-manual.network";' "$root/crates/alp-network/src/lib.rs"
+
 if command -v nft >/dev/null && unshare -rn true 2>/dev/null; then
     if out=$(unshare -rn nft -c -f "$nft" 2>&1); then ok "firewall parses (nft -c)"; else bad "nft -c: $out"; fi
 else

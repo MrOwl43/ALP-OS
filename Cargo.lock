@@ -8,6 +8,7 @@ version = "0.0.0"
 dependencies = [
  "alp-hw",
  "alp-live",
+ "alp-network",
  "serde",
  "serde_json",
  "toml",
@@ -60,6 +61,9 @@ dependencies = [
 [[package]]
 name = "alp-network"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "alp-orchestrator"
@@ -91,6 +95,7 @@ name = "alpctl"
 version = "0.0.0"
 dependencies = [
  "alp-live",
+ "alp-network",
 ]
 
 [[package]]

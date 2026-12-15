@@ -21,6 +21,7 @@ mod install;
 mod lockalert;
 mod messages;
 mod msglog;
+mod network;
 mod pages;
 mod pairing;
 mod phones;
@@ -233,6 +234,8 @@ struct SettingsUi {
     /// The address phones use, and the Wi-Fi name (Settings > Network).
     net_address: adw::ActionRow,
     net_wifi: adw::ActionRow,
+    /// Automatic or a fixed address, DNS servers (ADR 0045).
+    net_ip: Rc<network::NetworkUi>,
 }
 
 fn main() -> glib::ExitCode {
@@ -1255,6 +1258,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.set.chain.update(&w);
                 ui.set.display.update(&w, ui.local.get());
                 show_net(&ui.set, &ui.texts, &w);
+                ui.set.net_ip.update(&w);
                 let (can_install, job) = model::install::state(&w);
                 ui.set.can_install.set(can_install);
                 ui.set.advanced.set_visible(can_install);
@@ -1435,6 +1439,10 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     net_wifi.set_visible(false);
     net_group.add(&net_wifi);
     network_page.add(&net_group);
+    // Automatic or a fixed address (ADR 0045); a waiting change on top.
+    let net_ip = network::NetworkUi::new(ctx);
+    network_page.add(&net_ip.wait_group);
+    network_page.add(&net_ip.group);
 
     // Advanced: install on this computer (only while running from a stick).
     let adv = advanced::AdvancedUi::new(ctx);
@@ -1636,6 +1644,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         network,
         net_address,
         net_wifi,
+        net_ip,
     };
     (b, ui)
 }

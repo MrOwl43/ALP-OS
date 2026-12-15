@@ -358,6 +358,8 @@ pub struct Live {
     randr: fn(&[String]) -> Result<String, String>,
     /// How long a new screen mode waits for "keep" (15 s).
     revert_after: Duration,
+    /// Settings > Network (ADR 0045): kept settings and a waiting change.
+    net: network::Net,
 }
 
 /// A screen mode change waiting for `display/mode/keep`.
@@ -821,6 +823,7 @@ impl Live {
             display_pending: Mutex::new(None),
             randr: display::randr,
             revert_after: Duration::from_secs(15),
+            net: network::Net::new(),
         })
     }
 
@@ -2131,6 +2134,10 @@ impl Live {
                 .and_then(|()| self.gallery(req, true)),
             "wifi/networks" if get => self.networks(),
             "wifi/connect" if post => self.wifi_connect(req),
+            "network/settings" if get => self.net_settings(),
+            "network/settings" if post => self.net_apply(req),
+            "network/settings/keep" if post => self.net_keep(req),
+            "network/settings/revert" if post => self.net_revert(req),
             "drivers/install" if post => self.driver(req, true),
             "drivers/remove" if post => self.driver(req, false),
             "password/setup" if post => self.password_setup(req),
@@ -2924,6 +2931,10 @@ impl Live {
                 "wpa3_off": wifi::wpa3_off(),
                 "addresses": addresses_json(&ports),
                 "job": wifi_job,
+                // Settings > Network (ADR 0045): the kept IPv4 mode, and
+                // the seconds left for a change waiting for "Keep".
+                "ipv4_mode": self.net.mode(),
+                "settings_pending": self.net.pending_seconds(),
                 // Known Wi-Fi chips whose driver files may not be shipped
                 // and are installed on the computer (ADR 0042).
                 "drivers": alp_hw::wifidrivers::found(
@@ -4087,6 +4098,8 @@ impl Live {
             });
             if res.is_ok() {
                 eprintln!("alpd: reset done: {what}");
+                // Owner decision 2026-12-15: a fresh start is automatic (ADR 0045).
+                me.reset_network();
                 *lock(&me.recovery) = None;
                 *lock(&me.paused) = false;
                 lock(&me.immich).at = None;
@@ -4874,6 +4887,7 @@ const FEATURES: &[&str] = &[
     "home_hide",
     "update",
     "restore_ask",
+    "network_settings",
 ];
 
 /// [`FEATURES`], plus `display_modes` when the image has `wlr-randr` and
@@ -5376,6 +5390,7 @@ mod tests {
             randr: fake_randr,
             clock_set: fake_clock_set,
             revert_after: Duration::from_millis(300),
+            net: network::Net::for_test(name, network::test_ports),
             ..Arc::try_unwrap(l).ok().unwrap()
         })
     }
@@ -6911,3 +6926,6 @@ mod tests {
 #[cfg(test)]
 #[path = "live_api_random_hex_tests.rs"]
 mod live_api_random_hex_tests;
+
+#[path = "live_api_network.rs"]
+mod network;
