@@ -7,7 +7,14 @@
 #     never starts the dependent unit then (field report 0.2.89: the
 #     installed profile masks alp-live-protect.service, so the hardware
 #     report that required it never ran and ALP-REPORT stayed empty);
-#   - the hardware report starts at boot in every profile.
+#   - the hardware report starts at boot in every profile;
+#   - one console font from the first kernel line to the screen (owner,
+#     0.2.89: the start text changed size and font three times): the
+#     kernel command line of the normal entries sets fbcon=font:TER16x32
+#     once and has no earlycon= (the firmware's early console draws with a
+#     font of its own); earlycon stays in the "show start errors only"
+#     entry; no vconsole.conf or console-setup/kbd package sets another
+#     font later.
 #
 # Usage: tests/ci/check-boot.sh [repo-root]
 set -euo pipefail
@@ -46,6 +53,35 @@ if [[ -L $img/units/multi-user.target.wants/$report ]]; then
     ok "$report starts at boot"
 else
     bad "$report is not in multi-user.target.wants (no hardware report on ALP-REPORT)"
+fi
+
+# The normal entries' command line: every KernelCommandLine= of the image
+# (both profiles; the UKI profiles in mkosi.uki-profiles only add to it).
+cmdline=$(cat "$img/mkosi.conf" "$img"/mkosi.conf.d/*.conf "$img"/mkosi.profiles/*/mkosi.conf |
+    sed -n 's/^KernelCommandLine=//p' | tr -s '[:space:]' '\n')
+fonts=$(grep -c '^fbcon=font:' <<<"$cmdline" || true)
+if [[ $fonts == 1 ]] && grep -qx 'fbcon=font:TER16x32' <<<"$cmdline"; then
+    ok "the normal entries set one console font (TER16x32)"
+else
+    bad "the normal entries must set fbcon=font:TER16x32 exactly once (found: $(grep '^fbcon=' <<<"$cmdline" | tr '\n' ' '))"
+fi
+if grep -q '^earlycon' <<<"$cmdline"; then
+    bad "earlycon= on the normal entries: the early console's own font makes the start text change size"
+else
+    ok "no early firmware console on the normal entries"
+fi
+if grep -qE '^Cmdline=.*earlycon=efifb' "$img/mkosi.uki-profiles/errors-only.conf"; then
+    ok "the \"show start errors only\" entry keeps the early firmware console"
+else
+    bad "errors-only.conf lost earlycon=efifb (diagnosis of a start that stops early)"
+fi
+vconsole=$(find "$img" -name vconsole.conf 2>/dev/null)
+packages=$(cat "$img/mkosi.conf" "$img"/mkosi.conf.d/*.conf "$img"/mkosi.profiles/*/mkosi.conf |
+    grep -v '^[[:space:]]*#' | grep -ow -E 'console-setup|console-setup-linux|kbd' || true)
+if [[ -z $vconsole && -z $packages ]]; then
+    ok "nothing sets another console font after the kernel"
+else
+    bad "a later console font setter: ${vconsole} ${packages}"
 fi
 
 (( fail == 0 )) && echo "PASS: boot configuration"
