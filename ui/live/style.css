@@ -202,6 +202,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; justif
 /* ---- skip links, reminders, disks ---- */
 .later { color: var(--ink2); font-size: .92rem; }
 .fine.later-note { max-inline-size: 30rem; margin-inline: auto; margin-block: .6rem 0; }
+/* Owner 2026-12-14: why a setup page after "Set up ALP-OS" has no Back. */
+.fine.noback { max-inline-size: 30rem; margin-inline: auto; margin-block: .8rem 0; text-align: center; }
 .choice.blocked { cursor: default; border-style: dashed; align-items: flex-start; }
 .choice.blocked:hover { border-color: var(--line); }
 .choice .why { display: block; color: var(--warn); font-size: .9rem; margin-block-start: .2rem; }

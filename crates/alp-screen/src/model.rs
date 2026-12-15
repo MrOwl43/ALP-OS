@@ -54,6 +54,17 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// The sign-in field's name (a text key): an encrypted archive that
+    /// could not open by itself at start opens with the Archive Lock
+    /// Password, which is the ALP-OS Password (owner 2026-12-14).
+    pub fn sign_in_key(&self) -> &'static str {
+        if self.index_locked {
+            "unlock.label"
+        } else {
+            "pw.label"
+        }
+    }
+
     pub fn from_state(w: &Value) -> Self {
         let status = &w["status"];
         Screen {
@@ -392,6 +403,10 @@ pub mod setup {
             message: String,
             /// Why it stopped; a retry resumes (alpd's error message).
             failed: Option<String>,
+            /// alpd can still stop it (`archive/cancel`): a plain folder
+            /// being made on the stick. Making the encrypted pool cannot
+            /// be stopped (alpd runs it to the end).
+            stoppable: bool,
         },
         /// The installer kept old archive disks (`pool` `reopen`): type the
         /// 15 recovery words to open them (`archive/reopen-pool`).
@@ -706,6 +721,9 @@ pub mod setup {
                         percent: job["percent"].as_u64().unwrap_or(0).min(100) as u8,
                         message: job["message"].as_str().unwrap_or_default().to_string(),
                         failed,
+                        stoppable: folder
+                            && job["id"].as_str() == Some("archive.create")
+                            && state == "running",
                     });
                 }
             }
@@ -804,6 +822,78 @@ pub mod setup {
     /// answers given stay, nothing is asked twice.
     pub fn saving_holds(step: &Step) -> bool {
         matches!(step, Step::Password | Step::Where { .. })
+    }
+
+    /// How a setup page can be left (owner 2026-12-14): a Back button on
+    /// every page; after the point of no return ("Set up ALP-OS" on the
+    /// summary, ADR 0034 #2) a Cancel only while alpd can still stop the
+    /// work, otherwise plain words why going back is not possible.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Leave {
+        /// Back to the page before; no answer is lost.
+        Back,
+        /// alpd can still stop the work (`archive/cancel`).
+        Cancel,
+        /// Neither: the text key says why, in plain words.
+        Stay(&'static str),
+    }
+
+    /// A setup page after the point of no return.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum After {
+        /// The installer erases and writes the chosen disks.
+        Installing,
+        /// The archive is prepared on the installed disks, from the stick
+        /// (`install/prepare` .. `install/finish`).
+        Preparing,
+        /// The archive is being made (`archive/create`, `create-pool`).
+        Making { stoppable: bool },
+        /// "ALPArchive is installed": remove the stick, restart.
+        Installed,
+        /// The 15 recovery words, shown once.
+        Words,
+        /// Three of the words typed back.
+        WordsCheck,
+        /// An old archive kept by the installer: its 15 words.
+        Reopen,
+        /// "All ready! Connect a phone?"
+        Phone,
+    }
+
+    /// The page after the point of no return for a setup step
+    /// (`checking`: the typed-back page of the words is shown). `None`:
+    /// a page before it, where Back is always free (nothing sent yet).
+    pub fn after_of(step: &Step, checking: bool) -> Option<After> {
+        Some(match step {
+            Step::Preparing(Prep::Installing { .. }) => After::Installing,
+            Step::Preparing(Prep::Words) | Step::Recovery if checking => After::WordsCheck,
+            Step::Preparing(Prep::Words) | Step::Recovery => After::Words,
+            Step::Preparing(_) => After::Preparing,
+            Step::Pool { stoppable, .. } => After::Making {
+                stoppable: *stoppable,
+            },
+            Step::Installed => After::Installed,
+            Step::Words { .. } => After::Reopen,
+            Step::Phone => After::Phone,
+            Step::Place | Step::Password | Step::Where { .. } | Step::Disks => return None,
+        })
+    }
+
+    /// How a page after the point of no return can be left.
+    pub fn leave_after(page: After) -> Leave {
+        match page {
+            // The same words again: nothing is made twice.
+            After::WordsCheck => Leave::Back,
+            // The unfinished folder is removed; the place is chosen again.
+            After::Making { stoppable: true } => Leave::Cancel,
+            After::Making { stoppable: false } => Leave::Stay("setup.noback.making"),
+            After::Installing => Leave::Stay("setup.noback.installing"),
+            After::Preparing => Leave::Stay("setup.noback.preparing"),
+            After::Installed => Leave::Stay("setup.noback.installed"),
+            After::Words => Leave::Stay("setup.noback.words"),
+            After::Reopen => Leave::Stay("setup.noback.reopen"),
+            After::Phone => Leave::Stay("setup.noback.phone"),
+        }
     }
 
     /// The three word positions `recovery/create` asks to type back.
@@ -1768,6 +1858,8 @@ mod tests {
             "alerts": [{}, {}]
         }));
         assert!(!s.open && s.index_locked);
+        assert_eq!(s.sign_in_key(), "unlock.label");
+        assert_eq!(Screen::from_state(&json!({})).sign_in_key(), "pw.label");
         assert_eq!(s.wait, 30);
         assert_eq!(s.level, Level::Action);
         assert_eq!(s.message.as_deref(), Some("Connect the archive disk."));
@@ -2019,6 +2111,91 @@ mod tests {
     }
 
     #[test]
+    fn back_or_cancel_after_the_point_of_no_return() {
+        use super::setup::{After, Leave, Prep, Step, after_of, leave_after, step};
+        let en: Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        let pool = |stoppable| Step::Pool {
+            start: false,
+            percent: 10,
+            message: String::new(),
+            failed: None,
+            stoppable,
+        };
+        // Pages before "Set up ALP-OS" send nothing: Back is always free.
+        for s in [
+            Step::Place,
+            Step::Password,
+            Step::Disks,
+            Step::Where {
+                failed: None,
+                skipped: vec![],
+                locked: false,
+            },
+        ] {
+            assert_eq!(after_of(&s, false), None, "{s:?}");
+        }
+        let words = Step::Preparing(Prep::Words);
+        let cases = [
+            (
+                Step::Preparing(Prep::Installing {
+                    percent: 3,
+                    message: String::new(),
+                }),
+                false,
+                After::Installing,
+            ),
+            (Step::Preparing(Prep::Start), false, After::Preparing),
+            (Step::Preparing(Prep::Ready), false, After::Preparing),
+            (pool(true), false, After::Making { stoppable: true }),
+            (pool(false), false, After::Making { stoppable: false }),
+            (Step::Installed, false, After::Installed),
+            (words.clone(), false, After::Words),
+            (words, true, After::WordsCheck),
+            (Step::Recovery, false, After::Words),
+            (Step::Recovery, true, After::WordsCheck),
+            (
+                Step::Words {
+                    running: false,
+                    percent: 0,
+                    message: String::new(),
+                    failed: None,
+                },
+                false,
+                After::Reopen,
+            ),
+            (Step::Phone, false, After::Phone),
+        ];
+        for (s, checking, page) in cases {
+            assert_eq!(after_of(&s, checking), Some(page), "{s:?}");
+            match leave_after(page) {
+                // Back only to the same words again; Cancel only while
+                // alpd can stop the work.
+                Leave::Back => assert_eq!(page, After::WordsCheck),
+                Leave::Cancel => assert_eq!(page, After::Making { stoppable: true }),
+                // Otherwise plain words why, in the shared texts.
+                Leave::Stay(key) => assert!(en[key].is_string(), "{key} missing in en.json"),
+            }
+        }
+        // alpd stops only a folder being made (`archive/cancel`), never the
+        // encrypted pool, and not twice.
+        let at = |pool: &str, state: &str| {
+            json!({"lock": {"state": "open", "protection": "console"},
+                "console": {"state": "open"}, "hardware": {"on_stick": true},
+                "setup": {"place": "done", "finished": false},
+                "pool": pool, "archive": {"state": "creating",
+                    "job": {"id": "archive.create", "state": state, "percent": 5, "message": ""}}})
+        };
+        let stop = |w: &Value| match step(w) {
+            Some(Step::Pool { stoppable, .. }) => stoppable,
+            other => panic!("{other:?}"),
+        };
+        assert!(stop(&at("none", "running")));
+        assert!(!stop(&at("none", "cancelling")));
+        assert!(!stop(&at("waiting", "running")));
+    }
+
+    #[test]
     fn the_where_step_on_the_stick() {
         use super::setup::{Step, locked_files, step};
         let at = |protection: &str, pool: &str, archive: Value, skipped: Value| {
@@ -2072,7 +2249,8 @@ mod tests {
                 start: false,
                 percent: 30,
                 message: "Checking the disk".into(),
-                failed: None
+                failed: None,
+                stoppable: true
             })
         );
         // It failed: back to the where page with alpd's words.
@@ -2379,7 +2557,8 @@ mod tests {
                 start: false,
                 percent: 50,
                 message: "Locking".into(),
-                failed: None
+                failed: None,
+                stoppable: false
             })
         );
         let w = open(json!({"pool": "waiting", "archive": {"state": "failed",
