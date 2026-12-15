@@ -1251,8 +1251,12 @@
         h("figcaption", {}, h("span", { class: "qrtag" }, iconEl("phone"), t("pair.box.title")), h("span", { class: "fine" }, t("pair.qr.sub")), appLeft));
       const others = h("details", { class: "techd others" }, h("summary", {}, iconEl("chevron"), h("span", {}, t("phone.others"))),
         h("div", { class: "techd-body" }, h("p", { class: "fine" }, t("pair.temporary")), body));
+      // Remote access under Advanced (ADR 0033): phones paired now can already use it.
+      const remote = remoteBox();
+      const advanced = remote ? h("details", { class: "techd others" }, h("summary", {}, iconEl("chevron"), h("span", {}, t("remote.advanced"))),
+        h("div", { class: "techd-body" }, h("p", { class: "fine" }, t("remote.advanced.d")), remote)) : null;
       card.append(hero("phone"), h("h1", {}, t("phone.title")), h("p", { class: "sub" }, t(setup ? "phone.sub" : "phone.sub.more")), appBox, status, okBox, others,
-        h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-ico": "", onclick: () => { if (!help.classList.toggle("hidden")) checkConnection(); } }, t("phone.help.toggle"))), help,
+        h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-ico": "", onclick: () => { if (!help.classList.toggle("hidden")) checkConnection(); } }, t("phone.help.toggle"))), help, ...(advanced ? [advanced] : []),
         h("div", { class: "toolbar bottom" }, stageBack, laterBtn(), go));
       let stopped = false, R = null, stage = 0, pairT = null, pwAsked = false, sig = "", qrTick = null, qrOpen = false;
       cur.stop = () => { stopped = true; clearTimeout(pairT); clearInterval(qrTick); if (qrOpen) alp.pairClose().catch(() => {}); };
@@ -1537,6 +1541,40 @@
   let modalEl = null;
   function closeModal() { if (modalEl) { modalEl.remove(); modalEl = null; } }
   // Ask for the admin password again. Resolves true when the server accepts it.
+  // Remote access (ADR 0033): "Reach my archive away from home" and the family's own relay, in Settings > Phones and
+  // under Advanced on the setup phone step. Turning it on and every relay change need the ALP-OS Password (alpd checks
+  // it); when a listed phone was paired before remote access, the question says it must be paired again.
+  function remoteBox() {
+    const box = h("div", { class: "setgroup" });
+    const draw = (problem) => {
+      const R = S.tunnel; if (!R) { box.replaceChildren(); return; }
+      const repair = (S.pairing.devices || []).some((d) => !d.revoked && !d.remote);
+      const ask = () => confirmPassword(repair ? "confirm.remoteon.repair" : "confirm.remoteon");
+      const send = async (body) => { let e = null; try { await alp.tunnelSet(body); await refresh(); } catch (x) { e = x; } draw(e); };
+      const status = R.status === "online" ? t("remote.status.online", { phones: R.phones })
+        : t("remote.status." + (["starting", "relay_unreachable"].includes(R.status) ? R.status : "off"));
+      const on = h("input", { type: "checkbox", role: "switch", checked: R.on });
+      on.addEventListener("change", async () => {
+        if (!on.checked) return send({ on: false });
+        const pw = await ask(); if (!pw) { on.checked = false; return; }
+        send({ on: true, password: pw });
+      });
+      const relay = h("input", { type: "url", id: "relay", value: R.relay, placeholder: "https://", dir: "ltr", maxlength: 200 });
+      const apply = h("button", { class: "secondary", type: "button", onclick: async () => {
+        const pw = await (R.on ? ask() : confirmPassword("confirm.relay")); if (!pw) return;
+        send({ on: R.on, relay: relay.value.trim(), password: pw });
+      } }, t("common.save"));
+      box.replaceChildren(
+        h("div", { class: "setrow" }, h("div", { class: "lbl" }, h("b", {}, t("remote.title")), h("span", { class: "d" }, t("remote.d")), h("span", { class: "d" }, status)),
+          h("div", { class: "ctl" }, h("label", { class: "switch" }, on, h("span", { class: "knob" }), h("span", { class: "sr" }, t("remote.title"))))),
+        h("div", { class: "setrow" }, h("div", { class: "lbl" }, h("label", { for: "relay" }, h("b", {}, t("remote.relay"))), h("span", { class: "d" }, t("remote.relay.d")), relay),
+          h("div", { class: "ctl" }, apply)),
+        problem ? banner("bad", problem) : null);
+    };
+    draw(null);
+    return S.tunnel ? box : null;
+  }
+
   function confirmPassword(reasonKey) {
     return new Promise((resolve) => {
       closeModal();
@@ -2108,12 +2146,18 @@
           const when = (d) => (d.last_seen ? new Date(d.last_seen).toLocaleString([], { timeZone: zoneOf(S) }) : t("dev.never"));
           const devs = S.phone.devices || [];
           const disconnect = (fn) => async () => { if (!(await confirmPassword("confirm.devremove"))) return; try { await fn(); await refresh(); route(true); } catch (e) { fail(e); } };
-          return [group(...(devs.length || S.pairing.devices.length ? [
-            ...devs.map((d) => row([iconEl(DEVICE_ICON[d.kind] || "phone"), deviceLine(d)], t("set.dev.row", { when: when(d) }), btn(t("set.dev.disconnect"), disconnect(() => alp.removeDevice(d.id)), "link"))),
-            ...S.pairing.devices.map((d) => row([iconEl("phone"), deviceLine(d)], t("pair.dev.paired"), btn(t("set.dev.disconnect"), disconnect(() => alp.pairRevoke(d.serial)), "link")))]
+          // One phone, one row (ADR 0033 §17): a paired phone with its sign-in; then sign-ins
+          // without a paired phone (the other photo app), said so.
+          const paired = (S.pairing.devices || []).filter((d) => !d.revoked);
+          const others = devs.filter((d) => !d.pairing);
+          const pairedSub = (d) => (S.tunnel && !d.remote ? t("remote.repair") : d.connected ? t("set.dev.row", { when: when(d) }) : t("pair.dev.signin"));
+          return [group(...(others.length || paired.length ? [
+            ...paired.map((d) => row([iconEl("phone"), deviceLine(d)], pairedSub(d), btn(t("set.dev.disconnect"), disconnect(() => alp.pairRevoke(d.serial)), "link"))),
+            ...others.map((d) => row([iconEl(DEVICE_ICON[d.kind] || "phone"), deviceLine(d)], t("set.dev.unpaired", { when: when(d) }), btn(t("set.dev.disconnect"), disconnect(() => alp.removeDevice(d.id)), "link")))]
             : [h("p", { class: "d" }, t("dev.none"))])),
           // The phone connection switch is in Advanced ("Allow the Immich app", owner 2026-12-12).
-          group(row(t("set.addphone"), t("set.addphone.d"), btn(t("set.open"), () => { L.phoneDone = false; navigate("phone"); })))];
+          group(row(t("set.addphone"), t("set.addphone.d"), btn(t("set.open"), () => { L.phoneDone = false; navigate("phone"); }))),
+          remoteBox()];
         },
         password() {
           const enc = encrypted(S), made = S.recoveryMade ? new Date(S.recoveryMade).toLocaleDateString() : null;

@@ -820,10 +820,11 @@ pub mod setup {
         }
     }
 
-    /// The phone step's "connected" line: a phone paired with the
-    /// ALPArchive app (`pairing.devices`, not revoked) or one backing up
-    /// the temporary way (`phone.phones`). The name, empty when it has
-    /// none; `None` while no phone is connected.
+    /// The phone step's "connected" line: a phone fully connected, that
+    /// is paired with the ALPArchive app (`pairing.devices`, not revoked)
+    /// and signed in to the photo service with it (`connected`, ADR 0033
+    /// §17, owner decision 2026-12-14). The name, empty when it has none;
+    /// `None` while no phone is fully connected.
     pub fn connected_phone(w: &Value) -> Option<String> {
         let name = |d: &Value| {
             ["name", "model"]
@@ -834,17 +835,15 @@ pub mod setup {
                 .unwrap_or_default()
                 .to_string()
         };
-        let paired = w["pairing"]["devices"].as_array().and_then(|a| {
-            a.iter()
-                .find(|d| !d["revoked"].as_bool().unwrap_or(false) && d["serial"].is_string())
-        });
-        if let Some(d) = paired {
-            return Some(name(d));
-        }
-        if w["phone"]["phones"].as_u64().unwrap_or(0) > 0 {
-            return Some(w["phone"]["devices"].get(0).map(name).unwrap_or_default());
-        }
-        None
+        w["pairing"]["devices"]
+            .as_array()?
+            .iter()
+            .find(|d| {
+                !d["revoked"].as_bool().unwrap_or(false)
+                    && d["serial"].is_string()
+                    && d["connected"].as_bool().unwrap_or(false)
+            })
+            .map(name)
     }
 }
 
@@ -2415,23 +2414,24 @@ mod tests {
     }
 
     #[test]
-    fn a_paired_or_backing_up_phone_ends_the_phone_step() {
+    fn a_fully_connected_phone_ends_the_phone_step() {
         use super::setup::connected_phone;
-        // Paired with the ALPArchive app: its name, else its model.
+        // Paired and signed in: its name, else its model.
         let app = json!({"pairing": {"devices": [
-            {"serial": "10CD", "name": "Old", "revoked": true},
-            {"serial": "10AB", "name": " ", "model": "SM-S911N"}
+            {"serial": "10CD", "name": "Old", "revoked": true, "connected": true},
+            {"serial": "10AB", "name": " ", "model": "SM-S911N", "connected": true}
         ]}});
         assert_eq!(connected_phone(&app).as_deref(), Some("SM-S911N"));
+        // Paired but not signed in yet: not connected.
+        let half =
+            json!({"pairing": {"devices": [{"serial": "10AB", "name": "A", "connected": false}]}});
+        assert_eq!(connected_phone(&half), None);
         // Only revoked phones, or an entry without a serial: none yet.
-        let gone = json!({"pairing": {"devices": [{"serial": "1", "name": "A", "revoked": true}, {"name": "B"}]}});
+        let gone = json!({"pairing": {"devices": [{"serial": "1", "name": "A", "revoked": true, "connected": true}, {"name": "B", "connected": true}]}});
         assert_eq!(connected_phone(&gone), None);
-        // The temporary way (the free photo app): counted by alpd.
+        // A sign-in without pairing (compatibility mode) does not count.
         let temp = json!({"phone": {"phones": 1, "devices": [{"name": "Pixel"}]}});
-        assert_eq!(connected_phone(&temp).as_deref(), Some("Pixel"));
-        let unnamed = json!({"phone": {"phones": 2}});
-        assert_eq!(connected_phone(&unnamed).as_deref(), Some(""));
-        assert_eq!(connected_phone(&json!({"phone": {"phones": 0}})), None);
+        assert_eq!(connected_phone(&temp), None);
         assert_eq!(connected_phone(&json!({})), None);
     }
 }

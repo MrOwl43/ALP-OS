@@ -25,7 +25,9 @@ fn strings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A signed-in phone (the photo service's device list).
+/// A sign-in to the photo service that belongs to no paired phone: the
+/// Immich app in compatibility mode, or a phone signed in before alpd could
+/// tell (ADR 0033 §17). A paired phone's sign-ins show on its [`Paired`] row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Device {
     pub id: String,
@@ -47,6 +49,10 @@ pub struct Paired {
     /// When it was paired (RFC 3339, alpd's `added`): tells apart phones
     /// of the same name, such as one phone paired twice.
     pub added: Option<String>,
+    /// Fully connected: it also signed in to the photo service.
+    pub connected: bool,
+    /// RFC 3339, when its sign-in was last used.
+    pub last_seen: Option<String>,
 }
 
 /// Remote access (feature `tunnel`, ADR 0033): the switch and its status.
@@ -76,6 +82,7 @@ impl Phones {
             .as_array()
             .map(|a| {
                 a.iter()
+                    .filter(|d| d["pairing"].is_null())
                     .filter_map(|d| {
                         Some(Device {
                             id: s(&d["id"])?,
@@ -100,6 +107,8 @@ impl Phones {
                             model: s(&d["model"]).unwrap_or_default(),
                             remote: d["remote"].as_bool().unwrap_or(false),
                             added: s(&d["added"]).filter(|a| !a.is_empty()),
+                            connected: d["connected"].as_bool().unwrap_or(false),
+                            last_seen: s(&d["last_seen"]),
                         })
                     })
                     .collect()
@@ -1301,6 +1310,25 @@ mod tests {
     }
 
     #[test]
+    fn a_paired_phone_s_sign_in_joins_its_row() {
+        let w = json!({
+            "phone": {"devices": [
+                {"id": "a", "name": "Pixel 8", "os": "Android", "kind": "phone", "last_seen": "2026-12-14T10:00:00Z", "pairing": "2"},
+                {"id": "b", "name": "Galaxy", "os": "Android", "kind": "phone", "pairing": null}]},
+            "pairing": {"devices": [
+                {"serial": "2", "name": "Pixel", "model": "Pixel 8", "connected": true, "last_seen": "2026-12-14T10:00:00Z"}]}
+        });
+        let p = Phones::from_state(&w);
+        assert_eq!(p.devices.len(), 1);
+        assert_eq!(p.devices[0].id, "b");
+        assert!(p.paired[0].connected);
+        assert_eq!(
+            p.paired[0].last_seen.as_deref(),
+            Some("2026-12-14T10:00:00Z")
+        );
+    }
+
+    #[test]
     fn phones_skip_revoked_and_name_unknowns() {
         let w = json!({
             "phone": {"devices": [
@@ -1322,6 +1350,7 @@ mod tests {
         assert_eq!(p.paired[0].added.as_deref(), Some("2026-12-05T02:08:00Z"));
         assert_eq!(p.paired[1].added, None);
         assert!(p.strict);
+        assert!(!p.paired[0].connected);
         assert_eq!(device_line("", "", "A device"), "A device");
         assert_eq!(device_line("Dana", "iOS", "A device"), "Dana · iOS");
         assert_eq!(device_line("", "iOS", "A device"), "A device · iOS");

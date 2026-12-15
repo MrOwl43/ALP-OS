@@ -320,6 +320,33 @@ pub struct Device {
     pub app_version: Option<String>,
     /// Last time Immich saw it (ISO 8601; Immich updates it about hourly).
     pub last_seen: String,
+    /// The certificate serial of the paired phone that signed in, from the
+    /// tag nginx adds to the sign-in ([`PAIRED_TAG`]); `None` for a sign-in
+    /// without a paired phone's certificate (the Immich app in compatibility
+    /// mode, a browser, or a phone signed in before the tag existed).
+    pub pairing: Option<String>,
+}
+
+/// What nginx appends to the phone model a sign-in sends (`deviceModel`,
+/// which Immich keeps as the session's name) when the request carries a
+/// paired phone's certificate: ` #alp-<serial>` (ADR 0033 §17). nginx
+/// drops a sent model that already holds the tag, so it cannot be copied.
+pub const PAIRED_TAG: &str = "#alp-";
+
+/// The name and pairing serial of a session's `deviceType`.
+fn untag(name: &str) -> (String, Option<String>) {
+    match name.rsplit_once(PAIRED_TAG) {
+        Some((n, serial))
+            if !serial.is_empty()
+                && serial.len() <= 40
+                && serial
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) =>
+        {
+            (n.trim().to_string(), Some(serial.to_string()))
+        }
+        _ => (name.to_string(), None),
+    }
 }
 
 /// The devices among the family's Immich sessions (`GET
@@ -341,7 +368,7 @@ pub fn devices(sessions: &Value) -> Vec<Device> {
             if app_version.is_none() && os.eq_ignore_ascii_case("linux") {
                 return None;
             }
-            let name = text(&x["deviceType"]);
+            let (name, pairing) = untag(&text(&x["deviceType"]));
             let low = format!("{name} {os}").to_lowercase();
             let kind = if app_version.is_none() {
                 "browser"
@@ -357,6 +384,7 @@ pub fn devices(sessions: &Value) -> Vec<Device> {
                 kind,
                 app_version,
                 last_seen: text(&x["updatedAt"]),
+                pairing,
             })
         })
         .collect();
@@ -1046,16 +1074,45 @@ pub fn family() -> Option<Family> {
     let k = Zeroizing::new(fs::read_to_string(key_path()).ok()?.trim().to_string());
     let id = family_id(&k).ok()??;
     let auth = api_key_header(&k);
-    let sessions = call("GET", &format!("/admin/users/{id}/sessions"), &auth, None)
-        .ok()?
-        .json()?;
-    let devices = devices(&sessions);
+    let devices = family_devices(&id, &auth)?;
     let photos = call("GET", &format!("/admin/users/{id}/statistics"), &auth, None)
         .ok()
         .and_then(|r| r.json())
         .and_then(|v| v["total"].as_u64())
         .unwrap_or(0);
     Some(Family { devices, photos })
+}
+
+fn family_devices(id: &str, auth: &str) -> Option<Vec<Device>> {
+    let sessions = call("GET", &format!("/admin/users/{id}/sessions"), auth, None)
+        .ok()?
+        .json()?;
+    Some(devices(&sessions))
+}
+
+/// Signs out the photo-service sign-ins of a removed pairing (ADR 0033
+/// §17), so the phone leaves the list as one. nginx refuses its certificate
+/// already: a sign-in that stays (photo service down) is only a row the
+/// owner can remove by hand.
+pub fn sign_out_pairing(serial: &str) {
+    let Ok(k) = fs::read_to_string(key_path()).map(|k| Zeroizing::new(k.trim().to_string())) else {
+        return;
+    };
+    let Some(id) = family_id(&k).ok().flatten() else {
+        return;
+    };
+    let mine = family_devices(&id, &api_key_header(&k))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.pairing.as_deref() == Some(serial));
+    for d in mine {
+        if let Err(e) = remove_device(&d.id) {
+            eprintln!(
+                "alpd: pairing: a sign-in of the removed phone stayed: {}",
+                e.key
+            );
+        }
+    }
 }
 
 /// Mount points listed in `/proc/self/mountinfo` text (field 5, with the
@@ -1641,7 +1698,37 @@ mod tests {
             ["tablet", "phone", "browser"]
         );
         assert_eq!(d[1].name, "Pixel 8");
+        assert!(d.iter().all(|x| x.pairing.is_none()));
         assert!(super::devices(&serde_json::json!(null)).is_empty());
+    }
+
+    #[test]
+    fn a_paired_phone_s_sign_in_carries_its_serial() {
+        let s = serde_json::json!([
+            {"id": "a1", "deviceType": "Pixel 8 #alp-1A2B3C4D", "deviceOS": "Android", "appVersion": "3.3.3", "updatedAt": "2026-10-28T10:00:00.000Z"},
+            {"id": "b2", "deviceType": "Pixel 8", "deviceOS": "Android", "appVersion": "3.3.3", "updatedAt": "2026-10-28T09:00:00.000Z"},
+            {"id": "c3", "deviceType": "odd #alp-xyz", "deviceOS": "Android", "appVersion": "3.3.3", "updatedAt": "2026-10-28T08:00:00.000Z"},
+            {"id": "d4", "deviceType": " #alp-0A", "deviceOS": "Android", "appVersion": "3.3.3", "updatedAt": "2026-10-28T07:00:00.000Z"}
+        ]);
+        let d = super::devices(&s);
+        assert_eq!(
+            (d[0].name.as_str(), d[0].pairing.as_deref()),
+            ("Pixel 8", Some("1A2B3C4D"))
+        );
+        assert_eq!(
+            (d[1].name.as_str(), d[1].pairing.as_deref()),
+            ("Pixel 8", None)
+        );
+        // Not a serial: kept as it is, not paired.
+        assert_eq!(
+            (d[2].name.as_str(), d[2].pairing.as_deref()),
+            ("odd #alp-xyz", None)
+        );
+        // No model sent: an empty name, still paired.
+        assert_eq!(
+            (d[3].name.as_str(), d[3].pairing.as_deref()),
+            ("", Some("0A"))
+        );
     }
 
     #[test]

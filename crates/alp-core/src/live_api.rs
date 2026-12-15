@@ -1152,9 +1152,12 @@ impl Live {
     /// (`""`: ours). Turning it on starts `alp-tunnel.service`; off stops it.
     /// Every call with `on: true` needs the ALP password (review should-fix
     /// 3): it opens the archive to the internet, as the Terminal opens a shell.
+    /// So does every relay change, on or off: the relay is signed into what
+    /// paired phones trust (the setup phone step offers it under Advanced).
     fn tunnel_set(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        if b["on"].as_bool() == Some(true) {
+        let relay_change = b.get("relay").is_some_and(|r| !r.is_null());
+        if b["on"].as_bool() == Some(true) || relay_change {
             if self.require_index
                 && (index::lock_state() == "setup" || index::protection() == "none")
             {
@@ -2389,6 +2392,9 @@ impl Live {
             "pair/revoke" if post => self.need_open().and_then(|()| body(req)).and_then(|b| {
                 let serial = field(&b, "serial")?.as_str().unwrap_or_default().to_string();
                 pairing::revoke(&serial, &live::now_rfc3339())?;
+                // Its photo-service sign-ins go too (ADR 0033 §17).
+                immich::sign_out_pairing(&serial);
+                lock(&self.immich).at = None;
                 Ok(Response::json(200, &json!({})))
             }),
             "pair/strict" if post => self.need_open().and_then(|()| body(req)).and_then(|b| {
@@ -2982,7 +2988,9 @@ impl Live {
             .collect();
         let address = live::main_address(&ports);
         let wifi_job = lock(&self.wifi_job).as_ref().map(Job::json);
-        let (immich_state, phone) = self.immich_info(address.as_deref());
+        let (immich_state, mut phone) = self.immich_info(address.as_deref());
+        let mut pairing_v = self.pairing_json();
+        link_phones(&mut pairing_v, &mut phone);
         json!({
             "api": 1,
             "hardware": lock(&self.hardware).clone(),
@@ -3013,7 +3021,7 @@ impl Live {
                 "drivers_job": lock(&self.driver_job).as_ref().map(Job::json),
             },
             "system": {"battery": lock(&self.battery).clone(), "release": release(), "build": build()},
-            "pairing": self.pairing_json(),
+            "pairing": pairing_v,
             "power": match lock(&self.power_job).as_ref() {
                 Some(j) => json!({"state": "stopping", "job": j.json()}),
                 None => json!({"state": "on", "job": null}),
@@ -3238,6 +3246,7 @@ impl Live {
                     json!({
                         "id": d.id, "name": d.name, "os": d.os, "kind": d.kind,
                         "app_version": d.app_version, "last_seen": d.last_seen,
+                        "pairing": d.pairing,
                     })
                 })
                 .collect()
@@ -5462,6 +5471,61 @@ fn temperature_c(sys: &Path) -> Option<i64> {
         .max()
 }
 
+/// One phone, one row (ADR 0033 §17, owner decision 2026-12-14): each
+/// photo-service sign-in that nginx tagged with a listed paired phone's
+/// certificate serial joins that phone. A pairing gets `connected` (it has a
+/// sign-in), `last_seen` and `app_version`; a sign-in gets `pairing` (the
+/// serial, or null when it belongs to no listed phone: the Immich app in
+/// compatibility mode, or a phone signed in before the tag). A phone counts
+/// as paired only when it is fully connected: a pairing and a sign-in.
+fn link_phones(pairing: &mut Value, phone: &mut Value) {
+    let live: Vec<String> = pairing["devices"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|d| !d["revoked"].as_bool().unwrap_or(false))
+        .filter_map(|d| d["serial"].as_str().map(str::to_string))
+        .collect();
+    let mut unlinked = 0u64;
+    // `get_mut`, not `[]`: indexing a null value would turn it into an object.
+    if let Some(devs) = phone.get_mut("devices").and_then(Value::as_array_mut) {
+        for d in devs {
+            if !d["pairing"]
+                .as_str()
+                .is_some_and(|p| live.iter().any(|l| l == p))
+            {
+                d["pairing"] = Value::Null;
+                unlinked += 1;
+            }
+        }
+    }
+    let sessions = phone
+        .get("devices")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut connected = 0u64;
+    if let Some(devs) = pairing.get_mut("devices").and_then(Value::as_array_mut) {
+        for p in devs {
+            // Sessions are sorted most recently seen first.
+            let mine = sessions
+                .iter()
+                .find(|d| d["pairing"].is_string() && d["pairing"] == p["serial"]);
+            p["connected"] = mine.is_some().into();
+            p["last_seen"] = mine.map_or(Value::Null, |d| d["last_seen"].clone());
+            p["app_version"] = mine.map_or(Value::Null, |d| d["app_version"].clone());
+            if mine.is_some() && !p["revoked"].as_bool().unwrap_or(false) {
+                connected += 1;
+            }
+        }
+    }
+    if phone.is_object() {
+        phone["paired"] = (connected > 0).into();
+        phone["phones"] = (connected + unlinked).into();
+    }
+}
+
 fn locked_view(v: &mut Value, hide: &[&str]) {
     v["console"]["state"] = "locked".into();
     v["console"]["hidden"] = json!(hide);
@@ -5515,7 +5579,7 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
     v["tunnel"] = json!({"on": v["tunnel"]["on"], "status": v["tunnel"]["status"]});
     if let Some(devs) = v["phone"]["devices"].as_array_mut() {
         for d in devs {
-            for k in ["id", "app_version"] {
+            for k in ["id", "app_version", "pairing"] {
                 d[k] = Value::Null;
             }
             if let Some(s) = d["name"].as_str().map(mask) {
@@ -5641,6 +5705,52 @@ mod tests {
         lock(&RANDR_CALLS).push(args.to_vec());
         Ok("eDP-1 \"Screen\"\n  Enabled: yes\n  Modes:\n    1920x1080 px, 60.000000 Hz (preferred, current)\n    1280x720 px, 60.000000 Hz\n"
             .into())
+    }
+
+    #[test]
+    fn a_pairing_and_its_sign_in_are_one_phone() {
+        let mut pairing = json!({"devices": [
+            {"serial": "AA01", "name": "Dana", "model": "Pixel 8", "revoked": false},
+            {"serial": "BB02", "name": "Old", "model": "Pixel 6", "revoked": false},
+        ]});
+        let mut phone = json!({"paired": true, "phones": 4, "devices": [
+            {"id": "s1", "name": "Pixel 8", "last_seen": "2026-12-14T10:00:00.000Z", "app_version": "3.3.3", "pairing": "AA01"},
+            {"id": "s2", "name": "Pixel 8", "last_seen": "2026-12-13T10:00:00.000Z", "app_version": "3.3.3", "pairing": "AA01"},
+            {"id": "s3", "name": "Galaxy", "last_seen": "2026-12-12T10:00:00.000Z", "app_version": "3.3.3", "pairing": null},
+            {"id": "s4", "name": "Gone", "last_seen": "2026-12-11T10:00:00.000Z", "app_version": "3.3.3", "pairing": "CC03"},
+        ]});
+        link_phones(&mut pairing, &mut phone);
+        let p = &pairing["devices"];
+        assert_eq!(p[0]["connected"], true);
+        assert_eq!(p[0]["last_seen"], "2026-12-14T10:00:00.000Z");
+        // Paired but never signed in: not fully connected.
+        assert_eq!(p[1]["connected"], false);
+        assert!(p[1]["last_seen"].is_null());
+        // A tag of a phone no longer listed counts as not paired.
+        assert!(phone["devices"][3]["pairing"].is_null());
+        assert_eq!(phone["devices"][0]["pairing"], "AA01");
+        assert_eq!(phone["paired"], true);
+        // Dana's phone (two sign-ins, one row) and two sign-ins without a pairing.
+        assert_eq!(phone["phones"], 3);
+    }
+
+    #[test]
+    fn sign_ins_alone_do_not_make_a_phone_paired() {
+        let mut pairing = json!({"devices": [
+            {"serial": "AA01", "name": "Dana", "model": "Pixel 8", "revoked": false},
+        ]});
+        let mut phone = json!({"devices": [
+            {"id": "s3", "name": "Galaxy", "last_seen": "2026-12-12T10:00:00.000Z", "pairing": null},
+        ]});
+        link_phones(&mut pairing, &mut phone);
+        assert_eq!(phone["paired"], false);
+        assert_eq!(phone["phones"], 1);
+        let mut phone = Value::Null;
+        link_phones(&mut pairing, &mut phone);
+        assert!(phone.is_null());
+        let mut none = Value::Null;
+        link_phones(&mut none, &mut phone);
+        assert!(none.is_null());
     }
 
     #[test]

@@ -92,6 +92,20 @@ run needed). VERIFY on the laptop: the shortcut reaches the screen under cage; t
   (manual Android CI) and a real phone (needs owner DECISION 11, relay host).
 - Base commits of 0.2.87 (eedf913, 980cd21: merges naming a claude branch) fail
   check-commit-messages.sh; not from this branch.
+## Remote access fixes 2026-12-14 (branch M/remote-access-fixes, field report 0.2.89)
+
+- Uploads away from home: tunnel door limit 16 -> 64 (503s), alp-tunnel closes its side to
+  nginx when the phone's stream ends (aborted uploads held a slot 10 min). App branch
+  M/remote-access-fixes: door opens streams without the lock and fails fast after a failed
+  connect; base OkHttp timeouts 30 s; calls the §15 identity refresh at start and resume.
+  Numbers in the PR text (harness kept outside the repo, in the session notes).
+- One phone, one row (ADR 0033 §17): nginx tags the photo sign-in with the verified
+  certificate serial; alpd links it; "paired" = pairing + sign-in; revoke signs it out.
+- Setup phone step: remote access under Advanced; warning to pair again only when a listed
+  phone has no tunnel id (§18); any relay change needs the password.
+- Not yet: image build, VM tests (T-REMOTE-*, T-SCREEN-*, T-PAIR-01), a real phone. Open: QUIC
+  congestion control (Cubic) is slow on lossy links; BBRv3 is experimental upstream (owner).
+
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 
 - The photos' disk list (`archive/candidates`) answers before the password is saved (it was
