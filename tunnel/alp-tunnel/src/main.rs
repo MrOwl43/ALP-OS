@@ -223,6 +223,9 @@ async fn main() {
                     // waits for the rest of an upload for up to 10 minutes,
                     // holding one of the phone's connection slots (field
                     // report 0.2.89: remote uploads failing with 503).
+                    // nginx takes this end as the request given up, so the
+                    // phone's door ends its side only when its answer is
+                    // no longer wanted (proxy.rs in the app).
                     let up = async {
                         let n = tokio::io::copy(&mut recv, &mut w).await;
                         let _ = w.shutdown().await;
