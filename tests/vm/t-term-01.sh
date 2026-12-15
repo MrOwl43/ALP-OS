@@ -18,6 +18,15 @@
 #   console/lock ends a session and leaves no alp-term process; the old
 #     address answers nothing; terminal/stop ends one and answers 200 again
 #     when none runs;
+#   the maintenance terminal (ADR 0043): before any password it is 409
+#     admin_shell.no_password; a wrong password is 403 and starts nothing;
+#     the right one runs bash as admin on tty3 and brings tty3 to the
+#     front; a second start is 409; the state says running; alpd records
+#     the start and end; sudo works there (keys pushed into tty3 as root
+#     with TIOCSTI) and the password is not in the journal; console/lock
+#     ends it and brings tty1 back; with "Lock after" 60 s, typing keeps it
+#     open past 60 s, `exit` ends it and leaves tty3 clear, and no typing
+#     ends it; restarting alpd ends it and does not start it again;
 #   five wrong passwords lock terminal/start and sign-in alike (429).
 # Guest, inside the unit's own sandbox (its ExecStart swapped for a probe
 # by a drop-in in /run, everything else unchanged):
@@ -129,6 +138,9 @@ setpriv --reuid=www-data --regid=www-data --clear-groups curl -s -m 5 -o /dev/nu
 [ -e /var/lib/systemd/linger/alp-term ] && bad "alp-term lingers" || ok "no lingering user manager"
 [ "\$(id -u alp-term)" = 58413 ] && ok "user alp-term is 58413" || bad "alp-term: \$(id alp-term 2>&1)"
 
+r=\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw"}')
+[ "\$r" = 409 ] && grep -q admin_shell.no_password /run/tt-body && ok "admin shell before any password: 409" || bad "admin shell before any password: \$r \$(cat /run/tt-body)"
+systemctl is-active --quiet alp-admin-shell.service && bad "an admin shell runs without a password" || ok "no admin shell without a password"
 [ "\$(code -X POST \$A/password/setup -d '{"password":"$pw"}')" = 200 ] && ok "password setup" || bad "password setup: \$(cat /run/tt-body)"
 st=\$(curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ')
 echo "\$st" | grep -q '"terminal"' && echo "\$st" | grep -q 'features":\[[^]]*"terminal"' && ok "feature terminal is on" || bad "feature terminal missing"
@@ -262,6 +274,80 @@ if curl -V | grep -qw ws && [ "\$(start "$pw")" = 200 ]; then
   code -X POST \$A/terminal/stop -d '{}' >/dev/null
   ended 15 || bad "the session went on after stop"
 fi
+
+# The maintenance terminal (ADR 0043).
+ash() { code -X POST \$A/admin-shell/start -d "{\"password\":\"\$1\"}"; }
+ash_active() { systemctl is-active --quiet alp-admin-shell.service; }
+ash_gone() { for _ in \$(seq "\$1"); do ash_active || return 0; sleep 1; done; return 1; }
+front() { cat /sys/class/tty/tty0/active; }
+# Keys into tty3 as if typed (root may use TIOCSTI), then Enter.
+inj() { perl -e 'open(my \$t, "+<", "/dev/tty3") or die "open: \$!"; ioctl(\$t, 0x5412, \$_) or die "ioctl: \$!" for split //, "\$ARGV[0]\n"' "\$1"; }
+alpd_ev() { journalctl -b -u alpd.service -o cat | grep -c "ALP-EVENT admin_shell \$1"; }
+signin() { [ "\$(code -X POST \$A/console/signin -d '{"password":"$pw"}')" = 200 ] && ok "sign in again (\$1)" || bad "sign in (\$1): \$(cat /run/tt-body)"; }
+echo "\$st" | grep -q 'features":\[[^]]*"admin_shell"' && ok "feature admin_shell is on" || bad "feature admin_shell missing"
+r=\$(ash wrong-password-a)
+[ "\$r" = 403 ] && ok "admin shell, wrong password: 403" || bad "admin shell, wrong password: \$r \$(cat /run/tt-body)"
+ash_active && bad "a wrong password started the admin shell" || ok "no admin shell after a wrong password"
+systemctl start alp-admin-shell.service 2>/dev/null
+sleep 1
+ash_active && bad "the unit starts without alpd's ticket" || ok "the unit does not start without alpd's ticket"
+systemctl reset-failed alp-admin-shell.service 2>/dev/null
+r=\$(ash "$pw")
+[ "\$r" = 200 ] && ok "admin shell start: 200" || { bad "admin shell start: \$r \$(cat /run/tt-body)"; journalctl -b -u alp-admin-shell.service --no-pager -o short -n 20 | sed 's/^/diag: /'; }
+sleep 2
+ash_active && ok "the admin shell runs" || bad "the admin shell does not run"
+[ -e /run/alp/admin-shell.ok ] && bad "the start ticket is left" || ok "the start ticket is used up"
+[ "\$(front)" = tty3 ] && ok "tty3 is in front" || bad "in front: \$(front)"
+p=\$(pgrep -o -t tty3 bash)
+[ -n "\$p" ] && [ "\$(ps -o user= -p "\$p")" = admin ] && ok "bash runs as admin on tty3" || bad "tty3: \$(ps -o user=,tty=,args= -t tty3)"
+[ "\$(ash "$pw")" = 409 ] && grep -q admin_shell.running /run/tt-body && ok "second admin shell start: 409" || bad "second admin shell start: \$(cat /run/tt-body)"
+curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ' | grep -q '"admin_shell":{"state":"running"}' && ok "state: admin shell running" || bad "admin shell state not running"
+[ "\$(alpd_ev started)" -ge 1 ] && ok "alpd recorded the start" || bad "no admin_shell started event from alpd"
+# sudo on tty3 with the ALP-OS Password (pam_access, PAM_TTY tty3).
+inj "sudo true"
+sleep 3
+inj "$pw"
+sleep 4
+journalctl -b -o cat _COMM=sudo | grep -q 'TTY=tty3 ; .*COMMAND=/usr/bin/true' && ok "sudo works on tty3" || bad "sudo on tty3: \$(journalctl -b -o cat _COMM=sudo | tail -3)"
+journalctl -b -o cat | grep -q 'pam_access.*admin' && bad "pam_access refused admin: \$(journalctl -b -o cat | grep 'pam_access' | tail -2)"
+journalctl -b -t alp-admin-shell -o cat | grep -q 'command: sudo true' && ok "the command line is in the journal" || bad "sudo true not logged"
+journalctl -b -o cat | grep -qF "$pw" && bad "the password is in the journal" || ok "the password is not in the journal"
+[ "\$(code -X POST \$A/console/lock -d '{}')" = 200 ] && ok "console lock" || bad "console lock: \$(cat /run/tt-body)"
+ash_gone 15 && ok "the lock ended the admin shell" || bad "the admin shell went on after the lock"
+sleep 2
+pgrep -u admin >/dev/null && bad "admin processes left: \$(pgrep -u admin -a)" || ok "no admin process left"
+[ "\$(front)" = tty1 ] && ok "tty1 is back in front" || bad "in front after the lock: \$(front)"
+[ "\$(alpd_ev stopped)" -ge 1 ] && ok "alpd recorded the end" || bad "no admin_shell stopped event from alpd"
+systemctl is-failed --quiet alp-admin-shell.service && bad "the unit is failed after a normal end" || ok "the unit ended cleanly"
+signin lock
+
+# "Lock after" one minute: typing keeps the session (and the console) open.
+[ "\$(code -X POST \$A/prefs -d '{"idle_lock_seconds":60}')" = 200 ] && ok "lock after 60 s" || bad "prefs: \$(cat /run/tt-body)"
+[ "\$(ash "$pw")" = 200 ] && ok "admin shell start again" || bad "start again: \$(cat /run/tt-body)"
+for _ in 1 2 3 4 5 6; do sleep 15; inj "true"; done
+ash_active && ok "typing kept it open past the lock time (90 s)" || bad "it ended although someone typed"
+inj "exit"
+ash_gone 10 && ok "exit ended it" || bad "exit did not end it"
+sleep 2
+[ "\$(front)" = tty1 ] && ok "tty1 is back after exit" || bad "in front after exit: \$(front)"
+[ -z "\$(tr -d ' \0' </dev/vcs3 2>/dev/null)" ] && ok "tty3 is clear after the end" || bad "text left on tty3"
+[ "\$(ash "$pw")" = 200 ] && ok "admin shell start, nobody types" || bad "start: \$(cat /run/tt-body)"
+ash_gone 100 && ok "no typing ended it" || bad "it went on without typing"
+sleep 2
+[ "\$(front)" = tty1 ] && ok "tty1 is back after the idle end" || bad "in front after the idle end: \$(front)"
+signin idle
+[ "\$(code -X POST \$A/prefs -d '{"idle_lock_seconds":300}')" = 200 ] || bad "prefs back: \$(cat /run/tt-body)"
+
+# A restart of alpd ends the session and does not start it again (review B1).
+[ "\$(ash "$pw")" = 200 ] && ok "admin shell start before an alpd restart" || bad "start: \$(cat /run/tt-body)"
+systemctl restart alpd.service
+for _ in \$(seq 30); do curl -s -m 5 -o /dev/null "\${J[@]}" \$A/state && break; sleep 1; done
+sleep 3
+ash_active && bad "the admin shell runs after the alpd restart" || ok "the alpd restart ended the admin shell"
+pgrep -u admin >/dev/null && bad "admin processes after the alpd restart" || ok "no admin process after the alpd restart"
+[ "\$(front)" = tty1 ] && ok "tty1 in front after the alpd restart" || bad "in front after the alpd restart: \$(front)"
+systemctl reset-failed alp-admin-shell.service 2>/dev/null
+signin restart
 
 # The lockout is shared with sign-in.
 for i in 1 2 3 4 5; do r=\$(start "wrong-password-\$i"); done

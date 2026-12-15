@@ -35,11 +35,28 @@ off, key file on the stick).
   (`password required pam_deny.so`).
 - Owner question: chosen (recommended) or shown as a generated password.
 
+## Maintenance terminal (ADR 0043)
+
+Ctrl+Alt+Shift+T on the signed-in screen asks the ALP-OS Password; alpd
+checks it (sign-in counter and back-off), starts `alp-admin-shell.service`
+(bash as `admin` on tty3, no getty there) and switches to tty3. `sudo`
+works there with the same password (`access.conf` allows admin on tty3).
+Off when no ALP-OS Password exists (`409 admin_shell.no_password`). It
+ends on `exit`, with the console lock, after the "Lock after" time without
+typing, and after one hour; tty1 then comes back. Each start and end is an
+alpd event and a journal line under `alp-admin-shell`; command lines go to
+the journal (not a line whose first word is no command, nor one starting
+with a space); the screen shows an orange "important change" message.
+Only a start alpd asked for runs (one-time ticket in
+`/run/alp/admin-shell.ok`); alpd refreshes `admin.pwd` from the checked
+password before each start. In the session `admin` reads the whole journal
+(groups `adm`, `systemd-journal`); sudo stays open 5 minutes after use.
+
 ## Where login works
 
-- Only `getty@tty2`. logind drop-in: `NAutoVTs=0`, `ReserveVT=0` (no other
+- Only `getty@tty2` (and sudo in the maintenance terminal on tty3, above). logind drop-in: `NAutoVTs=0`, `ReserveVT=0` (no other
   gettys); tty1 is the screen/kiosk.
-- `/etc/security/access.conf`: `+:admin:tty2` then `-:ALL:ALL`, enforced by
+- `/etc/security/access.conf`: `+:admin:tty2`, `+:admin:tty3` (sudo in the maintenance terminal) then `-:ALL:ALL`, enforced by
   `pam_access` in `login`. Serial console (`console=ttyS0` makes a serial
   getty) is therefore refused too.
 - No SSH: `openssh-server` is never in the image; the firewall drops 22.

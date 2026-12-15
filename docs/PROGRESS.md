@@ -43,6 +43,13 @@ Open: wire the pure modules into the screens, Home banner and the encrypt-later 
 next step, token rewrite of `style.rs`, secret folder code, parity checklist, first-start VM test, security scan.
 Gate list: `docs/qa/release-gates-0.2.89.md`.
 
+## Maintenance terminal (2026-12-14, branch M/dev-terminal, ADR 0043)
+
+Ctrl+Alt+Shift+T on the signed-in screen > ALP-OS Password > alpd starts `alp-admin-shell.service` (bash as `admin`
+on tty3, sudo with the same password) and switches to tty3. Off without an ALP-OS Password. Ends on exit, screen lock,
+"Lock after" without typing, 1 h. Event + journal + orange message. Tests: alpd unit tests; T-TERM-01 extended (CI
+run needed). VERIFY on the laptop: the shortcut reaches the screen under cage; typing keeps the session open.
+
 ## Remote access (T79, was T73 before the merge with the Files plan; 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)
 
 - Done: ADR 0033 (iroh tunnel inside the app; one name alparchive.local; tunnel door
