@@ -3504,7 +3504,9 @@ impl Live {
                     "This place is not on this computer any more.",
                 )
             })?;
-        if !p.external {
+        // Any disk but the one ALP-OS runs from (ADR 0046, proposed; was:
+        // USB disks only). An operating system on it refuses it below.
+        if disks::is_system(&p.disk) {
             return Err(disk_locked());
         }
         if let Some(why) = archive::refusal(&p, None) {
@@ -3705,7 +3707,9 @@ impl Live {
             .as_array()
             .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect())
             .ok_or_else(|| Fail::new("request.json", "\"partuuids\" must be a list of text."))?;
-        self.external_disk(&disk_id)?;
+        // A computer's own disk too, only when it is empty (ADR 0046,
+        // proposed; `archive::preparable` decides).
+        self.not_system_disk(&disk_id)?;
         let pw = zeroize::Zeroizing::new(
             field(&b, "password")?
                 .as_str()
