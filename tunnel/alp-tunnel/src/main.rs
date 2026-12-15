@@ -25,6 +25,7 @@ use alp_tunnel::{Refusal, Registry, parse_allow, status_json};
 use iroh::dns::DnsResolver;
 use iroh::endpoint::{Builder, Connection, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -217,7 +218,16 @@ async fn main() {
                         return;
                     };
                     let (mut r, mut w) = tcp.into_split();
-                    let up = tokio::io::copy(&mut recv, &mut w);
+                    // When the phone's side ends (done, or the app gave up
+                    // on a request), nginx must see it at once: otherwise it
+                    // waits for the rest of an upload for up to 10 minutes,
+                    // holding one of the phone's connection slots (field
+                    // report 0.2.89: remote uploads failing with 503).
+                    let up = async {
+                        let n = tokio::io::copy(&mut recv, &mut w).await;
+                        let _ = w.shutdown().await;
+                        n
+                    };
                     let down = async {
                         let n = tokio::io::copy(&mut r, &mut send).await;
                         let _ = send.finish();
