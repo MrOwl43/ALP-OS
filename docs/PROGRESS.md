@@ -2,6 +2,16 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## Family account fix (2026-12-15, branch M/basefix-immich)
+
+Phones never got their phone password and the console gallery never opened (T-IMMICH-01, T-IMMICH-03, T-GAL-01 since
+CI run 48923960849): the family key's rights list held `asset.create`, which Immich v3.3.3 does not have (commented out
+in its `Permission` enum), so every key request got 400 and the 30 s retry failed the same way. Removed; a unit test
+checks every right against Immich's own list (`crates/alp-live/src/immich-permissions.txt`, tied to images.lock).
+`phone/pair` now gives the password in the same answer that made the account. T-IMMICH-01/02/03 and T-FORMAT-01 sign in
+with the phone password from the pairing answer (`qa_phone_pw_probe`/`qa_phone_pw` in tests/lib/qa.sh, masked in the
+log). Checked: cargo fmt/clippy/tests, shellcheck 0.11.0. NOT run: the VM tests (CI only).
+
 ## 0.2.89 state (2026-12-12)
 
 Console API on Unix sockets (ADR 0040): alpd serves `/run/alp/api/console.sock`
