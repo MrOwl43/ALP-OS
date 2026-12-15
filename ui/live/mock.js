@@ -12,7 +12,7 @@
   if (p.get("shot")) document.write('<img src="/__slow" alt="" hidden>');   // QA only: delays the load event so a headless screenshot waits for the screen
   const sl = (ms) => new Promise((r) => setTimeout(r, fast ? 30 : ms));
   const GB = 1e9;
-  const ALL_FEATURES = ["setup_progress", "recovery_commit", "password_change", "events", "gallery_session", "media_import", "natural_scrolling", "media_files", "terminal", "disks", "disk_check", "disk_eject", "status_levels", "prefs", "restore_ask", "display_modes", "idle_lock_pref", "clock", "connection_check", "clock_sync", "clock_base", "lock_hide", "update"];
+  const ALL_FEATURES = ["setup_progress", "recovery_commit", "password_change", "events", "gallery_session", "media_import", "natural_scrolling", "media_files", "terminal", "disks", "disk_check", "disk_eject", "status_levels", "prefs", "restore_ask", "display_modes", "idle_lock_pref", "clock", "connection_check", "clock_sync", "clock_base", "lock_hide", "update", "network_settings"];
   const FEATURES = p.get("features") === "none" ? [] : p.get("features") ? p.get("features").split(",") : ALL_FEATURES;
   let failOnce = p.get("fail");
   const E = (key, message, status, extra) => new ApiError(key, message, null, status || 400, extra);
@@ -36,7 +36,7 @@
     lock: { state: "open", retry_after_seconds: 0, tpm: "on", protection: p.get("protection") || "password" },
     console: { state: "open", idle_lock_seconds: p.get("idle") ? +p.get("idle") : 300 },
     index: { size_bytes: 28 * GB, free_bytes: 27 * GB, space: "ok" },
-    network: { online: false, address: null, addresses: [], ports: [{ name: "wlan0", kind: "wifi", state: "off", address: null }], wifi_present: true, wpa3_off: new URLSearchParams(location.search).has("wpa2"), job: null },
+    network: { online: false, address: null, addresses: [], ports: [{ name: "wlan0", kind: "wifi", state: "off", address: null }], wifi_present: true, wpa3_off: new URLSearchParams(location.search).has("wpa2"), job: null, ipv4_mode: "dhcp", settings_pending: null },
     archive: { state: "none", space: "ok", health: "ok", recovery: "none", place: null, size_bytes: 0, free_bytes: 0, job: null, error: null },
     immich: { state: "off", error: null, detail: null, seconds_starting: null, console_url: null },
     phone: { server_url: null, account: null, paired: false, phones: 0, photos: 0, last_upload: null, devices: [] },
@@ -44,6 +44,7 @@
     features: FEATURES, setup: { complete: false, skipped: [] }, update: { supported: p.get("update") !== "old", current: "0.2.7", checked: false, newer: null, error: null, job: null }, events: [], media: [], import_job: null, prefs: { natural_scrolling: true, ui_scale: null, home_background: "blue", time_zone: null, lock_hide: (new URLSearchParams(location.search).get("hide") || "").split(",").filter(Boolean) }, clock: { now: 1794650400, synced: !new URLSearchParams(location.search).has("noclock"), synced_at: new URLSearchParams(location.search).has("noclock") ? null : 1794650000, base: null }, display: { width_mm: 309, height_mm: 174, auto_scale: 1.25 }, alerts: [], status: null,
   });
   const W = base();
+  const NET = { kept: { version: 1, mode: "dhcp", dns: [] }, next: null };
   const online = (kind) => { W.network.online = true; W.network.address = "192.168.1.23";
     W.network.addresses = [{ address: "192.168.1.23", url: "https://192.168.1.23", port: kind === "wired" ? "enp0s3" : "wlan0", kind }].concat(p.get("addrs") === "2" ? [{ address: "10.0.0.5", url: "https://10.0.0.5", port: "wlan0", kind: "wifi" }] : []);
     W.network.ports = [kind === "wired"
@@ -329,6 +330,21 @@
         case "POST live/display/mode": MODES.forEach((m) => (m.current = m.id === body.id)); return { revert_in: 15 };
         case "POST live/display/mode/keep": return {};
         case "POST live/display/mode/revert": return {};
+        // ADR 0045: the mock checks only the address range; alpd checks everything.
+        case "GET live/network/settings": await sl(200);
+          return { settings: NET.kept, port: { name: "enp0s3", kind: "wired", mac: "52:54:00:12:34:56", address: W.network.address },
+            current: { address: W.network.address, prefix: W.network.address ? 24 : null, gateway: W.network.address ? "192.168.1.1" : null },
+            pending: W.network.settings_pending === null ? null : { settings: NET.next, seconds_left: W.network.settings_pending }, revert_after: 120 };
+        case "POST live/network/settings":
+          if (W.network.settings_pending !== null) throw E("network.busy", "Another network setting is waiting for your answer.", 409);
+          if (body.mode === "manual" && !/^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(body.address || "")) throw E("network.address", "Use a home-network address: one starting with 192.168., 10. or 172.16. to 172.31.", 400);
+          NET.next = Object.assign({ version: 1, dns: [] }, body); delete NET.next.password; W.network.settings_pending = 120; return { revert_in: 120 };
+        case "POST live/network/settings/keep":
+          if (W.network.settings_pending === null) throw E("network.no_pending", "There is no network setting waiting.", 409);
+          NET.kept = NET.next; W.network.ipv4_mode = NET.kept.mode; W.network.settings_pending = null; return {};
+        case "POST live/network/settings/revert":
+          if (W.network.settings_pending === null) throw E("network.no_pending", "There is no network setting waiting.", 409);
+          W.network.settings_pending = null; return {};
         case "GET live/phone/connection": await sl(400); return { addresses: ["192.168.1.50"], ports: [], index_open: true, only_paired_phones: false, nginx_active: true,
           certificate: { sha256: "AA", names: [] }, ca_sha256: "BB", refused_requests: [],
           served: [{ address: "192.168.1.50", answers: true, sha256: "AA", names: [], same_as_file: true, names_address: true, ok: p.get("conn") !== "bad" }],

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Settings > Network (ADR 0045): a fixed address or own DNS servers, kept in
+# /var/lib/alp/live/network.json on the stick's state, written as
+# systemd-networkd runtime files (/run/systemd/network) before networkd
+# starts, so the computer never asks the router first. Without the file
+# (the default, automatic) nothing runs; when it fails, networkd starts
+# anyway with the image's DHCP files.
+[Unit]
+Description=ALP-OS: network settings for systemd-networkd
+DefaultDependencies=no
+After=alp-live-state.service
+Before=systemd-networkd.service network-pre.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/alp/live/network.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/alpctl network write
+TimeoutStartSec=30s
+
+[Install]
+WantedBy=sysinit.target

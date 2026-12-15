@@ -13,3 +13,5 @@ workspace = true
 
 [dependencies]
 alp-live.workspace = true
+# `alpctl network write` (Settings > Network at start).
+alp-network.workspace = true

@@ -2188,7 +2188,13 @@
         },
         network() {
           const ips = S.net.addresses.map((x) => x.ip).join(", ");
-          return [group(row(t("status.network"), S.net.online ? t("set.net.d", { name: S.net.kind === "wifi" ? S.net.ssid || "" : t("lock.net.cable"), address: ips || "–" }) : t("lock.net.off"), btn(t("set.change"), openNetwork)))];
+          const ipSet = has("network_settings");
+          return [group(row(t("status.network"), S.net.online ? t("set.net.d", { name: S.net.kind === "wifi" ? S.net.ssid || "" : t("lock.net.cable"), address: ips || "–" }) : t("lock.net.off"), btn(t("set.change"), openNetwork))),
+            // ADR 0045: a change waiting for Keep (alpd goes back by itself when the time is up), then the address setting.
+            ipSet && S.net.settingsPending !== null ? group(row(t("net.ip.wait.title"),
+              t("net.ip.wait.d", { n: S.net.settingsPending }) + " " + (S.net.address ? t("net.ip.wait.addr", { address: S.net.address }) : t("net.ip.wait.noaddr")),
+              btn(t("net.ip.keep"), () => netAnswer(true), "primary"), btn(t("net.ip.undo"), () => netAnswer(false)))) : null,
+            ipSet ? group(row(t("net.ip.row"), t(S.net.ipv4Mode === "manual" ? "net.ip.manual" : "net.ip.auto"), btn(t("set.change"), openIpSettings))) : null];
         },
         display() {
           const p = prefs();
@@ -2496,6 +2502,68 @@
     sheet(iconEl("screen"), h("h2", {}, t("disp.keep.title")), left,
       h("div", { class: "actions" }, h("button", { class: "primary", type: "button", onclick: () => done(true) }, t("disp.keep")), h("button", { class: "secondary", type: "button", onclick: () => done(false) }, t("disp.revert"))));
     timer = setInterval(() => { n--; left.textContent = t("disp.keep.left", { n }); if (n <= 0) done(false); }, 1000);
+  }
+
+  /* ---------- Settings > Network: automatic or a fixed address, DNS servers (ADR 0045) ---------- */
+  // The password first (where one exists), then the form; alpd checks every value. A change takes effect at once and
+  // goes back by itself after revert_in seconds unless Keep is pressed.
+  async function openIpSettings() {
+    let v;
+    try { v = await alp.netSettings(); } catch (e) { Errs.add({ level: "warn", text: banner("bad", e).textContent }); return; }
+    let pw = null;
+    if (S.lock.state !== "setup" && S.lock.protection !== "none") { pw = await confirmPassword("net.ip.pw"); if (!pw) return; }
+    const kept = v.settings || {}, manual0 = kept.mode === "manual", from = manual0 ? kept : v.current || {};
+    const val = (x) => (x === null || x === undefined ? "" : String(x));
+    const inp = (id, value, label) => { const i = h("input", { type: "text", id, autocomplete: "off", autocapitalize: "none", spellcheck: "false", dir: "ltr", maxlength: 64, value });
+      return [i, h("div", { class: "field" }, h("label", { for: id }, label), i)]; };
+    const keptDns = (kept.dns || []).join(", ");
+    const [addr, addrF] = inp("nip-a", val(from.address), t("net.ip.address"));
+    const [pre, preF] = inp("nip-p", val(from.prefix) || "24", t("net.ip.prefix"));
+    const [gw, gwF] = inp("nip-g", val(from.gateway), t("net.ip.gateway"));
+    const [dns, dnsF] = inp("nip-d", keptDns || (manual0 ? val(from.gateway) : ""), t("net.ip.dns"));
+    const radio = (value, on, title, d) => { const r = h("input", { type: "radio", name: "nipmode", value, checked: on });
+      return [r, h("label", { class: "choice" }, r, h("span", {}, h("b", {}, t(title)), " ", h("span", { class: "d" }, t(d))))]; };
+    const [, lAuto] = radio("dhcp", !manual0, "net.ip.auto", "net.ip.auto.d");
+    const [rMan, lMan] = radio("manual", manual0, "net.ip.manual", "net.ip.manual.d");
+    const fixed = h("div", { hidden: !manual0 }, v.port && v.port.name ? h("p", { class: "fine" }, t("net.ip.port", { port: v.port.name }) + (v.port.kind === "wifi" ? " " + t("net.ip.port.wifi") : "")) : null, addrF, preF, gwF);
+    const res = h("div"), go = h("button", { class: "primary", type: "submit" }, t("net.ip.save"));
+    const FIELD = { "network.address": addr, "network.prefix": pre, "network.gateway": gw, "network.dns": dns };
+    const f = h("form", { onsubmit: async (ev) => {
+      ev.preventDefault(); if (go.disabled) return;
+      const list = dns.value.split(/[\s,;]+/).filter(Boolean);
+      const body = rMan.checked ? { mode: "manual", address: addr.value.trim(), prefix: pre.value.trim(), gateway: gw.value.trim(), dns: list } : { mode: "dhcp", dns: list };
+      if (pw) body.password = pw;
+      go.disabled = true; res.replaceChildren(waitLine(t("net.ip.working")));
+      try {
+        const r = await alp.netApply(body);
+        if (r && r.unchanged) { go.disabled = false; res.replaceChildren(h("div", { class: "banner" }, t("net.ip.unchanged"))); return; }
+        pw = null; netWait((r && r.revert_in) || 120);
+      } catch (e) { go.disabled = false; res.replaceChildren(banner("bad", e)); (FIELD[e.key] || go).focus(); }
+    } }, h("h2", { style: "margin-top:0" }, t("net.ip.title")), h("p", { class: "fine" }, t("net.ip.sub")),
+      h("div", { role: "radiogroup", "aria-label": t("net.ip.row") }, lAuto, lMan), fixed, dnsF, h("p", { class: "fine" }, t("net.ip.dns.d")), res,
+      h("div", { class: "row", style: "margin-top:1.2rem" }, go, h("button", { class: "secondary", type: "button", "data-back": "", onclick: () => { pw = null; closeModal(); } }, t("common.cancel"))));
+    // A fixed address needs a DNS server; the router is the usual one.
+    f.addEventListener("change", () => { fixed.hidden = !rMan.checked; if (rMan.checked && !dns.value.trim()) dns.value = gw.value.trim(); });
+    closeModal(); modalEl = h("div", { class: "modal", role: "dialog", "aria-modal": "true" }, h("div", { class: "sheet" }, f)); document.body.append(modalEl);
+    (rMan.checked ? addr : f.querySelector("input[type=radio]:checked")).focus();
+  }
+  async function netAnswer(keep) {
+    try { await (keep ? alp.netKeep() : alp.netRevert()); }
+    catch (e) {
+      // no_pending: alpd already went back; after Keep the person must know it was not kept.
+      if (e.key !== "network.no_pending") Errs.add({ level: "warn", text: banner("bad", e).textContent });
+      else if (keep) Errs.add({ level: "warn", text: t("net.ip.back") });
+    }
+    await refresh(); openSettings("network");
+  }
+  function netWait(n) {
+    let timer = null;
+    const left = h("p", { class: "sub" }, t("net.ip.wait.d", { n }));
+    const done = (keep) => { clearInterval(timer); closeModal(); netAnswer(keep); };
+    sheet(iconEl("wifi"), h("h2", {}, t("net.ip.wait.title")), left,
+      h("div", { class: "actions" }, h("button", { class: "primary", type: "button", onclick: () => done(true) }, t("net.ip.keep")), h("button", { class: "secondary", type: "button", onclick: () => done(false) }, t("net.ip.undo"))));
+    const mine = modalEl;   // the countdown never closes another window (the Settings row still offers Keep and Undo)
+    timer = setInterval(() => { if (modalEl !== mine) { clearInterval(timer); return; } n--; left.textContent = t("net.ip.wait.d", { n: Math.max(0, n) }); if (n <= 0) done(false); }, 1000);
   }
 
   /* ---------- Advanced > Disks (T49 read side, T52 quick and secure format) ---------- */

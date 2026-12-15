@@ -45,6 +45,9 @@ fn main() {
     // background: the console answers at once (T28).
     // First: certificates and tokens made later carry the corrected time.
     live.clock_start();
+    // Settings > Network: the kept settings, also after a change that was
+    // not kept before a restart (ADR 0045).
+    live.restore_network();
     live.watch_hardware();
     live.watch_space();
     live.watch_status();

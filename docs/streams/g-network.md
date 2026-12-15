@@ -1,6 +1,31 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream G — Network
 
+## Plan: Settings > Network, automatic or a fixed address (ADR 0045)
+
+Owner request (2026-12-14): automatic (DHCP) or a manual IPv4 address
+(address, prefix or netmask, gateway) and DNS servers. Owner decision: only
+this basic part now; the password-locked advanced part (active port,
+bonding, load balancing, failover) is a later branch.
+
+Files:
+- `crates/alp-network`: checks, the stored file
+  (`/var/lib/alp/live/network.json`, version 1) and the networkd runtime
+  files (`/run/systemd/network/70-alp-manual.network`, DNS drop-ins on the
+  `80-alp-*` DHCP files). Unit tests for every rule and the writer.
+- `image/units/alp-network-config.service` (+ sysinit wants link):
+  `alpctl network write` before networkd, after the state mount.
+- alpd: `crates/alp-core/src/live_api_network.rs` (routes
+  `network/settings`, `/keep`, `/revert`; 120 s way back unless kept;
+  password where one exists), `state.network.ipv4_mode`,
+  `settings_pending`, feature `network_settings`.
+- Screen: `crates/alp-screen/src/network.rs` (GTK) and `netset.rs` (logic,
+  tested); web console `ui/live/app.js`, `api.js`, mock; texts `en.json`;
+  OpenAPI `api/alpd.openapi.yaml`.
+- `tests/ci/check-network.sh`: the unit's order and the file name.
+No firewall change, no new package, no contract change beyond the OpenAPI
+entries.
+
 ## Plan: stable address after a restart (0.2.87 field bug, ADR 0031)
 
 Bug: on the owner's laptop (installed 0.2.86, Wi-Fi) the home router gave
@@ -60,4 +85,7 @@ session, owner asked for Live network first):
   `alparchive.local` (for example `<id>.alparchive.local`) would fit the
   CA's existing name constraint; owner decision (ADR 0031).
 - The phone app (separate repo) must try `alparchive.local` too.
-- A fixed ("static") address setting would need a new screen: owner first.
+- Settings > Network (ADR 0045) needs VM and real-network checks (listed in
+  the ADR and the PR) before it is called done.
+- Should a fixed address survive "Start over"? (reset does not know
+  `network.json` yet): owner question.
