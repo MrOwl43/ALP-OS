@@ -249,13 +249,15 @@ pub enum ArchiveOn {
 
 impl ArchiveOn {
     /// From the facts `list_json` reads: the disk holds the archive's
-    /// partition, the archive is open, the index is open.
-    pub fn of(holds_archive: bool, archive_open: bool, index_open: bool) -> Self {
+    /// partition, the archive is open, the index is open, the index is
+    /// encrypted (only then does a password open it; an unprotected index
+    /// opens by itself at start).
+    pub fn of(holds_archive: bool, archive_open: bool, index_open: bool, encrypted: bool) -> Self {
         match (holds_archive, archive_open, index_open) {
             (false, _, _) => ArchiveOn::No,
             (true, true, _) => ArchiveOn::Open,
-            (true, false, false) => ArchiveOn::Locked,
-            (true, false, true) => ArchiveOn::Closed,
+            (true, false, false) if encrypted => ArchiveOn::Locked,
+            (true, false, _) => ArchiveOn::Closed,
         }
     }
 }
@@ -320,6 +322,7 @@ pub fn list_json() -> Value {
     let parts = archive::partitions();
     let backup_part = archive::record().map(|r| r.partuuid);
     let (archive_open, index_open) = (archive::is_open(), crate::index::is_open());
+    let encrypted = !crate::index::plain();
     let disks: Vec<Value> = classes_in(&r)
         .into_iter()
         .map(|(d, class)| {
@@ -336,7 +339,7 @@ pub fn list_json() -> Value {
                 (_, true) => "backup",
                 _ => "other",
             };
-            let archive = ArchiveOn::of(backup, archive_open, index_open);
+            let archive = ArchiveOn::of(backup, archive_open, index_open, encrypted);
             let lock = lock_reason(class, archive, write_protected, open);
             let s = smart(name, &key, d.transport == DiskTransport::Usb);
             let level = health_level(s.health, backup);
@@ -727,10 +730,12 @@ mod tests {
     #[test]
     fn the_archive_disk_says_why_it_is_locked() {
         use ArchiveOn::*;
-        assert_eq!(ArchiveOn::of(false, true, true), No);
-        assert_eq!(ArchiveOn::of(true, true, true), Open);
-        assert_eq!(ArchiveOn::of(true, false, false), Locked);
-        assert_eq!(ArchiveOn::of(true, false, true), Closed);
+        assert_eq!(ArchiveOn::of(false, true, true, true), No);
+        assert_eq!(ArchiveOn::of(true, true, true, true), Open);
+        assert_eq!(ArchiveOn::of(true, false, false, true), Locked);
+        assert_eq!(ArchiveOn::of(true, false, true, true), Closed);
+        // No password exists on an unprotected stick: never "type it".
+        assert_eq!(ArchiveOn::of(true, false, false, false), Closed);
         let ext = Class::External;
         // Encrypted, before the password: "type your ALP-OS Password".
         assert_eq!(

@@ -1814,16 +1814,16 @@ impl Live {
     /// after a restart): the archive opens once at start (`auto_unlock`, or
     /// `unlock` after the password). A USB disk that shows up later (slow to
     /// spin up, or plugged in afterwards) was never opened. Every 5 s, when
-    /// that start failed and the archive's disk is here now, start the
-    /// archive unit again, once per plug-in (`archive::retry_open`); the
-    /// photo service follows as at start.
+    /// that open failed and the archive's disk is here now as another
+    /// plug-in than the failed open saw, start the archive unit again
+    /// (`archive::retry_open`); the photo service follows as at start.
+    /// Never while something else owns the archive (`archive_busy`).
     pub fn watch_archive_disk(self: &Arc<Self>) {
         if !self.require_index {
             return;
         }
         let me = Arc::clone(self);
         std::thread::spawn(move || {
-            let mut tried: Option<String> = None;
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 // The cheap facts first: systemd and the disk list are asked
@@ -1833,8 +1833,7 @@ impl Live {
                     archive::record().is_some(),
                     archive::is_open(),
                 );
-                let busy = Job::running(&lock(&me.archive_job));
-                if !index_open || !set_up || open || busy {
+                if !index_open || !set_up || open || me.archive_busy() {
                     continue;
                 }
                 let unit_failed = Command::new("systemctl")
@@ -1846,14 +1845,20 @@ impl Live {
                 } else {
                     None
                 };
+                let tried = std::fs::read_to_string(archive::OPEN_TRIED).unwrap_or_default();
+                let tried = Some(tried.trim()).filter(|t| !t.is_empty());
+                // Asked again right before the start, under the job lock: a
+                // job, power off or an encryption that began meanwhile wins
+                // (a job takes this lock to start).
+                let jobs = lock(&me.archive_job);
                 let f = archive::OpenRetry {
-                    index_open,
+                    index_open: index::is_open(),
                     set_up,
-                    open,
-                    busy,
+                    open: archive::is_open(),
+                    busy: Job::running(&jobs) || me.archive_busy_but_jobs(),
                     unit_failed,
                     disk_now: now.as_deref(),
-                    tried: tried.as_deref(),
+                    tried,
                 };
                 if archive::retry_open(f) {
                     eprintln!(
@@ -1862,10 +1867,28 @@ impl Live {
                     );
                     systemctl(&["start", "--no-block", ARCHIVE_UNIT]);
                     systemctl(&["start", "--no-block", immich::UNIT]);
-                    tried = now;
                 }
+                drop(jobs);
             }
         });
+    }
+
+    /// Something owns the archive now, so the watcher leaves it alone: an
+    /// archive job, or [`Self::archive_busy_but_jobs`].
+    fn archive_busy(&self) -> bool {
+        Job::running(&lock(&self.archive_job)) || self.archive_busy_but_jobs()
+    }
+
+    /// Power off or restart, an encryption that runs or goes on after the
+    /// password (`unlock` starts no archive then), or systemd stopping.
+    fn archive_busy_but_jobs(&self) -> bool {
+        lock(&self.power_job).is_some()
+            || index::encrypting()
+            || index::encrypt_step().is_some()
+            || Command::new("systemctl")
+                .arg("is-system-running")
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
     }
 
     pub fn watch_space(self: &Arc<Self>) {

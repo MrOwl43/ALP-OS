@@ -595,6 +595,16 @@ pub mod setup {
         })
     }
 
+    /// Only the ALP-OS Password opens this stick's index (and so a locked
+    /// archive): protection `password` or `strong`. An unprotected stick
+    /// (`none`, `console`) opens by itself at start.
+    pub fn needs_password(w: &Value) -> bool {
+        matches!(
+            w["lock"]["protection"].as_str(),
+            Some("password" | "strong")
+        )
+    }
+
     /// The setup step for alpd's state.
     pub fn step(w: &Value) -> Option<Step> {
         step_with(w, false)
@@ -1073,7 +1083,7 @@ pub mod home {
             let place = &ar["place"];
             Tiles {
                 open_files: !super::setup::locked_files(w),
-                archive_locked: state == "locked",
+                archive_locked: state == "locked" && super::setup::needs_password(w),
                 show: !matches!(state, "none" | "failed" | "creating" | "missing"),
                 photos: ph["photos"].as_u64().unwrap_or(0),
                 free_bytes: ar["free_bytes"].as_u64().unwrap_or(0),
@@ -1455,7 +1465,11 @@ pub mod bar {
                 }
                 "open" => Some(("tray.disk.ok", Tone::Ok)),
                 "missing" => Some(("tray.disk.missing", Tone::Bad)),
-                "locked" => Some(("tray.disk.locked", Tone::Warn)),
+                // Only a password opens it; an unprotected stick's index
+                // opens by itself at start ("nothing known yet").
+                "locked" if super::setup::needs_password(w) => {
+                    Some(("tray.disk.locked", Tone::Warn))
+                }
                 "creating" => Some(("tray.disk.creating", Tone::Warn)),
                 "none" | "failed" => Some(("tray.disk.none", Tone::Warn)),
                 _ => None,
@@ -1653,7 +1667,7 @@ mod tests {
 
         let off = bar::Bar::from_state(&json!({
             "network": {"online": false, "ports": [{"kind": "wired", "state": "waiting"}]},
-            "archive": {"state": "locked"}
+            "archive": {"state": "locked"}, "lock": {"protection": "password"}
         }));
         assert_eq!(off.net, bar::Net::Waiting);
         assert_eq!(off.ip, None);
@@ -1661,8 +1675,16 @@ mod tests {
         // Owner report 0.2.89: a locked archive says what opens it, not
         // nothing.
         assert_eq!(off.disk, Some(("tray.disk.locked", bar::Tone::Warn)));
-        let t = home::Tiles::from_state(&json!({"archive": {"state": "locked"}}));
+        let t = home::Tiles::from_state(
+            &json!({"archive": {"state": "locked"}, "lock": {"protection": "strong"}}),
+        );
         assert!(t.archive_locked);
+        // An unprotected stick has no password to ask for.
+        for p in [json!("none"), json!("console"), json!(null)] {
+            let w = json!({"archive": {"state": "locked"}, "lock": {"protection": p}});
+            assert!(!home::Tiles::from_state(&w).archive_locked, "{p}");
+            assert_eq!(bar::Bar::from_state(&w).disk, None, "{p}");
+        }
         assert!(!home::Tiles::from_state(&json!({"archive": {"state": "open"}})).archive_locked);
         let cable = bar::Bar::from_state(&json!({
             "network": {"online": true, "address": "10.1.1.1", "ports": [
