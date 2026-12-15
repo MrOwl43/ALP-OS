@@ -211,9 +211,11 @@
       return { tone: "ok", label: t("tray.disk.ok", { free: fmtGB(s.arch.free) }) };
     }
     if (a === "missing") return { tone: "bad", label: t("tray.disk.missing") };
+    // Only a password opens it; an unprotected stick's index opens by itself at start.
+    if (a === "locked" && encrypted(s)) return { tone: "warn", label: t("tray.disk.locked") };
     if (a === "creating") return { tone: "warn", label: t("tray.disk.creating") };
     if (a === "none" || a === "failed") return { tone: "warn", label: t("tray.disk.none") };
-    return null;   // locked: nothing is known yet
+    return null;   // locked on an unprotected stick: nothing is known yet
   }
   // Feature clock: times on screen use the chosen time zone (UTC until one is chosen); the browser knows the zones.
   // A zone name it does not know falls back to UTC.
@@ -2482,7 +2484,7 @@
       return Object.assign({}, d, { role, lock, locked: !!lock, offline: lock === "internal_live" });
     });
   }
-  const DISK_LOCK_HINT = { stick: "disks.lock.startover", backup: "disks.lock.startover", write_protected: "disks.lock.wp", open: "disks.lock.open" };
+  const DISK_LOCK_HINT = { stick: "disks.lock.startover", backup: "disks.lock.backup", archive_locked: "disks.lock.archive_locked", archive_closed: "disks.lock.archive_closed", write_protected: "disks.lock.wp", open: "disks.lock.open" };
   const diskTitle = (d) => d.model && d.model !== d.name ? d.model : d.name || d.id;
   // Partition bar: width by size, colour by role (Archive, ALPArchive stick, Other, Free).
   function partBar(d) {

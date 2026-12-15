@@ -168,11 +168,21 @@ impl LockTiles {
         } else {
             texts.fill("lock.free", &[("free", &size(t.free_bytes))])
         };
-        self.disks.set(
-            &texts.t(&format!("health.{}", t.health)),
-            &free,
-            t.health != "ok",
-        );
+        if t.archive_locked {
+            // Owner report 0.2.89: not a vague "locked" or a red health
+            // word, but what opens it (the password field below).
+            self.disks.set(
+                &texts.t("lock.archive.locked"),
+                &texts.t("lock.archive.locked.d"),
+                true,
+            );
+        } else {
+            self.disks.set(
+                &texts.t(&format!("health.{}", t.health)),
+                &free,
+                t.health != "ok",
+            );
+        }
         if hidden("phones") {
             self.phones.set(&hid, "", false);
         } else if t.phones > 0 {

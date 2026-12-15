@@ -479,11 +479,15 @@ fn run(
         // want back from a "quick" format), no overwrite.
         Mode::Quick => Method::Quick { discarded: false },
         Mode::Secure => {
+            // Not between a protect run's look at the allowance and its
+            // `--setro` (archive::disk_guard).
+            let guard = archive::disk_guard();
             same()?;
             let o = Command::new("blockdev")
                 .args(["--setrw", &dev.to_string_lossy()])
                 .output()
                 .map_err(|e| e.to_string())?;
+            drop(guard);
             if !o.status.success() {
                 return Err(format!(
                     "the disk stays read-only: {}",
