@@ -94,6 +94,14 @@ for _ in $(seq 240); do
     sleep 5
 done
 say "GALLERY-READY $ready"
+# Where the gallery stands (CI runs of 2026-12-12 and 2026-12-15: never
+# ready, so every Photos press opened nothing): alpd's own words for it,
+# and the photo service's and alpd's last lines about it.
+say "GALLERY-STATE unit=$(systemctl is-active alp-immich.service) $(curl --unix-socket /run/alp/api/console.sock -s -m 10 -H "Cookie: $(cat /run/qa-cookie)" http://127.0.0.1:8411/api/v1/live/state | tr -d '\n' | grep -o '"immich":{.*' | sed 's/,"index":.*//' | head -c 700)"
+if [ "$ready" != yes ]; then
+    journalctl -b -u alp-immich.service -o cat --no-pager | tail -n 8 | sed 's/^/SCR2 GALLERY-UNIT /'
+    journalctl -b -u alpd.service -o cat --no-pager | grep -iE 'immich|gallery|family' | tail -n 8 | sed 's/^/SCR2 GALLERY-ALPD /'
+fi
 # Setup was left in the middle (no recovery code yet): finish it as the
 # screen's own "Finish" does, else Home and the Photos button never show
 # (the gallery address is only taken outside setup; CI run of 2026-12-01).
@@ -148,9 +156,28 @@ say "STOPPED-BY-ITSELF $(journalctl -b _UID="$uid" -o cat --no-pager | grep -c '
 # 4. The screen gives up: the text screen takes over and offers it back.
 rm -f /run/systemd/system/alp-screen.service.d/50-t-screen-02.conf
 systemctl daemon-reload
-for _ in 1 2 3 4 5 6; do systemctl kill -s KILL alp-screen.service; sleep 5; done
+# Each kill must hit a running screen: a kill while systemd is still
+# restarting it (RestartSec=3, the old session letting go of the seat)
+# finds nothing and starts nothing, so blind kills every 5 s fell short of
+# StartLimitBurst=4 starts in 300 s (CI runs of 2026-12-15: the screen
+# never gave up). Kill each new start once, until systemd gives up and
+# OnFailure starts the text screen.
+kills=0 last=""
+for _ in $(seq 120); do
+    [ "$(systemctl is-active alp-live-screen.service)" = active ] && break
+    [ "$(systemctl is-active alp-screen.service)" = failed ] && break
+    p=$(systemctl show -p MainPID --value alp-screen.service)
+    if [ "$(systemctl is-active alp-screen.service)" = active ] && [ "${p:-0}" != 0 ] && [ "$p" != "$last" ]; then
+        systemctl kill -s KILL alp-screen.service
+        kills=$((kills + 1)) last=$p
+    fi
+    sleep 1
+done
 sleep 10
-say "GAVE-UP screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service)"
+say "GAVE-UP screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service) kills=$kills"
+journalctl -b -u alp-screen.service -o short-monotonic --no-pager \
+    | grep -E 'Scheduled restart|Start request repeated|start-limit|Failed with result|Triggering OnFailure' \
+    | tail -n 8 | sed 's/^/SCR2 GIVE-UP-UNIT /'
 grep -q 'type s and press Enter' /dev/vcs1 && say "HINT yes" || say "HINT no"
 # The host types "s" and Enter next; say when the screen is back.
 cat >/run/t-screen-02-back.sh <<'BACK'
@@ -198,6 +225,9 @@ expect() {
     if grep -qE -- "$2" <<<"$out"; then echo "ok:   $1"; else echo "FAIL: $1" >&2; fail=1; fi
 }
 expect "the photo service is ready" '^SCR2 GALLERY-READY yes'
+if ! grep -q '^SCR2 GALLERY-READY yes' <<<"$out"; then
+    echo "note: the gallery never became ready (see SCR2 GALLERY-STATE): sign-in shows no gallery address and Photos opens no window, so those checks fail with it" >&2
+fi
 expect "setup is finished (Home and Photos show)" '^SCR2 SETUP-FINISH 200 "finished":true'
 expect "the screen has the test hook" '^SCR2 SCREEN-PROC pid=[1-9][0-9]* hook-env=1'
 expect "the screen took every press" '^SCR2 SCREEN-STATUS press=status'

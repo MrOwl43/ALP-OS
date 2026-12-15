@@ -16,6 +16,9 @@ req() { # method, path, body: prints the answer's body
     curl -s -m 600 --unix-socket /run/alp/api/console.sock -X "$1" -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' \
         -d "$3" "http://127.0.0.1:8411/api/v1/live/$2"
 }
+mappers() { # how many alp-* device-mapper devices are open
+    find /dev/mapper -mindepth 1 -maxdepth 1 -name 'alp-*' | wc -l
+}
 name() { basename "$(readlink -f "/dev/disk/by-id/virtio-$1")"; }
 level=${1:?protection} pw=${2-} sys=$(name "${3:?system serial}")
 shift 3
@@ -96,7 +99,7 @@ if [[ -n ${SETUP3_KILL:-} ]]; then
         [[ $t == running ]] || break
         sleep 1
     done
-    echo "SETUP3-AFTER-KILL $t mappers=$(ls /dev/mapper | grep -c '^alp-')"
+    echo "SETUP3-AFTER-KILL $t mappers=$(mappers)"
     echo "SETUP3-AFTER-KILL-PROCS $(pgrep -a 'cryptsetup|cryptenroll|mkfs|btrfs|alpctl' | tr '\n' ';')"
 fi
 echo "SETUP3-PREPARE $(req POST install/prepare "$p" | grep -o '"target":{.*' | grep -o '"state":"[a-z]*"' | head -n 1)"
@@ -129,7 +132,7 @@ if [[ $t == words ]]; then
 fi
 echo "SETUP3-FINISH $(req POST install/finish '{}' | head -c 100)"
 echo "SETUP3-PLACE-AFTER $(place)"
-echo "SETUP3-MAPPERS $(ls /dev/mapper | grep -c '^alp-')"
+echo "SETUP3-MAPPERS $(mappers)"
 # The password and the words never reach the journal: not the password,
 # not the phrase, and no line with three or more of the words.
 journalctl -b -o cat --no-pager >/run/setup3-journal.txt 2>/dev/null
