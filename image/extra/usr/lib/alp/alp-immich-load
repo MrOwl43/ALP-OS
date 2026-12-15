@@ -61,14 +61,22 @@ while read -r name ref _index _amd64 config; do
     say state=loading "part=$part" "parts=$parts" "bytes_done=$done_bytes" "bytes_total=${total:-0}"
     echo "immich: loading $ref (first start or update; this can take some minutes)"
     start=$(date +%s)
-    podman pull -q "dir:$dir/$name" >"$work/out" &
-    pid=$!
-    while kill -0 "$pid" 2>/dev/null; do
-        sleep 3
-        say state=loading "part=$part" "parts=$parts" \
-            "bytes_done=$((done_bytes + $(in_store "$dir/$name" "$id")))" "bytes_total=${total:-0}"
+    # One more try after a failed pull: another podman command that opened
+    # the store meanwhile can remove the pull's unfinished layer ("layer not
+    # known"); the units keep other podman commands away (immich.pod), this
+    # covers what is left. The second try starts where the first stopped.
+    for try in 1 2; do
+        podman pull -q "dir:$dir/$name" >"$work/out" &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null; do
+            sleep 3
+            say state=loading "part=$part" "parts=$parts" \
+                "bytes_done=$((done_bytes + $(in_store "$dir/$name" "$id")))" "bytes_total=${total:-0}"
+        done
+        if wait "$pid"; then break; fi
+        [ "$try" = 1 ] || exit 1
+        echo "immich: loading $ref failed; trying once more" >&2
     done
-    wait "$pid"
     got=$(tail -n 1 "$work/out")
     [ "$got" = "$id" ] || { echo "immich: FAIL: $name loaded as $got, want $id" >&2; exit 1; }
     # Measured on every start that unpacks (laptop and CI, ADR 0015 addendum).
