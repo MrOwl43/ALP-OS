@@ -2,6 +2,23 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## 0.2.9 combined test (2026-12-15, branch M/combined-0.2.89)
+
+All fixes for the owner's 0.2.89 report in one branch: PRs #15–#23 (photo start, maintenance terminal, Start over,
+remote access, network settings, boot/report/stick-free start, locked disks, Live archive on internal disks, setup
+Back/names), the base fixes, plus M/combined-photo-fix (unpack onto the pool on installed systems, one alp-live-tls
+run at a time, T-LIVE-02 at 4 GB) and M/combined-screen-fix (text screen only after systemd gives up,
+`RestartMode=direct`). Test image 0.2.92 (CI run 49552812939); laptop checklist `docs/qa/test-0.2.92-checklist.md`.
+App test APK from Alparchive-mobile M/remote-access-fixes (run 49514267417). T-SCREEN-01 was blank once (run
+49543285827 attempt 1) and passed on re-run: watch it.
+
+Owner decisions 2026-12-15: ADR 0046 accepted; "Delete everything" resets the network to automatic (in
+FIRST_SETUP_FORGETS here; PR #19 has its own reset_network(): keep one when landing, and make PR #17's "Reset ALP-OS
+Settings" reset the network too); advanced network settings later (T80); land on main as fresh commits under the
+ALP-OS author, one per fix area (older commits carry the old identity), after a clean laptop test of 0.2.92.
+
+Next: owner's 0.2.92 laptop test, then squash per fix area onto main and close PRs #15–#23 as superseded.
+
 ## Family account fix (2026-12-15, branch M/basefix-immich)
 
 Phones never got their phone password and the console gallery never opened (T-IMMICH-01, T-IMMICH-03, T-GAL-01 since
