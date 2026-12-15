@@ -302,8 +302,8 @@ pub fn disk_warnings(disk_id: &str, shown: &[String]) -> Result<Vec<&'static str
     Ok(all_warnings(&name))
 }
 
-/// The candidates' warnings plus those of the partition types (a
-/// computer's own disk has no candidates: it is never probed).
+/// The candidates' warnings plus those of the partition types (the
+/// computer's own disks are candidates too since ADR 0046, proposed).
 fn all_warnings(name: &str) -> Vec<&'static str> {
     let all = archive::candidates();
     let mine: Vec<_> = all.iter().filter(|(p, _)| p.disk == name).collect();

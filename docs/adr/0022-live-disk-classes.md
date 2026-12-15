@@ -3,6 +3,8 @@
 
 - **Status:** accepted 2026-11-08. The Security and Network Expert approved the plan with R1-R8 (review notes of 2026-11-08, not in the repository).
 - **Date:** 2026-11-08
+- **Proposed change:** ADR 0046 (proposed 2026-12-15) lets the archive and "Prepare this disk" use an Internal disk
+  on a computer whose own disks show no other system. Until the owner accepts it, this ADR stands.
 - **Spec reference:**
   - owner decision 2026-10-19: Live never writes the computer's own disks;
   - Owner decision, 2026-11-08 (T58): the internal disk is shown greyed out, locked and offline, with a plain reason, and can never be chosen or formatted in Live;
