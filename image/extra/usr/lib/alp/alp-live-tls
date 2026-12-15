@@ -59,6 +59,11 @@ done
 mkdir -p "$d"
 chmod 0700 "$d"
 cd "$d"
+# One run at a time: alpd (pairing) and the photo service's start both call
+# this, and the files below use fixed temporary names (two runs at once
+# broke each other: pair.certificate_not_served, combined 0.2.89 CI T-PAIR-01).
+exec 9>.lock
+flock 9
 changed=
 
 same_key() { # <crt> <key>

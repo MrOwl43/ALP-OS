@@ -214,3 +214,26 @@ on their conditions, `immich-images.service` runs); the Immich app's
 behaviour on the 503 answer. Known limit: if the archive closes while the
 unpack runs, `alp-immich.service` stops the manager and the unpack goes on
 only when the photo service starts again.
+
+### Correction 2026-12-15: the installed system unpacks onto the pool
+
+The combined 0.2.89 branch also moves Immich's data on an installed system
+onto the pool (`@immich`, bound at the index's immich folder when the pool
+opens). The early unpack ran before that bind, into the index (combined CI
+run 49512123164, T-IMMICH-03 reopen: the unpack started at 38 s, the pool
+opened at 64 s, Immich never answered). Now `alp-immich-images.service` runs
+only once the store is in its lasting place (`alpctl live immich
+store-ready` as `ExecCondition=`): on Live the index, on an installed system
+(pool seed or record present) the bound `@immich`. It is ordered after and
+part of `alp-live-archive.service`, so on an installed system it starts right
+after the pool opens and stops before the pool closes. On Live nothing
+changes.
+
+The same runs showed two side effects of the faster start. T-PAIR-01:
+`alp-live-tls` ran from alpd (pairing) and from the photo service's start at
+the same time, and its fixed temporary names broke one run
+(`pair.certificate_not_served`); the script now takes a lock (`flock`), and
+`check-live-tls.sh` runs six at once. T-LIVE-02: the photo service now
+really runs during the 2 GB test boots and ran out of memory next to the
+password checks (argon2); the test now uses the product's minimum memory
+(4 GB, `profiles/generic-x86_64.toml`).

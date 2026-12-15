@@ -160,7 +160,14 @@ $(QA_HTTP_TIMEOUT=90 rcycle "$pw")
 /usr/sbin/blockdev --getro /dev/vdb
 -/usr/bin/dd if=/dev/zero of=/dev/vdb bs=512 count=1 oflag=direct"
 local out1 out2 out3="" out4=""
-out1=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe1" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" "$here/run-vm.sh" "$image" 600) || status=$?
+# Every boot here opens the archive, so the photo service starts as well.
+# Since its images unpack at full speed (ADR 0015 addendum 2026-12-14) it
+# really runs during the checks, next to the password checks (argon2, about
+# 1 GiB each): 2 GB ran out of memory (combined 0.2.89 CI run 49512123164,
+# "Out of memory: Killed process (immich)", password/check 000). Give the
+# guest the product's minimum memory (profiles/generic-x86_64.toml: 4 GB).
+local vmram=${ALP_RAM:-${ALP_IMMICH_RAM:-4G}}
+out1=$(ALP_RAM=$vmram ALP_PROBE="$probe1" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" "$here/run-vm.sh" "$image" 600) || status=$?
 echo "$out1"
 (( status == 0 )) || { echo "FAIL: T-LIVE-02 boot 1 ($mode)" >&2; return 1; }
 grep -q 'API-LISTENING' <<<"$out1" || qa_skip "T-LIVE-02: nothing listens on 127.0.0.1:8411 yet (live API not in this image)"
@@ -193,7 +200,7 @@ fi
 # With the chip the archive and Immich open by themselves at this start:
 # Immich needs the memory of T-IMMICH-01, and the start takes longer (CI run
 # 41015475111 ran out of its 600 s in 2 GB).
-ram2=${ALP_RAM:-2G}; limit2=600
+ram2=$vmram; limit2=600
 [[ $mode == tpm ]] && { ram2=${ALP_IMMICH_RAM:-4G}; limit2=900; }
 out2=$(ALP_RAM=$ram2 ALP_PROBE="$probe2" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" "$here/run-vm.sh" "$image" "$limit2") || status=$?
 echo "$out2"
@@ -214,7 +221,7 @@ $(sl 60)
 $(get STATE6 /api/v1/live/state)
 $readfile"
         ALP_OVERLAY="$work/stick2.qcow2"
-        out3=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" "$here/run-vm.sh" "$image" 600) || status=$?
+        out3=$(ALP_RAM=$vmram ALP_PROBE="$probe3" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" "$here/run-vm.sh" "$image" 600) || status=$?
         echo "$out3"
         (( status == 0 )) || { echo "FAIL: T-LIVE-02 boot 3 ($mode)" >&2; return 1; }
     else
@@ -230,7 +237,7 @@ $(sl 60)
 $(get STATE7 /api/v1/live/state)
 $readfile"
     ALP_OVERLAY="$work/stick3.qcow2"
-    out4=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe4" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" "$here/run-vm.sh" "$image" 600) || status=$?
+    out4=$(ALP_RAM=$vmram ALP_PROBE="$probe4" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" "$here/run-vm.sh" "$image" 600) || status=$?
     echo "$out4"
     (( status == 0 )) || { echo "FAIL: T-LIVE-02 boot 4 ($mode)" >&2; return 1; }
 fi

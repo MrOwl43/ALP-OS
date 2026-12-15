@@ -1246,13 +1246,32 @@ fn db_password() -> Result<Zeroizing<String>, String> {
     Ok(pw)
 }
 
-/// What the image unpack needs, with only the index open (run by
-/// `alp-immich-images.service` as root; ADR 0015 addendum 2026-12-14): the
-/// index's immich folder bound at the user's home (the image store lives
-/// there) and the loader's progress file. The archive may not exist yet.
+/// Whether the image store is in its lasting place, so the unpack may
+/// start: on ALP-OS Live the index's immich folder; on an installed system
+/// (pool seed or record present) the pool's `@immich`, bound there only
+/// once the pool is open (`pool::show_immich`). Unpacking before that
+/// would fill the 1 GiB index and leave the store under the later bind
+/// (combined 0.2.89 CI, T-IMMICH-03 reopen).
+pub fn store_ready() -> bool {
+    store_ready_with(
+        is_mount_point(crate::index::MNT),
+        Path::new(crate::pool::SEED).exists() || Path::new(crate::pool::RECORD).exists(),
+        is_mount_point(DATA),
+    )
+}
+
+fn store_ready_with(index_open: bool, installed: bool, data_bound: bool) -> bool {
+    index_open && (!installed || data_bound)
+}
+
+/// What the image unpack needs, once the store is in its lasting place
+/// (`store_ready`; run by `alp-immich-images.service` as root; ADR 0015
+/// addendum 2026-12-14): the immich folder bound at the user's home (the
+/// image store lives there) and the loader's progress file. On Live the
+/// archive may not exist yet.
 pub fn prepare_store() -> Result<(), String> {
-    if !is_mount_point(crate::index::MNT) {
-        return Err("the index is not open".into());
+    if !store_ready() {
+        return Err("the place for the photo service's data is not open yet".into());
     }
     ensure_dir(Path::new(DATA), 0o750, UID, UID, true)?;
     ensure_dir(Path::new(HOME), 0o755, 0, 0, false)?;
@@ -1387,6 +1406,16 @@ pub fn cli(args: &[&str]) -> i32 {
     let r = match args {
         ["prepare"] => prepare(),
         ["cleanup"] => cleanup(),
+        // `ExecCondition=` of alp-immich-images.service: exit 1 skips the
+        // unit (no failure); the pool's open starts it again.
+        ["store-ready"] => {
+            if store_ready() {
+                Ok(())
+            } else {
+                println!("the photo service's store is not open yet");
+                std::process::exit(1)
+            }
+        }
         ["prepare-store"] => prepare_store(),
         ["cleanup-store"] => cleanup_store(),
         _ => Err(
@@ -1825,6 +1854,18 @@ mod tests {
         assert!(super::ORIGINALS_BIND.starts_with(super::RUN));
         assert!(super::DATA.starts_with(crate::index::MNT));
         assert!(super::TLS_DIR.starts_with(crate::index::MNT));
+    }
+
+    #[test]
+    fn store_waits_for_the_pool_on_an_installed_system() {
+        use super::store_ready_with;
+        // Live: the index alone is the place.
+        assert!(store_ready_with(true, false, false));
+        // Installed: only once the pool's @immich is bound.
+        assert!(!store_ready_with(true, true, false));
+        assert!(store_ready_with(true, true, true));
+        assert!(!store_ready_with(false, false, false));
+        assert!(!store_ready_with(false, true, true));
     }
 
     #[test]
