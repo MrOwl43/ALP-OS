@@ -662,7 +662,9 @@ fn is_mountpoint(dir: &str) -> bool {
         .any(|l| l.split(' ').nth(4) == Some(dir))
 }
 
-/// Mount the stick's report partition, run `f` in it, unmount.
+/// Mount the report partition of the disk ALP-OS started from (the stick,
+/// or an installed disk since 0.2.89; disks installed before have none),
+/// run `f` in it, unmount.
 fn on_report_drive(
     r: &HwReport,
     f: impl FnOnce(&Path) -> Result<(), String>,

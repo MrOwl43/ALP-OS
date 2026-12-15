@@ -686,10 +686,9 @@ fn hardware_json() -> Value {
                 "report_file": report_file,
                 "specs": specs_json(&r),
                 "root_elsewhere": r.root_elsewhere,
-                // Running from the ALP-OS stick (its own image layout has the
-                // ALP-REPORT partition; an installed disk does not).
-                "on_stick": r.disks.iter().any(|d| d.is_system_disk
-                    && d.partitions.iter().any(|p| p.label == "ALP-REPORT")),
+                // Running from the ALP-OS stick (its ALP-REPORT drive has the
+                // Windows-readable type; an installed disk's has the Linux one).
+                "on_stick": r.disks.iter().any(|d| d.is_system_disk && alp_hw::inspect::is_start_stick(d)),
             })
         }
         Err(e) => {

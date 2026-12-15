@@ -83,7 +83,8 @@ pub struct Choice {
 /// A systemd-repart definition set (contract `disk-layout.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
-    /// ESP, two root slots with verity, `alp-state`, `alp-index`.
+    /// ESP, two root slots with verity, `alp-state`, `alp-index`,
+    /// `ALP-REPORT`.
     System,
     /// `alp-data` filling the rest of a single disk, after `System`.
     SingleDiskData,
@@ -113,6 +114,7 @@ impl Layout {
                 "_empty",
                 "alp-state",
                 "alp-index",
+                "ALP-REPORT",
             ],
             Layout::SingleDiskData | Layout::DataDisk => &["alp-data"],
         }
@@ -939,7 +941,7 @@ mod tests {
             pool(&p).usable_bytes,
             capacity::data_partition_bytes(20_000_000_000_000, false)
         );
-        assert_eq!(Layout::System.labels().last(), Some(&"alp-index"));
+        assert_eq!(Layout::System.labels().last(), Some(&"ALP-REPORT"));
         assert_eq!(Layout::DataDisk.dir(), "data-disk");
     }
 

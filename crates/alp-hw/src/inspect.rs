@@ -532,6 +532,20 @@ pub fn is_internal(d: &DiskInfo) -> bool {
     !d.is_system_disk && !d.removable && d.transport != DiskTransport::Usb
 }
 
+/// GPT type of the start stick's report drive ("Microsoft basic data", so
+/// Windows gives it a drive letter; image/repart.d/30-live-report.conf).
+const STICK_REPORT_TYPE: &str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+
+/// The ALP-OS start stick: its `ALP-REPORT` drive has the Windows-readable
+/// type. An installed disk has an `ALP-REPORT` drive too (0.2.89), of the
+/// Linux type (image/install-layout/system/48-report.conf), so the label
+/// alone no longer tells them apart.
+pub fn is_start_stick(d: &DiskInfo) -> bool {
+    d.partitions
+        .iter()
+        .any(|p| p.label == "ALP-REPORT" && p.type_uuid.eq_ignore_ascii_case(STICK_REPORT_TYPE))
+}
+
 /// Turn the facts into the checks the user sees, in display order.
 pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
     let check = |item, status, value: String, advice: &str| Check {
@@ -979,6 +993,12 @@ mod tests {
             "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
         );
         assert_eq!(stick.partitions[0].size_bytes, 64 << 20);
+        assert!(is_start_stick(stick));
+        assert!(!is_start_stick(nvme));
+        // An installed disk's report drive (Linux type) is no stick.
+        let mut installed = stick.clone();
+        installed.partitions[0].type_uuid = "0FC63DAF-8483-4772-8E79-3D69D8477DE4".into();
+        assert!(!is_start_stick(&installed));
         assert_eq!(
             r.nics,
             [

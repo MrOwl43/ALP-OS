@@ -30,6 +30,7 @@ const ESP: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
 const BIOS_BOOT: &str = "21686148-6449-6E6F-744E-656564454649";
 const MS_RESERVED: &str = "E3C9E316-0B5C-4DB8-817D-F92DF00215AE";
 const WIN_RECOVERY: &str = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC";
+const LINUX_GENERIC: &str = "0FC63DAF-8483-4772-8E79-3D69D8477DE4";
 
 /// Linux system partitions: root, `/usr` and their verity partitions for
 /// the architectures a PC disk realistically comes from (x86, x86-64, ARM,
@@ -507,6 +508,7 @@ pub fn unfinished_install(d: &Disk) -> bool {
             || (l.starts_with("alp-os_") && in_list(gpt(p), LINUX_SYSTEM))
             || (l == "_empty" && in_list(gpt(p), LINUX_SYSTEM))
             || matches!(l, "alp-state" | "alp-index" | "alp-data")
+            || (l == "ALP-REPORT" && gpt(p) == Some(LINUX_GENERIC))
     };
     d.table == "gpt"
         && d.fstype.is_empty()

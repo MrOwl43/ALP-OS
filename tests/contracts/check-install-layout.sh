@@ -37,7 +37,7 @@ ESP, ROOT, VERITY, GENERIC = ("C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
 INDEX = "A3E1C6B2-5B7E-4F0A-9C1D-6B2F0E8A4D11"
 want = [(ESP, "esp", 1*G), (ROOT, "alp-os_9.9.9", 8*G), (VERITY, "alp-os_9.9.9_verity", 128*M),
         (ROOT, "_empty", 8*G), (VERITY, "_empty", 128*M), (GENERIC, "alp-state", 2*G),
-        (INDEX, "alp-index", 1*G)]
+        (INDEX, "alp-index", 1*G), (GENERIC, "ALP-REPORT", 64*M)]
 if want_data:
     want.append((GENERIC, "alp-data", None))
 errors = []
