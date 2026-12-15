@@ -46,7 +46,12 @@ q() { sed -n "s/.*[?&]$1=\([^&]*\).*/\1/p" <<<"$uri"; }
 tok=$(q t); kid=$(q id); cahash=$(q ca)
 check "QR names an address" '^(10|192\.168|172)\.' "$(q a | sed 's/%2C/,/g')"
 # Identity: K_id signs "alparchive-ca-endorsement-v1\n<id>\n<ca>\n".
+# The published identity is one JSON line ending with the tunnel block
+# (ADR 0033, alp-live-tls), which has its own "id" and "seq": the identity's
+# fields are read from the part before it.
 idj=$(cat /run/alp/tls/identity.json)
+check "identity carries the tunnel block" '"tunnel": \{"id": "[0-9a-f]{64}"' "$idj"
+idj=${idj%%\"tunnel\":*}
 id=$(sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' <<<"$idj")
 ca=$(sed -n 's/.*"ca": *"\([^"]*\)".*/\1/p' <<<"$idj")
 [ "$(tr 'A-Z' 'a-z' <<<"$id")" = "$kid" ] && [ "$ca" = "$cahash" ] && ok "QR matches the published identity" || bad "QR does not match identity ($kid/$cahash vs $id/$ca)"
