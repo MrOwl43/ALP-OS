@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 [Unit]
-Description=ALP-OS Live: hardware report, saved on the stick
-Requires=alp-live-protect.service
+Description=ALP-OS: hardware report, saved on the ALP-REPORT drive
+# Order only, never Requires=: the installed profile masks
+# alp-live-protect.service (its stick and its installed disks both have an
+# ALP-REPORT drive), and a hard dependency on a masked unit kept the report
+# from ever starting there (field report 0.2.89: ALP-REPORT held only the
+# boot and shutdown logs). On the Live profile protect still runs first.
+# tests/ci/check-boot.sh keeps it so.
 After=alp-live-protect.service
 Before=alp-healthy.target alp-live-screen.service
 
