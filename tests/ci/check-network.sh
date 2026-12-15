@@ -154,11 +154,13 @@ check "firewall: input policy drop" "firewall: policy drop missing" \
 # files before networkd starts, after the stick's state is mounted; the
 # fixed-address file sorts before the DHCP files (the first match wins).
 unit=$root/image/units/alp-network-config.service
+# shellcheck disable=SC2016  # $1 expands in the inner bash -c
 check "network settings unit: before networkd, after the state mount" \
     "network settings unit: needs Before=systemd-networkd.service and After=alp-live-state.service" \
     bash -c '[[ $(grep -c "^Before=.*systemd-networkd.service" "$1") == 1 && $(grep -c "^After=alp-live-state.service" "$1") == 1 ]]' _ "$unit"
 check "network settings unit: started at boot" "network settings unit: not in sysinit.target.wants" \
     test -L "$root/image/units/sysinit.target.wants/alp-network-config.service"
+# shellcheck disable=SC2016  # $1 expands in the inner bash -c
 check "network settings unit: a failure does not hold networkd (no Requires/BindsTo)" \
     "network settings unit: networkd must not depend on it" \
     bash -c '! grep -qE "^(Requires|BindsTo|RequiredBy)=" "$1"' _ "$unit"
