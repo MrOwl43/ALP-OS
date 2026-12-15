@@ -72,6 +72,9 @@
       media: Array.isArray(w.media) ? w.media : [],
       importJob: w.import_job || null,
       terminal: w.terminal || null,
+      // Remote access (ADR 0033), only when the image has it: the switch, the family's own relay, the status.
+      tunnel: Array.isArray(w.features) && w.features.includes("tunnel") && w.tunnel
+        ? { on: !!w.tunnel.on, relay: w.tunnel.relay || "", status: w.tunnel.status || "off", phones: w.tunnel.phones || 0 } : null,
       prefs: { naturalScrolling: (w.prefs || {}).natural_scrolling, uiScale: (w.prefs || {}).ui_scale, homeBackground: (w.prefs || {}).home_background || "blue", timeZone: (w.prefs || {}).time_zone || null, lockHide: Array.isArray((w.prefs || {}).lock_hide) ? w.prefs.lock_hide : [] },
       // Feature clock: the computer's time (seconds since 1970, UTC) and whether the network set it.
       clock: w.clock && typeof w.clock.now === "number" ? { now: w.clock.now, synced: !!w.clock.synced, syncedAt: w.clock.synced_at || null, base: w.clock.base || null } : null,
@@ -111,6 +114,8 @@
     pairReject: (id) => raw("POST", "live/pair/reject", { id }),
     pairRevoke: (serial) => raw("POST", "live/pair/revoke", { serial }),
     pairStrict: (on) => raw("POST", "live/pair/strict", { on }),
+    // ADR 0033: { on, relay?, password } (the password to turn it on and for every relay change).
+    tunnelSet: (body) => raw("POST", "live/tunnel", body),
     chainCreate: () => raw("POST", "live/chain/create", {}),
     chainJoin: (words) => raw("POST", "live/chain/join", { words }),
     verify: (password) => raw("POST", "live/console/signin", { password }),   // sign-in; also used to ask for the password again

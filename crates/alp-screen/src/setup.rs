@@ -347,6 +347,9 @@ pub struct SetupUi {
     phone_ok: style::Note,
     phone_done: gtk4::Button,
     phone_later: gtk4::Button,
+    /// "Advanced" on the phone step: remote access, so phones paired now
+    /// can already use it (ADR 0033; the block is placed by main.rs).
+    pub phone_advanced: gtk4::Box,
     /// The recovery pages were opened from Settings (a code made or
     /// replaced later), not by first-start setup.
     standalone: Cell<bool>,
@@ -1385,6 +1388,7 @@ impl SetupUi {
             &text(t, "phone.step.done", "Finish"),
         );
         phone_done.set_visible(false);
+        let phone_advanced = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         stack.add_named(
             &page(
                 t,
@@ -1399,6 +1403,7 @@ impl SetupUi {
                     phone_done.upcast_ref(),
                     finish.upcast_ref(),
                     phone_note.root.upcast_ref(),
+                    phone_advanced.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1538,6 +1543,7 @@ impl SetupUi {
             phone_ok,
             phone_done,
             phone_later: finish.clone(),
+            phone_advanced,
             open_install: std::cell::RefCell::new(None),
             show_where: std::cell::RefCell::new(None),
             kept_stick: Cell::new(false),
@@ -3125,8 +3131,8 @@ impl SetupUi {
             self.installing.set(false);
         }
         self.choose.set(w["pool"].as_str() == Some("choose"));
-        // A phone paired on the pairing pages (or backing up the temporary
-        // way) ends the phone step: say so and offer Finish.
+        // A phone paired on the pairing pages and signed in to the photos
+        // (ADR 0033 §17) ends the phone step: say so and offer Finish.
         let line = setup::connected_phone(w).map(|name| {
             phone_line(
                 &self.texts,

@@ -434,11 +434,16 @@ impl Pairing {
         for serial in older {
             // The new phone is in already; a failed removal leaves an old
             // entry the owner can still remove by hand.
-            if let Err(e) = revoke(&serial, now) {
-                eprintln!(
+            match revoke(&serial, now) {
+                // Its old photo sign-in goes too (ADR 0033 §17), in the
+                // background: the approval does not wait on the photo service.
+                Ok(()) => {
+                    std::thread::spawn(move || crate::immich::sign_out_pairing(&serial));
+                }
+                Err(e) => eprintln!(
                     "alpd: pairing: an earlier entry of this phone stayed: {}",
                     e.key
-                );
+                ),
             }
         }
         r.state = RequestState::Approved { cert };

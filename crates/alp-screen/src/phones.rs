@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings > Phones (0.2.7): the phones signed in (with when they last
-//! backed up) and the phones paired with the app, each with Disconnect
+//! Settings > Phones (0.2.7): the phones paired with the app, one row each
+//! with its photo-service sign-in (ADR 0033 §17), then sign-ins without a
+//! paired phone, each with Disconnect
 //! (asks for the password) and Add phone. The phone connection switch
 //! ("Allow the Immich app") is in Settings > Advanced. With the feature
 //! `tunnel`: "Reach my archive away from home" (asks for the password to
@@ -25,17 +26,31 @@ pub struct PhonesUi {
     list: adw::PreferencesGroup,
     rows: RefCell<Vec<gtk4::Widget>>,
     empty: adw::ActionRow,
-    away: adw::PreferencesGroup,
-    remote: adw::SwitchRow,
-    relay: adw::EntryRow,
+    away: Rc<RemoteUi>,
+    /// The same switch under "Advanced" on the setup phone step (placed by
+    /// main.rs), so phones paired during setup can already use it.
+    pub setup_remote: Rc<RemoteUi>,
     /// Opens the pairing pages (wired in main.rs).
     pub connect_phone: gtk4::Button,
     /// "What a phone needs": says why "Add a phone" waits without an
     /// open archive.
     add: adw::ActionRow,
     last: RefCell<Option<(Phones, Option<String>)>>,
+}
+
+/// "Reach my archive away from home" (ADR 0033): the switch, the family's
+/// own relay and the status. Nothing changes without the ALP-OS Password:
+/// turning it on and every relay change ask for it (alpd checks it).
+pub struct RemoteUi {
+    ctx: Ctx,
+    pub root: adw::PreferencesGroup,
+    remote: adw::SwitchRow,
+    relay: adw::EntryRow,
     /// Set while the screen itself moves the switch (no request then).
     quiet: Cell<bool>,
+    /// A listed phone was paired without remote access (an older app):
+    /// turning it on says that phone must be removed and paired again.
+    repair: Cell<bool>,
 }
 
 fn device_icon(kind: &str) -> &'static str {
@@ -80,61 +95,21 @@ impl PhonesUi {
         // Immich app", owner 2026-12-12).
 
         // Remote access (ADR 0033): shown only when the image has it.
-        let remote = adw::SwitchRow::builder()
-            .title(ctx.t("remote.title"))
-            .subtitle(ctx.t("remote.d"))
-            .build();
-        remote.add_prefix(&style::chip("network-wireless-symbolic", Tone::Violet, 20));
-        let relay = adw::EntryRow::builder()
-            .title(ctx.t("remote.relay"))
-            .show_apply_button(true)
-            .build();
-        relay.set_tooltip_text(Some(&ctx.t("remote.relay.d")));
-        let away = adw::PreferencesGroup::new();
-        away.add(&remote);
-        away.add(&relay);
-        away.set_visible(false);
-        page.add(&away);
+        let away = RemoteUi::new(ctx, false);
+        page.add(&away.root);
 
-        let ui = Rc::new(PhonesUi {
+        Rc::new(PhonesUi {
             ctx: ctx.clone(),
             page,
             list,
             rows: RefCell::new(Vec::new()),
             empty,
             away,
-            remote,
-            relay,
+            setup_remote: RemoteUi::new(ctx, true),
             connect_phone,
             add: add.clone(),
             last: RefCell::new(None),
-            quiet: Cell::new(false),
-        });
-        let u = ui.clone();
-        ui.remote.connect_active_notify(move |row| {
-            if u.quiet.get() {
-                return;
-            }
-            u.remote_changed(row.is_active());
-        });
-        let u = ui.clone();
-        ui.relay.connect_apply(move |e| {
-            let on = u.remote.is_active();
-            let relay = e.text().trim().to_string();
-            if !on {
-                u.post_tunnel(json!({"on": false, "relay": relay}), false);
-                return;
-            }
-            // While on, a new relay restarts remote access: password again.
-            let me = u.clone();
-            dialogs::ask_password(&u.ctx, e, "confirm.remoteon", move |pw| {
-                me.post_tunnel(
-                    json!({"on": true, "relay": relay.clone(), "password": pw.as_str()}),
-                    true,
-                );
-            });
-        });
-        ui
+        })
     }
 
     /// Reads the state (rebuilds the list only when it changed).
@@ -178,8 +153,9 @@ impl PhonesUi {
                 device_icon(&d.kind),
                 Tone::Violet,
             );
+            // A sign-in without a paired phone (ADR 0033 §17): said so.
             r.set_subtitle(&glib::markup_escape_text(
-                &t.fill("set.dev.row", &[("when", &when)]),
+                &t.fill("set.dev.unpaired", &[("when", &when)]),
             ));
             let id = d.id.clone();
             self.disconnect_button(&r, move |c, then| {
@@ -200,16 +176,19 @@ impl PhonesUi {
                 Tone::Violet,
             );
             // Paired with the app before remote access: pair again for it.
-            // Otherwise the day and time it was paired: the same phone
-            // paired twice shows twice, and only the newest still works.
+            // Signed in too (one phone, one row, ADR 0033 §17): when it
+            // last backed up. Otherwise it still has to sign in.
             let sub = if p.remote.is_some() && !d.remote {
                 t.t("remote.repair")
-            } else {
-                d.added
+            } else if d.connected {
+                let when = d
+                    .last_seen
                     .as_deref()
-                    .and_then(|a| dialogs::when(a, zone.as_deref()))
-                    .map(|when| t.fill("pair.dev.paired.at", &[("when", &when)]))
-                    .unwrap_or_else(|| t.t("pair.dev.paired"))
+                    .and_then(|s| dialogs::when(s, zone.as_deref()))
+                    .unwrap_or_else(|| t.t("dev.never"));
+                t.fill("set.dev.row", &[("when", &when)])
+            } else {
+                t.t("pair.dev.signin")
             };
             r.set_subtitle(&glib::markup_escape_text(&sub));
             let serial = d.serial.clone();
@@ -219,60 +198,9 @@ impl PhonesUi {
             self.list.add(&r);
             self.rows.borrow_mut().push(r.upcast());
         }
-        self.quiet.set(true);
-        self.away.set_visible(p.remote.is_some());
-        if let Some(r) = &p.remote {
-            self.remote.set_active(r.on);
-            let status = match r.status.as_str() {
-                "online" => t.fill("remote.status.online", &[("phones", &r.phones.to_string())]),
-                s @ ("starting" | "relay_unreachable") => t.t(&format!("remote.status.{s}")),
-                _ => t.t("remote.status.off"),
-            };
-            self.remote.set_subtitle(&glib::markup_escape_text(&format!(
-                "{}\n{status}",
-                t.t("remote.d")
-            )));
-            if !self.relay.has_focus() {
-                self.relay.set_text(&r.relay);
-            }
-        }
-        self.quiet.set(false);
+        self.away.update(&p);
+        self.setup_remote.update(&p);
         *self.last.borrow_mut() = Some((p, zone));
-    }
-
-    /// The switch: turning it on lets paired phones in from outside the
-    /// home, so it asks for the password first; off needs nothing.
-    fn remote_changed(self: &Rc<Self>, on: bool) {
-        if !on {
-            self.post_tunnel(json!({"on": false}), true);
-            return;
-        }
-        self.reset_remote(false);
-        let me = self.clone();
-        dialogs::ask_password(&self.ctx, &self.remote, "confirm.remoteon", move |pw| {
-            me.post_tunnel(json!({"on": true, "password": pw.as_str()}), false);
-        });
-    }
-
-    /// `POST live/tunnel`; on a refusal the switch goes back to `undo`.
-    fn post_tunnel(self: &Rc<Self>, body: Value, undo: bool) {
-        let me = self.clone();
-        self.ctx.post("live/tunnel", body, move |r| match r {
-            Ok(_) => {
-                me.ctx.note.set("");
-                me.ctx.refresh();
-            }
-            Err(e) => {
-                me.reset_remote(undo);
-                me.ctx.fail(&e);
-            }
-        });
-    }
-
-    fn reset_remote(&self, on: bool) {
-        self.quiet.set(true);
-        self.remote.set_active(on);
-        self.quiet.set(false);
     }
 
     /// A Disconnect button on `row`: password first, then the call.
@@ -311,5 +239,134 @@ impl PhonesUi {
             });
         });
         row.add_suffix(&b);
+    }
+}
+
+impl RemoteUi {
+    /// `advanced`: inside a closed "Advanced" part (the setup phone step).
+    pub fn new(ctx: &Ctx, advanced: bool) -> Rc<Self> {
+        let remote = adw::SwitchRow::builder()
+            .title(ctx.t("remote.title"))
+            .subtitle(ctx.t("remote.d"))
+            .build();
+        remote.add_prefix(&style::chip("network-wireless-symbolic", Tone::Violet, 20));
+        let relay = adw::EntryRow::builder()
+            .title(ctx.t("remote.relay"))
+            .show_apply_button(true)
+            .build();
+        relay.set_tooltip_text(Some(&ctx.t("remote.relay.d")));
+        let root = adw::PreferencesGroup::new();
+        if advanced {
+            let more = adw::ExpanderRow::builder()
+                .title(ctx.t("remote.advanced"))
+                .subtitle(ctx.t("remote.advanced.d"))
+                .build();
+            more.add_row(&remote);
+            more.add_row(&relay);
+            root.add(&more);
+        } else {
+            root.add(&remote);
+            root.add(&relay);
+        }
+        root.set_visible(false);
+        let ui = Rc::new(RemoteUi {
+            ctx: ctx.clone(),
+            root,
+            remote,
+            relay,
+            quiet: Cell::new(false),
+            repair: Cell::new(false),
+        });
+        let u = ui.clone();
+        ui.remote.connect_active_notify(move |row| {
+            if u.quiet.get() {
+                return;
+            }
+            u.remote_changed(row.is_active());
+        });
+        let u = ui.clone();
+        ui.relay.connect_apply(move |e| {
+            let on = u.remote.is_active();
+            let relay = e.text().trim().to_string();
+            // A new relay is signed into what phones trust: password first,
+            // also while off; while on it restarts remote access.
+            let me = u.clone();
+            let key = if on { u.on_key() } else { "confirm.relay" };
+            dialogs::ask_password(&u.ctx, e, key, move |pw| {
+                me.post_tunnel(
+                    json!({"on": on, "relay": relay.clone(), "password": pw.as_str()}),
+                    on,
+                );
+            });
+        });
+        ui
+    }
+
+    /// The question before turning it on: with the warning when a listed
+    /// phone has to be paired again (owner 2026-12-14: only when true).
+    fn on_key(&self) -> &'static str {
+        if self.repair.get() {
+            "confirm.remoteon.repair"
+        } else {
+            "confirm.remoteon"
+        }
+    }
+
+    pub fn update(&self, p: &Phones) {
+        let t = &self.ctx;
+        self.repair.set(p.paired.iter().any(|d| !d.remote));
+        self.quiet.set(true);
+        self.root.set_visible(p.remote.is_some());
+        if let Some(r) = &p.remote {
+            self.remote.set_active(r.on);
+            let status = match r.status.as_str() {
+                "online" => t.fill("remote.status.online", &[("phones", &r.phones.to_string())]),
+                s @ ("starting" | "relay_unreachable") => t.t(&format!("remote.status.{s}")),
+                _ => t.t("remote.status.off"),
+            };
+            self.remote.set_subtitle(&glib::markup_escape_text(&format!(
+                "{}\n{status}",
+                t.t("remote.d")
+            )));
+            if !self.relay.has_focus() {
+                self.relay.set_text(&r.relay);
+            }
+        }
+        self.quiet.set(false);
+    }
+
+    /// The switch: turning it on lets paired phones in from outside the
+    /// home, so it asks for the password first; off needs nothing.
+    fn remote_changed(self: &Rc<Self>, on: bool) {
+        if !on {
+            self.post_tunnel(json!({"on": false}), true);
+            return;
+        }
+        self.reset_remote(false);
+        let me = self.clone();
+        dialogs::ask_password(&self.ctx, &self.remote, self.on_key(), move |pw| {
+            me.post_tunnel(json!({"on": true, "password": pw.as_str()}), false);
+        });
+    }
+
+    /// `POST live/tunnel`; on a refusal the switch goes back to `undo`.
+    fn post_tunnel(self: &Rc<Self>, body: Value, undo: bool) {
+        let me = self.clone();
+        self.ctx.post("live/tunnel", body, move |r| match r {
+            Ok(_) => {
+                me.ctx.note.set("");
+                me.ctx.refresh();
+            }
+            Err(e) => {
+                me.reset_remote(undo);
+                me.ctx.fail(&e);
+            }
+        });
+    }
+
+    fn reset_remote(&self, on: bool) {
+        self.quiet.set(true);
+        self.remote.set_active(on);
+        self.quiet.set(false);
     }
 }
