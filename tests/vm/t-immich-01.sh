@@ -323,7 +323,8 @@ for i in $(seq 120); do
     case $r in *\"password\":\"*) echo "PAIRWAIT password after $((i * 2)) s"; exit 0 ;; esac
     sleep 2
 done
-echo "PAIRWAIT no password after 240 s"'
+echo "PAIRWAIT no password after 240 s: $(printf %s "$r" | grep -o "\"immich\":{[^}]*}")"
+journalctl -b -u alpd -o cat 2>/dev/null | grep -i "family\|phone password" | tail -5 | sed "s/^/PAIRWAIT alpd: /"'
 pairwait_b64=$(base64 -w0 <<<"$pairwait")
 
 status=0
