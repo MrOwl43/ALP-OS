@@ -3506,7 +3506,7 @@ impl Live {
             })?;
         // Any disk but the one ALP-OS runs from (ADR 0046, proposed; was:
         // USB disks only). An operating system on it refuses it below.
-        if disks::is_system(&p.disk) {
+        if !disks::may_write(&p.disk) {
             return Err(disk_locked());
         }
         if let Some(why) = archive::refusal(&p, None) {
@@ -3578,11 +3578,12 @@ impl Live {
         Ok(Response::json(202, &json!({"job": job.json()})))
     }
 
-    /// `POST disks/prepare` (ADR 0014): erase a whole external disk and
-    /// format it as exFAT, only with the admin password, the disk as
-    /// plugged in now (`disk_id`) and exactly the partitions the user saw.
-    /// Refuse a disk id that names the stick or an internal disk, whatever
-    /// the screen sent: the class is looked up again here (ADR 0022). An
+    /// `POST disks/prepare` (ADR 0014): erase a whole disk and format it as
+    /// exFAT, only with the admin password, the disk as plugged in now
+    /// (`disk_id`) and exactly the partitions the user saw. Refuse a disk id
+    /// that names the stick, whatever the screen sent; a computer's own disk
+    /// only when it is blank (ADR 0046, proposed; `archive::prepare_check`
+    /// asks the disk itself). The class is looked up again here. An
     /// unknown id is left to the caller's own "not plugged in" answer.
     /// (Unit tests run without real disks: `require_index` off.)
     /// What a format confirmation is bound to: the disk as it is now
@@ -4681,6 +4682,9 @@ fn candidates() -> Value {
             json!({
                 "partuuid": p.partuuid, "name": p.name, "label": p.label, "fs": p.fs_type,
                 "disk": p.disk, "disk_model": archive::disk_model(&p.disk),
+                // The computer's own disk (ADR 0046, proposed), so the screen
+                // can say so.
+                "internal": !p.external,
                 "disk_id": archive::disk_key(&p.disk),
                 "size_bytes": p.size_bytes, "free_bytes": free,
                 "usable": usable && !has, "reason": if has {
@@ -4766,7 +4770,7 @@ fn disk_facts(disk_id: &str) -> (String, u64) {
         .map_or((String::new(), 0), |d| (d.model.clone(), d.size_bytes))
 }
 
-/// The stick or an internal disk (ADR 0022): Live never changes it.
+/// The stick (ADR 0022), or a disk Live may not change here.
 fn disk_locked() -> Fail {
     Fail::new(
         "disk.locked",

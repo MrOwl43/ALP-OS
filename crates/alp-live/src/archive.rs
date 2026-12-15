@@ -996,7 +996,9 @@ pub fn allow_write(p: &Part) -> Result<(), String> {
     // Any disk but the one ALP-OS runs from (ADR 0046, proposed; was: USB
     // disks only, owner decision 2026-10-19). `partitions` never lists
     // that disk; checked again right before the write.
-    place_allowed(crate::disks::is_system(&p.disk))?;
+    if !crate::disks::may_write(&p.disk) {
+        return Err("the disk ALP-OS runs from is never written".into());
+    }
     let others: Vec<Part> = partitions()
         .into_iter()
         .filter(|o| o.disk == p.disk && o.name != p.name)
@@ -1544,7 +1546,7 @@ pub fn create(partuuid: &str, cancel: &AtomicBool, say: Progress) -> Result<(), 
     }
     let parts = partitions();
     let p = only_one(&parts, partuuid).map_err(prep)?;
-    place_allowed(crate::disks::is_system(&p.disk)).map_err(prep)?;
+    place_allowed(&p).map_err(prep)?;
     let os = parts.iter().filter(|o| o.disk == p.disk).any(|o| {
         OS_TYPES.contains(&o.type_uuid.as_str())
             || (refusal(o, None).is_none() && probe(o).is_ok_and(|pr| pr.os))
@@ -2419,7 +2421,7 @@ fn recover_any(partuuid: &str, say: Progress, with: &mut RecoverWith) -> Result<
     }
     let parts = partitions();
     let p = only_one(&parts, partuuid)?;
-    place_allowed(crate::disks::is_system(&p.disk))?;
+    place_allowed(&p)?;
     tell(say, "checking", "Checking the recovery key…", 10);
     let clean = ensure_clean(&p, &mut |m| tell(say, "checking", m, 10)).map_err(|r| r.reason);
     let res = clean.and_then(|_| {
@@ -3039,16 +3041,59 @@ pub fn disk_model(disk: &str) -> String {
     read(&Path::new("/sys/block").join(disk).join("device/model"))
 }
 
-/// May a partition of this disk hold the archive? Every disk of the
-/// computer, the computer's own included (ADR 0046, proposed), but never
-/// the disk ALP-OS runs from (`system_disk`: the stick, or the disk the
-/// running system was started from). A disk with an operating system on it
-/// is refused by the candidates' verdicts and by `create`.
-pub fn place_allowed(system_disk: bool) -> Result<(), String> {
-    if system_disk {
-        Err("the disk ALP-OS runs from never holds the archive".into())
-    } else {
+/// GPT and MBR types that only a computer with a system on its own disks
+/// has: BIOS boot (GPT) and, on MBR, Windows' hidden recovery (0x27) and
+/// the EFI system partition (0xEF); udev gives MBR types as `0x..`.
+const OWN_OS_TYPES: [&str; 3] = ["21686148-6449-6E6F-744E-656564454649", "0X27", "0XEF"];
+
+/// File systems ALP-OS can look inside (the read-only probe).
+const LOOKABLE: [&str; 4] = ["ext4", "ntfs", "exfat", "vfat"];
+
+/// Does any of the computer's own disks show another system, or something
+/// ALP-OS cannot look inside? `entries`: every candidate partition with
+/// its read-only look (`None`: not looked at). Only built-in disks count.
+/// Any of these refuses every built-in disk (ADR 0046, proposed): an
+/// operating system's partition type, a system or a hibernated Windows
+/// found by the look, a partition ALP-OS could not read, a partition with
+/// another or no file system (BitLocker, VeraCrypt, LUKS, LVM, RAID,
+/// Btrfs, APFS, swap, ...). A whole disk with nothing on it does not.
+pub fn own_disks_risk(entries: &[(&Part, Option<&Result<Probe, String>>)]) -> bool {
+    entries.iter().filter(|(p, _)| !p.external).any(|(p, pr)| {
+        let ty = p.type_uuid.as_str();
+        let whole_empty = p.name == p.disk && p.fs_type.is_empty();
+        OS_TYPES.contains(&ty)
+            || OWN_OS_TYPES.contains(&ty)
+            || (!whole_empty && !LOOKABLE.contains(&p.fs_type.as_str()))
+            || match pr {
+                Some(Ok(pr)) => pr.os || pr.hibernated,
+                Some(Err(_)) => true,
+                // Not looked at: only an empty whole disk, a FAT32 or a too
+                // small partition (refusals before the look).
+                None => false,
+            }
+    })
+}
+
+/// The refusal of every built-in disk when [`own_disks_risk`] says so.
+fn own_disks_refusal() -> Refusal {
+    Refusal::new(
+        CODE_OS,
+        "This computer has another operating system, or something ALPArchive cannot look inside, on its own disks, so ALPArchive does not use its built-in disks. Use a USB disk.",
+    )
+}
+
+/// May the archive be made or recovered on `p`? Any disk but the one
+/// ALP-OS runs from (ADR 0046, proposed; fails closed when the stick is
+/// not found). A built-in disk only where [`candidates`] offers it, asked
+/// before anything is written (`ensure_clean` may repair).
+pub fn place_allowed(p: &Part) -> Result<(), String> {
+    if !crate::disks::may_write(&p.disk) {
+        return Err("the disk ALP-OS runs from never holds the archive".into());
+    }
+    if p.external {
         Ok(())
+    } else {
+        offered(&p.partuuid)
     }
 }
 
@@ -3072,10 +3117,23 @@ pub fn candidates() -> Vec<(Part, Result<Probe, Refusal>)> {
         })
         .map(|(p, _)| p.disk.as_str())
         .collect();
+    // ADR 0046 (proposed): the computer's own disks only on a computer
+    // whose own disks show no other system at all (Windows' Fast Startup
+    // keeps every built-in volume in its saved image, not only C:).
+    let own_risk = own_disks_risk(
+        &places
+            .iter()
+            .zip(&probes)
+            .map(|(p, pr)| (*p, pr.as_ref()))
+            .collect::<Vec<_>>(),
+    );
     places
         .iter()
         .zip(probes)
         .map(|(p, pr)| {
+            if !p.external && own_risk {
+                return ((*p).clone(), Err(own_disks_refusal()));
+            }
             let os = os_disks.contains(&p.disk.as_str());
             let v = match verdict(p, os, pr) {
                 // Repaired once already this plug-in, and it did not work.
@@ -3152,10 +3210,9 @@ pub fn pool_member(p: &Part) -> bool {
 /// is never a candidate). Not write-protected, with no operating system,
 /// no `ALPArchive` folder and nothing usable on it. An external disk: every
 /// partition FAT32, unknown or unreadable. The computer's own disk (ADR
-/// 0046, proposed) only when it is plainly empty: every partition FAT32 or
-/// with no file system at all. Something ALP-OS cannot look inside
-/// (encrypted Linux, RAID, LVM, a damaged volume) may be another system's
-/// data, so it is never erased there.
+/// 0046, proposed) only when it is blank: no partition table and no file
+/// system (checked again on the disk itself before the erase). Anything
+/// else there may be another system's data, so it is never erased.
 pub fn preparable(entries: &[&(Part, Result<Probe, Refusal>)]) -> bool {
     !entries.is_empty()
         && entries.iter().all(|(p, v)| {
@@ -3164,9 +3221,10 @@ pub fn preparable(entries: &[&(Part, Result<Probe, Refusal>)]) -> bool {
                 && !OS_TYPES.contains(&p.type_uuid.as_str())
                 && match v {
                     Err(r) if p.external => PREPARABLE.contains(&r.code),
-                    Err(r) => {
-                        r.code == CODE_FAT32 || (r.code == CODE_FORMAT && p.fs_type.is_empty())
-                    }
+                    // Built-in: only a whole disk with nothing on it (no
+                    // partition table); `prepare_check` asks the disk itself
+                    // again (`blkid -p`), never only udev.
+                    Err(r) => r.code == CODE_FORMAT && p.name == p.disk && p.fs_type.is_empty(),
                     Ok(_) => false,
                 }
         })
@@ -3233,7 +3291,36 @@ pub fn prepare_check(disk_id: &str, shown: &[String]) -> Result<String, PrepareR
     let entries: Vec<&(Part, Result<Probe, Refusal>)> =
         all.iter().filter(|(p, _)| p.disk == name).collect();
     prepare_decision(disk_id, now.as_deref(), &entries, shown)?;
+    // A built-in disk (ADR 0046, proposed): blank on the disk itself, not
+    // only in udev's data. `blkid -p` exits 2 when it finds no partition
+    // table and no file system or other signature (blkid(8)).
+    if entries.iter().any(|(p, _)| !p.external) {
+        let blank = Command::new("blkid")
+            .args(["-p", &format!("/dev/{name}")])
+            .output()
+            .is_ok_and(|o| o.status.code() == Some(2));
+        if !blank {
+            return Err(PrepareRefusal::Refused(
+                "This disk of the computer is not blank, so it is not erased here.".into(),
+            ));
+        }
+    }
     Ok(name.to_string())
+}
+
+/// The partition `partuuid` may hold the archive now: its verdict in
+/// [`candidates`] is usable, or it holds an archive. Asked before anything
+/// is written on a built-in disk (create, recover), so a request never
+/// reaches a partition the screen would not offer (ADR 0046, proposed).
+fn offered(partuuid: &str) -> Result<(), String> {
+    match candidates()
+        .into_iter()
+        .find(|(p, _)| p.partuuid == partuuid)
+    {
+        Some((_, Ok(_))) => Ok(()),
+        Some((_, Err(r))) => Err(r.reason),
+        None => Err("the disk with the archive was not found".into()),
+    }
 }
 
 /// Disks above this size get a GPT (an MBR addresses at most 2 TiB with
@@ -4203,16 +4290,21 @@ mod tests {
         let mut ro = fat.clone();
         ro.0.read_only = true;
         assert!(!preparable(&[&ro]), "a write-protected FAT32 stick");
-        // The computer's own disk (ADR 0046, proposed): only when plainly
-        // empty (FAT32 or no file system); never what cannot be read.
+        // The computer's own disk (ADR 0046, proposed): only a whole blank
+        // disk (`prepare_check` asks the disk itself too).
         let inside = |e: &(Part, Result<Probe, Refusal>)| {
             let mut e = e.clone();
             e.0.external = false;
             e
         };
-        assert!(preparable(&[&inside(&fat)]));
-        assert!(preparable(&[&inside(&unknown)]));
-        assert!(preparable(&[&inside(&fat), &inside(&unknown)]));
+        let mut blank = inside(&unknown);
+        blank.0.name = blank.0.disk.clone();
+        assert!(preparable(&[&blank]));
+        assert!(!preparable(&[&inside(&fat)]), "FAT32 may hold files");
+        assert!(
+            !preparable(&[&inside(&unknown)]),
+            "a partition udev knows nothing of"
+        );
         assert!(!preparable(&[&inside(&broken)]), "unreadable NTFS");
         assert!(!preparable(&[&inside(&entry(
             "sdb2",
@@ -4220,25 +4312,17 @@ mod tests {
             no(CODE_FORMAT)
         ))]));
         assert!(!preparable(&[&inside(&entry(
-            "sdb2",
-            "LVM2_member",
-            no(CODE_FORMAT)
-        ))]));
-        assert!(!preparable(&[&inside(&entry(
-            "sdb2",
+            "sdb1",
             "exfat",
             no(CODE_REPAIR)
         ))]));
         assert!(!preparable(&[&inside(&fat), &inside(&ok)]));
-        for code in [CODE_OS, CODE_BITLOCKER, CODE_HIBERNATED] {
-            assert!(
-                !preparable(&[&inside(&fat), &inside(&entry("sdb6", "ntfs", no(code)))]),
-                "{code}"
-            );
-        }
-        let mut esp_inside = inside(&unknown);
+        let mut esp_inside = blank.clone();
         esp_inside.0.type_uuid = OS_TYPES[3].into();
         assert!(!preparable(&[&esp_inside]));
+        let mut ro_inside = blank.clone();
+        ro_inside.0.read_only = true;
+        assert!(!preparable(&[&ro_inside]));
         // An external disk keeps its rule: an unknown format is erasable.
         assert!(preparable(&[&entry(
             "sdb2",
@@ -4491,8 +4575,50 @@ mod tests {
     /// ALP-OS runs from; an operating system on the disk still refuses it.
     #[test]
     fn the_archive_may_be_on_any_disk_but_the_system_disk() {
-        assert!(place_allowed(false).is_ok());
-        assert!(place_allowed(true).is_err());
+        // Built-in disks only on a computer whose own disks show no
+        // other system and nothing unreadable (Fast Startup, VeraCrypt).
+        let data = part("ntfs");
+        let mut own = data.clone();
+        own.external = false;
+        let fine: Result<Probe, String> = Ok(free(10_000_000_000));
+        assert!(!own_disks_risk(&[(&own, Some(&fine))]));
+        let win: Result<Probe, String> = Ok(Probe {
+            os: true,
+            ..free(1)
+        });
+        let asleep: Result<Probe, String> = Ok(Probe {
+            hibernated: true,
+            ..free(1)
+        });
+        let bad: Result<Probe, String> = Err("x".into());
+        for pr in [&win, &asleep, &bad] {
+            assert!(own_disks_risk(&[(&own, Some(&fine)), (&own, Some(pr))]));
+            // A USB disk with Windows does not refuse the built-in disks.
+            assert!(!own_disks_risk(&[(&own, Some(&fine)), (&data, Some(pr))]));
+        }
+        for fs in [
+            "BitLocker",
+            "crypto_LUKS",
+            "LVM2_member",
+            "btrfs",
+            "apfs",
+            "swap",
+            "",
+        ] {
+            let mut o = own.clone();
+            o.fs_type = fs.into();
+            assert!(own_disks_risk(&[(&o, None)]), "{fs:?}");
+        }
+        for ty in [OS_TYPES[0], OWN_OS_TYPES[0], "0X27", "0XEF"] {
+            let mut o = own.clone();
+            o.type_uuid = ty.into();
+            assert!(own_disks_risk(&[(&o, Some(&fine))]), "{ty}");
+        }
+        // A whole blank disk, and FAT32 not looked at, are no risk.
+        let mut blank = own.clone();
+        blank.fs_type = String::new();
+        blank.name = blank.disk.clone();
+        assert!(!own_disks_risk(&[(&blank, None)]));
         let mut inside = part("exfat");
         inside.external = false;
         // An internal data partition with room: usable like a USB one.

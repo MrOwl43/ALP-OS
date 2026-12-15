@@ -21,34 +21,47 @@ operating system found: usable; Windows or macOS on the computer's own disk: ref
 
 ## Decision
 
-1. **Any disk but the one ALP-OS runs from** may hold the archive (`archive::place_allowed`). The stick, and the disk
-   the running system started from, are never listed and are checked again right before every write.
-2. **A disk with an operating system on it is refused whole**, on a built-in disk as on a USB disk (unchanged
-   verdicts: OS partition types, a Windows or Linux system found by the read-only look, hibernated Windows,
-   BitLocker). So Windows or macOS on a built-in disk stays refused in first setup, and so does Linux.
-3. **"Prepare this disk" (erase) on a built-in disk only when it is plainly empty**: every partition FAT32 or with no
-   file system at all. Anything ALP-OS cannot look inside (encrypted Linux, RAID, LVM, a damaged or unrepairable
-   volume) may be another system's data, so it is not erased there. USB disks keep their rule.
-4. **Read-only protection stays.** At start every disk but the stick is still read-only (`protect-disks`); only the
+1. **Any disk but the one ALP-OS runs from** may hold the archive (`archive::place_allowed`,
+   `disks::may_write`). The stick, and the disk the running system started from, are never listed and are checked
+   again right before every write; when the stick is not found, nothing is written (fail closed).
+2. **The computer's own disks only on a computer whose own disks show no other system** (`archive::own_disks_risk`).
+   Every built-in disk is refused when any built-in disk has: an operating system's partition type (EFI, Microsoft
+   reserved or recovery, Linux root, BIOS boot, MBR 0x27 or 0xEF), a system or a hibernated Windows found by the
+   read-only look, a partition ALP-OS could not read, or a partition with another or no file system (BitLocker,
+   VeraCrypt, LUKS, LVM, RAID, Btrfs, APFS, swap, ...). Reason: Windows' Fast Startup (on by default) keeps every
+   built-in volume in its saved image, not only C:, so writing to a second built-in drive of a Windows computer can
+   be undone or corrupted when Windows resumes. A disk with an operating system is refused whole, on USB disks too
+   (unchanged).
+3. **Create and recover on a built-in disk only where the list offers it.** Before anything is written (a repair of a
+   dirty volume included), the chosen partition must have a usable verdict in `archive::candidates`, so a request that
+   names a partition the screen would not offer is refused.
+4. **"Prepare this disk" (erase) on a built-in disk only when it is blank**: no partition table and no file system,
+   in udev's data and again on the disk itself (`blkid -p` must find nothing) right before the erase. USB disks keep
+   their rule.
+5. **Read-only protection stays.** At start every disk but the stick is still read-only (`protect-disks`); only the
    archive's one partition is made writable while the archive is open, as on a USB disk.
-5. Built-in disks are now looked at read-only (mounted `ro`, ext4 without journal replay) when the list of places is
-   shown, to see what is on them. Before, they were never mounted.
+6. Built-in partitions are now looked at read-only (mounted `ro`, ext4 without journal replay) when the list of places
+   is shown. This is safe because `protect-disks` has already made those disks read-only in the kernel. Before, they
+   were never mounted.
 
 ## Risks (for the owner to accept)
 
-- **Writing to a disk that holds another system's data.** A built-in data partition (for example a second NTFS drive
-  of a Windows computer) can now hold the archive folder next to the files already there. The archive is only a
-  folder; nothing else is touched, but Windows can see, change or delete that folder when the computer starts
-  Windows. Encryption on such a place is refused already (an encrypted archive needs an erased whole disk).
-- **Laptops with one disk.** That disk normally holds Windows or macOS, so it is refused, and the person still needs a
-  USB disk. If the one disk holds Linux it is refused too. Only an empty or data-only disk can be used.
-- **An operating system that ALP-OS does not recognise** on a built-in disk could look like "only files". The
-  read-only look recognises Windows, macOS and common Linux layouts by partition types and system folders; a rare
-  system could be missed. It would still not be erased unless every partition is FAT32 or empty.
-- **The repair of a dirty volume** (`fsck.exfat -p`, `ntfsfix -d`) can now run on a built-in data partition when it
-  is chosen as the archive place, as it does on USB disks today.
-- **The disk cannot be unplugged to move the archive** to another computer; the archive stays readable from Live on
-  this computer, and its recovery words still open it.
+- **Stricter than the 0.2.89 disk rule in one way.** A computer with Windows (or any other system, or an encrypted
+  drive) on any of its own disks cannot use any of its own disks for the archive here, even a second, empty drive. A
+  later version can relax this once Fast Startup and hibernation can be checked safely on every built-in disk.
+- **Writing next to existing files.** On a computer with no other system, a built-in data partition (for example an
+  NTFS drive moved from an old PC) can hold the archive folder next to the files already there. Nothing else on it is
+  touched. Encryption there is refused (an encrypted archive needs an erased whole disk).
+- **Laptops with one disk.** That disk normally holds an operating system, so it is refused, and the person still
+  needs a USB disk.
+- **A system ALP-OS does not recognise** whose partitions all look like plain data could be missed. Any partition it
+  cannot read or name refuses all built-in disks.
+- **The repair of a dirty volume** (`fsck.exfat -p`, `ntfsfix -d`) can run on a built-in data partition that is
+  offered and chosen, as it does on USB disks today.
+- **The disk cannot be unplugged** to move the archive to another computer; the recovery words still open it.
+- **Some texts still speak of plugging in** ("Unplug it, plug it in again") where a built-in disk cannot be; and the
+  screen does not yet say "This is the computer's own disk" in the list of places (the API now sends `internal`).
+  Follow-up.
 
 ## Not changed
 
@@ -56,8 +69,13 @@ operating system found: usable; Windows or macOS on the computer's own disk: ref
 - The installed system (ADR 0028) keeps its own pool rules.
 - The Disks page class of a disk ("Internal disk", "External disk") and its Eject and Check actions.
 
+## Changes
+
+This changes the live-alpha decision of 2026-10-19 ("internal disks stay read-only, always") and the "External: the
+only class Live ever writes" rule of ADR 0022, for the archive and "Prepare this disk" only.
+
 ## Tests
 
-`archive::tests::the_archive_may_be_on_any_disk_but_the_system_disk` and the built-in cases in
-`which_disks_may_be_prepared`. Not run here: a VM scenario with a second virtual disk as the archive place (no
+`archive::tests::the_archive_may_be_on_any_disk_but_the_system_disk` (the computer-wide rule) and the built-in cases
+in `which_disks_may_be_prepared`. Not run here: a VM scenario with a second virtual disk as the archive place (no
 `/dev/kvm` on the development Mac; CI).
