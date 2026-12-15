@@ -310,6 +310,21 @@ echo "TIMING unpack-unit=$(m alp-immich-images.service) archive=$(m alp-live-arc
     "photos=$(m alp-immich.service) load=$(tr "\n" " " </run/alp/immich/load-status 2>/dev/null)" \
     "$(journalctl -b -o cat _UID=50000 2>/dev/null | grep "unpacked in" | tr "\n" " ")"'
 timing_b64=$(base64 -w0 <<<"$timing")
+# Since 0.2.89 each phone has its own password, in the pairing answer only
+# once the gallery has made the family account. The photo service can be up
+# a moment before that (it starts sooner since the early unpack, CI run
+# 49393969576): ask until the answer carries the password (at most 4 min),
+# then the PAIR probe below reads it.
+# shellcheck disable=SC2016  # runs in the guest
+pairwait='ck=; [ -s /run/qa-cookie ] && ck="Cookie: $(cat /run/qa-cookie)"
+for i in $(seq 120); do
+    r=$(curl -s -m 10 --unix-socket /run/alp/api/console.sock -X POST -H "Origin: http://127.0.0.1:8411" \
+        -H "$ck" -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8411/api/v1/live/phone/pair)
+    case $r in *\"password\":\"*) echo "PAIRWAIT password after $((i * 2)) s"; exit 0 ;; esac
+    sleep 2
+done
+echo "PAIRWAIT no password after 240 s"'
+pairwait_b64=$(base64 -w0 <<<"$pairwait")
 
 status=0
 for round in 1 2; do
@@ -331,6 +346,7 @@ $(qa_http_probe CREATE POST /api/v1/live/archive/create "$origin" "{\"partuuid\"
     # Measured, not judged (ADR 0015 addendum 2026-12-14): the unpack starts
     # when the index opens, before the archive (round 1: SETUP before CREATE).
     probe+="-/bin/bash -c 'echo $timing_b64 | base64 -d | bash'
+-/bin/bash -c 'echo $pairwait_b64 | base64 -d | bash'
 "
     probe+="$(qa_http_probe PAIR POST /api/v1/live/phone/pair "$origin" '{}')"
     [[ $round == 1 ]] && probe+=$'\n'"-/usr/bin/systemd-run --unit=alp-pair-agent /bin/bash -c 'echo $agent_b64 | base64 -d | bash'"

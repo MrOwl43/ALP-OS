@@ -50,7 +50,10 @@ starts when the index opens (`alp-immich-images.service`, before the archive exi
 class), with a real percentage on the setup phone step and the gallery page; the 10-minute "stuck" clock waits
 while it unpacks; Postgres/valkey are ready ~25 s sooner (startup health check); nginx answers 503 "starting"
 instead of 502. Checked: cargo tests/clippy, shellcheck 0.11.0, nginx -t + 503 answer in Debian trixie. NOT run:
-T-IMMICH-01 (prints TIMING lines now, fails on 502), T-IMMICH-03; laptop timings to measure (see the addendum).
+laptop timings (see the addendum). CI run 49393969576: unpack 40 s on the runner, started before the archive;
+T-IMMICH-03 found a pod/loader race ("layer not known"), fixed (pod after the loader, one retry); T-IMMICH-01 now
+waits for the phone password. T-PAIR-01 (QR vs identity) and T-SCREEN-01 (screen restart) also failed there:
+not in this branch's files.
 
 ## Remote access (T79, was T73 before the merge with the Files plan; 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)
 

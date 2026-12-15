@@ -189,6 +189,23 @@ starts. On the laptop: `journalctl -b _UID=50000 | grep "unpacked in"`,
 `alp-live-archive.service` and `alp-immich.service`, and how long the
 phone app shows "starting" on first and later boots.
 
+**First CI run (49393969576, 2026-12-14):**
+- Live (T-IMMICH-01 round 1): the unpack unit started 4.7 s before the
+  archive unit; unpack times on the CI runner: server 28 s, Postgres 9 s,
+  valkey 3 s (about 0.86 GB shipped); the photo service answered as soon
+  as the host asked.
+- Installed (T-IMMICH-03) found a race the early start makes likely: the
+  pod unit had no order against the loader, started 9 s into the unpack,
+  and creating it (its pause image) opened the store; containers/storage
+  then dropped the pull's unfinished layer ("layer not known") and the
+  loader failed, so the photo service never started. Fixed: `immich.pod`
+  `Requires=`/`After=immich-images.service` (like the three containers),
+  and the loader tries a failed pull once more.
+- T-IMMICH-01 read the pairing answer once, at a fixed moment; since 0.2.89
+  the phone password appears there only after the family account is made,
+  which can be a moment after the photo service answers. The test now
+  waits for it (at most 4 minutes).
+
 **Not verified (VERIFY on CI / laptop):** the layer-list progress on real
 podman (falls back to whole images if the names differ); `HealthStartup*`
 through Quadlet 5.4.2 with `Notify=healthy`; the user manager started by
