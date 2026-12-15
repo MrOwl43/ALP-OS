@@ -1273,7 +1273,9 @@ sudo (which asks the ALP-OS Password again). Behind the console sign-in.
   "Lock after" time without typing on tty3 (typing there keeps the console
   signed in), after one hour, and with alpd. Then tty1 comes back to the
   front. Each start and end is an `admin_shell` event (`started`,
-  `stopped`).
+  `stopped`) and a line in `/var/lib/alp/live/admin-shell.log` (UTC time,
+  `opened`/`closed`, fixed reason); `500 admin_shell.failed` also when that
+  line cannot be written.
 
 ## Other errors
 

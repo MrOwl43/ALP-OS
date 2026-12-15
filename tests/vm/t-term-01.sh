@@ -26,7 +26,9 @@
 #     with TIOCSTI) and the password is not in the journal; console/lock
 #     ends it and brings tty1 back; with "Lock after" 60 s, typing keeps it
 #     open past 60 s, `exit` ends it and leaves tty3 clear, and no typing
-#     ends it; restarting alpd ends it and does not start it again;
+#     ends it; restarting alpd ends it and does not start it again; every
+#     opening and closing is a line in /var/lib/alp/live/admin-shell.log
+#     (root 0600, UTC time and reason, never the password);
 #   five wrong passwords lock terminal/start and sign-in alike (429).
 # Guest, inside the unit's own sandbox (its ExecStart swapped for a probe
 # by a drop-in in /run, everything else unchanged):
@@ -318,6 +320,10 @@ sleep 2
 pgrep -u admin >/dev/null && bad "admin processes left: \$(pgrep -u admin -a)" || ok "no admin process left"
 [ "\$(front)" = tty1 ] && ok "tty1 is back in front" || bad "in front after the lock: \$(front)"
 [ "\$(alpd_ev stopped)" -ge 1 ] && ok "alpd recorded the end" || bad "no admin_shell stopped event from alpd"
+L=/var/lib/alp/live/admin-shell.log
+[ "\$(stat -c '%U %a' \$L 2>/dev/null)" = "root 600" ] && ok "lasting record: root 0600 on the stick" || bad "lasting record: \$(stat -c '%n %U %a' \$L 2>&1)"
+grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z opened ALP-OS Password checked\$' \$L && ok "lasting record: the opening" || bad "no opening in the record: \$(tail -3 \$L)"
+tail -1 \$L | grep -q ' closed screen locked\$' && ok "lasting record: closed, screen locked" || bad "record's last line: \$(tail -1 \$L)"
 systemctl is-failed --quiet alp-admin-shell.service && bad "the unit is failed after a normal end" || ok "the unit ended cleanly"
 signin lock
 
@@ -346,6 +352,9 @@ sleep 3
 ash_active && bad "the admin shell runs after the alpd restart" || ok "the alpd restart ended the admin shell"
 pgrep -u admin >/dev/null && bad "admin processes after the alpd restart" || ok "no admin process after the alpd restart"
 [ "\$(front)" = tty1 ] && ok "tty1 in front after the alpd restart" || bad "in front after the alpd restart: \$(front)"
+tail -1 \$L | grep -Eq ' closed (ended with alpd|left by an earlier alpd)\$' && ok "lasting record: the end with alpd" || bad "record's last line after the alpd restart: \$(tail -1 \$L)"
+grep -c ' opened ' \$L | grep -qx "\$(grep -c ' closed ' \$L)" && ok "lasting record: every opening has its closing" || bad "openings and closings differ: \$(cat \$L)"
+grep -qF "$pw" \$L && bad "the password is in the lasting record" || ok "the password is not in the lasting record"
 systemctl reset-failed alp-admin-shell.service 2>/dev/null
 signin restart
 

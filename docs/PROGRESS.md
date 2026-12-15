@@ -47,7 +47,8 @@ Gate list: `docs/qa/release-gates-0.2.89.md`.
 
 Ctrl+Alt+Shift+T on the signed-in screen > ALP-OS Password > alpd starts `alp-admin-shell.service` (bash as `admin`
 on tty3, sudo with the same password) and switches to tty3. Off without an ALP-OS Password. Ends on exit, screen lock,
-"Lock after" without typing, 1 h. Event + journal + orange message. Tests: alpd unit tests; T-TERM-01 extended (CI
+"Lock after" without typing, 1 h. Event + journal + orange message + lasting record
+`/var/lib/alp/live/admin-shell.log` (interim until the audit ledger, block 6, exists). Tests: alpd unit tests; T-TERM-01 extended (CI
 run needed). VERIFY on the laptop: the shortcut reaches the screen under cage; typing keeps the session open.
 
 ## Remote access (T79, was T73 before the merge with the Files plan; 2026-12-01, branch claude/remote-access off claude/alp-0.2.87)

@@ -58,6 +58,15 @@ pub enum LedgerEvent {
     ConsoleUnlockFailed {
         attempt: u32,
     },
+    /// The maintenance terminal (ADR 0043) opened after the ALP-OS
+    /// Password. Until this ledger exists, alpd keeps these two in
+    /// `/var/lib/alp/live/admin-shell.log`.
+    AdminShellOpened,
+    /// It ended; `reason` is one of alpd's fixed words ("screen locked",
+    /// "no typing", ...), never typed text.
+    AdminShellClosed {
+        reason: String,
+    },
     /// Written when the user confirms a destructive operation, before it
     /// runs (spec Section 2 rule 8). `action` is e.g. "create-pool",
     /// "expand-pool", "replace-disk"; `plan_digest` is

@@ -49,7 +49,10 @@ the journal (not a line whose first word is no command, nor one starting
 with a space); the screen shows an orange "important change" message.
 Only a start alpd asked for runs (one-time ticket in
 `/run/alp/admin-shell.ok`); alpd refreshes `admin.pwd` from the checked
-password before each start. In the session `admin` reads the whole journal
+password before each start. Every opening and closing is also a line in
+`/var/lib/alp/live/admin-shell.log` (root 0600, UTC time and a fixed reason,
+never typed text), the interim lasting record until the audit ledger
+exists; no line, no opening. In the session `admin` reads the whole journal
 (groups `adm`, `systemd-journal`); sudo stays open 5 minutes after use.
 
 ## Where login works

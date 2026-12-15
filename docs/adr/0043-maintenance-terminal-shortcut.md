@@ -96,6 +96,20 @@ What exists:
   starts with a space. The screen adds an orange
   "important change" message (`admin_shell.open`, ADR 0035) that stays until
   the signed-in owner closes it.
+- **Lasting record, interim step** (owner decision 2026-12-15): every
+  opening and closing is also one line in `/var/lib/alp/live/admin-shell.log`
+  on the stick's state partition (root, 0600, appended and synced; never
+  truncated by alpd): UTC time, `opened` or `closed`, and a fixed reason
+  (`ALP-OS Password checked`, `screen locked`, `no typing`, `exit or the
+  one-hour limit`, `stopped from the screen`, `did not start`, `left by an
+  earlier alpd`, `ended with alpd`). Never anything typed, never the
+  password. No opening without its line: if the line cannot be written,
+  the terminal does not open. It stands in for the audit ledger, which
+  does not exist yet (spec block 6: `alp_crypto::ledger::append` and the
+  node identity of block 5 are still `todo!()`, so alpd must not call
+  them). `LedgerEvent::AdminShellOpened` and `AdminShellClosed { reason }`
+  are added now; when block 6 is built, alpd writes them there and this
+  file is read into the ledger once (or kept as its history).
 - One session at a time (`409 admin_shell.running`; Ctrl+Alt+F3 goes back
   to it). In every image: the unit, the shell files and the PAM lines live
   in the shared `units/` and `extra/` trees. The frozen Live kiosk has no
@@ -126,13 +140,16 @@ What exists:
   tty2's admin login and sudo, and whoever is at the signed-in screen can
   already delete everything.
 - The unprivileged Terminal is untouched.
-- **Spec note for the owner** (review S7): spec block 8, "Local console"
-  rule 2, says physical access is not full access and that unlock tries
-  are written to the ledger. This door gives full access to whoever knows
-  the ALP-OS Password at the keyboard (owner decision, 2026-12-14), and its
-  start and end go to alpd's event list and the journal, not to the
-  ledger (the chain). Writing them to the ledger is a later task, if
-  wanted.
+- **Spec note** (review S7): spec block 8, "Local console" rule 2, says
+  physical access is not full access and that unlock tries are written to
+  the ledger. This door gives full access to whoever knows the ALP-OS
+  Password at the keyboard (owner decision, 2026-12-14). The owner chose
+  (2026-12-15) to record each opening and closing lastingly: in the file
+  above now, in the ledger once block 6 exists. The file is not signed or
+  chained: root can change it, which the signed ledger will fix.
+- Not decided here: whether "Reset ALP-OS Settings" or "Delete
+  everything" keep this file (today it lives with the other files in
+  `/var/lib/alp/live`).
 - Inside the session `admin` reads the whole journal (groups `adm`,
   `systemd-journal`) without sudo, and sudo stays open for 5 minutes after
   the password (`timestamp_timeout=5`), also when the person went back to

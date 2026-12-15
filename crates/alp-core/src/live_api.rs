@@ -2144,7 +2144,7 @@ impl Live {
                 // The Terminal ends with the console (plan rule 5), and
                 // so does the maintenance terminal (ADR 0043).
                 live_terminal::stop();
-                live_admin_shell::stop();
+                live_admin_shell::stop("screen locked");
                 // Words shown on the screen are wiped there; the code
                 // they belong to must not be confirmed by someone else.
                 let _ = self.recovery_cancel();
@@ -2153,7 +2153,7 @@ impl Live {
             "terminal/start" if post && live_terminal::available() => self.terminal_start(req),
             "admin-shell/start" if post => self.admin_shell_start(req),
             "admin-shell/stop" if post => body(req).map(|_| {
-                live_admin_shell::stop();
+                live_admin_shell::stop("stopped from the screen");
                 Response::json(200, &json!({}))
             }),
             "tunnel" if post && live_tunnel::available() => self.tunnel_set(req),
