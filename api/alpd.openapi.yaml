@@ -234,6 +234,63 @@ paths:
       responses:
         "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
         default: { $ref: "#/components/responses/Problem" }
+  /live/network/settings:
+    get:
+      summary: Network address settings (ADR 0045)
+      description: >
+        The kept settings, the port a fixed address applies to, that port's
+        IPv4 address now (to fill the form) and a change waiting for keep.
+      x-alp-listeners: [console]
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/NetworkSettingsView" } } } }
+        default: { $ref: "#/components/responses/Problem" }
+    post:
+      summary: Change the network address settings (goes back by itself unless kept)
+      description: >
+        Needs the ALP-OS Password where one exists (same attempt limits as
+        sign-in). alpd checks every value: a fixed address must be in
+        10/8, 172.16/12 or 192.168/16 with its whole subnet, prefix at most
+        30, the gateway in the same subnet; at most three DNS servers, at
+        least one for a fixed address. The change applies at once and goes
+        back after revert_in seconds unless keep comes first; only a kept
+        change survives a restart. Errors: network.mode, network.address,
+        network.prefix, network.gateway, network.dns, network.port,
+        network.busy (another change waits), network.failed.
+      x-alp-listeners: [console]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/NetworkSettingsChange" } } }
+      responses:
+        "200":
+          description: Applied and waiting for keep (revert_in), or nothing to change (unchanged)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revert_in: { type: integer, description: Seconds until it goes back by itself }
+                  unchanged: { type: boolean }
+        default: { $ref: "#/components/responses/Problem" }
+  /live/network/settings/keep:
+    post:
+      summary: Keep the waiting network change (stored; survives a restart)
+      x-alp-listeners: [console]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Empty" } } }
+      responses:
+        "200": { description: Kept }
+        default: { $ref: "#/components/responses/Problem" }
+  /live/network/settings/revert:
+    post:
+      summary: Undo the waiting network change at once
+      x-alp-listeners: [console]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Empty" } } }
+      responses:
+        "200": { description: Back to the kept settings }
+        default: { $ref: "#/components/responses/Problem" }
   /firstboot:
     get:
       summary: First-boot progress
@@ -455,3 +512,51 @@ components:
               id: { type: string, enum: [keys, pool, recovery, console-pin, ca, first-phone] }
               state: { type: string, enum: [pending, running, done, failed] }
               error: { $ref: "#/components/schemas/Problem" }
+    NetworkSettings:
+      description: >
+        Stored as /var/lib/alp/live/network.json (format version 1). The
+        advanced part (active port, bonding, failover) is a later version.
+      type: object
+      required: [version, mode, dns]
+      properties:
+        version: { type: integer, const: 1 }
+        mode: { type: string, enum: [dhcp, manual] }
+        port: { type: string, description: "Hardware address of the port (manual only)", example: "52:54:00:12:34:56" }
+        address: { type: string, example: 192.168.1.50 }
+        prefix: { type: integer, minimum: 8, maximum: 30 }
+        gateway: { type: string, example: 192.168.1.1 }
+        dns: { type: array, maxItems: 3, items: { type: string } }
+    NetworkSettingsChange:
+      type: object
+      required: [mode]
+      properties:
+        password: { type: string, description: The ALP-OS Password (where one exists) }
+        mode: { type: string, enum: [dhcp, manual] }
+        address: { type: string }
+        prefix: { description: "24, \"/24\" or a netmask such as \"255.255.255.0\"", oneOf: [{ type: integer }, { type: string }] }
+        gateway: { type: string }
+        dns: { type: array, maxItems: 3, items: { type: string } }
+    NetworkSettingsView:
+      type: object
+      required: [settings, port, current, pending, revert_after]
+      properties:
+        settings: { $ref: "#/components/schemas/NetworkSettings" }
+        port:
+          type: [object, "null"]
+          properties:
+            name: { type: string }
+            kind: { type: string, enum: [wired, wifi] }
+            mac: { type: string }
+            address: { type: [string, "null"] }
+        current:
+          type: object
+          properties:
+            address: { type: [string, "null"] }
+            prefix: { type: [integer, "null"] }
+            gateway: { type: [string, "null"] }
+        pending:
+          type: [object, "null"]
+          properties:
+            settings: { $ref: "#/components/schemas/NetworkSettings" }
+            seconds_left: { type: integer }
+        revert_after: { type: integer }
