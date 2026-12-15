@@ -3030,14 +3030,33 @@ impl Live {
                 ),
             }),
             archive::Status::Missing(why) => {
-                let why = if missing.is_empty() {
-                    why
-                } else {
+                // A disk that showed up after the start stopped waiting for
+                // it (field report 0.2.89: a USB photos disk on a real
+                // computer): open the pool again, no restart needed.
+                if missing.is_empty() && pool::open_again_due() {
+                    systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+                }
+                let names = pool::disk_names();
+                let why = if !missing.is_empty() {
                     format!(
-                        "The archive could not be opened because {} {} not connected. Connect {}, then restart the server.",
+                        "The archive could not be opened because {} {} not connected. Connect {}: the archive then opens by itself.",
                         list_names(&missing),
                         if missing.len() == 1 { "is" } else { "are" },
                         if missing.len() == 1 { "it" } else { "them" },
+                    )
+                } else if names.is_empty() {
+                    why
+                } else {
+                    // Name the disks it is on, so the user knows which one
+                    // to look at.
+                    format!(
+                        "{why} {} {}.",
+                        if names.len() == 1 {
+                            "Its disk:"
+                        } else {
+                            "Its disks:"
+                        },
+                        list_names(&names),
                     )
                 };
                 let mut v = none_json(

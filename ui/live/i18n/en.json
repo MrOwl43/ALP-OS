@@ -868,6 +868,7 @@
  "errs.save": "Save report to USB",
  "errs.saved": "The report is on the ALP-REPORT drive.",
  "needs.disk": "The backup disk is not plugged in.",
+ "needs.disk.named": "The backup disk {name} is not plugged in.",
  "needs.disk.do": "Plug in the backup disk",
  "needs.recovery": "You have no recovery code yet.",
  "needs.recovery.do": "Make a recovery code",

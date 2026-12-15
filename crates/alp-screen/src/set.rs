@@ -1125,13 +1125,35 @@ pub fn warnings(w: &Value) -> Vec<(Lv, &'static str)> {
     out
 }
 
+/// The archive's disks that are not connected now (`archive.missing_disks`,
+/// names as the user saw them in the installer), for `{name}` in
+/// `needs.disk.named`.
+pub fn missing_disks(w: &Value) -> String {
+    w["archive"]["missing_disks"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
 /// What needs the person, for the top of the messages: `(text key, button
 /// key, action)` where the action is `disk`, `recovery` or a reminder step.
 pub fn needs_you(w: &Value) -> Vec<(&'static str, &'static str, String)> {
     let mut out = Vec::new();
     let acc = Account::from_state(w);
     if w["archive"]["state"].as_str() == Some("missing") {
-        out.push(("needs.disk", "needs.disk.do", "disk".to_string()));
+        // Name the disk when alpd knows which one is not connected (the
+        // installed system's pool; field report 0.2.89).
+        let key = if missing_disks(w).is_empty() {
+            "needs.disk"
+        } else {
+            "needs.disk.named"
+        };
+        out.push((key, "needs.disk.do", "disk".to_string()));
     }
     if acc.archive_open && acc.encrypted() && !acc.recovery_set {
         out.push((
@@ -1441,6 +1463,12 @@ mod tests {
         assert_eq!(r, ["recovery", "pwreopen"]);
         // Recovery is listed by needs_you on its own, not twice.
         let n = needs_you(&w);
+        // A missing archive names its disk when alpd knows it.
+        let gone = json!({"archive": {"state": "missing", "missing_disks": ["WDC X (2.0 TB)"]}});
+        assert_eq!(needs_you(&gone)[0].0, "needs.disk.named");
+        assert_eq!(missing_disks(&gone), "WDC X (2.0 TB)");
+        let unknown = json!({"archive": {"state": "missing", "missing_disks": []}});
+        assert_eq!(needs_you(&unknown)[0].0, "needs.disk");
         assert!(n.iter().all(|x| x.2 != "recovery") || w["lock"]["protection"] == "strong");
     }
 
