@@ -50,8 +50,11 @@ pub const ADMIN_EMAIL: &str = "admin@alparchive.local";
 pub const FAMILY_EMAIL: &str = "family@alparchive.local";
 /// System unit that starts Immich's user services (image/units).
 pub const UNIT: &str = "alp-immich.service";
+/// System unit that unpacks Immich's images as soon as the index is open,
+/// before the archive exists (ADR 0015 addendum 2026-12-14).
+pub const IMAGES_UNIT: &str = "alp-immich-images.service";
 /// Progress of `alp-immich-load` (image/extra/usr/lib/alp), written by
-/// the immich user into a file `prepare` makes for it (T21).
+/// the immich user into a file `prepare_store` makes for it (T21).
 pub const LOAD_STATUS: &str = "/run/alp/immich/load-status";
 /// The Immich web gallery for the kiosk only (loopback; T16).
 pub const CONSOLE_URL: &str = "http://127.0.0.1:2283/";
@@ -249,34 +252,42 @@ pub fn parse_load(text: &str) -> Option<Load> {
     (!l.state.is_empty()).then_some(l)
 }
 
+/// Still unpacking (or checking what to unpack): the start is moving, not
+/// stuck (ADR 0015 addendum 2026-12-14).
+pub fn load_busy(l: &Load) -> bool {
+    matches!(l.state.as_str(), "checking" | "loading")
+}
+
+/// The loader's progress file as it is now.
+pub fn load_now() -> Option<Load> {
+    fs::read_to_string(LOAD_STATUS)
+        .ok()
+        .and_then(|t| parse_load(&t))
+}
+
+/// How far the unpack is, 0–99 while it runs (100 only once it is done:
+/// the last layer still has to be written when all bytes are counted).
+pub fn load_percent(l: &Load) -> Option<u64> {
+    let pct = |done: u64, total: u64| u128::from(done.min(total)) * 100 / u128::from(total);
+    (l.bytes_total > 0)
+        .then(|| u64::try_from(pct(l.bytes_done, l.bytes_total).min(99)).unwrap_or(99))
+}
+
 /// The sentence for a load in progress, `None` otherwise.
 pub fn load_message(l: &Load) -> Option<String> {
     if l.state != "loading" {
         return None;
     }
-    let gb = alp_hw::inspect::gb;
-    let about = if l.bytes_total > 0 {
-        format!("about {}, once after setup or an update", gb(l.bytes_total))
-    } else {
-        "once after setup or an update".into()
-    };
-    let mut m = format!("Unpacking the photo service ({about})");
-    if l.parts > 0 {
-        m += &format!(": part {} of {}", l.part.max(1), l.parts);
-        if l.bytes_total > 0 {
-            m += &format!(", {} of {} done", gb(l.bytes_done), gb(l.bytes_total));
-        }
-    }
-    Some(m + "…")
+    let once = "once after setup or an update";
+    Some(match load_percent(l) {
+        Some(p) => format!("Unpacking the photo service: {p}% done ({once})…"),
+        None => format!("Unpacking the photo service ({once})…"),
+    })
 }
 
 /// Why Immich is still starting, in one plain sentence (T21).
 pub fn detail(seconds_starting: u64) -> String {
-    if let Some(m) = fs::read_to_string(LOAD_STATUS)
-        .ok()
-        .and_then(|t| parse_load(&t))
-        .and_then(|l| load_message(&l))
-    {
+    if let Some(m) = load_now().and_then(|l| load_message(&l)) {
         return m;
     }
     if seconds_starting < 180 {
@@ -1177,10 +1188,48 @@ fn db_password() -> Result<Zeroizing<String>, String> {
     Ok(pw)
 }
 
-/// Everything Immich needs before `user@50000.service` starts (run by
-/// `alp-immich.service` as root): the index folders bound at the user's
-/// home, the originals folders on the archive bound at `ORIGINALS_BIND`,
-/// the database password file and the device certificate.
+/// What the image unpack needs, with only the index open (run by
+/// `alp-immich-images.service` as root; ADR 0015 addendum 2026-12-14): the
+/// index's immich folder bound at the user's home (the image store lives
+/// there) and the loader's progress file. The archive may not exist yet.
+pub fn prepare_store() -> Result<(), String> {
+    if !is_mount_point(crate::index::MNT) {
+        return Err("the index is not open".into());
+    }
+    ensure_dir(Path::new(DATA), 0o750, UID, UID, true)?;
+    ensure_dir(Path::new(HOME), 0o755, 0, 0, false)?;
+    bind(DATA, HOME)?;
+    if !Path::new("/run/alp").exists() {
+        fs::create_dir("/run/alp").map_err(|e| format!("/run/alp: {e}"))?;
+        let _ = fs::set_permissions("/run/alp", fs::Permissions::from_mode(0o755));
+    }
+    // The immich user must pass through /run/alp to reach the bind. On the
+    // installed system the pool code made /run/alp first, root-only, and
+    // the user's units saw no mount point there (T-IMMICH-03, 2026-11-26).
+    // Passing through is enough: nothing in it is listed or read.
+    let m = fs::metadata("/run/alp")
+        .map_err(|e| format!("/run/alp: {e}"))?
+        .mode();
+    if m & 0o011 != 0o011 {
+        let _ = fs::set_permissions("/run/alp", fs::Permissions::from_mode((m & 0o7777) | 0o011));
+    }
+    ensure_dir(Path::new(RUN), 0o750, 0, UID, true)?;
+    // The image loader (immich user) may write its progress here (T21);
+    // it cannot create files in RUN itself. Made once per boot (RUN is in
+    // RAM): `prepare` runs again when the archive opens, maybe while the
+    // loader is half way, and must not reset its progress.
+    let status = Path::new(LOAD_STATUS);
+    if !status.exists() && fs::write(status, "state=waiting\n").is_ok() {
+        let _ = std::os::unix::fs::chown(status, Some(UID), Some(UID));
+        let _ = fs::set_permissions(status, fs::Permissions::from_mode(0o644));
+    }
+    Ok(())
+}
+
+/// Everything Immich needs before its pod starts (run by
+/// `alp-immich.service` as root): [`prepare_store`], the originals
+/// folders on the archive bound at `ORIGINALS_BIND`, the database password
+/// file and the device certificate.
 pub fn prepare() -> Result<(), String> {
     if !is_mount_point(crate::index::MNT) {
         return Err("the index is not open".into());
@@ -1188,9 +1237,9 @@ pub fn prepare() -> Result<(), String> {
     if !is_mount_point(ARCHIVE_FILES) {
         return Err("the archive is not open".into());
     }
+    prepare_store()?;
     // Index: home, database, cache, thumbnails (btrfs, real owners).
     let data = Path::new(DATA);
-    ensure_dir(data, 0o750, UID, UID, true)?;
     let pg = data.join("postgres");
     let pg_new = !pg.exists();
     ensure_dir(&pg, 0o700, UID, UID, false)?;
@@ -1208,8 +1257,6 @@ pub fn prepare() -> Result<(), String> {
         // Mount points for the archive's folders inside /data.
         ensure_dir(&data.join("data").join(d), 0o750, UID, UID, false)?;
     }
-    ensure_dir(Path::new(HOME), 0o755, 0, 0, false)?;
-    bind(DATA, HOME)?;
     // Archive: the originals, never anywhere else.
     let orig = Path::new(ORIGINALS);
     if is_link(Path::new(ARCHIVE_FILES)) {
@@ -1219,29 +1266,7 @@ pub fn prepare() -> Result<(), String> {
     for d in ORIGINAL_DIRS {
         ensure_dir(&orig.join(d), 0o700, UID, UID, true)?;
     }
-    if !Path::new("/run/alp").exists() {
-        fs::create_dir("/run/alp").map_err(|e| format!("/run/alp: {e}"))?;
-        let _ = fs::set_permissions("/run/alp", fs::Permissions::from_mode(0o755));
-    }
-    // The immich user must pass through /run/alp to reach the bind. On the
-    // installed system the pool code made /run/alp first, root-only, and
-    // the user's units saw no mount point there (T-IMMICH-03, 2026-11-26).
-    // Passing through is enough: nothing in it is listed or read.
-    let m = fs::metadata("/run/alp")
-        .map_err(|e| format!("/run/alp: {e}"))?
-        .mode();
-    if m & 0o011 != 0o011 {
-        let _ = fs::set_permissions("/run/alp", fs::Permissions::from_mode((m & 0o7777) | 0o011));
-    }
-    ensure_dir(Path::new(RUN), 0o750, 0, UID, true)?;
     ensure_dir(Path::new(ORIGINALS_BIND), 0o700, UID, UID, false)?;
-    // The image loader (immich user) may write its progress here (T21);
-    // it cannot create files in RUN itself.
-    let status = Path::new(LOAD_STATUS);
-    if fs::write(status, "state=waiting\n").is_ok() {
-        let _ = std::os::unix::fs::chown(status, Some(UID), Some(UID));
-        let _ = fs::set_permissions(status, fs::Permissions::from_mode(0o644));
-    }
     // Checked again right before the mount.
     if is_link(orig) {
         return Err(format!("{ORIGINALS}: is a link, not a folder"));
@@ -1285,7 +1310,8 @@ pub fn prepare() -> Result<(), String> {
 }
 
 /// After `user@50000.service` stopped: undo the binds, forget the
-/// database password file.
+/// database password file. The home goes too: `alp-immich.service` stops
+/// the manager, and the index may be unmounted next (power off, encrypt).
 pub fn cleanup() -> Result<(), String> {
     let _ = fs::remove_file(Path::new(RUN).join("db.env"));
     let a = unbind(ORIGINALS_BIND);
@@ -1293,12 +1319,21 @@ pub fn cleanup() -> Result<(), String> {
     a.and(b)
 }
 
-/// `alpctl live immich prepare | cleanup`.
+/// After `alp-immich-images.service` stopped the manager: undo the home.
+pub fn cleanup_store() -> Result<(), String> {
+    unbind(HOME)
+}
+
+/// `alpctl live immich prepare | cleanup | prepare-store | cleanup-store`.
 pub fn cli(args: &[&str]) -> i32 {
     let r = match args {
         ["prepare"] => prepare(),
         ["cleanup"] => cleanup(),
-        _ => Err("usage: alpctl live immich prepare | cleanup".into()),
+        ["prepare-store"] => prepare_store(),
+        ["cleanup-store"] => cleanup_store(),
+        _ => Err(
+            "usage: alpctl live immich prepare | cleanup | prepare-store | cleanup-store".into(),
+        ),
     };
     match r {
         Ok(()) => 0,
@@ -1592,12 +1627,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             load_message(&l).unwrap(),
-            "Unpacking the photo service (about 2.5 GB, once after setup or an update): part 2 of 3, 1.1 GB of 2.5 GB done…"
+            "Unpacking the photo service: 44% done (once after setup or an update)…"
         );
         let l = parse_load("state=loading\npart=1\nparts=3\n").unwrap();
         assert_eq!(
             load_message(&l).unwrap(),
-            "Unpacking the photo service (once after setup or an update): part 1 of 3…"
+            "Unpacking the photo service (once after setup or an update)…"
         );
         assert_eq!(load_message(&parse_load("state=done\n").unwrap()), None);
         assert!(parse_load("").is_none());
@@ -1663,6 +1698,36 @@ mod tests {
         assert!(super::ORIGINALS_BIND.starts_with(super::RUN));
         assert!(super::DATA.starts_with(crate::index::MNT));
         assert!(super::TLS_DIR.starts_with(crate::index::MNT));
+    }
+
+    #[test]
+    fn unpack_percent_and_busy() {
+        use super::{Load, load_busy, load_percent};
+        let l = |state: &str, done: u64, total: u64| Load {
+            state: state.into(),
+            bytes_done: done,
+            bytes_total: total,
+            ..Load::default()
+        };
+        // Unknown size: no figure rather than a wrong one.
+        assert_eq!(load_percent(&l("loading", 5, 0)), None);
+        assert_eq!(load_percent(&l("loading", 0, 800)), Some(0));
+        assert_eq!(load_percent(&l("loading", 400, 800)), Some(50));
+        // All bytes counted, last layer still being written: not 100 yet.
+        assert_eq!(load_percent(&l("loading", 800, 800)), Some(99));
+        // A count past the total (store already held a shared layer).
+        assert_eq!(load_percent(&l("loading", 900, 800)), Some(99));
+        // No overflow with sizes near u64::MAX.
+        assert_eq!(
+            load_percent(&l("loading", u64::MAX / 2, u64::MAX)),
+            Some(49)
+        );
+        // Busy = the start moves: the 10-minute "stuck" clock waits.
+        assert!(load_busy(&l("loading", 0, 0)));
+        assert!(load_busy(&l("checking", 0, 0)));
+        for s in ["waiting", "done", "failed", ""] {
+            assert!(!load_busy(&l(s, 0, 0)), "{s}");
+        }
     }
 
     #[test]
@@ -1769,12 +1834,11 @@ mod tests {
             parts: 3,
             ..Load::default()
         };
-        let expected_part =
-            "Unpacking the photo service (once after setup or an update): part 1 of 3…";
+        let expected_part = "Unpacking the photo service (once after setup or an update)…";
         assert_eq!(
             load_message(&load_part).unwrap(),
             expected_part,
-            "load_message part 1 of 3"
+            "load_message without sizes"
         );
 
         let load_full = Load {
@@ -1784,18 +1848,8 @@ mod tests {
             bytes_done: 500_000_000,
             bytes_total: 2_000_000_000,
         };
-        let about = format!(
-            "about {}, once after setup or an update",
-            alp_hw::inspect::gb(2_000_000_000)
-        );
-        let mut msg_full = format!("Unpacking the photo service ({about})");
-        msg_full += ": part 1 of 2";
-        msg_full += &format!(
-            ", {} of {} done",
-            alp_hw::inspect::gb(500_000_000),
-            alp_hw::inspect::gb(2_000_000_000)
-        );
-        let expected_full = msg_full + "…";
+        let expected_full =
+            "Unpacking the photo service: 25% done (once after setup or an update)…";
         assert_eq!(
             load_message(&load_full).unwrap(),
             expected_full,

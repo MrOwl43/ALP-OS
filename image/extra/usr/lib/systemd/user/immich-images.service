@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Loads Immich's pinned images into the immich user's store before the pod
-# starts (ADR 0015). Pulled in only by the Immich containers.
+# starts (ADR 0015). Started by alp-immich-images.service as soon as the
+# index is open, and pulled in by the Immich containers.
 [Unit]
 Description=Load Immich images from the system image
 ConditionUser=immich
@@ -12,5 +13,9 @@ RemainAfterExit=yes
 ExecStart=/usr/lib/alp/alp-immich-load
 # Unpacking about 2.5 GB onto a USB stick can be slow.
 TimeoutStartSec=45min
-Nice=10
-IOSchedulingClass=idle
+# Full speed (owner, 2026-12-14): the idle I/O class starved the unpack
+# whenever anything else touched the disk (0.2.89 laptop: about 20 minutes
+# of 502 for the phone). Best effort at its lowest level still gives way
+# to the screen when both read or write, and runs at full speed otherwise.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

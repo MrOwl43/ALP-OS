@@ -15,6 +15,12 @@
 Description=ALP-OS Live: Immich photo service (rootless, user immich)
 After=alp-live-index.service alp-live-archive.service network.target
 PartOf=alp-live-index.service alp-live-archive.service
+# The images unpack from the moment the index is open (ADR 0015 addendum
+# 2026-12-14). After=: at shutdown the pod stops before that unit stops
+# the manager; it starts in seconds (the unpack itself runs on).
+Wants=alp-immich-images.service
+After=alp-immich-images.service
+PartOf=alp-immich-images.service
 Wants=nginx.service
 Before=nginx.service
 ConditionPathIsMountPoint=/var/lib/alp-index
