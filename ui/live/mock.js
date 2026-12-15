@@ -145,7 +145,7 @@
       if (sec > dur) { immStart = 0; ready(); }
     }
     if (offStart) {
-      const sec = (Date.now() - offStart) / 1000 / (fast ? 10 : 1), steps = [[2, "immich", 10, "Stopping the photo service…"], [4, "archive", 40, "Closing the archive safely…"], [6, "index", 70, "Locking the index…"], [8, "saving", 85, "Saving everything to the disks…"], [99, "off", 100, "Turning off now…"]];
+      const sec = (Date.now() - offStart) / 1000 / (fast ? 10 : 1), steps = [[2, "immich", 10, "Stopping the photo service…"], [4, "archive", 40, "Closing the archive safely…"], [6, "index", 70, "Locking the index…"], [8, "saving", 85, "Saving everything to the disks…"], [99, "off", 100, "Shutting down now…"]];
       const st = steps.find((x) => sec < x[0]);
       W.power.job = { id: "power.off", state: "running", step: st[1], percent: st[2], message: st[3], can_cancel: false, error: null };
     }

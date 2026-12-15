@@ -1,6 +1,14 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Contract: installed-system disk layout
 
+Changed 2026-12-15 (0.2.89 field report): partition 8 is a new `ALP-REPORT`
+drive, so reports and logs are kept on an installed disk too; `alp-data`
+moves to 9. It has the Linux type: the start stick's own `ALP-REPORT` keeps
+"Microsoft basic data", and that type is what tells the stick from an
+installed disk (`alp_hw::inspect::is_start_stick`). Disks installed before
+have no report drive; the writers then report "report drive not found" and
+go on.
+
 Source of truth: `image/install-layout/` (systemd-repart definitions).
 Research: [docs/research/disk-layout.md](../research/disk-layout.md).
 Decisions: ADR 0004 and ADR 0005 (owner: 1 GB ESP, Immich inside the system
@@ -16,7 +24,8 @@ machine once installed.
 | 5 | verity, slot 2 | `root-verity` | `_empty` | 128 MiB |
 | 6 | state (`/var/lib/alp`, `/etc` overlay upper) | `linux-generic` | `alp-state` | 2 GiB |
 | 7 | index (encrypted secrets and settings, ADR 0011; LUKS2 made at the first start) | ALP-OS index `a3e1c6b2-5b7e-4f0a-9c1d-6b2f0e8a4d11` | `alp-index` | 1 GiB |
-| 8 | data, single-disk machines only (dedicated data disks: `image/install-layout/data-disk/`) | `linux-generic` | `alp-data` | rest of disk |
+| 8 | report drive: hardware reports, boot and shutdown logs, diagnoses (FAT; 0.2.89) | `linux-generic` | `ALP-REPORT` | 64 MiB |
+| 9 | data, single-disk machines only (dedicated data disks: `image/install-layout/data-disk/`) | `linux-generic` | `alp-data` | rest of disk |
 
 Rules
 

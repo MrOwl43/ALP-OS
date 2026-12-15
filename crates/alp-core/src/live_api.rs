@@ -686,10 +686,9 @@ fn hardware_json() -> Value {
                 "report_file": report_file,
                 "specs": specs_json(&r),
                 "root_elsewhere": r.root_elsewhere,
-                // Running from the ALP-OS stick (its own image layout has the
-                // ALP-REPORT partition; an installed disk does not).
-                "on_stick": r.disks.iter().any(|d| d.is_system_disk
-                    && d.partitions.iter().any(|p| p.label == "ALP-REPORT")),
+                // Running from the ALP-OS stick (its ALP-REPORT drive has the
+                // Windows-readable type; an installed disk's has the Linux one).
+                "on_stick": r.disks.iter().any(|d| d.is_system_disk && alp_hw::inspect::is_start_stick(d)),
             })
         }
         Err(e) => {
@@ -2351,7 +2350,7 @@ impl Live {
                 .map(|()| Response::json(200, &json!({}))),
             "power/off" if post && index::encrypting() => Err(Fail::new(
                 "encrypt.running",
-                "ALPArchive is being encrypted. Turn off the system when it is done, or the next start goes on with it.",
+                "ALPArchive is being encrypted. Shut down the system when it is done, or the next start goes on with it.",
             )),
             // A version half written is only thrown away, but the person
             // would have to download it again.
@@ -2364,7 +2363,7 @@ impl Live {
             {
                 Err(Fail::new(
                     "update.running",
-                    "A new version is being written. Turn off the system when it is done.",
+                    "A new version is being written. Shut down the system when it is done.",
                 ))
             }
             "power/off" if post => self.power_off(req),
@@ -3031,14 +3030,33 @@ impl Live {
                 ),
             }),
             archive::Status::Missing(why) => {
-                let why = if missing.is_empty() {
-                    why
-                } else {
+                // A disk that showed up after the start stopped waiting for
+                // it (field report 0.2.89: a USB photos disk on a real
+                // computer): open the pool again, no restart needed.
+                if missing.is_empty() && pool::open_again_due() {
+                    systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+                }
+                let names = pool::disk_names();
+                let why = if !missing.is_empty() {
                     format!(
-                        "The archive could not be opened because {} {} not connected. Connect {}, then restart the server.",
+                        "The archive could not be opened because {} {} not connected. Connect {}: the archive then opens by itself.",
                         list_names(&missing),
                         if missing.len() == 1 { "is" } else { "are" },
                         if missing.len() == 1 { "it" } else { "them" },
+                    )
+                } else if names.is_empty() {
+                    why
+                } else {
+                    // Name the disks it is on, so the user knows which one
+                    // to look at.
+                    format!(
+                        "{why} {} {}.",
+                        if names.len() == 1 {
+                            "Its disk:"
+                        } else {
+                            "Its disks:"
+                        },
+                        list_names(&names),
                     )
                 };
                 let mut v = none_json(
@@ -3629,7 +3647,7 @@ impl Live {
             "not_found" => format_refusal(archive::PrepareRefusal::NotFound),
             "locked" => disk_locked(),
             "open" => Fail::new("disk.open", "This disk is open. Close it in Files first, then eject it."),
-            _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or turn off the system before unplugging it."),
+            _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or shut down the system before unplugging it."),
         })?;
         events::record(events::Event {
             at: events::now(),
@@ -4511,7 +4529,7 @@ impl Live {
             if restart {
                 "Restarting now…"
             } else {
-                "Turning off now…"
+                "Shutting down now…"
             },
             100,
         );

@@ -206,7 +206,11 @@ impl MessagesUi {
                     .spacing(style::px(12))
                     .css_classes(["need-row"])
                     .build();
-                let l = style::text(&ctx.t(text), &[], false);
+                let l = style::text(
+                    &ctx.t(text).replace("{name}", &set::missing_disks(&w)),
+                    &[],
+                    false,
+                );
                 l.set_hexpand(true);
                 row.append(&l);
                 let b = gtk4::Button::builder().label(ctx.t(button)).build();

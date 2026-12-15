@@ -181,6 +181,26 @@ pub fn missing_disks() -> Vec<String> {
     record().map_or_else(Vec::new, |r| r.missing(&|u| by_partuuid(u).is_some()))
 }
 
+/// Every member disk's screen name, in order.
+pub fn disk_names() -> Vec<String> {
+    record().map_or_else(Vec::new, |r| {
+        (0..r.members.len()).map(|i| r.name(i)).collect()
+    })
+}
+
+/// Open the pool again now? Only when the last open was refused because
+/// disks were not connected and every disk is connected now (a USB disk
+/// plugged in, or found, after [`open`] stopped waiting). Any other
+/// failure is not retried by itself.
+pub fn open_again_due() -> bool {
+    let why = fs::read_to_string(crate::archive::OPEN_ERROR).unwrap_or_default();
+    record().is_some_and(|r| retry_due(&why, &r.missing(&|u| by_partuuid(u).is_some())))
+}
+
+fn retry_due(last_error: &str, missing_now: &[String]) -> bool {
+    last_error.contains(pool::DISKS_MISSING) && missing_now.is_empty()
+}
+
 /// Is the pool mounted read-only or `degraded` (a disk was missing at
 /// start)? Stays true until the next start even when the disk comes back,
 /// because the mount does not change by itself.
@@ -275,6 +295,23 @@ fn pool_key(make: bool) -> Result<alp_crypto::keys::PoolKey, String> {
 fn by_id_disk(by_id: &str) -> Option<String> {
     let target = fs::canonicalize(Path::new("/dev/disk/by-id").join(by_id)).ok()?;
     Some(target.file_name()?.to_string_lossy().into_owned())
+}
+
+/// Seconds [`open`] waits for the pool's disks to appear (USB disks are
+/// found after the start has begun); `alp-live-archive.service` allows
+/// for it (TimeoutStartSec).
+const MEMBER_WAIT_SECS: u32 = 60;
+
+/// Ask `done` up to `tries + 1` times, with a `nap` between; true as soon
+/// as it says yes.
+fn wait_until(mut done: impl FnMut() -> bool, tries: u32, mut nap: impl FnMut()) -> bool {
+    for _ in 0..tries {
+        if done() {
+            return true;
+        }
+        nap();
+    }
+    done()
 }
 
 fn by_partuuid(uuid: &str) -> Option<String> {
@@ -733,6 +770,16 @@ fn adopted_record(
 /// Every start: open the pool (read-only if a mirrored disk is missing).
 pub fn open() -> Result<Opened, String> {
     let rec = record().ok_or("no pool set up yet")?;
+    // Field report 0.2.89: on a real computer a USB photos disk shows up
+    // seconds after the internal disk, after alpd had already asked for
+    // the archive. Opening then failed ("1 of 1 disks missing"; a mirror
+    // would open read-only) and the screen said the backup disk was not
+    // plugged in. Wait for the members first, within the unit's limit.
+    wait_until(
+        || rec.missing(&|u| by_partuuid(u).is_some()).is_empty(),
+        MEMBER_WAIT_SECS,
+        || std::thread::sleep(std::time::Duration::from_secs(1)),
+    );
     let members: Vec<(String, bool)> = rec
         .members
         .iter()
@@ -965,6 +1012,38 @@ pub fn close() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_open_is_retried_only_once_its_disks_are_there() {
+        let refused = "ALP-STO-005: 1 of 1 disks missing";
+        assert!(super::retry_due(refused, &[]));
+        assert!(!super::retry_due(refused, &["WDC (2.0 TB)".into()]));
+        assert!(!super::retry_due("ALP-STO-005: wrong key", &[]));
+        assert!(!super::retry_due("", &[]));
+    }
+
+    #[test]
+    fn open_waits_for_a_late_disk_within_its_limit() {
+        // The disk appears at the third look: two naps, then yes.
+        let (mut looks, mut naps) = (0, 0);
+        assert!(super::wait_until(
+            || {
+                looks += 1;
+                looks == 3
+            },
+            60,
+            || naps += 1
+        ));
+        assert_eq!((looks, naps), (3, 2));
+        // Never there: gives up after the limit, without waiting more.
+        let mut naps = 0;
+        assert!(!super::wait_until(|| false, 5, || naps += 1));
+        assert_eq!(naps, 5);
+        // Already there: no wait at all.
+        let mut naps = 0;
+        assert!(super::wait_until(|| true, 60, || naps += 1));
+        assert_eq!(naps, 0);
+    }
+
     use super::*;
 
     fn tags(list: &[Option<(&str, &str)>]) -> Vec<Option<(String, String)>> {

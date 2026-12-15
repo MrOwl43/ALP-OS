@@ -373,6 +373,10 @@ pub enum Opened {
     Degraded { missing: Vec<String> },
 }
 
+/// Words in the error of an open refused because member disks are not
+/// connected (a disk that shows up later cures it; alp-live retries then).
+pub const DISKS_MISSING: &str = "disks missing";
+
 /// Open an existing pool: `members` are the member partitions as
 /// `(device, present)`, `profile_copies` how many disks may be lost
 /// (1 for RAID1, 0 for one disk). Never formats anything.
@@ -391,7 +395,7 @@ pub fn open(
     if members.is_empty() || missing.len() > can_lose || missing.len() == members.len() {
         return Err(HwError {
             code: CODE_OPEN,
-            detail: format!("{} of {} disks missing", missing.len(), members.len()),
+            detail: format!("{} of {} {DISKS_MISSING}", missing.len(), members.len()),
         });
     }
     let key = key_bytes(key);
@@ -428,7 +432,7 @@ pub fn open_plain(
     if members.is_empty() || missing.len() > can_lose || missing.len() == members.len() {
         return Err(HwError {
             code: CODE_OPEN,
-            detail: format!("{} of {} disks missing", missing.len(), members.len()),
+            detail: format!("{} of {} {DISKS_MISSING}", missing.len(), members.len()),
         });
     }
     let devs: Vec<String> = members
