@@ -43,6 +43,14 @@ ExecStartPre=/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -e
 ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk /usr/bin/cage -d -s -- /usr/lib/alp/alp-screen
 Restart=always
 RestartSec=3
+# direct: a crash that is restarted does not pass through "failed", so
+# OnFailure= (the text screen) runs only once systemd gives up after
+# StartLimitBurst= starts. With the default (normal) every crash started
+# the text screen for the 3 s until the restart stopped it again
+# (Conflicts=), and T-SCREEN-02 saw the text screen gone (CI 2026-12-15).
+# systemd.service(5) v257: "OnSuccess= and OnFailure= are skipped"; the
+# start-limit failure still fails the unit (service.c service_can_start).
+RestartMode=direct
 TimeoutStopSec=15s
 NoNewPrivileges=yes
 ProtectSystem=strict
