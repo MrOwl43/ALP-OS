@@ -154,9 +154,10 @@ reason (ADR 0031 already leaves such networks without mDNS).
   to 30 s plus the mount, usually about a second), also without a stored
   file (the unit's condition is checked when it would run). Accepted: alpd
   and everything after it waited for the same mount already.
-- "Start over" (reset) does not know this file yet; whether a fixed address
-  should survive "Delete everything" is an owner question (the box stays
-  reachable if it does).
+- "Delete everything and start over" goes back to automatic (owner
+  decision 2026-12-15): alpd removes `network.json`, drops a waiting
+  change and writes the DHCP defaults at once, after the wipe succeeded.
+  A box on a fixed address may then get a new address from the router.
 - No error catalog code is added: every refusal is an input message shown
   next to the form; the automatic way back is logged (`journalctl -t
   alpd`).

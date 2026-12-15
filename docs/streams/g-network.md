@@ -87,5 +87,5 @@ session, owner asked for Live network first):
 - The phone app (separate repo) must try `alparchive.local` too.
 - Settings > Network (ADR 0045) needs VM and real-network checks (listed in
   the ADR and the PR) before it is called done.
-- Should a fixed address survive "Start over"? (reset does not know
-  `network.json` yet): owner question.
+- "Start over" resets the network to automatic (owner decision
+  2026-12-15, ADR 0045).

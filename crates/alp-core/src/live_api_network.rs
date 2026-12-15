@@ -254,6 +254,25 @@ impl Live {
         }
     }
 
+    /// "Delete everything and start over": back to automatic (owner
+    /// decision 2026-12-15, ADR 0045). The stored file goes, a waiting
+    /// change is dropped (its timer then finds nothing), and networkd gets
+    /// the image's DHCP files at once.
+    pub(super) fn reset_network(&self) {
+        let _change = lock(&self.net.change);
+        *lock(&self.net.pending) = None;
+        match std::fs::remove_file(&self.net.stored) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!("alpd: network settings not removed: {e}"),
+        }
+        *lock(&self.net.confirmed) = Settings::default();
+        if let Err(e) = self.net.set(&Settings::default()) {
+            // The next start writes the defaults anyway (no stored file).
+            eprintln!("alpd: network not back to automatic yet: {}", e.message);
+        }
+    }
+
     /// `GET network/settings`.
     pub(super) fn net_settings(&self) -> Result<Response, Fail> {
         let kept = lock(&self.net.confirmed).clone();
@@ -737,5 +756,26 @@ mod tests {
             true
         );
         assert_eq!(RELOADS.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn start_over_goes_back_to_automatic() {
+        let l = api("reset", Duration::from_secs(60));
+        assert_eq!(
+            call(&l, "POST", "network/settings", &fixed("right password")).0,
+            200
+        );
+        assert_eq!(call(&l, "POST", "network/settings/keep", &json!({})).0, 200);
+        let dns = json!({"password": "right password", "mode": "manual", "address": "192.168.1.60",
+                         "prefix": 24, "gateway": "192.168.1.1", "dns": ["192.168.1.1"]});
+        assert_eq!(call(&l, "POST", "network/settings", &dns).0, 200);
+        l.reset_network();
+        assert!(!l.net.stored.exists());
+        assert!(!l.net.run_dir.join(alp_network::MANUAL_FILE).exists());
+        assert!(!l.net.run_dir.join(alp_network::DNS_DROPINS[0]).exists());
+        assert!(l.net.pending_seconds().is_none());
+        assert_eq!(l.state(true)["network"]["ipv4_mode"], "dhcp");
+        // A missing file is fine too.
+        l.reset_network();
     }
 }

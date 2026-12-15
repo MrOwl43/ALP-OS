@@ -4098,6 +4098,8 @@ impl Live {
             });
             if res.is_ok() {
                 eprintln!("alpd: reset done: {what}");
+                // Owner decision 2026-12-15: a fresh start is automatic (ADR 0045).
+                me.reset_network();
                 *lock(&me.recovery) = None;
                 *lock(&me.paused) = false;
                 lock(&me.immich).at = None;
