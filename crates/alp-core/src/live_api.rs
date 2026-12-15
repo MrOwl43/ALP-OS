@@ -612,6 +612,9 @@ fn archive_set_up() -> bool {
     archive::record().is_some() || pool::record().is_some()
 }
 
+/// The unit that opens Live's archive (and the installed system's pool).
+const ARCHIVE_UNIT: &str = "alp-live-archive.service";
+
 fn systemctl(args: &[&str]) {
     let _ = Command::new("systemctl").args(args).status();
 }
@@ -1877,6 +1880,87 @@ impl Live {
                 immich_restore::backup_tick();
             }
         });
+    }
+
+    /// Background (owner report 0.2.89: the archive's disk looked locked
+    /// after a restart): the archive opens once at start (`auto_unlock`, or
+    /// `unlock` after the password). A USB disk that shows up later (slow to
+    /// spin up, or plugged in afterwards) was never opened. Every 5 s, when
+    /// that open failed and the archive's disk is here now as another
+    /// plug-in than the failed open saw, start the archive unit again
+    /// (`archive::retry_open`); the photo service follows as at start.
+    /// Never while something else owns the archive (`archive_busy`).
+    pub fn watch_archive_disk(self: &Arc<Self>) {
+        if !self.require_index {
+            return;
+        }
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                // The cheap facts first: systemd and the disk list are asked
+                // only while the archive is set up, unlocked and closed.
+                let (index_open, set_up, open) = (
+                    index::is_open(),
+                    archive::record().is_some(),
+                    archive::is_open(),
+                );
+                if !index_open || !set_up || open || me.archive_busy() {
+                    continue;
+                }
+                let unit_failed = Command::new("systemctl")
+                    .args(["is-failed", "--quiet", ARCHIVE_UNIT])
+                    .status()
+                    .is_ok_and(|s| s.success());
+                let now = if unit_failed {
+                    archive::archive_disk_key()
+                } else {
+                    None
+                };
+                let tried = std::fs::read_to_string(archive::OPEN_TRIED).unwrap_or_default();
+                let tried = Some(tried.trim()).filter(|t| !t.is_empty());
+                // Asked again right before the start, under the job lock: a
+                // job, power off or an encryption that began meanwhile wins
+                // (a job takes this lock to start).
+                let jobs = lock(&me.archive_job);
+                let f = archive::OpenRetry {
+                    index_open: index::is_open(),
+                    set_up,
+                    open: archive::is_open(),
+                    busy: Job::running(&jobs) || me.archive_busy_but_jobs(),
+                    unit_failed,
+                    disk_now: now.as_deref(),
+                    tried,
+                };
+                if archive::retry_open(f) {
+                    eprintln!(
+                        "alpd: the archive's disk is here now ({}); opening the archive again",
+                        now.as_deref().unwrap_or_default()
+                    );
+                    systemctl(&["start", "--no-block", ARCHIVE_UNIT]);
+                    systemctl(&["start", "--no-block", immich::UNIT]);
+                }
+                drop(jobs);
+            }
+        });
+    }
+
+    /// Something owns the archive now, so the watcher leaves it alone: an
+    /// archive job, or [`Self::archive_busy_but_jobs`].
+    fn archive_busy(&self) -> bool {
+        Job::running(&lock(&self.archive_job)) || self.archive_busy_but_jobs()
+    }
+
+    /// Power off or restart, an encryption that runs or goes on after the
+    /// password (`unlock` starts no archive then), or systemd stopping.
+    fn archive_busy_but_jobs(&self) -> bool {
+        lock(&self.power_job).is_some()
+            || index::encrypting()
+            || index::encrypt_step().is_some()
+            || Command::new("systemctl")
+                .arg("is-system-running")
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
     }
 
     pub fn watch_space(self: &Arc<Self>) {

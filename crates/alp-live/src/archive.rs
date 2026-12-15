@@ -132,6 +132,9 @@ const HOST_MNT: &str = "/run/alp/host";
 const PROBE_MNT: &str = "/run/alp/probe";
 /// Why the archive did not open at start-up (empty: it opened).
 pub const OPEN_ERROR: &str = "/run/alp/archive-open-error";
+/// The disk id ([`disk_key`]) the last failed open saw its archive on
+/// (empty: not plugged in, or the open worked).
+pub const OPEN_TRIED: &str = "/run/alp/archive-open-tried";
 /// Root-only parent (0700) of the decrypted archive; an old archive's
 /// Btrfs is mounted here (subvolumes below it).
 pub const POOL_MNT: &str = "/var/lib/alp-pool";
@@ -177,6 +180,61 @@ pub fn allowed_on(text: &str, disk: &str, disk_id_now: &str) -> Option<String> {
 fn allowed_name() -> Option<String> {
     let s = fs::read_to_string(ALLOWED).ok()?;
     parse_allowance(&s).map(|(n, _)| n.to_string())
+}
+
+/// Lock file of [`disk_guard`].
+const DISK_GUARD: &str = "/run/alp/disk-guard.lock";
+
+/// One changer of the disks' read-only flags at a time: `protect-disks`
+/// (at start and for every disk plugged in) against an allowance and its
+/// `--setrw` (opening the archive, preparing or formatting a disk) and
+/// closing. Without it, a protect run that read the allowance file just
+/// before the archive's disk was allowed could set that disk read-only
+/// again under the opened archive: a USB disk that shows up while the
+/// archive opens (owner report 0.2.89, archive reopened when its disk
+/// appears). Held while the returned file lives. Waits at most
+/// [`DISK_GUARD_WAIT`] (a protect run stuck on a dying disk); `None` (no
+/// lock, logged) lets the caller go on as before, so nothing waits for
+/// good. Never taken twice by one caller (flock: a second open would wait).
+pub fn disk_guard() -> Option<fs::File> {
+    let got = fs::create_dir_all("/run/alp")
+        .and_then(|()| {
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(DISK_GUARD)
+        })
+        .map_err(|e| e.to_string())
+        .and_then(|f| {
+            let t = std::time::Instant::now();
+            loop {
+                match f.try_lock() {
+                    Ok(()) => return Ok(f),
+                    Err(fs::TryLockError::WouldBlock) if t.elapsed() < DISK_GUARD_WAIT => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(fs::TryLockError::WouldBlock) => {
+                        return Err(format!("still held after {} s", DISK_GUARD_WAIT.as_secs()));
+                    }
+                    Err(fs::TryLockError::Error(e)) => return Err(e.to_string()),
+                }
+            }
+        });
+    got.inspect_err(|e| eprintln!("ALP-OS Live: disk guard {DISK_GUARD}: {e}; going on without it"))
+        .ok()
+}
+
+/// How long [`disk_guard`] waits (a protect run's unit allows 60 s).
+const DISK_GUARD_WAIT: Duration = Duration::from_secs(90);
+
+/// Remember that ALP-OS itself makes `disk` read-only (as `protect-disks`
+/// does before `--setro`), so a later protect run never takes the flag for
+/// a write-protect switch: the archive opened before the disk's own
+/// protect run had marked it, then closed (review of the 0.2.89 reopen).
+fn mark_protected(disk: &str) {
+    let _ = fs::create_dir_all(PROTECTED_DIR)
+        .and_then(|()| fs::write(Path::new(PROTECTED_DIR).join(disk_key(disk)), ""));
 }
 
 fn allow(name: &str, disk: &str) -> Result<(), String> {
@@ -1042,11 +1100,13 @@ pub fn allow_write(p: &Part) -> Result<(), String> {
         .into_iter()
         .filter(|o| o.disk == p.disk && o.name != p.name)
         .collect();
+    let _guard = disk_guard();
     for o in &others {
         run("blockdev", &["--setro", &format!("/dev/{}", o.name)])?;
     }
     allow(&p.name, &p.disk)?;
     let back = |e: String| {
+        mark_protected(&p.disk);
         let _ = run("blockdev", &["--setro", &format!("/dev/{}", p.disk)]);
         e
     };
@@ -2775,9 +2835,11 @@ pub fn close() -> Result<(), String> {
         run("umount", &[HOST_MNT])?;
     }
     if fs::metadata(ALLOWED).is_ok() {
+        let _guard = disk_guard();
         if let Some(name) = allowed_name()
             && let Some(p) = partitions().into_iter().find(|p| p.name == name)
         {
+            mark_protected(&p.disk);
             run("blockdev", &["--setro", &format!("/dev/{}", p.disk)])?;
         }
         let _ = fs::remove_file(ALLOWED);
@@ -2910,6 +2972,54 @@ pub fn status() -> Status {
     } else {
         format!("The archive could not be opened: {why}.")
     })
+}
+
+/// The disk id ([`disk_key`]) of the disk that holds this stick's archive
+/// partition now, if it is plugged in.
+pub fn archive_disk_key() -> Option<String> {
+    let rec = record()?;
+    partitions()
+        .into_iter()
+        .find(|p| p.partuuid.eq_ignore_ascii_case(&rec.partuuid))
+        .map(|p| disk_key(&p.disk))
+}
+
+/// Facts for [`retry_open`], read by alpd's archive watcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OpenRetry<'a> {
+    /// The index on the stick is open (the archive's key is inside it).
+    pub index_open: bool,
+    /// This stick has an archive record.
+    pub set_up: bool,
+    /// The archive is open already.
+    pub open: bool,
+    /// Something else owns the archive now: an archive job (create,
+    /// recover, prepare, Start over), power off or restart, an encryption
+    /// that goes on, or systemd is stopping.
+    pub busy: bool,
+    /// The archive unit's last start failed. A unit stopped on purpose
+    /// (forget, Start over, shutdown) is not failed, so it is left closed.
+    pub unit_failed: bool,
+    /// The disk id of the archive's disk now, if it is plugged in.
+    pub disk_now: Option<&'a str>,
+    /// The disk id the last failed open saw ([`OPEN_TRIED`]).
+    pub tried: Option<&'a str>,
+}
+
+/// Start the archive unit again? (Owner report 0.2.89: the archive's disk
+/// looked locked after a restart.) The archive opens once at start; a USB
+/// disk that shows up later (slow to spin up, or plugged in afterwards)
+/// was never opened and nothing tried again. Once per plug-in of the disk
+/// (its id changes with every plug-in), so an archive that cannot open is
+/// not tried over and over.
+pub fn retry_open(f: OpenRetry<'_>) -> bool {
+    f.index_open
+        && f.set_up
+        && !f.open
+        && !f.busy
+        && f.unit_failed
+        && f.disk_now.is_some()
+        && f.disk_now != f.tried
 }
 
 /// [`status`] of the installed system's pool: no place to name (its
@@ -3423,10 +3533,12 @@ pub(crate) fn erase_and_format(
     let bytes = read(&sys.join("size")).parse::<u64>().unwrap_or(0) * 512;
     fs::create_dir_all("/run/alp").map_err(|e| e.to_string())?;
     // A T49 format wrote its own allowance (disk id, review G1) already.
+    let guard = disk_guard();
     if allow_file == ALLOWED {
         allow(disk, disk)?;
     }
     run("blockdev", &["--setrw", &dev])?;
+    drop(guard);
     if read(&sys.join("ro")) != "0" {
         return Err("the disk stays read-only (is it write-protected?)".into());
     }
@@ -3449,10 +3561,12 @@ pub(crate) fn erase_and_format(
     };
     // "Prepare" narrows its allowance to the new partition; a T49 format
     // keeps the whole disk (it is not the archive's disk).
+    let guard = disk_guard();
     if allow_file == ALLOWED {
         allow(&part, disk)?;
     }
     run("blockdev", &["--setrw", &format!("/dev/{part}")])?;
+    drop(guard);
     let pdev = format!("/dev/{part}");
     // -m 0: no blocks kept back for root on a data disk.
     let (cmd, args, text): (&str, Vec<&str>, &str) = if ext4 {
@@ -3524,9 +3638,13 @@ pub fn cli(args: &[&str]) -> i32 {
         })
         .map_err(|e| end_text(&e)),
         ["open"] => {
+            // The disk this try saw, looked up before it (alpd's watcher
+            // tries again only for another plug-in: `retry_open`).
+            let disk = archive_disk_key().unwrap_or_default();
             let r = open();
             let _ = fs::create_dir_all("/run/alp");
             let _ = fs::write(OPEN_ERROR, r.as_ref().err().map_or("", String::as_str));
+            let _ = fs::write(OPEN_TRIED, if r.is_ok() { "" } else { disk.as_str() });
             r
         }
         ["close"] => close(),
@@ -4527,5 +4645,56 @@ mod tests {
             p.type_uuid = ty.into();
             assert_eq!(refusal(&p, None).map(|r| r.code), code, "{ty} {fs}");
         }
+    }
+
+    /// Owner report 0.2.89: after a restart the archive's disk stayed
+    /// locked. The archive opens again once its disk shows up, once per
+    /// plug-in, and never against a close made on purpose.
+    #[test]
+    fn the_archive_opens_again_when_its_disk_shows_up() {
+        let came = OpenRetry {
+            index_open: true,
+            set_up: true,
+            open: false,
+            busy: false,
+            unit_failed: true,
+            disk_now: Some("sdb-12"),
+            tried: None,
+        };
+        assert!(retry_open(came));
+        // The failed open saw the disk already (a repair that did not
+        // work, ...): wait for the next plug-in, never run it twice.
+        assert!(!retry_open(OpenRetry {
+            tried: Some("sdb-12"),
+            ..came
+        }));
+        assert!(retry_open(OpenRetry {
+            tried: Some("sdb-12"),
+            disk_now: Some("sdb-13"),
+            ..came
+        }));
+        // Not plugged in: nothing to open.
+        assert!(!retry_open(OpenRetry {
+            disk_now: None,
+            ..came
+        }));
+        // Encrypted and still locked: only the ALP-OS Password opens it.
+        assert!(!retry_open(OpenRetry {
+            index_open: false,
+            ..came
+        }));
+        // Open already, no archive, or a job owns the disk.
+        assert!(!retry_open(OpenRetry { open: true, ..came }));
+        assert!(!retry_open(OpenRetry {
+            set_up: false,
+            ..came
+        }));
+        assert!(!retry_open(OpenRetry { busy: true, ..came }));
+        // Closed on purpose (forget, Start over, shutdown): the unit did
+        // not fail, so it stays closed.
+        assert!(!retry_open(OpenRetry {
+            unit_failed: false,
+            ..came
+        }));
     }
 }

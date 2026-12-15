@@ -64,6 +64,9 @@ pub fn minimums(profile_toml: &str) -> Result<Minimums, String> {
 pub fn protect_disks() -> i32 {
     let report = inspect::inspect(&inspect::Roots::system());
     let known = report.disks.iter().any(|d| d.is_system_disk);
+    // The allowance is read and acted on under the guard: never between an
+    // allowance and its `--setrw` (archive::disk_guard).
+    let _guard = crate::archive::disk_guard();
     // The one partition the archive is on (archive::allow_write): its disk
     // stays writable, every other partition of that disk read-only.
     // By name and disk id (review G2): a stale file never allows a disk

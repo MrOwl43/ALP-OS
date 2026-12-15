@@ -56,6 +56,7 @@ fn main() {
     live.watch_immich();
     live.watch_tunnel();
     live.auto_unlock();
+    live.watch_archive_disk();
     let server = Arc::new(Server {
         // ALP_UI_DIR: a UI checkout for development (`ui/`).
         ui_dir: std::env::var_os("ALP_UI_DIR").map_or_else(|| PathBuf::from(UI_DIR), PathBuf::from),

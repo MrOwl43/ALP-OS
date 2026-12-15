@@ -485,7 +485,7 @@ pub struct DiskItem {
     pub temperature_c: Option<f64>,
     pub safe_to_remove: bool,
     /// Why it cannot be changed (`stick`, `internal_live`, `backup`,
-    /// `write_protected`, `open`).
+    /// `archive_locked`, `archive_closed`, `write_protected`, `open`).
     pub lock: Option<String>,
 }
 
@@ -524,7 +524,12 @@ impl DiskItem {
     /// The text key that says why a locked disk is locked.
     pub fn lock_hint_key(&self) -> &'static str {
         match self.lock.as_deref() {
-            Some("stick" | "backup") => "disks.lock.startover",
+            Some("stick") => "disks.lock.startover",
+            // The archive's disk (owner report 0.2.89: it only said
+            // "locked"): in use, waiting for the password, or not open.
+            Some("backup") => "disks.lock.backup",
+            Some("archive_locked") => "disks.lock.archive_locked",
+            Some("archive_closed") => "disks.lock.archive_closed",
             Some("write_protected") => "disks.lock.wp",
             Some("open") => "disks.lock.open",
             _ if !self.id.is_empty() => "disks.lock.other",
@@ -1575,7 +1580,21 @@ mod tests {
         assert_eq!(d[0].start_label(), "USB");
         assert_eq!(d[0].title(), "SanDisk");
         assert!(!d[1].can_format() && !d[1].can_eject());
-        assert_eq!(d[1].lock_hint_key(), "disks.lock.startover");
+        assert_eq!(d[1].lock_hint_key(), "disks.lock.backup");
+        // Owner report 0.2.89: the archive's disk says why it is locked
+        // and what to do; it can still be ejected while not open.
+        for (lock, key, eject) in [
+            ("archive_locked", "disks.lock.archive_locked", true),
+            ("archive_closed", "disks.lock.archive_closed", true),
+            ("stick", "disks.lock.startover", false),
+        ] {
+            let v = json!({"disks": [{"id": "b", "name": "sdc", "kind": "external",
+                                       "role": "backup", "lock": lock}]});
+            let d = &disks(&v)[0];
+            assert_eq!(d.lock_hint_key(), key, "{lock}");
+            assert!(!d.can_format(), "{lock}");
+            assert_eq!(d.can_eject(), eject, "{lock}");
+        }
         assert_eq!(d[1].title(), "sdc");
         assert!(d[2].offline() && d[2].lock.as_deref() == Some("internal_live"));
         assert_eq!(d[0].part_ids(), ["p1"]);
