@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Unpacks Immich's images as soon as the index is open (ADR 0015,
-# addendum 2026-12-14): the image store lives in the index, not on the
-# archive, so the unpack (about 2.5 GB, minutes) runs while setup still
-# asks for the backup disk, and on later boots while the archive opens.
+# Unpacks Immich's images as soon as their store's place is open (ADR 0015,
+# addendum 2026-12-14). On ALP-OS Live the store lives in the index, so the
+# unpack (about 2.5 GB, minutes) runs while setup still asks for the backup
+# disk. On an installed system it lives on the pool (@immich), so the
+# unpack starts right after the pool opens.
 # Only the unpack: the photo service itself (alp-immich.service) still
 # waits for the archive (PROGRESS 2026-12-05: no photo service before the
 # archive is open). alpd starts this unit right after it opened the index
@@ -12,13 +13,19 @@
 # alp-immich.service's pod units wait for (After=).
 [Unit]
 Description=ALP-OS Live: unpack the photo service's images
-After=alp-live-index.service
-PartOf=alp-live-index.service
+# On an installed system the store lives on the pool's @immich, bound at
+# the index's immich folder when the pool opens: wait for that (After= the
+# archive when both start together; ExecCondition= skips an earlier start,
+# and the archive's Wants=alp-immich.service starts this unit again). Stops
+# before the pool closes, so the home bind never holds it.
+After=alp-live-index.service alp-live-archive.service
+PartOf=alp-live-index.service alp-live-archive.service
 ConditionPathIsMountPoint=/var/lib/alp-index
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+ExecCondition=/usr/bin/alpctl live immich store-ready
 ExecStart=/usr/bin/alpctl live immich prepare-store
 # Lingering keeps the manager up without a session (alp-immich.service
 # explains why); the drop-in user@50000.service.d holds a manager back
