@@ -4,13 +4,16 @@
 # The image's own nginx.conf (only paths and ports moved), a relay in dev
 # mode, alp-tunnel (built with the feature test-switches) and test phones
 # (alp-tunnel-sim) that reach the home through the relay only. A stand-in
-# for the photo service answers /api/server/ping.
+# for the photo service answers /api/server/ping and echoes the deviceModel
+# header nginx sends on /api/echo.
 #
 # Checks: an approved phone with its certificate reaches the photo API; no
 # certificate, or one not on the allowlist, is refused at the tunnel door;
 # the door has no pairing; an unknown phone is refused by alp-tunnel; a phone
 # approved while it runs gets in after the reload; a removed phone's open
-# tunnel closes within 10 s; an empty list lets nobody in; the status file.
+# tunnel closes within 10 s; an empty list lets nobody in; the status file;
+# the sign-in tag (ADR 0033 §17): a listed certificate's requests carry
+# " #alp-<serial>", a sent tag is dropped, port 80 never carries one.
 #
 # Needs: nginx, openssl, curl, python3, iroh-relay (IROH_RELAY, default on
 # PATH) and the tunnel workspace's binaries (TUNNEL_BIN, default
@@ -76,8 +79,26 @@ nginx -p "$w" -c "$w/nginx.conf" -g "error_log $w/nginx.err warn;"
 ok "nginx runs the image's configuration (tunnel door on 18414)"
 
 # --- the photo service's stand-in (Immich's port, as nginx expects).
-printf '{"res":"pong"}' >www/api/server/ping
-(cd www && exec python3 -m http.server 2283 --bind 127.0.0.1 >"$w/www.log" 2>&1) &
+cat >standin.py <<'PY'
+import http.server
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/api/server/ping":
+            body = b'{"res":"pong"}'
+        elif self.path == "/api/echo":
+            body = ("[%s]" % self.headers.get("deviceModel", "")).encode()
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+http.server.ThreadingHTTPServer(("127.0.0.1", 2283), H).serve_forever()
+PY
+python3 -I standin.py >"$w/www.log" 2>&1 &
 pids+=($!)
 
 # --- relay, home, phones.
@@ -118,6 +139,24 @@ out=$(code 18501 --cert tls/stranger.crt --key tls/stranger.key)
 out=$(curl -s -m 10 -o /dev/null -w '%{http_code}' --resolve "alparchive.local:18501:127.0.0.1" --cacert tls/ca.crt \
     --cert tls/phone.crt --key tls/phone.key -X POST -d '{}' "https://alparchive.local:18501/alp/pair/v1/request" || true)
 [[ $out == 404 || $out == 403 ]] && ok "no pairing through the tunnel door ($out)" || bad "pairing route through the door: $out"
+
+# The sign-in tag (ADR 0033 §17): nginx, not the phone, names the pairing.
+echo_model() { # <url> [curl options...]: the deviceModel the photo service gets
+    local u=$1; shift
+    curl -s -m 15 --cacert tls/ca.crt "$@" "$u/api/echo" || true
+}
+door=https://alparchive.local:18501
+out=$(echo_model $door --resolve alparchive.local:18501:127.0.0.1 --cert tls/phone.crt --key tls/phone.key -H 'deviceModel: Pixel 8')
+[[ $out == '[Pixel 8 #alp-1A2B3C4D]' ]] && ok "a listed phone's sign-in carries its serial" || bad "tag through the door: $out"
+out=$(echo_model $door --resolve alparchive.local:18501:127.0.0.1 --cert tls/phone.crt --key tls/phone.key -H 'devicemodel: Pixel 8 #alp-5E6F7A8B')
+# No model left: HTTP drops the leading space; the tag alone still names it.
+[[ $out == '[#alp-1A2B3C4D]' || $out == '[ #alp-1A2B3C4D]' ]] && ok "a tag the phone sends is replaced by its own" || bad "sent tag through the door: $out"
+out=$(echo_model https://alparchive.local:18443 --resolve alparchive.local:18443:127.0.0.1 --cert tls/phone.crt --key tls/phone.key -H 'deviceModel: Pixel 8')
+[[ $out == '[Pixel 8 #alp-1A2B3C4D]' ]] && ok "the same at home (443)" || bad "tag on 443: $out"
+out=$(echo_model https://alparchive.local:18443 --resolve alparchive.local:18443:127.0.0.1 -H 'deviceModel: Pixel 8 #alp-1A2B3C4D')
+[[ $out == '[]' ]] && ok "no certificate: a sent tag is dropped (443)" || bad "443 without certificate: $out"
+out=$(curl -s -m 15 -H 'Host: alparchive.local' -H 'deviceModel: x #alp-1A2B3C4D' http://127.0.0.1:18080/api/echo || true)
+[[ $out == '[]' ]] && ok "port 80 never carries a tag" || bad "port 80: $out"
 
 phone phone-b.key 18502
 wait_for 15 grep -q 'closed by the home' phone-b.key.err && grep -q 'not approved' phone-b.key.err &&

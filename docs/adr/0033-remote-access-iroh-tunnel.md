@@ -113,8 +113,8 @@ iroh pulls about 320 crates, so it must not run as root or inside alpd.
    router from the inside or uses the relay. Outgoing traffic to the internet
    stays open (alpha); locally see §5.
 10. **Off by default.** One switch, "Reach my archive away from home", in
-    Settings; every request that turns it on (or changes the relay while
-    on) carries the ALP password, which alpd checks itself. It needs a relay address; the default relay is ours (address
+    Settings; every request that turns it on or changes the relay
+    carries the ALP password, which alpd checks itself (§18). It needs a relay address; the default relay is ours (address
     to be decided, DECISION 1), and Settings > Advanced takes a family's own
     `iroh-relay` address. The switch is a pref on the stick (not secret);
     the relay address is kept in the index (`tls/tunnel.relay`) because it
@@ -158,6 +158,90 @@ lower-case hex characters, as iroh prints them.
     (`pending[].again`). A phone without `phone_ref` (older app) is never
     matched: no guessing by name or model, which two family members' phones
     can share.
+
+17. **One phone, one row** (field report 0.2.89, owner decision
+    2026-12-14). A paired phone showed twice in Settings > Phones: its
+    pairing and its photo-service sign-in, with fewer details. The sign-in
+    now carries the pairing: on every request to the photo service nginx
+    sets `deviceModel` (which the photo service keeps as the session's name
+    at sign-in; Immich v3.3.3 `getUserAgentDetails`) to the model the app
+    sent plus ` #alp-<certificate serial>` when the request carries a
+    certificate on the device allowlist, and drops a sent model that already
+    holds `#alp-` (also on port 80, which never adds one). The tag is the
+    serial nginx verified, not anything the app claims, and no secret (the
+    serial is in the certificate and on the console). One way around it
+    stays: a signed-in client of the family account can make a session
+    with any name through the photo service's `POST /api/sessions` (the app
+    uses it for casting, so it is not refused). That only marks a pairing
+    "connected" on the Phones page and ends the setup phone step; it opens
+    nothing, and only the family's own devices hold that account. T-REMOTE-01
+    checks the tag (door, 443, a sent tag, port 80). alpd links each sign-in to
+    the listed pairing with that serial (`pairing.devices[].connected`,
+    `last_seen`; `phone.devices[].pairing`); the Phones page shows one row
+    per paired phone and the other sign-ins (the Immich app in
+    compatibility mode, or a phone that signed in before this change)
+    labelled "Not paired with the ALPArchive app". A phone counts as paired
+    (`phone.paired`, the setup phone step) only when fully connected: a
+    pairing and a sign-in. Removing a paired phone also signs its sign-ins
+    out, also when a phone pairing again replaces its old entry (§16). The
+    tag is set by the home rather than the app, so the app needs no change
+    for it. Migration: the photo service names a session only at sign-in,
+    so a phone signed in before this change shows twice (its pairing,
+    waiting for a sign-in, and an unpaired sign-in) until it signs out and
+    in again; the pairing row says so. Signing out removes the old session,
+    so the phone is one row after that. A forced sign-in by the app after
+    the update is the alternative, left to the owner.
+18. **No re-pairing for a relay set later** (field report 0.2.89). Every
+    phone paired with the remote-access app sends its tunnel id, whether
+    remote access is on or not (the QR always carries `tid`: `alp-live-tls`
+    makes the tunnel key at once), so its register entry has `remote`.
+    What forced pairing again was the app: it never ran the identity
+    refresh of §15. It now does at start and when it comes back to the
+    front (at most every 10 minutes; at home it takes the newer signed
+    relay). Only phones paired without a tunnel id (an older app) must be
+    removed and paired again; turning remote access on says so only then.
+    The setup phone step offers the switch and the relay under Advanced;
+    turning it on and every relay change (also while off: the relay is
+    signed into what phones trust) need the ALP-OS Password.
+
+### Speed and reliability (field report 0.2.89)
+
+Remote uploads were slow and often failed (videos always). Measured end to
+end on one machine (phone door from the app -> iroh-relay in dev mode ->
+alp-tunnel -> the image's nginx tunnel door -> a stand-in photo service),
+the causes found and fixed:
+
+- The tunnel door allowed 16 requests at once per phone; the app sends up
+  to 64 (3 uploads plus thumbnails). The rest got 503. Now 64, as one
+  address gets on the home network.
+- alp-tunnel never told nginx that a phone's stream had ended. An upload
+  the app gave up on kept its nginx connection (and a connection slot)
+  for up to 10 minutes (`client_body_timeout`), so a few failed uploads
+  blocked the next ones. alp-tunnel now closes its side towards nginx when
+  the phone's side ends.
+- The phone's door held the tunnel lock while opening a stream, and after
+  a failed connect every waiting request tried again for 20 s, one after
+  the other. Streams now open without the lock, and requests that waited
+  for a failed try answer at once.
+
+Measured (2026-12-14, Docker on an Apple M-series Mac; "mobile" = 30 ms
+delay, 0.3% loss, 40 Mbit/s on the tunnel's traffic):
+
+| run | 500 MB alone | 500 MB + 24 small at once | after 20 given-up uploads |
+|---|---|---|---|
+| before, clean, direct | 2.5 s | 7 of 24 refused | 4 of 20 refused, 14 stuck connections |
+| after, clean, direct | 2.5 s | all 25 ok | all ok, 0 stuck |
+| before, mobile, direct | 494 s (8.5 Mbit/s) | the 500 MB refused, 10 of 24 failed | 4 of 20 refused |
+| after, mobile, direct | 436 s (9.6 Mbit/s) | all 25 ok | all ok, 0 stuck |
+| before, mobile, relay | 239 s (17.5 Mbit/s) | 8 of 24 refused | 4 of 20 refused |
+| after, mobile, relay | 236 s (17.8 Mbit/s) | all 25 ok | all ok |
+
+Not changed: QUIC's congestion control. On a lossy link the default
+(Cubic) uses a quarter of the bandwidth on the direct path (the relay's
+TCP hides the loss from QUIC, so the relay path is faster). The QUIC
+library's BBRv3 on the phone gave 15.6 Mbit/s direct (relay unchanged,
+17.0), but noq marks it experimental, so it stays off until the owner
+decides.
 
 ### Key handling
 

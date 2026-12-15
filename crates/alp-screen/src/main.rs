@@ -1385,6 +1385,8 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     // Phones.
     let phones = phones::PhonesUi::new(ctx);
     let phones_page = phones.page.clone();
+    // Remote access under "Advanced" on the setup phone step (ADR 0033).
+    setup.phone_advanced.append(&phones.setup_remote.root);
     let account = account::AccountUi::new(ctx, setup.clone());
     let password_page = account.page.clone();
     let disk = disk::DiskUi::new(ctx, account.clone());
