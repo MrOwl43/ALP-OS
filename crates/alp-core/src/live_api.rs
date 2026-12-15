@@ -2351,7 +2351,7 @@ impl Live {
                 .map(|()| Response::json(200, &json!({}))),
             "power/off" if post && index::encrypting() => Err(Fail::new(
                 "encrypt.running",
-                "ALPArchive is being encrypted. Turn off the system when it is done, or the next start goes on with it.",
+                "ALPArchive is being encrypted. Shut down the system when it is done, or the next start goes on with it.",
             )),
             // A version half written is only thrown away, but the person
             // would have to download it again.
@@ -2364,7 +2364,7 @@ impl Live {
             {
                 Err(Fail::new(
                     "update.running",
-                    "A new version is being written. Turn off the system when it is done.",
+                    "A new version is being written. Shut down the system when it is done.",
                 ))
             }
             "power/off" if post => self.power_off(req),
@@ -3629,7 +3629,7 @@ impl Live {
             "not_found" => format_refusal(archive::PrepareRefusal::NotFound),
             "locked" => disk_locked(),
             "open" => Fail::new("disk.open", "This disk is open. Close it in Files first, then eject it."),
-            _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or turn off the system before unplugging it."),
+            _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or shut down the system before unplugging it."),
         })?;
         events::record(events::Event {
             at: events::now(),
@@ -4510,7 +4510,7 @@ impl Live {
             if restart {
                 "Restarting now…"
             } else {
-                "Turning off now…"
+                "Shutting down now…"
             },
             100,
         );
