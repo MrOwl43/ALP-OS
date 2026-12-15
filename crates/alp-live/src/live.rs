@@ -263,19 +263,24 @@ pub fn screen_back() -> i32 {
     }
 }
 
+/// The hardware report part of the text screen. The installed version
+/// shows none: it opens with what matters (screen_back_hint), and the long
+/// report pushed those lines off the top of tty1 (25 rows with the large
+/// console font; T-SCREEN-02, CI 2026-12-15, once alp-live-report ran on
+/// the installed version too). The report stays on the ALP-REPORT drive.
+fn screen_report(installed: bool, saved: Option<String>) -> String {
+    if installed {
+        String::new()
+    } else {
+        saved.unwrap_or_else(|| " Hardware report not available.\n".into())
+    }
+}
+
 /// `alpctl live screen`: draw the saved report on tty1 and keep the home
 /// network line current (cable, address). Runs until the computer stops.
 pub fn screen() -> i32 {
     let installed = Path::new(SCREEN_UNIT_FILE).exists();
-    // The installed version opens with what matters (screen_back_hint);
-    // a missing hardware report is not news there.
-    let report = fs::read_to_string(SCREEN_FILE).unwrap_or_else(|_| {
-        if installed {
-            String::new()
-        } else {
-            " Hardware report not available.\n".into()
-        }
-    });
+    let report = screen_report(installed, fs::read_to_string(SCREEN_FILE).ok());
     // Lines typed on the keyboard arrive through a channel, so the screen
     // keeps updating while it waits for Enter.
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -1229,6 +1234,15 @@ mod tests {
         let [reset, start] = screen_back_calls();
         assert_eq!(reset, ["reset-failed", "alp-screen.service"]);
         assert_eq!(start, ["--no-block", "start", "alp-screen.service"]);
+    }
+
+    #[test]
+    fn the_installed_text_screen_leaves_the_report_out() {
+        let saved = || Some(" CPU ok\n".repeat(40));
+        assert_eq!(screen_report(true, saved()), "");
+        assert_eq!(screen_report(true, None), "");
+        assert_eq!(screen_report(false, saved()), " CPU ok\n".repeat(40));
+        assert!(screen_report(false, None).contains("not available"));
     }
 
     #[test]
