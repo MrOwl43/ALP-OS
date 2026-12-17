@@ -52,8 +52,6 @@ pub struct RemoteUi {
     relay: adw::EntryRow,
     /// The relay entry and its notes: shown only while the switch is on.
     rows: [gtk4::Widget; 2],
-    /// What the relay entry is for (under it, so it never covers the text).
-    help: gtk4::Label,
     /// "Relay address invalid, try again." and the other lines of the flow.
     msg: style::Note,
     /// "Check Relay" and the check mark that turns remote access on.
@@ -324,7 +322,6 @@ impl RemoteUi {
             remote,
             relay,
             rows,
-            help,
             msg,
             check,
             go,
