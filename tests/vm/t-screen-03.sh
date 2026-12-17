@@ -15,8 +15,11 @@
 #    whole disk as a pool: install/plan {"system": null, "keep_running":
 #    true, "data": [disk]}, install/start with the plan's token, then
 #    archive/create-pool. Passes when the pool is mounted, its member is
-#    LUKS with a /dev/mapper/alp-pool-* mapping, and the state says
-#    encrypted.
+#    LUKS with a /dev/mapper/alp-pool-* mapping, the state says
+#    encrypted, and no password-reopen step is asked for.
+#    B2: the same stick restarted: the password sent to console/signin, as
+#    the screen's lock screen does, opens the index and the pool, and the
+#    photos disk is listed as the archive's disk.
 # The password never shows in the output.
 #
 # Usage: tests/vm/t-screen-03.sh <disk-image>
@@ -102,6 +105,7 @@ m=\$(blkid -t PARTLABEL=alp-data -o device | head -1)
 cryptsetup isLuks "\$m" && echo "S3-LUKS yes" || echo "S3-LUKS no"
 ls /dev/mapper/alp-pool-* >/dev/null 2>&1 && echo "S3-MAPPER yes" || echo "S3-MAPPER no"
 st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S3-STATE /'
+st | grep -o '"password_reopen":[a-z]*' | head -1 | sed 's/^/S3-REOPEN /'
 journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S3-LOG /'
 GUEST
 args="-drive if=none,id=dat,format=raw,file=$data -device virtio-blk-pci,drive=dat,serial=ALPDATA03"
@@ -119,6 +123,36 @@ expect "B: the pool is mounted" '^S3-FILES yes' "$out"
 expect "B: the member is encrypted (LUKS)" '^S3-LUKS yes' "$out"
 expect "B: the pool's mapping is open" '^S3-MAPPER yes' "$out"
 expect "B: the state says encrypted" '^S3-STATE "encrypted":true' "$out"
+# Owner report 0.2.92: no "Let your password reopen the backup disk" step
+# for a pool (it is reopened elsewhere with the recovery words).
+expect "B: no password-reopen step for the pool" '^S3-REOPEN "password_reopen":true' "$out"
+(( fail == 0 )) || { echo "FAIL: T-SCREEN-03" >&2; exit 1; }
+
+# Part B2: restart the same stick with the photos disk. The lock screen
+# sends the password to console/signin (the native screen never sends
+# unlock); that must open the index and then the pool (owner report
+# 0.2.92: "Photo disk still stays locked after reboot").
+read -r -d '' guest_b2 <<GUEST || true
+$common
+st | grep -o '"lock":{[^}]*}' | grep -o '"state":"[a-z]*"' | head -1 | sed 's/^/S3-B2-LOCK /'
+echo "S3-B2-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
+wait_files
+mountpoint -q /var/lib/alp-index && echo "S3-B2-INDEX open" || echo "S3-B2-INDEX closed"
+st | grep -o '"archive":{"encrypted":[a-z]*' | head -1 | sed 's/^/S3-B2-ARCHIVE /'
+c "\$A/disks" | grep -o '"lock":"[a-z_]*"' | sort -u | tr '\n' ' ' | sed 's/^/S3-B2-LOCKS /'; echo
+cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S3-B2-OPEN-ERROR /'
+GUEST
+status=0
+out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_DISK_SERIAL=ALPSTICK01 ALP_RAM=${ALP_RAM:-2G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest_b2") | base64 -d | bash\"" \
+    "$here/run-vm.sh" "$image" 900) || status=$?
+grep -E '^S3-' <<<"$out" | tr -d '\r' || true
+(( status == 0 )) || { echo "FAIL: T-SCREEN-03 (part B2 VM run failed)" >&2; exit 1; }
+expect "B2: after the restart the stick asks for the password" '^S3-B2-LOCK "state":"locked"' "$out"
+expect "B2: the lock screen's sign-in is accepted" '^S3-B2-SIGNIN 200' "$out"
+expect "B2: the sign-in opened the index" '^S3-B2-INDEX open' "$out"
+expect "B2: the pool opened after the restart" '^S3-FILES yes' "$out"
+expect "B2: the photos disk is the archive's disk, in use" '^S3-B2-LOCKS .*"lock":"backup"' "$out"
 
 if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
 (( fail == 0 )) || { echo "FAIL: T-SCREEN-03" >&2; exit 1; }

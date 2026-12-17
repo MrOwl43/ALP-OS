@@ -325,6 +325,20 @@ pub fn health_level(health: Option<&str>, backup: bool) -> Option<&'static str> 
     }
 }
 
+/// Does a disk with the partitions `mine` hold the archive, whose
+/// partitions are `archive_parts` (Live's one, or the pool's members)?
+/// Owner report 0.2.92: a pool's photos disk was not known as the archive's
+/// disk, so after a restart it said "Files from this disk are open" (or
+/// nothing while locked) instead of what the archive's disk says.
+pub fn holds_archive(mine: &[&Part], archive_parts: &[String]) -> bool {
+    mine.iter().any(|p| {
+        !p.partuuid.is_empty()
+            && archive_parts
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(&p.partuuid))
+    })
+}
+
 /// `GET live/disks` (T58): every disk with its class, role, lock and
 /// health; never serial numbers or WWNs (review). Internal disks show
 /// their partitions only so the person can recognise the disk; nothing on
@@ -332,7 +346,12 @@ pub fn health_level(health: Option<&str>, backup: bool) -> Option<&'static str> 
 pub fn list_json() -> Value {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
     let parts = archive::partitions();
-    let backup_part = archive::record().map(|r| r.partuuid);
+    // The archive's partitions: Live's folder archive, or the pool's
+    // members (an erased, encrypted photos disk, on the stick too).
+    let archive_parts: Vec<String> = archive::record()
+        .map(|r| vec![r.partuuid])
+        .or_else(|| crate::pool::record().map(|r| r.members))
+        .unwrap_or_default();
     let (archive_open, index_open) = (archive::is_open(), crate::index::is_open());
     let encrypted = !crate::index::plain();
     let disks: Vec<Value> = classes_in(&r)
@@ -341,9 +360,7 @@ pub fn list_json() -> Value {
             let name = d.id.0.as_str();
             let key = archive::disk_key(name);
             let mine: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
-            let backup = backup_part
-                .as_deref()
-                .is_some_and(|b| mine.iter().any(|p| p.partuuid.eq_ignore_ascii_case(b)));
+            let backup = holds_archive(&mine, &archive_parts);
             let open = archive::disk_in_use(name);
             let write_protected = archive::hw_read_only(name);
             let role = match (class, backup) {
@@ -735,6 +752,46 @@ mod tests {
         );
         assert_eq!(lock_reason(Class::External, No, false, true), Some("open"));
         assert_eq!(lock_reason(Class::External, No, false, false), None);
+    }
+
+    /// Owner report 0.2.92: the pool's photos disk (an erased, encrypted
+    /// disk, also with the stick) is the archive's disk like Live's folder
+    /// archive's disk.
+    #[test]
+    fn a_pool_member_is_the_archive_disk() {
+        let part = |uuid: &str| Part {
+            external: true,
+            name: "sdb1".into(),
+            disk: "sdb".into(),
+            partuuid: uuid.into(),
+            type_uuid: String::new(),
+            fs_type: "crypto_LUKS".into(),
+            fs_uuid: String::new(),
+            label: String::new(),
+            part_label: "alp-data".into(),
+            size_bytes: 1 << 40,
+            read_only: false,
+        };
+        let (a, b, empty) = (part("AAAA-1"), part("bbbb-2"), part(""));
+        let members = vec!["aaaa-1".to_string(), "cccc-3".to_string()];
+        assert!(holds_archive(&[&b, &a], &members), "any member, any case");
+        assert!(!holds_archive(&[&b], &members));
+        assert!(
+            !holds_archive(&[&empty], &[String::new()]),
+            "no id, no match"
+        );
+        assert!(!holds_archive(&[&a], &[]), "no archive");
+        // So it says what the archive's disk says, not "files are open".
+        let on = ArchiveOn::of(holds_archive(&[&a], &members), true, true, true);
+        assert_eq!(
+            lock_reason(Class::External, on, false, true),
+            Some("backup")
+        );
+        let on = ArchiveOn::of(holds_archive(&[&a], &members), false, false, true);
+        assert_eq!(
+            lock_reason(Class::External, on, false, false),
+            Some("archive_locked")
+        );
     }
 
     /// Owner report 0.2.89: after a restart the archive's disk said only
