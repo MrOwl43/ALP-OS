@@ -6,6 +6,7 @@
 pub mod about;
 pub mod api;
 pub mod backup_status;
+pub mod bootpage;
 pub mod diskadvice;
 pub mod displaymodes;
 pub mod firstscreen;
