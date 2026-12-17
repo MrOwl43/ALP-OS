@@ -23,3 +23,11 @@ project keys, or a PIN) needs a boot chain we do not have yet.
 
 A server that restarts unattended stays locked until someone types the password. The unlock screen already exists. The
 "TPM" VM test case is removed. If a signed boot chain exists later, a new ADR may bring back an opt-in auto-unlock.
+
+## Addendum 2026-12-17 (owner report 0.2.92)
+
+The password typed at start must also reach the index: the native screen's lock screen sends it to
+`console/signin`, which only checked it, so the archive stayed locked after every restart. `console/signin` now opens a
+locked index as `unlock` does (one opening at a time; never while "Encrypt later" runs; wrong passwords share one
+back-off with `unlock`). When the index fails to open for another reason than the password, the console still opens
+after a password check, so Settings stay reachable and the archive stays locked.

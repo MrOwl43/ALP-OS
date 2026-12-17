@@ -104,6 +104,9 @@ show='-/bin/bash -c "btrfs filesystem df /run/alp/pool | sed s/^/DF=/"
 # every restart, because sign-in only checked the password).
 unlock='-/bin/bash -c "for i in $(seq 90); do [ -S /run/alp/api/console.sock ] && break; sleep 2; done; sleep 5"'"
 $(QA_HTTP_TIMEOUT=120 post UNLOCK /api/v1/live/console/signin "{\"password\":\"$pw\"}")"
+# The web console still opens it with live/unlock (ui/live/api.js): part 3.
+unlock_web='-/bin/bash -c "for i in $(seq 90); do [ -S /run/alp/api/console.sock ] && break; sleep 2; done; sleep 5"'"
+$(QA_HTTP_TIMEOUT=120 post UNLOCK /api/v1/live/unlock "{\"password\":\"$pw\"}")"
 
 # Part 2: first start of the installed disk: the password is asked (a TPM
 # is present but not used) and opens the index.
@@ -132,8 +135,9 @@ sum=$(sed -n 's/^SUM=\([0-9a-f]\{64\}\).*/\1/p' <<<"$out" | head -1)
 if [[ -n $sum ]]; then echo "ok:   test file written"; else echo "FAIL: test file written" >&2; fail=1; fi
 (( fail == 0 )) || { echo "FAIL: T-INST-02" >&2; exit 1; }
 
-# Part 3: restart; the password opens the index, the pool follows.
-probe3="$unlock
+# Part 3: restart; the password opens the index (sent to live/unlock, as
+# the web console does), the pool follows.
+probe3="$unlock_web
 $wait_open
 $diag
 $show

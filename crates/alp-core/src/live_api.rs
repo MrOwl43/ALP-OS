@@ -494,6 +494,7 @@ fn status_for(key: &str) -> u16 {
         "console.locked" => 401,
         "recovery.failed" => 500,
         "password.wait" | "chain.wait" => 429,
+        "index.busy" => 409,
         "recovery.not_ready" | "recovery.old_archive" | "recovery.not_encrypted" => 409,
         "recovery.exists" | "recovery.no_pending" => 409,
         "recovery.expired" | "recovery.commit_gone" => 410,
@@ -1310,9 +1311,38 @@ impl Live {
     ///   keeps its format confirmation (owner report 0.2.92: formatting
     ///   went back to the name page after the slide, every time, because
     ///   the password question in between cleared the confirmation).
+    /// - Never while "Encrypt later" runs (the index is unmounted while it
+    ///   is re-encrypted): then only the password is checked, as before.
+    /// - When the index does not open for another reason than the password
+    ///   (a damaged index, ...), the console still opens with a password
+    ///   check, so Settings, the report and Delete everything stay
+    ///   reachable; the archive stays locked (review 2026-12-17).
     fn signin(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
-        if signin_unlocks(self.require_index, index::lock_state()) {
-            return self.unlock(req);
+        let unlocks = signin_unlocks(self.require_index, index::lock_state(), index::encrypting());
+        let unlock = || self.unlock(req);
+        self.signin_then(
+            req,
+            unlocks.then_some(&unlock as &dyn Fn() -> Result<Response, Fail>),
+        )
+    }
+
+    /// [`Self::signin`] with the index opening `unlock` (None: only the
+    /// password check); separate so the fallback is tested without a stick.
+    fn signin_then(
+        &self,
+        req: &Request,
+        unlock: Option<&dyn Fn() -> Result<Response, Fail>>,
+    ) -> Result<Response, Fail> {
+        if let Some(unlock) = unlock {
+            match unlock() {
+                Ok(r) => return Ok(r),
+                Err(e) if !signin_falls_back(e.key) => return Err(e),
+                // Only the key and alpd's own words; never the password.
+                Err(e) => eprintln!(
+                    "alpd: sign-in: the index did not open ({}); the console opens without it",
+                    e.key
+                ),
+            }
         }
         let pw = password_field(req)?;
         let again = self.same_session(req);
@@ -2219,6 +2249,20 @@ impl Live {
         self.password_wait()?;
         if index::is_open() {
             // The chip opened it already: only sign in.
+            self.check_password(&pw)?;
+            return Ok(self.sign_in(Response::json(200, &json!({}))));
+        }
+        // One opening at a time (two sign-ins at once, or the lock screen and
+        // the web console): the second is told to wait, never runs cryptsetup
+        // beside the first. Finishing a cut-off encryption can take long.
+        let Ok(_one) = UNLOCKING.try_lock() else {
+            return Err(Fail::new(
+                "index.busy",
+                "ALP-OS is opening your archive already. Please wait a moment and try again.",
+            ));
+        };
+        if index::is_open() {
+            // Opened by the call that held the lock: only sign in.
             self.check_password(&pw)?;
             return Ok(self.sign_in(Response::json(200, &json!({}))));
         }
@@ -5314,9 +5358,24 @@ fn not_open() -> Fail {
 /// Does `console/signin` open the index (as `unlock`)? Only while a password
 /// was chosen and the index is not open yet ("locked"): the first password
 /// after a restart. Never without a real index (unit tests, development).
-fn signin_unlocks(require_index: bool, lock_state: &str) -> bool {
-    require_index && lock_state == "locked"
+fn signin_unlocks(require_index: bool, lock_state: &str, encrypting: bool) -> bool {
+    require_index && lock_state == "locked" && !encrypting
 }
+
+/// After the index did not open on sign-in (`key`): sign in with a plain
+/// password check after all? Not for a wrong password, a wait after wrong
+/// ones, an encryption that runs or an opening that runs already: those
+/// answers go to the person as they are. Any other failure (a damaged
+/// index, a mount that failed) must not keep the owner out of the console.
+fn signin_falls_back(key: &str) -> bool {
+    !matches!(
+        key,
+        "password.wrong" | "password.wait" | "encrypt.running" | "index.busy"
+    )
+}
+
+/// Held while `unlock` opens the index (one cryptsetup open at a time).
+static UNLOCKING: Mutex<()> = Mutex::new(());
 
 fn password_field(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
     let b = body(req)?;
@@ -6038,11 +6097,93 @@ mod tests {
     /// opens on sign-in.
     #[test]
     fn signing_in_opens_a_locked_index() {
-        assert!(signin_unlocks(true, "locked"));
+        assert!(signin_unlocks(true, "locked", false));
         for state in ["open", "setup"] {
-            assert!(!signin_unlocks(true, state), "{state}");
+            assert!(!signin_unlocks(true, state, false), "{state}");
         }
-        assert!(!signin_unlocks(false, "locked"), "no real index");
+        assert!(!signin_unlocks(false, "locked", false), "no real index");
+        // "Encrypt later" unmounts the index while it runs: only a check.
+        assert!(!signin_unlocks(true, "locked", true), "encrypting");
+    }
+
+    fn signin_req(pw: &str) -> Request {
+        Request {
+            method: "POST".into(),
+            path: format!("{PREFIX}console/signin"),
+            body: format!(r#"{{"password": "{pw}"}}"#).into_bytes(),
+            ..Request::default()
+        }
+    }
+
+    /// Review 2026-12-17: an index that does not open for another reason
+    /// than the password (damaged, mount failed) must not lock the owner
+    /// out of the console; the password answers stay as they are.
+    #[test]
+    fn sign_in_opens_the_console_when_the_index_cannot_open() {
+        let l = live("signin-fallback");
+        let broken = || -> Result<Response, Fail> {
+            Err(Fail::new("index.failed", "The index could not be opened."))
+        };
+        let r = l
+            .signin_then(&signin_req("right password"), Some(&broken))
+            .expect("the console opens");
+        assert_eq!(r.status, 200);
+        assert!(r.headers.iter().any(|(k, _)| *k == "Set-Cookie"));
+        // The password is still checked on the way.
+        let e = l
+            .signin_then(&signin_req("wrong"), Some(&broken))
+            .unwrap_err();
+        assert_eq!(e.key, "password.wrong");
+        // Its own answers pass through, without a second check.
+        for key in [
+            "password.wrong",
+            "password.wait",
+            "encrypt.running",
+            "index.busy",
+        ] {
+            let own = || -> Result<Response, Fail> { Err(Fail::new(key, "x")) };
+            let e = l
+                .signin_then(&signin_req("right password"), Some(&own))
+                .unwrap_err();
+            assert_eq!(e.key, key);
+        }
+        assert!(signin_falls_back("index.failed") && signin_falls_back("index.missing"));
+    }
+
+    /// Review 2026-12-17: wrong passwords on sign-in and on unlock share one
+    /// back-off, so the new way into the index cannot be used to guess.
+    #[test]
+    fn wrong_sign_ins_and_unlocks_share_one_wait() {
+        let l = live("signin-tries");
+        for _ in 0..5 {
+            assert_eq!(
+                key(&call(
+                    &l,
+                    "POST",
+                    "console/signin",
+                    r#"{"password": "wrong"}"#
+                )),
+                (403, Some("password.wrong"))
+            );
+        }
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "unlock",
+                r#"{"password": "right password"}"#
+            )),
+            (429, Some("password.wait"))
+        );
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "console/signin",
+                r#"{"password": "right password"}"#
+            )),
+            (429, Some("password.wait"))
+        );
     }
 
     /// First start, password typed but not sent yet (0.2.87 order): the
