@@ -998,6 +998,30 @@ mod tests {
         assert_eq!(code(plan(&home(), &keep(&["sdc"]))), CODE_REFUSED);
     }
 
+    /// The first setup's "Keep a second copy on another disk" (screen,
+    /// owner 0.2.93): kept on the stick with two data disks, both are
+    /// erased and become a mirror (RAID1 data and metadata).
+    #[test]
+    fn keep_running_with_two_data_disks_is_a_mirror() {
+        let p = plan(&home(), &keep(&["sdd", "sde"])).unwrap();
+        assert_eq!(
+            p.steps.last(),
+            Some(&Step::WriteSeed {
+                state_disk: "sdc".into(),
+                members: vec!["sdd".into(), "sde".into()],
+                data_profile: RaidProfile::Raid1,
+                metadata_profile: RaidProfile::Raid1,
+                reopen: false,
+                choose: false,
+            })
+        );
+        let erased: Vec<_> = p.erases.iter().map(|e| e.disk.as_str()).collect();
+        assert_eq!(erased, ["sdd", "sde"], "the stick is never erased");
+        assert_eq!(pool(&p).protection, Protection::DiskFailure);
+        // The same disk twice is not a mirror.
+        assert_eq!(code(plan(&home(), &keep(&["sdd", "sdd"]))), CODE_REFUSED);
+    }
+
     #[test]
     fn keep_running_refuses_without_a_known_stick_or_its_state() {
         // Start stick not found: no keep-running path, and no USB disk.

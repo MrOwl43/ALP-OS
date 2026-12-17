@@ -21,6 +21,11 @@
 #    is refused and opens nothing; the right one, sent there as the
 #    screen's lock screen does, opens the index and the pool, and the
 #    photos disk is listed as the archive's disk.
+# C. Keep on the stick with the second copy (setup's "Keep a second copy on
+#    another disk", owner 0.2.93): the same calls as B with two data disks,
+#    as the screen sends them. Passes when the plan erases both and plans
+#    a mirror, the disks are prepared, the pool is mounted with RAID1 data
+#    and metadata, and both members are LUKS.
 # The password never shows in the output.
 #
 # Usage: tests/vm/t-screen-03.sh <disk-image>
@@ -187,6 +192,57 @@ expect "B2: the photos disk is the archive's disk, in use" '^S3-B2-LOCKS .*"lock
 expect "B2: the images are in the store after the restart" '^S3-B2-LOAD state=done' "$out"
 if grep -qE '^S3-B2-IMAGE unknown' <<<"$out"; then echo "FAIL: B2: an image is unknown to podman after the restart" >&2; fail=1; fi
 expect "B2: the photo images are known after the restart" '^S3-B2-IMAGE known' "$out"
+if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+(( fail == 0 )) || { echo "FAIL: T-SCREEN-03" >&2; exit 1; }
+
+# Part C: the second copy, two whole disks as an encrypted mirror on the
+# stick (where_page.rs "Keep a second copy", install.rs erase_picked).
+data_c1="$work/data-c1.raw" data_c2="$work/data-c2.raw"
+truncate -s 24G "$data_c1"
+truncate -s 24G "$data_c2"
+read -r -d '' guest_c <<GUEST || true
+$common
+echo "S3C-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
+d1=\$(basename "\$(readlink -f /dev/disk/by-id/virtio-ALPDATA05)")
+d2=\$(basename "\$(readlink -f /dev/disk/by-id/virtio-ALPDATA06)")
+choice="\"system\":null,\"keep_running\":true,\"data\":[\"\$d1\",\"\$d2\"]"
+plan=\$(c -X POST "\$A/install/plan" -d "{\$choice}")
+n=\$(grep -o '"name":"[a-z0-9]*"' <<<"\$plan" | sort -u | grep -cE "\"(\$d1|\$d2)\"")
+echo "S3C-ERASES \$n"
+echo "S3C-PROFILE \$(grep -o '"data_profile":"[a-z0-9]*"' <<<"\$plan" | head -1)"
+tok=\$(grep -o '"confirm_token":"[0-9a-f]*"' <<<"\$plan" | cut -d'"' -f4)
+echo "S3C-START \$(c -X POST "\$A/install/start" -d "{\$choice,\"confirm_erase\":[\"\$d1\",\"\$d2\"],\"confirm_token\":\"\$tok\"}" | head -c 200)"
+j=
+for _ in \$(seq 150); do
+    j=\$(st | grep -o '"install":{"available":[a-z]*,"job":{[^}]*}' | head -1)
+    grep -q '"running":false' <<<"\$j" && break
+    sleep 2
+done
+echo "S3C-JOB \$(grep -o '"result":"[^"]*"' <<<"\$j")"
+echo "S3C-POOL-START \$(c -X POST "\$A/archive/create-pool" -d '{}' | head -c 200)"
+wait_files
+btrfs filesystem df /var/lib/alp-pool/files | sed 's/^/S3C-DF=/'
+l=0
+for m in \$(blkid -t PARTLABEL=alp-data -o device); do cryptsetup isLuks "\$m" && l=\$((l + 1)); done
+echo "S3C-LUKS \$l"
+journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S3C-LOG /'
+GUEST
+args="-drive if=none,id=c1,format=raw,file=$data_c1 -device virtio-blk-pci,drive=c1,serial=ALPDATA05"
+args+=" -drive if=none,id=c2,format=raw,file=$data_c2 -device virtio-blk-pci,drive=c2,serial=ALPDATA06"
+status=0
+out=$(ALP_OVERLAY="$work/stick-c.qcow2" ALP_DISK_SERIAL=ALPSTICK02 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest_c") | base64 -d | bash\"" \
+    "$here/run-vm.sh" "$image" 1200) || status=$?
+grep -E '^S3C-' <<<"$out" | tr -d '\r' || true
+(( status == 0 )) || { echo "FAIL: T-SCREEN-03 (part C VM run failed)" >&2; exit 1; }
+expect "C: an encrypting password is set on the stick" '^S3C-PW 200' "$out"
+expect "C: the plan erases both disks" '^S3C-ERASES 2' "$out"
+expect "C: the plan makes a mirror" '^S3C-PROFILE "data_profile":"raid1"' "$out"
+expect "C: both disks are prepared for the pool" '^S3C-JOB "result":"ok"' "$out"
+expect "C: the pool is mounted" '^S3-FILES yes' "$out"
+expect "C: data is RAID1 (a copy on each disk)" '^S3C-DF=Data, RAID1' "$out"
+expect "C: metadata is RAID1" '^S3C-DF=Metadata, RAID1' "$out"
+expect "C: both members are encrypted (LUKS)" '^S3C-LUKS 2' "$out"
 
 if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
 (( fail == 0 )) || { echo "FAIL: T-SCREEN-03" >&2; exit 1; }
