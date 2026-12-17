@@ -20,7 +20,8 @@
 #     changed partition list (409), a bad mode (400), no confirmation and a
 #     used confirmation (409 format.confirm_stale, review R4);
 #   estimate for B: secure.seconds >= 60, both texts, a confirmation;
-#   quick format B as ext4 (label QUICK): job done, ext4 labelled QUICK, the result
+#   quick format B as ext4 (label QUICK), with the password asked again
+#     (console/signin) between estimate and format as the screen does: job done, ext4 labelled QUICK, the result
 #     names the method, B read-only again, the archive still open and its
 #     partition still writable;
 #   secure format B: job done, "overwritten with zeros" in the result, B
@@ -185,8 +186,13 @@ r=\$(code -X POST \$A/disks/format/estimate -d "{\"disk_id\":\"\$(did \$db)\",\"
 [ "\$r" = 200 ] && grep -qE '"confirm": *"[0-9a-f]{32}"' /run/fmt-body && ok "estimate answered with a confirmation" || bad "estimate: \$r \$(cat /run/fmt-body)"
 echo "ESTIMATE \$(tr -d '\n' </run/fmt-body)"
 
-# Quick format, as ext4.
-r=\$(code -X POST \$A/disks/format -d "\$(body \$db quick $pw QUICK \$(confirm \$db) ext4)")
+# Quick format, as ext4, in the screen's order: the estimate gives the
+# confirmation, the password is asked (console/signin), then the format
+# (owner report 0.2.92: that sign-in cleared the confirmation, so the
+# format answered confirm_stale and the screen went round in a loop).
+t=\$(confirm \$db)
+[ "\$(code -X POST \$A/console/signin -d '{"password":"$pw"}')" = 200 ] && ok "password asked again before the format" || bad "sign-in before the format: \$(cat /run/fmt-body)"
+r=\$(code -X POST \$A/disks/format -d "\$(body \$db quick $pw QUICK \$t ext4)")
 [ "\$r" = 202 ] && ok "quick format started (202)" || bad "quick format: \$r \$(cat /run/fmt-body)"
 waitjob never 90
 snap QUICK
