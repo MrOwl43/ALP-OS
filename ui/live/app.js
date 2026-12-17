@@ -1223,7 +1223,9 @@
           await alp.pairApprove(r.id); closeModal(); await refresh(); if (current) current.update(S);
           // The phone's own password for the app (never the ALP-OS Password), shown once alpd has it.
           const v = await alp.pair().catch(() => null);
-          if (v && v.password && v.uses_main_password !== true) sheet(h("h2", { style: "margin-top:0" }, t("pair.pw.title")), h("p", { class: "fine" }, t("pair.pw.sub")),
+          if (!(v && v.password && v.uses_main_password !== true)) sheet(h("h2", { style: "margin-top:0" }, t("pair.pw.wait.title")), h("p", { class: "fine" }, t("pair.pw.wait.sub", { why: (v && v.immich && v.immich.reason) || "" })),
+            h("div", { class: "row" }, h("button", { class: "primary", type: "button", onclick: closeModal }, t("common.done"))));
+          else sheet(h("h2", { style: "margin-top:0" }, t("pair.pw.title")), h("p", { class: "fine" }, t("pair.pw.sub")),
             h("div", { class: "pcode", dir: "ltr" }, v.password), h("div", { class: "row" }, h("button", { class: "primary", type: "button", onclick: closeModal }, t("common.done"))));
         }
         catch (e) { err.replaceChildren(banner("bad", e)); }

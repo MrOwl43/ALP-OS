@@ -97,6 +97,12 @@ pub struct PairUi {
     /// The last answer was an approval (then the phone password shows).
     approved_last: Cell<bool>,
     pw_code: gtk4::Label,
+    /// On the "Phone connected" page: the password box, and the line that
+    /// replaces it when the photo service cannot give a password yet.
+    pw_box: gtk4::Box,
+    pw_wait: gtk4::Label,
+    pw_title: gtk4::Label,
+    pw_sub: gtk4::Label,
 }
 
 fn label(text: &str, classes: &[&str]) -> gtk4::Label {
@@ -224,11 +230,16 @@ impl PairUi {
             &["suggested-action", "pill"],
         );
         pw_done.set_halign(gtk4::Align::Center);
+        let pw_title = label(&t("pair.pw.title"), &["title-1"]);
+        let pw_sub = label(&t("pair.pw.sub"), &["lead"]);
+        let pw_wait = label("", &["lead"]);
+        pw_wait.set_visible(false);
         let pp = style::scroll(&style::panel(
             &[
                 style::hero("object-select-symbolic", Tone::Ok).upcast_ref(),
-                label(&t("pair.pw.title"), &["title-1"]).upcast_ref(),
-                label(&t("pair.pw.sub"), &["lead"]).upcast_ref(),
+                pw_title.upcast_ref(),
+                pw_sub.upcast_ref(),
+                pw_wait.upcast_ref(),
                 pw_box.upcast_ref(),
                 pw_done.upcast_ref(),
             ],
@@ -260,6 +271,10 @@ impl PairUi {
             answered: RefCell::new(Vec::new()),
             approved_last: Cell::new(false),
             pw_code,
+            pw_box,
+            pw_wait,
+            pw_title,
+            pw_sub,
         });
         *me.borrow_mut() = Rc::downgrade(&ui);
         {
@@ -393,17 +408,41 @@ impl PairUi {
                 }
             }
             PairMsg::PhonePassword(r) => {
-                // Shown only when alpd has the phone's own password; with
-                // none yet, the app's own screen says what to do.
-                if let Some(pw) = r.ok().as_ref().and_then(|v| {
+                // The password shows only when alpd has the phone's own
+                // password. Without it the page says why (the photo service
+                // is down or still starting), never a silent return to the
+                // phone step (owner's 0.2.92 test: a pairing "loop").
+                let v = r.as_ref().ok();
+                let pw = v.and_then(|v| {
                     v["password"]
                         .as_str()
                         .filter(|_| v["uses_main_password"] != json!(true))
                         .map(str::to_string)
-                }) {
+                });
+                let t = &self.texts;
+                if let Some(pw) = pw {
                     self.pw_code.set_label(&pw);
-                    self.stack.set_visible_child_name("pair-password");
+                    self.pw_title.set_label(&t.t("pair.pw.title"));
+                    self.pw_sub.set_visible(true);
+                    self.pw_wait.set_visible(false);
+                    self.pw_box.set_visible(true);
+                } else {
+                    let why = match &r {
+                        Ok(v) => v["immich"]["reason"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                        Err(e) => self.err(e.clone()),
+                    };
+                    self.pw_code.set_label("");
+                    self.pw_title.set_label(&t.t("pair.pw.wait.title"));
+                    self.pw_wait
+                        .set_label(&t.fill("pair.pw.wait.sub", &[("why", &why)]));
+                    self.pw_sub.set_visible(false);
+                    self.pw_wait.set_visible(true);
+                    self.pw_box.set_visible(false);
                 }
+                self.stack.set_visible_child_name("pair-password");
             }
             PairMsg::Answered(Err(e)) => {
                 self.approve_note.set_label(&self.err(e));

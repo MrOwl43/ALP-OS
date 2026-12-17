@@ -172,6 +172,31 @@ struct ImmichCache {
     starting_since: Option<Instant>,
     /// Last time alpd started a stopped `alp-immich.service` itself.
     kicked: Option<Instant>,
+    /// The unpack's last progress (part, bytes done) and when it changed.
+    load_moved: Option<((u64, u64), Instant)>,
+}
+
+/// A busy unpack with no new finished layer for this long is stuck (one
+/// big layer on a slow stick can take many minutes, so longer than the
+/// 10 minutes of a start that shows nothing).
+const LOAD_STALL_SECS: u64 = 1800;
+
+/// Has the unpack's progress changed since `prev`? Updates `prev`; the
+/// time since the last change (zero at a change). An unpack that shows no
+/// progress for [`LOAD_STALL_SECS`] is stuck, not busy (owner's 0.2.92
+/// test: "loaded for over an hour").
+fn load_idle_for(
+    prev: &mut Option<((u64, u64), Instant)>,
+    key: (u64, u64),
+    now: Instant,
+) -> Duration {
+    match prev {
+        Some((k, t)) if *k == key => now.duration_since(*t),
+        _ => {
+            *prev = Some((key, now));
+            Duration::ZERO
+        }
+    }
 }
 
 /// Whether the family account still has to get its phone password (the
@@ -617,6 +642,13 @@ const ARCHIVE_UNIT: &str = "alp-live-archive.service";
 
 fn systemctl(args: &[&str]) {
     let _ = Command::new("systemctl").args(args).status();
+}
+
+fn systemctl_ok(args: &[&str]) -> bool {
+    Command::new("systemctl")
+        .args(args)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// The index is open: unpack the photo service's images now, while setup
@@ -2344,7 +2376,16 @@ impl Live {
             "clock/base" if post => self.clock_base(req),
             // UX strategy 0.2.89: the way out of a gallery that did not start.
             "gallery/restart" if post => {
-                systemctl(&["restart", "--no-block", immich::UNIT]);
+                // A loader that failed or never finished is restarted with
+                // the unpack unit (it brings the photo service along,
+                // PartOf=); otherwise only the photo service. Failed marks
+                // are cleared first so nothing stays "failed".
+                let loader_done = immich::load_now().is_some_and(|l| l.state == "done");
+                systemctl(&["reset-failed", immich::UNIT, immich::IMAGES_UNIT]);
+                let unit = if loader_done { immich::UNIT } else { immich::IMAGES_UNIT };
+                if !systemctl_ok(&["restart", "--no-block", unit]) {
+                    eprintln!("alpd: gallery restart: systemctl restart {unit} was refused");
+                }
                 {
                     let mut c = lock(&self.immich);
                     c.starting_since = None;
@@ -2436,7 +2477,14 @@ impl Live {
             }),
             "pair/v1/status" if post => body(req).map(|b| {
                 let id = b["id"].as_str().unwrap_or("");
-                Response::json(200, &lock(&self.pairing).status(id))
+                let mut v = lock(&self.pairing).status(id);
+                // Pairing does not need the photo service, signing in does:
+                // say how it is, so the app can wait instead of looping on 503.
+                if v["state"] == "approved" {
+                    let st = lock(&self.immich).state["state"].clone();
+                    v["photo_service"] = if st.is_null() { json!("unknown") } else { st };
+                }
+                Response::json(200, &v)
             }),
             "pair/open" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
                 // No QR before the archive is open: the photo service and
@@ -3270,8 +3318,15 @@ impl Live {
             // clock (and the restart kick) begin when it ended. Restarting
             // the gallery in the middle threw the unpack away (ADR 0015
             // addendum 2026-12-14).
-            if immich::load_now().is_some_and(|l| immich::load_busy(&l)) {
-                c.starting_since = Some(Instant::now());
+            match immich::load_now().filter(immich::load_busy) {
+                Some(l) => {
+                    let idle =
+                        load_idle_for(&mut c.load_moved, (l.part, l.bytes_done), Instant::now());
+                    if idle.as_secs() < LOAD_STALL_SECS {
+                        c.starting_since = Some(Instant::now());
+                    }
+                }
+                None => c.load_moved = None,
             }
             let since = *c.starting_since.get_or_insert_with(Instant::now);
             // Nobody started it (e.g. alpd restarted): start it, at
@@ -3338,6 +3393,8 @@ impl Live {
                     || "Preparing the gallery for the family. This takes a moment.".to_string(),
                     |e| format!("Preparing the gallery for the family. Trying again: {e}"),
                 ))
+            } else if st == immich::State::Off && index::is_open() {
+                Some("The photo service is waiting for the archive disk to open. If the disk is locked or not plugged in, unlock or connect it.".to_string())
             } else {
                 secs.map(immich::detail)
             },
@@ -5783,6 +5840,24 @@ fn clock_json() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unpack_without_progress_goes_idle() {
+        let t0 = std::time::Instant::now();
+        let mut prev = None;
+        use std::time::Duration;
+        assert_eq!(super::load_idle_for(&mut prev, (1, 10), t0), Duration::ZERO);
+        let later = t0 + Duration::from_secs(900);
+        assert_eq!(
+            super::load_idle_for(&mut prev, (1, 10), later),
+            Duration::from_secs(900)
+        );
+        // Progress resets the clock.
+        assert_eq!(
+            super::load_idle_for(&mut prev, (1, 20), later),
+            Duration::ZERO
+        );
+    }
+
     use super::*;
 
     fn live(name: &str) -> Arc<Live> {

@@ -17,6 +17,14 @@
 set -eu
 dir=/usr/lib/alp/immich-images
 status=/run/alp/immich/load-status
+# Podman stages every blob of a `dir:` image in $TMPDIR (default /var/tmp)
+# before it writes the layers. On Live /var is RAM (systemd.volatile=state):
+# about 1 to 2.5 GB of staging next to the kiosk and the pod made a laptop
+# with little memory swap-less thrash for an hour (owner's 0.2.92 test).
+# Stage next to the store instead: the home is the encrypted index (Live) or
+# the pool (installed), both real disks. Removed again at the end.
+tmp=${HOME:-/var/lib/immich}/tmp
+mkdir -p "$tmp" && chmod 700 "$tmp" && export TMPDIR="$tmp"
 work=$(mktemp -d)
 say() { { [ -w "$status" ] && printf '%s\n' "$@" >"$status"; } 2>/dev/null || true; }
 trap 'say state=failed; rm -rf "$work"' EXIT

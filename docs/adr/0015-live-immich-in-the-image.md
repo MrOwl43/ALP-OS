@@ -237,3 +237,17 @@ the same time, and its fixed temporary names broke one run
 really runs during the 2 GB test boots and ran out of memory next to the
 password checks (argon2); the test now uses the product's minimum memory
 (4 GB, `profiles/generic-x86_64.toml`).
+
+### Correction 2026-12-17: owner's 0.2.92 laptop test (photo service never started, phone 503)
+
+Probable cause (from code; no logs were sent, NOT verified on hardware): on Live `/var` is RAM, and podman stages
+every blob of a `dir:` image in `$TMPDIR` (default `/var/tmp`) before writing layers, so the 1-2.5 GB unpack ran in RAM
+next to the kiosk and the pod. `alp-immich-load` now stages in the store's own folder (`$HOME/tmp`: index on Live, pool
+when installed). Also: an unpack that shows no new finished layer for 30 minutes no longer holds the 10-minute clock
+(so "Restart gallery" appears), and "Restart gallery" now clears failed marks and restarts the unpack unit when the
+loader did not finish (it brings the photo service along), else the photo service only. The restart's result is
+written to the journal. With the archive closed the gallery state says it waits for the archive disk.
+Pairing: the device certificate never needed the photo service; the setup and web console now say plainly, after the
+slide, that the phone is paired but photos are not ready (with the reason) instead of returning silently. The
+approved `pair/v1/status` answer carries `photo_service` (ready/starting/off/failed/unknown) so the app can wait
+instead of looping on 503 (additive; the app change belongs to Alparchive-mobile).
