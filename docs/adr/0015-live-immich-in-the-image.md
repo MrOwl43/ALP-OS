@@ -238,16 +238,33 @@ really runs during the 2 GB test boots and ran out of memory next to the
 password checks (argon2); the test now uses the product's minimum memory
 (4 GB, `profiles/generic-x86_64.toml`).
 
-### Correction 2026-12-17: owner's 0.2.92 laptop test (photo service never started, phone 503)
+### Correction 2026-12-17: owner's 0.2.92 laptop test (logs from the owner's report drive)
 
-Probable cause (from code; no logs were sent, NOT verified on hardware): on Live `/var` is RAM, and podman stages
-every blob of a `dir:` image in `$TMPDIR` (default `/var/tmp`) before writing layers, so the 1-2.5 GB unpack ran in RAM
-next to the kiosk and the pod. `alp-immich-load` now stages in the store's own folder (`$HOME/tmp`: index on Live, pool
-when installed). Also: an unpack that shows no new finished layer for 30 minutes no longer holds the 10-minute clock
-(so "Restart gallery" appears), and "Restart gallery" now clears failed marks and restarts the unpack unit when the
-loader did not finish (it brings the photo service along), else the photo service only. The restart's result is
-written to the journal. With the archive closed the gallery state says it waits for the archive disk.
-Pairing: the device certificate never needed the photo service; the setup and web console now say plainly, after the
-slide, that the phone is paired but photos are not ready (with the reason) instead of returning silently. The
-approved `pair/v1/status` answer carries `photo_service` (ready/starting/off/failed/unknown) so the app can wait
-instead of looping on 503 (additive; the app change belongs to Alparchive-mobile).
+Evidence (laptop with 16 GB RAM, so memory was not the cause):
+1. First boot (`boot-log-2.txt`): the unpack took 343 s (server) + 163 s (Postgres) + 24 s (valkey), about 9 minutes
+   on the stick, then `immich-pod/postgres/valkey/server skipped, unmet condition check
+   ConditionPathIsMountPoint=/run/alp/immich/originals`: the archive was not open in that boot.
+2. Second boot (`boot-log-previous.txt`): the archive opened at 14:52; Postgres and valkey then restarted every 5 s
+   (counter above 100) with "image not known", exit 125.
+3. 15:03:54 "Restart gallery" made `alp-immich.service` fail in `alpctl live immich prepare`: "the place for the photo
+   service's data is not open yet" although the archive was open.
+Causes and fixes (the exact reason the images were missing in boot 2 is NOT proven; the report window hides the
+earlier lines):
+- `store_ready` also demanded the pool bind whenever a pool seed or record file existed, even with the archive open
+  (restart failed within 5 s). With the archive open the place is final now.
+- A start of `alp-immich.service` skipped before the archive opened left "inactive, condition failed"; alpd read that as
+  "failed: the archive was not ready" for ever, also after the archive opened later in the same boot, and never
+  started it. Now, with the archive mounted, such a unit counts as due a start and alpd starts it.
+- The user's `immich-images.service` kept `RemainAfterExit`: once "done" it never checked the store again. Without it
+  every start of a pod unit re-runs the cheap check and loads missing images (self-healing, shown as unpacking).
+- The three containers end as failed after 12 starts in 10 minutes (alpd then says so) instead of restarting every
+  5 s for ever and flooding the report.
+- `alp-immich-load` stages podman's blob copies in the store's folder (`$HOME/tmp`) not in `/var/tmp`, which is RAM on
+  Live. Kept for its own merit (about 1 GB less RAM during the unpack); it is not the cause on 16 GB.
+- Earlier in this round: a busy unpack with no progress for 30 minutes no longer holds the 10-minute clock; "Restart
+  gallery" clears failed marks and restarts the unpack unit when the loader did not finish; the gallery state says it
+  waits for the archive disk when it is closed.
+Pairing: the device certificate never needed the photo service; the setup and web console now say plainly after the
+slide that the phone is paired but photos are not ready (with the reason), and the approved `pair/v1/status` answer
+carries `photo_service` so the app can wait instead of looping on 503 (additive; the app change belongs to
+Alparchive-mobile). The 9-minute unpack on a USB stick is slow but real; it overlaps setup.

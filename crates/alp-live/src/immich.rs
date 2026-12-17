@@ -144,7 +144,10 @@ pub fn state() -> State {
     }
     // A skipped start (its folders were not mounted) never fails: it
     // would look like "starting" for ever (T14).
-    if unit_show().is_some_and(|o| condition_failed(&o)) {
+    // Not once the archive is mounted now: then the unit was started a moment
+    // too early (owner's 0.2.92 test: the archive opened later in the same
+    // boot and nothing started the photo service) and alpd starts it again.
+    if !is_mount_point(ARCHIVE_FILES) && unit_show().is_some_and(|o| condition_failed(&o)) {
         return State::Failed(
             "The photo service could not start because the archive was not ready. Restart the computer."
                 .into(),
@@ -217,9 +220,18 @@ pub fn condition_failed(show: &str) -> bool {
 
 /// `alp-immich.service` is not running and not starting (nobody started
 /// it, e.g. alpd restarted, or it was stopped while the disk was full).
+/// A start that a condition skipped counts too once the archive is open
+/// ([`start_needed`]).
 pub fn unit_inactive() -> bool {
-    unit_show()
-        .is_some_and(|o| show_value(&o, "ActiveState") == Some("inactive") && !condition_failed(&o))
+    let archive = is_mount_point(ARCHIVE_FILES);
+    unit_show().is_some_and(|o| start_needed(&o, archive))
+}
+
+/// `systemctl show` output of the unit: is it down and due a start? Not
+/// when a skipped start still has its reason (the archive is not mounted).
+pub fn start_needed(show: &str, archive_mounted: bool) -> bool {
+    show_value(show, "ActiveState") == Some("inactive")
+        && (archive_mounted || !condition_failed(show))
 }
 
 /// What `alp-immich-load` reports (see `LOAD_STATUS`).
@@ -1257,11 +1269,16 @@ pub fn store_ready() -> bool {
         is_mount_point(crate::index::MNT),
         Path::new(crate::pool::SEED).exists() || Path::new(crate::pool::RECORD).exists(),
         is_mount_point(DATA),
+        is_mount_point(ARCHIVE_FILES),
     )
 }
 
-fn store_ready_with(index_open: bool, installed: bool, data_bound: bool) -> bool {
-    index_open && (!installed || data_bound)
+/// With the archive open the place is final whatever the files say: the
+/// owner's 0.2.92 laptop had a pool record next to a plain archive, so
+/// "Restart gallery" failed with "the place for the photo service's data is
+/// not open yet" although the archive was open.
+fn store_ready_with(index_open: bool, installed: bool, data_bound: bool, archive: bool) -> bool {
+    index_open && (!installed || data_bound || archive)
 }
 
 /// What the image unpack needs, once the store is in its lasting place
@@ -1436,6 +1453,15 @@ mod tests {
     /// The ALP-OS Password never reaches the photo service (audit 0.2.89,
     /// H4): the family account is set with no password argument, and what
     /// phones are given is made by `easy_password`.
+    #[test]
+    fn a_unit_skipped_before_the_archive_opened_is_started_again() {
+        let skipped =
+            "ActiveState=inactive\nConditionResult=no\nConditionTimestampMonotonic=1234\n";
+        assert!(!super::start_needed(skipped, false));
+        assert!(super::start_needed(skipped, true));
+        assert!(!super::start_needed("ActiveState=active\n", true));
+    }
+
     #[test]
     fn the_family_account_takes_no_password_argument() {
         let f: fn() -> Result<(), super::Fail> = super::set_family_password;
@@ -1860,12 +1886,13 @@ mod tests {
     fn store_waits_for_the_pool_on_an_installed_system() {
         use super::store_ready_with;
         // Live: the index alone is the place.
-        assert!(store_ready_with(true, false, false));
+        assert!(store_ready_with(true, false, false, false));
         // Installed: only once the pool's @immich is bound.
-        assert!(!store_ready_with(true, true, false));
-        assert!(store_ready_with(true, true, true));
-        assert!(!store_ready_with(false, false, false));
-        assert!(!store_ready_with(false, true, true));
+        assert!(!store_ready_with(true, true, false, false));
+        assert!(store_ready_with(true, true, true, false));
+        assert!(store_ready_with(true, true, false, true));
+        assert!(!store_ready_with(false, false, false, false));
+        assert!(!store_ready_with(false, true, true, true));
     }
 
     #[test]

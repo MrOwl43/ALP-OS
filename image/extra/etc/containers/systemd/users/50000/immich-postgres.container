@@ -2,6 +2,10 @@
 # Immich's database: upstream's own Postgres 14 with VectorChord (ADR 0015).
 # Data in the encrypted index on the stick; daily dumps go to the archive.
 [Unit]
+# A start that fails again and again ends as "failed" (alpd then says so)
+# instead of restarting every 5 s for ever and filling the log.
+StartLimitIntervalSec=10min
+StartLimitBurst=12
 Description=Immich database (PostgreSQL 14)
 # The pinned images are loaded from the system image first (ADR 0015).
 Requires=immich-images.service

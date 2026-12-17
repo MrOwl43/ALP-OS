@@ -9,7 +9,10 @@ ConditionPathIsMountPoint=/var/lib/immich
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
+# No RemainAfterExit (owner's 0.2.92 test: after a reboot the pod's units
+# failed for ever with "image not known" while this unit still counted as
+# done): every start of a pod unit runs this check again (Requires=), which
+# takes a moment when the images are in the store and loads them when not.
 ExecStart=/usr/lib/alp/alp-immich-load
 # Unpacking about 2.5 GB onto a USB stick can be slow.
 TimeoutStartSec=45min
