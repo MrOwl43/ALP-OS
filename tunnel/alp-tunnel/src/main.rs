@@ -158,7 +158,11 @@ async fn check_relay() -> ! {
     }
     eprintln!(
         "alp-tunnel: the relay did not accept the connection{}",
-        if state.1 { " (it answered with an error)" } else { "" }
+        if state.1 {
+            " (it answered with an error)"
+        } else {
+            ""
+        }
     );
     std::process::exit(1)
 }
