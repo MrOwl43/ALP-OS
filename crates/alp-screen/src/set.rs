@@ -61,9 +61,83 @@ pub struct Remote {
     pub on: bool,
     /// The family's own relay ("" when ALPArchive's).
     pub relay: String,
-    /// `off`, `starting`, `online` or `relay_unreachable`.
+    /// `off`, `starting`, `online`, `relay_unreachable`, `locked` (on, the
+    /// archive is not open yet) or `no_relay`.
     pub status: String,
     pub phones: u64,
+}
+
+/// The wrong relay addresses in a row after which the switch goes back off
+/// (and asks for the password again).
+pub const RELAY_TRIES: u32 = 5;
+
+/// Whether `s` can be a relay address worth asking the home about: https and
+/// a host, plain characters only (alpd and `alp-live-tls` check it again).
+pub fn relay_looks_ok(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    s.len() <= 200
+        && !host.is_empty()
+        && !host.starts_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".:/_-".contains(&b))
+}
+
+/// What the person's relay entry may do next ("Check Relay", then the check
+/// mark turns remote access on): the wrong tries so far and the address that
+/// passed the check. Pure, so it is tested without a screen.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RelayFlow {
+    fails: u32,
+    checked: Option<String>,
+}
+
+/// What a wrong address leads to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Strike {
+    /// Say "relay address invalid, try again."
+    TryAgain,
+    /// [`RELAY_TRIES`] wrong ones: switch off, the password is needed again.
+    SwitchOff,
+}
+
+impl RelayFlow {
+    /// A wrong address (empty, not a relay address, or the check failed).
+    pub fn wrong(&mut self) -> Strike {
+        self.checked = None;
+        self.fails += 1;
+        if self.fails >= RELAY_TRIES {
+            *self = Self::default();
+            Strike::SwitchOff
+        } else {
+            Strike::TryAgain
+        }
+    }
+
+    /// The home found a relay at `relay`.
+    pub fn passed(&mut self, relay: &str) {
+        self.fails = 0;
+        self.checked = Some(relay.trim().to_string());
+    }
+
+    /// The entry changed: an address that is not the checked one is no
+    /// longer confirmed.
+    pub fn edited(&mut self, text: &str) {
+        if self.checked.as_deref() != Some(text.trim()) {
+            self.checked = None;
+        }
+    }
+
+    /// The check mark may be pressed only for the address that passed.
+    pub fn can_turn_on(&self, text: &str) -> bool {
+        !text.trim().is_empty() && self.checked.as_deref() == Some(text.trim())
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1334,6 +1408,67 @@ mod tests {
         w["tunnel"] = json!({"on": false, "status": "off"});
         let r = Phones::from_state(&w).remote.unwrap();
         assert_eq!((r.on, r.relay.as_str(), r.phones), (false, "", 0));
+        // After a restart: on, the kept relay, waiting for the archive.
+        w["tunnel"] = json!({"on": true, "relay": "https://r.example/", "status": "locked"});
+        let r = Phones::from_state(&w).remote.unwrap();
+        assert_eq!(
+            (r.on, r.relay.as_str(), r.status.as_str()),
+            (true, "https://r.example/", "locked")
+        );
+    }
+
+    #[test]
+    fn the_check_mark_works_only_for_the_checked_relay() {
+        let mut f = RelayFlow::default();
+        assert!(!f.can_turn_on(""));
+        assert!(!f.can_turn_on("https://relay.example.org"));
+        f.passed("https://relay.example.org");
+        assert!(f.can_turn_on(" https://relay.example.org "));
+        // Any other text is not confirmed any more.
+        f.edited("https://relay.example.org/x");
+        assert!(!f.can_turn_on("https://relay.example.org"));
+        f.passed("https://relay.example.org");
+        f.edited("https://relay.example.org");
+        assert!(f.can_turn_on("https://relay.example.org"));
+        assert_eq!(f.wrong(), Strike::TryAgain);
+        assert!(!f.can_turn_on("https://relay.example.org"));
+    }
+
+    #[test]
+    fn five_wrong_relays_switch_it_off() {
+        let mut f = RelayFlow::default();
+        for _ in 0..RELAY_TRIES - 1 {
+            assert_eq!(f.wrong(), Strike::TryAgain);
+        }
+        assert_eq!(f.wrong(), Strike::SwitchOff);
+        // Then it starts again at zero.
+        assert_eq!(f.wrong(), Strike::TryAgain);
+        // A relay that passes clears the count.
+        let mut g = RelayFlow::default();
+        for _ in 0..RELAY_TRIES - 1 {
+            g.wrong();
+        }
+        g.passed("https://r.example");
+        for _ in 0..RELAY_TRIES - 1 {
+            assert_eq!(g.wrong(), Strike::TryAgain);
+        }
+    }
+
+    #[test]
+    fn only_https_hosts_are_asked_about() {
+        assert!(relay_looks_ok("https://relay.example.org"));
+        assert!(relay_looks_ok("https://10.0.0.5:3340/"));
+        for bad in [
+            "",
+            "relay.example.org",
+            "http://relay.example.org",
+            "https://",
+            "https://.x",
+            "https://a b",
+            "ftp://x",
+        ] {
+            assert!(!relay_looks_ok(bad), "{bad:?}");
+        }
     }
 
     #[test]

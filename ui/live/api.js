@@ -119,6 +119,7 @@
     pairStrict: (on) => raw("POST", "live/pair/strict", { on }),
     // ADR 0033: { on, relay?, password } (the password to turn it on and for every relay change).
     tunnelSet: (body) => raw("POST", "live/tunnel", body),
+    tunnelCheck: (body) => raw("POST", "live/tunnel/check", body),
     chainCreate: () => raw("POST", "live/chain/create", {}),
     chainJoin: (words) => raw("POST", "live/chain/join", { words }),
     verify: (password) => raw("POST", "live/console/signin", { password }),   // sign-in; also used to ask for the password again

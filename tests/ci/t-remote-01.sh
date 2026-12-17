@@ -187,5 +187,12 @@ wait_for 10 grep -q 'removed' phone-b.key.err && ok "an empty list closes every 
 phone phone-a.key 18504
 wait_for 15 grep -q 'not approved' phone-a.key.err && ok "and lets nobody in" || bad "a phone got in with an empty list"
 
+# "Check Relay" (alpd runs `alp-tunnel --check-relay`): the real relay passes;
+# a web server that is no relay, and a port nobody listens on, do not.
+check() { ALP_TUNNEL_RELAY=$1 ALP_TUNNEL_TEST_PLAIN_RELAY=1 timeout 30 "$bin/alp-tunnel" --check-relay >check.out 2>&1; }
+check http://127.0.0.1:3340 && ok "Check Relay accepts the relay" || bad "Check Relay refused the relay: $(cat check.out)"
+check http://127.0.0.1:2283 && bad "Check Relay accepted a web server that is no relay" || ok "Check Relay refuses a web server that is no relay"
+check http://127.0.0.1:1 && bad "Check Relay accepted a closed port" || ok "Check Relay refuses a closed port"
+
 (( fail == 0 )) || { echo "--- alp-tunnel"; cat tunnel.log; echo "--- nginx"; cat nginx.err 2>/dev/null; echo "FAIL: T-REMOTE-01" >&2; exit 1; }
 echo "PASS: T-REMOTE-01"

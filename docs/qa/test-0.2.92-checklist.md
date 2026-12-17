@@ -20,8 +20,9 @@ your phone with the app from `builds/0.2.91/apk/` (install it over the current a
          If it holds Windows, it is **not** offered. Note which one you saw.
    - [ ] Choose the USB photo disk for this test.
 4. Phone step
-   - [ ] Under **Advanced** (asks your ALP-OS Password): the remote access switch, its explanation and
-         the relay field. Turn remote access **on** here.
+   - [ ] Under **Advanced**: the remote access switch. Turn it on: password, then the relay address,
+         then **Check Relay** (or Enter). Only after the relay answers can you press the check mark.
+         An empty or wrong address says "Relay address invalid, try again."; five wrong ones switch it off.
    - [ ] Pair the phone. Settings > Phones lists it **once**, and only after it is fully connected.
 5. Photo service
    - [ ] Write down the minutes from "setup done" to the gallery opening: ____ min (it was about 20).
@@ -54,6 +55,8 @@ your phone with the app from `builds/0.2.91/apk/` (install it over the current a
          **Keep** and **Undo** appears. Press **Keep**. The phone still backs up.
    - [ ] Change it again and press **nothing**: after 2 minutes it goes back by itself.
 4. Remote access turned on after setup
+   - [ ] Restart the laptop: the switch is still on, the relay address is still there, and the text does
+         not say "Off" (it says it starts when the archive is unlocked, or that it is on).
    - [ ] Turn remote access off, then on again in Settings: it warns **"Phones must be deleted and paired
          again"** before it changes anything.
 5. Start over on the installed computer

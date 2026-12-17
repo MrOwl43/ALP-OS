@@ -69,6 +69,12 @@ pub struct Prefs {
     /// Set only through `POST tunnel` (which starts or stops the service),
     /// never through `POST prefs`; shown in `state.tunnel`.
     pub remote_access: bool,
+    /// The relay address the family set for remote access ("" when none),
+    /// kept here too (not secret) so the screen can show it, and the switch
+    /// can say what it waits for, while the archive's index is still locked
+    /// after a restart. The signed copy in the index stays the one alpd
+    /// starts the tunnel with.
+    pub remote_relay: String,
     /// The home screen's information notices the person closed, from
     /// [`HOME_NOTES`]. A problem's notice can never be hidden.
     pub home_hide: Vec<&'static str>,
@@ -86,9 +92,27 @@ impl Default for Prefs {
             clock_local: false,
             lock_hide: Vec::new(),
             remote_access: false,
+            remote_relay: String::new(),
             home_hide: Vec::new(),
         }
     }
+}
+
+/// The longest relay address kept.
+pub const RELAY_MAX: usize = 200;
+
+/// A relay address alpd keeps: `https://` and a host, from a small set of
+/// characters (the same set `alp-live-tls` re-checks before signing).
+pub fn relay_ok(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    s.len() <= RELAY_MAX
+        && !host.is_empty()
+        && !host.starts_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".:/_-".contains(&b))
 }
 
 /// What the lock screen can leave out: the phones (names and number), the
@@ -212,6 +236,11 @@ impl Prefs {
                 .get("remote_access")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.remote_access),
+            remote_relay: v
+                .get("remote_relay")
+                .and_then(Value::as_str)
+                .filter(|r| relay_ok(r))
+                .map_or(d.remote_relay, str::to_string),
             home_hide: v
                 .get("home_hide")
                 .and_then(|h| names_of(h, &HOME_NOTES))
@@ -242,6 +271,7 @@ impl Prefs {
             None => Value::Null,
         };
         v["remote_access"] = self.remote_access.into();
+        v["remote_relay"] = self.remote_relay.clone().into();
         v
     }
 
@@ -321,6 +351,33 @@ pub fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_switch_and_the_relay_survive_a_restart() {
+        let f = std::env::temp_dir().join(format!("alp-prefs-remote-{}", std::process::id()));
+        let p = Prefs {
+            remote_access: true,
+            remote_relay: "https://relay.example.org/".into(),
+            ..Prefs::default()
+        };
+        p.save_to(&f).unwrap();
+        let q = Prefs::load_from(&f);
+        let _ = fs::remove_file(&f);
+        assert!(q.remote_access);
+        assert_eq!(q.remote_relay, "https://relay.example.org/");
+        // Never shown through `POST prefs`, and a bad address is not kept.
+        assert!(p.json().get("remote_relay").is_none());
+        let bad = Prefs::parse(r#"{"remote_access": true, "remote_relay": "http://x.example/"}"#);
+        assert!(bad.remote_access && bad.remote_relay.is_empty());
+    }
+
+    #[test]
+    fn only_https_relays_with_plain_characters() {
+        assert!(relay_ok("https://relay.example.org:8443"));
+        assert!(!relay_ok("https://"));
+        assert!(!relay_ok("relay.example.org"));
+        assert!(!relay_ok("https://a b"));
+    }
 
     #[test]
     fn only_information_notices_can_be_hidden() {

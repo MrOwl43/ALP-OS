@@ -320,3 +320,20 @@ run the real firewall rules or the unit (static check only in CI).
   rate limits; nginx limits by certificate on the tunnel door.
 - Revisit: relay service and pricing (DECISION 2 of the plan), iOS, an
   in-place tunnel-id upgrade for already paired phones instead of re-pairing.
+
+## Update 2026-12-16 (0.2.92 test): turning it on needs a checked relay
+
+- Flow on the screen and in the web console: switch on > ALP-OS Password >
+  relay address > "Check Relay" (or Enter) > the check mark turns it on, only
+  for the address that passed. Empty or wrong: "Relay address invalid, try
+  again."; five wrong ones switch it back off and the password is asked again.
+- "Check Relay" is `POST live/tunnel/check {relay, password}`: alpd runs
+  `alp-tunnel --check-relay` as the user alp-tunnel. It makes the real iroh relay
+  connection (TLS, websocket upgrade, client handshake, throwaway key, random UDP
+  port) and passes only when the relay accepts it within 10 s: the strictest check
+  the tunnel client can do. No new protocol. `POST tunnel` refuses a new relay
+  that did not pass in the last 15 minutes (`tunnel.not_checked`).
+- The relay address is also kept in `prefs.json` (not secret), and `status` never
+  reads "off" while the switch is on (`locked`, `no_relay`, `relay_unreachable`,
+  `starting`), so after a restart the screen shows the switch, the address and an
+  honest text before the archive is unlocked.
