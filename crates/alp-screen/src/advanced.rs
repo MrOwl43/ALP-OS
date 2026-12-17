@@ -3,7 +3,12 @@
 //! question when the archive has no password), then Disks, Files on other
 //! disks, the Terminal and "Delete everything and start over".
 //!
-//! - Terminal: the password goes to alpd every time; alpd answers a
+//! - Terminal (installed system, feature `user_shell`, ADR 0047): a
+//!   terminal window over the screen as the limited user, only while the
+//!   archive is open; the password goes to alpd every time (termwin.rs).
+//!   The same window carries the maintenance terminal (Ctrl+Alt+Shift+T).
+//! - Terminal (older alpd, feature `terminal`): the password goes to alpd
+//!   every time; alpd answers a
 //!   one-time address on the terminal's own local port. That address is
 //!   the session's only secret: it is held in this function's closure and
 //!   handed to the locked viewer, never kept in a field, a message or a
@@ -21,6 +26,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use alp_screen::set::{self, Account, ArchiveDisk};
+use alp_screen::termwindow::{self, Kind as TermKind};
 use alp_screen::webview::{Ended, Kind};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -34,6 +40,7 @@ use crate::disks::DisksUi;
 use crate::files::FilesUi;
 use crate::setup::text;
 use crate::style::{self, Tone};
+use crate::termwin::TermWin;
 
 /// How long the password for Advanced holds.
 const GATE: Duration = Duration::from_secs(10 * 60);
@@ -76,6 +83,9 @@ pub struct AdvancedUi {
     reset: RefCell<Option<Rc<ResetRun>>>,
     term: RefCell<Option<Rc<Term>>>,
     term_answer: RefCell<String>,
+    /// The terminal windows over the screen (ADR 0047).
+    admin_win: Rc<TermWin>,
+    user_win: Rc<TermWin>,
 }
 
 fn esc(s: &str) -> String {
@@ -223,7 +233,31 @@ impl AdvancedUi {
             reset: RefCell::new(None),
             term: RefCell::new(None),
             term_answer: RefCell::new("none".into()),
+            admin_win: TermWin::new(ctx, TermKind::Admin),
+            user_win: TermWin::new(ctx, TermKind::User),
         });
+        // The maintenance terminal opened: the orange message stays until
+        // the signed-in owner closes it (ADR 0035, ADR 0043).
+        {
+            let c = ctx.clone();
+            me.admin_win.on_started(move || {
+                let t = c.t("adminsh.opened");
+                let id = format!("adminsh:{}", dialogs::now());
+                let mut m = set::Msg::new(&id, set::Lv::Info, &t);
+                m.key = Some("admin_shell.open".into());
+                c.errs.borrow_mut().add(m, dialogs::now());
+                let _ = c.tx.send(crate::Msg::ErrorsChanged);
+            });
+            let m = me.clone();
+            me.user_win.on_started(move || {
+                *m.term_answer.borrow_mut() = "ok".into();
+            });
+            let m = me.clone();
+            me.user_win.on_error(move |e| {
+                *m.term_answer.borrow_mut() = format!("error:{}", e.key);
+                m.user_shell_refused(e);
+            });
+        }
         {
             let m = me.clone();
             disks_btn.connect_clicked(move |_| m.disks.open(None));
@@ -313,7 +347,12 @@ impl AdvancedUi {
             .map(|p| format!(" ({p})"))
             .unwrap_or_default();
         self.files_row.set_visible(set::has(w, "media_files"));
-        self.term_row.set_visible(set::has(w, "terminal"));
+        self.term_row
+            .set_visible(set::has(w, "user_shell") || set::has(w, "terminal"));
+        if set::has(w, "user_shell") {
+            self.term_row
+                .set_subtitle(&esc(&self.ctx.t("set.term.user.d")));
+        }
         // alpd answers the mode only while the archive is open.
         let open = alp_screen::model::setup::phones_can_connect(w);
         self.immich_app.set_sensitive(open);
@@ -328,6 +367,21 @@ impl AdvancedUi {
             self.follow_reset(&r, w);
         }
         self.follow_terminal(w);
+        self.admin_win.follow(w);
+        self.user_win.follow(w);
+    }
+
+    /// Puts the terminal windows over the screen (main.rs, once).
+    pub fn attach_windows(&self, overlay: &gtk4::Overlay) {
+        self.admin_win.attach(overlay);
+        self.user_win.attach(overlay);
+    }
+
+    /// The screen locked: no terminal window stays over the lock screen
+    /// (alpd ends the sessions too).
+    pub fn close_windows(&self) {
+        self.admin_win.close();
+        self.user_win.close();
     }
 
     // -------------------------------------------------------------- drivers
@@ -524,10 +578,16 @@ impl AdvancedUi {
 
     // ------------------------------------------------ maintenance terminal
 
-    /// Ctrl+Alt+Shift+T (ADR 0043): the maintenance terminal, an `admin`
-    /// shell on tty3 with sudo, after the ALP-OS Password. Off (with a word
-    /// why) when this computer has no ALP-OS Password.
+    /// Ctrl+Alt+Shift+T (ADR 0043, ADR 0047): the maintenance terminal, an
+    /// `admin` shell with sudo in a window over the screen, after the
+    /// ALP-OS Password. Pressed again while it is open (or hidden), it
+    /// brings that window to the front. Off (with a word why) when this
+    /// computer has no ALP-OS Password.
     pub fn admin_shell(self: &Rc<Self>) {
+        if self.admin_win.is_open() {
+            self.admin_win.show_front();
+            return;
+        }
         let w = self.state.borrow().clone();
         if !set::has(&w, "admin_shell") {
             return;
@@ -546,11 +606,7 @@ impl AdvancedUi {
         }
         let m = self.clone();
         dialogs::ask_password(ctx, &ctx.stack, "adminsh.pw", move |pw| {
-            let m2 = m.clone();
-            m.ctx.run(
-                move |c| c.post("live/admin-shell/start", &json!({"password": pw.as_str()})),
-                move |r| m2.admin_shell_answer(r),
-            );
+            m.admin_win.open(pw);
         });
     }
 
@@ -560,35 +616,67 @@ impl AdvancedUi {
         self.state.borrow()["admin_shell"]["state"].as_str() == Some("running")
     }
 
-    fn admin_shell_answer(self: &Rc<Self>, r: Result<Value, alp_screen::api::ApiError>) {
-        let ctx = &self.ctx;
-        match r {
-            // alpd switched the computer to tty3. The orange message stays
-            // until the signed-in owner closes it (ADR 0035).
-            Ok(_) => {
-                let t = ctx.t("adminsh.opened");
-                let id = format!("adminsh:{}", dialogs::now());
-                let mut m = set::Msg::new(&id, set::Lv::Info, &t);
-                m.key = Some("admin_shell.open".into());
-                ctx.errs.borrow_mut().add(m, dialogs::now());
-                let _ = ctx.tx.send(crate::Msg::ErrorsChanged);
-            }
-            Err(e) => ctx.fail(&e),
-        }
-    }
-
     // ------------------------------------------------------------ terminal
 
     fn start_terminal(self: &Rc<Self>) {
+        let w = self.state.borrow().clone();
+        if set::has(&w, "user_shell") {
+            if self.user_win.is_open() {
+                self.user_win.show_front();
+                return;
+            }
+            // Its home is on the archive: say why before asking anything.
+            if !termwindow::user_archive_open(&w) {
+                self.user_shell_refused(&alp_screen::api::ApiError {
+                    key: "user_shell.no_archive".into(),
+                    message: String::new(),
+                    status: 409,
+                    retry_after: 0,
+                    index: None,
+                });
+                return;
+            }
+        }
         let me = self.clone();
         dialogs::ask_password(&self.ctx, &self.page, "term.pw", move |pw| {
             me.open_terminal_with(pw.as_str().to_string());
         });
     }
 
+    /// The Settings terminal did not open: say why, with a way on.
+    fn user_shell_refused(&self, e: &alp_screen::api::ApiError) {
+        let ctx = &self.ctx;
+        ctx.fail(e);
+        let c = ctx.clone();
+        if e.key == "user_shell.no_password" {
+            dialogs::done_page(
+                ctx,
+                &ctx.err_text(e),
+                None,
+                Some(&ctx.t("term.set_password")),
+                move || c.back_to("password"),
+            );
+        } else {
+            dialogs::done_page(
+                ctx,
+                &ctx.err_text(e),
+                None,
+                Some(&ctx.t("common.back")),
+                move || c.back_to("advanced"),
+            );
+        }
+    }
+
     /// Asks alpd for a terminal with this password (after the password
-    /// question; VM tests call it directly, main.rs `test_press`).
+    /// question; VM tests call it directly, main.rs `test_press`): the
+    /// window over the screen when alpd has the limited user, else the
+    /// older web Terminal.
     pub fn open_terminal_with(self: &Rc<Self>, pw: String) {
+        if set::has(&self.state.borrow(), "user_shell") {
+            *self.term_answer.borrow_mut() = "waiting".into();
+            self.user_win.open(Zeroizing::new(pw));
+            return;
+        }
         let secret = Zeroizing::new(pw);
         let m = self.clone();
         self.ctx.run(
@@ -599,7 +687,7 @@ impl AdvancedUi {
 
     /// A Terminal window is running (VM test diagnostics).
     pub fn terminal_running(&self) -> bool {
-        self.term.borrow().is_some()
+        self.term.borrow().is_some() || self.user_win.is_open()
     }
 
     /// alpd's last answer to a Terminal start, in a word or an error key
@@ -608,12 +696,14 @@ impl AdvancedUi {
         self.term_answer.borrow().clone()
     }
 
-    /// The person used the Terminal window since the last look.
+    /// The person used a Terminal window since the last look.
     pub fn take_touched(&self) -> bool {
-        self.term
+        let web = self
+            .term
             .borrow()
             .as_ref()
-            .is_some_and(|t| t.child.take_touched())
+            .is_some_and(|t| t.child.take_touched());
+        web | self.admin_win.take_touched() | self.user_win.take_touched()
     }
 
     fn terminal_answer(self: &Rc<Self>, r: Result<Value, alp_screen::api::ApiError>) {

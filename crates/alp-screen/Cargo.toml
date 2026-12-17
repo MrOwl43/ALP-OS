@@ -11,7 +11,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-gui = ["dep:gtk4", "dep:libadwaita", "dep:webkit6"]
+gui = ["dep:gtk4", "dep:libadwaita", "dep:webkit6", "dep:vte4"]
 
 [dependencies]
 serde_json = { workspace = true }
@@ -28,6 +28,10 @@ libadwaita = { version = "=0.9.2", features = ["v1_5"], optional = true }
 # web pages in a locked embedded viewer (ADR 0028 #5). 0.6.1 is the release
 # built on gtk4 0.11, the version above.
 webkit6 = { version = "=0.6.1", optional = true }
+# VTE bindings (gtk-rs community, MIT): the terminal window of both terminals
+# (ADR 0047), GNOME's terminal widget instead of one of our own. 0.10.0 is the
+# release built on gtk4 0.11; the image ships VTE 0.80.1 (trixie snapshot).
+vte4 = { version = "=0.10.0", optional = true }
 
 [[bin]]
 name = "alp-screen"
