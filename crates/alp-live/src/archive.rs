@@ -2098,19 +2098,12 @@ pub fn bind_password(pw: &str) -> Result<(), String> {
     if PASSWORD_BOUND.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
-    let Some(rec) = record() else { return Ok(()) };
-    if rec.format != Format::Gocryptfs
-        || !is_open()
-        || crate::index::serious()
-        || crate::index::plain()
-    {
+    // Not open yet: nothing to bind now. Not bindable: nothing to bind ever
+    // (the same facts end the "Needs you" step, `password_reopen`).
+    if !is_open() || !password_bindable(&BindFacts::now()) {
         return Ok(());
     }
     let dir = Path::new(HOST_MNT).join(DIR);
-    if dir.join(STRONG_MARK).exists() {
-        // A strong archive reopened on another stick stays strong.
-        return Ok(());
-    }
     let data = dir.join(DATA);
     let conf = dir.join(PASSWORD_CONF);
     if !(conf.is_file() && opens(&conf, &data, pw)?) {
@@ -2411,24 +2404,52 @@ pub fn encrypt_cleanup() -> Result<(), String> {
 /// password reopen the backup disk" step, which only [`bind_password`] can
 /// end.
 pub fn password_reopen() -> bool {
-    let dir = Path::new(HOST_MNT).join(DIR);
-    reopen_settled(
-        crate::pool::record().is_some(),
-        record().map(|r| r.format),
-        dir.join(STRONG_MARK).exists(),
-        dir.join(PASSWORD_CONF).is_file(),
-    )
+    let bound = Path::new(HOST_MNT).join(DIR).join(PASSWORD_CONF).is_file();
+    reopen_settled(&BindFacts::now(), bound)
 }
 
-/// [`password_reopen`] from its facts (pure). Only a Live archive in an
-/// encrypted folder (gocryptfs) can be bound to the password, and not one
-/// made with strong protection: [`bind_password`] skips every other kind
-/// and returns without an error. Owner report 0.2.92: after setup on the
-/// stick with an erased, encrypted photos disk (a pool: LUKS, its key in
-/// the index, reopened elsewhere with the 15 recovery words) the step
-/// stayed in "Needs you" for good, with nothing it could do.
-pub fn reopen_settled(pool: bool, format: Option<Format>, strong: bool, bound: bool) -> bool {
-    pool || format != Some(Format::Gocryptfs) || strong || bound
+/// What decides whether the ALP password can be bound to the archive
+/// (level 3), read once for [`bind_password`] and [`password_reopen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BindFacts {
+    /// The installed system's pool (also an erased disk with the stick).
+    pub pool: bool,
+    /// Live's archive kind, if any.
+    pub format: Option<Format>,
+    /// Strong protection on this stick.
+    pub serious: bool,
+    /// The index is not encrypted (no ALP password protects it).
+    pub plain: bool,
+    /// The archive was made with strong protection (on any stick).
+    pub strong_mark: bool,
+}
+
+impl BindFacts {
+    fn now() -> Self {
+        BindFacts {
+            pool: crate::pool::record().is_some(),
+            format: record().map(|r| r.format),
+            serious: crate::index::serious(),
+            plain: crate::index::plain(),
+            strong_mark: Path::new(HOST_MNT).join(DIR).join(STRONG_MARK).exists(),
+        }
+    }
+}
+
+/// Can the ALP password ever reopen this archive (pure)? Only Live's
+/// encrypted folder (gocryptfs), not with strong protection (a strong
+/// archive reopened on another stick stays strong), not unprotected.
+pub fn password_bindable(f: &BindFacts) -> bool {
+    !f.pool && f.format == Some(Format::Gocryptfs) && !f.serious && !f.plain && !f.strong_mark
+}
+
+/// [`password_reopen`] from its facts (pure): bound, or never bindable.
+/// Owner report 0.2.92: after setup on the stick with an erased, encrypted
+/// photos disk (a pool: LUKS, its key in the index, reopened elsewhere with
+/// the 15 recovery words) the step stayed in "Needs you" for good, with
+/// nothing it could do.
+pub fn reopen_settled(f: &BindFacts, bound: bool) -> bool {
+    !password_bindable(f) || bound
 }
 
 /// Does `secret` unlock the gocryptfs config `conf`? Tried on a throwaway
@@ -4820,15 +4841,47 @@ mod tests {
     #[test]
     fn the_password_reopen_step_only_for_an_encrypted_folder() {
         use Format::*;
+        let folder = BindFacts {
+            pool: false,
+            format: Some(Gocryptfs),
+            serious: false,
+            plain: false,
+            strong_mark: false,
+        };
         // The one kind the step is for: open until the password is bound.
-        assert!(!reopen_settled(false, Some(Gocryptfs), false, false));
-        assert!(reopen_settled(false, Some(Gocryptfs), false, true));
-        // Strong protection never binds the password.
-        assert!(reopen_settled(false, Some(Gocryptfs), true, false));
+        assert!(password_bindable(&folder));
+        assert!(!reopen_settled(&folder, false));
+        assert!(reopen_settled(&folder, true));
+        // Strong protection (here or from the stick that made it) and an
+        // unprotected index never bind the password.
+        for f in [
+            BindFacts {
+                serious: true,
+                ..folder
+            },
+            BindFacts {
+                strong_mark: true,
+                ..folder
+            },
+            BindFacts {
+                plain: true,
+                ..folder
+            },
+        ] {
+            assert!(!password_bindable(&f) && reopen_settled(&f, false), "{f:?}");
+        }
         // The pool (stick or installed), plain, old LUKS, none: not asked.
-        assert!(reopen_settled(true, None, false, false));
-        for f in [Some(Plain), Some(Luks), None] {
-            assert!(reopen_settled(false, f, false, false), "{f:?}");
+        let pool = BindFacts {
+            pool: true,
+            format: None,
+            ..folder
+        };
+        assert!(reopen_settled(&pool, false));
+        for format in [Some(Plain), Some(Luks), None] {
+            assert!(
+                reopen_settled(&BindFacts { format, ..folder }, false),
+                "{format:?}"
+            );
         }
     }
 

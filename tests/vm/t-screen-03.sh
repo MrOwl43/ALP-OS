@@ -17,8 +17,9 @@
 #    archive/create-pool. Passes when the pool is mounted, its member is
 #    LUKS with a /dev/mapper/alp-pool-* mapping, the state says
 #    encrypted, and no password-reopen step is asked for.
-#    B2: the same stick restarted: the password sent to console/signin, as
-#    the screen's lock screen does, opens the index and the pool, and the
+#    B2: the same stick restarted: a wrong password sent to console/signin
+#    is refused and opens nothing; the right one, sent there as the
+#    screen's lock screen does, opens the index and the pool, and the
 #    photos disk is listed as the archive's disk.
 # The password never shows in the output.
 #
@@ -149,6 +150,10 @@ expect "B: no password-reopen step for the pool" '^S3-REOPEN "password_reopen":t
 read -r -d '' guest_b2 <<GUEST || true
 $common
 st | grep -o '"lock":{[^}]*}' | grep -o '"state":"[a-z]*"' | head -1 | sed 's/^/S3-B2-LOCK /'
+# A wrong password first: refused, the index stays closed (the new way
+# into the index checks the password like unlock does).
+echo "S3-B2-WRONG \$(c -X POST "\$A/console/signin" -d '{"password":"not-the-password-b2"}' | grep -o '"key":"[a-z_.]*"' | head -1)"
+mountpoint -q /var/lib/alp-index && echo "S3-B2-INDEX-AFTER-WRONG open" || echo "S3-B2-INDEX-AFTER-WRONG closed"
 echo "S3-B2-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
 wait_files
 mountpoint -q /var/lib/alp-index && echo "S3-B2-INDEX open" || echo "S3-B2-INDEX closed"
@@ -173,6 +178,8 @@ out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_DISK_SERIAL=ALPSTICK01 ALP_RAM=${ALP
 grep -E '^S3-' <<<"$out" | tr -d '\r' || true
 (( status == 0 )) || { echo "FAIL: T-SCREEN-03 (part B2 VM run failed)" >&2; exit 1; }
 expect "B2: after the restart the stick asks for the password" '^S3-B2-LOCK "state":"locked"' "$out"
+expect "B2: a wrong password is refused" '^S3-B2-WRONG "key":"password.wrong"' "$out"
+expect "B2: a wrong password leaves the index closed" '^S3-B2-INDEX-AFTER-WRONG closed' "$out"
 expect "B2: the lock screen's sign-in is accepted" '^S3-B2-SIGNIN 200' "$out"
 expect "B2: the sign-in opened the index" '^S3-B2-INDEX open' "$out"
 expect "B2: the pool opened after the restart" '^S3-FILES yes' "$out"

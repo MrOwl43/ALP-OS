@@ -346,11 +346,12 @@ pub fn holds_archive(mine: &[&Part], archive_parts: &[String]) -> bool {
 pub fn list_json() -> Value {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
     let parts = archive::partitions();
-    // The archive's partitions: Live's folder archive, or the pool's
-    // members (an erased, encrypted photos disk, on the stick too).
-    let archive_parts: Vec<String> = archive::record()
-        .map(|r| vec![r.partuuid])
-        .or_else(|| crate::pool::record().map(|r| r.members))
+    // The archive's partitions: the pool's members (an erased, encrypted
+    // photos disk, on the stick too), or Live's folder archive.
+    // The pool first, as everywhere in `archive` (open, close, status).
+    let archive_parts: Vec<String> = crate::pool::record()
+        .map(|r| r.members)
+        .or_else(|| archive::record().map(|r| vec![r.partuuid]))
         .unwrap_or_default();
     let (archive_open, index_open) = (archive::is_open(), crate::index::is_open());
     let encrypted = !crate::index::plain();
