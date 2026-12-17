@@ -136,6 +136,15 @@ mod tests {
     }
 
     #[test]
+    fn wrong_password_never_says_the_two_passwords_differ() {
+        let t = Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        assert_eq!(t.t("pw.wrong"), "Wrong password, try again.");
+        assert_eq!(t.err("password.wrong", ""), "Wrong password, try again.");
+        assert_ne!(t.err("password.wrong", ""), t.t("pw.mismatch"));
+        assert!(t.t("pw.mismatch").contains("not the same"));
+    }
+
+    #[test]
     fn fills_placeholders() {
         let t = Texts::from_json(r#"{"a": "Wait {n} seconds", "x": 1}"#).unwrap();
         assert_eq!(t.fill("a", &[("n", "30")]), "Wait 30 seconds");

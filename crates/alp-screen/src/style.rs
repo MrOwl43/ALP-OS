@@ -1167,9 +1167,35 @@ pub fn cancel_role(b: &gtk4::Button, on: bool, t: &alp_screen::i18n::Texts) {
     }
 }
 
+/// Whether Enter in a field may press a page's main button: only when the
+/// button is there, enabled, and not one of the buttons the design guards
+/// with a slide or hold (erase, format, start over, power off). Those keep
+/// their slide.
+pub fn enter_may_press(visible: bool, sensitive: bool, guarded: bool) -> bool {
+    visible && sensitive && !guarded
+}
+
+/// Marks a button as guarded: Enter in a field never presses it.
+pub fn mark_guarded(b: &gtk4::Button) {
+    b.add_css_class("guarded");
+}
+
+/// Enter in a field presses the page's main button (the one shared place for
+/// this); does nothing when the button is disabled or guarded.
+pub fn press_main(b: &gtk4::Button) {
+    if enter_may_press(b.is_visible(), b.is_sensitive(), b.has_css_class("guarded")) {
+        b.emit_clicked();
+    }
+}
+
+/// Enter in a field moves to the next field.
+pub fn focus_next(w: &impl IsA<gtk4::Widget>) {
+    w.grab_focus();
+}
+
 #[cfg(test)]
 mod tests {
-    use super::scale_css;
+    use super::{enter_may_press, scale_css};
 
     #[test]
     fn pixel_sizes_follow_the_scale() {
@@ -1197,5 +1223,13 @@ mod tests {
         let s = scale_css(super::CSS, 2.0);
         assert!(s.contains("min-height: 68px"));
         assert!(!s.contains("34px"));
+    }
+
+    #[test]
+    fn enter_never_reaches_guarded_or_disabled_buttons() {
+        assert!(enter_may_press(true, true, false));
+        assert!(!enter_may_press(true, false, false));
+        assert!(!enter_may_press(false, true, false));
+        assert!(!enter_may_press(true, true, true));
     }
 }
