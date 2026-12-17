@@ -14,7 +14,11 @@
 #     once and has no earlycon= (the firmware's early console draws with a
 #     font of its own); earlycon stays in the "show start errors only"
 #     entry; no vconsole.conf or console-setup/kbd package sets another
-#     font later.
+#     font later;
+#   - the ALP-REPORT drive of the start stick is made with a 512-byte FAT
+#     sector size: systemd-repart's default for an image file is 4096,
+#     which gives a 64M FAT32 only 16,320 clusters (FAT32 needs 65,525) and
+#     macOS refuses to mount it (owner, 0.2.92).
 #
 # Usage: tests/ci/check-boot.sh [repo-root]
 set -euo pipefail
@@ -82,6 +86,12 @@ if [[ -z $vconsole && -z $packages ]]; then
     ok "nothing sets another console font after the kernel"
 else
     bad "a later console font setter: ${vconsole} ${packages}"
+fi
+
+if grep -qx 'FileSystemSectorSize=512' "$img/repart.d/30-live-report.conf"; then
+    ok "ALP-REPORT FAT sector size is 512"
+else
+    bad "image/repart.d/30-live-report.conf needs FileSystemSectorSize=512 (4096 gives an invalid FAT32 that macOS refuses)"
 fi
 
 (( fail == 0 )) && echo "PASS: boot configuration"
