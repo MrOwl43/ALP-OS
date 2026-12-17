@@ -469,7 +469,9 @@ impl RemoteUi {
 
     /// A wrong address: the message, and after five the switch goes back.
     fn strike(&self) {
-        match self.flow.borrow_mut().wrong() {
+        // Release the borrow first: end_entry() borrows the flow again.
+        let strike = self.flow.borrow_mut().wrong();
+        match strike {
             set::Strike::TryAgain => self.msg.say("bad", &self.ctx.t("remote.relay.invalid")),
             set::Strike::SwitchOff => {
                 self.end_entry();

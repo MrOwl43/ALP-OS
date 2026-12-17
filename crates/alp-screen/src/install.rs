@@ -1118,8 +1118,13 @@ impl InstallUi {
     }
 
     fn erase_failed(&self, why: String) {
-        if let Some(f) = self.on_erase_failed.borrow().as_ref() {
+        // Take the hook out while it runs (it may touch this page), then put it back.
+        let hook = self.on_erase_failed.take();
+        if let Some(f) = &hook {
             f(why);
+        }
+        if self.on_erase_failed.borrow().is_none() {
+            *self.on_erase_failed.borrow_mut() = hook;
         }
     }
 
