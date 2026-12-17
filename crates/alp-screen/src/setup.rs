@@ -230,6 +230,9 @@ pub struct SetupUi {
     pub show_disks: RefCell<Option<DisksHook>>,
     /// After the password is set: makes the picked place (main.rs).
     pub after_password: RefCell<Option<crate::where_page::PickHook>>,
+    /// Every answer is forgotten: the Where page's own answers too (the
+    /// second copy off again; main.rs).
+    pub on_forget: RefCell<Option<Box<dyn Fn()>>>,
     protect_yes: gtk4::CheckButton,
     protect_no: gtk4::CheckButton,
     /// "Encryption needs a system password" (no password chosen).
@@ -1535,6 +1538,7 @@ impl SetupUi {
             choose: Cell::new(false),
             show_disks: RefCell::new(None),
             after_password: RefCell::new(None),
+            on_forget: RefCell::new(None),
             protect_yes: protect_yes.clone(),
             protect_warn: protect_warn.clone(),
             protect_form: protect_form.clone(),
@@ -2158,6 +2162,11 @@ impl SetupUi {
         self.chosen.borrow_mut().take();
         self.encrypt.set(None);
         self.no_pw.set(false);
+        let forget = self.on_forget.borrow_mut().take();
+        if let Some(f) = &forget {
+            f();
+        }
+        *self.on_forget.borrow_mut() = forget;
     }
 
     /// Sends the held password with the protection chosen; the password

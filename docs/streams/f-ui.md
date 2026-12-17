@@ -22,8 +22,16 @@ one disk `dup`, two `raid1`; T-INST-02 covers the installed case).
 - `setup.rs` "Ready to set up": both disks named, formatting explained for both,
   the slide as before.
 - `en.json`: new `where.copy.*` and `summary.format.*2` texts.
-- T-SCREEN-03 part C: keep on the stick, two disks: plan/start/create-pool
-  with two data disks; RAID1 data and metadata, both members LUKS (CI only).
+- T-SCREEN-04 (own CI group `installed-d`; `installed-c` is near the hour):
+  keep on the stick with two disks, encrypted and not, each restarted: RAID1
+  data, metadata and system with no single/DUP chunk, two devices, LUKS (or
+  plain) on both chosen disks, both reopened after the restart (CI only).
+- Review fixes: a second disk that vanishes is dropped, never swapped (picked
+  for the person only when the switch is turned on and one disk is offered);
+  the unasked start also needs the same model and exact size per disk and
+  `raid1` for two disks; Back from the install confirm page (plan changed)
+  gives the after-password Where page; forgetting the answers turns the
+  switch off.
 - Not here: "add a disk later" (T82).
 
 ## 0.2.92 test: one disk choice in setup (branch M/fix-0292-setupdisk)

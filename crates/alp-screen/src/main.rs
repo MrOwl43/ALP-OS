@@ -690,6 +690,8 @@ fn build(app: &adw::Application) {
         *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
         let s = ui.setup.clone();
         *where_.on_applied.borrow_mut() = Some(Box::new(move |ok| s.pick_applied(ok)));
+        let w = where_.clone();
+        *ui.setup.on_forget.borrow_mut() = Some(Box::new(move || w.reset_copy()));
         let (w, i) = (where_.clone(), inst.clone());
         *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
             Some(where_page::Pick::Folder(id, _, _)) => w.create_picked(&id),

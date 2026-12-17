@@ -420,7 +420,13 @@ impl WhereUi {
                 if u.syncing.get() {
                     return;
                 }
-                u.copy.borrow_mut().on = s.is_active();
+                let now = u.copy.borrow().clone();
+                let next = if s.is_active() {
+                    now.switched_on(&u.rows.borrow(), u.picked_index())
+                } else {
+                    SecondCopy { on: false, ..now }
+                };
+                *u.copy.borrow_mut() = next;
                 u.explain();
             });
             let u = ui.clone();
@@ -583,9 +589,27 @@ impl WhereUi {
         self.enter();
     }
 
-    /// Back from the pool's disk list: this page again, as it was opened.
+    /// Back from the pool's disk list: this page again. Reached from the
+    /// first setup only after the password was sent (the confirmed erase
+    /// handed to the install pages, install.rs), so never in the
+    /// before-password form: Continue then makes a folder at once and Back
+    /// is replaced by the note, as after a failed erase.
     pub fn back_here(&self) {
+        if self.pre.get() {
+            self.set_pre(false);
+        }
         self.enter();
+    }
+
+    /// The setup's answers are forgotten (setup.rs `forget_answers`): the
+    /// second copy is off again.
+    pub fn reset_copy(&self) {
+        *self.copy.borrow_mut() = SecondCopy::default();
+        self.syncing.set(true);
+        self.copy_switch.set_active(false);
+        self.syncing.set(false);
+        self.copy_head.set_visible(false);
+        self.copy_list.set_visible(false);
     }
 
     /// Facts from every state read: encryption chosen, and running from
@@ -1184,6 +1208,7 @@ mod tests {
         let e = Erasable {
             disk: "sdb".into(),
             contents: vec!["exfat \"Photos\" (500 GB)".into()],
+            ..Erasable::default()
         };
         let folder = Pick::Folder("p1".into(), "Photos".into(), Some(e.clone()));
         // Not encrypted: the folder, nothing erased.
@@ -1204,7 +1229,7 @@ mod tests {
         // Two disks (the second copy): both erased, either answer.
         let b = Erasable {
             disk: "nvme1n1".into(),
-            contents: Vec::new(),
+            ..Erasable::default()
         };
         let mirror = Pick::Erase(vec![e, b], "Both".into());
         assert_eq!(mirror.effective(false), mirror);

@@ -833,7 +833,7 @@ impl InstallUi {
 
     /// The pending erase's plan came: start, or show it for confirming.
     fn start_confirmed(&self, disks: &[Erasable], p: &Plan) -> bool {
-        if !install::plan_erases_exactly(p, disks) {
+        if !install::plan_starts_unasked(p, disks) {
             return false;
         }
         *self.token.borrow_mut() = p.confirm_token.clone();
@@ -1073,7 +1073,20 @@ impl InstallUi {
                 let pending = self.pending_erase.borrow_mut().take();
                 match pending {
                     Some(e) if self.start_confirmed(&e, &p) => {}
-                    _ => self.show_plan(&p),
+                    Some(_) => {
+                        // Not what was confirmed (a disk changed, or two
+                        // disks would not be a mirror): the person decides
+                        // on the install confirm page; the setup stops
+                        // waiting. Its Back leads to the Where page in its
+                        // after-password form (where_page `back_here`).
+                        let hook = self.on_erase_started.borrow_mut().take();
+                        if let Some(f) = &hook {
+                            f();
+                        }
+                        *self.on_erase_started.borrow_mut() = hook;
+                        self.show_plan(&p);
+                    }
+                    None => self.show_plan(&p),
                 }
             }
             InstallMsg::Plan(Err(e)) => {

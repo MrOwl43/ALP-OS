@@ -189,6 +189,9 @@ pub mod install {
         pub name: String,
         pub model: String,
         pub size: String,
+        /// Exact size (0: not given): with the model, tells a disk swapped
+        /// under the same kernel name apart ([`plan_starts_unasked`]).
+        pub size_bytes: u64,
         pub usb: bool,
         /// False: greyed out, with [`Disk::reason`].
         pub usable: bool,
@@ -283,6 +286,7 @@ pub mod install {
                             name: s(&d["name"]),
                             model: s(&d["model"]),
                             size: s(&d["size"]),
+                            size_bytes: d["size_bytes"].as_u64().unwrap_or(0),
                             usb: d["transport"] == "usb",
                             usable,
                             can_be_system: usable && (has("system") || has("system_and_data")),
@@ -319,6 +323,10 @@ pub mod install {
         /// The photos disks are chosen after the restart (`archive`
         /// `choose`, ADR 0032): no pool yet, so no space or protection.
         pub archive_later: bool,
+        /// (name, model, exact size) of every disk erased, as `erases`.
+        pub erase_ids: Vec<(String, String, u64)>,
+        /// The pool's data profile (`dup`, `raid1`, ...; empty: no pool).
+        pub data_profile: String,
     }
 
     /// `POST install/plan`.
@@ -346,21 +354,49 @@ pub mod install {
             confirm_token: s(&w["confirm_token"]),
             reopen: lines(&w["reopen"]),
             archive_later: w["archive"].as_str() == Some("choose"),
+            erase_ids: w["erases"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|e| {
+                            (
+                                s(&e["name"]),
+                                s(&e["model"]),
+                                e["size_bytes"].as_u64().unwrap_or(0),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            data_profile: s(&w["pool"]["data_profile"]),
         }
     }
 
-    /// The plan erases exactly these disks (any order), each with the
-    /// contents the person confirmed: then the erase starts without asking
-    /// again (the first setup's single list, one disk or the two of the
-    /// second copy). Anything else is shown for confirming.
-    pub fn plan_erases_exactly(p: &Plan, disks: &[super::place::Erasable]) -> bool {
-        !disks.is_empty()
-            && p.erases.len() == disks.len()
-            && disks.iter().all(|e| {
-                p.erases
+    /// The erase the person confirmed starts without asking again (the
+    /// first setup's single list: one disk, or the two of the second copy)
+    /// only when the fresh plan erases exactly these disks (any order),
+    /// each the same disk (name, model and exact size: a disk swapped under
+    /// the same name is not) with the contents confirmed, and two disks
+    /// are made a mirror (`raid1`). Anything else is shown for confirming.
+    pub fn plan_starts_unasked(p: &Plan, disks: &[super::place::Erasable]) -> bool {
+        let same = |e: &super::place::Erasable| {
+            e.size_bytes > 0
+                && p.erases
                     .iter()
                     .any(|(name, _, _, contents)| *name == e.disk && *contents == e.contents)
-            })
+                && p.erase_ids.iter().any(|(name, model, bytes)| {
+                    *name == e.disk && *model == e.model && *bytes == e.size_bytes
+                })
+        };
+        let profile_ok = match disks.len() {
+            1 => true,
+            2 => p.data_profile == "raid1",
+            _ => false,
+        };
+        profile_ok
+            && p.erases.len() == disks.len()
+            && p.erase_ids.len() == disks.len()
+            && disks.iter().all(same)
             && p.erases
                 .iter()
                 .all(|(name, ..)| disks.iter().any(|e| e.disk == *name))
@@ -1110,6 +1146,10 @@ pub mod place {
         pub disk: String,
         /// What is on it now (empty: blank).
         pub contents: Vec<String>,
+        /// Model and exact size as the list showed them: the fresh plan
+        /// must name the same disk ([`super::install::plan_starts_unasked`]).
+        pub model: String,
+        pub size_bytes: u64,
     }
 
     impl Erasable {
@@ -1160,6 +1200,8 @@ pub mod place {
             find(name).filter(|d| d.can_be_data).map(|d| Erasable {
                 disk: d.name.clone(),
                 contents: d.contents.clone(),
+                model: d.model.clone(),
+                size_bytes: d.size_bytes,
             })
         };
         let mut out: Vec<Row> = Vec::new();
@@ -1323,24 +1365,35 @@ pub mod place {
     impl SecondCopy {
         /// The answer made to fit the list as it is now: off when it
         /// cannot be used; a second disk no longer offered (unplugged, or
-        /// now picked first) is dropped; the only disk offered is picked.
+        /// now picked first) is dropped, never replaced by another (the
+        /// person picks again).
         pub fn fit(&self, rows: &[Row], first: Option<usize>) -> SecondCopy {
             let CopyOffer::Ready(others) = copy_offer(rows, first) else {
                 return SecondCopy::default();
             };
-            if !self.on {
-                return SecondCopy {
-                    on: false,
-                    disk: self.disk.clone(),
-                };
-            }
             let offered = |d: &str| others.iter().any(|&i| rows[i].disk == d);
-            let disk = match &self.disk {
-                Some(d) if offered(d) => Some(d.clone()),
-                _ if others.len() == 1 => Some(rows[others[0]].disk.clone()),
-                _ => None,
-            };
-            SecondCopy { on: true, disk }
+            SecondCopy {
+                on: self.on,
+                disk: self.disk.clone().filter(|d| offered(d)),
+            }
+        }
+
+        /// The switch turned on: when no second disk was chosen yet and
+        /// only one is offered, that one is picked.
+        pub fn switched_on(&self, rows: &[Row], first: Option<usize>) -> SecondCopy {
+            let mut c = SecondCopy {
+                on: true,
+                disk: self.disk.clone(),
+            }
+            .fit(rows, first);
+            if c.on
+                && c.disk.is_none()
+                && let CopyOffer::Ready(o) = copy_offer(rows, first)
+                && o.len() == 1
+            {
+                c.disk = Some(rows[o[0]].disk.clone());
+            }
+            c
         }
     }
 
@@ -2486,11 +2539,12 @@ mod tests {
              "usable": true}]}));
         let disks = super::install::disks(&json!({"disks": [
             {"name": "sdb", "usable": true, "transport": "usb", "roles": ["data"],
+             "model": "USB disk", "size_bytes": 500_000_000_000u64,
              "contents": ["exfat \"Photos\" (500 GB)"]},
             {"name": "nvme0n1", "usable": false, "transport": "nvme",
              "reason": {"key": "holds_windows", "text": "Holds Windows."}},
             {"name": "nvme1n1", "usable": true, "transport": "nvme", "roles": ["data"],
-             "contents": []},
+             "model": "NVMe", "size_bytes": 1_000_000_000_000u64, "contents": []},
             {"name": "sde", "usable": false, "transport": "usb"}]}));
         rows(&places, &disks)
     }
@@ -2521,22 +2575,41 @@ mod tests {
         assert_eq!(copy_offer(&r, Some(nvme1)), CopyOffer::Ready(vec![sdb]));
         // Switched on: the only other disk is picked; both are erased,
         // the one picked in the list first.
-        let on = SecondCopy {
-            on: true,
-            disk: None,
-        };
-        let fit = on.fit(&r, Some(sdb));
-        assert_eq!(fit.disk.as_deref(), Some("nvme1n1"));
+        let on = off.switched_on(&r, Some(sdb));
+        assert_eq!(on.disk.as_deref(), Some("nvme1n1"));
         let (a, b) = mirror_pair(&r, Some(sdb), &on).unwrap();
         assert_eq!((a.disk.as_str(), b.disk.as_str()), ("sdb", "nvme1n1"));
         assert!(a.holds_files() && !b.holds_files());
-        // The second disk picked first in the list: it moves to the other.
+        assert_eq!(
+            (a.model.as_str(), b.size_bytes),
+            ("USB disk", 1_000_000_000_000)
+        );
+        // Fitting never picks a disk by itself.
+        let wish = SecondCopy {
+            on: true,
+            disk: None,
+        };
+        assert_eq!(wish.fit(&r, Some(sdb)).disk, None);
+        assert_eq!(mirror_pair(&r, Some(sdb), &wish), None);
+        // The second disk picked first in the list: it is dropped, never
+        // swapped for the other one; the person picks again.
         let both = SecondCopy {
             on: true,
             disk: Some("nvme1n1".into()),
         };
-        assert_eq!(both.fit(&r, Some(nvme1)).disk.as_deref(), Some("sdb"));
-        let (a, b) = mirror_pair(&r, Some(nvme1), &both).unwrap();
+        assert_eq!(
+            both.fit(&r, Some(nvme1)),
+            SecondCopy {
+                on: true,
+                disk: None
+            }
+        );
+        assert_eq!(mirror_pair(&r, Some(nvme1), &both), None);
+        let again = SecondCopy {
+            on: true,
+            disk: Some("sdb".into()),
+        };
+        let (a, b) = mirror_pair(&r, Some(nvme1), &again).unwrap();
         assert_eq!((a.disk.as_str(), b.disk.as_str()), ("nvme1n1", "sdb"));
         // Never the same disk twice, also through its second place.
         let same = SecondCopy {
@@ -2551,46 +2624,65 @@ mod tests {
             copy_offer(&r, Some(second_place)),
             CopyOffer::Ready(vec![nvme1])
         );
-        assert_eq!(
-            same.fit(&r, Some(second_place)).disk.as_deref(),
-            Some("nvme1n1")
-        );
+        assert_eq!(same.fit(&r, Some(second_place)).disk, None);
         // A disk that cannot be erased never takes part.
         let stick = at(&r, "sde");
         assert_eq!(copy_offer(&r, Some(stick)), CopyOffer::FirstCannot);
         assert_eq!(on.fit(&r, Some(stick)), SecondCopy::default());
+        assert_eq!(on.switched_on(&r, Some(stick)), SecondCopy::default());
         assert_eq!(mirror_pair(&r, Some(stick), &on), None);
         assert_eq!(copy_offer(&r, None), CopyOffer::FirstCannot);
     }
 
     #[test]
     fn the_confirmed_disks_start_only_when_the_fresh_plan_erases_exactly_them() {
-        use super::install::{plan, plan_erases_exactly};
+        use super::install::{plan, plan_starts_unasked as ok};
         use super::place::Erasable;
-        let e = |d: &str, c: &[&str]| Erasable {
+        let e = |d: &str, m: &str, b: u64, c: &[&str]| Erasable {
             disk: d.into(),
             contents: c.iter().map(|s| s.to_string()).collect(),
+            model: m.into(),
+            size_bytes: b,
         };
+        const TB: u64 = 1_000_000_000_000;
+        let files = "exfat \"Photos\" (500 GB)";
         let p = plan(&json!({"erases": [
-            {"name": "nvme1n1", "model": "M", "size": "1 TB", "contents": []},
-            {"name": "sdb", "model": "U", "size": "500 GB", "contents": ["exfat \"Photos\" (500 GB)"]}]}));
-        let (a, b) = (e("sdb", &["exfat \"Photos\" (500 GB)"]), e("nvme1n1", &[]));
+            {"name": "nvme1n1", "model": "M", "size": "1 TB", "size_bytes": TB, "contents": []},
+            {"name": "sdb", "model": "U", "size": "500 GB", "size_bytes": TB / 2,
+             "contents": [files]}],
+            "pool": {"data_profile": "raid1"}}));
+        let (a, b) = (e("sdb", "U", TB / 2, &[files]), e("nvme1n1", "M", TB, &[]));
         // Both, in any order.
-        assert!(plan_erases_exactly(&p, &[a.clone(), b.clone()]));
-        assert!(plan_erases_exactly(&p, &[b.clone(), a.clone()]));
+        assert!(ok(&p, &[a.clone(), b.clone()]));
+        assert!(ok(&p, &[b.clone(), a.clone()]));
         // One of them only, or contents changed meanwhile: asked again.
-        assert!(!plan_erases_exactly(&p, std::slice::from_ref(&a)));
-        assert!(!plan_erases_exactly(
+        assert!(!ok(&p, std::slice::from_ref(&a)));
+        assert!(!ok(
             &p,
-            &[a, e("nvme1n1", &["ntfs (1 TB)"])]
+            &[a.clone(), e("nvme1n1", "M", TB, &["ntfs (1 TB)"])]
         ));
-        assert!(!plan_erases_exactly(&p, &[]));
+        assert!(!ok(&p, &[]));
         // The same disk twice is not two disks.
-        assert!(!plan_erases_exactly(&p, &[b.clone(), b.clone()]));
-        // One disk, as before.
-        let one = plan(&json!({"erases": [{"name": "sdb", "contents": []}]}));
-        assert!(plan_erases_exactly(&one, &[e("sdb", &[])]));
-        assert!(!plan_erases_exactly(&one, &[e("sdb", &[]), b]));
+        assert!(!ok(&p, &[b.clone(), b.clone()]));
+        // Another disk under the same name (other model or size, also
+        // blank): asked again.
+        assert!(!ok(&p, &[a.clone(), e("nvme1n1", "Other", TB, &[])]));
+        assert!(!ok(&p, &[a.clone(), e("nvme1n1", "M", TB / 4, &[])]));
+        // Two disks that would not be a mirror: asked again.
+        let mut single = p.clone();
+        single.data_profile = "single".into();
+        assert!(!ok(&single, &[a.clone(), b.clone()]));
+        // One disk, as before (its profile is not asked).
+        let one = plan(
+            &json!({"erases": [{"name": "sdb", "model": "U", "size_bytes": TB / 2,
+            "contents": []}], "pool": {"data_profile": "dup"}}),
+        );
+        assert!(ok(&one, &[e("sdb", "U", TB / 2, &[])]));
+        assert!(!ok(&one, &[e("sdb", "V", TB / 2, &[])]));
+        assert!(!ok(&one, &[e("sdb", "U", TB / 2, &[]), b]));
+        // A list without exact sizes never starts unasked.
+        let unsized_ = plan(&json!({"erases": [{"name": "sdb", "model": "U", "contents": []}]}));
+        assert!(!ok(&unsized_, &[e("sdb", "U", 0, &[])]));
     }
 
     #[test]
@@ -2620,11 +2712,9 @@ mod tests {
             v.push(extra);
             v
         };
-        let want = SecondCopy {
-            on: true,
-            disk: None,
-        };
-        assert_eq!(want.fit(&three, Some(sdb)).disk, None);
+        let want = SecondCopy::default().switched_on(&three, Some(sdb));
+        assert!(want.on);
+        assert_eq!(want.disk, None);
         assert_eq!(mirror_pair(&three, Some(sdb), &want), None);
         let picked = SecondCopy {
             on: true,
