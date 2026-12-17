@@ -173,6 +173,12 @@ test-vm-installed-c:
     tests/vm/t-screen-03.sh {{image}}
     tests/vm/t-inst-06.sh {{image}}
 
+# The first setup's second copy (owner 0.2.93): T-SCREEN-04, a two-disk
+# mirror kept on the stick, encrypted and not, each restarted (four boots), on
+# a runner of its own (installed-c is near the hour).
+test-vm-installed-d:
+    tests/vm/t-screen-04.sh {{image}}
+
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.
 test-vm-storage:
