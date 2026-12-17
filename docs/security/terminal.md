@@ -5,6 +5,12 @@ Plan and rules: `docs/plans/live-terminal.md` (revision 2, review T1-T6).
 Server review: `terminal-server-review-2026-11-04.md` (Security and Network
 Expert; approved, with R1 and R2 before merge).
 
+**Since ADR 0047 (2026-12-17)** the native screen's Settings > Terminal is a
+different thing: a window over the screen with a shell as the limited user
+`alp-user` (58415), whose home is on the archive and who runs rootless
+containers. What below describes (ttyd, `alp-term`) stays for the frozen
+Live line's Chromium kiosk. For `alp-user`, see the section at the end.
+
 ## Where the protection is
 
 - **The user.** The shell runs as `alp-term` (uid 58413), with no password, no login, no sudo, and no group but its own.
@@ -41,3 +47,27 @@ This is accepted, for three reasons:
    - If it proves too short, the fix is a longer idle limit, capped by the server, only while a session runs. It is never a keep-alive.
 4. **Abstract unix sockets** are not hidden by the filesystem sandbox. T-TERM-01 fails on any abstract listener outside an empty allowlist (review R1). An X server (Xwayland) would be one: the image has no Xwayland, and cage must not start one.
 5. **DNS.** If the resolver is on loopback (for example 127.0.0.53), names do not resolve in the session, because the firewall rule refuses that connection too. T-TERM-01 prints the resolver. Use addresses, or `ping` a numeric address, for diagnostics.
+
+## The limited user alp-user (ADR 0047)
+
+- **No route to root.** No sudoers line, no polkit, no group (not adm, disk,
+  systemd-journal, sudo), root has no password. In its Terminal unit
+  (`alp-user-shell@.service`) and its user manager (`user@58415.service.d`)
+  su, sudo, pkexec, mount and every other set-ID program but
+  `newuidmap`/`newgidmap` are hidden (`InaccessiblePaths=`).
+  `NoNewPrivileges=` stays off because rootless podman needs those two
+  helpers; they only map the ids `/etc/subuid` gives it (200000-265535).
+- **Read-only system.** `ProtectSystem=strict` in both units: writable only
+  its home (`/var/home/alp-user`, the pool's `@apps/alp-user`) and
+  `/run/user/58415`; the stick's state, the index, the archive, Immich's data
+  and store, `/run/alp` and admin's home are hidden.
+- **Network.** No new connection to this computer's services (nftables, by
+  uid 58415 and its container ids) except the DNS stub and its own ports
+  20000-29999; nothing of it is reachable from the network.
+- **Containers.** Its own `~/.config/containers/storage.conf` (written as the
+  user by `alp-user-prepare`), so its images never mix with the photo
+  service's store. They run under its user manager while the archive is
+  open, at a lower memory and processor priority than the photo service.
+- **Checks:** `tests/ci/check-terminal.sh` (configuration) and T-TERM-01's
+  probe typed into a real session (no sudo/su/pkexec, the set-ID list,
+  `/etc` and `/usr` not writable, its home writable, podman's store).
