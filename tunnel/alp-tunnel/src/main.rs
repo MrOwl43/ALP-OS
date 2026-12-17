@@ -117,9 +117,8 @@ fn builder(key: SecretKey, relay: &RelayUrl, port: u16, v6: bool) -> Builder {
     }
 }
 
-#[tokio::main]
-async fn main() {
-    let dir = PathBuf::from(test_env("ALP_TUNNEL_DIR").unwrap_or_else(|| "/run/alp/tunnel".into()));
+/// `$ALP_TUNNEL_RELAY` as the relay to use; only https (tests: plain http).
+fn relay_from_env() -> RelayUrl {
     let relay = std::env::var("ALP_TUNNEL_RELAY").unwrap_or_default();
     // Tests only: a plain relay (the CI test runs one in dev mode).
     let plain_ok = test_env("ALP_TUNNEL_TEST_PLAIN_RELAY").as_deref() == Some("1");
@@ -130,6 +129,47 @@ async fn main() {
     if relay.scheme() == "http" {
         eprintln!("alp-tunnel: TEST MODE: plain relay connection");
     }
+    relay
+}
+
+/// `alp-tunnel --check-relay` ("Check Relay" in Settings): make the real
+/// relay connection with a throwaway key and a random UDP port, as the
+/// service would, and exit 0 only when the relay accepts it within 10 s.
+/// Nothing is read from or written to disk; the key is never kept.
+async fn check_relay() -> ! {
+    let relay = relay_from_env();
+    let ep = builder(SecretKey::generate(), &relay, 0, false)
+        .bind()
+        .await
+        .unwrap_or_else(|e| fail(&format!("could not start: {e}")));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut state = (false, false);
+    while tokio::time::Instant::now() < deadline {
+        let relays = ep.home_relay_status().get();
+        state = (
+            relays.iter().any(iroh::endpoint::RelayStatus::is_connected),
+            relays.iter().any(|s| s.last_error().is_some()),
+        );
+        if state.0 {
+            eprintln!("alp-tunnel: the relay accepted the connection");
+            std::process::exit(0);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    eprintln!(
+        "alp-tunnel: the relay did not accept the connection{}",
+        if state.1 { " (it answered with an error)" } else { "" }
+    );
+    std::process::exit(1)
+}
+
+#[tokio::main]
+async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--check-relay") {
+        check_relay().await;
+    }
+    let dir = PathBuf::from(test_env("ALP_TUNNEL_DIR").unwrap_or_else(|| "/run/alp/tunnel".into()));
+    let relay = relay_from_env();
     let target = test_env("ALP_TUNNEL_TARGET")
         .and_then(|s| SocketAddr::from_str(&s).ok())
         .unwrap_or(TARGET);

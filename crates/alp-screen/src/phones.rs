@@ -16,6 +16,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::dialogs::{self, Ctx};
 use crate::style::{self, Tone};
@@ -39,18 +40,39 @@ pub struct PhonesUi {
 }
 
 /// "Reach my archive away from home" (ADR 0033): the switch, the family's
-/// own relay and the status. Nothing changes without the ALP-OS Password:
-/// turning it on and every relay change ask for it (alpd checks it).
+/// own relay and the status. Nothing changes without the ALP-OS Password.
+/// The way in (owner 2026-12-16): switch on > password > the relay address >
+/// "Check Relay" (or Enter) > only then the check mark turns it on. An empty
+/// or wrong address says "relay address invalid, try again."; five wrong ones
+/// switch it back off and the password is asked again.
 pub struct RemoteUi {
     ctx: Ctx,
     pub root: adw::PreferencesGroup,
     remote: adw::SwitchRow,
     relay: adw::EntryRow,
-    /// Set while the screen itself moves the switch (no request then).
+    /// The relay entry and its notes: shown only while the switch is on.
+    rows: [gtk4::Widget; 2],
+    /// What the relay entry is for (under it, so it never covers the text).
+    help: gtk4::Label,
+    /// "Relay address invalid, try again." and the other lines of the flow.
+    msg: style::Note,
+    /// "Check Relay" and the check mark that turns remote access on.
+    check: gtk4::Button,
+    go: gtk4::Button,
+    /// Set while the screen itself moves the switch or the text (no request).
     quiet: Cell<bool>,
     /// A listed phone was paired without remote access (an older app):
     /// turning it on says that phone must be removed and paired again.
     repair: Cell<bool>,
+    /// The wrong tries and the checked address.
+    flow: RefCell<set::RelayFlow>,
+    /// The password just given, kept only while the person enters a relay;
+    /// wiped when the flow ends.
+    pw: RefCell<Option<Zeroizing<String>>>,
+    /// Turning it on is in progress: the switch shows on, nothing is saved.
+    entering: Cell<bool>,
+    /// What alpd says now: on, and the saved relay.
+    saved: RefCell<(bool, String)>,
 }
 
 fn device_icon(kind: &str) -> &'static str {
@@ -250,12 +272,34 @@ impl RemoteUi {
             .subtitle(ctx.t("remote.d"))
             .build();
         remote.add_prefix(&style::chip("network-wireless-symbolic", Tone::Violet, 20));
+        // No apply button and no tooltip: the tooltip covered the text.
         let relay = adw::EntryRow::builder()
             .title(ctx.t("remote.relay"))
-            .show_apply_button(true)
             .build();
-        relay.set_tooltip_text(Some(&ctx.t("remote.relay.d")));
+        let check = gtk4::Button::builder()
+            .label(ctx.t("remote.relay.check"))
+            .valign(gtk4::Align::Center)
+            .build();
+        let go = style::button(
+            "object-select-symbolic",
+            &ctx.t("remote.relay.go"),
+            &["suggested-action"],
+        );
+        go.set_valign(gtk4::Align::Center);
+        go.set_sensitive(false);
+        style::name(&go, &ctx.t("remote.relay.go"));
+        relay.add_suffix(&check);
+        relay.add_suffix(&go);
+        let help = style::text(&ctx.t("remote.relay.help"), &["dim-label"], false);
+        help.set_margin_start(style::px(12));
+        help.set_margin_end(style::px(12));
+        help.set_margin_top(style::px(6));
+        help.set_margin_bottom(style::px(6));
+        let msg = style::Note::new("bad", "");
         let root = adw::PreferencesGroup::new();
+        let extra = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        extra.append(&help);
+        extra.append(&msg.root);
         if advanced {
             let more = adw::ExpanderRow::builder()
                 .title(ctx.t("remote.advanced"))
@@ -263,42 +307,75 @@ impl RemoteUi {
                 .build();
             more.add_row(&remote);
             more.add_row(&relay);
+            more.add_row(&extra);
             root.add(&more);
         } else {
             root.add(&remote);
             root.add(&relay);
+            root.add(&extra);
         }
         root.set_visible(false);
+        relay.set_visible(false);
+        extra.set_visible(false);
+        let rows = [relay.clone().upcast::<gtk4::Widget>(), extra.upcast()];
         let ui = Rc::new(RemoteUi {
             ctx: ctx.clone(),
             root,
             remote,
             relay,
+            rows,
+            help,
+            msg,
+            check,
+            go,
             quiet: Cell::new(false),
             repair: Cell::new(false),
+            flow: RefCell::new(set::RelayFlow::default()),
+            pw: RefCell::new(None),
+            entering: Cell::new(false),
+            saved: RefCell::new((false, String::new())),
         });
-        let u = ui.clone();
-        ui.remote.connect_active_notify(move |row| {
-            if u.quiet.get() {
-                return;
+        ui.remote.connect_active_notify(glib::clone!(
+            #[strong]
+            ui,
+            move |row| {
+                for w in &ui.rows {
+                    w.set_visible(row.is_active());
+                }
+                if ui.quiet.get() {
+                    return;
+                }
+                ui.remote_changed(row.is_active());
             }
-            u.remote_changed(row.is_active());
-        });
-        let u = ui.clone();
-        ui.relay.connect_apply(move |e| {
-            let on = u.remote.is_active();
-            let relay = e.text().trim().to_string();
-            // A new relay is signed into what phones trust: password first,
-            // also while off; while on it restarts remote access.
-            let me = u.clone();
-            let key = if on { u.on_key() } else { "confirm.relay" };
-            dialogs::ask_password(&u.ctx, e, key, move |pw| {
-                me.post_tunnel(
-                    json!({"on": on, "relay": relay.clone(), "password": pw.as_str()}),
-                    on,
-                );
-            });
-        });
+        ));
+        ui.relay.connect_changed(glib::clone!(
+            #[strong]
+            ui,
+            move |e| {
+                if ui.quiet.get() {
+                    return;
+                }
+                ui.flow.borrow_mut().edited(&e.text());
+                ui.msg.set("");
+                ui.sync();
+            }
+        ));
+        // Enter in the relay entry is "Check Relay".
+        ui.relay.connect_entry_activated(glib::clone!(
+            #[strong]
+            ui,
+            move |_| ui.check_clicked()
+        ));
+        ui.check.connect_clicked(glib::clone!(
+            #[strong]
+            ui,
+            move |_| ui.check_clicked()
+        ));
+        ui.go.connect_clicked(glib::clone!(
+            #[strong]
+            ui,
+            move |_| ui.go_clicked()
+        ));
         ui
     }
 
@@ -312,56 +389,203 @@ impl RemoteUi {
         }
     }
 
+    /// The check mark is pressable only for the address that passed.
+    fn sync(&self) {
+        let ok = self.flow.borrow().can_turn_on(&self.relay.text());
+        self.go.set_sensitive(ok);
+    }
+
     pub fn update(&self, p: &Phones) {
         let t = &self.ctx;
         self.repair.set(p.paired.iter().any(|d| !d.remote));
         self.quiet.set(true);
         self.root.set_visible(p.remote.is_some());
         if let Some(r) = &p.remote {
-            self.remote.set_active(r.on);
+            *self.saved.borrow_mut() = (r.on, r.relay.clone());
+            if !self.entering.get() {
+                self.remote.set_active(r.on);
+            }
             let status = match r.status.as_str() {
                 "online" => t.fill("remote.status.online", &[("phones", &r.phones.to_string())]),
-                s @ ("starting" | "relay_unreachable") => t.t(&format!("remote.status.{s}")),
+                s @ ("starting" | "relay_unreachable" | "locked" | "no_relay") => {
+                    t.t(&format!("remote.status.{s}"))
+                }
                 _ => t.t("remote.status.off"),
             };
             self.remote.set_subtitle(&glib::markup_escape_text(&format!(
                 "{}\n{status}",
                 t.t("remote.d")
             )));
-            if !self.relay.has_focus() {
+            if !self.relay.has_focus() && !self.entering.get() {
                 self.relay.set_text(&r.relay);
             }
         }
         self.quiet.set(false);
+        self.sync();
     }
 
     /// The switch: turning it on lets paired phones in from outside the
-    /// home, so it asks for the password first; off needs nothing.
+    /// home, so it asks for the password first, then for the relay address;
+    /// off needs nothing.
     fn remote_changed(self: &Rc<Self>, on: bool) {
         if !on {
-            self.post_tunnel(json!({"on": false}), true);
+            self.end_entry();
+            if self.saved.borrow().0 {
+                self.post_off();
+            }
             return;
         }
+        // Not on yet: it turns on after the relay passed "Check Relay".
         self.reset_remote(false);
         let me = self.clone();
         dialogs::ask_password(&self.ctx, &self.remote, self.on_key(), move |pw| {
-            me.post_tunnel(json!({"on": true, "password": pw.as_str()}), false);
+            me.begin(pw);
         });
     }
 
-    /// `POST live/tunnel`; on a refusal the switch goes back to `undo`.
-    fn post_tunnel(self: &Rc<Self>, body: Value, undo: bool) {
+    /// The password was right: now the relay address.
+    fn begin(&self, pw: Zeroizing<String>) {
+        *self.pw.borrow_mut() = Some(pw);
+        self.flow.borrow_mut().reset();
+        self.entering.set(true);
+        self.reset_remote(true);
+        self.quiet.set(true);
+        self.relay.set_text(&self.saved.borrow().1);
+        self.quiet.set(false);
+        self.msg.set("");
+        self.sync();
+        self.relay.grab_focus();
+    }
+
+    /// The turn-on flow ends without turning anything on: the password is
+    /// forgotten and the entry shows what is saved again.
+    fn end_entry(&self) {
+        self.pw.borrow_mut().take();
+        self.entering.set(false);
+        self.flow.borrow_mut().reset();
+        self.msg.set("");
+        self.quiet.set(true);
+        self.relay.set_text(&self.saved.borrow().1);
+        self.quiet.set(false);
+        self.sync();
+    }
+
+    /// A wrong address: the message, and after five the switch goes back.
+    fn strike(&self) {
+        match self.flow.borrow_mut().wrong() {
+            set::Strike::TryAgain => self.msg.say("bad", &self.ctx.t("remote.relay.invalid")),
+            set::Strike::SwitchOff => {
+                self.end_entry();
+                self.reset_remote(self.saved.borrow().0);
+                self.msg.say("bad", &self.ctx.t("remote.relay.toomany"));
+            }
+        }
+        self.sync();
+    }
+
+    /// "Check Relay" (the button or Enter in the entry).
+    fn check_clicked(self: &Rc<Self>) {
+        let relay = self.relay.text().trim().to_string();
+        if !set::relay_looks_ok(&relay) {
+            self.strike();
+            return;
+        }
+        if self.pw.borrow().is_none() {
+            // An address changed while it is already on: the password first.
+            let me = self.clone();
+            dialogs::ask_password(&self.ctx, &self.relay, "confirm.relay", move |pw| {
+                *me.pw.borrow_mut() = Some(pw);
+                me.run_check(relay.clone());
+            });
+        } else {
+            self.run_check(relay);
+        }
+    }
+
+    fn run_check(self: &Rc<Self>, relay: String) {
+        let pw = self.pw.borrow().as_ref().map(|p| p.to_string());
+        let Some(pw) = pw.map(Zeroizing::new) else {
+            return;
+        };
+        self.msg.say("", &self.ctx.t("remote.relay.checking"));
+        self.check.set_sensitive(false);
         let me = self.clone();
-        self.ctx.post("live/tunnel", body, move |r| match r {
-            Ok(_) => {
-                me.ctx.note.set("");
-                me.ctx.refresh();
-            }
-            Err(e) => {
-                me.reset_remote(undo);
-                me.ctx.fail(&e);
-            }
-        });
+        let sent = relay.clone();
+        self.ctx.post(
+            "live/tunnel/check",
+            json!({"relay": relay, "password": pw.as_str()}),
+            move |r| {
+                me.check.set_sensitive(true);
+                match r {
+                    Ok(_) if me.relay.text().trim() == sent => {
+                        me.flow.borrow_mut().passed(&sent);
+                        me.msg.say("ok", &me.ctx.t("remote.relay.found"));
+                        me.sync();
+                    }
+                    // The text changed while the home was checking.
+                    Ok(_) => me.msg.set(""),
+                    Err(e)
+                        if matches!(
+                            e.key.as_str(),
+                            "tunnel.relay" | "tunnel.relay_unreachable"
+                        ) =>
+                    {
+                        me.strike();
+                    }
+                    Err(e) => {
+                        // Anything else (the password, the network): say so,
+                        // and ask for the password again next time.
+                        me.msg.set("");
+                        me.pw.borrow_mut().take();
+                        me.ctx.fail(&e);
+                    }
+                }
+            },
+        );
+    }
+
+    /// The check mark: turn remote access on with the checked relay.
+    fn go_clicked(self: &Rc<Self>) {
+        let relay = self.relay.text().trim().to_string();
+        let pw = self.pw.borrow().as_ref().map(|p| p.to_string());
+        let (true, Some(pw)) = (self.flow.borrow().can_turn_on(&relay), pw) else {
+            return;
+        };
+        let pw = Zeroizing::new(pw);
+        self.go.set_sensitive(false);
+        let me = self.clone();
+        self.ctx.post(
+            "live/tunnel",
+            json!({"on": true, "relay": relay, "password": pw.as_str()}),
+            move |r| match r {
+                Ok(_) => {
+                    me.end_entry();
+                    me.ctx.note.set("");
+                    me.ctx.refresh();
+                }
+                Err(e) => {
+                    me.flow.borrow_mut().reset();
+                    me.sync();
+                    me.ctx.fail(&e);
+                }
+            },
+        );
+    }
+
+    /// `POST live/tunnel` off; on a refusal the switch goes back on.
+    fn post_off(self: &Rc<Self>) {
+        let me = self.clone();
+        self.ctx
+            .post("live/tunnel", json!({"on": false}), move |r| match r {
+                Ok(_) => {
+                    me.ctx.note.set("");
+                    me.ctx.refresh();
+                }
+                Err(e) => {
+                    me.reset_remote(true);
+                    me.ctx.fail(&e);
+                }
+            });
     }
 
     fn reset_remote(&self, on: bool) {

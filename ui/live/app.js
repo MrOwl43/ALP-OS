@@ -1554,34 +1554,80 @@
   function closeModal() { if (modalEl) { modalEl.remove(); modalEl = null; } }
   // Ask for the admin password again. Resolves true when the server accepts it.
   // Remote access (ADR 0033): "Reach my archive away from home" and the family's own relay, in Settings > Phones and
-  // under Advanced on the setup phone step. Turning it on and every relay change need the ALP-OS Password (alpd checks
-  // it); when a listed phone was paired before remote access, the question says it must be paired again.
+  // under Advanced on the setup phone step. The way in (owner 2026-12-16), as on the screen: switch on > password > the
+  // relay address > "Check Relay" (or Enter) > only then the check mark turns it on. An empty or wrong address says
+  // "relay address invalid, try again."; five wrong ones switch it back off and the password is asked again. When a
+  // listed phone was paired before remote access, the password question says it must be paired again.
+  const RELAY_TRIES = 5;
+  const relayLooksOk = (s) => /^https:\/\/[A-Za-z0-9_-][A-Za-z0-9._:\/-]*$/.test(s) && s.length <= 200 && !/^https:\/\/[.:\/]/.test(s);
   function remoteBox() {
     const box = h("div", { class: "setgroup" });
+    // The flow lives here, so it survives the box being drawn again.
+    const st = { entering: false, pw: null, fails: 0, checked: null, text: null, msg: null, busy: false };
+    const end = () => { st.entering = false; st.pw = null; st.fails = 0; st.checked = null; st.text = null; st.msg = null; };
     const draw = (problem) => {
       const R = S.tunnel; if (!R) { box.replaceChildren(); return; }
       const repair = (S.pairing.devices || []).some((d) => !d.revoked && !d.remote);
       const ask = () => confirmPassword(repair ? "confirm.remoteon.repair" : "confirm.remoteon");
-      const send = async (body) => { let e = null; try { await alp.tunnelSet(body); await refresh(); } catch (x) { e = x; } draw(e); };
       const status = R.status === "online" ? t("remote.status.online", { phones: R.phones })
-        : t("remote.status." + (["starting", "relay_unreachable"].includes(R.status) ? R.status : "off"));
-      const on = h("input", { type: "checkbox", role: "switch", checked: R.on });
+        : t("remote.status." + (["starting", "relay_unreachable", "locked", "no_relay"].includes(R.status) ? R.status : "off"));
+      const showing = R.on || st.entering;
+      const on = h("input", { type: "checkbox", role: "switch", checked: showing });
       on.addEventListener("change", async () => {
-        if (!on.checked) return send({ on: false });
+        if (!on.checked) {
+          end();
+          if (R.on) { let e = null; try { await alp.tunnelSet({ on: false }); await refresh(); } catch (x) { e = x; } draw(e); } else draw(null);
+          return;
+        }
+        // Not on yet: it turns on after the relay passed "Check Relay".
         const pw = await ask(); if (!pw) { on.checked = false; return; }
-        send({ on: true, password: pw });
+        end(); st.entering = true; st.pw = pw; draw(null);
+        const r = box.querySelector("#relay"); if (r) r.focus();
       });
-      const relay = h("input", { type: "url", id: "relay", value: R.relay, placeholder: "https://", dir: "ltr", maxlength: 200 });
-      const apply = h("button", { class: "secondary", type: "button", onclick: async () => {
-        const pw = await (R.on ? ask() : confirmPassword("confirm.relay")); if (!pw) return;
-        send({ on: R.on, relay: relay.value.trim(), password: pw });
-      } }, t("common.save"));
+      const text = st.text !== null ? st.text : R.relay;
+      const relay = h("input", { type: "url", id: "relay", value: text, placeholder: "https://", dir: "ltr", maxlength: 200 });
+      const go = h("button", { class: "primary", type: "button", disabled: true, "aria-label": t("remote.relay.go") }, iconEl("check"));
+      const sync = () => { go.disabled = st.busy || !relay.value.trim() || st.checked !== relay.value.trim(); };
+      const say = (kind, msg) => { st.msg = msg ? { kind, msg } : null; note.replaceChildren(...(st.msg ? [h("div", { class: "banner " + (kind || "info"), role: kind === "bad" ? "alert" : "status" }, h("div", {}, msg))] : [])); };
+      const note = h("div", { "aria-live": "polite" });
+      const strike = () => {
+        st.checked = null; st.fails += 1;
+        if (st.fails >= RELAY_TRIES) {
+          end(); st.msg = { kind: "bad", msg: t("remote.relay.toomany") }; draw(null);
+        } else say("bad", t("remote.relay.invalid"));
+        sync();
+      };
+      const needPw = async () => { if (!st.pw) st.pw = await confirmPassword(R.on ? "confirm.relay" : (repair ? "confirm.remoteon.repair" : "confirm.remoteon")); return st.pw; };
+      const check = async () => {
+        const v = relay.value.trim();
+        if (!relayLooksOk(v)) return strike();
+        if (!(await needPw())) return;
+        say("", t("remote.relay.checking")); st.busy = true; sync();
+        try { await alp.tunnelCheck({ relay: v, password: st.pw }); st.busy = false; if (relay.value.trim() === v) { st.checked = v; say("ok", t("remote.relay.found")); } }
+        catch (e) {
+          st.busy = false;
+          if (["tunnel.relay", "tunnel.relay_unreachable"].includes(e && e.key)) strike();
+          else { st.pw = null; say("", ""); draw(e); }
+        }
+        sync();
+      };
+      relay.addEventListener("input", () => { st.text = relay.value; if (st.checked !== relay.value.trim()) st.checked = null; say("", ""); sync(); });
+      relay.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); check(); } });
+      const checkBtn = h("button", { class: "secondary", type: "button", onclick: check }, t("remote.relay.check"));
+      go.addEventListener("click", async () => {
+        const v = relay.value.trim(); if (st.checked !== v || !st.pw) return;
+        let e = null;
+        try { await alp.tunnelSet({ on: true, relay: v, password: st.pw }); end(); await refresh(); } catch (x) { e = x; st.checked = null; }
+        draw(e);
+      });
       box.replaceChildren(
         h("div", { class: "setrow" }, h("div", { class: "lbl" }, h("b", {}, t("remote.title")), h("span", { class: "d" }, t("remote.d")), h("span", { class: "d" }, status)),
           h("div", { class: "ctl" }, h("label", { class: "switch" }, on, h("span", { class: "knob" }), h("span", { class: "sr" }, t("remote.title"))))),
-        h("div", { class: "setrow" }, h("div", { class: "lbl" }, h("label", { for: "relay" }, h("b", {}, t("remote.relay"))), h("span", { class: "d" }, t("remote.relay.d")), relay),
-          h("div", { class: "ctl" }, apply)),
+        showing ? h("div", { class: "setrow" }, h("div", { class: "lbl" }, h("label", { for: "relay" }, h("b", {}, t("remote.relay"))), relay, h("span", { class: "d" }, t("remote.relay.help")), note),
+          h("div", { class: "ctl" }, checkBtn, go)) : null,
         problem ? banner("bad", problem) : null);
+      if (st.msg) say(st.msg.kind, st.msg.msg);
+      sync();
     };
     draw(null);
     return S.tunnel ? box : null;

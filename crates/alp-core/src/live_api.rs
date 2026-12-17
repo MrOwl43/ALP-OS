@@ -537,7 +537,7 @@ fn status_for(key: &str) -> u16 {
         "admin_shell.running" | "admin_shell.no_password" => 409,
         "admin_shell.unavailable" => 404,
         "admin_shell.failed" => 500,
-        "tunnel.relay" => 422,
+        "tunnel.relay" | "tunnel.relay_unreachable" | "tunnel.not_checked" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
         "terminal.failed" => 500,
@@ -1193,6 +1193,36 @@ impl Live {
         c.token.is_some() && c.last.is_some_and(|t| t.elapsed() < idle)
     }
 
+    /// The password every remote-access change that opens the archive to the
+    /// internet needs (and no change at all without one being set).
+    fn tunnel_password(&self, req: &Request) -> Result<(), Fail> {
+        if self.require_index && (index::lock_state() == "setup" || index::protection() == "none") {
+            return Err(Fail::new(
+                "tunnel.no_password",
+                "Choose an ALPArchive password first to reach your archive away from home.",
+            ));
+        }
+        let pw = password_field(req)?;
+        self.check_password(&pw)
+    }
+
+    /// `POST tunnel/check {relay, password}`: "Check Relay". Is the address
+    /// an ALPArchive relay that answers (see `live_tunnel::check_relay`)?
+    /// Needs the password like the switch does. Nothing is saved; a relay
+    /// that passed is remembered for 15 minutes, and `POST tunnel` refuses
+    /// to turn remote access on (or change the relay) for any other.
+    fn tunnel_check(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        self.tunnel_password(req)?;
+        let r = field(&b, "relay")?
+            .as_str()
+            .ok_or_else(|| Fail::new("tunnel.relay", "The relay address must be text."))?
+            .trim()
+            .to_string();
+        live_tunnel::check_relay(&r)?;
+        Ok(Response::json(200, &json!({"relay": r, "ok": true})))
+    }
+
     /// `POST tunnel {on, relay?, password?}` (ADR 0033, feature `tunnel`): the
     /// switch "Reach my archive away from home" and the family's own relay
     /// (`""`: ours). Turning it on starts `alp-tunnel.service`; off stops it.
@@ -1204,16 +1234,7 @@ impl Live {
         let b = body(req)?;
         let relay_change = b.get("relay").is_some_and(|r| !r.is_null());
         if b["on"].as_bool() == Some(true) || relay_change {
-            if self.require_index
-                && (index::lock_state() == "setup" || index::protection() == "none")
-            {
-                return Err(Fail::new(
-                    "tunnel.no_password",
-                    "Choose an ALPArchive password first to reach your archive away from home.",
-                ));
-            }
-            let pw = password_field(req)?;
-            self.check_password(&pw)?;
+            self.tunnel_password(req)?;
         }
         if self.require_index && !index::is_open() {
             return Err(Fail::new(
@@ -1224,11 +1245,21 @@ impl Live {
         let on = field(&b, "on")?
             .as_bool()
             .ok_or_else(|| Fail::new("request.invalid", "\"on\" must be true or false."))?;
+        let mut new_relay: Option<String> = None;
         if let Some(r) = b.get("relay").filter(|r| !r.is_null()) {
             let r = r
                 .as_str()
                 .ok_or_else(|| Fail::new("tunnel.relay", "The relay address must be text."))?;
-            live_tunnel::set_relay(r.trim(), &live::addresses(&live::ports()))?;
+            let r = r.trim();
+            // Only a relay that passed "Check Relay" is kept or used.
+            if !r.is_empty() && !live_tunnel::was_checked(r) {
+                return Err(Fail::new(
+                    "tunnel.not_checked",
+                    "Check the relay address first.",
+                ));
+            }
+            live_tunnel::set_relay(r, &live::addresses(&live::ports()))?;
+            new_relay = Some(r.to_string());
         }
         if on && live_tunnel::relay().is_none() {
             return Err(live_tunnel::no_relay());
@@ -1236,6 +1267,9 @@ impl Live {
         let mut p = lock(&self.prefs);
         let mut next = p.clone();
         next.remote_access = on;
+        if let Some(r) = new_relay {
+            next.remote_relay = r;
+        }
         if self.require_index {
             archive::state_ready().map_err(|e| {
                 Fail::new(
@@ -1258,7 +1292,7 @@ impl Live {
         }
         Ok(Response::json(
             200,
-            &json!({"tunnel": live_tunnel::state_json(on, false)}),
+            &json!({"tunnel": live_tunnel::state_json(on, false, index::is_open(), &lock(&self.prefs).remote_relay)}),
         ))
     }
 
@@ -2336,6 +2370,7 @@ impl Live {
                 Response::json(200, &json!({}))
             }),
             "tunnel" if post && live_tunnel::available() => self.tunnel_set(req),
+            "tunnel/check" if post && live_tunnel::available() => self.tunnel_check(req),
             "terminal/stop" if post && live_terminal::available() => body(req).map(|_| {
                 live_terminal::stop();
                 Response::json(200, &json!({}))
@@ -3139,7 +3174,10 @@ impl Live {
     }
 
     fn full_state(&self) -> Value {
-        let remote_access = lock(&self.prefs).remote_access;
+        let (remote_access, remote_relay) = {
+            let p = lock(&self.prefs);
+            (p.remote_access, p.remote_relay.clone())
+        };
         let ports = live::ports();
         let dev = wifi::device();
         let ssid = lock(&self.ssid).clone();
@@ -3219,7 +3257,7 @@ impl Live {
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
-            "tunnel": live_tunnel::state_json(remote_access, false),
+            "tunnel": live_tunnel::state_json(remote_access, false, index::is_open(), &remote_relay),
             "index": self.space_json(index::MNT, index::is_open()),
             "archive": self.archive_state(),
             // Installed system (ADR 0028): "waiting" until the first start

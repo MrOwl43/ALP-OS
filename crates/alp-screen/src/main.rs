@@ -1284,6 +1284,11 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.inst.show_job(&model::install::state(&w).1);
                 if s.open {
                     ui.pair.show_pending(&model::pairing::pending(&w));
+                    // Also the remote-access part under "Advanced" on the
+                    // setup phone step: it shows only once this has read the
+                    // state (it was updated only after setup, so it never
+                    // appeared there; owner report 0.2.92).
+                    ui.set.phones.update(&w);
                 }
                 redraw_bar(ui);
                 return;
