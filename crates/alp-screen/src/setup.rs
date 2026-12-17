@@ -2008,16 +2008,25 @@ impl SetupUi {
         let can = pw_ok && whole;
         self.protect_yes.set_sensitive(can);
         self.protect_enc_go.set_sensitive(can);
+        // A folder disk that encryption would erase first: said here, the
+        // last page asks for the confirmation (owner, 0.2.92 test).
+        let erases_for_it = can && self.folder_becomes_erase();
         self.protect_reason.set(&if !whole {
             text(
                 &self.texts,
                 "protect.needs_whole",
-                "To encrypt, the disk must be erased and prepared for ALPArchive. Go back and choose \"Erase a disk for ALPArchive\" to encrypt.",
+                "To encrypt, ALP-OS erases and prepares the disk, and it cannot do that with the disk you chose. Go back and choose another disk to encrypt.",
+            )
+        } else if erases_for_it {
+            text(
+                &self.texts,
+                "protect.erases",
+                "Encrypting means the disk you chose is formatted first: everything on it is deleted. You confirm that on the last page, before anything is erased.",
             )
         } else {
             text(&self.texts, "protect.needs_pw", "Encryption needs an Archive Lock Password, which is your ALP-OS Password.")
         });
-        self.protect_reason.root.set_visible(!can);
+        self.protect_reason.root.set_visible(!can || erases_for_it);
         // Unlocked is the default every time the page opens.
         self.set_protect_view(setup::protect_start());
     }
@@ -2557,6 +2566,19 @@ impl SetupUi {
         }
     }
 
+    /// Encryption is chosen and would turn the folder picked into the
+    /// whole disk, erased ([`Pick::effective`]).
+    fn folder_becomes_erase(&self) -> bool {
+        matches!(&*self.chosen.borrow(), Some(Pick::Folder(_, _, Some(_))))
+    }
+
+    /// What is made from the answer on the Where page, with the encrypt
+    /// answer applied ([`Pick::effective`]).
+    fn effective_pick(&self) -> Option<Pick> {
+        let enc = self.encrypt.get() == Some(true);
+        self.chosen.borrow().as_ref().map(|p| p.effective(enc))
+    }
+
     /// The photos go on a whole disk that is erased and prepared (the only
     /// case encryption is offered, owner 2026-12-12): the whole-disk pick,
     /// disks erased on the install pages, or the disk ALP-OS is installed
@@ -2564,12 +2586,14 @@ impl SetupUi {
     fn whole_disk(&self) -> bool {
         let chosen = self.chosen.borrow().clone();
         match chosen.as_ref() {
-            Some(Pick::Pool) => true,
+            Some(Pick::Erase(..)) => true,
             Some(Pick::Disks(d)) => {
                 d.choice.get("reopen").is_none()
                     && (!d.erase.is_empty() || self.system.borrow().is_some())
             }
-            Some(Pick::Folder(..) | Pick::Later) => false,
+            // A folder: only where the same disk can be erased instead.
+            Some(Pick::Folder(_, _, e)) => e.is_some(),
+            Some(Pick::Later) => false,
             // No place question here: only with the install on this disk.
             None => self.system.borrow().is_some(),
         }
@@ -2611,15 +2635,12 @@ impl SetupUi {
         let erased = text(t, "summary.erased", "Erased and prepared");
         let kept = text(t, "summary.kept", "Kept as it is");
         let mut erases = false;
-        let chosen = self.chosen.borrow().clone();
+        let chosen = self.effective_pick();
         let photos = match chosen {
-            Some(Pick::Folder(_, label)) => Some((label, Some((kept, "success")))),
-            Some(Pick::Pool) => {
+            Some(Pick::Folder(_, label, _)) => Some((label, Some((kept, "success")))),
+            Some(Pick::Erase(_, label)) => {
                 erases = true;
-                Some((
-                    text(t, "summary.pool", "The disk you pick next"),
-                    Some((erased, "error")),
-                ))
+                Some((label, Some((erased, "error"))))
             }
             Some(Pick::Later) => {
                 Some((text(t, "summary.later", "Later: no backup disk yet"), None))
@@ -2683,10 +2704,45 @@ impl SetupUi {
         );
         // Disks with files on them: the strong warning and the slide here,
         // the only confirm (UX strategy 0.2.89), with a large Cancel.
-        let strong = matches!(&*self.chosen.borrow(), Some(Pick::Disks(d)) if d.holds_files && !d.erase.is_empty());
+        // Whatever was chosen before, a disk that is erased is explained
+        // (what formatting means) and confirmed with the slide, also when
+        // it looks blank (owner, 0.2.92 test).
+        let strong = match self.effective_pick() {
+            Some(Pick::Disks(d)) => d.holds_files && !d.erase.is_empty(),
+            Some(Pick::Erase(..)) => true,
+            _ => false,
+        };
+        let holds = match self.effective_pick() {
+            Some(Pick::Erase(e, _)) => e.holds_files(),
+            Some(Pick::Disks(d)) => d.holds_files,
+            _ => false,
+        };
         self.summary_warn.say(
             "bad",
-            &if strong {
+            &if strong && matches!(self.effective_pick(), Some(Pick::Erase(..))) {
+                // The words that explain formatting, in one place.
+                let first = if holds {
+                    text(
+                        t,
+                        "summary.format.files",
+                        "Formatting prepares the disk for ALPArchive and deletes everything on it: all files, photos and folders, for good. This disk holds files.",
+                    )
+                } else {
+                    text(
+                        t,
+                        "summary.format.blank",
+                        "Formatting prepares the disk for ALPArchive and deletes everything on it. This disk looks empty.",
+                    )
+                };
+                format!(
+                    "{first} {}",
+                    text(
+                        t,
+                        "summary.format.confirm",
+                        "Slide to confirm that you want this disk formatted. Nothing is erased before that."
+                    )
+                )
+            } else if strong {
                 text(
                     t,
                     "summary.files",
@@ -2722,6 +2778,14 @@ impl SetupUi {
             self.show_saving(false);
             let _ = self.tx.send(Msg::Refresh);
         }
+    }
+
+    /// The disk picked is being erased and prepared (install.rs
+    /// `erase_picked`): stop waiting; the install progress, then the pool
+    /// page, follow.
+    pub fn erase_started(&self) {
+        self.sending.set(false);
+        self.show_saving(false);
     }
 
     fn start_pool(&self) {
@@ -3280,11 +3344,8 @@ impl SetupUi {
                     Ok(_) => {
                         self.pw_go.set_sensitive(false);
                         self.pw_note.say("ok", &t.t("pw.done"));
-                        let pick = self.chosen.borrow_mut().take();
-                        if pick == Some(Pick::Pool) {
-                            self.sending.set(false);
-                            self.show_saving(false);
-                        }
+                        let enc = self.encrypt.get() == Some(true);
+                        let pick = self.chosen.borrow_mut().take().map(|p| p.effective(enc));
                         if let Some(f) = self.after_password.borrow().as_ref() {
                             f(pick);
                         }

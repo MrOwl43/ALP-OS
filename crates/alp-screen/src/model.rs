@@ -1015,6 +1015,9 @@ pub mod place {
     #[derive(Debug, Clone, PartialEq, Default)]
     pub struct Place {
         pub partuuid: String,
+        /// Kernel name of the disk it is on (`sdb`): ties it to the disk
+        /// list of `install/disks`.
+        pub disk: String,
         /// The name to show: the volume label, else the partition name.
         pub title: String,
         /// Disk model, size and file system, as one line.
@@ -1059,6 +1062,7 @@ pub mod place {
                         let free = c["free_bytes"].as_u64().unwrap_or(0);
                         Some(Place {
                             partuuid: s(&c["partuuid"])?,
+                            disk: s(&c["disk"]).unwrap_or_default(),
                             title: s(&c["label"]).or_else(|| s(&c["name"])).unwrap_or_default(),
                             line,
                             size_bytes: size,
@@ -1077,6 +1081,162 @@ pub mod place {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// A disk the person may erase and use whole (alpd's `install/disks`
+    /// says it can hold data): the folder choice on it turns into this
+    /// when encryption is chosen, and a disk without a usable folder is
+    /// offered only this way.
+    #[derive(Debug, Clone, PartialEq, Default)]
+    pub struct Erasable {
+        /// Kernel name, as `install/plan` takes it.
+        pub disk: String,
+        /// What is on it now (empty: blank).
+        pub contents: Vec<String>,
+    }
+
+    impl Erasable {
+        pub fn holds_files(&self) -> bool {
+            !self.contents.is_empty()
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RowKind {
+        /// A folder on the disk's own file system: nothing is erased.
+        Folder,
+        /// The whole disk, erased and prepared.
+        Erase,
+        /// Cannot be used: greyed with its reason.
+        Blocked,
+    }
+
+    /// One line of the single disk list of the first setup.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Row {
+        pub kind: RowKind,
+        pub disk: String,
+        /// `Folder`: the place the folder goes on.
+        pub place: Option<Place>,
+        /// The disk as `install/disks` shows it (`None`: the list could
+        /// not be read).
+        pub info: Option<super::install::Disk>,
+        /// `Folder`: this disk could be erased instead (encryption).
+        /// `Erase`: this disk.
+        pub erasable: Option<Erasable>,
+        /// `Blocked`: translation key and English text of the reason (the
+        /// disk list's), else alpd's words for the place.
+        pub reason: Option<(String, String)>,
+        pub code: Option<String>,
+        pub recommended: bool,
+    }
+
+    /// The single list of the first setup: every disk that can hold the
+    /// archive (a folder on a usable place; USB and internal disks without
+    /// another system; never the start stick), then the disks that cannot,
+    /// one greyed row each with one reason. `places` is alpd's
+    /// `archive/candidates` (partitions), `disks` its `install/disks`
+    /// (whole disks, empty when that could not be read).
+    pub fn rows(places: &[Place], disks: &[super::install::Disk]) -> Vec<Row> {
+        let find = |name: &str| disks.iter().find(|d| d.name == name);
+        let erasable = |name: &str| {
+            find(name).filter(|d| d.can_be_data).map(|d| Erasable {
+                disk: d.name.clone(),
+                contents: d.contents.clone(),
+            })
+        };
+        let mut out: Vec<Row> = Vec::new();
+        let has_row = |out: &[Row], name: &str| out.iter().any(|r| r.disk == name);
+        for p in places.iter().filter(|p| p.usable) {
+            out.push(Row {
+                kind: RowKind::Folder,
+                disk: p.disk.clone(),
+                place: Some(p.clone()),
+                info: find(&p.disk).cloned(),
+                erasable: erasable(&p.disk),
+                reason: None,
+                code: None,
+                recommended: p.recommended,
+            });
+        }
+        for d in disks.iter().filter(|d| d.can_be_data) {
+            if !has_row(&out, &d.name) {
+                out.push(Row {
+                    kind: RowKind::Erase,
+                    disk: d.name.clone(),
+                    place: None,
+                    info: Some(d.clone()),
+                    erasable: erasable(&d.name),
+                    reason: None,
+                    code: None,
+                    recommended: false,
+                });
+            }
+        }
+        // The start stick is never offered, not even greyed.
+        let stick =
+            |d: &super::install::Disk| d.reason.as_ref().is_some_and(|(k, _)| k == "boot_stick");
+        for d in disks.iter().filter(|d| !d.can_be_data && !stick(d)) {
+            if has_row(&out, &d.name) {
+                continue;
+            }
+            // The disk list's reason, else the first one alpd gave for one
+            // of its places.
+            let first = places.iter().find(|p| p.disk == d.name && !p.usable);
+            let reason = d
+                .reason
+                .clone()
+                .filter(|(k, t)| !k.is_empty() || !t.is_empty())
+                .or_else(|| {
+                    first
+                        .and_then(|p| p.reason.clone())
+                        .map(|t| (String::new(), t))
+                });
+            out.push(Row {
+                kind: RowKind::Blocked,
+                disk: d.name.clone(),
+                place: None,
+                info: Some(d.clone()),
+                erasable: None,
+                reason,
+                code: first.and_then(|p| p.code.clone()),
+                recommended: false,
+            });
+        }
+        // Places of a disk the list does not know (it could not be read):
+        // shown as alpd gave them, one greyed row per place.
+        for p in places
+            .iter()
+            .filter(|p| !p.usable && find(&p.disk).is_none())
+        {
+            out.push(Row {
+                kind: RowKind::Blocked,
+                disk: p.disk.clone(),
+                place: Some(p.clone()),
+                info: None,
+                erasable: None,
+                reason: p.reason.clone().map(|t| (String::new(), t)),
+                code: p.code.clone(),
+                recommended: false,
+            });
+        }
+        out
+    }
+
+    /// What changed between two row lists (redraw only when this differs).
+    pub fn rows_signature(rows: &[Row]) -> String {
+        rows.iter()
+            .map(|r| {
+                format!(
+                    "{:?}:{}:{}:{}",
+                    r.kind,
+                    r.disk,
+                    r.place.as_ref().map_or("", |p| p.partuuid.as_str()),
+                    r.place.as_ref().map_or(0, |p| p.free_bytes)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
     }
 
     /// What changed between two lists (the page asks every few seconds and
@@ -2125,6 +2285,64 @@ mod tests {
         assert!(list(&json!({})).is_empty());
         assert_eq!(skip_where(&["recovery".into()]), ["recovery", "where"]);
         assert_eq!(skip_where(&["where".into()]), ["where"]);
+    }
+
+    #[test]
+    fn one_list_of_every_disk_that_can_hold_the_archive() {
+        use super::place::{RowKind, list, rows, rows_signature};
+        // A USB disk with an exFAT partition (folder, nothing erased), an
+        // internal data disk with only an unreadable partition (erased
+        // whole), an internal disk with Windows (greyed), the stick (not
+        // shown), and a FAT32 USB stick (greyed with the places' reason).
+        let places = list(&json!({"candidates": [
+            {"partuuid": "a", "disk": "sdb", "name": "sdb1", "label": "Photos", "fs": "exfat",
+             "size_bytes": 500_000_000_000u64, "free_bytes": 400_000_000_000u64,
+             "usable": true, "recommended": true},
+            {"partuuid": "c", "disk": "sdd", "name": "sdd1", "fs": "vfat",
+             "size_bytes": 16_000_000_000u64, "usable": false,
+             "reason": "FAT32 can't hold the archive.", "code": "ALP-STO-103"}]}));
+        let disks = super::install::disks(&json!({"disks": [
+            {"name": "sda", "usable": false, "transport": "usb",
+             "reason": {"key": "boot_stick", "text": "stick"}},
+            {"name": "sdb", "usable": true, "transport": "usb", "roles": ["data"],
+             "contents": ["exfat \"Photos\" (500 GB)"]},
+            {"name": "nvme0n1", "usable": false, "transport": "nvme",
+             "reason": {"key": "holds_windows", "text": "Holds Windows."}},
+            {"name": "nvme1n1", "usable": true, "transport": "nvme", "roles": ["data"],
+             "contents": []},
+            {"name": "sdd", "usable": false, "transport": "usb"}]}));
+        let r = rows(&places, &disks);
+        let kinds: Vec<_> = r.iter().map(|r| (r.disk.as_str(), r.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("sdb", RowKind::Folder),
+                ("nvme1n1", RowKind::Erase),
+                ("nvme0n1", RowKind::Blocked),
+                ("sdd", RowKind::Blocked),
+            ]
+        );
+        // The stick is never listed.
+        assert!(r.iter().all(|r| r.disk != "sda"));
+        // The folder disk could be erased instead (encryption), and says
+        // it holds files; the blank disk does not.
+        let e = r[0].erasable.as_ref().unwrap();
+        assert!(e.holds_files() && e.disk == "sdb");
+        assert!(!r[1].erasable.as_ref().unwrap().holds_files());
+        // One reason each: the disk list's, else alpd's for the place.
+        assert_eq!(r[2].reason.as_ref().unwrap().0, "holds_windows");
+        assert_eq!(
+            r[3].reason.as_ref().unwrap().1,
+            "FAT32 can't hold the archive."
+        );
+        assert_eq!(r[3].code.as_deref(), Some("ALP-STO-103"));
+        // Without the disk list the places stand alone (setup never blocks).
+        let alone = rows(&places, &[]);
+        assert_eq!(alone.len(), 2);
+        assert_eq!(alone[0].kind, RowKind::Folder);
+        assert!(alone[0].erasable.is_none());
+        assert_eq!(alone[1].kind, RowKind::Blocked);
+        assert_ne!(rows_signature(&r), rows_signature(&alone));
     }
 
     #[test]

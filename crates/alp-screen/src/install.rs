@@ -27,6 +27,7 @@ use std::sync::mpsc;
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
 use alp_screen::model::install::{self, Disk, Job, Plan};
+use alp_screen::model::place::Erasable;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -117,6 +118,9 @@ pub struct DisksPick {
     pub holds_files: bool,
 }
 
+/// Told why an erase could not start ([`InstallUi::on_erase_failed`]).
+pub type WhyHook = Box<dyn Fn(String)>;
+
 /// Gets the first start's answer ([`InstallUi::on_first_pick`]).
 pub type FirstPickHook = Box<dyn Fn(Option<DisksPick>)>;
 
@@ -135,6 +139,18 @@ pub struct InstallUi {
     /// Setup v3: the disk ALPArchive goes on was picked (nothing is
     /// planned or erased yet; the password page comes next). main.rs.
     pub on_system_pick: RefCell<Option<crate::setup::NameHook>>,
+    /// The disk the single list's answer erases, confirmed on the "Ready to
+    /// set up" page: planned again right after the password is sent and
+    /// started at once when the plan is what was confirmed
+    /// ([`InstallUi::erase_picked`]).
+    pending_erase: RefCell<Option<Erasable>>,
+    /// An erase started that way is running its start request.
+    auto_start: std::cell::Cell<bool>,
+    /// That erase could not start (alpd's words): wired in main.rs to the
+    /// setup, which shows the Where page again with the reason.
+    pub on_erase_failed: RefCell<Option<WhyHook>>,
+    /// That erase started: the setup stops waiting; the progress shows.
+    pub on_erase_started: RefCell<Option<Box<dyn Fn()>>>,
     /// Setup v3: the system disk picked in the setup, for the photos page.
     setup_system: RefCell<Option<String>>,
     /// First start, password not sent yet: the pages only ask.
@@ -581,6 +597,10 @@ impl InstallUi {
             back: RefCell::new(None),
             on_keep: RefCell::new(None),
             back_pool: RefCell::new(None),
+            pending_erase: RefCell::new(None),
+            auto_start: std::cell::Cell::new(false),
+            on_erase_failed: RefCell::new(None),
+            on_erase_started: RefCell::new(None),
             on_first_pick: RefCell::new(None),
             on_system_pick: RefCell::new(None),
             setup_system: RefCell::new(None),
@@ -789,6 +809,41 @@ impl InstallUi {
     pub fn open_pool(self: &Rc<Self>) {
         self.mode.set(Mode::Pool);
         self.start(View::Photos);
+    }
+
+    /// The single list's answer (the first setup on the stick): erase this
+    /// disk and keep the photos on it. The person confirmed it on the "Ready
+    /// to set up" page, after the encrypt question; this plans again (fresh
+    /// confirm token) and starts at once when the plan erases exactly that
+    /// disk with the contents confirmed. Anything else (the disk changed
+    /// meanwhile) shows the install confirm page instead, with the slide.
+    pub fn erase_picked(self: &Rc<Self>, e: &Erasable) {
+        self.mode.set(Mode::Pool);
+        self.pre.set(false);
+        self.keep_running.set(true);
+        *self.choice.borrow_mut() = Choice {
+            data: vec![e.disk.clone()],
+            ..Choice::default()
+        };
+        *self.pending_erase.borrow_mut() = Some(e.clone());
+        let body = self.choice.borrow().json();
+        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+    }
+
+    /// The pending erase's plan came: start, or show it for confirming.
+    fn start_confirmed(&self, e: &Erasable, p: &Plan) -> bool {
+        let same = p.erases.len() == 1 && p.erases[0].0 == e.disk && p.erases[0].3 == e.contents;
+        if !same {
+            return false;
+        }
+        *self.token.borrow_mut() = p.confirm_token.clone();
+        *self.shown.borrow_mut() = vec![e.disk.clone()];
+        let mut body = self.choice.borrow().json();
+        body["confirm_erase"] = json!(*self.shown.borrow());
+        body["confirm_token"] = json!(p.confirm_token);
+        self.auto_start.set(true);
+        self.call(move |c| InstallMsg::Started(c.post("live/install/start", &body)));
+        true
     }
 
     /// First start of the installed system (ADR 0032): where the photos
@@ -1013,20 +1068,45 @@ impl InstallUi {
                 self.show_disks(&[]);
                 self.choose_note.set_label(&err(e));
             }
-            InstallMsg::Plan(Ok(w)) => self.show_plan(&install::plan(&w)),
+            InstallMsg::Plan(Ok(w)) => {
+                let p = install::plan(&w);
+                let pending = self.pending_erase.borrow_mut().take();
+                match pending {
+                    Some(e) if self.start_confirmed(&e, &p) => {}
+                    _ => self.show_plan(&p),
+                }
+            }
             InstallMsg::Plan(Err(e)) => {
+                if self.pending_erase.borrow_mut().take().is_some() {
+                    self.erase_failed(err(e));
+                    return;
+                }
                 self.sync_next();
                 self.choose_note.set_label(&err(e));
             }
             InstallMsg::Started(Ok(_)) => {
+                if self.auto_start.replace(false)
+                    && let Some(f) = self.on_erase_started.borrow().as_ref()
+                {
+                    f();
+                }
                 self.bar.set_fraction(0.0);
                 self.done.set_visible(false);
                 self.stack.set_visible_child_name("install-progress");
+            }
+            InstallMsg::Started(Err(e)) if self.auto_start.replace(false) => {
+                self.erase_failed(err(e));
             }
             InstallMsg::Started(Err(e)) => {
                 self.go.set_sensitive(true);
                 self.confirm_note.set_label(&err(e));
             }
+        }
+    }
+
+    fn erase_failed(&self, why: String) {
+        if let Some(f) = self.on_erase_failed.borrow().as_ref() {
+            f(why);
         }
     }
 

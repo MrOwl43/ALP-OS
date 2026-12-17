@@ -12,6 +12,12 @@
 //! - The list is asked again every few seconds, so a disk plugged in later
 //!   shows up by itself. A disk that cannot be used is greyed out with
 //!   alpd's reason; one under 8 GB gets the small-disk warning.
+//! - In the first setup this is the ONE disk choice (owner, 0.2.92 test):
+//!   the list holds every disk that can keep the archive (USB and internal
+//!   disks without another system, never the stick), a folder where the disk
+//!   has a usable place, the whole disk (erased) where it has none. Which
+//!   disk is asked once; whether it must be erased follows the encrypt
+//!   answer, and the last page explains and confirms it (setup.rs).
 //!
 //! In the first setup, alpd's state says when this page shows
 //! ([`setup::Step::Where`]); the folder's progress then shows on the setup
@@ -27,7 +33,8 @@ use std::time::Duration;
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
 use alp_screen::model::home::{room_photos, size};
-use alp_screen::model::place::{self, Place};
+use alp_screen::model::install::{self, Disk};
+use alp_screen::model::place::{self, Erasable, Place, Row, RowKind};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -54,12 +61,15 @@ pub type PoolHook = Box<dyn Fn(bool)>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
     /// The `ALPArchive` folder on this partition (nothing erased).
-    /// With the words the "Ready to set up" page shows for it.
-    Folder(String, String),
-    /// "Use the whole disk only for ALPArchive": always encrypted, the
-    /// encrypt question is skipped; the disks are erased only after the
-    /// install pages' own confirm.
-    Pool,
+    /// With the words the "Ready to set up" page shows for it, and the
+    /// same disk as a whole disk when it can be erased instead (encryption
+    /// needs that: [`Pick::effective`]).
+    Folder(String, String, Option<Erasable>),
+    /// The whole disk, erased and prepared (a disk without a usable
+    /// place, or a folder disk when encryption is chosen). With the words
+    /// the "Ready to set up" page shows for it. Erased only after that
+    /// page's confirmation, with a fresh plan (install.rs `erase_picked`).
+    Erase(Erasable, String),
     /// "Later": no backup disk yet.
     Later,
     /// Installed system, first start (ADR 0032): the photos disks picked
@@ -75,8 +85,22 @@ pub type PickHook = Box<dyn Fn(Option<Pick>)>;
 /// Told whether the answer picked before the password was applied.
 pub type AppliedHook = Box<dyn Fn(bool)>;
 
+impl Pick {
+    /// What is made when `encrypt` is the answer: encryption needs a
+    /// disk that is erased and prepared, so a folder on a disk that can
+    /// be erased becomes that disk; the rest stays as picked.
+    pub fn effective(&self, encrypt: bool) -> Pick {
+        match self {
+            Pick::Folder(_, label, Some(e)) if encrypt => Pick::Erase(e.clone(), label.clone()),
+            other => other.clone(),
+        }
+    }
+}
+
 pub enum WhereMsg {
     Places(Result<Value, ApiError>),
+    /// `install/disks`: the whole disks, for the single list.
+    Disks(Result<Value, ApiError>),
     Created(Result<Value, ApiError>),
     Skipped(Result<Value, ApiError>),
 }
@@ -87,9 +111,16 @@ pub struct WhereUi {
     tx: mpsc::Sender<Msg>,
     stack: gtk4::Stack,
     list: gtk4::ListBox,
-    /// Usable rows and their radio buttons, by partition UUID.
-    picks: RefCell<Vec<(String, gtk4::CheckButton)>>,
-    places: RefCell<Vec<Place>>,
+    /// Usable rows and their radio buttons, by index into `rows`.
+    picks: RefCell<Vec<(usize, gtk4::CheckButton)>>,
+    /// The rows drawn.
+    rows: RefCell<Vec<Row>>,
+    /// The last answers: alpd's places, and (first setup only) its whole
+    /// disks; the list is drawn when both are in.
+    places: RefCell<Option<Vec<Place>>>,
+    disks: RefCell<Option<Vec<Disk>>>,
+    /// Why there is no Back (the password is saved already).
+    noback: style::Note,
     /// The list last drawn; `None` until one is drawn on this visit (an
     /// empty list must still replace "Looking…" or an error).
     sig: RefCell<Option<String>>,
@@ -206,6 +237,10 @@ impl WhereUi {
             .visible(false)
             .build();
         let later_note = style::Note::new("", &t.t("where.later.note"));
+        // Where Back is not possible (the password is saved already), the
+        // reason in plain words instead of a missing button.
+        let noback = style::Note::new("", &t.t("setup.noback.where"));
+        noback.root.set_visible(false);
         // Plain boxes: Back and Later on the left, the main button on the
         // right (the shared setup layout's footer).
         let buttons = gtk4::Box::builder()
@@ -236,6 +271,7 @@ impl WhereUi {
                     confirm.root.upcast_ref(),
                     note.root.upcast_ref(),
                     buttons.upcast_ref(),
+                    noback.root.upcast_ref(),
                     later_note.root.upcast_ref(),
                     pool_box.upcast_ref(),
                 ],
@@ -250,7 +286,10 @@ impl WhereUi {
             stack: stack.clone(),
             list,
             picks: RefCell::new(Vec::new()),
-            places: RefCell::new(Vec::new()),
+            rows: RefCell::new(Vec::new()),
+            places: RefCell::new(None),
+            disks: RefCell::new(None),
+            noback,
             sig: RefCell::new(None),
             looking,
             plain_note,
@@ -280,10 +319,6 @@ impl WhereUi {
             create.connect_clicked(move |_| u.make());
             let u = ui.clone();
             pool_btn.connect_clicked(move |_| {
-                if u.pre.get() {
-                    u.picked_pre(Some(Pick::Pool));
-                    return;
-                }
                 if let Some(f) = u.open_pool.borrow().as_ref() {
                     f(u.standalone.get());
                 }
@@ -349,6 +384,10 @@ impl WhereUi {
 
     fn scan(&self) {
         self.call(|c| WhereMsg::Places(c.get("live/archive/candidates")));
+        // The first setup's single list also knows the whole disks.
+        if self.pre.get() {
+            self.call(|c| WhereMsg::Disks(c.get("live/install/disks")));
+        }
     }
 
     /// The first setup's step (alpd's state): show the page, unless the
@@ -445,6 +484,7 @@ impl WhereUi {
             },
         );
         self.back.set_visible(on || self.standalone.get());
+        self.noback.root.set_visible(!on && !self.standalone.get());
         self.later.set_visible(!self.standalone.get());
         self.show_locked();
     }
@@ -453,6 +493,15 @@ impl WhereUi {
         if let Some(f) = self.on_pick.borrow().as_ref() {
             f(p);
         }
+    }
+
+    /// The disk picked could not be made ready after the password was sent
+    /// (setup.rs `pick_applied`): this page again, with the reason.
+    pub fn show_failure(&self, why: &str) {
+        self.standalone.set(false);
+        self.set_pre(false);
+        self.note.say("bad", why);
+        self.enter();
     }
 
     /// Back from the pool's disk list: this page again, as it was opened.
@@ -477,7 +526,13 @@ impl WhereUi {
         self.later.set_sensitive(true);
         self.back
             .set_visible(self.standalone.get() || self.pre.get());
+        self.noback
+            .root
+            .set_visible(!self.standalone.get() && !self.pre.get());
         self.sig.borrow_mut().take();
+        // Both answers are asked again on every visit.
+        self.places.borrow_mut().take();
+        self.disks.borrow_mut().take();
         self.stack.set_visible_child_name(PAGE);
         self.scan();
     }
@@ -492,7 +547,9 @@ impl WhereUi {
     fn show_locked(&self) {
         let (locked, pre) = (self.locked.get(), self.pre.get());
         self.plain_note.root.set_visible(!locked && !pre);
-        self.pool_box.set_visible(locked || pre);
+        // The first setup has one list (the whole disk is a row in it); the
+        // separate "erase a disk" way is only for Settings.
+        self.pool_box.set_visible(locked && !pre);
     }
 
     fn leave(&self) {
@@ -502,28 +559,38 @@ impl WhereUi {
         }
     }
 
-    fn picked(&self) -> Option<Place> {
+    /// The row picked.
+    fn picked(&self) -> Option<Row> {
         let picks = self.picks.borrow();
-        let id = picks.iter().find(|(_, c)| c.is_active())?.0.clone();
-        self.places
-            .borrow()
-            .iter()
-            .find(|p| p.partuuid == id)
-            .cloned()
+        let i = picks.iter().find(|(_, c)| c.is_active())?.0;
+        self.rows.borrow().get(i).cloned()
+    }
+
+    fn label_of(r: &Row) -> String {
+        match (&r.place, &r.info) {
+            (Some(p), _) if p.line.is_empty() => p.title.clone(),
+            (Some(p), _) => format!("{} · {}", p.title, p.line),
+            (None, Some(d)) if d.model.is_empty() => format!("{} · {}", d.name, d.size),
+            (None, Some(d)) => format!("{} · {}", d.model, d.size),
+            (None, None) => r.disk.clone(),
+        }
     }
 
     fn make(&self) {
-        let Some(p) = self.picked() else { return };
+        let Some(r) = self.picked() else { return };
+        let label = Self::label_of(&r);
         if self.pre.get() {
-            let label = if p.line.is_empty() {
-                p.title.clone()
-            } else {
-                format!("{} · {}", p.title, p.line)
+            let pick = match (r.kind, r.place, r.erasable) {
+                (RowKind::Folder, Some(p), e) => Pick::Folder(p.partuuid, label, e),
+                (RowKind::Erase, _, Some(e)) => Pick::Erase(e, label),
+                _ => return,
             };
-            self.picked_pre(Some(Pick::Folder(p.partuuid, label)));
+            self.picked_pre(Some(pick));
             return;
         }
-        self.make_on(p.partuuid);
+        if let Some(p) = r.place {
+            self.make_on(p.partuuid);
+        }
     }
 
     fn make_on(&self, partuuid: String) {
@@ -554,7 +621,13 @@ impl WhereUi {
     fn explain(&self) {
         let t = &self.texts;
         match self.picked() {
-            Some(p) => {
+            Some(r) if r.kind == RowKind::Erase => {
+                // Nothing is erased here: the last page explains it and asks
+                // (after the encrypt question).
+                self.confirm.say("", &t.t("where.erase.note"));
+                self.create.set_sensitive(!self.busy.get());
+            }
+            Some(Row { place: Some(p), .. }) => {
                 let mut s = t.fill(
                     "where.grow",
                     &[
@@ -569,62 +642,148 @@ impl WhereUi {
                 self.confirm.say("", &s);
                 self.create.set_sensitive(!self.busy.get());
             }
-            None => {
+            _ => {
                 self.confirm.set("");
                 self.create.set_sensitive(false);
             }
         }
     }
 
-    fn show_places(self: &Rc<Self>, places: Vec<Place>) {
-        let sig = place::signature(&places);
+    /// Draws the list when the answers are in (the first setup waits for
+    /// both lists; the other forms need only the places).
+    fn redraw(self: &Rc<Self>) {
+        let places = self.places.borrow().clone();
+        let disks = self.disks.borrow().clone();
+        let (Some(places), disks) = (places, disks) else {
+            return;
+        };
+        let disks = if self.pre.get() {
+            let Some(d) = disks else { return };
+            d
+        } else {
+            Vec::new()
+        };
+        let rows = place::rows(&places, &disks);
+        let sig = place::rows_signature(&rows);
         if self.sig.borrow().as_deref() == Some(sig.as_str()) {
             return;
         }
         *self.sig.borrow_mut() = Some(sig);
-        let was = self.picked().map(|p| p.partuuid);
+        let was = self.picked().map(|r| (r.disk, r.place.map(|p| p.partuuid)));
         while let Some(r) = self.list.first_child() {
             self.list.remove(&r);
         }
         self.picks.borrow_mut().clear();
         let t = &self.texts;
         let mut group: Option<gtk4::CheckButton> = None;
-        for p in &places {
-            let mut sub = p.line.clone();
-            if p.usable {
-                sub += &format!(
-                    " · {} · {}",
-                    t.fill("where.free", &[("free", &size(p.free_bytes))]),
-                    t.fill("where.room", &[("photos", &room_photos(p.room_bytes))])
-                );
-                if p.small() {
-                    sub += "\n";
-                    sub += &t.t("install.small");
-                }
-                if let Some(n) = &p.note {
-                    sub += "\n";
-                    sub += n;
-                }
+        let words = |d: &Disk| {
+            let (kind, label) = install::plain_contents(&d.contents);
+            let w = match kind {
+                "empty" => t.t("disk.has.empty"),
+                "windows" => t.t("disk.has.windows"),
+                "bitlocker" => t.t("disk.has.bitlocker"),
+                "linux" => t.t("disk.has.linux"),
+                "mac" => t.t("disk.has.mac"),
+                "alp_install" => t.t("disk.has.alp_install"),
+                _ => t.t("disk.has.files"),
+            };
+            match label {
+                Some(l) => format!("{w} (\u{201c}{l}\u{201d})"),
+                None => w,
+            }
+        };
+        // "USB disk" or "inside this computer": the two kinds the list mixes.
+        let where_is = |d: &Disk| {
+            t.t(if d.usb {
+                "where.kind.usb"
             } else {
-                sub += "\n";
-                sub += p.reason.as_deref().unwrap_or(&t.t("where.blocked"));
-                if let Some(c) = &p.code {
-                    sub += " ";
-                    sub += &t.fill("where.code", &[("code", c)]);
+                "where.kind.internal"
+            })
+        };
+        for (i, r) in rows.iter().enumerate() {
+            let usable = r.kind != RowKind::Blocked;
+            let (title, mut sub) = match (&r.place, &r.info) {
+                (Some(p), info) => {
+                    let mut line = p.line.clone();
+                    if let Some(d) = info {
+                        line += &format!(" · {}", where_is(d));
+                    }
+                    (p.title.clone(), line)
+                }
+                (None, Some(d)) => (
+                    if d.model.is_empty() {
+                        d.name.clone()
+                    } else {
+                        d.model.clone()
+                    },
+                    format!("{} · {}", d.size, where_is(d)),
+                ),
+                (None, None) => (r.disk.clone(), String::new()),
+            };
+            let small = match (&r.place, &r.info) {
+                (Some(p), _) => p.small(),
+                (None, Some(d)) => d.small,
+                _ => false,
+            };
+            match r.kind {
+                RowKind::Folder => {
+                    if let Some(p) = &r.place {
+                        sub += &format!(
+                            " · {} · {}",
+                            t.fill("where.free", &[("free", &size(p.free_bytes))]),
+                            t.fill("where.room", &[("photos", &room_photos(p.room_bytes))])
+                        );
+                        if let Some(n) = &p.note {
+                            sub += "\n";
+                            sub += n;
+                        }
+                    }
+                    if small {
+                        sub += "\n";
+                        sub += &t.t("install.small");
+                    }
+                }
+                RowKind::Erase => {
+                    if let Some(d) = &r.info {
+                        sub += &format!(" · {}", words(d));
+                    }
+                    sub += "\n";
+                    sub += &t.t("where.erase.row");
+                    if small {
+                        sub += "\n";
+                        sub += &t.t("install.small");
+                    }
+                }
+                RowKind::Blocked => {
+                    sub += "\n";
+                    let why = match &r.reason {
+                        Some((key, en)) if !key.is_empty() => {
+                            let k = format!("install.reason.{key}");
+                            // One short line, like the install pages' greyed rows.
+                            t.get(&k).unwrap_or_else(|| en.clone())
+                        }
+                        Some((_, text)) => text.clone(),
+                        None => t.t("where.blocked"),
+                    };
+                    sub += &why;
+                    if let Some(c) = &r.code {
+                        sub += " ";
+                        sub += &t.fill("where.code", &[("code", c)]);
+                    }
                 }
             }
             let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(&p.title).as_str())
+                .title(glib::markup_escape_text(&title).as_str())
                 .subtitle(glib::markup_escape_text(&sub).as_str())
                 .subtitle_lines(0)
                 .build();
-            let icon = if p.small() && p.usable {
+            let icon = if small && usable {
                 style::chip("dialog-warning-symbolic", Tone::Warn, 20)
             } else {
                 style::chip("drive-harddisk-symbolic", Tone::Teal, 20)
             };
             row.add_prefix(&icon);
-            if p.usable {
+            if usable {
                 let c = gtk4::CheckButton::new();
                 if let Some(g) = &group {
                     c.set_group(Some(g));
@@ -632,7 +791,7 @@ impl WhereUi {
                 group.get_or_insert(c.clone());
                 row.add_prefix(&c);
                 row.set_activatable_widget(Some(&c));
-                if p.recommended {
+                if r.recommended {
                     let tag = gtk4::Label::builder()
                         .label(t.t("where.recommended"))
                         .css_classes(["kind-badge"])
@@ -646,20 +805,30 @@ impl WhereUi {
                         u.explain();
                     }
                 });
-                self.picks.borrow_mut().push((p.partuuid.clone(), c));
+                self.picks.borrow_mut().push((i, c));
             } else {
                 row.set_sensitive(false);
             }
             self.list.append(&row);
         }
-        *self.places.borrow_mut() = places;
+        let none = rows.is_empty();
+        *self.rows.borrow_mut() = rows;
         // Keep the place picked before; else the recommended one.
         let picks = self.picks.borrow();
-        let keep = was.and_then(|id| picks.iter().find(|(p, _)| *p == id));
-        if let Some((_, c)) = keep.or_else(|| picks.first()) {
+        let keep = was.and_then(|(disk, part)| {
+            let rs = self.rows.borrow();
+            picks
+                .iter()
+                .find(|(i, _)| {
+                    rs.get(*i).is_some_and(|r| {
+                        r.disk == disk && r.place.as_ref().map(|p| &p.partuuid) == part.as_ref()
+                    })
+                })
+                .cloned()
+        });
+        if let Some((_, c)) = keep.or_else(|| picks.first().cloned()) {
             c.set_active(true);
         }
-        let none = self.places.borrow().is_empty();
         self.list.set_visible(!none);
         if none {
             self.looking.say(
@@ -693,7 +862,16 @@ impl WhereUi {
             }
         };
         match m {
-            WhereMsg::Places(Ok(v)) => self.show_places(place::list(&v)),
+            WhereMsg::Places(Ok(v)) => {
+                *self.places.borrow_mut() = Some(place::list(&v));
+                self.redraw();
+            }
+            // Without the disk list the places stand alone: setup never
+            // waits on it.
+            WhereMsg::Disks(r) => {
+                *self.disks.borrow_mut() = Some(r.map(|v| install::disks(&v)).unwrap_or_default());
+                self.redraw();
+            }
             WhereMsg::Places(Err(e)) => {
                 // archive.busy: it is being made; the state shows it.
                 if e.key != "archive.busy" && self.sig.borrow().is_none() {
@@ -728,5 +906,36 @@ impl WhereUi {
                 let _ = self.tx.send(Msg::Refresh);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One disk choice; the encrypt answer decides whether it is erased
+    /// (owner, 0.2.92 test).
+    #[test]
+    fn encryption_turns_a_folder_on_an_erasable_disk_into_the_whole_disk() {
+        let e = Erasable {
+            disk: "sdb".into(),
+            contents: vec!["exfat \"Photos\" (500 GB)".into()],
+        };
+        let folder = Pick::Folder("p1".into(), "Photos".into(), Some(e.clone()));
+        // Not encrypted: the folder, nothing erased.
+        assert_eq!(folder.effective(false), folder);
+        // Encrypted: the same disk, erased (explained and confirmed on the
+        // last page).
+        assert_eq!(
+            folder.effective(true),
+            Pick::Erase(e.clone(), "Photos".into())
+        );
+        // A folder on a disk that cannot be erased stays a folder.
+        let stuck = Pick::Folder("p2".into(), "Stick".into(), None);
+        assert_eq!(stuck.effective(true), stuck);
+        // A disk that is erased anyway stays so either way; Later too.
+        let erase = Pick::Erase(e, "Disk".into());
+        assert_eq!(erase.effective(false), erase);
+        assert_eq!(Pick::Later.effective(true), Pick::Later);
     }
 }
