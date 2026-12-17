@@ -875,7 +875,11 @@ fn build(app: &adw::Application) {
             ui.sign_in.set_sensitive(false);
             let (client, tx) = (client.clone(), tx.clone());
             std::thread::spawn(move || {
-                let r = client.post("live/console/signin", &json!({"password": pw.as_str()}));
+                // After a restart this also opens the locked index (alpd
+                // then unlocks it, as `unlock`): more than the usual 20 s
+                // on a slow stick, and longer still when an interrupted
+                // encryption is finished first (owner report 0.2.92).
+                let r = client.post_slow("live/console/signin", &json!({"password": pw.as_str()}));
                 let _ = tx.send(Msg::SignedIn(r));
             });
         };

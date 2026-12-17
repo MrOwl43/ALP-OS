@@ -14,7 +14,7 @@
 #    the 15 words (one wrong check refused, then confirmed), install/finish.
 # 2. The installed disk starts (stick out, no network) with both data disks
 #    and the same TPM: the TPM is not used (ADR 0038), the ALP-OS Password
-#    sent to live/unlock opens the index; passes when the pool is RAID1 for data and metadata,
+#    sent to live/console/signin (as the screen's lock screen) opens the index; passes when the pool is RAID1 for data and metadata,
 #    the seed is gone, the record is written, and a 200 MB test file lands
 #    in the archive.
 # 3. Restart: the password opens the index and the pool, the
@@ -98,9 +98,12 @@ show='-/bin/bash -c "btrfs filesystem df /run/alp/pool | sed s/^/DF=/"
 -/bin/bash -c "findmnt -no SOURCE /var/lib/alp-index/immich | grep -q @immich && echo IMMICH-ON-POOL=yes || echo IMMICH-ON-POOL=no"'
 
 # No TPM auto-unlock (ADR 0038): every start of the encrypted archive
-# asks for the ALP-OS Password; the screen sends it to live/unlock.
+# asks for the ALP-OS Password. The native screen's lock screen sends it to
+# live/console/signin (never live/unlock), so that call must open the index
+# and the pool (owner report 0.2.92: the photo disk stayed locked after
+# every restart, because sign-in only checked the password).
 unlock='-/bin/bash -c "for i in $(seq 90); do [ -S /run/alp/api/console.sock ] && break; sleep 2; done; sleep 5"'"
-$(QA_HTTP_TIMEOUT=120 post UNLOCK /api/v1/live/unlock "{\"password\":\"$pw\"}")"
+$(QA_HTTP_TIMEOUT=120 post UNLOCK /api/v1/live/console/signin "{\"password\":\"$pw\"}")"
 
 # Part 2: first start of the installed disk: the password is asked (a TPM
 # is present but not used) and opens the index.

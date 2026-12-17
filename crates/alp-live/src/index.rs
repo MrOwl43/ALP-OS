@@ -902,7 +902,9 @@ pub fn setup(password: &str, say: &mut dyn FnMut(&str)) -> Result<(), Fail> {
     write_atomic(&config_path(), &t.to_string()).map_err(internal)?;
     let _ = fs::remove_file(setup_marker());
     if tpm_present() {
-        say("Letting this computer's security chip open it…");
+        // tpm_refresh only removes an old chip slot (ADR 0038); the 0.2.92
+        // laptop log showed the old words, which said the opposite.
+        say("Making sure only your password opens it…");
         tpm_refresh(password);
     }
     Ok(())

@@ -974,7 +974,14 @@ impl Live {
     }
 
     /// A new console session; the cookie goes on `r`.
-    fn sign_in(&self, mut r: Response) -> Response {
+    fn sign_in(&self, r: Response) -> Response {
+        self.sign_in_as(r, false)
+    }
+
+    /// [`Self::sign_in`]; `again`: the password was asked again by the
+    /// session that is signed in now ([`Self::same_session`]), so the
+    /// confirmations it was given stay. Any other sign-in clears them.
+    fn sign_in_as(&self, mut r: Response, again: bool) -> Response {
         let token = random_hex();
         r.headers.push((
             "Set-Cookie",
@@ -986,7 +993,9 @@ impl Live {
         let mut c = lock(&self.console);
         c.token = Some(token);
         c.last = Some(Instant::now());
-        lock(&self.confirms).clear();
+        if !again {
+            lock(&self.confirms).clear();
+        }
         r
     }
 
@@ -1322,10 +1331,36 @@ impl Live {
         Ok(Response::json(200, &json!({})))
     }
 
-    fn signin(&self, req: &Request) -> Result<Response, Fail> {
+    /// `POST console/signin`: every password the native screen asks for
+    /// comes here (its lock screen and its password questions; the web
+    /// console's questions too).
+    /// - Index still locked (after a restart): open it, as `unlock` does
+    ///   (owner report 0.2.92: the photo disk stayed locked after every
+    ///   restart. Only `unlock` opened the index and the archive, and the
+    ///   native screen never sends it; this only checked the password).
+    /// - Asked again by the session that is signed in now: that session
+    ///   keeps its format confirmation (owner report 0.2.92: formatting
+    ///   went back to the name page after the slide, every time, because
+    ///   the password question in between cleared the confirmation).
+    fn signin(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        if signin_unlocks(self.require_index, index::lock_state()) {
+            return self.unlock(req);
+        }
         let pw = password_field(req)?;
+        let again = self.same_session(req);
         self.check_password(&pw)?;
-        Ok(self.sign_in(Response::json(200, &json!({}))))
+        Ok(self.sign_in_as(Response::json(200, &json!({})), again))
+    }
+
+    /// Does `req` carry the console session that is signed in now (its
+    /// cookie, not idle)? Only reads: nothing is touched or ended.
+    fn same_session(&self, req: &Request) -> bool {
+        let c = lock(&self.console);
+        let idle = console_idle(self.idle_lock(), !archive::setup_done());
+        c.last.is_some_and(|t| t.elapsed() < idle)
+            && c.token
+                .as_ref()
+                .is_some_and(|t| cookie(req, COOKIE).is_some_and(|v| ct_eq(v, t)))
     }
 
     /// `POST recovery/create {password, replace, passphrase}`: a new
@@ -5333,6 +5368,13 @@ fn not_open() -> Fail {
     )
 }
 
+/// Does `console/signin` open the index (as `unlock`)? Only while a password
+/// was chosen and the index is not open yet ("locked"): the first password
+/// after a restart. Never without a real index (unit tests, development).
+fn signin_unlocks(require_index: bool, lock_state: &str) -> bool {
+    require_index && lock_state == "locked"
+}
+
 fn password_field(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
     let b = body(req)?;
     Ok(zeroize::Zeroizing::new(
@@ -6008,6 +6050,74 @@ mod tests {
             ..Request::default()
         });
         (r.status, serde_json::from_slice(&r.body).unwrap())
+    }
+
+    /// `console/signin` with the right password, with the session cookie
+    /// `cookie` if given; the new session's cookie value.
+    fn signin_with(l: &Arc<Live>, cookie: Option<&str>) -> String {
+        let headers = cookie
+            .map(|c| vec![("cookie".to_string(), format!("{COOKIE}={c}"))])
+            .unwrap_or_default();
+        let r = l.handle(&Request {
+            method: "POST".into(),
+            path: format!("{PREFIX}console/signin"),
+            body: br#"{"password": "right password"}"#.to_vec(),
+            headers,
+            ..Request::default()
+        });
+        assert_eq!(r.status, 200);
+        r.headers
+            .iter()
+            .find(|(k, _)| *k == "Set-Cookie")
+            .and_then(|(_, v)| {
+                v.split(';')
+                    .next()?
+                    .split_once('=')
+                    .map(|(_, t)| t.to_string())
+            })
+            .expect("a session cookie")
+    }
+
+    /// Owner report 0.2.92: formatting a disk in Settings went back to the
+    /// name page after the slide, every time. The screen asks the password
+    /// (`console/signin`) between the estimate (which gives the
+    /// confirmation) and `disks/format`; that sign-in cleared every
+    /// confirmation, so the format always answered `confirm_stale`. Asked
+    /// again by the signed-in session, the confirmation stays; any other
+    /// sign-in still clears it.
+    #[test]
+    fn a_password_asked_again_keeps_the_format_confirmation() {
+        let l = live("signin-again");
+        let first = signin_with(&l, None);
+        let c = lock(&l.confirms).issue("sdz-1", "sdz-1".into()).unwrap();
+        let second = signin_with(&l, Some(&first));
+        assert!(lock(&l.confirms).take("sdz-1", "sdz-1", &c));
+        // Again with the newest cookie (the token changes at every sign-in).
+        let c = lock(&l.confirms).issue("sdz-1", "sdz-1".into()).unwrap();
+        signin_with(&l, Some(&second));
+        assert!(lock(&l.confirms).take("sdz-1", "sdz-1", &c));
+        // Someone signing in without the session: cleared.
+        let c = lock(&l.confirms).issue("sdz-1", "sdz-1".into()).unwrap();
+        signin_with(&l, None);
+        assert!(!lock(&l.confirms).take("sdz-1", "sdz-1", &c));
+        // A session that is not the current one any more: cleared too.
+        let c = lock(&l.confirms).issue("sdz-1", "sdz-1".into()).unwrap();
+        signin_with(&l, Some(&first));
+        assert!(!lock(&l.confirms).take("sdz-1", "sdz-1", &c));
+    }
+
+    /// Owner report 0.2.92: the photo disk stayed locked after every
+    /// restart. The native screen's lock screen sends the password to
+    /// `console/signin`, which only checked it; the index (with the
+    /// archive's key) opened only through `unlock`. A locked index now
+    /// opens on sign-in.
+    #[test]
+    fn signing_in_opens_a_locked_index() {
+        assert!(signin_unlocks(true, "locked"));
+        for state in ["open", "setup"] {
+            assert!(!signin_unlocks(true, state), "{state}");
+        }
+        assert!(!signin_unlocks(false, "locked"), "no real index");
     }
 
     /// First start, password typed but not sent yet (0.2.87 order): the

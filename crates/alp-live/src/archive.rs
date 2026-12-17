@@ -2406,9 +2406,29 @@ pub fn encrypt_cleanup() -> Result<(), String> {
     sync_dir(&dir)
 }
 
-/// Can the ALP password reopen this archive from another stick (level 3)?
+/// Is level 3 settled: the ALP password reopens this archive from another
+/// stick, or the step does not apply to it? `false` raises the "Let your
+/// password reopen the backup disk" step, which only [`bind_password`] can
+/// end.
 pub fn password_reopen() -> bool {
-    Path::new(HOST_MNT).join(DIR).join(PASSWORD_CONF).is_file()
+    let dir = Path::new(HOST_MNT).join(DIR);
+    reopen_settled(
+        crate::pool::record().is_some(),
+        record().map(|r| r.format),
+        dir.join(STRONG_MARK).exists(),
+        dir.join(PASSWORD_CONF).is_file(),
+    )
+}
+
+/// [`password_reopen`] from its facts (pure). Only a Live archive in an
+/// encrypted folder (gocryptfs) can be bound to the password, and not one
+/// made with strong protection: [`bind_password`] skips every other kind
+/// and returns without an error. Owner report 0.2.92: after setup on the
+/// stick with an erased, encrypted photos disk (a pool: LUKS, its key in
+/// the index, reopened elsewhere with the 15 recovery words) the step
+/// stayed in "Needs you" for good, with nothing it could do.
+pub fn reopen_settled(pool: bool, format: Option<Format>, strong: bool, bound: bool) -> bool {
+    pool || format != Some(Format::Gocryptfs) || strong || bound
 }
 
 /// Does `secret` unlock the gocryptfs config `conf`? Tried on a throwaway
@@ -4791,6 +4811,24 @@ mod tests {
             let mut p = part(fs);
             p.type_uuid = ty.into();
             assert_eq!(refusal(&p, None).map(|r| r.code), code, "{ty} {fs}");
+        }
+    }
+
+    /// Owner report 0.2.92: "Let your password reopen the backup disk"
+    /// stayed in "Needs you" after an encrypted setup on an erased disk (a
+    /// pool), where the step does not apply and nothing could end it.
+    #[test]
+    fn the_password_reopen_step_only_for_an_encrypted_folder() {
+        use Format::*;
+        // The one kind the step is for: open until the password is bound.
+        assert!(!reopen_settled(false, Some(Gocryptfs), false, false));
+        assert!(reopen_settled(false, Some(Gocryptfs), false, true));
+        // Strong protection never binds the password.
+        assert!(reopen_settled(false, Some(Gocryptfs), true, false));
+        // The pool (stick or installed), plain, old LUKS, none: not asked.
+        assert!(reopen_settled(true, None, false, false));
+        for f in [Some(Plain), Some(Luks), None] {
+            assert!(reopen_settled(false, f, false, false), "{f:?}");
         }
     }
 
