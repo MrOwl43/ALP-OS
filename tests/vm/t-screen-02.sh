@@ -11,9 +11,13 @@
 #    comes up. The screen (alp-screen under cage, its real unit) is given a
 #    test-only drop-in so it takes presses from a file (the image never has
 #    it), then signs in with the password, as a person would.
-# 3. Photos three times (Home in between), then Terminal three times. Each
-#    time: one web window process (alp-screen --web ...) talking to the
-#    gallery (8412) or the terminal (8413); the main screen keeps the same
+# 3. Photos three times (Home in between): each time one web window process
+#    (alp-screen --web gallery) talking to the gallery (8412). Then the
+#    Terminal three times (ADR 0047): a window over the screen, no web
+#    process: the limited user's shell (alp-user-shell@N) runs as alp-user
+#    on a pty of the screen's user, with its home on the archive (the
+#    pool's @apps/alp-user bound at /var/home/alp-user); closing it from
+#    alpd ends the window's shell. Each time the main screen keeps the same
 #    process, never restarts, alpd answers, the unit's memory stays under
 #    its ceiling (MemoryMax set, no out-of-memory kill). After Home: no web
 #    window left.
@@ -127,12 +131,29 @@ for i in 1 2 3; do
     press home 8
     say "PHOTOS-HOME $i windows=$(webs '') $(facts)"
 done
+# The Terminal's shell: its unit, the user and pty owner of its bash, and
+# whether the home is the pool's folder.
+ushell() {
+    local u n b
+    u=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | awk '{print $1}' | head -n 1)
+    n=${u#alp-user-shell@}; n=${n%.service}
+    b=$(pgrep -o -t "pts/$n" bash 2>/dev/null)
+    echo "shell=${u:-none} user=$( [ -n "$b" ] && ps -o user= -p "$b") pty-owner=$( [ -n "$n" ] && stat -c %U "/dev/pts/$n" 2>/dev/null)" \
+        "home=$(findmnt -no SOURCE /var/home/alp-user 2>/dev/null | grep -o '@apps/alp-user' || echo none)"
+}
+stop_ushell() {
+    curl --unix-socket /run/alp/api/console.sock -s -o /dev/null -m 20 -H "Cookie: $(cat /run/qa-cookie)" -H 'Origin: http://127.0.0.1:8411' \
+        -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8411/api/v1/live/user-shell/stop
+}
 for i in 1 2 3; do
     press "terminal $pw" 25
-    say "TERM $i windows=$(webs terminal) term-conns=$(conns 8413) $(facts)"
+    say "TERM $i windows=$(webs terminal) $(ushell) $(facts)"
+    stop_ushell
+    sleep 5
     press home 8
-    say "TERM-HOME $i windows=$(webs '') $(facts)"
+    say "TERM-HOME $i windows=$(webs '') shells=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | wc -l) $(facts)"
 done
+journalctl -b -u 'alp-user-shell@*' -o cat --no-pager | tail -n 10 | sed 's/^/SCR2 USHELL /'
 # The screen's own lines land under its user (the session scope), not the unit.
 uid=$(id -u alp-kiosk)
 # GLib writes its messages straight to the journal (no "alp-screen:" in
@@ -247,10 +268,11 @@ for i in 1 2 3; do
     expect "Photos $i: the main screen is the same process (pid $pid), never restarted, alpd answers" \
         "^SCR2 PHOTOS $i .*active=active pid=$pid restarts=$base api=200"
     expect "Photos $i, then Home: no web window left" "^SCR2 PHOTOS-HOME $i windows=0 active=active pid=$pid restarts=$base"
-    expect "Terminal $i: one terminal window, talking to the terminal" "^SCR2 TERM $i windows=1 term-conns=[1-9]"
+    expect "Terminal $i: a window over the screen (no web process), the limited user's shell on the screen's pty, its home on the pool" \
+        "^SCR2 TERM $i windows=0 shell=alp-user-shell@[0-9]+\\.service user=alp-user pty-owner=alp-kiosk home=@apps/alp-user"
     expect "Terminal $i: the main screen is the same process, never restarted" \
         "^SCR2 TERM $i .*active=active pid=$pid restarts=$base api=200"
-    expect "Terminal $i, then Home: no web window left" "^SCR2 TERM-HOME $i windows=0 active=active pid=$pid restarts=$base"
+    expect "Terminal $i, closed: no shell left, the screen the same" "^SCR2 TERM-HOME $i windows=0 shells=0 active=active pid=$pid restarts=$base"
 done
 # Memory: the ceiling is on the session scope the screen really runs in
 # (alp-screen-limits, 1536M) and nothing was killed for memory.
