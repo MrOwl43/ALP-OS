@@ -1269,18 +1269,14 @@ fn db_password() -> Result<Zeroizing<String>, String> {
     Ok(pw)
 }
 
-/// Does `/var` live in RAM (ALP-OS Live; `systemd.volatile=state`)? From
-/// `/proc/self/mountinfo`: a `tmpfs` mounted at `/var`.
-pub fn var_is_ram(mountinfo: &str) -> bool {
-    mountinfo.lines().any(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        let fstype = f.iter().position(|x| *x == "-").and_then(|i| f.get(i + 1));
-        f.get(4) == Some(&"/var") && fstype == Some(&"tmpfs")
-    })
-}
-
+/// Is this an installed system or a stick that keeps a pool (a seed or a
+/// pool record on its state)? `/var` is RAM on both (same kernel command
+/// line), so it says nothing; and the installed index is only 1 GiB (CI run
+/// 50118748383: "no space left" writing the store into it). The first boot of
+/// a Live setup has neither file yet, so its early unpack goes to the index
+/// and survives the pool made later; from the next boot a pool is the place.
 fn on_live() -> bool {
-    fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| var_is_ram(&m))
+    !(Path::new(crate::pool::SEED).exists() || Path::new(crate::pool::RECORD).exists())
 }
 
 /// Where podman's image store is kept: on Live a folder in the index next
@@ -1962,17 +1958,6 @@ mod tests {
         assert!(!LIVE_STORE.starts_with(&format!("{DATA}/")));
         assert_eq!(store_source(true), LIVE_STORE);
         assert!(store_source(false).starts_with(&format!("{DATA}/")));
-    }
-
-    #[test]
-    fn live_is_a_tmpfs_var() {
-        let live = "30 1 0:25 / /var rw,relatime - tmpfs tmpfs rw\n";
-        let installed = "30 1 259:3 / /var rw,relatime - btrfs /dev/x rw\n";
-        assert!(super::var_is_ram(live));
-        assert!(!super::var_is_ram(installed));
-        assert!(!super::var_is_ram(
-            "31 1 0:26 / /var/tmp rw - tmpfs tmpfs rw\n"
-        ));
     }
 
     #[test]
