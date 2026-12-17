@@ -2720,35 +2720,52 @@ impl SetupUi {
             _ => false,
         };
         let holds = match self.effective_pick() {
-            Some(Pick::Erase(e, _)) => e.holds_files(),
+            Some(Pick::Erase(e, _)) => e.iter().any(|e| e.holds_files()),
             Some(Pick::Disks(d)) => d.holds_files,
             _ => false,
         };
+        // The second copy: two disks are formatted (owner, 0.2.93).
+        let two = matches!(self.effective_pick(), Some(Pick::Erase(e, _)) if e.len() > 1);
         self.summary_warn.say(
             "bad",
             &if strong && matches!(self.effective_pick(), Some(Pick::Erase(..))) {
                 // The words that explain formatting, in one place.
-                let first = if holds {
-                    text(
+                let first = match (two, holds) {
+                    (false, true) => text(
                         t,
                         "summary.format.files",
                         "Formatting prepares the disk for ALPArchive and deletes everything on it: all files, photos and folders, for good. This disk holds files.",
+                    ),
+                    (false, false) => text(
+                        t,
+                        "summary.format.blank",
+                        "Formatting prepares the disk for ALPArchive and deletes everything on it. This disk looks empty.",
+                    ),
+                    (true, true) => text(
+                        t,
+                        "summary.format.files2",
+                        "Formatting prepares both disks for ALPArchive and deletes everything on them: all files, photos and folders, for good. At least one of them holds files.",
+                    ),
+                    (true, false) => text(
+                        t,
+                        "summary.format.blank2",
+                        "Formatting prepares both disks for ALPArchive and deletes everything on them. Both disks look empty.",
+                    ),
+                };
+                let confirm = if two {
+                    text(
+                        t,
+                        "summary.format.confirm2",
+                        "Slide to confirm that you want both disks formatted. Nothing is erased before that.",
                     )
                 } else {
                     text(
                         t,
-                        "summary.format.blank",
-                        "Formatting prepares the disk for ALPArchive and deletes everything on it. This disk looks empty.",
+                        "summary.format.confirm",
+                        "Slide to confirm that you want this disk formatted. Nothing is erased before that.",
                     )
                 };
-                format!(
-                    "{first} {}",
-                    text(
-                        t,
-                        "summary.format.confirm",
-                        "Slide to confirm that you want this disk formatted. Nothing is erased before that."
-                    )
-                )
+                format!("{first} {confirm}")
             } else if strong {
                 text(
                     t,

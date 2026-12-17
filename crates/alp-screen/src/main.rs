@@ -694,8 +694,8 @@ fn build(app: &adw::Application) {
         *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
             Some(where_page::Pick::Folder(id, _, _)) => w.create_picked(&id),
             // Confirmed on the "Ready to set up" page: planned again and
-            // erased at once (the install confirm page only when the disk
-            // changed meanwhile).
+            // erased at once (the install confirm page only when a disk
+            // changed meanwhile). Two disks: the second copy (a mirror).
             Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e),
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.

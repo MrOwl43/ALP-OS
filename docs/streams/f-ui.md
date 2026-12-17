@@ -1,6 +1,31 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream F (screen and console UI): notes
 
+## Plan: second copy (two-disk mirror) back in setup (branch M/b4-setup-mirror)
+
+Owner: the two-disk copy goes "back in setup", off by default, under the one
+disk list of cc3af12 (which stays as it is). No new storage logic: two names
+in `data` of `install/plan` / `install/start` (keep running) already make a
+Btrfs raid1 pool of two LUKS2 disks (`alp-installer` `ProfileChoice::Auto`:
+one disk `dup`, two `raid1`; T-INST-02 covers the installed case).
+
+- `model.rs` `place`: `SecondCopy` (off by default, second disk name),
+  `copy_offer` (Ready with one row per other erasable disk / TooFew / FirstCannot),
+  `SecondCopy::fit` (drops a second disk that is no longer offered, picks the
+  only one), `mirror_pair`. Unit tests.
+- `where_page.rs`: under the list a switch row "Keep a second copy on another
+  disk", a second radio list of the other erasable disks (same words and
+  warnings as the first list), a one-line reason when it cannot be used; only in
+  the first setup (`pre`). `Pick::Erase` carries one or two disks.
+- `install.rs` `erase_picked`: one or two disks; starts at once only when the
+  fresh plan erases exactly those disks with the confirmed contents.
+- `setup.rs` "Ready to set up": both disks named, formatting explained for both,
+  the slide as before.
+- `en.json`: new `where.copy.*` and `summary.format.*2` texts.
+- T-SCREEN-03 part C: keep on the stick, two disks: plan/start/create-pool
+  with two data disks; RAID1 data and metadata, both members LUKS (CI only).
+- Not here: "add a disk later" (T82).
+
 ## 0.2.92 test: one disk choice in setup (branch M/fix-0292-setupdisk)
 
 Why two windows existed: the Where page listed folder places (partitions,
@@ -20,8 +45,9 @@ disk when encryption is chosen. The "Ready to set up" page then always explains
 formatting and asks for the slide when a disk is erased; after the password,
 `install.rs` `erase_picked` plans again and starts at once when the plan erases
 exactly the confirmed disk (otherwise the install confirm page shows). Settings
-keeps the old list and the "Erase a disk" button. Two-disk mirrors are no
-longer offered in setup (Settings only). No-internal-disk: the Storage check is
+keeps the old list and the "Erase a disk" button. Two-disk mirrors were
+then no longer offered in setup (Settings only); back since 0.2.93 as the
+"Keep a second copy" switch under the list (plan at the top). No-internal-disk: the Storage check is
 a note, not a failure, on the start stick (`alp-hw` `assess`).
 
 ## Plan: 0.2.87 setup order (owner approved 2026-12-01)

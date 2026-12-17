@@ -139,11 +139,11 @@ pub struct InstallUi {
     /// Setup v3: the disk ALPArchive goes on was picked (nothing is
     /// planned or erased yet; the password page comes next). main.rs.
     pub on_system_pick: RefCell<Option<crate::setup::NameHook>>,
-    /// The disk the single list's answer erases, confirmed on the "Ready to
-    /// set up" page: planned again right after the password is sent and
-    /// started at once when the plan is what was confirmed
-    /// ([`InstallUi::erase_picked`]).
-    pending_erase: RefCell<Option<Erasable>>,
+    /// The disks the single list's answer erases (one, or two with the
+    /// second copy), confirmed on the "Ready to set up" page: planned again
+    /// right after the password is sent and started at once when the plan
+    /// is what was confirmed ([`InstallUi::erase_picked`]).
+    pending_erase: RefCell<Option<Vec<Erasable>>>,
     /// An erase started that way is running its start request.
     auto_start: std::cell::Cell<bool>,
     /// That erase could not start (alpd's words): wired in main.rs to the
@@ -812,32 +812,32 @@ impl InstallUi {
     }
 
     /// The single list's answer (the first setup on the stick): erase this
-    /// disk and keep the photos on it. The person confirmed it on the "Ready
+    /// disk, or these two with the second copy (alpd makes them a mirror),
+    /// and keep the photos on it. The person confirmed it on the "Ready
     /// to set up" page, after the encrypt question; this plans again (fresh
-    /// confirm token) and starts at once when the plan erases exactly that
-    /// disk with the contents confirmed. Anything else (the disk changed
+    /// confirm token) and starts at once when the plan erases exactly those
+    /// disks with the contents confirmed. Anything else (a disk changed
     /// meanwhile) shows the install confirm page instead, with the slide.
-    pub fn erase_picked(self: &Rc<Self>, e: &Erasable) {
+    pub fn erase_picked(self: &Rc<Self>, disks: &[Erasable]) {
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
         *self.choice.borrow_mut() = Choice {
-            data: vec![e.disk.clone()],
+            data: disks.iter().map(|e| e.disk.clone()).collect(),
             ..Choice::default()
         };
-        *self.pending_erase.borrow_mut() = Some(e.clone());
+        *self.pending_erase.borrow_mut() = Some(disks.to_vec());
         let body = self.choice.borrow().json();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
 
     /// The pending erase's plan came: start, or show it for confirming.
-    fn start_confirmed(&self, e: &Erasable, p: &Plan) -> bool {
-        let same = p.erases.len() == 1 && p.erases[0].0 == e.disk && p.erases[0].3 == e.contents;
-        if !same {
+    fn start_confirmed(&self, disks: &[Erasable], p: &Plan) -> bool {
+        if !install::plan_erases_exactly(p, disks) {
             return false;
         }
         *self.token.borrow_mut() = p.confirm_token.clone();
-        *self.shown.borrow_mut() = vec![e.disk.clone()];
+        *self.shown.borrow_mut() = disks.iter().map(|e| e.disk.clone()).collect();
         let mut body = self.choice.borrow().json();
         body["confirm_erase"] = json!(*self.shown.borrow());
         body["confirm_token"] = json!(p.confirm_token);
