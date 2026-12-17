@@ -55,7 +55,7 @@
  "net.cable.again": "Check again",
  "net.waiting_address": "Connected, but the router did not give an address yet. Waiting again may help.",
  "where.title": "Where should your backup live?",
- "where.sub": "Use a disk or USB stick that is only for storing files. Nothing on it is deleted.",
+ "where.sub": "Choose the disk or USB stick that keeps your photos. Nothing is erased without your confirmation.",
  "where.free": "{free} free",
  "where.room": "room for about {photos} photos",
  "where.recommended": "Recommended",
@@ -1411,7 +1411,7 @@
  "about.sec.unknown": "Can't check right now. The archive disk isn't connected.",
  "gallery.restart": "Restart gallery",
  "gallery.stuck.title": "The gallery didn't start",
- "protect.needs_whole": "To encrypt, the disk must be erased and prepared for ALPArchive. Go back and choose \"Erase a disk for ALPArchive\" to encrypt.",
+ "protect.needs_whole": "To encrypt, ALP-OS formats the disk, and it cannot do that with the disk you chose. Go back and choose another disk to encrypt.",
  "phone.chip.ready": "The gallery is ready. Your phone can sign in now.",
  "phone.pw.later": "Shown here as soon as the gallery is ready",
  "phone.check": "Check connection",
@@ -1450,5 +1450,14 @@
  "net.ip.back": "The old network setting is back.",
  "err.network.busy": "Another network setting is waiting for your answer. Keep it or undo it first.",
  "err.network.failed": "The network setting could not be applied. Nothing was kept. Please try again.",
- "err.network.not_saved": "The setting could not be saved. The old setting comes back by itself in a moment."
+ "err.network.not_saved": "The setting could not be saved. The old setting comes back by itself in a moment.",
+ "where.kind.usb": "USB disk",
+ "where.kind.internal": "inside this computer",
+ "where.erase.row": "Will be formatted and used only for ALPArchive. Everything on it is deleted. You confirm on the last page.",
+ "where.erase.note": "This disk is formatted for ALPArchive: everything on it is deleted. Nothing happens yet; the last page explains it and asks you to confirm.",
+ "setup.noback.where": "Your ALP-OS Password is saved already, so this step cannot go back. Choose a disk here, or press Later.",
+ "protect.erases": "Encrypting means the disk you chose is formatted first: everything on it is deleted. You confirm that on the last page, before anything is erased.",
+ "summary.format.files": "Formatting prepares the disk for ALPArchive and deletes everything on it: all files, photos and folders, for good. This disk holds files.",
+ "summary.format.blank": "Formatting prepares the disk for ALPArchive and deletes everything on it. This disk looks empty.",
+ "summary.format.confirm": "Slide to confirm that you want this disk formatted. Nothing is erased before that."
 }

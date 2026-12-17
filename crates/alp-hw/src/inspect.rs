@@ -620,7 +620,24 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
 
     let internal: Vec<&DiskInfo> = r.disks.iter().filter(|d| is_internal(d)).collect();
     let largest = internal.iter().map(|d| d.size_bytes).max();
+    // Running from the start stick (Live): the photos may be kept on a USB
+    // disk, so no or a small internal disk is no reason to stop (owner,
+    // 0.2.92 test). An internal disk is only needed to install ALP-OS; the
+    // install page says so itself where that is true.
+    let live = r
+        .disks
+        .iter()
+        .any(|d| d.is_system_disk && is_start_stick(d));
     v.push(match largest {
+        _ if live && !matches!(largest, Some(b) if b >= min.single_disk_bytes) => check(
+            "Storage",
+            Status::Note,
+            match largest {
+                Some(b) => format!("Largest internal disk {}", gb(b)),
+                None => "No internal disk found".into(),
+            },
+            "Your photos can be kept on a USB disk. Installing ALPArchive on this computer needs an internal disk.",
+        ),
         Some(b) if b >= min.single_disk_bytes => check(
             "Storage",
             Status::Ok,
@@ -1036,6 +1053,67 @@ mod tests {
         let checks = assess(&r, MIN);
         assert!(checks.iter().all(|c| c.status == Status::Ok), "{checks:#?}");
         assert_eq!(checks[5].value, "1 internal disk, largest 512 GB");
+    }
+
+    /// Owner 0.2.92 test: on the start stick, a computer without an
+    /// internal disk is fine (photos go on a USB disk); an installed system
+    /// still needs one.
+    #[test]
+    fn storage_check_on_the_stick_does_not_need_an_internal_disk() {
+        let t = Tree::new("stick-only");
+        t.file("proc/meminfo", "MemTotal: 8000000 kB\n");
+        let mut r = inspect(&t.roots(None));
+        let disk = |name: &str, usb: bool, system: bool, report: Option<&str>| DiskInfo {
+            id: DiskId(name.into()),
+            model: "X".into(),
+            serial: None,
+            size_bytes: 512 << 30,
+            transport: if usb {
+                DiskTransport::Usb
+            } else {
+                DiskTransport::Sata
+            },
+            rotational: false,
+            removable: false,
+            is_system_disk: system,
+            partitions: report
+                .map(|ty| {
+                    vec![PartitionInfo {
+                        name: format!("{name}1"),
+                        partition_uuid: String::new(),
+                        type_uuid: ty.into(),
+                        label: "ALP-REPORT".into(),
+                        size_bytes: 64 << 20,
+                    }]
+                })
+                .unwrap_or_default(),
+        };
+        let stick = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
+        let status = |r: &HwReport| {
+            let c = assess(r, MIN)
+                .into_iter()
+                .find(|c| c.item == "Storage")
+                .unwrap();
+            (c.status, c.value)
+        };
+        // Stick plus a USB disk, no internal disk: not a failure.
+        r.disks = vec![
+            disk("sda", true, true, Some(stick)),
+            disk("sdb", true, false, None),
+        ];
+        assert_eq!(
+            status(&r),
+            (Status::Note, "No internal disk found".to_string())
+        );
+        // The same without the stick (an installed system): still a failure.
+        r.disks = vec![disk("sdb", true, false, None)];
+        assert_eq!(status(&r).0, Status::Fail);
+        // Stick and a big internal disk: fine as before.
+        r.disks = vec![
+            disk("sda", true, true, Some(stick)),
+            disk("sdc", false, false, None),
+        ];
+        assert_eq!(status(&r).0, Status::Ok);
     }
 
     #[test]

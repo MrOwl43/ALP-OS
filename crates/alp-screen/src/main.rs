@@ -692,10 +692,11 @@ fn build(app: &adw::Application) {
         *where_.on_applied.borrow_mut() = Some(Box::new(move |ok| s.pick_applied(ok)));
         let (w, i) = (where_.clone(), inst.clone());
         *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
-            Some(where_page::Pick::Folder(id, _)) => w.create_picked(&id),
-            // The disks are erased only after the install pages' own
-            // confirm (fresh plan, slide).
-            Some(where_page::Pick::Pool) => i.open_pool(),
+            Some(where_page::Pick::Folder(id, _, _)) => w.create_picked(&id),
+            // Confirmed on the "Ready to set up" page: planned again and
+            // erased at once (the install confirm page only when the disk
+            // changed meanwhile).
+            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e),
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.
             Some(where_page::Pick::Disks(d)) => i.start_first(&d),
@@ -710,6 +711,15 @@ fn build(app: &adw::Application) {
             Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
         let w = where_.clone();
         *ui.inst.back_pool.borrow_mut() = Some(Box::new(move || w.back_here()));
+        // The disk chosen could not be erased and prepared: the Where page
+        // again with the reason (the password is saved already).
+        let s = ui.setup.clone();
+        *ui.inst.on_erase_started.borrow_mut() = Some(Box::new(move || s.erase_started()));
+        let (w, s) = (where_.clone(), ui.setup.clone());
+        *ui.inst.on_erase_failed.borrow_mut() = Some(Box::new(move |why| {
+            s.pick_applied(false);
+            w.show_failure(&why);
+        }));
         let (i, u) = (inst.clone(), ui.clone());
         *where_.open_pool.borrow_mut() = Some(Box::new(move |from_settings| {
             if from_settings {

@@ -1,6 +1,29 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream F (screen and console UI): notes
 
+## 0.2.92 test: one disk choice in setup (branch M/fix-0292-setupdisk)
+
+Why two windows existed: the Where page listed folder places (partitions,
+`archive/candidates`) and had an "Erase a disk" button; that button, picked
+before the password and the encrypt question, opened the install pages'
+disk list (`install/disks`, whole disks, only usable ones, no greyed rows)
+after the password was sent. Two different lists, two rule sets, the second
+asked after the first, and Back from it left the Where page without Back.
+
+Now (first setup on the stick): `where_page.rs` shows ONE list built by
+`model::place::rows` from both answers: a folder row per usable place (nothing
+erased; the same disk can be erased instead when encryption is chosen), a
+whole-disk row for a USB or internal disk without a usable place (not a Windows
+or macOS disk, never the stick), greyed rows with one reason each. Encrypt
+answer next; `Pick::effective` turns a folder on an erasable disk into the whole
+disk when encryption is chosen. The "Ready to set up" page then always explains
+formatting and asks for the slide when a disk is erased; after the password,
+`install.rs` `erase_picked` plans again and starts at once when the plan erases
+exactly the confirmed disk (otherwise the install confirm page shows). Settings
+keeps the old list and the "Erase a disk" button. Two-disk mirrors are no
+longer offered in setup (Settings only). No-internal-disk: the Storage check is
+a note, not a failure, on the start stick (`alp-hw` `assess`).
+
 ## Plan: 0.2.87 setup order (owner approved 2026-12-01)
 
 Approved order: Welcome, Network, "Where should ALPArchive run?", then
