@@ -33,6 +33,14 @@ pub const DATA: &str = "/var/lib/alp-index/immich";
 /// The `immich` user's home: `DATA` bind-mounted while Immich runs (the
 /// Quadlet units use this path; `/var` itself is RAM on Live).
 pub const HOME: &str = "/var/lib/immich";
+/// Podman's image store for the immich user (`rootless_storage_path` in
+/// /etc/containers/storage.conf): a mount point `prepare_store` binds from
+/// [`store_source`]. Kept apart from [`DATA`]: on Live a pool's `@immich` is
+/// bound over `DATA` when the archive opens, and an unpack made before that
+/// (it starts when the index opens) must stay valid (owner's 0.2.92 test).
+pub const STORE: &str = "/var/lib/alp-store";
+/// Live: the store's folder in the index, a sibling of [`DATA`].
+pub const LIVE_STORE: &str = "/var/lib/alp-index/immich-store";
 /// The decrypted archive folder (gocryptfs, ADR 0014).
 pub const ARCHIVE_FILES: &str = "/var/lib/alp-pool/files";
 /// Immich's originals (upload, library, database dumps) on the archive
@@ -301,6 +309,9 @@ pub fn load_message(l: &Load) -> Option<String> {
 pub fn detail(seconds_starting: u64) -> String {
     if let Some(m) = load_now().and_then(|l| load_message(&l)) {
         return m;
+    }
+    if crate::pool::record().is_some() && !is_mount_point(DATA) {
+        return "Waiting for the photo folder on the archive disk to be attached.".into();
     }
     if seconds_starting < 180 {
         "Starting the photo service…".into()
@@ -1258,41 +1269,81 @@ fn db_password() -> Result<Zeroizing<String>, String> {
     Ok(pw)
 }
 
+/// Does `/var` live in RAM (ALP-OS Live; `systemd.volatile=state`)? From
+/// `/proc/self/mountinfo`: a `tmpfs` mounted at `/var`.
+pub fn var_is_ram(mountinfo: &str) -> bool {
+    mountinfo.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let fstype = f.iter().position(|x| *x == "-").and_then(|i| f.get(i + 1));
+        f.get(4) == Some(&"/var") && fstype == Some(&"tmpfs")
+    })
+}
+
+fn on_live() -> bool {
+    fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| var_is_ram(&m))
+}
+
+/// Where podman's image store is kept: on Live a folder in the index next
+/// to [`DATA`] (a pool's `@immich` is bound over `DATA` later and must not
+/// hide it); on an installed system inside `DATA`, which is the pool's
+/// `@immich` (the index is only 1 GiB there).
+pub fn store_source(live: bool) -> String {
+    if live {
+        LIVE_STORE.to_string()
+    } else {
+        format!("{DATA}/store")
+    }
+}
+
 /// Whether the image store is in its lasting place, so the unpack may
-/// start: on ALP-OS Live the index's immich folder; on an installed system
-/// (pool seed or record present) the pool's `@immich`, bound there only
-/// once the pool is open (`pool::show_immich`). Unpacking before that
-/// would fill the 1 GiB index and leave the store under the later bind
-/// (combined 0.2.89 CI, T-IMMICH-03 reopen).
+/// start: on ALP-OS Live as soon as the index is open; on an installed
+/// system only once the pool's `@immich` is bound at [`DATA`]
+/// (`pool::show_immich`). Unpacking before that would fill the 1 GiB index
+/// and leave the store under the later bind (combined 0.2.89 CI,
+/// T-IMMICH-03 reopen).
 pub fn store_ready() -> bool {
     store_ready_with(
         is_mount_point(crate::index::MNT),
-        Path::new(crate::pool::SEED).exists() || Path::new(crate::pool::RECORD).exists(),
+        on_live(),
         is_mount_point(DATA),
-        is_mount_point(ARCHIVE_FILES),
     )
 }
 
-/// With the archive open the place is final whatever the files say: the
-/// owner's 0.2.92 laptop had a pool record next to a plain archive, so
-/// "Restart gallery" failed with "the place for the photo service's data is
-/// not open yet" although the archive was open.
-fn store_ready_with(index_open: bool, installed: bool, data_bound: bool, archive: bool) -> bool {
-    index_open && (!installed || data_bound || archive)
+fn store_ready_with(index_open: bool, live: bool, data_bound: bool) -> bool {
+    index_open && (live || data_bound)
+}
+
+/// The folder the photo service's data lives in must be the place it will
+/// keep: with a pool (`pool.toml`), its `@immich` must be bound at [`DATA`]
+/// first, or Postgres would write into the index and the bind would hide it
+/// later (looks like lost photos).
+fn data_place_ready(pool_recorded: bool, data_bound: bool) -> Result<(), String> {
+    if pool_recorded && !data_bound {
+        return Err(
+            "the photo folder on the archive disk is not attached yet; the photo service waits for the archive disk"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// What the image unpack needs, once the store is in its lasting place
 /// (`store_ready`; run by `alp-immich-images.service` as root; ADR 0015
-/// addendum 2026-12-14): the immich folder bound at the user's home (the
-/// image store lives there) and the loader's progress file. On Live the
-/// archive may not exist yet.
+/// addendum 2026-12-14): podman's image store bound at [`STORE`] and the
+/// loader's progress file. Not the data folder: that waits for the archive
+/// ([`prepare`]). On Live the archive may not exist yet.
 pub fn prepare_store() -> Result<(), String> {
     if !store_ready() {
-        return Err("the place for the photo service's data is not open yet".into());
+        return Err("the place for the photo service's image store is not open yet".into());
     }
-    ensure_dir(Path::new(DATA), 0o750, UID, UID, true)?;
-    ensure_dir(Path::new(HOME), 0o755, 0, 0, false)?;
-    bind(DATA, HOME)?;
+    let live = on_live();
+    let src = store_source(live);
+    if !live {
+        ensure_dir(Path::new(DATA), 0o750, UID, UID, true)?;
+    }
+    ensure_dir(Path::new(&src), 0o750, UID, UID, true)?;
+    ensure_dir(Path::new(STORE), 0o755, 0, 0, false)?;
+    bind(&src, STORE)?;
     if !Path::new("/run/alp").exists() {
         fs::create_dir("/run/alp").map_err(|e| format!("/run/alp: {e}"))?;
         let _ = fs::set_permissions("/run/alp", fs::Permissions::from_mode(0o755));
@@ -1308,6 +1359,11 @@ pub fn prepare_store() -> Result<(), String> {
         let _ = fs::set_permissions("/run/alp", fs::Permissions::from_mode((m & 0o7777) | 0o011));
     }
     ensure_dir(Path::new(RUN), 0o750, 0, UID, true)?;
+    // The user's home is a plain folder in RAM until the data is bound
+    // there ([`prepare`]); podman needs to write its small settings in it.
+    if !is_mount_point(HOME) {
+        ensure_dir(Path::new(HOME), 0o755, UID, UID, true)?;
+    }
     // The image loader (immich user) may write its progress here (T21);
     // it cannot create files in RUN itself. Made once per boot (RUN is in
     // RAM): `prepare` runs again when the archive opens, maybe while the
@@ -1332,6 +1388,13 @@ pub fn prepare() -> Result<(), String> {
         return Err("the archive is not open".into());
     }
     prepare_store()?;
+    // Nothing of the photo service's data before the pool's `@immich` is
+    // the folder: see `data_place_ready`.
+    data_place_ready(crate::pool::record().is_some(), is_mount_point(DATA))?;
+    // The data folder (index, or the pool's `@immich`) is the user's home.
+    ensure_dir(Path::new(DATA), 0o750, UID, UID, true)?;
+    ensure_dir(Path::new(HOME), 0o755, 0, 0, false)?;
+    bind(DATA, HOME)?;
     // Index: home, database, cache, thumbnails (btrfs, real owners).
     let data = Path::new(DATA);
     let pg = data.join("postgres");
@@ -1413,9 +1476,9 @@ pub fn cleanup() -> Result<(), String> {
     a.and(b)
 }
 
-/// After `alp-immich-images.service` stopped the manager: undo the home.
+/// After `alp-immich-images.service` stopped the manager: undo the store.
 pub fn cleanup_store() -> Result<(), String> {
-    unbind(HOME)
+    unbind(STORE)
 }
 
 /// `alpctl live immich prepare | cleanup | prepare-store | cleanup-store`.
@@ -1885,14 +1948,39 @@ mod tests {
     #[test]
     fn store_waits_for_the_pool_on_an_installed_system() {
         use super::store_ready_with;
-        // Live: the index alone is the place.
-        assert!(store_ready_with(true, false, false, false));
-        // Installed: only once the pool's @immich is bound.
-        assert!(!store_ready_with(true, true, false, false));
-        assert!(store_ready_with(true, true, true, false));
-        assert!(store_ready_with(true, true, false, true));
-        assert!(!store_ready_with(false, false, false, false));
-        assert!(!store_ready_with(false, true, true, true));
+        // Live: the index alone is the place; installed: the pool's bind.
+        assert!(store_ready_with(true, true, false));
+        assert!(!store_ready_with(true, false, false));
+        assert!(store_ready_with(true, false, true));
+        assert!(!store_ready_with(false, true, true));
+        assert!(!store_ready_with(false, false, true));
+    }
+
+    #[test]
+    fn the_store_stays_out_of_the_folder_a_pool_is_bound_over() {
+        use super::{DATA, LIVE_STORE, store_source};
+        assert!(!LIVE_STORE.starts_with(&format!("{DATA}/")));
+        assert_eq!(store_source(true), LIVE_STORE);
+        assert!(store_source(false).starts_with(&format!("{DATA}/")));
+    }
+
+    #[test]
+    fn live_is_a_tmpfs_var() {
+        let live = "30 1 0:25 / /var rw,relatime - tmpfs tmpfs rw\n";
+        let installed = "30 1 259:3 / /var rw,relatime - btrfs /dev/x rw\n";
+        assert!(super::var_is_ram(live));
+        assert!(!super::var_is_ram(installed));
+        assert!(!super::var_is_ram(
+            "31 1 0:26 / /var/tmp rw - tmpfs tmpfs rw\n"
+        ));
+    }
+
+    #[test]
+    fn the_data_waits_for_a_pools_immich_bind() {
+        use super::data_place_ready;
+        assert!(data_place_ready(true, false).is_err());
+        assert!(data_place_ready(true, true).is_ok());
+        assert!(data_place_ready(false, false).is_ok());
     }
 
     #[test]

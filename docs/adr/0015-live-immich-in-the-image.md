@@ -248,22 +248,30 @@ Evidence (laptop with 16 GB RAM, so memory was not the cause):
    (counter above 100) with "image not known", exit 125.
 3. 15:03:54 "Restart gallery" made `alp-immich.service` fail in `alpctl live immich prepare`: "the place for the photo
    service's data is not open yet" although the archive was open.
-Causes and fixes (the exact reason the images were missing in boot 2 is NOT proven; the report window hides the
-earlier lines):
-- `store_ready` also demanded the pool bind whenever a pool seed or record file existed, even with the archive open
-  (restart failed within 5 s). With the archive open the place is final now.
-- A start of `alp-immich.service` skipped before the archive opened left "inactive, condition failed"; alpd read that as
-  "failed: the archive was not ready" for ever, also after the archive opened later in the same boot, and never
-  started it. Now, with the archive mounted, such a unit counts as due a start and alpd starts it.
-- The user's `immich-images.service` kept `RemainAfterExit`: once "done" it never checked the store again. Without it
-  every start of a pod unit re-runs the cheap check and loads missing images (self-healing, shown as unpacking).
-- The three containers end as failed after 12 starts in 10 minutes (alpd then says so) instead of restarting every
-  5 s for ever and flooding the report.
-- `alp-immich-load` stages podman's blob copies in the store's folder (`$HOME/tmp`) not in `/var/tmp`, which is RAM on
-  Live. Kept for its own merit (about 1 GB less RAM during the unpack); it is not the cause on 16 GB.
+Root cause of the vanished images (confirmed with the disk worker's timeline): the owner's archive was a POOL made
+during setup. The index opened first and the images unpacked into `/var/lib/alp-index/immich` (the immich home and
+podman's store). The pool opened later and `pool::show_immich` bind-mounted its empty `@immich` over that folder, so the
+unpacked store was hidden ("image not known") while `immich-images` still counted as done. Restart failed in 5 s
+because `store_ready` guessed "installed" from a pool file and wanted the bind.
+Decisions:
+- Podman's image store now lives apart from the data folder: `rootless_storage_path = "/var/lib/alp-store"`
+  (storage.conf; VERIFIED with podman 5.4.2: `podman info` shows it for a rootless user), a mount point that
+  `prepare-store` binds. Live: from `/var/lib/alp-index/immich-store`, a sibling of the data folder, so the early unpack
+  stays valid whatever the pool does. Installed (`/var` not RAM): from `@immich/store` on the pool, as commit 6314673
+  needs (the index is 1 GiB there), only once the pool is bound. Live is told from installed by `/var` being a tmpfs.
+- The data folder (`/var/lib/immich`) is bound only by `alpctl live immich prepare` (the photo service, after the
+  archive is open), never by the early unpack. With a pool recorded, `prepare` refuses until `@immich` is bound at the
+  data folder (the database must never be written into the index and hidden later); the waiting screen says so.
+  `store_ready` does NOT accept an open archive in place of the bind (an earlier version of this fix did; reverted).
+- Kept: the user's `immich-images.service` without `RemainAfterExit` (every pod start re-checks the store, so a lost
+  store is unpacked again and shown as unpacking); alpd starts a unit that was skipped before the archive opened once
+  the archive is mounted; the containers end as failed after 12 starts in 10 minutes; `alp-immich-load` stages blob
+  copies in the store folder (`/var/lib/alp-store/tmp`) instead of `/var/tmp` (RAM on Live; not the cause on 16 GB).
 - Earlier in this round: a busy unpack with no progress for 30 minutes no longer holds the 10-minute clock; "Restart
   gallery" clears failed marks and restarts the unpack unit when the loader did not finish; the gallery state says it
   waits for the archive disk when it is closed.
+- Test: T-SCREEN-03 part B (pool made on Live) and B2 (after the restart) now check that the unpack finished, the
+  store is mounted and podman knows all three images (CI only; not run here).
 Pairing: the device certificate never needed the photo service; the setup and web console now say plainly after the
 slide that the phone is paired but photos are not ready (with the reason), and the approved `pair/v1/status` answer
 carries `photo_service` so the app can wait instead of looping on 503 (additive; the app change belongs to

@@ -69,7 +69,7 @@ journalctl -b -o cat --no-pager | grep -iE 'archive|ALP-STO' | tail -8 | sed 's/
 GUEST
 args="-drive if=none,id=ext,format=raw,file=$disk -device qemu-xhci -device usb-storage,drive=ext"
 status=0
-out=$(ALP_OVERLAY="$work/stick-a.qcow2" ALP_RAM=${ALP_RAM:-2G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+out=$(ALP_OVERLAY="$work/stick-a.qcow2" ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
     ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest_a") | base64 -d | bash\"" \
     "$here/run-vm.sh" "$image" 900) || status=$?
 grep -E '^S3-' <<<"$out" | tr -d '\r' || true
@@ -107,11 +107,21 @@ ls /dev/mapper/alp-pool-* >/dev/null 2>&1 && echo "S3-MAPPER yes" || echo "S3-MA
 st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S3-STATE /'
 st | grep -o '"password_reopen":[a-z]*' | head -1 | sed 's/^/S3-REOPEN /'
 journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S3-LOG /'
+
+# The photo service's images (unpacked when the index opened, before the
+# pool existed) must still be known to podman once the pool's @immich is
+# bound (owner report 0.2.92: "image not known" for ever).
+for _ in \$(seq 120); do grep -q '^state=done' /run/alp/immich/load-status 2>/dev/null && break; sleep 3; done
+echo "S3-LOAD \$(head -1 /run/alp/immich/load-status 2>/dev/null)"
+mountpoint -q /var/lib/alp-store && echo "S3-STORE mounted" || echo "S3-STORE missing"
+for img in ghcr.io/immich-app/immich-server:v3.3.3 'ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0' docker.io/valkey/valkey:9; do
+    setpriv --reuid 50000 --regid 50000 --clear-groups -- env XDG_RUNTIME_DIR=/run/user/50000 podman image exists "\$img" && echo "S3-IMAGE known" || echo "S3-IMAGE unknown \$img"
+done
 GUEST
 args="-drive if=none,id=dat,format=raw,file=$data -device virtio-blk-pci,drive=dat,serial=ALPDATA03"
 # The stick needs a by-id name too: keeping it writes the seed onto its
 # own state (ALP-INST-403 without one, CI 2026-12-05).
-out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_DISK_SERIAL=ALPSTICK01 ALP_RAM=${ALP_RAM:-2G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_DISK_SERIAL=ALPSTICK01 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
     ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest_b") | base64 -d | bash\"" \
     "$here/run-vm.sh" "$image" 1200) || status=$?
 grep -E '^S3-' <<<"$out" | tr -d '\r' || true
@@ -123,6 +133,10 @@ expect "B: the pool is mounted" '^S3-FILES yes' "$out"
 expect "B: the member is encrypted (LUKS)" '^S3-LUKS yes' "$out"
 expect "B: the pool's mapping is open" '^S3-MAPPER yes' "$out"
 expect "B: the state says encrypted" '^S3-STATE "encrypted":true' "$out"
+expect "B: the photo images were unpacked" '^S3-LOAD state=done' "$out"
+expect "B: the image store is its own mount" '^S3-STORE mounted' "$out"
+if grep -qE '^S3-IMAGE unknown' <<<"$out"; then echo "FAIL: B: an image is unknown to podman after the pool was made" >&2; fail=1; fi
+expect "B: the photo images are known after the pool was made" '^S3-IMAGE known' "$out"
 # Owner report 0.2.92: no "Let your password reopen the backup disk" step
 # for a pool (it is reopened elsewhere with the recovery words).
 expect "B: no password-reopen step for the pool" '^S3-REOPEN "password_reopen":true' "$out"
@@ -141,9 +155,19 @@ mountpoint -q /var/lib/alp-index && echo "S3-B2-INDEX open" || echo "S3-B2-INDEX
 st | grep -o '"archive":{"encrypted":[a-z]*' | head -1 | sed 's/^/S3-B2-ARCHIVE /'
 c "\$A/disks" | grep -o '"lock":"[a-z_]*"' | sort -u | tr '\n' ' ' | sed 's/^/S3-B2-LOCKS /'; echo
 cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S3-B2-OPEN-ERROR /'
+
+# The photo service's images (unpacked when the index opened, before the
+# pool existed) must still be known to podman once the pool's @immich is
+# bound (owner report 0.2.92: "image not known" for ever).
+for _ in \$(seq 120); do grep -q '^state=done' /run/alp/immich/load-status 2>/dev/null && break; sleep 3; done
+echo "S3-B2-LOAD \$(head -1 /run/alp/immich/load-status 2>/dev/null)"
+mountpoint -q /var/lib/alp-store && echo "S3-B2-STORE mounted" || echo "S3-B2-STORE missing"
+for img in ghcr.io/immich-app/immich-server:v3.3.3 'ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0' docker.io/valkey/valkey:9; do
+    setpriv --reuid 50000 --regid 50000 --clear-groups -- env XDG_RUNTIME_DIR=/run/user/50000 podman image exists "\$img" && echo "S3-B2-IMAGE known" || echo "S3-B2-IMAGE unknown \$img"
+done
 GUEST
 status=0
-out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_DISK_SERIAL=ALPSTICK01 ALP_RAM=${ALP_RAM:-2G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+out=$(ALP_OVERLAY="$work/stick-b.qcow2" ALP_DISK_SERIAL=ALPSTICK01 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
     ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest_b2") | base64 -d | bash\"" \
     "$here/run-vm.sh" "$image" 900) || status=$?
 grep -E '^S3-' <<<"$out" | tr -d '\r' || true
@@ -153,6 +177,9 @@ expect "B2: the lock screen's sign-in is accepted" '^S3-B2-SIGNIN 200' "$out"
 expect "B2: the sign-in opened the index" '^S3-B2-INDEX open' "$out"
 expect "B2: the pool opened after the restart" '^S3-FILES yes' "$out"
 expect "B2: the photos disk is the archive's disk, in use" '^S3-B2-LOCKS .*"lock":"backup"' "$out"
+expect "B2: the images are in the store after the restart" '^S3-B2-LOAD state=done' "$out"
+if grep -qE '^S3-B2-IMAGE unknown' <<<"$out"; then echo "FAIL: B2: an image is unknown to podman after the restart" >&2; fail=1; fi
+expect "B2: the photo images are known after the restart" '^S3-B2-IMAGE known' "$out"
 
 if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
 (( fail == 0 )) || { echo "FAIL: T-SCREEN-03" >&2; exit 1; }

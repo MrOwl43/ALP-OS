@@ -8,7 +8,8 @@
 # waits for the archive (PROGRESS 2026-12-05: no photo service before the
 # archive is open). alpd starts this unit right after it opened the index
 # (and alp-immich.service wants it); it stops before the index closes.
-# Prepare binds the index's immich folder at the user's home and makes the
+# Prepare binds podman's image store (/var/lib/alp-store: Live, a folder in
+# the index outside the immich data folder; installed, on the pool) and makes the
 # progress file; the user's manager then runs immich-images.service, which
 # alp-immich.service's pod units wait for (After=).
 [Unit]

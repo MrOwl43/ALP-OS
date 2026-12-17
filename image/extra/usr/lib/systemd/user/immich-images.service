@@ -5,7 +5,7 @@
 [Unit]
 Description=Load Immich images from the system image
 ConditionUser=immich
-ConditionPathIsMountPoint=/var/lib/immich
+ConditionPathIsMountPoint=/var/lib/alp-store
 
 [Service]
 Type=oneshot

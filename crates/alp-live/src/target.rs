@@ -461,6 +461,7 @@ fn leave() -> Result<(), String> {
         }
     };
     for at in [
+        crate::immich::STORE,
         crate::immich::DATA,
         FILES_MNT,
         crate::pool::TOP_MNT,
