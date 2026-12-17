@@ -230,6 +230,9 @@ pub struct SetupUi {
     pub show_disks: RefCell<Option<DisksHook>>,
     /// After the password is set: makes the picked place (main.rs).
     pub after_password: RefCell<Option<crate::where_page::PickHook>>,
+    /// Every answer is forgotten: the Where page's own answers too (the
+    /// second copy off again; main.rs).
+    pub on_forget: RefCell<Option<Box<dyn Fn()>>>,
     protect_yes: gtk4::CheckButton,
     protect_no: gtk4::CheckButton,
     /// "Encryption needs a system password" (no password chosen).
@@ -1535,6 +1538,7 @@ impl SetupUi {
             choose: Cell::new(false),
             show_disks: RefCell::new(None),
             after_password: RefCell::new(None),
+            on_forget: RefCell::new(None),
             protect_yes: protect_yes.clone(),
             protect_warn: protect_warn.clone(),
             protect_form: protect_form.clone(),
@@ -2158,6 +2162,11 @@ impl SetupUi {
         self.chosen.borrow_mut().take();
         self.encrypt.set(None);
         self.no_pw.set(false);
+        let forget = self.on_forget.borrow_mut().take();
+        if let Some(f) = &forget {
+            f();
+        }
+        *self.on_forget.borrow_mut() = forget;
     }
 
     /// Sends the held password with the protection chosen; the password
@@ -2720,35 +2729,52 @@ impl SetupUi {
             _ => false,
         };
         let holds = match self.effective_pick() {
-            Some(Pick::Erase(e, _)) => e.holds_files(),
+            Some(Pick::Erase(e, _)) => e.iter().any(|e| e.holds_files()),
             Some(Pick::Disks(d)) => d.holds_files,
             _ => false,
         };
+        // The second copy: two disks are formatted (owner, 0.2.93).
+        let two = matches!(self.effective_pick(), Some(Pick::Erase(e, _)) if e.len() > 1);
         self.summary_warn.say(
             "bad",
             &if strong && matches!(self.effective_pick(), Some(Pick::Erase(..))) {
                 // The words that explain formatting, in one place.
-                let first = if holds {
-                    text(
+                let first = match (two, holds) {
+                    (false, true) => text(
                         t,
                         "summary.format.files",
                         "Formatting prepares the disk for ALPArchive and deletes everything on it: all files, photos and folders, for good. This disk holds files.",
+                    ),
+                    (false, false) => text(
+                        t,
+                        "summary.format.blank",
+                        "Formatting prepares the disk for ALPArchive and deletes everything on it. This disk looks empty.",
+                    ),
+                    (true, true) => text(
+                        t,
+                        "summary.format.files2",
+                        "Formatting prepares both disks for ALPArchive and deletes everything on them: all files, photos and folders, for good. At least one of them holds files.",
+                    ),
+                    (true, false) => text(
+                        t,
+                        "summary.format.blank2",
+                        "Formatting prepares both disks for ALPArchive and deletes everything on them. Both disks look empty.",
+                    ),
+                };
+                let confirm = if two {
+                    text(
+                        t,
+                        "summary.format.confirm2",
+                        "Slide to confirm that you want both disks formatted. Nothing is erased before that.",
                     )
                 } else {
                     text(
                         t,
-                        "summary.format.blank",
-                        "Formatting prepares the disk for ALPArchive and deletes everything on it. This disk looks empty.",
+                        "summary.format.confirm",
+                        "Slide to confirm that you want this disk formatted. Nothing is erased before that.",
                     )
                 };
-                format!(
-                    "{first} {}",
-                    text(
-                        t,
-                        "summary.format.confirm",
-                        "Slide to confirm that you want this disk formatted. Nothing is erased before that."
-                    )
-                )
+                format!("{first} {confirm}")
             } else if strong {
                 text(
                     t,

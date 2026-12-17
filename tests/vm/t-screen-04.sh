@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# T-SCREEN-04: the first setup's "Keep a second copy on another disk" (owner,
+# 0.2.93; where_page.rs, install.rs erase_picked): ALPArchive kept on the USB
+# stick, two whole disks erased and made a Btrfs mirror, driven through alpd's
+# API in the order the screen sends them (password/setup, install/plan and
+# install/start with two data disks, archive/create-pool). CI only (installed
+# version, group installed-d). Two sparse 24 GiB files per part in this
+# script's own work directory (never a disk of this machine).
+# A. Encrypted: the plan erases both disks and plans raid1; the start is
+#    accepted; the pool is mounted; Data, Metadata and System are RAID1 and
+#    no single or DUP chunk is left; the alp-data partition of EACH chosen
+#    disk is LUKS; the pool has two devices, both /dev/mapper mappings. A
+#    marker file is written.
+# A2. The same stick restarted: the lock screen's sign-in opens the index
+#    and BOTH members (two alp-pool mappings), the pool mounts with two
+#    devices and none missing, still RAID1, the marker is intact.
+# B. Not encrypted ("protection":"console", files kept unlocked): the same
+#    calls; RAID1 as in A, neither member is LUKS, the pool's two devices are
+#    the two chosen disks' alp-data partitions. A marker file is written.
+# B2. The same stick restarted: the plain pool opens and mounts again with
+#    two devices, still RAID1, the marker is intact.
+# The password never shows in the output.
+#
+# Usage: tests/vm/t-screen-04.sh <disk-image>
+# shellcheck disable=SC1091
+here=$(dirname "$(realpath "$0")")
+set -euo pipefail
+. "$here/../lib/qa.sh"
+image=${1:?usage: t-screen-04.sh <disk-image>}
+[[ -f $image ]] || { echo "FAIL: image not found: $image" >&2; exit 2; }
+
+work=$(mktemp -d -p "$(dirname "$(realpath "$image")")" t-screen-04.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+pw=alpha-test-password-s4
+
+fail=0
+expect() { # label, ERE, output
+    if grep -qE -- "$2" <<<"$3"; then echo "ok:   $1"; else echo "FAIL: $1" >&2; fail=1; fi
+}
+refuse() { # label, ERE, output: fails when a line matches
+    if grep -qE -- "$2" <<<"$3"; then echo "FAIL: $1" >&2; fail=1; else echo "ok:   $1"; fi
+}
+
+# Guest side, as root: a cookie jar so the calls after the password are
+# signed in, as the screen is. member: the alp-data partition of a disk.
+# shellcheck disable=SC2016  # the $... must reach the guest literally
+common='set -u
+A=http://127.0.0.1:8411/api/v1/live
+c() { curl --unix-socket /run/alp/api/console.sock -s -m 600 -b /run/s4-jar -c /run/s4-jar -H "Origin: http://127.0.0.1:8411" -H "Content-Type: application/json" "$@"; }
+st() { c -m 30 "$A/state"; }
+wait_files() {
+    for _ in $(seq 120); do mountpoint -q /var/lib/alp-pool/files && break; sleep 5; done
+    mountpoint -q /var/lib/alp-pool/files && echo "S4-FILES yes" || echo "S4-FILES no"
+}
+d1=$(basename "$(readlink -f /dev/disk/by-id/virtio-ALPDATA07)")
+d2=$(basename "$(readlink -f /dev/disk/by-id/virtio-ALPDATA08)")
+member() { lsblk -nrpo NAME,PARTLABEL "/dev/$1" | awk '"'"'$2 == "alp-data" { print $1 }'"'"' | head -1; }
+pool_facts() {
+    btrfs filesystem df /var/lib/alp-pool/files | sed "s/^/S4-DF=/"
+    show=$(btrfs filesystem show /var/lib/alp-pool/files)
+    sed "s/^/S4-SHOW=/" <<<"$show"
+    echo "S4-DEVICES $(grep -o "Total devices [0-9]*" <<<"$show")"
+    echo "S4-MAPPER-PATHS $(grep -c "path /dev/mapper/alp-pool-" <<<"$show")"
+    m1=$(member "$d1") m2=$(member "$d2")
+    for m in "$m1" "$m2"; do
+        if [ -z "$m" ]; then echo "S4-MEMBER none"; continue; fi
+        cryptsetup isLuks "$m" && echo "S4-MEMBER luks" || echo "S4-MEMBER plain"
+        grep -q "path $m\$" <<<"$show" && echo "S4-IN-POOL partition"
+    done
+    echo "S4-MAPPINGS $(find /dev/mapper -name "alp-pool-*" | wc -l)"
+}
+make_mirror() {
+    choice="\"system\":null,\"keep_running\":true,\"data\":[\"$d1\",\"$d2\"]"
+    plan=$(c -X POST "$A/install/plan" -d "{$choice}")
+    n=$(grep -o "\"name\":\"[a-z0-9]*\"" <<<"$plan" | sort -u | grep -cE "\"($d1|$d2)\"")
+    echo "S4-ERASES $n"
+    echo "S4-PROFILE $(grep -o "\"data_profile\":\"[a-z0-9]*\"" <<<"$plan" | head -1)"
+    tok=$(grep -o "\"confirm_token\":\"[0-9a-f]*\"" <<<"$plan" | cut -d"\"" -f4)
+    echo "S4-START $(c -o /dev/null -w "%{http_code}" -X POST "$A/install/start" -d "{$choice,\"confirm_erase\":[\"$d1\",\"$d2\"],\"confirm_token\":\"$tok\"}")"
+    j=
+    for _ in $(seq 150); do
+        j=$(st | grep -o "\"install\":{\"available\":[a-z]*,\"job\":{[^}]*}" | head -1)
+        grep -q "\"running\":false" <<<"$j" && break
+        sleep 2
+    done
+    echo "S4-JOB $(grep -o "\"result\":\"[^\"]*\"" <<<"$j")"
+    echo "S4-POOL-START $(c -X POST "$A/archive/create-pool" -d "{}" | head -c 200)"
+    wait_files
+}'
+
+out=
+run() { # disks part guest-script timeout: sets $out (the run's output)
+    local args status=0
+    args="-drive if=none,id=m1,format=raw,file=$work/$1-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
+    args+=" -drive if=none,id=m2,format=raw,file=$work/$1-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
+    # The stick needs a by-id name: keeping it writes the seed onto its own
+    # state (ALP-INST-403 without one). Same overlay for both boots of a
+    # part pair (the restart).
+    out=$(ALP_OVERLAY="$work/stick-$1.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+        ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$3") | base64 -d | bash\"" \
+        "$here/run-vm.sh" "$image" "$4") || status=$?
+    grep -E '^S4-' <<<"$out" | tr -d '\r' || true
+    if grep -qF -- "$pw" <<<"$out"; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+    (( status == 0 )) || { echo "FAIL: T-SCREEN-04 (part $2 VM run failed)" >&2; exit 1; }
+}
+
+mirror_checks() { # part output: RAID1 everywhere, nothing single or DUP
+    expect "$1: the pool is mounted" '^S4-FILES yes' "$2"
+    expect "$1: data is RAID1" '^S4-DF=Data, RAID1' "$2"
+    expect "$1: metadata is RAID1" '^S4-DF=Metadata, RAID1' "$2"
+    expect "$1: system is RAID1" '^S4-DF=System, RAID1' "$2"
+    refuse "$1: no single or DUP chunk" '^S4-DF=(Data|Metadata|System), (single|DUP)' "$2"
+    expect "$1: the pool has two devices" '^S4-DEVICES Total devices 2$' "$2"
+    refuse "$1: no device missing" '^S4-SHOW=.*missing' "$2"
+}
+
+# Part A: encrypted mirror.
+truncate -s 24G "$work/enc-1.raw" "$work/enc-2.raw"
+read -r -d '' guest <<GUEST || true
+$common
+echo "S4-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
+make_mirror
+pool_facts
+echo s4-encrypted > /var/lib/alp-pool/files/s4-mark.txt && sync && echo "S4-MARK written"
+st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S4-STATE /'
+journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S4-LOG /'
+GUEST
+run enc A "$guest" 1200
+expect "A: an encrypting password is set on the stick" '^S4-PW 200' "$out"
+expect "A: the plan erases both disks" '^S4-ERASES 2$' "$out"
+expect "A: the plan makes a mirror" '^S4-PROFILE "data_profile":"raid1"' "$out"
+expect "A: the start is accepted" '^S4-START 202$' "$out"
+expect "A: both disks are prepared for the pool" '^S4-JOB "result":"ok"' "$out"
+mirror_checks A "$out"
+expect "A: both chosen disks are LUKS" '^S4-MEMBER luks' "$out"
+refuse "A: no chosen disk is plain or missing" '^S4-MEMBER (plain|none)' "$out"
+expect "A: both pool devices are the LUKS mappings" '^S4-MAPPER-PATHS 2$' "$out"
+expect "A: the state says encrypted" '^S4-STATE "encrypted":true' "$out"
+expect "A: a file is written" '^S4-MARK written' "$out"
+
+# Part A2: restart; the sign-in opens both members.
+read -r -d '' guest <<GUEST || true
+$common
+echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
+wait_files
+pool_facts
+grep -qx s4-encrypted /var/lib/alp-pool/files/s4-mark.txt && echo "S4-MARK intact" || echo "S4-MARK lost"
+cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S4-OPEN-ERROR /'
+GUEST
+run enc A2 "$guest" 900
+expect "A2: the lock screen's sign-in is accepted" '^S4-SIGNIN 200' "$out"
+mirror_checks A2 "$out"
+expect "A2: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
+expect "A2: both pool devices are the LUKS mappings" '^S4-MAPPER-PATHS 2$' "$out"
+expect "A2: the file is intact" '^S4-MARK intact' "$out"
+
+# Part B: not encrypted (files kept unlocked, a console password).
+truncate -s 24G "$work/plain-1.raw" "$work/plain-2.raw"
+read -r -d '' guest <<GUEST || true
+$common
+echo "S4-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw","protection":"console"}')"
+make_mirror
+pool_facts
+echo s4-plain > /var/lib/alp-pool/files/s4-mark.txt && sync && echo "S4-MARK written"
+st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S4-STATE /'
+journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S4-LOG /'
+GUEST
+run plain B "$guest" 1200
+expect "B: a console password is set on the stick" '^S4-PW 200' "$out"
+expect "B: the plan erases both disks" '^S4-ERASES 2$' "$out"
+expect "B: the plan makes a mirror" '^S4-PROFILE "data_profile":"raid1"' "$out"
+expect "B: the start is accepted" '^S4-START 202$' "$out"
+expect "B: both disks are prepared for the pool" '^S4-JOB "result":"ok"' "$out"
+mirror_checks B "$out"
+expect "B: the chosen disks are not encrypted" '^S4-MEMBER plain' "$out"
+refuse "B: no chosen disk is LUKS or missing" '^S4-MEMBER (luks|none)' "$out"
+if [[ $(grep -c '^S4-IN-POOL partition' <<<"$out") == 2 ]]; then
+    echo "ok:   B: the pool's devices are the two chosen disks' partitions"
+else
+    echo "FAIL: B: the pool's devices are the two chosen disks' partitions" >&2; fail=1
+fi
+expect "B: the state says not encrypted" '^S4-STATE "encrypted":false' "$out"
+expect "B: a file is written" '^S4-MARK written' "$out"
+
+# Part B2: restart; the plain pool opens and mounts again.
+read -r -d '' guest <<GUEST || true
+$common
+echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
+wait_files
+pool_facts
+grep -qx s4-plain /var/lib/alp-pool/files/s4-mark.txt && echo "S4-MARK intact" || echo "S4-MARK lost"
+cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S4-OPEN-ERROR /'
+GUEST
+run plain B2 "$guest" 900
+mirror_checks B2 "$out"
+if [[ $(grep -c '^S4-IN-POOL partition' <<<"$out") == 2 ]]; then
+    echo "ok:   B2: the pool's devices are still the two partitions"
+else
+    echo "FAIL: B2: the pool's devices are still the two partitions" >&2; fail=1
+fi
+expect "B2: the file is intact" '^S4-MARK intact' "$out"
+
+(( fail == 0 )) || { echo "FAIL: T-SCREEN-04" >&2; exit 1; }
+echo "PASS: T-SCREEN-04"

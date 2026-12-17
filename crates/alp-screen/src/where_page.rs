@@ -18,6 +18,12 @@
 //!   has a usable place, the whole disk (erased) where it has none. Which
 //!   disk is asked once; whether it must be erased follows the encrypt
 //!   answer, and the last page explains and confirms it (setup.rs).
+//! - Under that list, "Keep a second copy on another disk" (owner, 0.2.93;
+//!   off by default, first setup only): a second disk from the same list
+//!   (never the first, only disks that can be erased), both erased and made
+//!   a mirror by alpd (`install/plan` with two data disks). Greyed with a
+//!   one-line reason when fewer than two disks can be erased, or when the
+//!   disk picked first can only keep a folder ([`place::copy_offer`]).
 //!
 //! In the first setup, alpd's state says when this page shows
 //! ([`setup::Step::Where`]); the folder's progress then shows on the setup
@@ -34,7 +40,7 @@ use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
 use alp_screen::model::home::{room_photos, size};
 use alp_screen::model::install::{self, Disk};
-use alp_screen::model::place::{self, Erasable, Place, Row, RowKind};
+use alp_screen::model::place::{self, CopyOffer, Erasable, Place, Row, RowKind, SecondCopy};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -65,11 +71,12 @@ pub enum Pick {
     /// same disk as a whole disk when it can be erased instead (encryption
     /// needs that: [`Pick::effective`]).
     Folder(String, String, Option<Erasable>),
-    /// The whole disk, erased and prepared (a disk without a usable
-    /// place, or a folder disk when encryption is chosen). With the words
-    /// the "Ready to set up" page shows for it. Erased only after that
+    /// Whole disks, erased and prepared (a disk without a usable place,
+    /// or a folder disk when encryption is chosen; two disks with the
+    /// second copy on, the one picked in the list first). With the words
+    /// the "Ready to set up" page shows for them. Erased only after that
     /// page's confirmation, with a fresh plan (install.rs `erase_picked`).
-    Erase(Erasable, String),
+    Erase(Vec<Erasable>, String),
     /// "Later": no backup disk yet.
     Later,
     /// Installed system, first start (ADR 0032): the photos disks picked
@@ -91,7 +98,9 @@ impl Pick {
     /// be erased becomes that disk; the rest stays as picked.
     pub fn effective(&self, encrypt: bool) -> Pick {
         match self {
-            Pick::Folder(_, label, Some(e)) if encrypt => Pick::Erase(e.clone(), label.clone()),
+            Pick::Folder(_, label, Some(e)) if encrypt => {
+                Pick::Erase(vec![e.clone()], label.clone())
+            }
             other => other.clone(),
         }
     }
@@ -121,6 +130,20 @@ pub struct WhereUi {
     disks: RefCell<Option<Vec<Disk>>>,
     /// Why there is no Back (the password is saved already).
     noback: style::Note,
+    /// The first setup's "Keep a second copy on another disk" (off by
+    /// default): the switch, why it cannot be used, the second disk's list.
+    copy: RefCell<SecondCopy>,
+    copy_box: gtk4::Box,
+    copy_switch: adw::SwitchRow,
+    copy_reason: style::Note,
+    copy_head: gtk4::Label,
+    copy_list: gtk4::ListBox,
+    /// The second list's radio buttons, by disk name.
+    copy_picks: RefCell<Vec<(String, gtk4::CheckButton)>>,
+    /// The second list last drawn.
+    copy_sig: RefCell<Option<String>>,
+    /// The page itself sets the switch or a radio button (no answer).
+    syncing: Cell<bool>,
     /// The list last drawn; `None` until one is drawn on this visit (an
     /// empty list must still replace "Looking…" or an error).
     sig: RefCell<Option<String>>,
@@ -241,6 +264,41 @@ impl WhereUi {
         // reason in plain words instead of a missing button.
         let noback = style::Note::new("", &t.t("setup.noback.where"));
         noback.root.set_visible(false);
+        // Under the list (owner, 0.2.93): a second copy on another disk,
+        // off by default; only in the first setup.
+        let copy_switch = adw::SwitchRow::builder()
+            .title(t.t("where.copy.title"))
+            .subtitle(t.t("where.copy.sub"))
+            .subtitle_lines(0)
+            .active(false)
+            .build();
+        let copy_row = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        copy_row.append(&copy_switch);
+        let copy_reason = style::Note::new("", "");
+        copy_reason.root.set_visible(false);
+        let copy_head = gtk4::Label::builder()
+            .label(t.t("where.copy.second"))
+            .halign(gtk4::Align::Start)
+            .wrap(true)
+            .visible(false)
+            .build();
+        let copy_list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .visible(false)
+            .build();
+        let copy_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .visible(false)
+            .build();
+        copy_box.append(&copy_row);
+        copy_box.append(&copy_reason.root);
+        copy_box.append(&copy_head);
+        copy_box.append(&copy_list);
         // Plain boxes: Back and Later on the left, the main button on the
         // right (the shared setup layout's footer).
         let buttons = gtk4::Box::builder()
@@ -265,6 +323,7 @@ impl WhereUi {
                 &[
                     looking.root.upcast_ref(),
                     list.upcast_ref(),
+                    copy_box.upcast_ref(),
                     more.root.upcast_ref(),
                     refresh.upcast_ref(),
                     plain_note.root.upcast_ref(),
@@ -290,6 +349,15 @@ impl WhereUi {
             places: RefCell::new(None),
             disks: RefCell::new(None),
             noback,
+            copy: RefCell::new(SecondCopy::default()),
+            copy_box,
+            copy_switch: copy_switch.clone(),
+            copy_reason,
+            copy_head,
+            copy_list,
+            copy_picks: RefCell::new(Vec::new()),
+            copy_sig: RefCell::new(None),
+            syncing: Cell::new(false),
             sig: RefCell::new(None),
             looking,
             plain_note,
@@ -346,6 +414,20 @@ impl WhereUi {
                 } else {
                     u.leave();
                 }
+            });
+            let u = ui.clone();
+            copy_switch.connect_active_notify(move |s| {
+                if u.syncing.get() {
+                    return;
+                }
+                let now = u.copy.borrow().clone();
+                let next = if s.is_active() {
+                    now.switched_on(&u.rows.borrow(), u.picked_index())
+                } else {
+                    SecondCopy { on: false, ..now }
+                };
+                *u.copy.borrow_mut() = next;
+                u.explain();
             });
             let u = ui.clone();
             refresh.connect_clicked(move |_| {
@@ -486,6 +568,9 @@ impl WhereUi {
         self.back.set_visible(on || self.standalone.get());
         self.noback.root.set_visible(!on && !self.standalone.get());
         self.later.set_visible(!self.standalone.get());
+        // The second copy is only a first-setup answer (Settings keeps
+        // its own way to a mirror).
+        self.copy_box.set_visible(on);
         self.show_locked();
     }
 
@@ -504,9 +589,27 @@ impl WhereUi {
         self.enter();
     }
 
-    /// Back from the pool's disk list: this page again, as it was opened.
+    /// Back from the pool's disk list: this page again. Reached from the
+    /// first setup only after the password was sent (the confirmed erase
+    /// handed to the install pages, install.rs), so never in the
+    /// before-password form: Continue then makes a folder at once and Back
+    /// is replaced by the note, as after a failed erase.
     pub fn back_here(&self) {
+        if self.pre.get() {
+            self.set_pre(false);
+        }
         self.enter();
+    }
+
+    /// The setup's answers are forgotten (setup.rs `forget_answers`): the
+    /// second copy is off again.
+    pub fn reset_copy(&self) {
+        *self.copy.borrow_mut() = SecondCopy::default();
+        self.syncing.set(true);
+        self.copy_switch.set_active(false);
+        self.syncing.set(false);
+        self.copy_head.set_visible(false);
+        self.copy_list.set_visible(false);
     }
 
     /// Facts from every state read: encryption chosen, and running from
@@ -561,9 +664,180 @@ impl WhereUi {
 
     /// The row picked.
     fn picked(&self) -> Option<Row> {
-        let picks = self.picks.borrow();
-        let i = picks.iter().find(|(_, c)| c.is_active())?.0;
+        let i = self.picked_index()?;
         self.rows.borrow().get(i).cloned()
+    }
+
+    /// Its index in the rows drawn.
+    fn picked_index(&self) -> Option<usize> {
+        let picks = self.picks.borrow();
+        Some(picks.iter().find(|(_, c)| c.is_active())?.0)
+    }
+
+    /// The whole disk a row is on, in words ("Model · 500 GB"): what is
+    /// erased, not the folder place.
+    fn disk_label(r: &Row) -> String {
+        match &r.info {
+            Some(d) if d.model.is_empty() => format!("{} · {}", d.name, d.size),
+            Some(d) => format!("{} · {}", d.model, d.size),
+            None => Self::label_of(r),
+        }
+    }
+
+    /// What is on a disk now, in plain words.
+    fn disk_words(&self, d: &Disk) -> String {
+        let t = &self.texts;
+        let (kind, label) = install::plain_contents(&d.contents);
+        let w = match kind {
+            "empty" => t.t("disk.has.empty"),
+            "windows" => t.t("disk.has.windows"),
+            "bitlocker" => t.t("disk.has.bitlocker"),
+            "linux" => t.t("disk.has.linux"),
+            "mac" => t.t("disk.has.mac"),
+            "alp_install" => t.t("disk.has.alp_install"),
+            _ => t.t("disk.has.files"),
+        };
+        match label {
+            Some(l) => format!("{w} (\u{201c}{l}\u{201d})"),
+            None => w,
+        }
+    }
+
+    /// "USB disk" or "inside this computer": the two kinds the list mixes.
+    fn disk_where(&self, d: &Disk) -> String {
+        self.texts.t(if d.usb {
+            "where.kind.usb"
+        } else {
+            "where.kind.internal"
+        })
+    }
+
+    /// The second copy made to fit the list and the disk picked in it:
+    /// the switch (greyed with a one-line reason when it cannot be used)
+    /// and the second disk's list (every other disk that can be erased,
+    /// never the one picked first).
+    fn sync_copy(self: &Rc<Self>) {
+        if !self.pre.get() {
+            self.copy_box.set_visible(false);
+            return;
+        }
+        self.copy_box.set_visible(true);
+        let t = &self.texts;
+        let rows = self.rows.borrow().clone();
+        let first = self.picked_index();
+        let offer = place::copy_offer(&rows, first);
+        let fit = self.copy.borrow().fit(&rows, first);
+        *self.copy.borrow_mut() = fit.clone();
+        self.syncing.set(true);
+        self.copy_switch.set_active(fit.on);
+        self.copy_switch
+            .set_sensitive(matches!(offer, CopyOffer::Ready(_)));
+        self.syncing.set(false);
+        match &offer {
+            CopyOffer::Ready(_) => self.copy_reason.root.set_visible(false),
+            CopyOffer::TooFew => self.copy_reason.say("", &t.t("where.copy.too_few")),
+            CopyOffer::FirstCannot => self.copy_reason.say("", &t.t("where.copy.first")),
+        }
+        let others = match offer {
+            CopyOffer::Ready(o) => o,
+            _ => Vec::new(),
+        };
+        let shown = fit.on && !others.is_empty();
+        self.copy_head.set_visible(shown);
+        self.copy_list.set_visible(shown);
+        let mine: Vec<Row> = others.iter().map(|&i| rows[i].clone()).collect();
+        let sig = place::rows_signature(&mine);
+        if self.copy_sig.borrow().as_deref() != Some(sig.as_str()) {
+            *self.copy_sig.borrow_mut() = Some(sig);
+            self.draw_copy_list(&mine);
+        }
+        self.syncing.set(true);
+        for (d, c) in self.copy_picks.borrow().iter() {
+            if fit.disk.as_deref() == Some(d.as_str()) && !c.is_active() {
+                c.set_active(true);
+            }
+        }
+        self.syncing.set(false);
+    }
+
+    /// The second disk's list: the same words and warnings as the first
+    /// list's whole-disk rows (everything on it is deleted).
+    fn draw_copy_list(self: &Rc<Self>, rows: &[Row]) {
+        let t = &self.texts;
+        while let Some(r) = self.copy_list.first_child() {
+            self.copy_list.remove(&r);
+        }
+        self.copy_picks.borrow_mut().clear();
+        let mut group: Option<gtk4::CheckButton> = None;
+        for r in rows {
+            let (title, mut sub, small) = match &r.info {
+                Some(d) => (
+                    if d.model.is_empty() {
+                        d.name.clone()
+                    } else {
+                        d.model.clone()
+                    },
+                    format!(
+                        "{} · {} · {}",
+                        d.size,
+                        self.disk_where(d),
+                        self.disk_words(d)
+                    ),
+                    d.small,
+                ),
+                None => (Self::label_of(r), String::new(), false),
+            };
+            sub += "\n";
+            sub += &t.t("where.copy.row");
+            if small {
+                sub += "\n";
+                sub += &t.t("install.small");
+            }
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&title).as_str())
+                .subtitle(glib::markup_escape_text(&sub).as_str())
+                .subtitle_lines(0)
+                .build();
+            row.add_prefix(&if small {
+                style::chip("dialog-warning-symbolic", Tone::Warn, 20)
+            } else {
+                style::chip("drive-harddisk-symbolic", Tone::Teal, 20)
+            });
+            let c = gtk4::CheckButton::new();
+            if let Some(g) = &group {
+                c.set_group(Some(g));
+            }
+            group.get_or_insert(c.clone());
+            row.add_prefix(&c);
+            row.set_activatable_widget(Some(&c));
+            let (u, disk) = (self.clone(), r.disk.clone());
+            c.connect_toggled(move |c| {
+                if u.syncing.get() || !c.is_active() {
+                    return;
+                }
+                u.copy.borrow_mut().disk = Some(disk.clone());
+                u.explain();
+            });
+            self.copy_picks.borrow_mut().push((r.disk.clone(), c));
+            self.copy_list.append(&row);
+        }
+    }
+
+    /// With the second copy on: both disks to erase, or `None` while the
+    /// second disk is not picked.
+    fn mirror_pair(&self) -> Option<(Erasable, Erasable)> {
+        if !self.pre.get() {
+            return None;
+        }
+        place::mirror_pair(
+            &self.rows.borrow(),
+            self.picked_index(),
+            &self.copy.borrow(),
+        )
+    }
+
+    fn copy_on(&self) -> bool {
+        self.pre.get() && self.copy.borrow().on
     }
 
     fn label_of(r: &Row) -> String {
@@ -579,10 +853,30 @@ impl WhereUi {
     fn make(&self) {
         let Some(r) = self.picked() else { return };
         let label = Self::label_of(&r);
+        if self.copy_on() {
+            // Both disks erased; nothing else is made here (the last page
+            // explains and confirms it).
+            let Some((a, b)) = self.mirror_pair() else {
+                return;
+            };
+            let second = self
+                .rows
+                .borrow()
+                .iter()
+                .find(|x| x.disk == b.disk && x.kind != RowKind::Blocked)
+                .map(Self::disk_label)
+                .unwrap_or_else(|| b.disk.clone());
+            let label = self.texts.fill(
+                "where.copy.label",
+                &[("a", &Self::disk_label(&r)), ("b", &second)],
+            );
+            self.picked_pre(Some(Pick::Erase(vec![a, b], label)));
+            return;
+        }
         if self.pre.get() {
             let pick = match (r.kind, r.place, r.erasable) {
                 (RowKind::Folder, Some(p), e) => Pick::Folder(p.partuuid, label, e),
-                (RowKind::Erase, _, Some(e)) => Pick::Erase(e, label),
+                (RowKind::Erase, _, Some(e)) => Pick::Erase(vec![e], label),
                 _ => return,
             };
             self.picked_pre(Some(pick));
@@ -618,8 +912,24 @@ impl WhereUi {
     }
 
     /// What is said about the chosen place before it is made.
-    fn explain(&self) {
+    fn explain(self: &Rc<Self>) {
         let t = &self.texts;
+        self.sync_copy();
+        if self.copy_on() {
+            // Two disks erased: said here, explained and confirmed on the
+            // last page.
+            let ready = self.mirror_pair().is_some();
+            self.confirm.say(
+                "",
+                &t.t(if ready {
+                    "where.copy.note"
+                } else {
+                    "where.copy.pick"
+                }),
+            );
+            self.create.set_sensitive(ready && !self.busy.get());
+            return;
+        }
         match self.picked() {
             Some(r) if r.kind == RowKind::Erase => {
                 // Nothing is erased here: the last page explains it and asks
@@ -676,30 +986,8 @@ impl WhereUi {
         self.picks.borrow_mut().clear();
         let t = &self.texts;
         let mut group: Option<gtk4::CheckButton> = None;
-        let words = |d: &Disk| {
-            let (kind, label) = install::plain_contents(&d.contents);
-            let w = match kind {
-                "empty" => t.t("disk.has.empty"),
-                "windows" => t.t("disk.has.windows"),
-                "bitlocker" => t.t("disk.has.bitlocker"),
-                "linux" => t.t("disk.has.linux"),
-                "mac" => t.t("disk.has.mac"),
-                "alp_install" => t.t("disk.has.alp_install"),
-                _ => t.t("disk.has.files"),
-            };
-            match label {
-                Some(l) => format!("{w} (\u{201c}{l}\u{201d})"),
-                None => w,
-            }
-        };
-        // "USB disk" or "inside this computer": the two kinds the list mixes.
-        let where_is = |d: &Disk| {
-            t.t(if d.usb {
-                "where.kind.usb"
-            } else {
-                "where.kind.internal"
-            })
-        };
+        let words = |d: &Disk| self.disk_words(d);
+        let where_is = |d: &Disk| self.disk_where(d);
         for (i, r) in rows.iter().enumerate() {
             let usable = r.kind != RowKind::Blocked;
             let (title, mut sub) = match (&r.place, &r.info) {
@@ -920,6 +1208,7 @@ mod tests {
         let e = Erasable {
             disk: "sdb".into(),
             contents: vec!["exfat \"Photos\" (500 GB)".into()],
+            ..Erasable::default()
         };
         let folder = Pick::Folder("p1".into(), "Photos".into(), Some(e.clone()));
         // Not encrypted: the folder, nothing erased.
@@ -928,14 +1217,22 @@ mod tests {
         // last page).
         assert_eq!(
             folder.effective(true),
-            Pick::Erase(e.clone(), "Photos".into())
+            Pick::Erase(vec![e.clone()], "Photos".into())
         );
         // A folder on a disk that cannot be erased stays a folder.
         let stuck = Pick::Folder("p2".into(), "Stick".into(), None);
         assert_eq!(stuck.effective(true), stuck);
         // A disk that is erased anyway stays so either way; Later too.
-        let erase = Pick::Erase(e, "Disk".into());
+        let erase = Pick::Erase(vec![e.clone()], "Disk".into());
         assert_eq!(erase.effective(false), erase);
         assert_eq!(Pick::Later.effective(true), Pick::Later);
+        // Two disks (the second copy): both erased, either answer.
+        let b = Erasable {
+            disk: "nvme1n1".into(),
+            ..Erasable::default()
+        };
+        let mirror = Pick::Erase(vec![e, b], "Both".into());
+        assert_eq!(mirror.effective(false), mirror);
+        assert_eq!(mirror.effective(true), mirror);
     }
 }
