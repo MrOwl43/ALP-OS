@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Settings > Advanced > Terminal on the native screen (ADR 0047): a shell as
+# the limited user alp-user (uid 58415) in a window on the screen, with its
+# home on the archive (/var/home/alp-user) and rootless podman.
+#
+# The instance is the number N of the screen's pseudo-terminal
+# (/dev/pts/N, owned by the screen's user; alpd checks that). Only alpd
+# starts it (`user-shell/start`, after the ALP-OS Password and only while
+# the home is bound), never at boot (no [Install]). It ends on `exit`, when
+# the window closes, when the console locks, after an hour and when alpd
+# stops. Containers the user started run under its own user manager
+# (user@58415.service), not here, so they keep running after the Terminal
+# closes, until the archive closes.
+#
+# No route to root (ADR 0047): no sudoers entry, no polkit, no group, root
+# has no password; on top of that su, sudo and every other set-user-ID or
+# set-group-ID program except newuidmap/newgidmap (rootless podman) are
+# hidden below. NoNewPrivileges= is not set (it would also stop
+# newuidmap), and so no setting that implies it is used here
+# (systemd.exec(5): SystemCallFilter=, RestrictNamespaces=,
+# PrivateDevices=, ProtectKernel*=, RestrictSUIDSGID=, LockPersonality=...).
+[Unit]
+Description=ALPArchive Terminal on pts/%i (limited user, started by alpd)
+After=alpd.service user@58415.service
+Wants=user@58415.service
+PartOf=alpd.service
+ConditionPathIsMountPoint=/var/home/alp-user
+
+[Service]
+Type=exec
+User=alp-user
+Group=alp-user
+SupplementaryGroups=
+TTYPath=/dev/pts/%i
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+WorkingDirectory=/var/home/alp-user
+# A start alpd did not ask for fails (as for the maintenance terminal,
+# ADR 0043 review B1): alpd writes a one-time ticket just before it starts
+# the unit; without it (a restart passed on by PartOf=, a plain
+# `systemctl start`) `rm` fails and the shell never runs.
+ExecStartPre=+/usr/bin/rm /run/alp/user-shell.ok
+# Its own containers storage.conf and containers.conf, written as the user
+# when missing (never by root inside the user's home).
+ExecStartPre=/usr/lib/alp/alp-user-prepare
+ExecStart=-/usr/bin/env -i HOME=/var/home/alp-user USER=alp-user LOGNAME=alp-user SHELL=/bin/bash TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --rcfile /usr/lib/alp/alp-user.bashrc -i
+Restart=no
+KillSignal=SIGHUP
+TimeoutStopSec=5s
+RuntimeMaxSec=3600
+KillMode=control-group
+# The photo service comes first: the session is the first to go when
+# memory runs out, and it has a ceiling of its own.
+OOMScoreAdjust=500
+MemoryMax=1G
+TasksMax=512
+UMask=0077
+KeyringMode=private
+
+# Read-only system: only the home, the runtime folder and a private /tmp.
+ProtectSystem=strict
+ReadWritePaths=/var/home/alp-user -/run/user/58415
+PrivateTmp=yes
+# The archive's photos, the stick's state, the index (keys), Immich's data
+# and image store, alpd's runtime state, admin's home and the system logs.
+InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/lib/alp-store -/var/lib/containers -/run/alp -/var/home/admin -/root -/var/log -/boot -/efi
+# Every set-user-ID and set-group-ID program of the image, except
+# newuidmap and newgidmap (T-TERM-01 lists what is left and fails on more).
+InaccessiblePaths=-/usr/bin/su -/usr/bin/sudo -/usr/bin/sudoedit -/usr/bin/sudoreplay -/usr/bin/pkexec -/usr/bin/mount -/usr/bin/umount -/usr/bin/passwd -/usr/bin/chsh -/usr/bin/chfn -/usr/bin/gpasswd -/usr/bin/newgrp -/usr/bin/sg -/usr/bin/chage -/usr/bin/expiry -/usr/bin/fusermount -/usr/bin/fusermount3 -/usr/bin/wall -/usr/bin/write -/usr/bin/crontab -/usr/bin/at -/usr/bin/ssh-agent -/usr/bin/ntfs-3g -/usr/bin/bwrap -/usr/sbin/unix_chkpwd -/usr/sbin/pppd -/usr/sbin/mount.nfs -/usr/sbin/mount.cifs -/usr/lib/dbus-1.0/dbus-daemon-launch-helper -/usr/lib/chromium/chrome-sandbox -/usr/lib/polkit-1/polkit-agent-helper-1 -/usr/lib/openssh/ssh-keysign -/usr/lib/xorg/Xorg.wrap

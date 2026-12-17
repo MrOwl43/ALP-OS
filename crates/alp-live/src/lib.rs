@@ -26,6 +26,7 @@ pub mod recovery;
 pub mod target;
 pub mod tls;
 pub mod update;
+pub mod userhome;
 pub mod vault;
 pub mod wifi;
 pub mod wifidriver;

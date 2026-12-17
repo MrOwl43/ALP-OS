@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Runs AS the Terminal's limited user alp-user (ADR 0047), never as root:
+# before each Terminal session (alp-user-shell@.service) and when alpd has
+# bound the home on the archive (setpriv). Writes the user's own container
+# settings when they are missing, so podman keeps this user's images and
+# containers in its home on the archive, apart from the photo service's
+# store (the global /etc/containers/storage.conf names Immich's store as
+# every rootless user's; a user's own storage.conf replaces it).
+# Files the user changed are left alone.
+set -eu
+umask 077
+home=/var/home/alp-user
+[ "$(id -u)" = 58415 ] || { echo "alp-user-prepare: must run as alp-user" >&2; exit 1; }
+mountpoint -q "$home" || { echo "alp-user-prepare: the archive is not open" >&2; exit 1; }
+mkdir -p "$home/.config/containers" "$home/.local/share/containers/storage"
+conf=$home/.config/containers/storage.conf
+if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
+    cat >"$conf" <<CONF
+# This user's own container store, in its home on the archive (ADR 0047).
+[storage]
+driver = "overlay"
+runroot = "/run/user/58415/containers"
+graphroot = "$home/.local/share/containers/storage"
+
+[storage.options.overlay]
+mountopt = "nodev"
+CONF
+fi
+engine=$home/.config/containers/containers.conf
+if [ ! -e "$engine" ] && [ ! -L "$engine" ]; then
+    cat >"$engine" <<CONF
+# Image downloads are unpacked inside the store on the archive, not in
+# /var/tmp (read-only for this user).
+[engine]
+image_copy_tmp_dir = "storage"
+CONF
+fi
