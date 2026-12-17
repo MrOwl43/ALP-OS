@@ -281,6 +281,7 @@ impl AccountUi {
             ],
         );
         p1.grab_focus();
+        let (p1b, p2b) = (p1.clone(), p2.clone());
         let cur = Rc::new(cur);
         let c = ctx.clone();
         cancel.connect_clicked(move |_| c.back_to("password"));
@@ -306,6 +307,7 @@ impl AccountUi {
         let s = submit.clone();
         go.connect_clicked(move |_| s());
         p2.connect_activate(move |_| submit());
+        p1b.connect_activate(move |_| style::focus_next(&p2b));
     }
 
     fn change_danger(self: &Rc<Self>, cur: Rc<Zeroizing<String>>, new: Zeroizing<String>) {
@@ -636,6 +638,8 @@ impl AccountUi {
         if console {
             p1b.connect_activate(move |_| submit());
         } else {
+            let p2c = p2b.clone();
+            p1b.connect_activate(move |_| style::focus_next(&p2c));
             p2b.connect_activate(move |_| submit());
         }
     }

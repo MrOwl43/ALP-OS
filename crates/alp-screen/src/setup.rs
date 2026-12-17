@@ -1657,6 +1657,11 @@ impl SetupUi {
             protect_slide.connect_value_changed(move |_| u.sync_protect_go());
             let u = ui.clone();
             protect_pw.connect_changed(move |_| u.sync_protect_go());
+            // Enter here never presses Continue: it starts the encryption
+            // after a slide, so it stays guarded (style::press_main refuses).
+            style::mark_guarded(&protect_go);
+            let go = protect_go.clone();
+            protect_pw.connect_activate(move |_| style::press_main(&go));
             let u = ui.clone();
             protect_enc_go.connect_clicked(move |_| {
                 u.set_protect_view(setup::ProtectView::Explain);
@@ -1683,7 +1688,7 @@ impl SetupUi {
                     u.protect_pw.set_text("");
                     if !same {
                         // The slide stays done: only the password again.
-                        u.protect_note.say("bad", &u.texts.t("pw.mismatch"));
+                        u.protect_note.say("bad", &u.texts.t("pw.wrong"));
                         u.protect_pw.grab_focus();
                         return;
                     }
@@ -1782,6 +1787,8 @@ impl SetupUi {
             });
             let u = ui.clone();
             ui.pw2.connect_activate(move |_| u.set_password());
+            let p2 = ui.pw2.clone();
+            ui.pw1.connect_activate(move |_| style::focus_next(&p2));
             let u = ui.clone();
             ui.pool_retry.connect_clicked(move |_| {
                 u.pool_retry.set_visible(false);
