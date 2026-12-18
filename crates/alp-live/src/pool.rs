@@ -1009,8 +1009,9 @@ pub fn close() -> Result<(), String> {
     let Some(rec) = record() else {
         return Ok(());
     };
-    // The Terminal user's sessions, services and home first (ADR 0047).
-    crate::userhome::hide()?;
+    // The Terminal user's sessions, services and home first (ADR 0047);
+    // never a reason for the closing to fail (review S4).
+    crate::userhome::hide();
     for at in [crate::immich::DATA, FILES_MNT] {
         if is_mounted(at) {
             run("umount", &[at])?;

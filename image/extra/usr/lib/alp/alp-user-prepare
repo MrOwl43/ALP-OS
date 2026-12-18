@@ -1,22 +1,38 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Runs AS the Terminal's limited user alp-user (ADR 0047), never as root:
-# before each Terminal session (alp-user-shell@.service) and when alpd has
-# bound the home on the archive (setpriv). Writes the user's own container
+# Runs AS the Terminal's limited user alp-user (ADR 0047), never as root,
+# inside its units' sandbox and time limits: the first step of the user's
+# manager (user@58415.service.d/50-alp-user.conf) and of each Terminal
+# session (alp-user-shell@.service). Writes the user's own container
 # settings when they are missing, so podman keeps this user's images and
 # containers in its home on the archive, apart from the photo service's
 # store (the global /etc/containers/storage.conf names Immich's store as
 # every rootless user's; a user's own storage.conf replaces it).
-# Files the user changed are left alone.
+# Files the user changed are left alone, whatever they are (a link, a
+# pipe): a new file is written next to its place and linked in only if
+# nothing is there, so it never follows a link and never waits on a pipe.
 set -eu
 umask 077
 home=/var/home/alp-user
 [ "$(id -u)" = 58415 ] || { echo "alp-user-prepare: must run as alp-user" >&2; exit 1; }
 mountpoint -q "$home" || { echo "alp-user-prepare: the archive is not open" >&2; exit 1; }
 mkdir -p "$home/.config/containers" "$home/.local/share/containers/storage"
-conf=$home/.config/containers/storage.conf
-if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
-    cat >"$conf" <<CONF
+
+# place FILE: stdin becomes FILE, only if FILE does not exist (as any kind
+# of file); written in full first, then linked to its name in one step.
+place() {
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        cat >/dev/null
+        return 0
+    fi
+    tmp=$(mktemp "$1.XXXXXX")
+    cat >"$tmp"
+    # Fails when something took the name meanwhile: that one stays.
+    ln -T -- "$tmp" "$1" 2>/dev/null || true
+    rm -f -- "$tmp"
+}
+
+place "$home/.config/containers/storage.conf" <<CONF
 # This user's own container store, in its home on the archive (ADR 0047).
 [storage]
 driver = "overlay"
@@ -26,13 +42,10 @@ graphroot = "$home/.local/share/containers/storage"
 [storage.options.overlay]
 mountopt = "nodev"
 CONF
-fi
-engine=$home/.config/containers/containers.conf
-if [ ! -e "$engine" ] && [ ! -L "$engine" ]; then
-    cat >"$engine" <<CONF
+
+place "$home/.config/containers/containers.conf" <<CONF
 # Image downloads are unpacked inside the store on the archive, not in
-# /var/tmp (read-only for this user).
+# /var/tmp (private and small for this user).
 [engine]
 image_copy_tmp_dir = "storage"
 CONF
-fi

@@ -14,6 +14,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// The user's home: a bind of `@apps/alp-user` (owner 58415, 0700).
 pub const HOME: &str = "/var/home/alp-user";
@@ -25,6 +27,22 @@ pub const SUBVOLUME: &str = "@apps";
 pub const MANAGER: &str = "user@58415.service";
 /// Every Terminal session of the user (`systemctl` pattern).
 pub const SESSIONS: &str = "alp-user-shell@*.service";
+/// The ids of the user's containers (image/extra/etc/subuid, subgid).
+const SUB_IDS: std::ops::RangeInclusive<u32> = 200_000..=265_535;
+
+/// One change at a time (review S4): binding and unbinding the home (the
+/// archive opening and closing) and the start of a Terminal session, which
+/// also starts the user's manager. A session can then never start while
+/// the archive closes (it would start the manager again and keep the home
+/// busy): once the closing is through, the home is gone and the start is
+/// refused.
+static GATE: Mutex<()> = Mutex::new(());
+
+/// Held by a Terminal start from its check of the home to the end of its
+/// `systemctl start`.
+pub fn gate() -> MutexGuard<'static, ()> {
+    GATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The folder in the pool's top level `top`.
 pub fn source(top: &str) -> String {
@@ -52,9 +70,11 @@ pub fn is_open() -> bool {
 }
 
 /// After the pool opened in full (writable) at `top`: make the folder if
-/// needed, bind it, write the user's container settings (as the user) and
-/// start the user's manager. Never fails the archive: problems are logged.
+/// needed, bind it and start the user's manager (its first step writes the
+/// user's container settings, as the user). Never fails the archive:
+/// problems are logged.
 pub fn show(top: &str) {
+    let _gate = gate();
     if let Err(e) = show_inner(top) {
         eprintln!("alp-live: the Terminal user's home is not available: {e}");
     }
@@ -77,35 +97,80 @@ fn show_inner(top: &str) -> Result<(), String> {
         fs::create_dir_all(HOME).map_err(|e| e.to_string())?;
         run("mount", &["--bind", &src, HOME])?;
     }
-    // As the user itself, never as root inside the user's home.
-    let uid = UID.to_string();
-    run(
-        "setpriv",
-        &[
-            "--reuid",
-            &uid,
-            "--regid",
-            &uid,
-            "--clear-groups",
-            "--reset-env",
-            "/usr/lib/alp/alp-user-prepare",
-        ],
-    )?;
     run("systemctl", &["start", "--no-block", MANAGER])
 }
 
-/// Before the pool closes: end the user's sessions and services, then
-/// unbind the home. An error here (the home still busy) is passed on, so
-/// the pool is not pulled from under running programs.
-pub fn hide() -> Result<(), String> {
+/// Before the pool closes: end the user's sessions and services, make sure
+/// none of its processes is left, then unbind the home. Never fails the
+/// closing of the archive (review S4): what goes wrong is logged, what is
+/// left is killed, and the unbinding is tried again; as a last resort the
+/// home is detached, and the pool's own unmount decides.
+pub fn hide() {
+    let _gate = gate();
     if !Path::new(HOME).exists() {
-        return Ok(());
+        return;
     }
-    let _ = run("systemctl", &["stop", SESSIONS, MANAGER]);
-    if is_open() {
-        run("umount", &[HOME])?;
+    if let Err(e) = run("systemctl", &["stop", SESSIONS, MANAGER]) {
+        eprintln!("alp-live: the Terminal user's services did not stop: {e}");
     }
-    Ok(())
+    for _ in 0..5 {
+        let left = kill_leftovers();
+        if left > 0 {
+            eprintln!("alp-live: killed {left} leftover processes of the Terminal user");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if !is_open() {
+            return;
+        }
+        match run("umount", &[HOME]) {
+            Ok(()) => return,
+            Err(e) => eprintln!("alp-live: the Terminal user's home is busy: {e}"),
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    if let Err(e) = run("umount", &["--lazy", HOME]) {
+        eprintln!("alp-live: the Terminal user's home could not be detached: {e}");
+    }
+}
+
+/// Is this uid the user's or one of its containers'?
+fn is_users(uid: u32) -> bool {
+    uid == UID || SUB_IDS.contains(&uid)
+}
+
+/// Any of the real, effective, saved and file-system uids of a process
+/// (`Uid:` in /proc/PID/status) is the user's or a container's.
+fn status_is_users(status: &str) -> bool {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .is_some_and(|ids| {
+            ids.split_whitespace()
+                .filter_map(|u| u.parse().ok())
+                .any(is_users)
+        })
+}
+
+/// Kills (SIGKILL) every process of the user and its containers, wherever
+/// it runs; returns how many there were.
+fn kill_leftovers() -> usize {
+    let Ok(dir) = fs::read_dir("/proc") else {
+        return 0;
+    };
+    let pids: Vec<String> = dir
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|p| {
+            fs::read_to_string(format!("/proc/{p}/status")).is_ok_and(|s| status_is_users(&s))
+        })
+        .collect();
+    if !pids.is_empty() {
+        let mut args = vec!["-KILL", "--"];
+        args.extend(pids.iter().map(String::as_str));
+        let _ = run("kill", &args);
+    }
+    pids.len()
 }
 
 #[cfg(test)]
@@ -126,5 +191,29 @@ mod tests {
             == format!("u alp-user {UID}:{UID} \"ALPArchive Terminal user\" {HOME} /bin/bash")));
         let dropin = include_str!("../../../image/units/user@58415.service.d/50-alp-user.conf");
         assert!(dropin.contains(&format!("ConditionPathIsMountPoint={HOME}")));
+        // The container ids: /etc/subuid and /etc/subgid.
+        for f in [
+            include_str!("../../../image/extra/etc/subuid"),
+            include_str!("../../../image/extra/etc/subgid"),
+        ] {
+            let (start, count) = (SUB_IDS.start(), SUB_IDS.end() - SUB_IDS.start() + 1);
+            assert!(f.lines().any(|l| l == format!("alp-user:{start}:{count}")));
+        }
+    }
+
+    #[test]
+    fn leftovers_are_the_users_and_its_containers_processes() {
+        let status =
+            |ids: &str| format!("Name:\tbash\nUmask:\t0077\nUid:\t{ids}\nGid:\t0\t0\t0\t0\n");
+        assert!(status_is_users(&status("58415\t58415\t58415\t58415")));
+        assert!(status_is_users(&status("200000\t200000\t200000\t200000")));
+        assert!(status_is_users(&status("265535\t265535\t265535\t265535")));
+        // A set-uid program started by the user still counts.
+        assert!(status_is_users(&status("58415\t0\t0\t0")));
+        assert!(!status_is_users(&status("0\t0\t0\t0")));
+        assert!(!status_is_users(&status("58414\t58414\t58414\t58414")));
+        assert!(!status_is_users(&status("265536\t265536\t265536\t265536")));
+        assert!(!status_is_users(&status("199999\t199999\t199999\t199999")));
+        assert!(!status_is_users("Name:\tx\n"));
     }
 }
