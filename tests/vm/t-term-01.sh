@@ -191,11 +191,13 @@ done
 # them (review B2): only newuidmap and newgidmap may be left. A hidden
 # program shows as an empty file with no rights, so it is not listed.
 mnts=$(awk '$4 !~ /(^|,)nosuid(,|$)/ && $3 !~ /^(proc|sysfs|cgroup2?|devpts|mqueue|debugfs|tracefs|securityfs|pstore|bpf|configfs|fusectl|efivarfs|autofs|binfmt_misc|hugetlbfs|nsfs)$/ {print $2}' /proc/self/mounts | sort -u)
-left=$(for m in $mnts; do find "$m" -xdev -type f -perm /6000 2>/dev/null; done | sort -u | tr '\n' ' ')
+echo "$M at: set-ID search"
+left=$(for m in $mnts; do timeout 60 find "$m" -xdev -type f -perm /6000 2>/dev/null; done | sort -u | tr '\n' ' ')
 [ "$left" = "/usr/bin/newgidmap /usr/bin/newuidmap " ] && ok "set-ID files left: newgidmap, newuidmap only" || bad "set-ID files left: $left"
 # Programs with file capabilities: the same rule.
 if command -v getcap >/dev/null; then
-  caps=$(getcap -r /usr /etc /opt 2>/dev/null | grep -vE '^/usr/bin/new[ug]idmap ' | tr '\n' ';')
+  echo "$M at: getcap"
+  caps=$(timeout 90 getcap -r /usr /etc /opt 2>/dev/null | grep -vE '^/usr/bin/new[ug]idmap ' | tr '\n' ';')
   [ -z "$caps" ] && ok "no program with file capabilities (but newuidmap/newgidmap)" || bad "file capabilities left: $caps"
 else
   bad "no getcap to look for file capabilities"
@@ -221,7 +223,8 @@ echo "$M ipc $(readlink /proc/self/ns/ipc)"
 # systemd's rule (EPERM), in every network namespace. 127.0.0.2 for the
 # ports nginx holds on 127.0.0.1, so "in use" cannot pass for refused.
 b() {
-  perl -MSocket=:DEFAULT,inet_pton,pack_sockaddr_in6 -MErrno -e '
+  # shellcheck disable=SC2016 # perl code
+  timeout 10 perl -MSocket=:DEFAULT,inet_pton,pack_sockaddr_in6 -MErrno -e '
     my ($a, $p, $t) = @ARGV;
     my $six = $a =~ /:/;
     socket(my $s, $six ? AF_INET6 : AF_INET, $t eq "tcp" ? SOCK_STREAM : SOCK_DGRAM, 0) or do { print "socket:$!"; exit 2 };
@@ -250,21 +253,23 @@ done
 # UDP: mDNS (5353, where avahi listens, so only the firewall can refuse
 # it) and remote access (8415, often nothing there) are refused too.
 for p in 5353 8415; do
-  r=$(perl -MSocket -MErrno -e '
+  # shellcheck disable=SC2016 # perl code
+  r=$(timeout 10 perl -MSocket -MErrno -e '
     socket(my $s, AF_INET, SOCK_DGRAM, 0) or exit 2;
     connect($s, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or do { print "connect:$!"; exit 1 };
     send($s, "x", 0); my $v = ""; vec($v, fileno($s), 1) = 1;
-    select($v, undef, undef, 2); my $k = recv($s, my $buf, 16, 0);
-    print defined($k) ? "answer" : ($!{ECONNREFUSED} ? "refused" : "error:$!")' "$p" 2>&1)
+    select($v, undef, undef, 2); my $k = recv($s, my $buf, 16, MSG_DONTWAIT);
+    print defined($k) ? "answer" : ($!{ECONNREFUSED} ? "refused" : ($!{EAGAIN} ? "no answer, not refused" : "error:$!"))' "$p" 2>&1)
   [ "$r" = refused ] && ok "UDP to 127.0.0.1:$p refused" || bad "UDP to 127.0.0.1:$p: $r"
 done
 if command -v podman >/dev/null; then
-  g=$(timeout 60 podman info --format '{{.Store.GraphRoot}}' 2>/dev/null)
-  [ "$g" = "$HOME/.local/share/containers/storage" ] && ok "podman's store is in its home" || bad "podman's store: '$g' ($(timeout 60 podman info 2>&1 | tail -2 | tr '\n' ' '))"
-  map=$(timeout 60 podman unshare cat /proc/self/uid_map 2>&1)
+  echo "$M at: podman"
+  g=$(timeout 30 podman info --format '{{.Store.GraphRoot}}' 2>/dev/null)
+  [ "$g" = "$HOME/.local/share/containers/storage" ] && ok "podman's store is in its home" || bad "podman's store: '$g' ($(timeout 30 podman info 2>&1 | tail -2 | tr '\n' ' '))"
+  map=$(timeout 30 podman unshare cat /proc/self/uid_map 2>&1)
   echo "$map" | grep -qE '^ *1 +200000 +65536$' && ok "its containers' ids are 200000-265535" || bad "podman unshare uid_map: $(echo "$map" | tr '\n' ';')"
   # As a container's user (uid 1 inside: 200000 on the system).
-  cu() { timeout 60 podman unshare setpriv --reuid=1 --regid=1 --clear-groups "$@"; }
+  cu() { timeout 30 podman unshare setpriv --reuid=1 --regid=1 --clear-groups "$@"; }
   [ "$(cu id -u 2>/dev/null)" = 1 ] && ok "a container user can be made" || bad "no container user: $(cu id -u 2>&1 | tail -1)"
   cu curl -s -m 5 -o /dev/null http://127.0.0.1:8411/ && bad "a container user reached 127.0.0.1:8411" || ok "a container user cannot reach 127.0.0.1:8411"
   # shellcheck disable=SC2016 # perl code
@@ -285,6 +290,9 @@ code() { curl -s -m 60 -o /run/tt-body -w '%{http_code}' "\${J[@]}" "\$@"; }
 ok() { echo "ok:   \$1"; }
 bad() { echo "FAIL: \$1"; }
 note() { echo "note: \$1"; }
+# Progress on the serial console: a run that times out shows its last step
+# in run-vm.sh's "Last console lines" (CI run 50203019872 showed none).
+step() { echo "TT-STEP \$* (uptime \$(cut -d' ' -f1 /proc/uptime))" >/dev/console 2>/dev/null; }
 start() { code -X POST \$A/terminal/start -d "{\"password\":\"\$1\"}"; }
 active() { systemctl is-active --quiet alp-terminal.service; }
 # Wait up to \$1 seconds for the unit to end.
@@ -343,6 +351,7 @@ echo "\$st" | grep -q '"terminal"' && echo "\$st" | grep -q 'features":\[[^]]*"t
 echo "\$st" | grep -q '"terminal":{"state":"off"}' && ok "state: off" || bad "state: \$(echo "\$st" | grep -o '"terminal":{[^}]*}')"
 
 # The sandbox, with the unit's own settings and a probe in place of ttyd.
+step "ttyd sandbox"
 lan=\$(ip -4 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -1)
 # The test VM may have no network address: give it one on a dummy
 # interface (review). A connection to any own address leaves through lo,
@@ -472,6 +481,7 @@ if curl -V | grep -qw ws && [ "\$(start "$pw")" = 200 ]; then
 fi
 
 # The maintenance terminal (ADR 0043).
+step "maintenance terminal"
 # A start on a new pty of the screen's user (named \$2); its number is in \$P.
 ash() { P=\$(pty_new "\$2" "\$3"); code -X POST \$A/admin-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"; }
 ash_active() { systemctl is-active --quiet 'alp-admin-shell@*.service'; }
@@ -497,10 +507,12 @@ foreign() {
   local before; before=\$(refusals)
   chown alp-kiosk "/dev/pts/\$P"
   echo 1 >"/run/alp/\$1.ok"; chmod 0600 "/run/alp/\$1.ok"
-  systemctl start "alp-\$1@\$P.service" 2>/dev/null
-  sleep 1
+  # --no-block and a bounded wait: the test never hangs on the unit.
+  systemctl start --no-block "alp-\$1@\$P.service" 2>/dev/null
+  for _ in \$(seq 10); do systemctl is-active --quiet "alp-\$1@\$P.service" && break; systemctl is-failed --quiet "alp-\$1@\$P.service" && break; sleep 1; done
   systemctl is-active --quiet "alp-\$1@\$P.service" && bad "alp-\$1@\$P runs on a pty whose other end is not the screen's" || ok "alp-\$1: the unit refuses a pty whose other end is not the screen's"
   rm -f "/run/alp/\$1.ok"
+  systemctl stop "alp-\$1@\$P.service" 2>/dev/null
   systemctl reset-failed "alp-\$1@\$P.service" 2>/dev/null
   pgrep -t "pts/\$P" bash >/dev/null && bad "a shell runs on the limited user's pty" || ok "alp-\$1: no shell on the limited user's pty"
   [ "\$(refusals)" -gt "\$before" ] && ok "alp-\$1: the refusal is in the journal" || bad "alp-\$1: no alp-pty-check line: \$(journalctl -b -t alp-pty-check -o cat | tail -2)"
@@ -582,6 +594,7 @@ systemctl reset-failed 'alp-admin-shell@*.service' 2>/dev/null
 signin restart
 
 # The Settings terminal's limited user (ADR 0047).
+step "limited user"
 ush() { P=\$(pty_new "\$2" "\$3"); code -X POST \$A/user-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"; }
 ush_active() { systemctl is-active --quiet 'alp-user-shell@*.service'; }
 st=\$(curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ')
@@ -613,12 +626,16 @@ probe_results() {
   [ -n "\$ipc" ] && [ "\$ipc" != "\$(readlink /proc/1/ns/ipc)" ] && ok "\$1: its own IPC namespace" || bad "\$1: IPC namespace \$ipc is the system's"
 }
 # A command in the user's manager, as the user would run it.
-urun() { (cd / && setpriv --reuid=58415 --regid=58415 --clear-groups env -i HOME=/var/home/alp-user USER=alp-user PATH=/usr/bin:/bin:/usr/sbin:/sbin XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus timeout 300 systemd-run --user --quiet --collect "\$@"); }
+urun() { (cd / && setpriv --reuid=58415 --regid=58415 --clear-groups env -i HOME=/var/home/alp-user USER=alp-user PATH=/usr/bin:/bin:/usr/sbin:/sbin XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus timeout 200 systemd-run --user --quiet --collect "\$@"); }
 # The probe inside the manager's own sandbox (its services and containers).
+step "limited user: probe in the user's manager"
 # shellcheck disable=SC2016 # expands in the user's shell
 urun --wait bash -c 'bash /run/tt-uprobe.sh mgr "\$1" >"\$HOME/probe-mgr.out" 2>&1' _ "\$lan" || bad "the probe did not run in the user's manager"
 grep -q '^UP END' /var/home/alp-user/probe-mgr.out 2>/dev/null || bad "the manager probe did not finish: \$(tail -c 400 /var/home/alp-user/probe-mgr.out 2>&1)"
 probe_results "user manager" /var/home/alp-user/probe-mgr.out mgr
+n=\$(journalctl -b _UID=58415 -o cat --no-pager | grep -cE 'podman-(restart|auto-update|clean-transient)\\.service: Failed' || true)
+[ "\$n" = 0 ] && ok "podman's user units did not fail in the user's manager" || bad "podman's user units failed \$n times: \$(journalctl -b _UID=58415 -o cat --no-pager | grep -E 'podman' | tail -n 3 | tr '\n' ';')"
+step "limited user: pasta"
 # pasta, which publishes containers' ports, runs under the manager: it
 # cannot take 127.0.0.1:2283, and can take 20001 (the control).
 if command -v pasta >/dev/null; then
@@ -645,8 +662,9 @@ pty_release u
 sleep 2
 p=\$(pgrep -o -t "pts/\$P" bash)
 [ -n "\$p" ] && [ "\$(ps -o user= -p "\$p")" = alp-user ] && ok "bash runs as alp-user on the window's pty" || bad "pts/\$P: \$(ps -o user=,tty=,args= -t "pts/\$P")"
+step "limited user: probe in the Terminal session"
 pty_type u "bash /run/tt-uprobe.sh shell \$lan >\"\\\$HOME/probe.out\" 2>&1"
-for _ in \$(seq 180); do grep -q '^UP END' /var/home/alp-user/probe.out 2>/dev/null && break; sleep 1; done
+for _ in \$(seq 200); do grep -q '^UP END' /var/home/alp-user/probe.out 2>/dev/null && break; sleep 1; done
 grep -q '^UP END' /var/home/alp-user/probe.out 2>/dev/null || bad "the probe did not finish: \$(tail -c 400 /run/tt-pty-u/out)"
 probe_results "limited user" /var/home/alp-user/probe.out shell
 [ "\$(code -X POST \$A/console/lock -d '{}')" = 200 ] && ok "console lock" || bad "console lock: \$(cat /run/tt-body)"
@@ -660,6 +678,7 @@ umount /var/home/alp-user
 signin user-shell
 
 # The lockout is shared with sign-in.
+step "lockout"
 for i in 1 2 3 4 5; do r=\$(start "wrong-password-\$i"); done
 r=\$(start "wrong-password-6")
 [ "\$r" = 429 ] && grep -q retry_after_seconds /run/tt-body && ok "too many wrong passwords: 429" || bad "after 6 wrong: \$r \$(cat /run/tt-body)"
@@ -672,7 +691,7 @@ GUEST
 b64=$(base64 -w0 <<<"$guest")
 status=0
 out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64 | base64 -d | bash'" ALP_PROBE_DELAY=15 \
-    "$here/run-vm.sh" "$image" 900 2>&1) || status=$?
+    "$here/run-vm.sh" "$image" 1500 2>&1) || status=$?
 res=$(sed -n '/TT-BEGIN/,/TT-END/p' <<<"$out" | tr -d '\r' | grep -E '^(ok|FAIL|note|diag):' || true)
 echo "$res"
 if (( status != 0 )) || ! grep -q 'TT-END' <<<"$out" || ! grep -q '^ok:' <<<"$res"; then
