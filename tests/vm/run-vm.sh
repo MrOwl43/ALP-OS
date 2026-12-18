@@ -220,8 +220,10 @@ run_hook() {
 # Without the minute timer's audit pairs, which pushed a test's own progress
 # lines out of view (CI run 50210311284: 40 lines, all alp-live-bootlog).
 console_tail() {
+    echo "Progress lines (*-STEP):" >&2
+    grep -a -- '-STEP ' "$serial_log" | tail -n 60 >&2 || true
     echo "Last console lines:" >&2
-    grep -av 'audit: type=113[01] .*unit=alp-live-bootlog' "$serial_log" | tail -n 40 >&2 || true
+    grep -av -e 'unit=alp-live-bootlog' -e 'alp-live-bootlog.service' "$serial_log" | tail -n 40 >&2 || true
 }
 seen() { grep -qE "$1" "$serial_log" 2>/dev/null; }
 
