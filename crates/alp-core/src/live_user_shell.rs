@@ -48,9 +48,12 @@ pub fn available() -> bool {
 /// `user_shell` in the state: whether a session runs and whether the
 /// archive is open for it (the screen says why it cannot open otherwise).
 pub fn state_json() -> Value {
+    let space = if available() { userhome::space() } else { None };
     json!({
         "state": if RUNNING.load(Ordering::SeqCst) { "running" } else { "off" },
-        "archive": available() && userhome::is_open(),
+        "archive": space.is_some(),
+        // The home's use and its size limit (ADR 0047), while it is there.
+        "space": space.map(|(used, limit)| json!({"used": used, "limit": limit})),
     })
 }
 

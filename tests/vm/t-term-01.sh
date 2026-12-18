@@ -635,7 +635,7 @@ ush() { P=\$(pty_new "\$2" "\${3:-}"); R=\$(code -X POST \$A/user-shell/start -d
 ush_active() { systemctl is-active --quiet 'alp-user-shell@*.service'; }
 st=\$(curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ')
 echo "\$st" | grep -q 'features":\[[^]]*"user_shell"' && ok "feature user_shell is on" || bad "feature user_shell missing"
-echo "\$st" | grep -q '"user_shell":{"archive":false,"state":"off"}' && ok "state: off, no archive home" || bad "user_shell state: \$(echo "\$st" | grep -o '"user_shell":{[^}]*}')"
+echo "\$st" | grep -q '"user_shell":{"archive":false,"space":null,"state":"off"}' && ok "state: off, no archive home" || bad "user_shell state: \$(echo "\$st" | grep -o '"user_shell":{[^}]*}')"
 [ "\$(id -u alp-user)" = 58415 ] && [ "\$(id -G alp-user)" = 58415 ] && ok "user alp-user is 58415, in no other group" || bad "alp-user: \$(id alp-user 2>&1)"
 [ -e /var/lib/systemd/linger/alp-user ] && bad "alp-user lingers" || ok "no linger file for alp-user"
 ush "$pw" u; r=\$R
@@ -653,7 +653,9 @@ l=\$(ss -Hltune 'sport >= :20000 and sport <= :29999' 2>/dev/null | grep -vE 'ui
 if systemctl start user@58415.service; then ok "the user's manager started"; else bad "user@58415 did not start"; systemctl status user@58415.service --no-pager -l | tail -n 15 | sed 's/^/diag: /'; fi
 # Its first step (alp-user-prepare, as the user, review S3) wrote the file.
 [ "\$(stat -c %u /var/home/alp-user/.config/containers/storage.conf 2>/dev/null)" = 58415 ] && ok "the manager's first step wrote storage.conf as the user" || bad "no storage.conf from the manager: \$(stat -c '%n %U' /var/home/alp-user/.config/containers/* 2>&1 | tr '\n' ';')"
-curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ' | grep -q '"user_shell":{"archive":true,"state":"off"}' && ok "state: the archive home is there" || bad "state does not see the home"
+# Its use and size limit (the stand-in's 256 MiB).
+st=\$(curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ')
+echo "\$st" | grep -qE '"user_shell":\{"archive":true,"space":\{"limit":268435456,"used":[0-9]+\},"state":"off"\}' && ok "state: the archive home is there, with its use and limit" || bad "state does not see the home: \$(echo "\$st" | grep -o '"user_shell":{[^}]*}[^}]*}')"
 # Results of a probe run (marker UP), named; the private /tmp and IPC checks.
 probe_results() {
   grep -E '^UP (ok|FAIL|note):' "\$2" | sed -E "s/^UP (ok|FAIL|note): +/\\1: \$1: /"

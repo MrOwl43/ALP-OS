@@ -8029,6 +8029,7 @@ mod tests {
         );
         assert_eq!(st["user_shell"]["state"], "off");
         assert_eq!(st["user_shell"]["archive"], false);
+        assert!(st["user_shell"]["space"].is_null());
         let (s, _) = call(
             &l,
             "POST",

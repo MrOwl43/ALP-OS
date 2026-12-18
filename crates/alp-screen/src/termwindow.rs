@@ -63,6 +63,25 @@ pub fn user_archive_open(state: &Value) -> bool {
     state["user_shell"]["archive"].as_bool() == Some(true)
 }
 
+/// The Terminal home's use and size limit (ADR 0047), as `("1.2 GB",
+/// "40 GB")`, while alpd says the home is there.
+pub fn user_space(state: &Value) -> Option<(String, String)> {
+    let s = &state["user_shell"]["space"];
+    let (used, limit) = (s["used"].as_u64()?, s["limit"].as_u64()?);
+    Some((space_size(used), space_size(limit)))
+}
+
+/// Decimal units like the rest of the screen, one decimal below 10 GB
+/// (a new home holds megabytes, not whole gigabytes).
+fn space_size(b: u64) -> String {
+    if b < 10_000_000_000 {
+        let g = format!("{:.1}", b as f64 / 1e9);
+        format!("{} GB", g.strip_suffix(".0").unwrap_or(&g))
+    } else {
+        crate::model::home::size(b)
+    }
+}
+
 /// The pty's number from `/proc/self/fdinfo/<fd>` of its master: the
 /// kernel's `tty-index:` line (drivers/tty/pty.c, `pty_show_fdinfo`).
 pub fn tty_index(fdinfo: &str) -> Option<u32> {
@@ -140,5 +159,10 @@ mod tests {
         assert!(!off(&json!({}), Kind::Admin));
         assert!(user_archive_open(&st));
         assert!(!user_archive_open(&json!({"user_shell": {"state": "off"}})));
+        let st = json!({"user_shell": {"archive": true, "space": {"used": 1_234_000_000u64, "limit": 40_000_000_000u64}}});
+        assert_eq!(user_space(&st), Some(("1.2 GB".into(), "40 GB".into())));
+        let st = json!({"user_shell": {"space": {"used": 0, "limit": 4_294_967_296u64}}});
+        assert_eq!(user_space(&st), Some(("0 GB".into(), "4.3 GB".into())));
+        assert_eq!(user_space(&json!({"user_shell": {"space": null}})), None);
     }
 }

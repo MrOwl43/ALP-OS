@@ -350,8 +350,16 @@ impl AdvancedUi {
         self.term_row
             .set_visible(set::has(w, "user_shell") || set::has(w, "terminal"));
         if set::has(w, "user_shell") {
-            self.term_row
-                .set_subtitle(&esc(&self.ctx.t("set.term.user.d")));
+            let mut d = self.ctx.t("set.term.user.d");
+            if let Some((used, limit)) = termwindow::user_space(w) {
+                d.push('\n');
+                d.push_str(
+                    &self
+                        .ctx
+                        .fill("set.term.user.space", &[("used", &used), ("limit", &limit)]),
+                );
+            }
+            self.term_row.set_subtitle(&esc(&d));
         }
         // alpd answers the mode only while the archive is open.
         let open = alp_screen::model::setup::phones_can_connect(w);
