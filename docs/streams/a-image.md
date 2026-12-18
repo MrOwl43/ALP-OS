@@ -1,6 +1,17 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream A — Image and updates
 
+## Plan: ADR 0047's four open points (owner 2026-12-18, branch `M/term-decisions`)
+
+- 1 folder archives: no Terminal, plainer `user_shell.no_archive` text (alpd, en.json).
+- 2 nftables input: tcp+udp 20000-20099 from `$LAN4`/`$LAN6`, `fib daddr type local`;
+  check-network/check-terminal allowlists; T-TERM-01 veth-namespace check; help text.
+- 3 home = sparse nodatacow ext4 file `@apps/alp-user.img`, 10 % of the pool (`userhome.rs`),
+  `user_shell.space` in the state, Settings line; T-SCREEN-02 fills it (ENOSPC, pool has room).
+  squota rejected (incompat feature on the whole pool). Old `@apps/alp-user` folder replaced.
+- 4 cage without `-s`; alp-screen Ctrl+Alt+F2 → `POST live/console/tty2` → alpd busctl
+  `SwitchTo 2`; T-SCREEN-02 types Ctrl+Alt+F2/F1 through the QEMU monitor.
+
 ## Plan: terminals in a window, Settings terminal as a limited user (2026-12-17, ADR 0047)
 
 - Image: `alp-admin-shell@.service` (TTYPath=/dev/pts/%i, Type=exec) replaces the tty3 unit;
@@ -10,7 +21,7 @@
   (`libvte-2.91-gtk4-0`) in the installed profile.
 - alpd: `admin-shell/start {password, pts}` (pty check, no VT switch); new `live_user_shell.rs`
   and `user-shell/start|stop`, feature `user_shell`, 409 without the archive home; pool open
-  binds `@apps/alp-user` at `/var/home/alp-user` and starts the user manager, close stops it first.
+  mounts `@apps/alp-user.img` (10 % of the pool, ADR 0047 Decision 3) at `/var/home/alp-user` and starts the user manager, close stops it first.
 - Screen: `termwin.rs` (VTE panel on an overlay, drag, Hide, Close); pure helpers in the lib
   (`term.rs`: fdinfo tty-index, panel position) with unit tests.
 - Tests: unit tests; `tests/ci/check-terminal.sh` (static); T-TERM-01 on a test pty (perl helper)

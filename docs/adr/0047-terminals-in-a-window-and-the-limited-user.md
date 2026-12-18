@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0047 — Both terminals in a window on the screen; the Settings terminal as a limited user
 
-- **Status:** Proposed 2026-12-17 (owner decisions of the same day after testing 0.2.92; the open
-  points at the end need the owner)
-- **Date:** 2026-12-17
-- **Branch:** `M/b4-terminal`
+- **Status:** Accepted 2026-12-18 (owner decisions of 2026-12-17 after testing 0.2.92; the four
+  open points decided by the owner on 2026-12-18: "use your recommendations", see Decision 3)
+- **Date:** 2026-12-17, decisions 2026-12-18
+- **Branch:** `M/b4-terminal`, decisions `M/term-decisions`
 - **Changes:** ADR 0043 (the maintenance terminal moves from tty3 into a window) and
   `docs/plans/live-terminal.md` (on the native screen, Settings > Advanced > Terminal becomes a
   shell of its own user with a home on the archive). The frozen Live line (Chromium kiosk) keeps
@@ -29,7 +29,9 @@ polkit, so logind refuses the screen user `alp-kiosk`. alpd's own switch to tty3
 alpd is root, and root skips the polkit question. The same refusal most likely also blocks
 Ctrl+Alt+F2 (the maintenance login) from the screen. VERIFY on CI or the laptop:
 `runuser -u alp-kiosk -- busctl call org.freedesktop.login1 /org/freedesktop/login1/seat/seat0
-org.freedesktop.login1.Seat SwitchTo u 2` answers "Access denied".
+org.freedesktop.login1.Seat SwitchTo u 2` answers "Access denied". (cage 0.2.0's source,
+`seat.c` `handle_keybinding`: with `-s` it takes every Ctrl+Alt+F<n> for its own switch and
+never passes it on, whether the switch works or not; Decision 3, point 4.)
 
 ## Decision 1: both terminals are a window inside the screen
 
@@ -79,11 +81,12 @@ org.freedesktop.login1.Seat SwitchTo u 2` answers "Access denied".
   `!*`), **no supplementary groups** (not in sudo, wheel, adm, systemd-journal, disk,
   alp-kiosk). Subordinate ids for its containers: `alp-user:200000:65536` in `/etc/subuid` and
   `/etc/subgid` (outside Immich's 50001–55096).
-- **Home on the archive.** `/var/home/alp-user` is a bind of the folder `alp-user` in the
-  pool subvolume `@apps` (`docs/contracts/disk-layout.md`: "`@apps` (application databases)"),
-  owned by 58415, mode 0700. alpd creates `@apps` and the folder when the pool opens, binds
-  it, and unbinds it before the pool closes. It lives and dies with the archive: copied with
-  it, encrypted when the archive is, gone with "Delete everything".
+- **Home on the archive.** `/var/home/alp-user` is the user's own file system, kept in the
+  file `alp-user.img` in the pool subvolume `@apps` (`docs/contracts/disk-layout.md`:
+  "`@apps` (application databases)"); its top is owned by 58415, mode 0700. alpd creates
+  `@apps` and the file when the pool opens, mounts it, and unmounts it before the pool closes.
+  Its size is the user's limit (Decision 3, point 3). It lives and dies with the archive:
+  copied with it, encrypted when the archive is, gone with "Delete everything".
 - **The Terminal opens only with an open archive.** No home bound (no archive disk, archive
   locked, a mirror opened read-only, or an archive that is not an ALP-OS pool): alpd answers
   `409 user_shell.no_archive` and the screen says why; nothing opens.
@@ -115,7 +118,9 @@ org.freedesktop.login1.Seat SwitchTo u 2` answers "Access denied".
   own services (nftables, output chain, by uid 58415 and its subordinate ids), with two
   exceptions: the local DNS stub (127.0.0.53:53, needed to pull images) and loopback ports
   20000–29999, where its own containers can listen (no system service uses that range; the
-  VM tests check no other program listens there). Listening (review B1): a firewall rule by
+  VM tests check no other program listens there). Incoming: 20000–20099 (TCP and UDP) are
+  open to the home network (Decision 3, point 2); the rest of the range is loopback only.
+  Listening (review B1): a firewall rule by
   uid cannot stop a program from *taking* a port, and two ports the system relies on are
   free at times: Immich's 127.0.0.1:2283 while the photo service is down (nginx would then
   pass the phones' traffic, also through remote access, to whatever listens there: a fake
@@ -127,9 +132,9 @@ org.freedesktop.login1.Seat SwitchTo u 2` answers "Access denied".
   publishes containers' ports, and by the containers themselves). Ports below 1024 need root
   anyway. Not chosen: "deny everything but 20000–29999", because systemd applies the rule in
   every network namespace, so a container could then not listen on its usual port (80, 8080)
-  even inside its own network. With these rules nothing of the user can be reached from the
-  home network (the input chain opens only 80/443 to nginx, 5353 and 8415, and DHCP); see
-  the open points for opening a range on purpose.
+  even inside its own network. With these rules the home network reaches nothing of the user
+  but its own 20000–20099 (the input chain also opens 80/443 to nginx, 5353 and 8415, and
+  DHCP).
 - **Containers (rootless podman), storage per user.** Today `/etc/containers/storage.conf`
   sets one global `rootless_storage_path = "/var/lib/alp-store"` for Immich, which every
   rootless user would share. That file is **not** changed here (another change is fixing the
@@ -181,31 +186,75 @@ org.freedesktop.login1.Seat SwitchTo u 2` answers "Access denied".
 
 ## Out of scope (not in this change)
 
-- Reaching the user's services from the home network or the phones (the firewall stays
-  closed; see the open points).
+- Reaching the user's services from the phones away from home (remote access carries only
+  the photo service) or from the internet.
 - Seeing or changing the photos from the Terminal.
-- A size limit for the user's folder (it can fill the archive disk; Immich would then stop
-  taking new photos).
-- Archives that are a folder on an exFAT, NTFS or ext4 disk (ALP-OS Live's "USB photo disk"
-  when running from the stick): no Unix owners or no overlay there, so no home; the Terminal
-  says why and does not open.
-- The maintenance login on tty2 from the screen (Ctrl+Alt+F2 is refused the same way as F3).
-- The Chromium kiosk's web Terminal (frozen Live line): unchanged.
+- The Chromium kiosk's web Terminal (frozen Live line): unchanged, and so is its cage `-s`.
 
-## Open points for the owner
+## Decision 3: the four open points (owner, 2026-12-18: "use your recommendations")
 
-1. **Folder archives** (running from the stick with a USB photo disk): no Terminal there
-   (above), or a home in a file on that disk (a growing disk image with Linux inside, encrypted
-   when the archive is). Recommendation: no Terminal there for now.
-2. **Services on the home network:** keep them local (now), or open a fixed port range
-   (for example 20000–20099) to the home network only, the same way 443 is open today.
-   Recommendation: the fixed range, home network only, as the next step.
-3. **Size limit** for the user's folder. Recommendation: none for now, a warning when the
-   archive disk is 90 % full (the health check already watches free space).
-4. **Ctrl+Alt+F2** (maintenance login on tty2): keep it as a fallback (needs polkit with one
-   rule, or a small change) or drop it now that the maintenance terminal is a window.
-   Recommendation: keep tty2 for the case where the screen itself is broken; fix the switch
-   in a separate change.
+1. **Folder archives** (running from the stick with a USB photo disk): **no Terminal there.**
+   An exFAT, NTFS or ext4 photo folder has no room for a Linux home with containers. The
+   Terminal stays closed and says why in one line: it keeps the user's files on an archive
+   disk prepared by ALP-OS, so it works after installing ALP-OS or with a disk ALP-OS erased
+   for the archive, not with a photo folder on another disk (`user_shell.no_archive`).
+2. **Services on the home network: TCP and UDP 20000–20099, home network only.** Two input
+   rules (`ALP_USER_LAN_PORTS`): from the private ranges `$LAN4`/`$LAN6` only (like 443), to
+   this computer's own addresses only (`fib daddr type local`, no broadcast), new
+   connections. Not from the internet; not through remote access (alp-tunnel may open only the
+   tunnel door on this computer, output chain, so nothing behind 8414/8415 reaches the user).
+   20100–29999 stays loopback only. The user may bind the whole range already (no
+   `SocketBindDeny=` covers it), so its own programs and the ports pasta publishes for its
+   containers (`podman run -p 20000:80`) answer. A system service on 20000–20099 would also
+   be reachable: none is there, and the VM tests check that only the user's programs listen
+   on 20000–29999. Settings and the shell's greeting say: "Services you run here can use
+   ports 20000-20099 on your home network." Checked by `check-network.sh` (the reviewed rule
+   list), `check-terminal.sh` and T-TERM-01 (a network namespace behind a veth pair, so the
+   input chain decides as for a real device: 192.168.77.2 reaches TCP and UDP 20000 and
+   pasta's 20002; 20100, and 20000 from 100.64.77.2, do not).
+3. **Size limit: a hard limit of 10 % of the pool, fixed when the home is made.** The home is
+   an ext4 file system in a sparse file `@apps/alp-user.img` (root's, 0600), `chattr +C`
+   (nodatacow) before its size is set, made with `mkfs.ext4 -m 0 -E
+   root_owner=58415:58415,lazy_itable_init=1,lazy_journal_init=1` and mounted with
+   `loop,nosuid,nodev,noatime,discard,errors=remount-ro`. It takes from the pool only what the
+   user stores (sparse; `discard` gives freed blocks back). At the limit the user's writes fail
+   with "No space left on device" and nothing else is affected; the photos keep the rest of
+   the pool. `@apps` is not snapshotted (no snapshots yet; spec block 4 plans them for the
+   user data, `@archive`), and nodatacow keeps a future snapshot from doubling the file. The size is never changed later
+   (a later "make it bigger" would be a new decision). Settings shows "Your space: X of Y
+   used" from `user_shell.space` in alpd's state. T-SCREEN-02 fills the home and checks that
+   the write fails with ENOSPC while the pool still has room and the photos still write.
+   - **Not chosen: btrfs simple quotas (squota).** The pinned kernel (6.12.111) and
+     btrfs-progs (6.14) support them (kernel 6.7+, `btrfs quota enable --simple`; btrfs-progs
+     6.14 `Documentation/ch-quota-intro.rst`, `btrfs-man5.rst` "simple_quota (since: 6.7)").
+     But enabling them sets an incompatible feature (`simple_quota`) on the **whole archive
+     pool**: a rescue system or another Linux older than 6.7 could no longer mount the
+     photos. They account every write of the pool, photos included; data written before
+     they are enabled is not accounted (existing pools); and the btrfs status page lists them
+     as a "specific use case". The owner asked for no pool-wide feature that touches the
+     photos, so the limit lives in a file instead.
+   - **Migration:** a home folder `@apps/alp-user` from a test build of this ADR (no real user
+     data yet) is removed when the pool opens and replaced by the file. Only that one path is
+     touched; `@archive`, `@immich` and every other subvolume are not.
+   - **Accepted:** the file is nodatacow, so btrfs keeps no checksums for its blocks (ext4
+     keeps its own metadata checksums). If the pool itself runs full before the home does,
+     the home's writes fail with I/O errors and `errors=remount-ro` makes it read-only until
+     the archive opens again; the photos are already stopped by the full pool then, and the
+     health check warns well before.
+4. **Ctrl+Alt+F2 (maintenance login on tty2): kept as the way in when the screen is broken,
+   and fixed.** cage runs without `-s` (`alp-screen.service`), so it passes Ctrl+Alt+F<n> to
+   the screen instead of swallowing it. alp-screen catches Ctrl+Alt+F2 (key name
+   `XF86Switch_VT_2` or `F2`, or the F2 key's place) on any page, signed in or not, and asks
+   alpd (`POST live/console/tty2`); alpd, as root, asks logind (`Seat.SwitchTo 2`, as it
+   did for tty3 before). No polkit, no seatd. The route needs no sign-in: it only shows the
+   login, which still asks admin's password (`access.conf`: admin on tty2 only). Ctrl+Alt+F1
+   on tty2 comes back (the kernel's own key on a text console). When the screen program is
+   gone altogether, the text screen (`alp-live-screen`) holds tty1 and the kernel handles
+   Ctrl+Alt+F2 itself. Not chosen: a polkit rule for `alp-kiosk` (polkit is not in the image
+   and would be a new privileged daemon), seatd (another seat manager beside logind), or the
+   screen switching through its own tty (needs an ioctl, and the code forbids `unsafe`).
+   T-SCREEN-02 types Ctrl+Alt+F2 on the VM's keyboard: tty2 comes to the front with its
+   login prompt, and Ctrl+Alt+F1 returns to the same screen process.
 
 ## Consequences
 
@@ -222,3 +271,6 @@ org.freedesktop.login1.Seat SwitchTo u 2` answers "Access denied".
   and capability list, `/etc` and `/usr` not writable, the home writable, bind and firewall
   rules, podman's ids, pasta); T-SCREEN-02 closes a real pool with the user's things running
   and a Terminal start racing it. VM tests need a CI run (vm_groups `ui` and `installed`).
+- Decision 3: the Terminal's home is a file system of its own (10 % of the pool); 20000–20099
+  are reachable from the home network; Ctrl+Alt+F2 works from the screen again. T-TERM-01
+  checks the home-network ports, T-SCREEN-02 the size limit and Ctrl+Alt+F2/F1.
