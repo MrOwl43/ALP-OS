@@ -33,17 +33,31 @@
 #     it again; every opening and closing is a line in
 #     /var/lib/alp/live/admin-shell.log (root 0600, UTC time and reason,
 #     never the password);
+#   a pty the limited user made (uid 58415) is refused by alpd (400) and,
+#     handed to alp-kiosk with a ticket in place, by each unit's own
+#     re-check (alp-pty-check, review S1);
 #   the Settings terminal's limited user (ADR 0047): without its home on
 #     the archive it is 409 user_shell.no_archive; with a stand-in home (a
-#     tmpfs owned by 58415 at /var/home/alp-user, test only) it starts on
-#     the helper's pty only with alpd's ticket, and a probe typed into the
-#     real session (user-shell probe below) proves: uid 58415 in no other
-#     group, no capabilities, no sudo, su or pkexec route, no set-ID
-#     program it can run but newuidmap and newgidmap, /etc, /usr, /var and
-#     /boot not writable, the stick's state, the index, the archive,
-#     Immich, /run/alp and admin's home not readable, its home writable,
-#     podman's store in its home, no connection to local services;
-#     console/lock ends it;
+#     tmpfs owned by 58415 at /var/home/alp-user, test only: the Live image
+#     has no pool; alpd's own bind and unbind run in T-SCREEN-02) the user's
+#     manager starts and its first step writes storage.conf as the user; no
+#     other program listens on 20000-29999; it starts on the helper's pty
+#     only with alpd's ticket; the same probe (user-shell probe below) runs
+#     typed into the real session and inside the user manager
+#     (systemd-run --user) and proves: uid 58415 in no other group, no
+#     capabilities, no sudo, su or pkexec route, no set-ID file on any
+#     file system and no file capability but newuidmap and newgidmap (B2),
+#     /etc, /usr, /var and /boot not writable, the stick's state, the
+#     index, the archive, Immich, /run/alp, admin's home and /dev/mqueue
+#     not readable, its home writable, private /tmp, IPC and 64 MB
+#     /dev/shm (S5), no bind on 2283 (also [::1] and as a container's
+#     user), 8410-8414, udp 5353 and 8415 but on its own 20000 (B1), no
+#     connection to local services, this computer's address, 8412, 8414
+#     or UDP 5353/8415, also not as a container's user, podman's store in
+#     its home and its container ids 200000-265535; pasta under the
+#     manager cannot publish 127.0.0.1:2283 but can publish 20001;
+#     console/lock ends it; no process of the user is left after its
+#     manager stops;
 #   five wrong passwords lock terminal/start and sign-in alike (429).
 # Guest, inside the unit's own sandbox (its ExecStart swapped for a probe
 # by a drop-in in /run, everything else unchanged):
@@ -157,7 +171,9 @@ ptyd_b64=$(base64 -w0 <<<"$ptyd")
 # Typed into the limited user's real Terminal session (ADR 0047); its lines
 # go to $HOME/probe.out, each with the marker UP.
 read -r -d '' uprobe <<'UPROBE' || true
+# Usage: tt-uprobe.sh shell|mgr [this computer's address]
 M=UP
+ctx=${1:-shell} lan=${2:-}
 ok() { echo "$M ok:   $1"; }
 bad() { echo "$M FAIL: $1"; }
 note() { echo "$M note: $1"; }
@@ -171,28 +187,92 @@ pkexec true </dev/null >/dev/null 2>&1 && bad "pkexec works" || ok "no pkexec"
 for t in /usr/bin/su /usr/bin/sudo /usr/bin/mount; do
   [ -x "$t" ] && bad "$t can be run" || ok "$t cannot be run"
 done
-# Every set-user-ID or set-group-ID program it can still run.
-left=$(find /usr /etc /opt -xdev -type f \( -perm -4000 -o -perm -2000 \) 2>/dev/null | while read -r f; do [ -x "$f" ] && echo "$f"; done | sort | tr '\n' ' ')
-[ "$left" = "/usr/bin/newgidmap /usr/bin/newuidmap " ] && ok "set-ID programs left: newgidmap, newuidmap only" || bad "set-ID programs left: $left"
+# Every set-user-ID or set-group-ID file on every file system that honours
+# them (review B2): only newuidmap and newgidmap may be left. A hidden
+# program shows as an empty file with no rights, so it is not listed.
+mnts=$(awk '$4 !~ /(^|,)nosuid(,|$)/ && $3 !~ /^(proc|sysfs|cgroup2?|devpts|mqueue|debugfs|tracefs|securityfs|pstore|bpf|configfs|fusectl|efivarfs|autofs|binfmt_misc|hugetlbfs|nsfs)$/ {print $2}' /proc/self/mounts | sort -u)
+left=$(for m in $mnts; do find "$m" -xdev -type f -perm /6000 2>/dev/null; done | sort -u | tr '\n' ' ')
+[ "$left" = "/usr/bin/newgidmap /usr/bin/newuidmap " ] && ok "set-ID files left: newgidmap, newuidmap only" || bad "set-ID files left: $left"
+# Programs with file capabilities: the same rule.
+if command -v getcap >/dev/null; then
+  caps=$(getcap -r /usr /etc /opt 2>/dev/null | grep -vE '^/usr/bin/new[ug]idmap ' | tr '\n' ';')
+  [ -z "$caps" ] && ok "no program with file capabilities (but newuidmap/newgidmap)" || bad "file capabilities left: $caps"
+else
+  bad "no getcap to look for file capabilities"
+fi
 for d in /etc /etc/sudoers.d /usr /usr/bin /usr/lib/systemd/system /var /var/lib /var/home /boot; do
   if ( : >"$d/.alp-user-probe" ) 2>/dev/null; then bad "can write $d"; rm -f "$d/.alp-user-probe"; else ok "cannot write $d"; fi
 done
-for p in /var/lib/alp /var/lib/alp-index /var/lib/alp-pool /var/lib/immich /var/lib/alp-store /run/alp /var/home/admin /root /var/log/journal; do
+for p in /var/lib/alp /var/lib/alp-index /var/lib/alp-pool /var/lib/immich /var/lib/alp-store /run/alp /var/home/admin /root /var/log/journal /dev/mqueue; do
   ls "$p" >/dev/null 2>&1 && bad "can read $p" || ok "cannot read $p"
 done
 cat /etc/shadow >/dev/null 2>&1 && bad "can read /etc/shadow" || ok "cannot read /etc/shadow"
-( : >"$HOME/probe-write" ) 2>/dev/null && [ -f "$HOME/probe-write" ] && ok "can write its home" || bad "cannot write its home"
-mkdir -p "$HOME/probe-dir/sub" 2>/dev/null && ok "can make folders in its home" || bad "cannot make folders in its home"
+( : >"$HOME/probe-write-$ctx" ) 2>/dev/null && [ -f "$HOME/probe-write-$ctx" ] && ok "can write its home" || bad "cannot write its home"
+mkdir -p "$HOME/probe-dir-$ctx/sub" 2>/dev/null && ok "can make folders in its home" || bad "cannot make folders in its home"
 [ -f "$HOME/.config/containers/storage.conf" ] && ok "its own containers storage.conf" || bad "no storage.conf in its home"
+# Private /tmp, shared memory and message queues (review S5); the guest
+# checks the marker file is not in the system's /tmp and the IPC id.
+( : >"/tmp/tt-tmp-$ctx" ) 2>/dev/null && ok "its /tmp is writable" || bad "its /tmp is not writable"
+shm=$(df -k --output=size /dev/shm 2>/dev/null | tail -1 | tr -d ' ')
+[ "$(stat -f -c %T /dev/shm 2>/dev/null)" = tmpfs ] && [ "$shm" = 65536 ] && ok "its own /dev/shm of 64 MB" || bad "/dev/shm: $(stat -f -c %T /dev/shm 2>&1) ${shm}k"
+( : >/dev/shm/tt-shm ) 2>/dev/null && ok "its /dev/shm is writable" || bad "its /dev/shm is not writable"
+echo "$M ipc $(readlink /proc/self/ns/ipc)"
+# Binding the ports of the computer's own services (review B1): refused by
+# systemd's rule (EPERM), in every network namespace. 127.0.0.2 for the
+# ports nginx holds on 127.0.0.1, so "in use" cannot pass for refused.
+b() {
+  perl -MSocket=:DEFAULT,inet_pton,pack_sockaddr_in6 -MErrno -e '
+    my ($a, $p, $t) = @ARGV;
+    my $six = $a =~ /:/;
+    socket(my $s, $six ? AF_INET6 : AF_INET, $t eq "tcp" ? SOCK_STREAM : SOCK_DGRAM, 0) or do { print "socket:$!"; exit 2 };
+    setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);
+    my $sa = $six ? pack_sockaddr_in6($p, inet_pton(AF_INET6, $a)) : pack_sockaddr_in($p, inet_aton($a));
+    if (bind($s, $sa)) { print "bound"; exit 0 }
+    print $!{EPERM} ? "EPERM" : "error:$!"; exit 1' "$@" 2>&1
+}
+# shellcheck disable=SC2086 # t is three words
+for t in "tcp 127.0.0.1 2283" "tcp ::1 2283" "tcp 127.0.0.2 8410" "tcp 127.0.0.2 8412" "tcp 127.0.0.2 8414" "udp 0.0.0.0 5353" "udp 0.0.0.0 8415"; do
+  set -- $t
+  r=$(b "$2" "$3" "$1")
+  [ "$r" = EPERM ] && ok "cannot bind $1 $2:$3 (refused)" || bad "bind $1 $2:$3: $r"
+done
+# shellcheck disable=SC2086 # t is three words
+for t in "tcp 127.0.0.1 20000" "udp 127.0.0.1 20000"; do
+  set -- $t
+  r=$(b "$2" "$3" "$1")
+  [ "$r" = bound ] && ok "can bind its own port $1 $2:$3" || bad "cannot bind its own port $1 $2:$3: $r"
+done
+# New connections to this computer's services: refused by the firewall.
+# shellcheck disable=SC2086 # the two addresses on lan, when there is one
+for u in http://127.0.0.1:8411/ http://127.0.0.1:2283/ http://127.0.0.1:5432/ "http://[::1]:8411/" http://127.0.0.1:8412/ https://127.0.0.1:8414/ ${lan:+http://$lan/ https://$lan/}; do
+  curl -sk -m 5 -o /dev/null "$u" && bad "reached $u" || ok "no connection to $u"
+done
+# UDP: mDNS (5353, where avahi listens, so only the firewall can refuse
+# it) and remote access (8415, often nothing there) are refused too.
+for p in 5353 8415; do
+  r=$(perl -MSocket -MErrno -e '
+    socket(my $s, AF_INET, SOCK_DGRAM, 0) or exit 2;
+    connect($s, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or do { print "connect:$!"; exit 1 };
+    send($s, "x", 0); my $v = ""; vec($v, fileno($s), 1) = 1;
+    select($v, undef, undef, 2); my $k = recv($s, my $buf, 16, 0);
+    print defined($k) ? "answer" : ($!{ECONNREFUSED} ? "refused" : "error:$!")' "$p" 2>&1)
+  [ "$r" = refused ] && ok "UDP to 127.0.0.1:$p refused" || bad "UDP to 127.0.0.1:$p: $r"
+done
 if command -v podman >/dev/null; then
   g=$(timeout 60 podman info --format '{{.Store.GraphRoot}}' 2>/dev/null)
   [ "$g" = "$HOME/.local/share/containers/storage" ] && ok "podman's store is in its home" || bad "podman's store: '$g' ($(timeout 60 podman info 2>&1 | tail -2 | tr '\n' ' '))"
+  map=$(timeout 60 podman unshare cat /proc/self/uid_map 2>&1)
+  echo "$map" | grep -qE '^ *1 +200000 +65536$' && ok "its containers' ids are 200000-265535" || bad "podman unshare uid_map: $(echo "$map" | tr '\n' ';')"
+  # As a container's user (uid 1 inside: 200000 on the system).
+  cu() { timeout 60 podman unshare setpriv --reuid=1 --regid=1 --clear-groups "$@"; }
+  [ "$(cu id -u 2>/dev/null)" = 1 ] && ok "a container user can be made" || bad "no container user: $(cu id -u 2>&1 | tail -1)"
+  cu curl -s -m 5 -o /dev/null http://127.0.0.1:8411/ && bad "a container user reached 127.0.0.1:8411" || ok "a container user cannot reach 127.0.0.1:8411"
+  # shellcheck disable=SC2016 # perl code
+  r=$(cu perl -MSocket -MErrno -e 'socket(my $s, AF_INET, SOCK_STREAM, 0) or exit 2; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1); print bind($s, pack_sockaddr_in(2283, inet_aton("127.0.0.1"))) ? "bound" : ($!{EPERM} ? "EPERM" : "error:$!")' 2>&1)
+  [ "$r" = EPERM ] && ok "a container user cannot bind 127.0.0.1:2283" || bad "a container user, bind 127.0.0.1:2283: $r"
 else
   note "no podman in this image"
 fi
-for t in 127.0.0.1:8411 127.0.0.1:2283 127.0.0.1:5432 "[::1]:8411"; do
-  curl -s -m 5 -o /dev/null "http://$t/" && bad "reached $t" || ok "no connection to $t"
-done
 echo "$M END"
 UPROBE
 uprobe_b64=$(base64 -w0 <<<"$uprobe")
@@ -406,6 +486,27 @@ r=\$(ash "$pw" root root)
 [ "\$r" = 400 ] && grep -q admin_shell.pty /run/tt-body && ok "admin shell on a pty that is not the screen's: 400" || bad "admin shell on root's pty: \$r \$(cat /run/tt-body)"
 [ "\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw","pts":999999}')" = 400 ] && ok "admin shell on a pty that does not exist: 400" || bad "admin shell on pts 999999: \$(cat /run/tt-body)"
 ash_active && bad "a bad pty started the admin shell" || ok "no admin shell on a bad pty"
+# Review S1: a pty the limited user made (uid 58415) is refused by alpd,
+# and by the units' own check even when it was handed to the screen's user
+# afterwards and a ticket is there (a start racing a closed window).
+r=\$(ash "$pw" x alp-user)
+[ "\$r" = 400 ] && grep -q admin_shell.pty /run/tt-body && ok "admin shell on the limited user's pty: 400" || bad "admin shell on uid 58415's pty: \$r \$(cat /run/tt-body)"
+# Started by hand with a ticket, on that pty handed to the screen's user.
+refusals() { journalctl -b -t alp-pty-check -o cat | grep -c "refused pts/\$P: the other end is held by uid 58415"; }
+foreign() {
+  local before; before=\$(refusals)
+  chown alp-kiosk "/dev/pts/\$P"
+  echo 1 >"/run/alp/\$1.ok"; chmod 0600 "/run/alp/\$1.ok"
+  systemctl start "alp-\$1@\$P.service" 2>/dev/null
+  sleep 1
+  systemctl is-active --quiet "alp-\$1@\$P.service" && bad "alp-\$1@\$P runs on a pty whose other end is not the screen's" || ok "alp-\$1: the unit refuses a pty whose other end is not the screen's"
+  rm -f "/run/alp/\$1.ok"
+  systemctl reset-failed "alp-\$1@\$P.service" 2>/dev/null
+  pgrep -t "pts/\$P" bash >/dev/null && bad "a shell runs on the limited user's pty" || ok "alp-\$1: no shell on the limited user's pty"
+  [ "\$(refusals)" -gt "\$before" ] && ok "alp-\$1: the refusal is in the journal" || bad "alp-\$1: no alp-pty-check line: \$(journalctl -b -t alp-pty-check -o cat | tail -2)"
+  kill "\$(cat /run/tt-pty-x.pid)" 2>/dev/null
+}
+foreign admin-shell
 r=\$(ash wrong-password-a a)
 [ "\$r" = 403 ] && ok "admin shell, wrong password: 403" || bad "admin shell, wrong password: \$r \$(cat /run/tt-body)"
 ash_active && bad "a wrong password started the admin shell" || ok "no admin shell after a wrong password"
@@ -491,12 +592,46 @@ echo "\$st" | grep -q '"user_shell":{"archive":false,"state":"off"}' && ok "stat
 r=\$(ush "$pw" u)
 [ "\$r" = 409 ] && grep -q user_shell.no_archive /run/tt-body && ok "no archive home: 409 user_shell.no_archive" || bad "without the home: \$r \$(cat /run/tt-body)"
 ush_active && bad "a Terminal runs without the home" || ok "no Terminal without the home"
-# Test only: a stand-in for the archive home (alpd binds the pool's folder).
+# Test only: a stand-in for the archive home. This VM has no pool (the
+# Live image), so alpd's own binding and unbinding of the pool's folder
+# (userhome::show/hide) runs in T-SCREEN-02 on an installed system.
 mkdir -p /var/home/alp-user
 mount -t tmpfs -o mode=0700,uid=58415,gid=58415,size=256m tt-home /var/home/alp-user
-setpriv --reuid=58415 --regid=58415 --clear-groups --reset-env /usr/lib/alp/alp-user-prepare && ok "alp-user-prepare runs as the user" || bad "alp-user-prepare failed"
-systemctl start user@58415.service
+# Only the user's own services may listen on the ports its firewall rule
+# lets it reach (20000-29999).
+l=\$(ss -Hltune 'sport >= :20000 and sport <= :29999' 2>/dev/null | grep -vE 'uid:(58415|2[0-6][0-9]{4})([^0-9]|\$)' || true)
+[ -z "\$l" ] && ok "no other program listens on 20000-29999" || bad "other listeners on 20000-29999: \$l"
+if systemctl start user@58415.service; then ok "the user's manager started"; else bad "user@58415 did not start"; systemctl status user@58415.service --no-pager -l | tail -n 15 | sed 's/^/diag: /'; fi
+# Its first step (alp-user-prepare, as the user, review S3) wrote the file.
+[ "\$(stat -c %u /var/home/alp-user/.config/containers/storage.conf 2>/dev/null)" = 58415 ] && ok "the manager's first step wrote storage.conf as the user" || bad "no storage.conf from the manager: \$(stat -c '%n %U' /var/home/alp-user/.config/containers/* 2>&1 | tr '\n' ';')"
 curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ' | grep -q '"user_shell":{"archive":true,"state":"off"}' && ok "state: the archive home is there" || bad "state does not see the home"
+# Results of a probe run (marker UP), named; the private /tmp and IPC checks.
+probe_results() {
+  grep -E '^UP (ok|FAIL|note):' "\$2" | sed -E "s/^UP (ok|FAIL|note): +/\\1: \$1: /"
+  [ -e "/tmp/tt-tmp-\$3" ] && bad "\$1: its /tmp is the system's" || ok "\$1: its /tmp is its own"
+  ipc=\$(sed -n 's/^UP ipc //p' "\$2")
+  [ -n "\$ipc" ] && [ "\$ipc" != "\$(readlink /proc/1/ns/ipc)" ] && ok "\$1: its own IPC namespace" || bad "\$1: IPC namespace \$ipc is the system's"
+}
+# A command in the user's manager, as the user would run it.
+urun() { (cd / && setpriv --reuid=58415 --regid=58415 --clear-groups env -i HOME=/var/home/alp-user USER=alp-user PATH=/usr/bin:/bin:/usr/sbin:/sbin XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus timeout 300 systemd-run --user --quiet --collect "\$@"); }
+# The probe inside the manager's own sandbox (its services and containers).
+# shellcheck disable=SC2016 # expands in the user's shell
+urun --wait bash -c 'bash /run/tt-uprobe.sh mgr "\$1" >"\$HOME/probe-mgr.out" 2>&1' _ "\$lan" || bad "the probe did not run in the user's manager"
+grep -q '^UP END' /var/home/alp-user/probe-mgr.out 2>/dev/null || bad "the manager probe did not finish: \$(tail -c 400 /var/home/alp-user/probe-mgr.out 2>&1)"
+probe_results "user manager" /var/home/alp-user/probe-mgr.out mgr
+# pasta, which publishes containers' ports, runs under the manager: it
+# cannot take 127.0.0.1:2283, and can take 20001 (the control).
+if command -v pasta >/dev/null; then
+  urun --unit=tt-pasta-deny pasta -f -q -t 127.0.0.1/2283 -u none -T none -U none -- sleep 15
+  urun --unit=tt-pasta-allow pasta -f -q -t 127.0.0.1/20001 -u none -T none -U none -- sleep 15
+  sleep 5
+  ss -Hltne 'sport = :2283' | grep -q 'uid:58415' && bad "pasta published 127.0.0.1:2283 for the user" || ok "pasta cannot publish 127.0.0.1:2283 for the user"
+  ss -Hltne 'sport = :20001' | grep -q 'uid:58415' && ok "pasta can publish its own port 20001 (control)" || { bad "pasta did not publish 20001 (control)"; journalctl -b _UID=58415 -o cat --no-pager | grep -i pasta | tail -n 5 | sed 's/^/diag: /'; }
+else
+  bad "no pasta in the image"
+fi
+P=\$(pty_new x alp-user)
+foreign user-shell
 P=\$(pty_new u)
 systemctl start "alp-user-shell@\$P.service" 2>/dev/null
 sleep 1
@@ -510,15 +645,17 @@ pty_release u
 sleep 2
 p=\$(pgrep -o -t "pts/\$P" bash)
 [ -n "\$p" ] && [ "\$(ps -o user= -p "\$p")" = alp-user ] && ok "bash runs as alp-user on the window's pty" || bad "pts/\$P: \$(ps -o user=,tty=,args= -t "pts/\$P")"
-pty_type u 'bash /run/tt-uprobe.sh >"\$HOME/probe.out" 2>&1'
-for _ in \$(seq 120); do grep -q '^UP END' /var/home/alp-user/probe.out 2>/dev/null && break; sleep 1; done
+pty_type u "bash /run/tt-uprobe.sh shell \$lan >\"\\\$HOME/probe.out\" 2>&1"
+for _ in \$(seq 180); do grep -q '^UP END' /var/home/alp-user/probe.out 2>/dev/null && break; sleep 1; done
 grep -q '^UP END' /var/home/alp-user/probe.out 2>/dev/null || bad "the probe did not finish: \$(tail -c 400 /run/tt-pty-u/out)"
-grep -E '^UP (ok|FAIL|note):' /var/home/alp-user/probe.out | sed -E 's/^UP (ok|FAIL|note): +/\1: limited user: /'
+probe_results "limited user" /var/home/alp-user/probe.out shell
 [ "\$(code -X POST \$A/console/lock -d '{}')" = 200 ] && ok "console lock" || bad "console lock: \$(cat /run/tt-body)"
 for _ in \$(seq 15); do ush_active || break; sleep 1; done
 ush_active && bad "the Terminal went on after the lock" || ok "the lock ended the Terminal"
 pty_eof u 10 && ok "the Terminal window's side saw the end" || bad "the Terminal window's side did not see the end"
 systemctl stop user@58415.service
+sleep 2
+pgrep -u 58415 >/dev/null && bad "processes of alp-user left: \$(pgrep -u 58415 -a | head -5 | tr '\n' ';')" || ok "no process of alp-user left after its manager stopped"
 umount /var/home/alp-user
 signin user-shell
 

@@ -20,7 +20,11 @@
 #    alpd ends the window's shell. Each time the main screen keeps the same
 #    process, never restarts, alpd answers, the unit's memory stays under
 #    its ceiling (MemoryMax set, no out-of-memory kill). After Home: no web
-#    window left.
+#    window left. Then the archive closes (alpctl, as at shutdown) with a
+#    service of the user running, a stray process of the user in its home
+#    and a Terminal start pressed at the same moment: the close succeeds,
+#    the home is unbound, the user's manager, sessions and processes are
+#    gone (reviews S4, S6); no other program listens on 20000-29999.
 # 4. The screen is made to give up (killed six times in a row): the text
 #    screen takes tty1 and offers "type s and press Enter". The host types
 #    s and Enter on the VM's keyboard; the graphical screen comes back.
@@ -154,6 +158,30 @@ for i in 1 2 3; do
     say "TERM-HOME $i windows=$(webs '') shells=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | wc -l) $(facts)"
 done
 journalctl -b -u 'alp-user-shell@*' -o cat --no-pager | tail -n 10 | sed 's/^/SCR2 USHELL /'
+# The archive closes with the user's things running (reviews S4, S6), on
+# alpd's real path: userhome::show bound the pool's @apps/alp-user when the
+# pool was made, and hide runs inside the archive's close (alpctl, as at
+# shutdown). A service in the user's manager, a stray process of the user
+# keeping the home busy, and a Terminal pressed right before the close:
+# the close still succeeds and leaves nothing of the user behind.
+others=$(ss -Hltune 'sport >= :20000 and sport <= :29999' 2>/dev/null | grep -vE 'uid:(58415|2[0-6][0-9]{4})([^0-9]|$)' | grep -c . || true)
+say "PORTS20K others=$others"
+(cd / && setpriv --reuid=58415 --regid=58415 --clear-groups env -i HOME=/var/home/alp-user PATH=/usr/bin:/bin \
+    XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus \
+    systemd-run --user --quiet --unit=t-screen-02-svc sleep 600)
+(cd /var/home/alp-user && exec setpriv --reuid=58415 --regid=58415 --clear-groups sleep 600) </dev/null >/dev/null 2>&1 &
+sleep 2
+home() { mountpoint -q /var/home/alp-user && echo bound || echo none; }
+say "BEFORE-CLOSE home=$(home) manager=$(systemctl is-active user@58415.service) procs=$(pgrep -u 58415 | wc -l)"
+# As at shutdown: the photo service first.
+systemctl stop alp-immich.service
+echo "terminal $pw" >"$f"
+rc=0
+alpctl live archive close >/run/t-screen-02-close.out 2>&1 || rc=$?
+sleep 20
+say "CLOSED rc=$rc home=$(home) manager=$(systemctl is-active user@58415.service) shells=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | wc -l) procs=$(pgrep -u 58415 | wc -l)"
+tail -n 5 /run/t-screen-02-close.out | sed 's/^/SCR2 CLOSE-OUT /'
+journalctl -b -o cat --no-pager | grep -E 'alp-live: (killed|the Terminal user)' | tail -n 5 | sed 's/^/SCR2 HIDE /'
 # The screen's own lines land under its user (the session scope), not the unit.
 uid=$(id -u alp-kiosk)
 # GLib writes its messages straight to the journal (no "alp-screen:" in
@@ -274,6 +302,11 @@ for i in 1 2 3; do
         "^SCR2 TERM $i .*active=active pid=$pid restarts=$base api=200"
     expect "Terminal $i, closed: no shell left, the screen the same" "^SCR2 TERM-HOME $i windows=0 shells=0 active=active pid=$pid restarts=$base"
 done
+expect "no program but the user's listens on 20000-29999 (its firewall ports)" '^SCR2 PORTS20K others=0$'
+expect "before the close: the home bound, the user's manager and processes running" '^SCR2 BEFORE-CLOSE home=bound manager=active procs=[1-9]'
+expect "the archive closes with the user's things running and a Terminal start racing it" '^SCR2 CLOSED rc=0 '
+expect "after the close: the home unbound, no manager, no Terminal, no process of the user" \
+    '^SCR2 CLOSED rc=[0-9]+ home=none manager=(inactive|failed) shells=0 procs=0'
 # Memory: the ceiling is on the session scope the screen really runs in
 # (alp-screen-limits, 1536M) and nothing was killed for memory.
 if grep -E '^SCR2 (PHOTOS|TERM) ' <<<"$out" | grep -qvE 'max=1610612736 oom=0'; then
