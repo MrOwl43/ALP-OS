@@ -483,7 +483,8 @@ fi
 # The maintenance terminal (ADR 0043).
 step "maintenance terminal"
 # A start on a new pty of the screen's user (named \$2); its number is in \$P.
-ash() { P=\$(pty_new "\$2" "\$3"); code -X POST \$A/admin-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"; }
+# Not in \$(...): P must reach the caller (the code is in \$R).
+ash() { P=\$(pty_new "\$2" "\$3"); R=\$(code -X POST \$A/admin-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"); }
 ash_active() { systemctl is-active --quiet 'alp-admin-shell@*.service'; }
 ash_gone() { for _ in \$(seq "\$1"); do ash_active || return 0; sleep 1; done; return 1; }
 # Keys typed in the window (pty \$P, helper a), then Enter.
@@ -492,14 +493,14 @@ alpd_ev() { journalctl -b -u alpd.service -o cat | grep -c "ALP-EVENT admin_shel
 signin() { [ "\$(code -X POST \$A/console/signin -d '{"password":"$pw"}')" = 200 ] && ok "sign in again (\$1)" || bad "sign in (\$1): \$(cat /run/tt-body)"; }
 echo "\$st" | grep -q 'features":\[[^]]*"admin_shell"' && ok "feature admin_shell is on" || bad "feature admin_shell missing"
 [ "\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw"}')" = 400 ] && ok "admin shell without the window's pty: 400" || bad "admin shell without a pty: \$(cat /run/tt-body)"
-r=\$(ash "$pw" root root)
+ash "$pw" root root; r=\$R
 [ "\$r" = 400 ] && grep -q admin_shell.pty /run/tt-body && ok "admin shell on a pty that is not the screen's: 400" || bad "admin shell on root's pty: \$r \$(cat /run/tt-body)"
 [ "\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw","pts":999999}')" = 400 ] && ok "admin shell on a pty that does not exist: 400" || bad "admin shell on pts 999999: \$(cat /run/tt-body)"
 ash_active && bad "a bad pty started the admin shell" || ok "no admin shell on a bad pty"
 # Review S1: a pty the limited user made (uid 58415) is refused by alpd,
 # and by the units' own check even when it was handed to the screen's user
 # afterwards and a ticket is there (a start racing a closed window).
-r=\$(ash "$pw" x alp-user)
+ash "$pw" x alp-user; r=\$R
 [ "\$r" = 400 ] && grep -q admin_shell.pty /run/tt-body && ok "admin shell on the limited user's pty: 400" || bad "admin shell on uid 58415's pty: \$r \$(cat /run/tt-body)"
 # Started by hand with a ticket, on that pty handed to the screen's user.
 refusals() { journalctl -b -t alp-pty-check -o cat | grep -c "refused pts/\$P: the other end is held by uid 58415"; }
@@ -519,7 +520,7 @@ foreign() {
   kill "\$(cat /run/tt-pty-x.pid)" 2>/dev/null
 }
 foreign admin-shell
-r=\$(ash wrong-password-a a)
+ash wrong-password-a a; r=\$R
 [ "\$r" = 403 ] && ok "admin shell, wrong password: 403" || bad "admin shell, wrong password: \$r \$(cat /run/tt-body)"
 ash_active && bad "a wrong password started the admin shell" || ok "no admin shell after a wrong password"
 P=\$(pty_new a)
@@ -527,7 +528,7 @@ systemctl start "alp-admin-shell@\$P.service" 2>/dev/null
 sleep 1
 ash_active && bad "the unit starts without alpd's ticket" || ok "the unit does not start without alpd's ticket"
 systemctl reset-failed 'alp-admin-shell@*.service' 2>/dev/null
-r=\$(ash "$pw" a)
+ash "$pw" a; r=\$R
 [ "\$r" = 200 ] && ok "admin shell start: 200" || { bad "admin shell start: \$r \$(cat /run/tt-body)"; journalctl -b -u "alp-admin-shell@\$P.service" --no-pager -o short -n 20 | sed 's/^/diag: /'; }
 pty_release a
 sleep 2
@@ -566,21 +567,21 @@ signin lock
 
 # "Lock after" one minute: typing keeps the session (and the console) open.
 [ "\$(code -X POST \$A/prefs -d '{"idle_lock_seconds":60}')" = 200 ] && ok "lock after 60 s" || bad "prefs: \$(cat /run/tt-body)"
-[ "\$(ash "$pw" a)" = 200 ] && ok "admin shell start again" || bad "start again: \$(cat /run/tt-body)"
+ash "$pw" a; [ "\$R" = 200 ] && ok "admin shell start again" || bad "start again: \$(cat /run/tt-body)"
 pty_release a
 for _ in 1 2 3 4 5 6; do sleep 15; inj "true"; done
 ash_active && ok "typing kept it open past the lock time (90 s)" || bad "it ended although someone typed"
 inj "exit"
 ash_gone 10 && ok "exit ended it" || bad "exit did not end it"
 pty_eof a 10 && ok "exit: the window's side saw the end" || bad "exit: the window's side did not see the end"
-[ "\$(ash "$pw" a)" = 200 ] && ok "admin shell start, nobody types" || bad "start: \$(cat /run/tt-body)"
+ash "$pw" a; [ "\$R" = 200 ] && ok "admin shell start, nobody types" || bad "start: \$(cat /run/tt-body)"
 pty_release a
 ash_gone 100 && ok "no typing ended it" || bad "it went on without typing"
 signin idle
 [ "\$(code -X POST \$A/prefs -d '{"idle_lock_seconds":300}')" = 200 ] || bad "prefs back: \$(cat /run/tt-body)"
 
 # A restart of alpd ends the session and does not start it again (review B1).
-[ "\$(ash "$pw" a)" = 200 ] && ok "admin shell start before an alpd restart" || bad "start: \$(cat /run/tt-body)"
+ash "$pw" a; [ "\$R" = 200 ] && ok "admin shell start before an alpd restart" || bad "start: \$(cat /run/tt-body)"
 pty_release a
 systemctl restart alpd.service
 for _ in \$(seq 30); do curl -s -m 5 -o /dev/null "\${J[@]}" \$A/state && break; sleep 1; done
@@ -595,14 +596,15 @@ signin restart
 
 # The Settings terminal's limited user (ADR 0047).
 step "limited user"
-ush() { P=\$(pty_new "\$2" "\$3"); code -X POST \$A/user-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"; }
+# Not in \$(...): P must reach the caller (the code is in \$R).
+ush() { P=\$(pty_new "\$2" "\$3"); R=\$(code -X POST \$A/user-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"); }
 ush_active() { systemctl is-active --quiet 'alp-user-shell@*.service'; }
 st=\$(curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ')
 echo "\$st" | grep -q 'features":\[[^]]*"user_shell"' && ok "feature user_shell is on" || bad "feature user_shell missing"
 echo "\$st" | grep -q '"user_shell":{"archive":false,"state":"off"}' && ok "state: off, no archive home" || bad "user_shell state: \$(echo "\$st" | grep -o '"user_shell":{[^}]*}')"
 [ "\$(id -u alp-user)" = 58415 ] && [ "\$(id -G alp-user)" = 58415 ] && ok "user alp-user is 58415, in no other group" || bad "alp-user: \$(id alp-user 2>&1)"
 [ -e /var/lib/systemd/linger/alp-user ] && bad "alp-user lingers" || ok "no linger file for alp-user"
-r=\$(ush "$pw" u)
+ush "$pw" u; r=\$R
 [ "\$r" = 409 ] && grep -q user_shell.no_archive /run/tt-body && ok "no archive home: 409 user_shell.no_archive" || bad "without the home: \$r \$(cat /run/tt-body)"
 ush_active && bad "a Terminal runs without the home" || ok "no Terminal without the home"
 # Test only: a stand-in for the archive home. This VM has no pool (the
@@ -654,9 +656,9 @@ systemctl start "alp-user-shell@\$P.service" 2>/dev/null
 sleep 1
 ush_active && bad "the Terminal unit starts without alpd's ticket" || ok "the Terminal unit does not start without alpd's ticket"
 systemctl reset-failed 'alp-user-shell@*.service' 2>/dev/null
-r=\$(ush wrong-password-u u)
+ush wrong-password-u u; r=\$R
 [ "\$r" = 403 ] && ok "Terminal, wrong password: 403" || bad "Terminal, wrong password: \$r \$(cat /run/tt-body)"
-r=\$(ush "$pw" u)
+ush "$pw" u; r=\$R
 [ "\$r" = 200 ] && ok "Terminal start: 200" || { bad "Terminal start: \$r \$(cat /run/tt-body)"; journalctl -b -u "alp-user-shell@\$P.service" --no-pager -o short -n 20 | sed 's/^/diag: /'; }
 pty_release u
 sleep 2
