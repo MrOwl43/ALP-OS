@@ -210,7 +210,12 @@ run_hook() {
     timing $((SECONDS - boot_start))
     exit "$rc"
 }
-console_tail() { echo "Last console lines:" >&2; tail -n 40 "$serial_log" >&2 || true; }
+# Without the minute timer's audit pairs, which pushed a test's own progress
+# lines out of view (CI run 50210311284: 40 lines, all alp-live-bootlog).
+console_tail() {
+    echo "Last console lines:" >&2
+    grep -av 'audit: type=113[01] .*unit=alp-live-bootlog' "$serial_log" | tail -n 40 >&2 || true
+}
 seen() { grep -qE "$1" "$serial_log" 2>/dev/null; }
 
 deadline=$((SECONDS + timeout_s))
