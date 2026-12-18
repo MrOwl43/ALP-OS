@@ -546,7 +546,7 @@ fn status_for(key: &str) -> u16 {
         "tunnel.relay" | "tunnel.relay_unreachable" | "tunnel.not_checked" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
-        "terminal.failed" => 500,
+        "terminal.failed" | "console.tty2" => 500,
         "index.missing" => 404,
         "index.failed" => 500,
         "internal" | "immich.failed" | "reset.failed" => 500,
@@ -693,6 +693,33 @@ fn bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
                 return false;
             }
         }
+    }
+}
+
+/// Ctrl+Alt+F2 on the screen (ADR 0047, owner decision 2026-12-18): the
+/// maintenance login on tty2, the way in when the screen itself is broken.
+/// cage passes the key to the screen (no `-s`): its own switch would ask
+/// logind as the screen's user, which logind refuses without polkit. alpd
+/// asks as root (logind lets root switch). The login asks admin's password
+/// there; Ctrl+Alt+F1 comes back (the kernel's own key on a text console).
+fn show_maintenance_login() -> Result<Response, Fail> {
+    let seat = "/org/freedesktop/login1/seat/seat0";
+    let args = [
+        "call",
+        "org.freedesktop.login1",
+        seat,
+        "org.freedesktop.login1.Seat",
+        "SwitchTo",
+        "u",
+        "2",
+    ];
+    if bounded("busctl", &args, 5) {
+        Ok(Response::json(200, &json!({})))
+    } else {
+        Err(Fail::new(
+            "console.tty2",
+            "The maintenance login could not be shown. Restart the computer if the screen does not work.",
+        ))
     }
 }
 
@@ -2411,6 +2438,8 @@ impl Live {
                 | "password/setup"
                 | "console/signin"
                 | "console/lock"
+                // The maintenance login's own password is asked on tty2.
+                | "console/tty2"
                 | "power/off"
                 // A phone that is pairing (ADR 0017): its token is the credential.
                 | "pair/v1/request"
@@ -2438,6 +2467,7 @@ impl Live {
                 let _ = self.recovery_cancel();
                 Response::json(200, &json!({}))
             }),
+            "console/tty2" if post => body(req).and_then(|_| show_maintenance_login()),
             "terminal/start" if post && live_terminal::available() => self.terminal_start(req),
             "admin-shell/start" if post => self.admin_shell_start(req),
             "user-shell/start" if post && live_user_shell::available() => self.user_shell_start(req),
@@ -2793,6 +2823,7 @@ impl Live {
             | "power/off"
             | "console/signin"
             | "console/lock"
+            | "console/tty2"
             | "console/activity"
             | "setup/finish"
             | "setup/progress"
@@ -8037,6 +8068,20 @@ mod tests {
             r#"{"password": "right password", "pts": 3}"#,
         );
         assert_eq!(s, 404);
+    }
+
+    #[test]
+    fn the_maintenance_login_switch_needs_no_sign_in() {
+        let l = live("tty2");
+        // Not signed in: the login on tty2 asks admin's password itself.
+        // No logind here, so the switch itself fails (500), never 401.
+        let (s, e) = call(&l, "POST", "console/tty2", "{}");
+        assert!(
+            s == 200 || (s == 500 && e["error"]["key"] == "console.tty2"),
+            "{s} {e}"
+        );
+        assert_eq!(call(&l, "POST", "console/tty2", "x").0, 400);
+        assert_eq!(call(&l, "GET", "console/tty2", "").0, 405);
     }
 
     #[test]

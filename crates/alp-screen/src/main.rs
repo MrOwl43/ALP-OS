@@ -1032,7 +1032,7 @@ fn build(app: &adw::Application) {
     {
         let key = gtk4::EventControllerKey::new();
         key.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        let u = ui.clone();
+        let (u, client) = (ui.clone(), client.clone());
         key.connect_key_pressed(move |_, k, code, mods| {
             use gtk4::gdk::ModifierType as M;
             let held = |m: M| mods.contains(m);
@@ -1049,6 +1049,25 @@ fn build(app: &adw::Application) {
                 && !u.in_setup.get()
             {
                 u.set.adv.admin_shell();
+                return glib::Propagation::Stop;
+            }
+            // Ctrl+Alt+F2: the maintenance login on tty2 (ADR 0047), on
+            // any page, signed in or not (that login asks admin's
+            // password). alpd switches, as root: cage's own switch is
+            // refused by logind (no polkit), so cage runs without -s.
+            if alp_screen::set::maintenance_login_keys(
+                k.name().as_deref(),
+                code,
+                held(M::CONTROL_MASK),
+                held(M::ALT_MASK),
+                other,
+            ) {
+                let client = client.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = client.post("live/console/tty2", &json!({})) {
+                        eprintln!("alp-screen: the maintenance login (tty2): {}", e.message);
+                    }
+                });
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed

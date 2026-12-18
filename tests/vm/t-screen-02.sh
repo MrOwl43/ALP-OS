@@ -283,23 +283,43 @@ for _ in $(seq 120); do
     sleep 1
 done
 echo "SCR2 BACK screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service)" >/dev/console
+# 5. Ctrl+Alt+F2 typed by the host on the screen: the maintenance login on
+# tty2 (ADR 0047); then Ctrl+Alt+F1 back to the same screen process.
+vt() { cat /sys/class/tty/tty0/active; }
+for _ in $(seq 150); do [ "$(vt)" = tty2 ] && break; sleep 1; done
+sleep 5
+p=$(systemctl show -p MainPID --value alp-screen.service)
+echo "SCR2 VT2 active=$(vt) login=$(grep -c 'login:' /dev/vcs2) pid=$p" >/dev/console
+for _ in $(seq 90); do [ "$(vt)" = tty1 ] && break; sleep 1; done
+sleep 5
+echo "SCR2 VT1 active=$(vt) screen=$(systemctl is-active alp-screen.service) same=$( [ "$(systemctl show -p MainPID --value alp-screen.service)" = "$p" ] && echo yes || echo no)" >/dev/console
 BACK
 systemd-run --unit=t-screen-02-back /bin/sh /run/t-screen-02-back.sh >/dev/null
 AGENT
 agent_b64=$(base64 -w0 <<<"$agent")
 
-# Host side, after the probe: type "s" and Enter on tty1, wait for BACK.
+# Host side, after the probe: type "s" and Enter on tty1, wait for BACK;
+# then Ctrl+Alt+F2 on the screen (tried again while the screen that just
+# came back starts), wait for VT2, and Ctrl+Alt+F1 back, wait for VT1.
 # shellcheck disable=SC2153,SC2329
 hook() {
-    printf 'sendkey s\n' | socat - "UNIX-CONNECT:$ALP_MONITOR_SOCK" >/dev/null
+    key() { printf 'sendkey %s\n' "$1" | socat - "UNIX-CONNECT:$ALP_MONITOR_SOCK" >/dev/null; }
+    seen() { grep -a "SCR2 $1 " "$ALP_SERIAL_LOG" 2>/dev/null | tail -n 1 | tr -d '\r' | grep .; }
+    key s
     sleep 1
-    printf 'sendkey ret\n' | socat - "UNIX-CONNECT:$ALP_MONITOR_SOCK" >/dev/null
+    key ret
     local i
-    for ((i = 0; i < 180; i++)); do
-        grep -a 'SCR2 BACK' "$ALP_SERIAL_LOG" 2>/dev/null | tail -n 1 | tr -d '\r' | grep . && return 0
-        sleep 1
+    for ((i = 0; i < 180; i++)); do seen BACK && break; sleep 1; done
+    seen BACK >/dev/null || { echo "SCR2 BACK none"; return 0; }
+    for ((i = 0; i < 12; i++)); do
+        key ctrl-alt-f2
+        sleep 10
+        [ "$(seen VT2 | grep -c 'active=tty2')" = 1 ] && break
     done
-    echo "SCR2 BACK none"
+    for ((i = 0; i < 20; i++)); do seen VT2 && break; sleep 1; done || true
+    key ctrl-alt-f1
+    for ((i = 0; i < 120; i++)); do seen VT1 && return 0; sleep 1; done
+    echo "SCR2 VT1 none"
 }
 export -f hook
 
@@ -367,6 +387,8 @@ expect "no web window stopped by itself" '^SCR2 STOPPED-BY-ITSELF 0'
 expect "after giving up, the text screen took over" '^SCR2 GAVE-UP screen=(failed|inactive) text=active'
 expect "the text screen offers the normal screen back (s and Enter)" '^SCR2 HINT yes'
 expect "s and Enter brought the graphical screen back" 'SCR2 BACK screen=active text=(inactive|failed)'
+expect "Ctrl+Alt+F2 on the screen shows the maintenance login on tty2" 'SCR2 VT2 active=tty2 login=[1-9]'
+expect "Ctrl+Alt+F1 from tty2 comes back to the same screen" 'SCR2 VT1 active=tty1 screen=active same=yes'
 (( status == 0 )) || fail=1
 if (( fail )); then
     grep -E 'SCR2 (BOOT|PRE|LOG|LIMITS|UNIT|CRASH)|SCREEN-|Last console' <<<"$out" | tr -d '\r' | tail -n 80 || true
