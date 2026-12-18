@@ -41,6 +41,9 @@ WorkingDirectory=/var/home/alp-user
 # the unit; without it (a restart passed on by PartOf=, a plain
 # `systemctl start`) `rm` fails and the shell never runs.
 ExecStartPre=+/usr/bin/rm /run/alp/user-shell.ok
+# The pty's other end is still held only by the screen (review S1): a pty
+# that changed hands since alpd's check is refused before the shell runs.
+ExecStartPre=+/usr/lib/alp/alp-pty-check %i
 # Its own containers storage.conf and containers.conf, written as the user
 # when missing (never by root inside the user's home).
 ExecStartPre=/usr/lib/alp/alp-user-prepare
@@ -61,10 +64,29 @@ KeyringMode=private
 # Read-only system: only the home, the runtime folder and a private /tmp.
 ProtectSystem=strict
 ReadWritePaths=/var/home/alp-user -/run/user/58415
+# Private /tmp, /var/tmp, shared memory and message queues: whatever the
+# session leaves there goes when it ends, and /dev/shm is small (review S5;
+# the same for the user's manager).
 PrivateTmp=yes
+PrivateIPC=yes
+TemporaryFileSystem=/dev/shm:mode=1777,size=64M,nosuid,nodev,noexec
+InaccessiblePaths=-/dev/mqueue
+# No listening on the ports of this computer's own services, in any network
+# namespace (review B1): the photo service on 127.0.0.1:2283 (nginx passes
+# the phones' traffic there, also from remote access), nginx's local ports
+# 8410-8414, mDNS 5353 and remote access 8415, which the home network
+# reaches. systemd applies this to bind() of every process of the unit,
+# also inside a container's own network. Ports below 1024 need root anyway.
+SocketBindDeny=tcp:2283
+SocketBindDeny=tcp:8410-8414
+SocketBindDeny=udp:5353
+SocketBindDeny=udp:8415
 # The archive's photos, the stick's state, the index (keys), Immich's data
 # and image store, alpd's runtime state, admin's home and the system logs.
 InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/lib/alp-store -/var/lib/containers -/run/alp -/var/home/admin -/root -/var/log -/boot -/efi
-# Every set-user-ID and set-group-ID program of the image, except
-# newuidmap and newgidmap (T-TERM-01 lists what is left and fails on more).
-InaccessiblePaths=-/usr/bin/su -/usr/bin/sudo -/usr/bin/sudoedit -/usr/bin/sudoreplay -/usr/bin/pkexec -/usr/bin/mount -/usr/bin/umount -/usr/bin/passwd -/usr/bin/chsh -/usr/bin/chfn -/usr/bin/gpasswd -/usr/bin/newgrp -/usr/bin/sg -/usr/bin/chage -/usr/bin/expiry -/usr/bin/fusermount -/usr/bin/fusermount3 -/usr/bin/wall -/usr/bin/write -/usr/bin/crontab -/usr/bin/at -/usr/bin/ssh-agent -/usr/bin/ntfs-3g -/usr/bin/bwrap -/usr/sbin/unix_chkpwd -/usr/sbin/pppd -/usr/sbin/mount.nfs -/usr/sbin/mount.cifs -/usr/lib/dbus-1.0/dbus-daemon-launch-helper -/usr/lib/chromium/chrome-sandbox -/usr/lib/polkit-1/polkit-agent-helper-1 -/usr/lib/openssh/ssh-keysign -/usr/lib/xorg/Xorg.wrap
+# Every set-user-ID, set-group-ID and file-capability program of the image,
+# except newuidmap and newgidmap (review B2: found in the packages of both
+# image manifests, docs/security/terminal.md; T-TERM-01 lists what is left
+# on every file system and fails on more). gst-ptp-helper (GStreamer, for
+# WebKitGTK) gets file capabilities, or set-user-ID without setcap.
+InaccessiblePaths=-/usr/bin/su -/usr/bin/sudo -/usr/bin/sudoedit -/usr/bin/sudoreplay -/usr/bin/pkexec -/usr/bin/mount -/usr/bin/umount -/usr/bin/passwd -/usr/bin/chsh -/usr/bin/chfn -/usr/bin/gpasswd -/usr/bin/newgrp -/usr/bin/sg -/usr/bin/chage -/usr/bin/expiry -/usr/bin/fusermount -/usr/bin/fusermount3 -/usr/bin/wall -/usr/bin/write -/usr/bin/crontab -/usr/bin/at -/usr/bin/ssh-agent -/usr/bin/ntfs-3g -/usr/bin/bwrap -/usr/sbin/unix_chkpwd -/usr/sbin/pppd -/usr/sbin/mount.nfs -/usr/sbin/mount.cifs -/usr/lib/dbus-1.0/dbus-daemon-launch-helper -/usr/lib/chromium/chrome-sandbox -/usr/lib/polkit-1/polkit-agent-helper-1 -/usr/lib/openssh/ssh-keysign -/usr/lib/xorg/Xorg.wrap -/usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper

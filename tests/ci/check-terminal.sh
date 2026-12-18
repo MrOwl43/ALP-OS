@@ -9,6 +9,8 @@
 #     the image (no pkexec route), root never named in its units;
 #   - its Terminal unit and its user manager: read-only system
 #     (ProtectSystem=strict, writable only its home and runtime folder),
+#     private /tmp, IPC and /dev/shm, no bind() on the ports of this
+#     computer's own services (the same rules in both),
 #     su, sudo, pkexec, mount and the other set-ID programs hidden in both
 #     (the same list), newuidmap/newgidmap not hidden (rootless podman), no
 #     setting that would turn on NoNewPrivileges= (it would stop newuidmap
@@ -57,12 +59,27 @@ for f in "$unit" "$mgr"; do
     check "$n: no setting that turns on NoNewPrivileges (newuidmap)" "$n: a setting implies NoNewPrivileges" \
         lacks "$f" '^(NoNewPrivileges|SystemCallFilter|SystemCallArchitectures|RestrictAddressFamilies|RestrictNamespaces|PrivateDevices|ProtectKernelTunables|ProtectKernelModules|ProtectKernelLogs|ProtectClock|MemoryDenyWriteExecute|RestrictRealtime|RestrictSUIDSGID|DynamicUser|LockPersonality)='
     hidden=$(grep '^InaccessiblePaths=' "$f" | tr '= ' '\n\n' | sed 's/^-//' | grep '^/' | sort)
+    # The image's set-ID and file-capability programs (review B2: the
+    # packages of both manifests, docs/security/terminal.md), then places.
     for p in /usr/bin/su /usr/bin/sudo /usr/bin/pkexec /usr/bin/mount /usr/bin/umount /usr/bin/passwd \
         /usr/bin/chsh /usr/bin/chfn /usr/bin/newgrp /usr/bin/gpasswd /usr/bin/fusermount3 /usr/sbin/unix_chkpwd \
         /usr/lib/dbus-1.0/dbus-daemon-launch-helper /var/lib/alp /var/lib/alp-index /var/lib/alp-pool \
-        /var/lib/immich /var/lib/alp-store /run/alp /var/home/admin; do
+        /var/lib/immich /var/lib/alp-store /run/alp /var/home/admin /dev/mqueue \
+        /usr/bin/sudoedit /usr/bin/chage /usr/bin/expiry /usr/bin/ntfs-3g \
+        /usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-ptp-helper; do
         grep -qxF "$p" <<<"$hidden" || bad "$n: $p is not hidden"
     done
+    check "$n: private /tmp, IPC and a 64 MB /dev/shm; no message queues" "$n: /tmp, IPC, /dev/shm or /dev/mqueue not private" \
+        bash -c 'grep -qx "PrivateTmp=yes" "$1" && grep -qx "PrivateIPC=yes" "$1" && grep -qx "TemporaryFileSystem=/dev/shm:mode=1777,size=64M,nosuid,nodev,noexec" "$1" && grep -qx "InaccessiblePaths=-/dev/mqueue" "$1"' _ "$f"
+    check "$n: no bind() on the system's own ports (2283, 8410-8414, udp 5353, 8415)" "$n: SocketBindDeny= wrong" \
+        bash -c 'diff -q <(grep "^SocketBind" "$1") <(printf "SocketBindDeny=%s\n" tcp:2283 tcp:8410-8414 udp:5353 udp:8415)' _ "$f"
+    # Every port above 1023 the home network may reach (input chain) is one
+    # the user cannot bind.
+    open_udp=$(sed -n '/chain input/,/^    }/p' "$nft" | grep -oE 'udp dport [0-9]+' | awk '$3 >= 1024 {print $3}' | sort -u)
+    [[ $open_udp == *5353* && $open_udp == *8415* ]] || bad "$n: the input chain's UDP ports were not found"
+    while read -r port; do
+        has "$f" "SocketBindDeny=udp:$port" || bad "$n: udp $port is open to the home network and not denied"
+    done <<<"$open_udp"
     for p in /usr/bin/newuidmap /usr/bin/newgidmap /var/home/alp-user; do
         grep -qxF "$p" <<<"$hidden" && bad "$n: $p is hidden (rootless podman needs it)"
     done
@@ -77,7 +94,17 @@ check "the Terminal and the manager need the archive home" "no mount condition" 
     bash -c 'grep -qx "ConditionPathIsMountPoint=/var/home/alp-user" "$1" && grep -qx "ConditionPathIsMountPoint=/var/home/alp-user" "$2"' _ "$unit" "$mgr"
 check "the Terminal is never started at boot" "the Terminal has an [Install] section" lacks "$unit" '^\[Install\]'
 check "the user's settings are written as the user (not with +)" "alp-user-prepare runs privileged" \
-    has "$unit" 'ExecStartPre=/usr/lib/alp/alp-user-prepare'
+    bash -c 'grep -qx "ExecStartPre=/usr/lib/alp/alp-user-prepare" "$1" && grep -qx "ExecStartPre=/usr/lib/alp/alp-user-prepare" "$2"' _ "$unit" "$mgr"
+check "alpd never runs alp-user-prepare itself (review S3)" "userhome.rs runs alp-user-prepare or setpriv" \
+    lacks "$root/crates/alp-live/src/userhome.rs" '"(setpriv|/usr/lib/alp/alp-user-prepare)"'
+check "the Terminal and the user manager have the same bind rules" "the SocketBind lines differ" \
+    diff -q <(grep '^SocketBind' "$unit") <(grep '^SocketBind' "$mgr")
+for f in "$unit" "$admin"; do
+    n=$(basename "$f")
+    check "$n: the pty is checked again, after the ticket and before the shell (review S1)" "$n: no alp-pty-check step" \
+        bash -c 'grep "^ExecStartPre=" "$1" | head -2 | diff -q - <(printf "%s\n" "ExecStartPre=+/usr/bin/rm $2" "ExecStartPre=+/usr/lib/alp/alp-pty-check %i")' _ "$f" \
+        "$( [ "$f" = "$admin" ] && echo /run/alp/admin-shell.ok || echo /run/alp/user-shell.ok)"
+done
 
 # Its containers' ids and the firewall.
 range_of() { awk -F: -v u="$2" '$1==u {print $2, $2+$3-1}' "$1"; }
