@@ -2,6 +2,21 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## 0.2.92 field fixes (2026-12-18, branch M/combined-0.2.93)
+
+- State: batches 1-4 from the owner's "ALP-OS test 0.2.92.docx" merged; full CI green
+  (run 50236654456, all VM groups incl. new installed-d / T-SCREEN-04).
+- Batch 4: two-disk copy back in first setup (off by default); installed photo store on the
+  pool (not the 1 GiB index; Live told apart by seed/pool record); ALP-REPORT FAT 512-byte
+  sectors; neutral first screen page; shutdown stops alp-immich-images before closing the
+  archive; both terminals in a VTE window, Settings terminal as limited user alp-user
+  (ADR 0047, security review fixes). run-vm.sh fails fast on a probe over the SMBIOS limit.
+- Open: boot text starts big (cause unknown; boot log now lists console/graphics lines);
+  ADR 0047 open points 1-4 wait for the owner (folder-archive home, LAN ports, size cap,
+  tty2 login); T81 (photo service ready to run) and T82 (add a disk later) after this.
+- Owner rule: no new image (0.2.93) until the owner finishes the 0.2.92 checklist; ask then
+  how to number it. Main still has the stale libheif 1.21.2-3ubuntu0.7 pin.
+
 ## 0.2.9 combined test (2026-12-15, branch M/combined-0.2.89)
 
 All fixes for the owner's 0.2.89 report in one branch: PRs #15–#23 (photo start, maintenance terminal, Start over,
