@@ -484,7 +484,7 @@ fi
 step "maintenance terminal"
 # A start on a new pty of the screen's user (named \$2); its number is in \$P.
 # Not in \$(...): P must reach the caller (the code is in \$R).
-ash() { P=\$(pty_new "\$2" "\$3"); R=\$(code -X POST \$A/admin-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"); }
+ash() { P=\$(pty_new "\$2" "\${3:-}"); R=\$(code -X POST \$A/admin-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"); }
 ash_active() { systemctl is-active --quiet 'alp-admin-shell@*.service'; }
 ash_gone() { for _ in \$(seq "\$1"); do ash_active || return 0; sleep 1; done; return 1; }
 # Keys typed in the window (pty \$P, helper a), then Enter.
@@ -597,7 +597,7 @@ signin restart
 # The Settings terminal's limited user (ADR 0047).
 step "limited user"
 # Not in \$(...): P must reach the caller (the code is in \$R).
-ush() { P=\$(pty_new "\$2" "\$3"); R=\$(code -X POST \$A/user-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"); }
+ush() { P=\$(pty_new "\$2" "\${3:-}"); R=\$(code -X POST \$A/user-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"); }
 ush_active() { systemctl is-active --quiet 'alp-user-shell@*.service'; }
 st=\$(curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ')
 echo "\$st" | grep -q 'features":\[[^]]*"user_shell"' && ok "feature user_shell is on" || bad "feature user_shell missing"
