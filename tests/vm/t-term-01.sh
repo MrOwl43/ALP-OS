@@ -688,9 +688,11 @@ active && bad "a session runs" || ok "no session at the end"
 echo TT-END
 GUEST
 
-b64=$(base64 -w0 <<<"$guest")
+# Compressed: run-vm.sh passes the probe in an SMBIOS table (64 KiB in all);
+# plain base64 of this script outgrew it and the probe never ran (CI 50215647086).
+b64=$(gzip -9c <<<"$guest" | base64 -w0)
 status=0
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64 | base64 -d | bash'" ALP_PROBE_DELAY=15 \
+out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64 | base64 -d | gzip -dc | bash'" ALP_PROBE_DELAY=15 \
     "$here/run-vm.sh" "$image" 1500 2>&1) || status=$?
 res=$(sed -n '/TT-BEGIN/,/TT-END/p' <<<"$out" | tr -d '\r' | grep -E '^(ok|FAIL|note|diag):' || true)
 echo "$res"

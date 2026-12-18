@@ -167,8 +167,15 @@ ExecStart=/bin/echo ALP-PROBE-BEGIN"
     unit+=$'\n'"ExecStart=/bin/echo ALP-PROBE-END"
     dropin=$'[Unit]\nWants=alp-test-probe.service'
     cred=io.systemd.credential.binary
+    # QEMU's SMBIOS tables hold 64 KiB in all: a bigger probe is dropped
+    # without a word and the run only times out (T-TERM-01, CI 50215647086).
+    probe_b64=$(printf '%s\n' "$unit" | base64 -w0)
+    if (( ${#probe_b64} > 56000 )); then
+        echo "FAIL: the probe is too big for SMBIOS (${#probe_b64} bytes of base64; compress it)" >&2
+        exit 2
+    fi
     extra_args+=(
-        -smbios "type=11,value=$cred:systemd.extra-unit.alp-test-probe.service=$(printf '%s\n' "$unit" | base64 -w0)"
+        -smbios "type=11,value=$cred:systemd.extra-unit.alp-test-probe.service=$probe_b64"
         -smbios "type=11,value=$cred:systemd.unit-dropin.alp-healthy.target=$(printf '%s\n' "$dropin" | base64 -w0)"
     )
 fi
