@@ -1036,7 +1036,7 @@
  "err.admin_shell.running": "The maintenance terminal is already open. Press Ctrl+Alt+Shift+T to bring it to the front, or lock the screen to end it.",
  "err.admin_shell.pty": "The maintenance terminal window could not be connected. Close it and try again.",
  "adminsh.title": "Maintenance terminal (administrator)",
- "set.term.user.d": "Your own text console on the archive disk, for advanced users: run extra services as containers. It cannot change the system or become an administrator.",
+ "set.term.user.d": "Your own text console on the archive disk, for advanced users: run extra services as containers. Services you run here can use ports 20000-20099 on your home network. It cannot change the system or become an administrator.",
  "term.hide": "Hide",
  "term.close": "Close",
  "err.user_shell.no_archive": "The Terminal keeps your own files on an archive disk prepared by ALP-OS, so it opens only while that disk is open. It works after you install ALP-OS, or with a disk ALP-OS erased for your archive, but not with a photo folder on another disk.",

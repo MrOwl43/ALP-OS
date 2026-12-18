@@ -74,7 +74,7 @@ for f in "$unit" "$mgr"; do
     check "$n: no bind() on the system's own ports (2283, 8410-8414, udp 5353, 8415)" "$n: SocketBindDeny= wrong" \
         bash -c 'diff -q <(grep "^SocketBind" "$1") <(printf "SocketBindDeny=%s\n" tcp:2283 tcp:8410-8414 udp:5353 udp:8415)' _ "$f"
     # Every port above 1023 the home network may reach (input chain) is one
-    # the user cannot bind.
+    # the user cannot bind, except its own 20000-20099 (below).
     open_udp=$(sed -n '/chain input/,/^    }/p' "$nft" | grep -oE 'udp dport [0-9]+' | awk '$3 >= 1024 {print $3}' | sort -u)
     [[ $open_udp == *5353* && $open_udp == *8415* ]] || bad "$n: the input chain's UDP ports were not found"
     while read -r port; do
@@ -126,6 +126,16 @@ check "the firewall refuses its new connections to this computer" "no reject rul
     has "$nft" '        oifname "lo" meta skuid $ALP_USER_UIDS ct state new counter reject'
 check "its own loopback ports are outside every local-only service" "ALP_USER_PORTS overlap a local service" \
     bash -c 'grep -qx "define ALP_USER_PORTS = 20000-29999" "$1" && ! grep "^define LOCAL_ONLY_TCP" "$1" | grep -qE "\b2[0-9]{4}\b"' _ "$nft"
+# Owner decision 2026-12-18: 20000-20099 (TCP and UDP) reach its services
+# from private home-network addresses only; the rest of its ports stays
+# loopback only. The user may bind them (no SocketBindDeny= covers them).
+check "its services are open to the home network on 20000-20099 only, from private ranges" \
+    "ALP_USER_LAN_PORTS or its input rules wrong" \
+    bash -c 'grep -qx "define ALP_USER_LAN_PORTS = 20000-20099" "$1" &&
+        [[ $(grep -c "th dport \$ALP_USER_LAN_PORTS" "$1") == 2 ]] &&
+        grep -qxF "        meta l4proto { tcp, udp } th dport \$ALP_USER_LAN_PORTS ip saddr \$LAN4 fib daddr type local ct state new accept" "$1" &&
+        grep -qxF "        meta l4proto { tcp, udp } th dport \$ALP_USER_LAN_PORTS ip6 saddr \$LAN6 fib daddr type local ct state new accept" "$1" &&
+        ! grep "^SocketBind" "$2" | grep -qE ":2[0-9]{4}"' _ "$nft" "$unit"
 
 # The maintenance terminal.
 check "the maintenance terminal runs on the screen's pty, with the ticket" "admin unit wrong" \

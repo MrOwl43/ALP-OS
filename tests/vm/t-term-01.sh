@@ -56,8 +56,13 @@
 #     or UDP 5353/8415, also not as a container's user, podman's store in
 #     its home and its container ids 200000-265535; pasta under the
 #     manager cannot publish 127.0.0.1:2283 but can publish 20001;
-#     console/lock ends it; no process of the user is left after its
-#     manager stops;
+#     console/lock ends it; from a stand-in home network (a network
+#     namespace behind a veth pair, so the input chain decides; owner
+#     decision 2026-12-18) the user's own TCP and UDP services on 20000
+#     and a port pasta publishes on all addresses (20002) answer from
+#     192.168.77.2, while 20100 (loopback only) and 20000 from 100.64.77.2
+#     (not a private address) do not; no process of the user is left after
+#     its manager stops;
 #   five wrong passwords lock terminal/start and sign-in alike (429).
 # Guest, inside the unit's own sandbox (its ExecStart swapped for a probe
 # by a drop-in in /run, everything else unchanged):
@@ -282,6 +287,34 @@ echo "$M END"
 UPROBE
 uprobe_b64=$(base64 -w0 <<<"$uprobe")
 
+# Test helper for the home-network ports: listens as the user (TCP: says
+# hello to each connection; UDP: answers each datagram), or connects as a
+# device on the home network would (exit 0 when it gets the hello; with
+# "connect", when the connection is accepted at all).
+read -r -d '' netpl <<'NETPL' || true
+use strict; use IO::Socket::INET;
+my ($mode, $at) = @ARGV;
+if ($mode eq 'tcp-listen') {
+    my $l = IO::Socket::INET->new(LocalAddr => '0.0.0.0', LocalPort => $at, Listen => 5, ReuseAddr => 1) or die "listen $at: $!";
+    while (my $c = $l->accept) { print $c "hello\n"; close $c; }
+} elsif ($mode eq 'udp-listen') {
+    my $s = IO::Socket::INET->new(LocalAddr => '0.0.0.0', LocalPort => $at, Proto => 'udp') or die "udp $at: $!";
+    while (1) { my $b; my $p = $s->recv($b, 100); $s->send("hello\n", 0, $p) if defined $p; }
+} elsif ($mode eq 'tcp' || $mode eq 'connect') {
+    my $c = IO::Socket::INET->new(PeerAddr => $at, Timeout => 5) or exit 1;
+    exit 0 if $mode eq 'connect';
+    my $r = ''; eval { local $SIG{ALRM} = sub { die }; alarm 5; $r = <$c>; alarm 0; };
+    exit((defined $r && $r =~ /hello/) ? 0 : 1);
+} elsif ($mode eq 'udp') {
+    my $s = IO::Socket::INET->new(PeerAddr => $at, Proto => 'udp') or exit 2;
+    $s->send('x'); my $r = '';
+    eval { local $SIG{ALRM} = sub { die }; alarm 4; $s->recv($r, 100); alarm 0; };
+    exit($r =~ /hello/ ? 0 : 1);
+}
+exit 2;
+NETPL
+netpl_b64=$(base64 -w0 <<<"$netpl")
+
 read -r -d '' guest <<GUEST || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
@@ -302,7 +335,8 @@ ws() { curl -s -m "\$1" -o /dev/null -H "Origin: \$2" -H 'Sec-WebSocket-Protocol
 echo TT-BEGIN
 echo $ptyd_b64 | base64 -d >/run/tt-ptyd.pl
 echo $uprobe_b64 | base64 -d >/run/tt-uprobe.sh
-chmod 0644 /run/tt-ptyd.pl /run/tt-uprobe.sh
+echo $netpl_b64 | base64 -d >/run/tt-net.pl
+chmod 0644 /run/tt-ptyd.pl /run/tt-uprobe.sh /run/tt-net.pl
 # A pty as the screen makes it (as alp-kiosk, or as \$2 when given); prints its number.
 pty_new() {
   local d=/run/tt-pty-\$1 who=\${2:-alp-kiosk}
@@ -673,6 +707,32 @@ probe_results "limited user" /var/home/alp-user/probe.out shell
 for _ in \$(seq 15); do ush_active || break; sleep 1; done
 ush_active && bad "the Terminal went on after the lock" || ok "the lock ended the Terminal"
 pty_eof u 10 && ok "the Terminal window's side saw the end" || bad "the Terminal window's side did not see the end"
+step "limited user: home network ports"
+# Owner decision 2026-12-18: the user's services are reachable on
+# 20000-20099 from the home network only. A stand-in for a phone at home:
+# a network namespace behind a veth pair, so its packets come in on
+# alpt1, not on lo, and the input chain decides as for a real device.
+if ip netns add ttlan && ip link add alpt1 type veth peer name alpt1p netns ttlan; then
+  ip addr add 192.168.77.1/24 dev alpt1; ip addr add 100.64.77.1/24 dev alpt1; ip link set alpt1 up
+  ip -n ttlan addr add 192.168.77.2/24 dev alpt1p; ip -n ttlan addr add 100.64.77.2/24 dev alpt1p; ip -n ttlan link set alpt1p up
+  # The user's own services, in its manager (its bind rules apply).
+  urun --unit=tt-lan-t20000 perl /run/tt-net.pl tcp-listen 20000
+  urun --unit=tt-lan-u20000 perl /run/tt-net.pl udp-listen 20000
+  urun --unit=tt-lan-t20100 perl /run/tt-net.pl tcp-listen 20100
+  # A container's port as podman publishes it (pasta, on all addresses).
+  urun --unit=tt-lan-pasta pasta -f -q -t 20002 -u none -T none -U none -- sleep 120
+  sleep 5
+  lan() { ip netns exec ttlan perl /run/tt-net.pl "\$@"; }
+  lan tcp 192.168.77.1:20000 && ok "home network: the user's TCP service on 20000 answers" || bad "home network: no answer from the user's TCP 20000"
+  lan udp 192.168.77.1:20000 && ok "home network: the user's UDP service on 20000 answers" || bad "home network: no answer from the user's UDP 20000"
+  lan connect 192.168.77.1:20002 && ok "home network: a container port pasta publishes on 20002 is reachable" || bad "home network: pasta's 20002 is not reachable"
+  perl /run/tt-net.pl tcp 127.0.0.1:20100 && ok "control: the user's 20100 answers on this computer" || bad "control: the user's 20100 does not answer locally"
+  lan connect 192.168.77.1:20100 && bad "home network reaches the user's 20100 (loopback only)" || ok "home network cannot reach 20100"
+  lan connect 100.64.77.1:20000 && bad "a non-private address (100.64.77.2) reaches the user's 20000" || ok "a non-private address cannot reach 20000"
+  ip netns del ttlan
+else
+  bad "no stand-in home network (veth) for the 20000-20099 check"
+fi
 systemctl stop user@58415.service
 sleep 2
 pgrep -u 58415 >/dev/null && bad "processes of alp-user left: \$(pgrep -u 58415 -a | head -5 | tr '\n' ';')" || ok "no process of alp-user left after its manager stopped"
