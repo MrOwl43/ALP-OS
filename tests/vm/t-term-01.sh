@@ -124,7 +124,9 @@ read -r -d '' ptyd <<'PTYD' || true
 use strict; use warnings; use Fcntl; use POSIX qw(mkfifo); use IO::Handle;
 my $d = shift;
 sysopen(my $m, "/dev/ptmx", O_RDWR | O_NOCTTY) or die "ptmx: $!";
-ioctl($m, 0x40045431, pack("i", 0)) or die "unlockpt: $!";
+# A variable, not a constant: perl writes the ioctl buffer back.
+my $u = pack("i", 0);
+ioctl($m, 0x40045431, $u) or die "unlockpt: $!";
 my $b = pack("I", 0);
 ioctl($m, 0x80045430, $b) or die "ptsname: $!";
 my $n = unpack("I", $b);

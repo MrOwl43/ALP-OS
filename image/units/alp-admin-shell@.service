@@ -25,6 +25,9 @@ PartOf=alpd.service
 # let go of its own hold on it (ADR 0047).
 Type=exec
 ExecStartPre=+/usr/bin/rm /run/alp/admin-shell.ok
+# The pty's other end is still held only by the screen (review S1): the
+# admin shell never runs on a pty another user made after alpd's check.
+ExecStartPre=+/usr/lib/alp/alp-pty-check %i
 User=admin
 Group=admin
 TTYPath=/dev/pts/%i

@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# alp-pty-check N: the first step (as root, "+") of the terminal window
+# units alp-admin-shell@N and alp-user-shell@N (ADR 0047, review S1).
+# Passes only when /dev/pts/N is a pseudo-terminal whose other end (the
+# /dev/ptmx side, the one that sees the shell's output and types into it)
+# is held only by the screen's user alp-kiosk. alpd checked the pty before
+# it started the unit; this check is the unit's own, right before the
+# shell, so a pty that changed hands in between (the screen gone and
+# another user given the same number) is refused.
+#
+# It looks at the holder of the other end, not at the owner of
+# /dev/pts/N: systemd makes the unit's user the owner of the pty for each
+# step of the unit, this one included.
+set -eu
+fail() {
+    logger -t alp-pty-check -p auth.warning -- "refused pts/${1:-?}: $2" 2>/dev/null || true
+    echo "alp-pty-check: refused: $2" >&2
+    exit 1
+}
+n=${1:-}
+case $n in '' | *[!0-9]*) fail "" "not a pty number" ;; esac
+pts=/dev/pts/$n
+{ [ -c "$pts" ] && [ ! -L "$pts" ]; } || fail "$n" "not a character device"
+# Unix98 pty slaves: majors 136 to 143 (hex 88 to 8f).
+case $(stat -c %t "$pts") in 88 | 89 | 8a | 8b | 8c | 8d | 8e | 8f) ;; *) fail "$n" "not a pty" ;; esac
+screen=$(id -u alp-kiosk) || fail "$n" "no screen user"
+holders=0
+# Every open /dev/ptmx of every process; only those of this system's own
+# pty folder (a container's ptys are numbered on their own) with index N.
+list=$(find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -lname '*ptmx' 2>/dev/null || true)
+while IFS= read -r fd; do
+    [ -n "$fd" ] || continue
+    { [ "$fd" -ef /dev/ptmx ] || [ "$fd" -ef /dev/pts/ptmx ]; } 2>/dev/null || continue
+    pid=${fd#/proc/}
+    pid=${pid%%/*}
+    idx=$(sed -n 's/^tty-index:[[:space:]]*//p' "/proc/$pid/fdinfo/${fd##*/}" 2>/dev/null) || continue
+    [ "$idx" = "$n" ] || continue
+    # Real, effective, saved and file-system uid: all the screen's.
+    uids=$(awk '/^Uid:/ { print $2, $3, $4, $5; exit }' "/proc/$pid/status" 2>/dev/null) || continue
+    [ -n "$uids" ] || continue
+    [ "$uids" = "$screen $screen $screen $screen" ] || fail "$n" "the other end is held by uid ${uids%% *}"
+    holders=$((holders + 1))
+done <<EOF
+$list
+EOF
+[ "$holders" -gt 0 ] || fail "$n" "the screen does not hold the other end"

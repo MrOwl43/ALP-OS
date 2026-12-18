@@ -36,10 +36,6 @@ const O_NOCTTY: i32 = 0o400;
 
 struct Session {
     term: vte4::Terminal,
-    /// The screen's own hold on `/dev/pts/N` until the shell runs on it: a
-    /// helper of the unit that opens and closes the pty before the shell
-    /// would otherwise end the window's side early.
-    hold: RefCell<Option<File>>,
     opened: Instant,
     /// alpd answered the start with success.
     answered: Cell<bool>,
@@ -250,7 +246,6 @@ impl TermWin {
         self.body.append(&term);
         *self.session.borrow_mut() = Some(Rc::new(Session {
             term,
-            hold: RefCell::new(Some(hold)),
             opened: Instant::now(),
             answered: Cell::new(false),
             seen_on: Cell::new(false),
@@ -258,9 +253,20 @@ impl TermWin {
         self.show_front();
         let m = self.clone();
         let route = self.kind.start_route();
+        // The screen's own hold on `/dev/pts/N` lasts until alpd answered,
+        // even when the window closes (or the person presses Close) while
+        // the start is on its way (review S1): while it is open no other
+        // program can be given pty number N, so the shell alpd starts on
+        // `/dev/pts/N` is always on this window's pty, never on one another
+        // user made in the meantime. It also keeps the window's side from
+        // ending when a step of the unit opens and closes the pty before
+        // the shell runs.
         self.ctx.run(
             move |c| c.post(route, &json!({"password": pw.as_str(), "pts": n})),
-            move |r| m.answer(r),
+            move |r| {
+                m.answer(r);
+                drop(hold);
+            },
         );
     }
 
@@ -327,8 +333,8 @@ impl TermWin {
                     self.ctx.post(self.kind.stop_route(), json!({}), |_| {});
                     return;
                 };
-                // The shell runs on the pty now (the unit is Type=exec).
-                s.hold.borrow_mut().take();
+                // The shell runs on the pty now (the unit is Type=exec); the
+                // hold ends after this answer.
                 s.answered.set(true);
                 if let Some(f) = self.on_started.borrow().as_ref() {
                     f();
@@ -368,7 +374,6 @@ impl TermWin {
     fn close_local(&self) {
         let s = self.session.borrow_mut().take();
         if let Some(s) = s {
-            s.hold.borrow_mut().take();
             s.term.set_pty(None::<&vte4::Pty>);
             self.body.remove(&s.term);
         }
