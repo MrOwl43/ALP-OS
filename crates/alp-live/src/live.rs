@@ -803,6 +803,22 @@ fn out_bounded(secs: u32, cmd: &str, args: &[&str]) -> String {
     }
 }
 
+/// `journalctl` arguments for the screen lines of the boot log: the kernel's
+/// messages about the firmware framebuffer, the console and the graphics
+/// drivers. Fixed text; nothing typed reaches it.
+const SCREEN_LOG_ARGS: [&str; 10] = [
+    "-k",
+    "-b",
+    "--no-pager",
+    "-o",
+    "short-monotonic",
+    "-n",
+    "150",
+    "-g",
+    "efifb|fbcon|Console:|frame buffer device|i915|nouveau|vgaarb|fb0|simpledrm",
+    "-q",
+];
+
 /// ALPArchive's own units, in start order.
 const BOOT_UNITS: [&str; 14] = [
     "alp-live-protect.service",
@@ -865,6 +881,12 @@ pub fn boot_log_text(now: &str) -> String {
         args.extend(["-u", u]);
     }
     t += &out_bounded(20, "journalctl", &args);
+    // Boot text size (owner, 0.2.92: it starts big and changes once): the
+    // kernel prints the console size ("frame buffer device 120x33"), the
+    // firmware framebuffer's mode and the graphics driver's takeover with
+    // their times, so the report shows when and to what size it changes.
+    t += "\n== Screen: kernel console and graphics lines (with seconds since start) ==\n";
+    t += &out_bounded(10, "journalctl", &SCREEN_LOG_ARGS);
     t += "\n== Warnings and errors (whole system) ==\n";
     t += &out_bounded(
         20,
@@ -958,6 +980,13 @@ pub fn boot_log() -> i32 {
 
 #[cfg(test)]
 mod boot_log_tests {
+    #[test]
+    fn screen_lines_use_the_kernel_log_of_this_boot_only() {
+        use super::SCREEN_LOG_ARGS as a;
+        assert!(a.contains(&"-k") && a.contains(&"-b"));
+        assert!(a.iter().any(|x| x.contains("frame buffer device")));
+    }
+
     use super::*;
 
     #[test]

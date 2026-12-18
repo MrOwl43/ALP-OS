@@ -88,6 +88,10 @@ struct Ui {
     last_bar: RefCell<Option<model::bar::Bar>>,
     open: Cell<bool>,
     in_setup: Cell<bool>,
+    /// The line on the neutral page, shown while alpd does not answer.
+    wait_label: gtk4::Label,
+    /// alpd has answered at least once.
+    seen_state: Cell<bool>,
     lock: LockUi,
     home: HomeUi,
     gallery_url: RefCell<Option<String>>,
@@ -571,6 +575,16 @@ fn build(app: &adw::Application) {
         setup_ui.phone_connect.connect_clicked(move |_| p.open());
     }
 
+    // The neutral page: shown until alpd has answered once, so the sign-in
+    // page never flashes before first setup (owner, 0.2.92).
+    let wait_label = style::text("", &["title-2", "on-wallpaper"], true);
+    let wait_page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Center)
+        .build();
+    wait_page.append(&wait_label);
+    stack.add_named(&wait_page, Some(alp_screen::bootpage::WAIT));
     stack.add_named(&lock_page, Some("lock"));
     // Scrolls when the screen is small for the text size (1366 x 768 at
     // 125%: the bottom buttons must stay reachable, UX gate 0.2.89).
@@ -583,9 +597,9 @@ fn build(app: &adw::Application) {
     let saver = saver::SaverUi::new(&texts);
     stack.add_named(&saver.page, Some("saver"));
     let health = health::HealthUi::new(&ctx);
-    // Start on the sign-in page: the install, setup and pairing pages were
-    // added first, and a stack shows its first page.
-    stack.set_visible_child_name("lock");
+    // Start on the neutral page, not the sign-in page: the first answer from
+    // alpd decides (first setup, sign-in or home). `bootpage::first(None)`.
+    stack.set_visible_child_name(alp_screen::bootpage::WAIT);
     {
         let st = stack.clone();
         settings_btn.connect_clicked(move |_| st.set_visible_child_name("settings"));
@@ -602,6 +616,8 @@ fn build(app: &adw::Application) {
         last_bar: RefCell::new(None),
         open: Cell::new(false),
         in_setup: Cell::new(false),
+        wait_label,
+        seen_state: Cell::new(false),
         lock,
         home,
         gallery_url: RefCell::new(None),
@@ -691,12 +707,14 @@ fn build(app: &adw::Application) {
         *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
         let s = ui.setup.clone();
         *where_.on_applied.borrow_mut() = Some(Box::new(move |ok| s.pick_applied(ok)));
+        let w = where_.clone();
+        *ui.setup.on_forget.borrow_mut() = Some(Box::new(move || w.reset_copy()));
         let (w, i) = (where_.clone(), inst.clone());
         *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
             Some(where_page::Pick::Folder(id, _, _)) => w.create_picked(&id),
             // Confirmed on the "Ready to set up" page: planned again and
-            // erased at once (the install confirm page only when the disk
-            // changed meanwhile).
+            // erased at once (the install confirm page only when a disk
+            // changed meanwhile). Two disks: the second copy (a mirror).
             Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e),
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.
@@ -1232,6 +1250,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::PowerStart(restart) => ui.power.start(restart),
         Msg::Power(r) => ui.power.answer(r),
         Msg::State(Ok(w)) => {
+            ui.seen_state.set(true);
             // The size of text and controls applies to every page, also
             // the first-start and sign-in pages.
             display::apply_scale(&w);
@@ -1357,10 +1376,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.set.advanced.set_visible(can_install);
                 ui.set.adv.update(&w);
                 ui.inst.show_job(&job);
-                if matches!(
-                    ui.stack.visible_child_name().as_deref(),
-                    Some("lock" | "saver")
-                ) {
+                if alp_screen::bootpage::covers_home(ui.stack.visible_child_name().as_deref()) {
                     ui.saver.stop();
                     ui.stack.set_visible_child_name("home");
                 }
@@ -1397,6 +1413,10 @@ fn handle(ui: &Ui, m: Msg) {
         }
         Msg::State(Err(e)) => {
             // Not answering: never the green check, a waiting look.
+            if !ui.seen_state.get() {
+                // Nothing known yet: the neutral page stays; it says why.
+                ui.wait_label.set_label(&ui.texts.t("app.starting"));
+            }
             ui.lock
                 .badge
                 .set_icon_name(Some("content-loading-symbolic"));
