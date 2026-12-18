@@ -293,10 +293,19 @@ impl TermWin {
         term.set_hexpand(true);
         term.set_vexpand(true);
         let m = Rc::downgrade(self);
-        term.connect_eof(move |_| {
-            if let Some(m) = m.upgrade() {
-                m.ended();
-            }
+        // Never close the window inside VTE's own "eof" signal: dropping
+        // the pty and the last reference to the terminal while VTE is still
+        // in its read callback crashed the screen (SIGSEGV, CI run
+        // 50203019872, when the archive's close ended the shell). The
+        // window closes right after, from the main loop, and only if it
+        // still shows this terminal.
+        term.connect_eof(move |t| {
+            let (m, t) = (m.clone(), t.downgrade());
+            glib::idle_add_local_once(move || {
+                if let (Some(m), Some(t)) = (m.upgrade(), t.upgrade()) {
+                    m.ended(&t);
+                }
+            });
         });
         // Ctrl+Shift+C and Ctrl+Shift+V copy and paste, as in GNOME's
         // terminals (Ctrl+C stays the shell's interrupt).
@@ -358,8 +367,13 @@ impl TermWin {
     }
 
     /// The shell ended (VTE saw the end of its terminal).
-    fn ended(&self) {
-        if self.is_open() {
+    fn ended(&self, term: &vte4::Terminal) {
+        let shows = self
+            .session
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| &s.term == term);
+        if shows {
             self.close_local();
             self.ctx.post(self.kind.stop_route(), json!({}), |_| {});
         }
