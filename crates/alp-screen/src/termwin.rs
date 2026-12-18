@@ -43,7 +43,7 @@ struct Session {
     seen_on: Cell<bool>,
 }
 
-type OnError = Box<dyn Fn(&ApiError)>;
+type OnError = Rc<dyn Fn(&ApiError)>;
 
 pub struct TermWin {
     ctx: Ctx,
@@ -55,7 +55,7 @@ pub struct TermWin {
     pos: Cell<(i32, i32)>,
     placed: Cell<bool>,
     touched: Cell<bool>,
-    on_started: RefCell<Option<Box<dyn Fn()>>>,
+    on_started: RefCell<Option<Rc<dyn Fn()>>>,
     on_error: RefCell<Option<OnError>>,
 }
 
@@ -165,12 +165,12 @@ impl TermWin {
 
     /// Runs once alpd started a session.
     pub fn on_started(&self, f: impl Fn() + 'static) {
-        *self.on_started.borrow_mut() = Some(Box::new(f));
+        *self.on_started.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Runs when alpd refused a start (the window is closed by then).
     pub fn on_error(&self, f: impl Fn(&ApiError) + 'static) {
-        *self.on_error.borrow_mut() = Some(Box::new(f));
+        *self.on_error.borrow_mut() = Some(Rc::new(f));
     }
 
     /// A session is open (shown or hidden).
@@ -222,7 +222,8 @@ impl TermWin {
         if self.root.next_sibling().is_some() {
             self.root.insert_before(&o, gtk4::Widget::NONE);
         }
-        if let Some(s) = self.session.borrow().as_ref() {
+        let session = self.session.borrow().clone();
+        if let Some(s) = session {
             s.term.grab_focus();
         }
     }
@@ -336,7 +337,8 @@ impl TermWin {
                 // The shell runs on the pty now (the unit is Type=exec); the
                 // hold ends after this answer.
                 s.answered.set(true);
-                if let Some(f) = self.on_started.borrow().as_ref() {
+                let hook = self.on_started.borrow().clone();
+                if let Some(f) = hook {
                     f();
                 }
             }
@@ -348,7 +350,8 @@ impl TermWin {
     }
 
     fn refused(&self, e: &ApiError) {
-        match self.on_error.borrow().as_ref() {
+        let hook = self.on_error.borrow().clone();
+        match hook {
             Some(f) => f(e),
             None => self.ctx.fail(e),
         }
