@@ -93,7 +93,7 @@ pub fn start(pts: u32, signed_in: impl Fn() -> bool + Send + 'static) -> Result<
     if !userhome::is_open() {
         return Err(Fail::new(
             "user_shell.no_archive",
-            "The Terminal works only while your archive is open: your own space is on the archive disk. Connect the archive disk and open it first.",
+            "The Terminal keeps your own files on an archive disk prepared by ALP-OS, so it opens only while that disk is open. It works after you install ALP-OS, or with a disk ALP-OS erased for your archive, but not with a photo folder on another disk.",
         ));
     }
     crate::live_pty::check(pts, "user_shell.pty")?;
