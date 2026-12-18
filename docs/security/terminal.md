@@ -5,6 +5,12 @@ Plan and rules: `docs/plans/live-terminal.md` (revision 2, review T1-T6).
 Server review: `terminal-server-review-2026-11-04.md` (Security and Network
 Expert; approved, with R1 and R2 before merge).
 
+**Since ADR 0047 (2026-12-17)** the native screen's Settings > Terminal is a
+different thing: a window over the screen with a shell as the limited user
+`alp-user` (58415), whose home is on the archive and who runs rootless
+containers. What below describes (ttyd, `alp-term`) stays for the frozen
+Live line's Chromium kiosk. For `alp-user`, see the section at the end.
+
 ## Where the protection is
 
 - **The user.** The shell runs as `alp-term` (uid 58413), with no password, no login, no sudo, and no group but its own.
@@ -41,3 +47,74 @@ This is accepted, for three reasons:
    - If it proves too short, the fix is a longer idle limit, capped by the server, only while a session runs. It is never a keep-alive.
 4. **Abstract unix sockets** are not hidden by the filesystem sandbox. T-TERM-01 fails on any abstract listener outside an empty allowlist (review R1). An X server (Xwayland) would be one: the image has no Xwayland, and cage must not start one.
 5. **DNS.** If the resolver is on loopback (for example 127.0.0.53), names do not resolve in the session, because the firewall rule refuses that connection too. T-TERM-01 prints the resolver. Use addresses, or `ping` a numeric address, for diagnostics.
+
+## The limited user alp-user (ADR 0047)
+
+- **No route to root.** No sudoers line, no polkit, no group (not adm, disk,
+  systemd-journal, sudo), root has no password. In its Terminal unit
+  (`alp-user-shell@.service`) and its user manager (`user@58415.service.d`)
+  every set-ID and file-capability program but `newuidmap`/`newgidmap` is
+  hidden (`InaccessiblePaths=`). `NoNewPrivileges=` stays off because
+  rootless podman needs those two helpers; they only map the ids
+  `/etc/subuid` gives it (200000-265535).
+- **The image's set-ID and file-capability programs** (review B2, 2026-12-18:
+  all packages of the Live and installed manifests at snapshot
+  20261016T023245Z, file modes plus the install scripts' `chmod`, `setcap`
+  and `dpkg-statoverride`):
+  - set-user-ID root: `su`, `sudo` (and `sudoedit`), `mount`, `umount`,
+    `passwd`, `chsh`, `chfn`, `gpasswd`, `ntfs-3g`, `fusermount3`
+    (postinst), `newuidmap`, `newgidmap`;
+  - set-group-ID shadow: `unix_chkpwd`, `chage`, `expiry`;
+  - `dbus-daemon-launch-helper` (4754 root:messagebus, statoverride);
+  - `gst-ptp-helper` (GStreamer, pulled in by WebKitGTK; file capabilities
+    `cap_sys_nice,cap_net_bind_service,cap_net_admin`, or set-user-ID when
+    `setcap` fails);
+  - `ip` (iproute2) only if its debconf question `iproute2/setcaps` is
+    answered yes (default no; the VM probe's `getcap` would show it).
+  All but `newuidmap`/`newgidmap` are hidden; the list in the units also
+  names programs the image does not have today (`pkexec`, `chrome-sandbox`,
+  `Xorg.wrap` and others) in case a package brings them. After any package
+  change, T-TERM-01 lists what is left and fails on anything new.
+- **Read-only system.** `ProtectSystem=strict` in both units: writable only
+  its home (`/var/home/alp-user`, the pool's `@apps/alp-user`) and
+  `/run/user/58415`; the stick's state, the index, the archive, Immich's data
+  and store, `/run/alp`, admin's home and `/dev/mqueue` are hidden. Private
+  `/tmp` and `/var/tmp`, a private IPC namespace and an own 64 MB
+  `/dev/shm` (review S5): nothing outlives the unit or pins memory outside
+  its ceiling.
+- **Network.** No new connection to this computer's services (nftables, by
+  uid 58415 and its container ids) except the DNS stub and its own ports
+  20000-29999. It cannot `bind()` the ports the system relies on (review
+  B1, `SocketBindDeny=`): tcp 2283 (Immich; nginx forwards the phones'
+  traffic there, so a program listening there while Immich is down could
+  fake the server), tcp 8410-8414, udp 5353 and udp 8415 (both open to the
+  home network). systemd enforces this for every process of the units, in
+  any network namespace (pasta and the containers too). So nothing of the
+  user is reachable from the home network.
+- **Containers.** Its own `~/.config/containers/storage.conf`, written as
+  the user by `alp-user-prepare` as the first step of its manager and of
+  each session (never by alpd or root; atomic, never follows links), so its
+  images never mix with the photo service's store. They run under its user
+  manager while the archive is open, at a lower memory and processor
+  priority than the photo service.
+- **The pty.** The screen holds `/dev/pts/N` until alpd answered; each
+  terminal unit's `alp-pty-check` refuses a pty whose other end is not held
+  only by `alp-kiosk` (review S1).
+- **Closing the archive.** One lock (`/run/alp/userhome.lock`) for the
+  home's bind and unbind and a Terminal start; the close kills what is
+  left of uid 58415 and its container ids and never fails on the user's
+  account (review S4).
+- **Accepted:** sudo's `LOCAL` means any local tty or pty; every user can
+  read other processes' command lines (never put a secret in a command's
+  arguments); the system D-Bus is reachable (avahi can publish names on the
+  home network, logind can take an inhibitor lock); user namespaces are
+  reachable (rootless podman). Details in ADR 0047.
+- **Open (owner):** a size limit for its folder (it can fill the archive
+  disk); ADR 0047 open point 3.
+- **Checks:** `tests/ci/check-terminal.sh` (configuration) and T-TERM-01's
+  probe, typed into a real session and run in the user's manager (no
+  sudo/su/pkexec, the set-ID and capability list, `/etc` and `/usr` not
+  writable, its home writable, the bind and firewall rules, private
+  `/tmp`, IPC and `/dev/shm`, podman's store and ids, pasta), and
+  T-SCREEN-02 (alpd's real bind and close of the home on an installed
+  pool).

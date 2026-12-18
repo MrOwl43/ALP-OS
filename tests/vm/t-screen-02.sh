@@ -11,12 +11,22 @@
 #    comes up. The screen (alp-screen under cage, its real unit) is given a
 #    test-only drop-in so it takes presses from a file (the image never has
 #    it), then signs in with the password, as a person would.
-# 3. Photos three times (Home in between), then Terminal three times. Each
-#    time: one web window process (alp-screen --web ...) talking to the
-#    gallery (8412) or the terminal (8413); the main screen keeps the same
+# 3. Photos three times (Home in between): each time one web window process
+#    (alp-screen --web gallery) talking to the gallery (8412). Then the
+#    Terminal three times (ADR 0047): a window over the screen, no web
+#    process: the limited user's shell (alp-user-shell@N) runs as alp-user
+#    on a pty whose other end the screen alone holds, with its home on the
+#    archive (the pool's @apps/alp-user bound at /var/home/alp-user); when
+#    the system ends the session, the window closes by itself and the
+#    screen does not crash (CI run 50203019872: SIGSEGV when VTE's "eof"
+#    closed the window inside its own callback). Each time the main screen keeps the same
 #    process, never restarts, alpd answers, the unit's memory stays under
 #    its ceiling (MemoryMax set, no out-of-memory kill). After Home: no web
-#    window left.
+#    window left. Then the archive closes (alpctl, as at shutdown) with a
+#    service of the user running, a stray process of the user in its home
+#    and a Terminal start pressed at the same moment: the close succeeds,
+#    the home is unbound, the user's manager, sessions and processes are
+#    gone (reviews S4, S6); no other program listens on 20000-29999.
 # 4. The screen is made to give up (killed six times in a row): the text
 #    screen takes tty1 and offers "type s and press Enter". The host types
 #    s and Enter on the VM's keyboard; the graphical screen comes back.
@@ -127,12 +137,74 @@ for i in 1 2 3; do
     press home 8
     say "PHOTOS-HOME $i windows=$(webs '') $(facts)"
 done
+# The Terminal's shell: its unit, the user of its bash, whether the other
+# end of its pty is held by the screen alone (the unit's own check,
+# alp-pty-check; the owner of /dev/pts/N is the unit's user, systemd gives
+# it the terminal), and whether the home is the pool's folder.
+ushell() {
+    local u n b
+    u=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | awk '{print $1}' | head -n 1)
+    n=${u#alp-user-shell@}; n=${n%.service}
+    b=$(pgrep -o -t "pts/$n" bash 2>/dev/null)
+    echo "shell=${u:-none} user=$( [ -n "$b" ] && ps -o user= -p "$b") pty-screen=$( [ -n "$n" ] && /usr/lib/alp/alp-pty-check "$n" >/dev/null 2>&1 && echo yes || echo no)" \
+        "home=$(findmnt -no SOURCE /var/home/alp-user 2>/dev/null | grep -o '@apps/alp-user' || echo none)"
+}
+# The session ends from the system's side, as alpd ends it (the lock, an
+# hour): the console API's cookie is the screen's own since it signed in,
+# so the test cannot ask alpd itself. The window must close by itself.
+stop_ushell() {
+    systemctl stop 'alp-user-shell@*.service'
+}
 for i in 1 2 3; do
     press "terminal $pw" 25
-    say "TERM $i windows=$(webs terminal) term-conns=$(conns 8413) $(facts)"
+    say "TERM $i windows=$(webs terminal) $(ushell) $(facts)"
+    stop_ushell
+    sleep 5
     press home 8
-    say "TERM-HOME $i windows=$(webs '') $(facts)"
+    say "TERM-HOME $i windows=$(webs '') shells=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | wc -l) $(grep -o 'terminal-window=[a-z]*' "$f.status" 2>/dev/null || echo terminal-window=unknown) $(facts)"
 done
+journalctl -b -u 'alp-user-shell@*' -o cat --no-pager | tail -n 10 | sed 's/^/SCR2 USHELL /'
+# The archive closes with the user's things running (reviews S4, S6), on
+# alpd's real path: userhome::show bound the pool's @apps/alp-user when the
+# pool was made, and hide runs inside the archive's close (alpctl, as at
+# shutdown). A service in the user's manager, a stray process of the user
+# keeping the home busy, and a Terminal pressed right before the close:
+# the close still succeeds and leaves nothing of the user behind.
+# Debian's podman user units run only for immich and alp-user (their
+# drop-ins): none failed in the screen's or the limited user's manager.
+pfail() { journalctl -b _UID="$1" -o cat --no-pager | grep -cE 'podman-(restart|auto-update|clean-transient)\.service: Failed' || true; }
+say "PODMAN-UNITS kiosk=$(pfail "$(id -u alp-kiosk)") user=$(pfail 58415) immich=$(pfail 50000)"
+others=$(ss -Hltune 'sport >= :20000 and sport <= :29999' 2>/dev/null | grep -vE 'uid:(58415|2[0-6][0-9]{4})([^0-9]|$)' | grep -c . || true)
+say "PORTS20K others=$others"
+(cd / && setpriv --reuid=58415 --regid=58415 --clear-groups env -i HOME=/var/home/alp-user PATH=/usr/bin:/bin \
+    XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus \
+    systemd-run --user --quiet --unit=t-screen-02-svc sleep 600)
+(cd /var/home/alp-user && exec setpriv --reuid=58415 --regid=58415 --clear-groups sleep 600) </dev/null >/dev/null 2>&1 &
+sleep 2
+home() { mountpoint -q /var/home/alp-user && echo bound || echo none; }
+say "BEFORE-CLOSE home=$(home) manager=$(systemctl is-active user@58415.service) procs=$(pgrep -u 58415 | wc -l)"
+# The photo service and its image store first, as the archive's own unit
+# takes them down (both are PartOf= it): on an installed system the store
+# at /var/lib/alp-store is a bind of the pool's @immich/store, and only
+# alp-immich-images.service's stop unbinds it (CI run 50203019872: the
+# pool's mapping stayed "in use" with only alp-immich.service stopped).
+systemctl stop alp-immich.service alp-immich-images.service
+echo "terminal $pw" >"$f"
+rc=0
+alpctl live archive close >/run/t-screen-02-close.out 2>&1 || rc=$?
+sleep 20
+say "CLOSED rc=$rc home=$(home) manager=$(systemctl is-active user@58415.service) shells=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | wc -l) procs=$(pgrep -u 58415 | wc -l)"
+tail -n 5 /run/t-screen-02-close.out | sed 's/^/SCR2 CLOSE-OUT /'
+# What still uses the pool, if anything: its mounts here and in any other
+# process's mount namespace.
+if [ "$rc" != 0 ]; then
+    findmnt -rn -o TARGET,SOURCE | grep -E 'alp-pool|/run/alp/pool' | head -n 5 | sed 's/^/SCR2 POOL-MOUNT /'
+    grep -l 'alp-pool' /proc/[0-9]*/mountinfo 2>/dev/null | head -n 5 | while read -r m; do
+        p=${m#/proc/}; p=${p%%/*}
+        echo "SCR2 POOL-NS pid=$p $(ps -o user=,comm= -p "$p" 2>/dev/null)"
+    done
+fi
+journalctl -b -o cat --no-pager | grep -E 'alp-live: (killed|the Terminal user)' | tail -n 5 | sed 's/^/SCR2 HIDE /'
 # The screen's own lines land under its user (the session scope), not the unit.
 uid=$(id -u alp-kiosk)
 # GLib writes its messages straight to the journal (no "alp-screen:" in
@@ -247,11 +319,19 @@ for i in 1 2 3; do
     expect "Photos $i: the main screen is the same process (pid $pid), never restarted, alpd answers" \
         "^SCR2 PHOTOS $i .*active=active pid=$pid restarts=$base api=200"
     expect "Photos $i, then Home: no web window left" "^SCR2 PHOTOS-HOME $i windows=0 active=active pid=$pid restarts=$base"
-    expect "Terminal $i: one terminal window, talking to the terminal" "^SCR2 TERM $i windows=1 term-conns=[1-9]"
+    expect "Terminal $i: a window over the screen (no web process), the limited user's shell on the screen's pty, its home on the pool" \
+        "^SCR2 TERM $i windows=0 shell=alp-user-shell@[0-9]+\\.service user=alp-user pty-screen=yes home=@apps/alp-user"
     expect "Terminal $i: the main screen is the same process, never restarted" \
         "^SCR2 TERM $i .*active=active pid=$pid restarts=$base api=200"
-    expect "Terminal $i, then Home: no web window left" "^SCR2 TERM-HOME $i windows=0 active=active pid=$pid restarts=$base"
+    expect "Terminal $i, ended by the system: no shell left, the window closed by itself, the screen the same" \
+        "^SCR2 TERM-HOME $i windows=0 shells=0 terminal-window=false active=active pid=$pid restarts=$base"
 done
+expect "podman's user units fail neither for the screen's user nor for the limited user" '^SCR2 PODMAN-UNITS kiosk=0 user=0 '
+expect "no program but the user's listens on 20000-29999 (its firewall ports)" '^SCR2 PORTS20K others=0$'
+expect "before the close: the home bound, the user's manager and processes running" '^SCR2 BEFORE-CLOSE home=bound manager=active procs=[1-9]'
+expect "the archive closes with the user's things running and a Terminal start racing it" '^SCR2 CLOSED rc=0 '
+expect "after the close: the home unbound, no manager, no Terminal, no process of the user" \
+    '^SCR2 CLOSED rc=[0-9]+ home=none manager=(inactive|failed) shells=0 procs=0'
 # Memory: the ceiling is on the session scope the screen really runs in
 # (alp-screen-limits, 1536M) and nothing was killed for memory.
 if grep -E '^SCR2 (PHOTOS|TERM) ' <<<"$out" | grep -qvE 'max=1610612736 oom=0'; then

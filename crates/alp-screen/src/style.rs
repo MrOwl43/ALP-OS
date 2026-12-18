@@ -383,6 +383,14 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .saver { background-color: #000000; }
 .saver-clock { color: #ffffff; font-size: 44pt; font-weight: 300; text-shadow: 0 2px 12px rgba(0,0,0,0.5); }
 .saver-note { color: rgba(255,255,255,0.85); font-size: 13pt; text-shadow: 0 1px 6px rgba(0,0,0,0.5); }
+
+/* The terminal window over the screen (ADR 0047) */
+.term-window { background-color: #1e1e22; border-radius: 14px; border: 1px solid rgba(0,0,0,0.35); box-shadow: 0 10px 40px rgba(0,0,0,0.45); }
+.term-window.term-admin { border: 2px solid #d35b0c; }
+.term-head { padding: 6px 8px 6px 16px; background-color: #2c2c32; border-radius: 14px 14px 0 0; }
+.term-head label { color: #f2f2f5; font-weight: 600; }
+.term-head button { color: #f2f2f5; min-height: 32px; }
+.term-body { padding: 6px; }
 "#;
 
 /// Opens a done setup step again (main.rs), with the words for its

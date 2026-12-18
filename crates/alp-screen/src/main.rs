@@ -30,6 +30,7 @@ mod power;
 mod saver;
 mod setup;
 mod style;
+mod termwin;
 mod topbar;
 mod webproc;
 mod welcome;
@@ -996,6 +997,11 @@ fn build(app: &adw::Application) {
             if u.gallery.take_touched() | u.set.adv.take_touched() {
                 crate::touch(&u);
             }
+            // Signed out (lock, photo frame): no terminal window stays
+            // over the lock screen.
+            if !u.open.get() {
+                u.set.adv.close_windows();
+            }
             check_saver(&u);
             test_press(&u);
             glib::ControlFlow::Continue
@@ -1008,16 +1014,21 @@ fn build(app: &adw::Application) {
         .build();
     shell.append(&ui.bar.root);
     shell.append(&stack);
+    // The terminal windows float over every page (ADR 0047).
+    let over = gtk4::Overlay::new();
+    over.set_child(Some(&shell));
+    ui.set.adv.attach_windows(&over);
     let win = adw::ApplicationWindow::builder()
         .application(app)
-        .content(&shell)
+        .content(&over)
         .default_width(1280)
         .default_height(800)
         .css_classes(["alp"])
         .build();
     win.fullscreen();
-    // Ctrl+Alt+Shift+T: the maintenance terminal (ADR 0043), only on a
-    // signed-in screen after setup; it asks the ALP-OS Password.
+    // Ctrl+Alt+Shift+T: the maintenance terminal (ADR 0043, ADR 0047), a
+    // window over the screen, only on a signed-in screen after setup; it
+    // asks the ALP-OS Password, or brings the open window to the front.
     {
         let key = gtk4::EventControllerKey::new();
         key.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -1111,8 +1122,9 @@ fn touch(ui: &Rc<Ui>) {
 /// Starts the photo frame (and locks) when the switch is on and the screen
 /// was not used for the lock time. The gallery waits at least 30 minutes.
 fn check_saver(ui: &Rc<Ui>) {
-    // The maintenance terminal runs on tty3 (ADR 0043): this screen sees
-    // no input meanwhile; alpd decides when the console locks.
+    // While the maintenance terminal runs (ADR 0043, ADR 0047), alpd
+    // decides when the console locks (it watches typing in its window,
+    // also while the window is hidden).
     if ui.set.adv.admin_shell_running() {
         ui.last_touch.set(std::time::Instant::now());
         return;

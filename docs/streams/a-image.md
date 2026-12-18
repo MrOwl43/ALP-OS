@@ -1,6 +1,21 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream A — Image and updates
 
+## Plan: terminals in a window, Settings terminal as a limited user (2026-12-17, ADR 0047)
+
+- Image: `alp-admin-shell@.service` (TTYPath=/dev/pts/%i, Type=exec) replaces the tty3 unit;
+  sudo gets `/etc/security/access-sudo.conf`; new user `alp-user` (58415, sysusers), subuid/subgid
+  200000:65536, `alp-user-shell@.service`, `user@58415.service.d`, `alp-user-prepare` (runs as the
+  user: its own containers storage.conf), firewall rules for 58415 and its ids; VTE
+  (`libvte-2.91-gtk4-0`) in the installed profile.
+- alpd: `admin-shell/start {password, pts}` (pty check, no VT switch); new `live_user_shell.rs`
+  and `user-shell/start|stop`, feature `user_shell`, 409 without the archive home; pool open
+  binds `@apps/alp-user` at `/var/home/alp-user` and starts the user manager, close stops it first.
+- Screen: `termwin.rs` (VTE panel on an overlay, drag, Hide, Close); pure helpers in the lib
+  (`term.rs`: fdinfo tty-index, panel position) with unit tests.
+- Tests: unit tests; `tests/ci/check-terminal.sh` (static); T-TERM-01 on a test pty (perl helper)
+  plus the limited-user probe. VM tests CI only.
+
 ## Plan: "ALP-OS (older Macs)" boot entry (field bug, 2026-11-30, ADR 0030)
 
 - Research: `docs/research/macbook-uki-initrd-corrupt.md`.

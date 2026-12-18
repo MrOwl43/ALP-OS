@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The maintenance terminal (ADR 0043): a shell as the maintenance user
-//! `admin` on its own text console (tty3), opened from the screen with
+//! The maintenance terminal (ADR 0043, ADR 0047): a shell as the
+//! maintenance user `admin` in a window on the screen, opened with
 //! Ctrl+Alt+Shift+T after the ALP-OS Password. Root actions go through
 //! `sudo`, which asks the password again (docs/security/admin-account.md).
 //!
-//! alpd checks the password (live_api.rs), starts and stops
-//! `alp-admin-shell.service`, and switches the screen to tty3 and back with
-//! logind. The session ends with the console sign-in, after the "Lock
-//! after" time without typing on tty3, on `exit`, and after an hour
+//! The screen makes the window's pseudo-terminal and sends its number N;
+//! alpd checks the password (live_api.rs) and the pty ([`crate::live_pty`]),
+//! then starts and stops `alp-admin-shell@N.service`, which runs bash on
+//! `/dev/pts/N`. (Until 0.2.92 it ran on tty3 and the screen switched
+//! there; Ctrl+Alt+F3 from the screen never came back, ADR 0047.) The
+//! session ends with the console sign-in, after the "Lock after" time
+//! without typing, on `exit` or when the window closes, and after an hour
 //! (`RuntimeMaxSec=`). Every start and end is an event and a journal line.
 //!
 //! Only a start alpd asked for can run (review B1): alpd writes a one-time
@@ -38,28 +41,24 @@ use alp_live::events;
 use alp_live::fail::Fail;
 use serde_json::{Value, json};
 
-pub const UNIT: &str = "alp-admin-shell.service";
-const UNIT_FILE: &str = "/usr/lib/systemd/system/alp-admin-shell.service";
+/// Every session's unit (`systemctl` patterns).
+pub const UNITS: &str = "alp-admin-shell@*.service";
+const UNIT_FILE: &str = "/usr/lib/systemd/system/alp-admin-shell@.service";
 /// The one-time start ticket (root, 0600); the unit's `ExecStartPre=`
 /// removes it and fails without it.
 const TICKET: &str = "/run/alp/admin-shell.ok";
-/// The session's text console (the unit's `TTYPath=`).
-const TTY: &str = "/dev/tty3";
-const VT: &str = "3";
-/// The screen's console (alp-screen.service / alp-kiosk.service).
-const SCREEN_VT: &str = "1";
-/// Which console is in front (`tty3`).
-const ACTIVE: &str = "/sys/class/tty/tty0/active";
 /// Journal tag of the session's start and end (and its command lines).
 const TAG: &str = "alp-admin-shell";
 const START_SECS: u64 = 15;
-/// Input on tty3 this recent counts as use of the console. The kernel
+/// Input on the session's pty this recent counts as use of the console. The kernel
 /// moves the access time in 8-second steps.
 const IN_USE: Duration = Duration::from_secs(20);
 
 /// Why the session ended, when something other than the watcher ended it.
 static WHY: Mutex<Option<&'static str>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// The pty number of the running session (its unit's instance).
+static CURRENT: Mutex<Option<u32>> = Mutex::new(None);
 /// One start or stop at a time.
 static TURN: Mutex<()> = Mutex::new(());
 
@@ -75,9 +74,9 @@ pub fn end_leftover() {
         return;
     }
     let _ = fs::remove_file(TICKET);
-    let was_active = unit_active();
+    let was_active = any_active();
     // Always: a unit still "activating" is not active yet (round 2 note).
-    stop_unit();
+    stop_all();
     if was_active {
         eprintln!("alpd: admin shell: ended a session left by an earlier alpd");
         record_end("left by an earlier alpd");
@@ -85,9 +84,6 @@ pub fn end_leftover() {
         // The earlier alpd stopped with the session (PartOf=) before it
         // could write the end.
         record_end("ended with alpd");
-    }
-    if active_vt().as_deref() == Some("tty3") {
-        let _ = switch_to(SCREEN_VT);
     }
 }
 
@@ -99,14 +95,14 @@ pub fn state_json() -> Value {
 /// What the watcher does next.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
-    /// The console is signed out, or tty3 saw no typing for the lock time.
+    /// The console is signed out, or the pty saw no typing for the lock time.
     End,
-    /// Someone types on tty3: keep the console signed in.
+    /// Someone types in the window: keep the console signed in.
     InUse,
     Wait,
 }
 
-/// `typed_ago`: time since the last input on tty3 (or since the start).
+/// `typed_ago`: time since the last input on the pty (or since the start).
 pub fn next_step(signed_in: bool, typed_ago: Duration, lock_after: Duration) -> Step {
     if !signed_in || typed_ago >= lock_after {
         Step::End
@@ -121,23 +117,24 @@ pub fn next_step(signed_in: bool, typed_ago: Duration, lock_after: Duration) -> 
 /// session runs.
 pub struct Console {
     pub signed_in: Box<dyn Fn() -> bool + Send>,
-    /// Typing on tty3 is use of the console (its idle timer starts again).
+    /// Typing in the window is use of the console (its idle timer starts again).
     pub in_use: Box<dyn Fn() + Send>,
     pub lock_after: Box<dyn Fn() -> Duration + Send>,
 }
 
 /// `admin-shell/start`, after alpd checked the console sign-in and the
-/// password: start the unit and bring tty3 to the front.
-pub fn start(console: Console) -> Result<(), Fail> {
+/// password: start the unit on the screen's pty `pts` (checked here).
+pub fn start(console: Console, pts: u32) -> Result<(), Fail> {
     let _turn = TURN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if RUNNING.load(Ordering::SeqCst) || unit_active() {
+    if RUNNING.load(Ordering::SeqCst) || any_active() {
         return Err(Fail::new(
             "admin_shell.running",
-            "The maintenance terminal is already open (Ctrl+Alt+F3).",
+            "The maintenance terminal is already open (Ctrl+Alt+Shift+T shows it).",
         ));
     }
+    crate::live_pty::check(pts, "admin_shell.pty")?;
     let failed = || {
         Fail::new(
             "admin_shell.failed",
@@ -149,30 +146,40 @@ pub fn start(console: Console) -> Result<(), Fail> {
         eprintln!("alpd: admin shell: lasting record not written, not opening: {e}");
         return Err(failed());
     }
+    let unit = unit_name(pts);
     let failed_start = |what: &str| {
         eprintln!("alpd: admin shell: {what}");
-        stop_unit();
+        stop_all();
         record_end("did not start");
         failed()
     };
     if let Err(e) = write_ticket() {
         return Err(failed_start(&format!("start ticket: {}", e.kind())));
     }
-    let started = run_bounded("systemctl", &["start", UNIT], START_SECS);
+    let started = run_bounded("systemctl", &["start", &unit], START_SECS);
     // Used by the unit, or never to be used.
     let _ = fs::remove_file(TICKET);
-    if !started || !unit_active() {
+    if !started || !unit_active(&unit) {
         return Err(failed_start("the unit did not start"));
     }
-    if !switch_to(VT) {
-        return Err(failed_start("could not switch to tty3"));
-    }
     *lock_why() = None;
+    *lock_current() = Some(pts);
     RUNNING.store(true, Ordering::SeqCst);
     record_event("started");
     let since = Instant::now();
-    std::thread::spawn(move || watch(&console, since));
+    std::thread::spawn(move || watch(&console, &unit, pts, since));
     Ok(())
+}
+
+/// The unit of the session on `/dev/pts/<pts>`.
+pub fn unit_name(pts: u32) -> String {
+    format!("alp-admin-shell@{pts}.service")
+}
+
+fn lock_current() -> std::sync::MutexGuard<'static, Option<u32>> {
+    CURRENT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// `admin-shell/stop` and the console lock: end the session, if any.
@@ -181,9 +188,9 @@ pub fn stop(why: &'static str) {
     let _turn = TURN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if RUNNING.load(Ordering::SeqCst) || unit_active() {
+    if RUNNING.load(Ordering::SeqCst) || any_active() {
         lock_why().get_or_insert(why);
-        stop_unit();
+        stop_all();
     }
 }
 
@@ -192,15 +199,16 @@ fn lock_why() -> std::sync::MutexGuard<'static, Option<&'static str>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn watch(c: &Console, started: Instant) {
+fn watch(c: &Console, unit: &str, pts: u32, started: Instant) {
     let mut why = "exit or the one-hour limit";
+    let tty = crate::live_pty::path(pts);
     loop {
         std::thread::sleep(Duration::from_secs(2));
-        if !unit_active() {
+        if !unit_active(unit) {
             break;
         }
         let signed_in = (c.signed_in)();
-        match next_step(signed_in, typed_ago(started), (c.lock_after)()) {
+        match next_step(signed_in, typed_ago(&tty, started), (c.lock_after)()) {
             Step::End => {
                 eprintln!("alpd: admin shell: console locked or no typing, ending the session");
                 why = if signed_in {
@@ -217,9 +225,9 @@ fn watch(c: &Console, started: Instant) {
     // Never leave a session nobody watches: try until it is gone (outside
     // TURN, so a console lock never waits on this). RUNNING stays set
     // meanwhile, so no new session can start.
-    while unit_active() {
-        stop_unit();
-        if unit_active() {
+    while any_active() {
+        stop_all();
+        if any_active() {
             eprintln!("alpd: admin shell: the session did not stop, trying again");
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -230,9 +238,7 @@ fn watch(c: &Console, started: Instant) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     RUNNING.store(false, Ordering::SeqCst);
-    if active_vt().as_deref() == Some("tty3") {
-        let _ = switch_to(SCREEN_VT);
-    }
+    *lock_current() = None;
     let why = lock_why().take().unwrap_or(why);
     record_end(why);
 }
@@ -249,12 +255,14 @@ fn write_ticket() -> std::io::Result<()> {
     f.sync_all()
 }
 
-/// Time since the last input on tty3, never more than since the start (an
-/// old access time from before the session does not count). Fails safe:
-/// an unreadable time counts as no typing since the start.
-fn typed_ago(started: Instant) -> Duration {
+/// Time since the last input on the session's pty `tty`, never more than
+/// since the start (an old access time from before the session does not
+/// count). The kernel moves a tty's access time when it is read (rounded
+/// to 8 seconds). Fails safe: an unreadable time counts as no typing since
+/// the start.
+fn typed_ago(tty: &str, started: Instant) -> Duration {
     let since_start = started.elapsed();
-    let since_input = fs::metadata(TTY)
+    let since_input = fs::metadata(tty)
         .and_then(|m| m.accessed())
         .ok()
         .and_then(|t| SystemTime::now().duration_since(t).ok())
@@ -262,37 +270,20 @@ fn typed_ago(started: Instant) -> Duration {
     since_input.min(since_start)
 }
 
-fn active_vt() -> Option<String> {
-    fs::read_to_string(ACTIVE)
-        .ok()
-        .map(|s| s.trim().to_string())
-}
-
-/// logind switches seat0's console (root only; no new package).
-fn switch_to(vt: &str) -> bool {
-    run_bounded(
-        "busctl",
-        &[
-            "call",
-            "org.freedesktop.login1",
-            "/org/freedesktop/login1/seat/seat0",
-            "org.freedesktop.login1.Seat",
-            "SwitchTo",
-            "u",
-            vt,
-        ],
-        5,
-    )
-}
-
-fn stop_unit() {
-    if !run_bounded("systemctl", &["stop", UNIT], START_SECS) {
-        let _ = run_bounded("systemctl", &["kill", "--signal=SIGKILL", UNIT], 5);
+/// Stops every session unit (a pattern matches the loaded ones).
+fn stop_all() {
+    if !run_bounded("systemctl", &["stop", UNITS], START_SECS) {
+        let _ = run_bounded("systemctl", &["kill", "--signal=SIGKILL", UNITS], 5);
     }
 }
 
-fn unit_active() -> bool {
-    run_bounded("systemctl", &["is-active", "--quiet", UNIT], 5)
+fn unit_active(unit: &str) -> bool {
+    run_bounded("systemctl", &["is-active", "--quiet", unit], 5)
+}
+
+/// Any session unit active (or starting).
+fn any_active() -> bool {
+    run_bounded("systemctl", &["is-active", "--quiet", UNITS], 5)
 }
 
 /// The end in every record: the lasting line, the event and the journal.
@@ -443,8 +434,8 @@ mod tests {
 
     #[test]
     fn the_time_since_typing_never_exceeds_the_session() {
-        // No tty3 here (or an old access time): bounded by the start.
-        let t = typed_ago(Instant::now());
+        // No such pty here (or an old access time): bounded by the start.
+        let t = typed_ago("/dev/pts/999999", Instant::now());
         assert!(t < Duration::from_secs(1), "{t:?}");
     }
 
@@ -505,6 +496,11 @@ mod tests {
             0o600
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_unit_is_named_after_the_pty() {
+        assert_eq!(unit_name(7), "alp-admin-shell@7.service");
     }
 
     #[test]

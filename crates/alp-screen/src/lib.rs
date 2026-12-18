@@ -29,6 +29,7 @@ pub mod settings_privacy;
 pub mod setupflow;
 pub mod slide_alt;
 pub mod start;
+pub mod termwindow;
 pub mod topbar_layout;
 pub mod updatecheck;
 pub mod webview;

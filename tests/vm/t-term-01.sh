@@ -18,17 +18,46 @@
 #   console/lock ends a session and leaves no alp-term process; the old
 #     address answers nothing; terminal/stop ends one and answers 200 again
 #     when none runs;
-#   the maintenance terminal (ADR 0043): before any password it is 409
-#     admin_shell.no_password; a wrong password is 403 and starts nothing;
-#     the right one runs bash as admin on tty3 and brings tty3 to the
-#     front; a second start is 409; the state says running; alpd records
-#     the start and end; sudo works there (keys pushed into tty3 as root
-#     with TIOCSTI) and the password is not in the journal; console/lock
-#     ends it and brings tty1 back; with "Lock after" 60 s, typing keeps it
-#     open past 60 s, `exit` ends it and leaves tty3 clear, and no typing
-#     ends it; restarting alpd ends it and does not start it again; every
-#     opening and closing is a line in /var/lib/alp/live/admin-shell.log
-#     (root 0600, UTC time and reason, never the password);
+#   the maintenance terminal (ADR 0043, ADR 0047), on a pty made the way
+#     the screen's terminal window makes it (a test helper as the screen's
+#     user alp-kiosk holds the pty and types into it): before any password
+#     it is 409 admin_shell.no_password; a start without the pty is 400; a
+#     pty that is not the screen user's, or none, is 400 and starts
+#     nothing; a wrong password is 403 and starts nothing; the right one
+#     runs bash as admin on that pty; a second start is 409; the state says
+#     running; alpd records the start and end; sudo works there with the
+#     password typed in the window, and the password is not in the
+#     journal; console/lock ends it and the window's side sees the end;
+#     with "Lock after" 60 s, typing keeps it open past 60 s, `exit` ends
+#     it, and no typing ends it; restarting alpd ends it and does not start
+#     it again; every opening and closing is a line in
+#     /var/lib/alp/live/admin-shell.log (root 0600, UTC time and reason,
+#     never the password);
+#   a pty the limited user made (uid 58415) is refused by alpd (400) and,
+#     handed to alp-kiosk with a ticket in place, by each unit's own
+#     re-check (alp-pty-check, review S1);
+#   the Settings terminal's limited user (ADR 0047): without its home on
+#     the archive it is 409 user_shell.no_archive; with a stand-in home (a
+#     tmpfs owned by 58415 at /var/home/alp-user, test only: the Live image
+#     has no pool; alpd's own bind and unbind run in T-SCREEN-02) the user's
+#     manager starts and its first step writes storage.conf as the user; no
+#     other program listens on 20000-29999; it starts on the helper's pty
+#     only with alpd's ticket; the same probe (user-shell probe below) runs
+#     typed into the real session and inside the user manager
+#     (systemd-run --user) and proves: uid 58415 in no other group, no
+#     capabilities, no sudo, su or pkexec route, no set-ID file on any
+#     file system and no file capability but newuidmap and newgidmap (B2),
+#     /etc, /usr, /var and /boot not writable, the stick's state, the
+#     index, the archive, Immich, /run/alp, admin's home and /dev/mqueue
+#     not readable, its home writable, private /tmp, IPC and 64 MB
+#     /dev/shm (S5), no bind on 2283 (also [::1] and as a container's
+#     user), 8410-8414, udp 5353 and 8415 but on its own 20000 (B1), no
+#     connection to local services, this computer's address, 8412, 8414
+#     or UDP 5353/8415, also not as a container's user, podman's store in
+#     its home and its container ids 200000-265535; pasta under the
+#     manager cannot publish 127.0.0.1:2283 but can publish 20001;
+#     console/lock ends it; no process of the user is left after its
+#     manager stops;
 #   five wrong passwords lock terminal/start and sign-in alike (429).
 # Guest, inside the unit's own sandbox (its ExecStart swapped for a probe
 # by a drop-in in /run, everything else unchanged):
@@ -100,6 +129,159 @@ echo "$M END"
 PROBE
 probe_b64=$(base64 -w0 <<<"$probe")
 
+# Test helper, run as the screen's user alp-kiosk: makes a pty the way the
+# screen's terminal window does (VTE: /dev/ptmx, unlocked), writes its
+# number to DIR/n, holds the other end until DIR/release exists, copies
+# what the shell writes to DIR/out, types what is written to the FIFO
+# DIR/in, and writes DIR/eof when the shell's side ended.
+read -r -d '' ptyd <<'PTYD' || true
+use strict; use warnings; use Fcntl; use POSIX qw(mkfifo); use IO::Handle;
+my $d = shift;
+sysopen(my $m, "/dev/ptmx", O_RDWR | O_NOCTTY) or die "ptmx: $!";
+# A variable, not a constant: perl writes the ioctl buffer back.
+my $u = pack("i", 0);
+ioctl($m, 0x40045431, $u) or die "unlockpt: $!";
+my $b = pack("I", 0);
+ioctl($m, 0x80045430, $b) or die "ptsname: $!";
+my $n = unpack("I", $b);
+sysopen(my $s, "/dev/pts/$n", O_RDWR | O_NOCTTY) or die "pts: $!";
+mkfifo("$d/in", 0600) or die "fifo: $!";
+sysopen(my $in, "$d/in", O_RDWR) or die "in: $!";
+open(my $out, ">>", "$d/out") or die "out: $!";
+$out->autoflush(1);
+open(my $nf, ">", "$d/n.tmp") or die; print $nf "$n\n"; close $nf; rename("$d/n.tmp", "$d/n");
+while (1) {
+    if ($s && -e "$d/release") { close $s; undef $s; }
+    my $r = ''; vec($r, fileno($m), 1) = 1; vec($r, fileno($in), 1) = 1;
+    my $ro = $r;
+    next if select($ro, undef, undef, 0.5) <= 0;
+    if (vec($ro, fileno($m), 1)) {
+        my $k = sysread($m, my $buf, 4096);
+        if (!$k) { open(my $e, ">", "$d/eof"); close $e; exit 0; }
+        print $out $buf;
+    }
+    if (vec($ro, fileno($in), 1)) {
+        my $k = sysread($in, my $buf, 4096);
+        syswrite($m, $buf) if $k;
+    }
+}
+PTYD
+ptyd_b64=$(base64 -w0 <<<"$ptyd")
+
+# Typed into the limited user's real Terminal session (ADR 0047); its lines
+# go to $HOME/probe.out, each with the marker UP.
+read -r -d '' uprobe <<'UPROBE' || true
+# Usage: tt-uprobe.sh shell|mgr [this computer's address]
+M=UP
+ctx=${1:-shell} lan=${2:-}
+ok() { echo "$M ok:   $1"; }
+bad() { echo "$M FAIL: $1"; }
+note() { echo "$M note: $1"; }
+[ "$(id -u)" = 58415 ] && ok "runs as uid 58415" || bad "runs as uid $(id -u)"
+[ "$(id -G)" = 58415 ] && ok "in no group but its own" || bad "groups: $(id -G)"
+[ "$(awk '/^CapEff/ {print $2}' /proc/self/status)" = 0000000000000000 ] && ok "no capabilities" || bad "capabilities: $(grep ^Cap /proc/self/status | tr '\n' ' ')"
+note "NoNewPrivs=$(awk '/^NoNewPrivs/ {print $2}' /proc/self/status) (0: newuidmap can work)"
+sudo -n true </dev/null >/dev/null 2>&1 && bad "sudo works" || ok "no sudo"
+su -c true root </dev/null >/dev/null 2>&1 && bad "su works" || ok "no su"
+pkexec true </dev/null >/dev/null 2>&1 && bad "pkexec works" || ok "no pkexec"
+for t in /usr/bin/su /usr/bin/sudo /usr/bin/mount; do
+  [ -x "$t" ] && bad "$t can be run" || ok "$t cannot be run"
+done
+# Every set-user-ID or set-group-ID file on every file system that honours
+# them (review B2): only newuidmap and newgidmap may be left. A hidden
+# program shows as an empty file with no rights, so it is not listed.
+mnts=$(awk '$4 !~ /(^|,)nosuid(,|$)/ && $3 !~ /^(proc|sysfs|cgroup2?|devpts|mqueue|debugfs|tracefs|securityfs|pstore|bpf|configfs|fusectl|efivarfs|autofs|binfmt_misc|hugetlbfs|nsfs)$/ {print $2}' /proc/self/mounts | sort -u)
+echo "$M at: set-ID search"
+left=$(for m in $mnts; do timeout 60 find "$m" -xdev -type f -perm /6000 2>/dev/null; done | sort -u | tr '\n' ' ')
+[ "$left" = "/usr/bin/newgidmap /usr/bin/newuidmap " ] && ok "set-ID files left: newgidmap, newuidmap only" || bad "set-ID files left: $left"
+# Programs with file capabilities: the same rule.
+if command -v getcap >/dev/null; then
+  echo "$M at: getcap"
+  caps=$(timeout 90 getcap -r /usr /etc /opt 2>/dev/null | grep -vE '^/usr/bin/new[ug]idmap ' | tr '\n' ';')
+  [ -z "$caps" ] && ok "no program with file capabilities (but newuidmap/newgidmap)" || bad "file capabilities left: $caps"
+else
+  bad "no getcap to look for file capabilities"
+fi
+for d in /etc /etc/sudoers.d /usr /usr/bin /usr/lib/systemd/system /var /var/lib /var/home /boot; do
+  if ( : >"$d/.alp-user-probe" ) 2>/dev/null; then bad "can write $d"; rm -f "$d/.alp-user-probe"; else ok "cannot write $d"; fi
+done
+for p in /var/lib/alp /var/lib/alp-index /var/lib/alp-pool /var/lib/immich /var/lib/alp-store /run/alp /var/home/admin /root /var/log/journal /dev/mqueue; do
+  ls "$p" >/dev/null 2>&1 && bad "can read $p" || ok "cannot read $p"
+done
+cat /etc/shadow >/dev/null 2>&1 && bad "can read /etc/shadow" || ok "cannot read /etc/shadow"
+( : >"$HOME/probe-write-$ctx" ) 2>/dev/null && [ -f "$HOME/probe-write-$ctx" ] && ok "can write its home" || bad "cannot write its home"
+mkdir -p "$HOME/probe-dir-$ctx/sub" 2>/dev/null && ok "can make folders in its home" || bad "cannot make folders in its home"
+[ -f "$HOME/.config/containers/storage.conf" ] && ok "its own containers storage.conf" || bad "no storage.conf in its home"
+# Private /tmp, shared memory and message queues (review S5); the guest
+# checks the marker file is not in the system's /tmp and the IPC id.
+( : >"/tmp/tt-tmp-$ctx" ) 2>/dev/null && ok "its /tmp is writable" || bad "its /tmp is not writable"
+shm=$(df -k --output=size /dev/shm 2>/dev/null | tail -1 | tr -d ' ')
+[ "$(stat -f -c %T /dev/shm 2>/dev/null)" = tmpfs ] && [ "$shm" = 65536 ] && ok "its own /dev/shm of 64 MB" || bad "/dev/shm: $(stat -f -c %T /dev/shm 2>&1) ${shm}k"
+( : >/dev/shm/tt-shm ) 2>/dev/null && ok "its /dev/shm is writable" || bad "its /dev/shm is not writable"
+echo "$M ipc $(readlink /proc/self/ns/ipc)"
+# Binding the ports of the computer's own services (review B1): refused by
+# systemd's rule (EPERM), in every network namespace. 127.0.0.2 for the
+# ports nginx holds on 127.0.0.1, so "in use" cannot pass for refused.
+b() {
+  # shellcheck disable=SC2016 # perl code
+  timeout 10 perl -MSocket=:DEFAULT,inet_pton,pack_sockaddr_in6 -MErrno -e '
+    my ($a, $p, $t) = @ARGV;
+    my $six = $a =~ /:/;
+    socket(my $s, $six ? AF_INET6 : AF_INET, $t eq "tcp" ? SOCK_STREAM : SOCK_DGRAM, 0) or do { print "socket:$!"; exit 2 };
+    setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);
+    my $sa = $six ? pack_sockaddr_in6($p, inet_pton(AF_INET6, $a)) : pack_sockaddr_in($p, inet_aton($a));
+    if (bind($s, $sa)) { print "bound"; exit 0 }
+    print $!{EPERM} ? "EPERM" : "error:$!"; exit 1' "$@" 2>&1
+}
+# shellcheck disable=SC2086 # t is three words
+for t in "tcp 127.0.0.1 2283" "tcp ::1 2283" "tcp 127.0.0.2 8410" "tcp 127.0.0.2 8412" "tcp 127.0.0.2 8414" "udp 0.0.0.0 5353" "udp 0.0.0.0 8415"; do
+  set -- $t
+  r=$(b "$2" "$3" "$1")
+  [ "$r" = EPERM ] && ok "cannot bind $1 $2:$3 (refused)" || bad "bind $1 $2:$3: $r"
+done
+# shellcheck disable=SC2086 # t is three words
+for t in "tcp 127.0.0.1 20000" "udp 127.0.0.1 20000"; do
+  set -- $t
+  r=$(b "$2" "$3" "$1")
+  [ "$r" = bound ] && ok "can bind its own port $1 $2:$3" || bad "cannot bind its own port $1 $2:$3: $r"
+done
+# New connections to this computer's services: refused by the firewall.
+# shellcheck disable=SC2086 # the two addresses on lan, when there is one
+for u in http://127.0.0.1:8411/ http://127.0.0.1:2283/ http://127.0.0.1:5432/ "http://[::1]:8411/" http://127.0.0.1:8412/ https://127.0.0.1:8414/ ${lan:+http://$lan/ https://$lan/}; do
+  curl -sk -m 5 -o /dev/null "$u" && bad "reached $u" || ok "no connection to $u"
+done
+# UDP: mDNS (5353, where avahi listens, so only the firewall can refuse
+# it) and remote access (8415, often nothing there) are refused too.
+for p in 5353 8415; do
+  # shellcheck disable=SC2016 # perl code
+  r=$(timeout 10 perl -MSocket -MErrno -e '
+    socket(my $s, AF_INET, SOCK_DGRAM, 0) or exit 2;
+    connect($s, pack_sockaddr_in($ARGV[0], inet_aton("127.0.0.1"))) or do { print "connect:$!"; exit 1 };
+    send($s, "x", 0); my $v = ""; vec($v, fileno($s), 1) = 1;
+    select($v, undef, undef, 2); my $k = recv($s, my $buf, 16, MSG_DONTWAIT);
+    print defined($k) ? "answer" : ($!{ECONNREFUSED} ? "refused" : ($!{EAGAIN} ? "no answer, not refused" : "error:$!"))' "$p" 2>&1)
+  [ "$r" = refused ] && ok "UDP to 127.0.0.1:$p refused" || bad "UDP to 127.0.0.1:$p: $r"
+done
+if command -v podman >/dev/null; then
+  echo "$M at: podman"
+  g=$(timeout 30 podman info --format '{{.Store.GraphRoot}}' 2>/dev/null)
+  [ "$g" = "$HOME/.local/share/containers/storage" ] && ok "podman's store is in its home" || bad "podman's store: '$g' ($(timeout 30 podman info 2>&1 | tail -2 | tr '\n' ' '))"
+  map=$(timeout 30 podman unshare cat /proc/self/uid_map 2>&1)
+  echo "$map" | grep -qE '^ *1 +200000 +65536$' && ok "its containers' ids are 200000-265535" || bad "podman unshare uid_map: $(echo "$map" | tr '\n' ';')"
+  # As a container's user (uid 1 inside: 200000 on the system).
+  cu() { timeout 30 podman unshare setpriv --reuid=1 --regid=1 --clear-groups "$@"; }
+  [ "$(cu id -u 2>/dev/null)" = 1 ] && ok "a container user can be made" || bad "no container user: $(cu id -u 2>&1 | tail -1)"
+  cu curl -s -m 5 -o /dev/null http://127.0.0.1:8411/ && bad "a container user reached 127.0.0.1:8411" || ok "a container user cannot reach 127.0.0.1:8411"
+  # shellcheck disable=SC2016 # perl code
+  r=$(cu perl -MSocket -MErrno -e 'socket(my $s, AF_INET, SOCK_STREAM, 0) or exit 2; setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1); print bind($s, pack_sockaddr_in(2283, inet_aton("127.0.0.1"))) ? "bound" : ($!{EPERM} ? "EPERM" : "error:$!")' 2>&1)
+  [ "$r" = EPERM ] && ok "a container user cannot bind 127.0.0.1:2283" || bad "a container user, bind 127.0.0.1:2283: $r"
+else
+  note "no podman in this image"
+fi
+echo "$M END"
+UPROBE
+uprobe_b64=$(base64 -w0 <<<"$uprobe")
+
 read -r -d '' guest <<GUEST || true
 set -u
 A=http://127.0.0.1:8411/api/v1/live
@@ -108,6 +290,9 @@ code() { curl -s -m 60 -o /run/tt-body -w '%{http_code}' "\${J[@]}" "\$@"; }
 ok() { echo "ok:   \$1"; }
 bad() { echo "FAIL: \$1"; }
 note() { echo "note: \$1"; }
+# Progress on the serial console: a run that times out shows its last step
+# in run-vm.sh's "Last console lines" (CI run 50203019872 showed none).
+step() { echo "TT-STEP \$* (uptime \$(cut -d' ' -f1 /proc/uptime))" >/dev/console 2>/dev/null; }
 start() { code -X POST \$A/terminal/start -d "{\"password\":\"\$1\"}"; }
 active() { systemctl is-active --quiet alp-terminal.service; }
 # Wait up to \$1 seconds for the unit to end.
@@ -115,6 +300,23 @@ ended() { for _ in \$(seq "\$1"); do active || return 0; sleep 1; done; return 1
 none_left() { ! pgrep -u 58413 >/dev/null; }
 ws() { curl -s -m "\$1" -o /dev/null -H "Origin: \$2" -H 'Sec-WebSocket-Protocol: tty' "\$3"; }
 echo TT-BEGIN
+echo $ptyd_b64 | base64 -d >/run/tt-ptyd.pl
+echo $uprobe_b64 | base64 -d >/run/tt-uprobe.sh
+chmod 0644 /run/tt-ptyd.pl /run/tt-uprobe.sh
+# A pty as the screen makes it (as alp-kiosk, or as \$2 when given); prints its number.
+pty_new() {
+  local d=/run/tt-pty-\$1 who=\${2:-alp-kiosk}
+  # One helper per name: an older one would write into the new folder.
+  [ -s "\$d.pid" ] && kill "\$(cat "\$d.pid")" 2>/dev/null
+  rm -rf "\$d"; mkdir -m 0700 "\$d"; chown "\$who:" "\$d"
+  setpriv --reuid="\$who" --regid="\$who" --clear-groups perl /run/tt-ptyd.pl "\$d" >/dev/null 2>"\$d.err" &
+  echo "\$!" >"\$d.pid"
+  for _ in \$(seq 40); do [ -s "\$d/n" ] && break; sleep 0.25; done
+  cat "\$d/n" 2>/dev/null
+}
+pty_type() { printf '%s\n' "\$2" >"/run/tt-pty-\$1/in"; }
+pty_release() { touch "/run/tt-pty-\$1/release"; }
+pty_eof() { for _ in \$(seq "\$2"); do [ -e "/run/tt-pty-\$1/eof" ] && return 0; sleep 1; done; return 1; }
 note "ttyd: \$(ttyd --version 2>&1 | head -1)"
 for b in cron crond atd at anacron; do command -v "\$b" >/dev/null && bad "\$b is in the image"; done
 ok "checked: no cron or at"
@@ -124,7 +326,7 @@ ok "checked: no cron or at"
 # three routes.
 [ "\$(stat -c '%a %G' /run/alp/api/console.sock)" = '660 alp-kiosk' ] && ok "console.sock is 660 alp-kiosk" || bad "console.sock: \$(stat -c '%a %G' /run/alp/api/console.sock)"
 [ "\$(stat -c '%a %G' /run/alp/api/phone.sock)" = '660 www-data' ] && ok "phone.sock is 660 www-data" || bad "phone.sock: \$(stat -c '%a %G' /run/alp/api/phone.sock)"
-for who in 58413 50000 65534; do
+for who in 58413 58415 50000 65534; do
   for sock in console phone; do
     setpriv --reuid=\$who --regid=\$who --clear-groups curl -s -m 5 -o /dev/null --unix-socket /run/alp/api/\$sock.sock "http://127.0.0.1:8411/api/v1/live/gallery/gate"
     rc=\$?
@@ -140,15 +342,16 @@ setpriv --reuid=www-data --regid=www-data --clear-groups curl -s -m 5 -o /dev/nu
 [ -e /var/lib/systemd/linger/alp-term ] && bad "alp-term lingers" || ok "no lingering user manager"
 [ "\$(id -u alp-term)" = 58413 ] && ok "user alp-term is 58413" || bad "alp-term: \$(id alp-term 2>&1)"
 
-r=\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw"}')
+r=\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw","pts":0}')
 [ "\$r" = 409 ] && grep -q admin_shell.no_password /run/tt-body && ok "admin shell before any password: 409" || bad "admin shell before any password: \$r \$(cat /run/tt-body)"
-systemctl is-active --quiet alp-admin-shell.service && bad "an admin shell runs without a password" || ok "no admin shell without a password"
+systemctl is-active --quiet 'alp-admin-shell@*.service' && bad "an admin shell runs without a password" || ok "no admin shell without a password"
 [ "\$(code -X POST \$A/password/setup -d '{"password":"$pw"}')" = 200 ] && ok "password setup" || bad "password setup: \$(cat /run/tt-body)"
 st=\$(curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ')
 echo "\$st" | grep -q '"terminal"' && echo "\$st" | grep -q 'features":\[[^]]*"terminal"' && ok "feature terminal is on" || bad "feature terminal missing"
 echo "\$st" | grep -q '"terminal":{"state":"off"}' && ok "state: off" || bad "state: \$(echo "\$st" | grep -o '"terminal":{[^}]*}')"
 
 # The sandbox, with the unit's own settings and a probe in place of ttyd.
+step "ttyd sandbox"
 lan=\$(ip -4 -o addr show scope global | awk '{print \$4}' | cut -d/ -f1 | head -1)
 # The test VM may have no network address: give it one on a dummy
 # interface (review). A connection to any own address leaves through lo,
@@ -278,39 +481,72 @@ if curl -V | grep -qw ws && [ "\$(start "$pw")" = 200 ]; then
 fi
 
 # The maintenance terminal (ADR 0043).
-ash() { code -X POST \$A/admin-shell/start -d "{\"password\":\"\$1\"}"; }
-ash_active() { systemctl is-active --quiet alp-admin-shell.service; }
+step "maintenance terminal"
+# A start on a new pty of the screen's user (named \$2); its number is in \$P.
+# Not in \$(...): P must reach the caller (the code is in \$R).
+ash() { P=\$(pty_new "\$2" "\${3:-}"); R=\$(code -X POST \$A/admin-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"); }
+ash_active() { systemctl is-active --quiet 'alp-admin-shell@*.service'; }
 ash_gone() { for _ in \$(seq "\$1"); do ash_active || return 0; sleep 1; done; return 1; }
-front() { cat /sys/class/tty/tty0/active; }
-# Keys into tty3 as if typed (root may use TIOCSTI), then Enter.
-inj() { perl -e 'open(my \$t, "+<", "/dev/tty3") or die "open: \$!"; ioctl(\$t, 0x5412, \$_) or die "ioctl: \$!" for split //, "\$ARGV[0]\n"' "\$1"; }
+# Keys typed in the window (pty \$P, helper a), then Enter.
+inj() { pty_type a "\$1"; }
 alpd_ev() { journalctl -b -u alpd.service -o cat | grep -c "ALP-EVENT admin_shell \$1"; }
 signin() { [ "\$(code -X POST \$A/console/signin -d '{"password":"$pw"}')" = 200 ] && ok "sign in again (\$1)" || bad "sign in (\$1): \$(cat /run/tt-body)"; }
 echo "\$st" | grep -q 'features":\[[^]]*"admin_shell"' && ok "feature admin_shell is on" || bad "feature admin_shell missing"
-r=\$(ash wrong-password-a)
+[ "\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw"}')" = 400 ] && ok "admin shell without the window's pty: 400" || bad "admin shell without a pty: \$(cat /run/tt-body)"
+ash "$pw" root root; r=\$R
+[ "\$r" = 400 ] && grep -q admin_shell.pty /run/tt-body && ok "admin shell on a pty that is not the screen's: 400" || bad "admin shell on root's pty: \$r \$(cat /run/tt-body)"
+[ "\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw","pts":999999}')" = 400 ] && ok "admin shell on a pty that does not exist: 400" || bad "admin shell on pts 999999: \$(cat /run/tt-body)"
+ash_active && bad "a bad pty started the admin shell" || ok "no admin shell on a bad pty"
+# Review S1: a pty the limited user made (uid 58415) is refused by alpd,
+# and by the units' own check even when it was handed to the screen's user
+# afterwards and a ticket is there (a start racing a closed window).
+ash "$pw" x alp-user; r=\$R
+[ "\$r" = 400 ] && grep -q admin_shell.pty /run/tt-body && ok "admin shell on the limited user's pty: 400" || bad "admin shell on uid 58415's pty: \$r \$(cat /run/tt-body)"
+# Started by hand with a ticket, on that pty handed to the screen's user.
+refusals() { journalctl -b -t alp-pty-check -o cat | grep -c "refused pts/\$P: the other end is held by uid 58415"; }
+foreign() {
+  local before; before=\$(refusals)
+  chown alp-kiosk "/dev/pts/\$P"
+  echo 1 >"/run/alp/\$1.ok"; chmod 0600 "/run/alp/\$1.ok"
+  # --no-block and a bounded wait: the test never hangs on the unit.
+  systemctl start --no-block "alp-\$1@\$P.service" 2>/dev/null
+  for _ in \$(seq 10); do systemctl is-active --quiet "alp-\$1@\$P.service" && break; systemctl is-failed --quiet "alp-\$1@\$P.service" && break; sleep 1; done
+  systemctl is-active --quiet "alp-\$1@\$P.service" && bad "alp-\$1@\$P runs on a pty whose other end is not the screen's" || ok "alp-\$1: the unit refuses a pty whose other end is not the screen's"
+  rm -f "/run/alp/\$1.ok"
+  systemctl stop "alp-\$1@\$P.service" 2>/dev/null
+  systemctl reset-failed "alp-\$1@\$P.service" 2>/dev/null
+  pgrep -t "pts/\$P" bash >/dev/null && bad "a shell runs on the limited user's pty" || ok "alp-\$1: no shell on the limited user's pty"
+  [ "\$(refusals)" -gt "\$before" ] && ok "alp-\$1: the refusal is in the journal" || bad "alp-\$1: no alp-pty-check line: \$(journalctl -b -t alp-pty-check -o cat | tail -2)"
+  kill "\$(cat /run/tt-pty-x.pid)" 2>/dev/null
+}
+foreign admin-shell
+ash wrong-password-a a; r=\$R
 [ "\$r" = 403 ] && ok "admin shell, wrong password: 403" || bad "admin shell, wrong password: \$r \$(cat /run/tt-body)"
 ash_active && bad "a wrong password started the admin shell" || ok "no admin shell after a wrong password"
-systemctl start alp-admin-shell.service 2>/dev/null
+P=\$(pty_new a)
+systemctl start "alp-admin-shell@\$P.service" 2>/dev/null
 sleep 1
 ash_active && bad "the unit starts without alpd's ticket" || ok "the unit does not start without alpd's ticket"
-systemctl reset-failed alp-admin-shell.service 2>/dev/null
-r=\$(ash "$pw")
-[ "\$r" = 200 ] && ok "admin shell start: 200" || { bad "admin shell start: \$r \$(cat /run/tt-body)"; journalctl -b -u alp-admin-shell.service --no-pager -o short -n 20 | sed 's/^/diag: /'; }
+systemctl reset-failed 'alp-admin-shell@*.service' 2>/dev/null
+ash "$pw" a; r=\$R
+[ "\$r" = 200 ] && ok "admin shell start: 200" || { bad "admin shell start: \$r \$(cat /run/tt-body)"; journalctl -b -u "alp-admin-shell@\$P.service" --no-pager -o short -n 20 | sed 's/^/diag: /'; }
+pty_release a
 sleep 2
 ash_active && ok "the admin shell runs" || bad "the admin shell does not run"
 [ -e /run/alp/admin-shell.ok ] && bad "the start ticket is left" || ok "the start ticket is used up"
-[ "\$(front)" = tty3 ] && ok "tty3 is in front" || bad "in front: \$(front)"
-p=\$(pgrep -o -t tty3 bash)
-[ -n "\$p" ] && [ "\$(ps -o user= -p "\$p")" = admin ] && ok "bash runs as admin on tty3" || bad "tty3: \$(ps -o user=,tty=,args= -t tty3)"
-[ "\$(ash "$pw")" = 409 ] && grep -q admin_shell.running /run/tt-body && ok "second admin shell start: 409" || bad "second admin shell start: \$(cat /run/tt-body)"
+[ "\$(cat /sys/class/tty/tty0/active)" = tty1 ] && ok "the screen stays in front (no switch to another console)" || bad "in front: \$(cat /sys/class/tty/tty0/active)"
+p=\$(pgrep -o -t "pts/\$P" bash)
+[ -n "\$p" ] && [ "\$(ps -o user= -p "\$p")" = admin ] && ok "bash runs as admin on the window's pty" || bad "pts/\$P: \$(ps -o user=,tty=,args= -t "pts/\$P")"
+grep -q 'ALP-OS maintenance terminal' /run/tt-pty-a/out && ok "the window shows the shell's greeting" || bad "nothing in the window: \$(tail -c 300 /run/tt-pty-a/out)"
+[ "\$(code -X POST \$A/admin-shell/start -d '{"password":"$pw","pts":0}')" = 409 ] && grep -q admin_shell.running /run/tt-body && ok "second admin shell start: 409" || bad "second admin shell start: \$(cat /run/tt-body)"
 curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ' | grep -q '"admin_shell":{"state":"running"}' && ok "state: admin shell running" || bad "admin shell state not running"
 [ "\$(alpd_ev started)" -ge 1 ] && ok "alpd recorded the start" || bad "no admin_shell started event from alpd"
-# sudo on tty3 with the ALP-OS Password (pam_access, PAM_TTY tty3).
+# sudo in the window with the ALP-OS Password (pam_access, PAM_TTY pts/N).
 inj "sudo true"
 sleep 3
 inj "$pw"
 sleep 4
-journalctl -b -o cat _COMM=sudo | grep -q 'TTY=tty3 ; .*COMMAND=/usr/bin/true' && ok "sudo works on tty3" || bad "sudo on tty3: \$(journalctl -b -o cat _COMM=sudo | tail -3)"
+journalctl -b -o cat _COMM=sudo | grep -qE 'TTY=pts/[0-9]+ ; .*COMMAND=/usr/bin/true' && ok "sudo works in the window" || bad "sudo in the window: \$(journalctl -b -o cat _COMM=sudo | tail -3)"
 # A refusal only: the audit's own sudo line names pam_access as a grantor
 # with res=success (CI run 49512123164).
 journalctl -b -o cat | grep -qE 'pam_access.*(denied|res=failed).*admin|pam_access.*admin.*(denied|res=failed)' && bad "pam_access refused admin: \$(journalctl -b -o cat | grep 'pam_access' | tail -2)"
@@ -320,47 +556,131 @@ journalctl -b -o cat | grep -qF "$pw" && bad "the password is in the journal" ||
 ash_gone 15 && ok "the lock ended the admin shell" || bad "the admin shell went on after the lock"
 sleep 2
 pgrep -u admin >/dev/null && bad "admin processes left: \$(pgrep -u admin -a)" || ok "no admin process left"
-[ "\$(front)" = tty1 ] && ok "tty1 is back in front" || bad "in front after the lock: \$(front)"
+pty_eof a 10 && ok "the window's side saw the end (the window closes)" || bad "the window's side did not see the end"
 [ "\$(alpd_ev stopped)" -ge 1 ] && ok "alpd recorded the end" || bad "no admin_shell stopped event from alpd"
 L=/var/lib/alp/live/admin-shell.log
 [ "\$(stat -c '%U %a' \$L 2>/dev/null)" = "root 600" ] && ok "lasting record: root 0600 on the stick" || bad "lasting record: \$(stat -c '%n %U %a' \$L 2>&1)"
 grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z opened ALP-OS Password checked\$' \$L && ok "lasting record: the opening" || bad "no opening in the record: \$(tail -3 \$L)"
 tail -1 \$L | grep -q ' closed screen locked\$' && ok "lasting record: closed, screen locked" || bad "record's last line: \$(tail -1 \$L)"
-systemctl is-failed --quiet alp-admin-shell.service && bad "the unit is failed after a normal end" || ok "the unit ended cleanly"
+systemctl is-failed --quiet 'alp-admin-shell@*.service' && bad "the unit is failed after a normal end" || ok "the unit ended cleanly"
 signin lock
 
 # "Lock after" one minute: typing keeps the session (and the console) open.
 [ "\$(code -X POST \$A/prefs -d '{"idle_lock_seconds":60}')" = 200 ] && ok "lock after 60 s" || bad "prefs: \$(cat /run/tt-body)"
-[ "\$(ash "$pw")" = 200 ] && ok "admin shell start again" || bad "start again: \$(cat /run/tt-body)"
+ash "$pw" a; [ "\$R" = 200 ] && ok "admin shell start again" || bad "start again: \$(cat /run/tt-body)"
+pty_release a
 for _ in 1 2 3 4 5 6; do sleep 15; inj "true"; done
 ash_active && ok "typing kept it open past the lock time (90 s)" || bad "it ended although someone typed"
 inj "exit"
 ash_gone 10 && ok "exit ended it" || bad "exit did not end it"
-sleep 2
-[ "\$(front)" = tty1 ] && ok "tty1 is back after exit" || bad "in front after exit: \$(front)"
-[ -z "\$(tr -d ' \0' </dev/vcs3 2>/dev/null)" ] && ok "tty3 is clear after the end" || bad "text left on tty3"
-[ "\$(ash "$pw")" = 200 ] && ok "admin shell start, nobody types" || bad "start: \$(cat /run/tt-body)"
+pty_eof a 10 && ok "exit: the window's side saw the end" || bad "exit: the window's side did not see the end"
+ash "$pw" a; [ "\$R" = 200 ] && ok "admin shell start, nobody types" || bad "start: \$(cat /run/tt-body)"
+pty_release a
 ash_gone 100 && ok "no typing ended it" || bad "it went on without typing"
-sleep 2
-[ "\$(front)" = tty1 ] && ok "tty1 is back after the idle end" || bad "in front after the idle end: \$(front)"
 signin idle
 [ "\$(code -X POST \$A/prefs -d '{"idle_lock_seconds":300}')" = 200 ] || bad "prefs back: \$(cat /run/tt-body)"
 
 # A restart of alpd ends the session and does not start it again (review B1).
-[ "\$(ash "$pw")" = 200 ] && ok "admin shell start before an alpd restart" || bad "start: \$(cat /run/tt-body)"
+ash "$pw" a; [ "\$R" = 200 ] && ok "admin shell start before an alpd restart" || bad "start: \$(cat /run/tt-body)"
+pty_release a
 systemctl restart alpd.service
 for _ in \$(seq 30); do curl -s -m 5 -o /dev/null "\${J[@]}" \$A/state && break; sleep 1; done
 sleep 3
 ash_active && bad "the admin shell runs after the alpd restart" || ok "the alpd restart ended the admin shell"
 pgrep -u admin >/dev/null && bad "admin processes after the alpd restart" || ok "no admin process after the alpd restart"
-[ "\$(front)" = tty1 ] && ok "tty1 in front after the alpd restart" || bad "in front after the alpd restart: \$(front)"
 tail -1 \$L | grep -Eq ' closed (ended with alpd|left by an earlier alpd)\$' && ok "lasting record: the end with alpd" || bad "record's last line after the alpd restart: \$(tail -1 \$L)"
 grep -c ' opened ' \$L | grep -qx "\$(grep -c ' closed ' \$L)" && ok "lasting record: every opening has its closing" || bad "openings and closings differ: \$(cat \$L)"
 grep -qF "$pw" \$L && bad "the password is in the lasting record" || ok "the password is not in the lasting record"
-systemctl reset-failed alp-admin-shell.service 2>/dev/null
+systemctl reset-failed 'alp-admin-shell@*.service' 2>/dev/null
 signin restart
 
+# The Settings terminal's limited user (ADR 0047).
+step "limited user"
+# Not in \$(...): P must reach the caller (the code is in \$R).
+ush() { P=\$(pty_new "\$2" "\${3:-}"); R=\$(code -X POST \$A/user-shell/start -d "{\"password\":\"\$1\",\"pts\":\${P:-0}}"); }
+ush_active() { systemctl is-active --quiet 'alp-user-shell@*.service'; }
+st=\$(curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ')
+echo "\$st" | grep -q 'features":\[[^]]*"user_shell"' && ok "feature user_shell is on" || bad "feature user_shell missing"
+echo "\$st" | grep -q '"user_shell":{"archive":false,"state":"off"}' && ok "state: off, no archive home" || bad "user_shell state: \$(echo "\$st" | grep -o '"user_shell":{[^}]*}')"
+[ "\$(id -u alp-user)" = 58415 ] && [ "\$(id -G alp-user)" = 58415 ] && ok "user alp-user is 58415, in no other group" || bad "alp-user: \$(id alp-user 2>&1)"
+[ -e /var/lib/systemd/linger/alp-user ] && bad "alp-user lingers" || ok "no linger file for alp-user"
+ush "$pw" u; r=\$R
+[ "\$r" = 409 ] && grep -q user_shell.no_archive /run/tt-body && ok "no archive home: 409 user_shell.no_archive" || bad "without the home: \$r \$(cat /run/tt-body)"
+ush_active && bad "a Terminal runs without the home" || ok "no Terminal without the home"
+# Test only: a stand-in for the archive home. This VM has no pool (the
+# Live image), so alpd's own binding and unbinding of the pool's folder
+# (userhome::show/hide) runs in T-SCREEN-02 on an installed system.
+mkdir -p /var/home/alp-user
+mount -t tmpfs -o mode=0700,uid=58415,gid=58415,size=256m tt-home /var/home/alp-user
+# Only the user's own services may listen on the ports its firewall rule
+# lets it reach (20000-29999).
+l=\$(ss -Hltune 'sport >= :20000 and sport <= :29999' 2>/dev/null | grep -vE 'uid:(58415|2[0-6][0-9]{4})([^0-9]|\$)' || true)
+[ -z "\$l" ] && ok "no other program listens on 20000-29999" || bad "other listeners on 20000-29999: \$l"
+if systemctl start user@58415.service; then ok "the user's manager started"; else bad "user@58415 did not start"; systemctl status user@58415.service --no-pager -l | tail -n 15 | sed 's/^/diag: /'; fi
+# Its first step (alp-user-prepare, as the user, review S3) wrote the file.
+[ "\$(stat -c %u /var/home/alp-user/.config/containers/storage.conf 2>/dev/null)" = 58415 ] && ok "the manager's first step wrote storage.conf as the user" || bad "no storage.conf from the manager: \$(stat -c '%n %U' /var/home/alp-user/.config/containers/* 2>&1 | tr '\n' ';')"
+curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ' | grep -q '"user_shell":{"archive":true,"state":"off"}' && ok "state: the archive home is there" || bad "state does not see the home"
+# Results of a probe run (marker UP), named; the private /tmp and IPC checks.
+probe_results() {
+  grep -E '^UP (ok|FAIL|note):' "\$2" | sed -E "s/^UP (ok|FAIL|note): +/\\1: \$1: /"
+  [ -e "/tmp/tt-tmp-\$3" ] && bad "\$1: its /tmp is the system's" || ok "\$1: its /tmp is its own"
+  ipc=\$(sed -n 's/^UP ipc //p' "\$2")
+  [ -n "\$ipc" ] && [ "\$ipc" != "\$(readlink /proc/1/ns/ipc)" ] && ok "\$1: its own IPC namespace" || bad "\$1: IPC namespace \$ipc is the system's"
+}
+# A command in the user's manager, as the user would run it.
+urun() { (cd / && setpriv --reuid=58415 --regid=58415 --clear-groups env -i HOME=/var/home/alp-user USER=alp-user PATH=/usr/bin:/bin:/usr/sbin:/sbin XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus timeout 200 systemd-run --user --quiet --collect "\$@"); }
+# The probe inside the manager's own sandbox (its services and containers).
+step "limited user: probe in the user's manager"
+# shellcheck disable=SC2016 # expands in the user's shell
+urun --wait bash -c 'bash /run/tt-uprobe.sh mgr "\$1" >"\$HOME/probe-mgr.out" 2>&1' _ "\$lan" || bad "the probe did not run in the user's manager"
+grep -q '^UP END' /var/home/alp-user/probe-mgr.out 2>/dev/null || bad "the manager probe did not finish: \$(tail -c 400 /var/home/alp-user/probe-mgr.out 2>&1)"
+probe_results "user manager" /var/home/alp-user/probe-mgr.out mgr
+n=\$(journalctl -b _UID=58415 -o cat --no-pager | grep -cE 'podman-(restart|auto-update|clean-transient)\\.service: Failed' || true)
+[ "\$n" = 0 ] && ok "podman's user units did not fail in the user's manager" || bad "podman's user units failed \$n times: \$(journalctl -b _UID=58415 -o cat --no-pager | grep -E 'podman' | tail -n 3 | tr '\n' ';')"
+step "limited user: pasta"
+# pasta, which publishes containers' ports, runs under the manager: it
+# cannot take 127.0.0.1:2283, and can take 20001 (the control).
+if command -v pasta >/dev/null; then
+  urun --unit=tt-pasta-deny pasta -f -q -t 127.0.0.1/2283 -u none -T none -U none -- sleep 15
+  urun --unit=tt-pasta-allow pasta -f -q -t 127.0.0.1/20001 -u none -T none -U none -- sleep 15
+  sleep 5
+  ss -Hltne 'sport = :2283' | grep -q 'uid:58415' && bad "pasta published 127.0.0.1:2283 for the user" || ok "pasta cannot publish 127.0.0.1:2283 for the user"
+  ss -Hltne 'sport = :20001' | grep -q 'uid:58415' && ok "pasta can publish its own port 20001 (control)" || { bad "pasta did not publish 20001 (control)"; journalctl -b _UID=58415 -o cat --no-pager | grep -i pasta | tail -n 5 | sed 's/^/diag: /'; }
+else
+  bad "no pasta in the image"
+fi
+P=\$(pty_new x alp-user)
+foreign user-shell
+P=\$(pty_new u)
+systemctl start "alp-user-shell@\$P.service" 2>/dev/null
+sleep 1
+ush_active && bad "the Terminal unit starts without alpd's ticket" || ok "the Terminal unit does not start without alpd's ticket"
+systemctl reset-failed 'alp-user-shell@*.service' 2>/dev/null
+ush wrong-password-u u; r=\$R
+[ "\$r" = 403 ] && ok "Terminal, wrong password: 403" || bad "Terminal, wrong password: \$r \$(cat /run/tt-body)"
+ush "$pw" u; r=\$R
+[ "\$r" = 200 ] && ok "Terminal start: 200" || { bad "Terminal start: \$r \$(cat /run/tt-body)"; journalctl -b -u "alp-user-shell@\$P.service" --no-pager -o short -n 20 | sed 's/^/diag: /'; }
+pty_release u
+sleep 2
+p=\$(pgrep -o -t "pts/\$P" bash)
+[ -n "\$p" ] && [ "\$(ps -o user= -p "\$p")" = alp-user ] && ok "bash runs as alp-user on the window's pty" || bad "pts/\$P: \$(ps -o user=,tty=,args= -t "pts/\$P")"
+step "limited user: probe in the Terminal session"
+pty_type u "bash /run/tt-uprobe.sh shell \$lan >\"\\\$HOME/probe.out\" 2>&1"
+for _ in \$(seq 200); do grep -q '^UP END' /var/home/alp-user/probe.out 2>/dev/null && break; sleep 1; done
+grep -q '^UP END' /var/home/alp-user/probe.out 2>/dev/null || bad "the probe did not finish: \$(tail -c 400 /run/tt-pty-u/out)"
+probe_results "limited user" /var/home/alp-user/probe.out shell
+[ "\$(code -X POST \$A/console/lock -d '{}')" = 200 ] && ok "console lock" || bad "console lock: \$(cat /run/tt-body)"
+for _ in \$(seq 15); do ush_active || break; sleep 1; done
+ush_active && bad "the Terminal went on after the lock" || ok "the lock ended the Terminal"
+pty_eof u 10 && ok "the Terminal window's side saw the end" || bad "the Terminal window's side did not see the end"
+systemctl stop user@58415.service
+sleep 2
+pgrep -u 58415 >/dev/null && bad "processes of alp-user left: \$(pgrep -u 58415 -a | head -5 | tr '\n' ';')" || ok "no process of alp-user left after its manager stopped"
+umount /var/home/alp-user
+signin user-shell
+
 # The lockout is shared with sign-in.
+step "lockout"
 for i in 1 2 3 4 5; do r=\$(start "wrong-password-\$i"); done
 r=\$(start "wrong-password-6")
 [ "\$r" = 429 ] && grep -q retry_after_seconds /run/tt-body && ok "too many wrong passwords: 429" || bad "after 6 wrong: \$r \$(cat /run/tt-body)"
@@ -370,10 +690,12 @@ active && bad "a session runs" || ok "no session at the end"
 echo TT-END
 GUEST
 
-b64=$(base64 -w0 <<<"$guest")
+# Compressed: run-vm.sh passes the probe in an SMBIOS table (64 KiB in all);
+# plain base64 of this script outgrew it and the probe never ran (CI 50215647086).
+b64=$(gzip -9c <<<"$guest" | base64 -w0)
 status=0
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64 | base64 -d | bash'" ALP_PROBE_DELAY=15 \
-    "$here/run-vm.sh" "$image" 900 2>&1) || status=$?
+out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64 | base64 -d | gzip -dc | bash'" ALP_PROBE_DELAY=15 \
+    "$here/run-vm.sh" "$image" 1500 2>&1) || status=$?
 res=$(sed -n '/TT-BEGIN/,/TT-END/p' <<<"$out" | tr -d '\r' | grep -E '^(ok|FAIL|note|diag):' || true)
 echo "$res"
 if (( status != 0 )) || ! grep -q 'TT-END' <<<"$out" || ! grep -q '^ok:' <<<"$res"; then

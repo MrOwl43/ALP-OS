@@ -127,7 +127,8 @@ else
 fi
 # Remote access (ADR 0033 §6, §9): the tunnel door is local only, and the
 # tunnel's UDP port is open from the home network only, nothing broader.
-tunnel=$(grep -E '8415' <<<"$active" || true)
+# Port 8415 as a number of its own (not inside 58415, the Terminal user's uid).
+tunnel=$(grep -E '(^|[^0-9])8415([^0-9]|$)' <<<"$active" || true)
 # shellcheck disable=SC2016  # $LAN4/$LAN6 are nft's variables, compared literally
 expected_tunnel='udp dport 8415 ip saddr $LAN4 accept
 udp dport 8415 ip6 saddr $LAN6 accept'
@@ -143,6 +144,19 @@ oifname "lo" meta skuid $ALP_TUNNEL_UID ct state new counter reject'
 check "firewall: alp-tunnel reaches only the tunnel door and the DNS stub locally" \
     "firewall: alp-tunnel's output rules differ from the reviewed three: ${tunnel_out:-none}" \
     is "$tunnel_out" "$expected_tunnel_out"
+# The Terminal's limited user and its containers' ids (ADR 0047, security
+# review B1) may open only the DNS stub and their own ports 20000-29999 on
+# this computer: exactly these three output lines and these two defines.
+user_out=$(grep -F 'ALP_USER_' <<<"$active" || true)
+# shellcheck disable=SC2016  # $ALP_USER_UIDS/$ALP_USER_PORTS are nft's variables, compared literally
+expected_user_out='define ALP_USER_UIDS = { 58415, 200000-265535 }
+define ALP_USER_PORTS = 20000-29999
+oifname "lo" meta skuid $ALP_USER_UIDS ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
+oifname "lo" meta skuid $ALP_USER_UIDS meta l4proto { tcp, udp } th dport $ALP_USER_PORTS accept
+oifname "lo" meta skuid $ALP_USER_UIDS ct state new counter reject'
+check "firewall: alp-user reaches only the DNS stub and its own ports 20000-29999 locally" \
+    "firewall: alp-user's rules differ from the reviewed ones: ${user_out:-none}" \
+    is "$user_out" "$expected_user_out"
 check "firewall: alp-tunnel's uid is 58414" "firewall: ALP_TUNNEL_UID is not 58414" \
     grep -qx 'define ALP_TUNNEL_UID = 58414' <<<"$active"
 check "firewall: the tunnel door 8414 is local only" "firewall: 8414 is not in LOCAL_ONLY_TCP" \

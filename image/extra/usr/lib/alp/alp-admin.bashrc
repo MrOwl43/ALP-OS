@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Fixed settings of the maintenance terminal (ADR 0043), started by alpd
-# as `admin` on tty3 after the ALP-OS Password.
+# Fixed settings of the maintenance terminal (ADR 0043, ADR 0047), started
+# by alpd as `admin` in a window on the screen after the ALP-OS Password.
 #
 # The command log is a record kept in good faith, not a security control
 # (a program with a shell of its own gets around it). sudo logs every root
@@ -33,7 +33,7 @@ PS1='alp-admin \w \$ '
 echo "ALP-OS maintenance terminal."
 echo "Commands you run here are kept in the system log."
 echo "For administrator rights: sudo <command> (asks your ALP-OS Password)."
-echo "Ctrl+Alt+F1 shows the screen; Ctrl+Alt+F3 comes back here."
+echo "Hide this window with its Hide button; Ctrl+Alt+Shift+T brings it back."
 echo "Type 'exit' to end. It also ends when the screen locks, after the"
 echo "screen's lock time without typing, and after one hour, even while a"
 echo "command still runs: do not start long repairs or copies here."

@@ -444,6 +444,7 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     say("Making your archive ready…");
     show_archive(true).map_err(fail)?;
     show_immich().map_err(fail)?;
+    crate::userhome::show(TOP_MNT);
     let rec = Record {
         fs_uuid: id.0,
         members: seed
@@ -734,6 +735,7 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
     }
     show_archive(false)?;
     show_immich()?;
+    crate::userhome::show(TOP_MNT);
     let rec = adopted_record(seed, fs_uuid, data_profile, encrypted);
     fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
@@ -797,6 +799,11 @@ pub fn open() -> Result<Opened, String> {
     .map_err(|e| e.to_string())?;
     show_archive(false)?;
     show_immich()?;
+    // The Terminal user's home (ADR 0047): only on a writable pool (a
+    // mirror opened read-only keeps the Terminal closed).
+    if matches!(opened, Opened::Full) {
+        crate::userhome::show(TOP_MNT);
+    }
     // A new recovery code a restart interrupted (pending or commit).
     if matches!(opened, Opened::Full)
         && let Err(e) = recovery_settle()
@@ -1002,6 +1009,9 @@ pub fn close() -> Result<(), String> {
     let Some(rec) = record() else {
         return Ok(());
     };
+    // The Terminal user's sessions, services and home first (ADR 0047);
+    // never a reason for the closing to fail (review S4).
+    crate::userhome::hide();
     for at in [crate::immich::DATA, FILES_MNT] {
         if is_mounted(at) {
             run("umount", &[at])?;

@@ -22,6 +22,7 @@ use crate::live_media;
 use crate::live_target;
 use crate::live_terminal;
 use crate::live_tunnel;
+use crate::live_user_shell;
 
 const PREFIX: &str = "/api/v1/live/";
 /// Seconds an Immich answer is reused by `GET state` (it is polled often).
@@ -538,6 +539,10 @@ fn status_for(key: &str) -> u16 {
         "admin_shell.running" | "admin_shell.no_password" => 409,
         "admin_shell.unavailable" => 404,
         "admin_shell.failed" => 500,
+        "user_shell.running" | "user_shell.no_password" | "user_shell.no_archive" => 409,
+        "user_shell.unavailable" => 404,
+        "user_shell.failed" => 500,
+        "admin_shell.pty" | "user_shell.pty" => 400,
         "tunnel.relay" | "tunnel.relay_unreachable" | "tunnel.not_checked" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
@@ -1331,10 +1336,11 @@ impl Live {
         Ok(Response::json(200, &json!({"url": url})))
     }
 
-    /// `POST admin-shell/start {password}` (ADR 0043): the maintenance
-    /// terminal, an `admin` shell on tty3 with sudo. Off without an ALP-OS
-    /// Password (owner decision); the password again each time, in the
-    /// same counter and back-off as sign-in.
+    /// `POST admin-shell/start {password, pts}` (ADR 0043, ADR 0047): the
+    /// maintenance terminal, an `admin` shell with sudo on the pty `pts` of
+    /// the screen's terminal window. Off without an ALP-OS Password (owner
+    /// decision); the password again each time, in the same counter and
+    /// back-off as sign-in.
     fn admin_shell_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         if self.require_index && (index::lock_state() == "setup" || index::protection() == "none") {
             return Err(Fail::new(
@@ -1342,6 +1348,7 @@ impl Live {
                 "The maintenance terminal needs an ALP-OS Password. Choose one first.",
             ));
         }
+        let pts = pts_field(req)?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
         if !live_admin_shell::available() {
@@ -1358,11 +1365,34 @@ impl Live {
             eprintln!("alpd: admin shell: sudo password not refreshed: {e}");
         }
         let (a, b, c) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
-        live_admin_shell::start(live_admin_shell::Console {
-            signed_in: Box::new(move || a.console_fresh()),
-            in_use: Box::new(move || b.console_in_use()),
-            lock_after: Box::new(move || c.idle_lock()),
-        })?;
+        live_admin_shell::start(
+            live_admin_shell::Console {
+                signed_in: Box::new(move || a.console_fresh()),
+                in_use: Box::new(move || b.console_in_use()),
+                lock_after: Box::new(move || c.idle_lock()),
+            },
+            pts,
+        )?;
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// `POST user-shell/start {password, pts}` (ADR 0047): Settings >
+    /// Advanced > Terminal on the native screen, a shell as the limited
+    /// user on the pty `pts` of the screen's terminal window, only while
+    /// the archive is open (its home is there). The password each time, as
+    /// for the Terminal.
+    fn user_shell_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        if self.require_index && (index::lock_state() == "setup" || index::protection() == "none") {
+            return Err(Fail::new(
+                "user_shell.no_password",
+                "Choose an ALP-OS Password first to use the Terminal.",
+            ));
+        }
+        let pts = pts_field(req)?;
+        let pw = password_field(req)?;
+        self.check_password(&pw)?;
+        let me = Arc::clone(self);
+        live_user_shell::start(pts, move || me.console_fresh())?;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -2402,6 +2432,7 @@ impl Live {
                 // so does the maintenance terminal (ADR 0043).
                 live_terminal::stop();
                 live_admin_shell::stop("screen locked");
+                live_user_shell::stop();
                 // Words shown on the screen are wiped there; the code
                 // they belong to must not be confirmed by someone else.
                 let _ = self.recovery_cancel();
@@ -2409,6 +2440,11 @@ impl Live {
             }),
             "terminal/start" if post && live_terminal::available() => self.terminal_start(req),
             "admin-shell/start" if post => self.admin_shell_start(req),
+            "user-shell/start" if post && live_user_shell::available() => self.user_shell_start(req),
+            "user-shell/stop" if post && live_user_shell::available() => body(req).map(|_| {
+                live_user_shell::stop();
+                Response::json(200, &json!({}))
+            }),
             "admin-shell/stop" if post => body(req).map(|_| {
                 live_admin_shell::stop("stopped from the screen");
                 Response::json(200, &json!({}))
@@ -2776,6 +2812,9 @@ impl Live {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             "admin-shell/start" | "admin-shell/stop" => {
+                return Response::error(405, "request.method", "Not allowed here.");
+            }
+            "user-shell/start" | "user-shell/stop" if live_user_shell::available() => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             "tunnel" if live_tunnel::available() => {
@@ -3301,6 +3340,7 @@ impl Live {
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
+            "user_shell": live_user_shell::state_json(),
             "tunnel": live_tunnel::state_json(remote_access, false, index::is_open(), &remote_relay),
             "index": self.space_json(index::MNT, index::is_open()),
             "archive": self.archive_state(),
@@ -5441,6 +5481,9 @@ fn features() -> Vec<&'static str> {
     if live_admin_shell::available() {
         f.push("admin_shell");
     }
+    if live_user_shell::available() {
+        f.push("user_shell");
+    }
     if live_tunnel::available() {
         f.push("tunnel");
     }
@@ -5475,6 +5518,16 @@ fn signin_falls_back(key: &str) -> bool {
 
 /// Held while `unlock` opens the index (one cryptsetup open at a time).
 static UNLOCKING: Mutex<()> = Mutex::new(());
+
+/// `pts` of a terminal start: the number of the screen's pty (ADR 0047).
+fn pts_field(req: &Request) -> Result<u32, Fail> {
+    crate::live_pty::pts_of(&body(req)?).ok_or_else(|| {
+        Fail::new(
+            "request.json",
+            "\"pts\" must be the number of the terminal window's pty.",
+        )
+    })
+}
 
 fn password_field(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
     let b = body(req)?;
@@ -7896,8 +7949,25 @@ mod tests {
         // No password field, or a wrong one: refused, and wrong ones count.
         let (s, e) = call(&l, "POST", "admin-shell/start", "{}");
         assert_eq!((s, e["error"]["key"].as_str()), (400, Some("request.json")));
+        let (s, e) = call(&l, "POST", "admin-shell/start", r#"{"pts": 3}"#);
+        assert_eq!((s, e["error"]["key"].as_str()), (400, Some("request.json")));
+        // The window's pty is needed (ADR 0047); a missing or odd one is
+        // a bad request, not a password try.
+        for body in [
+            r#"{"password": "nope"}"#,
+            r#"{"password": "nope", "pts": "3"}"#,
+            r#"{"password": "nope", "pts": -1}"#,
+        ] {
+            let (s, e) = call(&l, "POST", "admin-shell/start", body);
+            assert_eq!((s, e["error"]["key"].as_str()), (400, Some("request.json")));
+        }
         for _ in 0..5 {
-            let (s, e) = call(&l, "POST", "admin-shell/start", r#"{"password": "nope"}"#);
+            let (s, e) = call(
+                &l,
+                "POST",
+                "admin-shell/start",
+                r#"{"password": "nope", "pts": 3}"#,
+            );
             assert_eq!(
                 (s, e["error"]["key"].as_str()),
                 (403, Some("password.wrong"))
@@ -7908,7 +7978,7 @@ mod tests {
             &l,
             "POST",
             "admin-shell/start",
-            r#"{"password": "right password"}"#,
+            r#"{"password": "right password", "pts": 3}"#,
         );
         assert_eq!(
             (s, e["error"]["key"].as_str()),
@@ -7933,7 +8003,7 @@ mod tests {
             &l,
             "POST",
             "admin-shell/start",
-            r#"{"password": "right password"}"#,
+            r#"{"password": "right password", "pts": 3}"#,
         );
         // This machine has no unit: the check passed and nothing started.
         assert_eq!(
@@ -7943,6 +8013,29 @@ mod tests {
         assert_eq!(call(&l, "POST", "admin-shell/stop", "{}").0, 200);
         let (_, st) = call(&l, "GET", "state", "");
         assert_eq!(st["admin_shell"]["state"], "off");
+    }
+
+    #[test]
+    fn the_settings_terminal_is_not_on_a_system_without_its_unit() {
+        let l = live("user-shell");
+        // This machine has no alp-user-shell@.service: no feature, no route.
+        let (_, st) = call(&l, "GET", "state", "");
+        assert!(
+            !st["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "user_shell")
+        );
+        assert_eq!(st["user_shell"]["state"], "off");
+        assert_eq!(st["user_shell"]["archive"], false);
+        let (s, _) = call(
+            &l,
+            "POST",
+            "user-shell/start",
+            r#"{"password": "right password", "pts": 3}"#,
+        );
+        assert_eq!(s, 404);
     }
 
     #[test]
