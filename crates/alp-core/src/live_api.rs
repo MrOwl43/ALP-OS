@@ -4934,6 +4934,10 @@ impl Live {
             "Closing the archive safely…",
             40,
             &|| {
+                // The image store's bind of the pool's @immich/store holds the
+                // pool; only this unit's stop undoes it (also for an archive
+                // made in this session, which has no unit to stop it through).
+                stop(immich::IMAGES_UNIT, 20);
                 let unit = stop("alp-live-archive.service", 20);
                 // An archive made in this session is open without its unit.
                 // Not while the unit's own close may still run (timed out).
