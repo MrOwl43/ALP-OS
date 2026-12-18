@@ -11,10 +11,9 @@
 //! says the archive is not open for it.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The user's home: a bind of `@apps/alp-user` (owner 58415, 0700).
@@ -30,18 +29,45 @@ pub const SESSIONS: &str = "alp-user-shell@*.service";
 /// The ids of the user's containers (image/extra/etc/subuid, subgid).
 const SUB_IDS: std::ops::RangeInclusive<u32> = 200_000..=265_535;
 
+/// The lock file of [`gate`] (alpd's runtime folder, root only).
+const GATE_FILE: &str = "/run/alp/userhome.lock";
+
 /// One change at a time (review S4): binding and unbinding the home (the
 /// archive opening and closing) and the start of a Terminal session, which
 /// also starts the user's manager. A session can then never start while
 /// the archive closes (it would start the manager again and keep the home
 /// busy): once the closing is through, the home is gone and the start is
-/// refused.
-static GATE: Mutex<()> = Mutex::new(());
+/// refused. A lock on a file, not in memory: the archive opens and closes
+/// in `alpctl` (its unit, the shutdown) while alpd starts the Terminal.
+pub struct Gate {
+    _file: Option<fs::File>,
+}
 
-/// Held by a Terminal start from its check of the home to the end of its
-/// `systemctl start`.
-pub fn gate() -> MutexGuard<'static, ()> {
-    GATE.lock().unwrap_or_else(PoisonError::into_inner)
+/// Waits for and takes the lock; it ends when the returned value is
+/// dropped. Without alpd's runtime folder (a test) there is no lock.
+pub fn gate() -> Gate {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(GATE_FILE);
+    match file {
+        Ok(f) => match f.lock() {
+            Ok(()) => Gate { _file: Some(f) },
+            Err(e) => {
+                eprintln!("alp-live: the Terminal home's lock: {e}");
+                Gate { _file: None }
+            }
+        },
+        Err(e) => {
+            if Path::new("/run/alp").is_dir() {
+                eprintln!("alp-live: the Terminal home's lock: {e}");
+            }
+            Gate { _file: None }
+        }
+    }
 }
 
 /// The folder in the pool's top level `top`.

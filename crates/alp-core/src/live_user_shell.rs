@@ -86,8 +86,9 @@ pub fn start(pts: u32, signed_in: impl Fn() -> bool + Send + 'static) -> Result<
         ));
     }
     // The archive cannot close between this check and the start (review
-    // S4): the closing waits for the start, then ends the session with
-    // everything else of the user.
+    // S4; a lock shared with alpctl, which closes it): the closing waits
+    // for the start, then ends the session with everything else of the
+    // user.
     let _home = userhome::gate();
     if !userhome::is_open() {
         return Err(Fail::new(
