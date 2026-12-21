@@ -6,7 +6,7 @@
 //! `alp-screen` (`model::install`).
 
 use alp_hw::RaidProfile;
-use alp_hw::inspect::blockdev::{Assessed, Contents, Role, Transport, Verdict, size_text};
+use alp_hw::inspect::blockdev::{Assessed, Contents, Context, Role, Transport, Verdict, size_text};
 use alp_hw::inspect::disk_rules;
 use serde_json::{Value, json};
 
@@ -119,9 +119,9 @@ fn offer_json(o: &disk_rules::Offer) -> Value {
 /// What every setup page may offer for this disk (0.3 disk rules), or
 /// `None` when the scan's greyed reason stands. The system disk of a full
 /// install is not chosen yet here; the screen asks again with it set.
-fn offers(a: &Assessed) -> Option<Value> {
+fn offers(a: &Assessed, ctx: &Context) -> Option<Value> {
     use disk_rules::{Mode, Step, offer};
-    let f = disk_rules::facts(a)?;
+    let f = disk_rules::facts(a, ctx)?;
     Some(json!({
         "full_system": offer_json(&offer(Mode::Full, Step::SystemDisk, f)),
         "full_archive": offer_json(&offer(Mode::Full, Step::ArchiveDisk, f)),
@@ -133,7 +133,7 @@ fn offers(a: &Assessed) -> Option<Value> {
 
 /// Every connected disk, usable or not. A disk that cannot be used carries
 /// the reason's translation key and English text; the screen greys it out.
-pub fn disks(list: &[Assessed]) -> Value {
+pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
     let disks: Vec<Value> = list
         .iter()
         .map(|a| {
@@ -151,7 +151,7 @@ pub fn disks(list: &[Assessed]) -> Value {
                 "removable": d.removable,
             });
             // The 0.3 rules (not used by the 0.2.9x screens yet).
-            if let Some(o) = offers(a) {
+            if let Some(o) = offers(a, ctx) {
                 v["offers"] = o;
             }
             match &a.verdict {
@@ -250,20 +250,20 @@ mod tests {
 
     const GB: u64 = 1_000_000_000;
 
-    fn home() -> Vec<Assessed> {
-        discover(
-            include_str!("../tests/fixtures/lsblk/home.json"),
-            &Context {
-                delete_os: None,
-                boot_disk: Some("sdc"),
-                limits: Limits {
-                    system_and_data_bytes: 64 * GB,
-                    system_bytes: 32 * GB,
-                    data_bytes: MIN_DATA_DISK_BYTES,
-                },
+    fn ctx() -> Context<'static> {
+        Context {
+            delete_os: None,
+            boot_disk: Some("sdc"),
+            limits: Limits {
+                system_and_data_bytes: 64 * GB,
+                system_bytes: 32 * GB,
+                data_bytes: MIN_DATA_DISK_BYTES,
             },
-        )
-        .expect("fixture parses")
+        }
+    }
+
+    fn home() -> Vec<Assessed> {
+        discover(include_str!("../tests/fixtures/lsblk/home.json"), &ctx()).expect("fixture parses")
     }
 
     fn by_name<'a>(v: &'a Value, name: &str) -> &'a Value {
@@ -280,7 +280,7 @@ mod tests {
     /// empty USB (sdd) and empty internal (sde).
     #[test]
     fn offers_follow_the_0_3_disk_rules() {
-        let v = disks(&home());
+        let v = disks(&home(), &ctx());
         let o = |name: &str, page: &str| by_name(&v, name)["offers"][page].clone();
         let acts = |x: &Value| -> Vec<String> {
             x["actions"]
@@ -328,9 +328,28 @@ mod tests {
         assert_eq!(o("sda", "restore")["show"], "hidden");
     }
 
+    /// A Windows disk the installer would refuse anyway (here: too small)
+    /// is never offered for delete; it keeps its greyed reason.
+    #[test]
+    fn no_delete_offer_for_a_windows_disk_the_installer_would_refuse() {
+        let big = Context {
+            limits: Limits {
+                system_and_data_bytes: 1_000_000 * GB,
+                system_bytes: 1_000_000 * GB,
+                data_bytes: 1_000_000 * GB,
+            },
+            ..ctx()
+        };
+        let list = discover(include_str!("../tests/fixtures/lsblk/home.json"), &big).unwrap();
+        let v = disks(&list, &big);
+        let win = by_name(&v, "nvme0n1");
+        assert_eq!(win["reason"]["key"], "holds_windows");
+        assert!(win.get("offers").is_none(), "{win}");
+    }
+
     #[test]
     fn every_disk_is_listed_with_a_reason_when_greyed() {
-        let v = disks(&home());
+        let v = disks(&home(), &ctx());
         assert_eq!(v["disks"].as_array().unwrap().len(), home().len());
         let win = by_name(&v, "nvme0n1");
         assert_eq!(win["usable"], false);

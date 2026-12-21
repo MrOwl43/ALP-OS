@@ -1455,6 +1455,54 @@ mod tests {
         assert_eq!(writes(&m), 0);
     }
 
+    /// 0.3 delete wizard: a plan that deletes Windows on the laptop's own
+    /// disk runs only when the execute-time discovery also carries that
+    /// confirmation; without it the recheck refuses before any write.
+    #[test]
+    fn windows_disk_is_written_only_with_the_same_confirmation() {
+        let ctx = Context {
+            delete_os: Some("nvme0n1"),
+            boot_disk: Some("sdc"),
+            limits: limits(),
+        };
+        let p = plan(
+            &discover(HOME, &ctx).unwrap(),
+            &Choice {
+                path: StartPath::InstallTo {
+                    system_disk: "nvme0n1".into(),
+                },
+                data_disks: vec!["sde".into()],
+                profile: ProfileChoice::Auto,
+                reopen_disks: Vec::new(),
+                archive_later: false,
+            },
+        )
+        .unwrap();
+        let writes = |m: &Mock| programs(m).iter().filter(|p| *p != "lsblk").count();
+
+        // The same plan without the confirmation at execute time.
+        let mut m = mock();
+        let e = run_it(&p, &mut m, &TestDigest(true)).0.unwrap_err();
+        assert_eq!((e.code, e.step), (CODE_CHANGED, 0));
+        assert_eq!(writes(&m), 0);
+
+        // A confirmation for another disk does not count either.
+        let mut m = mock();
+        let mut c = cfg();
+        c.delete_os = Some("sdb".into());
+        let e = execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {}).unwrap_err();
+        assert_eq!((e.code, e.step), (CODE_CHANGED, 0));
+        assert_eq!(writes(&m), 0);
+
+        // With it, the install goes through.
+        let mut m = mock();
+        m.layout.push(("nvme0n1".into(), SYSTEM.to_vec()));
+        let mut c = cfg();
+        c.delete_os = Some("nvme0n1".into());
+        execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {}).unwrap();
+        assert!(device_args(&m).iter().any(|a| a.contains("nvme0n1")));
+    }
+
     #[test]
     fn a_failing_step_stops_everything_after_it() {
         let p = install("sda", &["sde", "sdd"]);

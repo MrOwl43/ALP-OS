@@ -159,10 +159,13 @@ fn main() -> ExitCode {
     let boot = boot_disk();
     // The disk with Windows or macOS that the person confirmed in the
     // delete wizard (0.3): read before the discovery, which uses it.
+    // The loop below checks that it stood once, as an option of its own;
+    // the disk lists (`list`, `disks`) ignore it.
     let delete_os: Option<String> = args
         .windows(2)
         .find(|w| w[0] == "--delete-os")
-        .map(|w| w[1].clone());
+        .map(|w| w[1].clone())
+        .filter(|_| !matches!(args.first().map(String::as_str), Some("list" | "disks")));
     let ctx = Context {
         boot_disk: boot.as_deref(),
         limits,
@@ -194,13 +197,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if cmd == "disks" {
-        println!("{}", alp_installer::view::disks(&disks));
+        println!("{}", alp_installer::view::disks(&disks, &ctx));
         return ExitCode::SUCCESS;
     }
     let mut system = None;
     let mut keep = false;
     let mut first = false;
     let mut all_space = false;
+    let mut delete_os_seen = false;
     let mut data = Vec::new();
     let mut reopen = Vec::new();
     let mut confirm = Vec::new();
@@ -228,7 +232,12 @@ fn main() -> ExitCode {
             "--reopen" => reopen.push(value.clone()),
             // Read before the discovery (above); checked against the
             // choice below.
-            "--delete-os" => {}
+            "--delete-os" => {
+                if delete_os_seen || delete_os.as_ref() != Some(value) {
+                    return fail("ALP-INST-402", "--delete-os may be given only once");
+                }
+                delete_os_seen = true;
+            }
             "--confirm-token" => token = value.clone(),
             "--confirm-erase" => {
                 confirm = value
@@ -239,6 +248,9 @@ fn main() -> ExitCode {
             }
             _ => return fail("ALP-INST-402", &format!("unknown option {flag}")),
         }
+    }
+    if delete_os.is_some() && !delete_os_seen {
+        return fail("ALP-INST-402", "--delete-os needs a disk name");
     }
     let path = match (cmd.as_str(), system, keep, first) {
         ("install" | "plan", Some(s), false, false) => StartPath::InstallTo { system_disk: s },

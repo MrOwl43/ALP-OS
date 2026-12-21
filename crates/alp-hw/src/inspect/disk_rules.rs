@@ -187,8 +187,10 @@ pub enum Group {
 ///
 /// `Found::Empty` comes only from the scan's own "nothing on it"
 /// (`Contents::Empty`: no partition table entries and no file system).
-pub fn facts(a: &super::blockdev::Assessed) -> Option<Facts> {
-    use super::blockdev::{Contents, Reason, System, Verdict, find_system, reopenable};
+pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> Option<Facts> {
+    use super::blockdev::{
+        Contents, Reason, System, Verdict, find_system, reopenable, usable_if_os_deleted,
+    };
     let d = &a.disk;
     let place = if d.is_internal() {
         Place::Internal
@@ -208,7 +210,11 @@ pub fn facts(a: &super::blockdev::Assessed) -> Option<Facts> {
                 chosen_for_system: false,
             });
         }
-        Verdict::NotUsable(Reason::HoldsSystem(s)) => Found::Os(desktop(Some(*s))?),
+        // Offered for delete only when the installer would then take it.
+        Verdict::NotUsable(Reason::HoldsSystem(s)) if usable_if_os_deleted(d, ctx) => {
+            Found::Os(desktop(Some(*s))?)
+        }
+        Verdict::NotUsable(Reason::HoldsSystem(_)) => return None,
         Verdict::NotUsable(Reason::AlpArchive) => Found::OldArchive,
         Verdict::NotUsable(Reason::Encrypted) if reopenable(d) => Found::OldArchive,
         Verdict::NotUsable(Reason::Encrypted) => Found::Encrypted,

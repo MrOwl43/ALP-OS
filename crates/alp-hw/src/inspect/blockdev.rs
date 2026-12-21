@@ -918,6 +918,20 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     }
 }
 
+/// 0.3: would this disk, refused now for Windows or macOS on the
+/// computer's own disk, be usable once the person confirms deleting that
+/// system in the wizard? False when another reason (too small, disk group,
+/// encrypted, ...) would still refuse it, so the screen never offers a
+/// delete the installer would then reject. Such a disk is always internal,
+/// so whether the start stick was found does not matter here.
+pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
+    let ctx = Context {
+        delete_os: Some(d.name.as_str()),
+        ..*ctx
+    };
+    matches!(verdict(d, &ctx, true), Verdict::Usable { .. })
+}
+
 /// A verdict for every disk (plan (a)), in the order given.
 pub fn assess(disks: Vec<Disk>, ctx: &Context) -> Vec<Assessed> {
     let stick_found = ctx
