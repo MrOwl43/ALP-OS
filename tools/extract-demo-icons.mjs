@@ -7,7 +7,8 @@
 // reachable from them.
 //
 // Output:
-//   ui/<id>.svg          line icons, 24x24, stroke="currentColor"
+//   ui/<id>.svg          line icons, 24x24, stroke="currentColor"; the ones in
+//                        tools/icon-overrides/ replace the demo's
 //   pack/light/<id>.svg  glyph icons, 128x128, light-mode colours
 //   pack/dark/<id>.svg   the same in dark-mode colours
 // The glyph colour (--g) is currentColor in both, so it follows the text.
@@ -62,6 +63,15 @@ for (const id of uiIds) {
     'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + ui[id] + '</svg>');
 }
 
+// Line icons drawn for ALP-OS replace the demo's of the same id
+// (tools/icon-overrides/README.md: the demo's were Lucide's drawings).
+const overrides = path.join(path.dirname(new URL(import.meta.url).pathname), 'icon-overrides');
+for (const f of fs.readdirSync(overrides).filter(f => f.endsWith('.svg'))) {
+  const id = f.slice(0, -4);
+  if (!uiIds.includes(id)) throw new Error('override for an unknown icon: ' + id);
+  write(path.join(outDir, 'ui'), id, fs.readFileSync(path.join(overrides, f), 'utf8').trim());
+}
+
 // Glyph pack: colours are CSS variables in the demo; resolve them per mode.
 const pack = run(packFile).ALPIcons;
 const palette = src => Object.fromEntries(src.split(';').map(kv => kv.split(':')).map(([k, v]) => [k.replace(/^--/, ''), v]));
@@ -73,6 +83,14 @@ for (const [mode, pal] of [['light', LIGHT], ['dark', DARK]]) {
     let svg = pack.svg(id, id, 0)
       .replace('<svg class="alpi"', '<svg xmlns="http://www.w3.org/2000/svg"')
       .replace(/style="fill:var\(--([a-z0-9]+)\)"/g, (_, v) => v === 'g' ? 'fill="currentColor"' : `fill="${pal[v] ?? '#888888'}"`);
+    // The demo names its stripe patterns at random; a fixed name keeps the
+    // files the same on every run.
+    let k = 0;
+    const names = new Map();
+    for (const [, old] of svg.matchAll(/<pattern id="([^"]+)"/g)) {
+      if (!names.has(old)) names.set(old, `${id}_stripe${k++}`);
+    }
+    for (const [old, now] of names) svg = svg.split(`"${old}"`).join(`"${now}"`).split(`#${old})`).join(`#${now})`);
     if (svg.includes('var(--')) throw new Error(id + ': unresolved colour');
     write(path.join(outDir, 'pack', mode), id, svg);
   }
