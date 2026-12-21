@@ -119,7 +119,7 @@ impl DiskPage {
             ),
             _ => (
                 "Step 2: ALP-Archive",
-                "Where your ALP-Archive will be created?",
+                "Where will your ALP-Archive be created?",
                 "Where should your photos be kept?",
             ),
         }
