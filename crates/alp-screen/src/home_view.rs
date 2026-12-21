@@ -218,7 +218,7 @@ pub fn gallery_state(w: &Value) -> GalleryState {
 }
 
 /// The archive's disk (or one of a two-disk copy's) is not connected.
-fn disk_gone(w: &Value) -> bool {
+pub(crate) fn disk_gone(w: &Value) -> bool {
     let ar = &w["archive"];
     ar["missing_disks"]
         .as_array()
@@ -226,7 +226,7 @@ fn disk_gone(w: &Value) -> bool {
         || ar["state"].as_str() == Some("missing")
 }
 
-fn banner(w: &Value, g: GalleryState) -> Banner {
+pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
     let sub = if g == GalleryState::NoDisk {
         Some(Line::key("home3.sub.later"))
     } else if disk_gone(w) {
@@ -361,7 +361,7 @@ pub fn last_backup_line(then: u64, now: u64) -> Line {
 
 /// The newest backup time: `phone.last_upload`, else the newest
 /// `phone.devices[].last_seen`.
-fn last_backup(w: &Value) -> Option<u64> {
+pub(crate) fn last_backup(w: &Value) -> Option<u64> {
     let ph = &w["phone"];
     ph["last_upload"]
         .as_str()

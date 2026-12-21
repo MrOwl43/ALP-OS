@@ -4,6 +4,7 @@
 //! draws what these give and sends the user's actions back to alpd.
 
 pub mod about;
+pub mod about_view;
 pub mod api;
 pub mod backup_status;
 pub mod bootpage;
@@ -18,6 +19,7 @@ pub mod home_status;
 pub mod home_view;
 pub mod i18n;
 pub mod icons;
+pub mod lock_view;
 pub mod lockminimal;
 pub mod meter;
 pub mod model;
