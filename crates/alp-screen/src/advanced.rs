@@ -25,6 +25,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use alp_screen::restartplan;
 use alp_screen::set::{self, Account, ArchiveDisk};
 use alp_screen::termwindow::{self, Kind as TermKind};
 use alp_screen::webview::{Ended, Kind};
@@ -51,6 +52,59 @@ struct ResetRun {
     end: gtk4::Box,
     fin: Cell<bool>,
     last: RefCell<String>,
+}
+
+/// Settings > Advanced > Scheduled restart (ADR 0051): plain rows; a new
+/// design comes later.
+struct Reboot {
+    every: adw::ComboRow,
+    weekday: adw::ComboRow,
+    day: adw::SpinRow,
+    date: adw::EntryRow,
+    hour: adw::SpinRow,
+    minute: adw::SpinRow,
+    save: gtk4::Button,
+    /// alpd's last answer: the rows are filled again only when it changes,
+    /// so a change being made is not undone by the next state read.
+    seen: RefCell<String>,
+}
+
+impl Reboot {
+    fn plan(&self) -> restartplan::Plan {
+        restartplan::Plan {
+            kind: self.every.selected() as usize,
+            hour: self.hour.value() as u32,
+            minute: self.minute.value() as u32,
+            weekday: self.weekday.selected() as usize,
+            day: self.day.value() as u32,
+            date: self.date.text().to_string(),
+        }
+    }
+
+    fn show_rows(&self) {
+        let (wd, day, date, time) = self.plan().rows();
+        self.weekday.set_visible(wd);
+        self.day.set_visible(day);
+        self.date.set_visible(date);
+        self.hour.set_visible(time);
+        self.minute.set_visible(time);
+    }
+
+    fn fill(&self, w: &Value) {
+        let key = w["prefs"]["reboot_schedule"].to_string();
+        if *self.seen.borrow() == key {
+            return;
+        }
+        *self.seen.borrow_mut() = key;
+        let p = restartplan::Plan::from_state(w);
+        self.every.set_selected(p.kind as u32);
+        self.weekday.set_selected(p.weekday as u32);
+        self.day.set_value(f64::from(p.day));
+        self.date.set_text(&p.date);
+        self.hour.set_value(f64::from(p.hour));
+        self.minute.set_value(f64::from(p.minute));
+        self.show_rows();
+    }
 }
 
 /// An open terminal: its window and when it started.
@@ -86,6 +140,7 @@ pub struct AdvancedUi {
     /// The terminal windows over the screen (ADR 0047).
     admin_win: Rc<TermWin>,
     user_win: Rc<TermWin>,
+    reboot: Rc<Reboot>,
 }
 
 fn esc(s: &str) -> String {
@@ -189,6 +244,108 @@ impl AdvancedUi {
         phones_group.add(&immich_app);
         page.add(&phones_group);
 
+        // Scheduled restart (owner 2026-12-21, ADR 0051).
+        let reboot = {
+            let t = |k: &str| ctx.t(k);
+            let g = adw::PreferencesGroup::builder()
+                .title(t("set.reboot"))
+                .description(t("set.reboot.d"))
+                .build();
+            let help = style::Help::new(&t("set.reboot.help"), &t("set.reboot.help"));
+            help.button.set_label("i");
+            g.set_header_suffix(Some(&help.button));
+            let list = |keys: &[&str]| {
+                let l = gtk4::StringList::new(&[]);
+                for k in keys {
+                    l.append(&t(k));
+                }
+                l
+            };
+            let every = adw::ComboRow::builder()
+                .title(t("set.reboot.every"))
+                .model(&list(&restartplan::KINDS.map(|k| match k {
+                    "day" => "set.reboot.every.day",
+                    "week" => "set.reboot.every.week",
+                    "month" => "set.reboot.every.month",
+                    "once" => "set.reboot.every.once",
+                    _ => "set.reboot.every.off",
+                })))
+                .build();
+            every.add_prefix(&style::chip("view-refresh-symbolic", Tone::Teal, 20));
+            let weekday = adw::ComboRow::builder()
+                .title(t("set.reboot.weekday"))
+                .model(&list(&restartplan::WEEKDAYS.map(|d| match d {
+                    "mon" => "set.reboot.wd.mon",
+                    "tue" => "set.reboot.wd.tue",
+                    "wed" => "set.reboot.wd.wed",
+                    "thu" => "set.reboot.wd.thu",
+                    "fri" => "set.reboot.wd.fri",
+                    "sat" => "set.reboot.wd.sat",
+                    _ => "set.reboot.wd.sun",
+                })))
+                .build();
+            let spin = |title: &str, lo: f64, hi: f64| {
+                adw::SpinRow::builder()
+                    .title(title)
+                    .adjustment(&gtk4::Adjustment::new(lo, lo, hi, 1.0, 5.0, 0.0))
+                    .numeric(true)
+                    .wrap(true)
+                    .build()
+            };
+            let day = spin(&t("set.reboot.day"), 1.0, 28.0);
+            let date = adw::EntryRow::builder().title(t("set.reboot.date")).build();
+            let hour = spin(&t("set.reboot.hour"), 0.0, 23.0);
+            let minute = spin(&t("set.reboot.minute"), 0.0, 59.0);
+            let save = style::button("document-save-symbolic", &t("set.reboot.save"), &[]);
+            save.set_halign(gtk4::Align::End);
+            save.set_margin_top(8);
+            for r in [&every, &weekday] {
+                g.add(r);
+            }
+            g.add(&day);
+            g.add(&date);
+            g.add(&hour);
+            g.add(&minute);
+            g.add(&save);
+            page.add(&g);
+            Rc::new(Reboot {
+                every,
+                weekday,
+                day,
+                date,
+                hour,
+                minute,
+                save,
+                seen: RefCell::new(String::new()),
+            })
+        };
+        reboot.show_rows();
+        {
+            let r = reboot.clone();
+            reboot.every.connect_selected_notify(move |_| r.show_rows());
+        }
+        {
+            let (r, c) = (reboot.clone(), ctx.clone());
+            reboot.save.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                let (b, c2) = (b.clone(), c.clone());
+                c.post(
+                    "live/prefs",
+                    json!({"reboot_schedule": r.plan().body()}),
+                    move |res| {
+                        b.set_sensitive(true);
+                        match res {
+                            Ok(_) => {
+                                c2.note.say("ok", &c2.t("set.reboot.saved"));
+                                c2.refresh();
+                            }
+                            Err(e) => c2.fail(&e),
+                        }
+                    },
+                );
+            });
+        }
+
         // Drivers (ADR 0042): known Wi-Fi chips whose driver files the
         // computer downloads itself. Rows come from the state.
         let drivers = adw::PreferencesGroup::builder()
@@ -235,6 +392,7 @@ impl AdvancedUi {
             term_answer: RefCell::new("none".into()),
             admin_win: TermWin::new(ctx, TermKind::Admin),
             user_win: TermWin::new(ctx, TermKind::User),
+            reboot,
         });
         // The maintenance terminal opened: the orange message stays until
         // the signed-in owner closes it (ADR 0035, ADR 0043).
@@ -360,6 +518,7 @@ impl AdvancedUi {
             self.set_immich_app(!alp_screen::set::Phones::from_state(w).strict);
         }
         self.draw_drivers(w);
+        self.reboot.fill(w);
         self.disks.update(w);
         self.files.update(w);
         let run = self.reset.borrow().clone();
