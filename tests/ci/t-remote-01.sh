@@ -13,7 +13,9 @@
 # approved while it runs gets in after the reload; a removed phone's open
 # tunnel closes within 10 s; an empty list lets nobody in; the status file;
 # the sign-in tag (ADR 0033 §17): a listed certificate's requests carry
-# " #alp-<serial>", a sent tag is dropped, port 80 never carries one.
+# " #alp-<serial>", a sent tag is dropped, port 80 never carries one;
+# a 50 MB upload through the relay arrives whole, an abandoned one ends at
+# the photo service, and the resend goes through.
 #
 # Needs: nginx, openssl, curl, python3, iroh-relay (IROH_RELAY, default on
 # PATH) and the tunnel workspace's binaries (TUNNEL_BIN, default
@@ -80,6 +82,7 @@ ok "nginx runs the image's configuration (tunnel door on 18414)"
 
 # --- the photo service's stand-in (Immich's port, as nginx expects).
 cat >standin.py <<'PY'
+import hashlib
 import http.server
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -95,6 +98,38 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        # An upload as the phone app makes it (POST /api/assets with a body
+        # of known length): read it all, answer with its length and SHA-256.
+        # A body that ends early (the phone gave up) is logged to aborted.log.
+        if self.path != "/api/assets":
+            self.send_error(404)
+            return
+        left = int(self.headers.get("Content-Length", "0"))
+        total, h = 0, hashlib.sha256()
+        try:
+            while left > 0:
+                b = self.rfile.read(min(left, 1 << 20))
+                if not b:
+                    break
+                left -= len(b)
+                total += len(b)
+                h.update(b)
+        except OSError:
+            pass
+        if left > 0:
+            with open("aborted.log", "a") as f:
+                f.write("%d\n" % total)
+            return
+        body = ('{"bytes":%d,"sha256":"%s"}' % (total, h.hexdigest())).encode()
+        self.send_response(201)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    protocol_version = "HTTP/1.1"
+
 
 http.server.ThreadingHTTPServer(("127.0.0.1", 2283), H).serve_forever()
 PY
@@ -161,6 +196,40 @@ out=$(curl -s -m 15 -H 'Host: alparchive.local' -H 'deviceModel: x #alp-1A2B3C4D
 phone phone-b.key 18502
 wait_for 15 grep -q 'closed by the home' phone-b.key.err && grep -q 'not approved' phone-b.key.err &&
     ok "an unknown phone is refused by alp-tunnel" || bad "phone B not refused: $(cat phone-b.key.err)"
+
+# Large uploads away from home (field report 0.2.93: photos and videos failed
+# remotely). A 50 MB body goes through the relay only, the tunnel and the
+# tunnel door to the photo service, as the app's upload does (Content-Length,
+# client certificate), while small requests keep working at the same time.
+head -c 52428800 /dev/urandom >big.bin
+want=$(sha256sum big.bin | cut -d' ' -f1)
+upload() { # <local port> <file> [curl options...]: POST /api/assets through that phone
+    local p=$1 f=$2; shift 2
+    curl -s -m 120 --resolve "alparchive.local:$p:127.0.0.1" --cacert tls/ca.crt \
+        --cert tls/phone.crt --key tls/phone.key -H 'Content-Type: application/octet-stream' \
+        --data-binary "@$f" "$@" "https://alparchive.local:$p/api/assets"
+}
+t0=$SECONDS
+upload 18501 big.bin >big.out &
+up_pid=$!
+small_ok=0
+for _ in 1 2 3 4 5; do
+    [[ $(get 18501 --cert tls/phone.crt --key tls/phone.key) == '{"res":"pong"}' ]] && small_ok=$((small_ok + 1))
+done
+wait "$up_pid" || true
+[[ $(cat big.out) == "{\"bytes\":52428800,\"sha256\":\"$want\"}" ]] &&
+    ok "a 50 MB upload arrives whole through the relay in $((SECONDS - t0)) s" || bad "50 MB upload: $(head -c 200 big.out)"
+(( small_ok == 5 )) && ok "small requests keep working during the upload" || bad "small requests during the upload: $small_ok of 5"
+
+# An upload the app gave up on (its 60 s timeout, then a resend): the home
+# must see the abandoned body end, and the resend must go through.
+rm -f aborted.log
+upload 18501 big.bin --limit-rate 2M -m 3 >/dev/null || true
+wait_for 10 test -s aborted.log && ok "an abandoned upload ends at the photo service within 10 s" ||
+    bad "the abandoned upload is still open after 10 s"
+[[ $(upload 18501 big.bin) == "{\"bytes\":52428800,\"sha256\":\"$want\"}" ]] &&
+    ok "the resend after an abandoned upload arrives whole" || bad "resend after an abandoned upload failed"
+rm -f big.bin
 
 # Approved while running: the reload lets it in (review should-fix 2).
 printf '# approved\n%s\n%s\n' "$pa" "$pb" >tun/allow

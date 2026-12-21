@@ -120,6 +120,27 @@ impl<K: Eq + Hash + Clone, C> Registry<K, C> {
     }
 }
 
+/// One line for the journal about a stream that ended: bytes from the phone
+/// (`up`) and to it (`down`), how each direction ended, and the path.
+/// Words and counts only.
+pub fn stream_summary(
+    up: &std::io::Result<u64>,
+    down: &std::io::Result<u64>,
+    path: &str,
+) -> String {
+    fn side(r: &std::io::Result<u64>) -> String {
+        match r {
+            Ok(n) => format!("{n} bytes, finished"),
+            Err(e) => format!("stopped ({:?})", e.kind()),
+        }
+    }
+    format!(
+        "from phone {}; to phone {}; path {path}",
+        side(up),
+        side(down)
+    )
+}
+
 /// What alpd reads from `status.json`: counts only, never ids or addresses.
 pub fn status_json(state: &str, relay_connected: bool, phones: usize) -> String {
     format!(
@@ -187,6 +208,16 @@ mod tests {
         assert_eq!(r.phones(), 1);
         r.forget(&"aaaa".into(), n);
         assert_eq!(r.phones(), 0);
+    }
+
+    #[test]
+    fn a_stream_line_has_counts_and_words_only() {
+        let up: std::io::Result<u64> = Ok(1234);
+        let down: std::io::Result<u64> = Err(std::io::ErrorKind::ConnectionReset.into());
+        assert_eq!(
+            stream_summary(&up, &down, "relay"),
+            "from phone 1234 bytes, finished; to phone stopped (ConnectionReset); path relay"
+        );
     }
 
     #[test]

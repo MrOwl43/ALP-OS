@@ -21,7 +21,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use alp_tunnel::{Refusal, Registry, parse_allow, status_json};
+use alp_tunnel::{Refusal, Registry, parse_allow, status_json, stream_summary};
 use iroh::dns::DnsResolver;
 use iroh::endpoint::{Builder, Connection, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey, Watcher};
@@ -36,6 +36,8 @@ const TARGET: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST,
 /// The one UDP port nftables opens to the home network (ADR 0033 §9).
 const PORT: u16 = 8415;
 const STATUS_EVERY: Duration = Duration::from_secs(5);
+/// A stream open this long is worth a line in the journal when it ends.
+const SLOW_STREAM_SECS: u64 = 30;
 
 type Reg = Arc<Mutex<Registry<EndpointId, Connection>>>;
 
@@ -45,6 +47,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn short(id: &EndpointId) -> String {
     id.to_string().chars().take(10).collect()
+}
+
+/// How the connection carries data now: "direct", "relay" or "unknown".
+fn path_word(conn: &Connection) -> &'static str {
+    let paths = conn.paths();
+    match paths.iter().find(|p| p.is_selected()).map(|p| p.is_relay()) {
+        Some(false) => "direct",
+        Some(true) => "relay",
+        None => "unknown",
+    }
 }
 
 fn fail(msg: &str) -> ! {
@@ -254,6 +266,7 @@ async fn main() {
             };
             eprintln!("alp-tunnel: phone {} connected", short(&who));
             while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                let conn = conn.clone();
                 tokio::spawn(async move {
                     let Ok(Ok(tcp)) =
                         tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(target))
@@ -280,7 +293,21 @@ async fn main() {
                         let _ = send.finish();
                         n
                     };
-                    let _ = tokio::join!(up, down);
+                    let started = tokio::time::Instant::now();
+                    let (up, down) = tokio::join!(up, down);
+                    // Field report 0.2.93: remote uploads stalled for minutes
+                    // and nothing on the home side said why. A stream that
+                    // lived long or ended with an error is logged with its
+                    // byte counts, how it ended and the path (direct or
+                    // relay). Counts and words only: no address, no id.
+                    let secs = started.elapsed().as_secs();
+                    if secs >= SLOW_STREAM_SECS || up.is_err() || down.is_err() {
+                        eprintln!(
+                            "alp-tunnel: stream of {} ended after {secs} s: {}",
+                            short(&who),
+                            stream_summary(&up, &down, path_word(&conn)),
+                        );
+                    }
                 });
             }
             lock(&reg).forget(&who, n);

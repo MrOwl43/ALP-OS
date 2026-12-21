@@ -337,3 +337,26 @@ run the real firewall rules or the unit (static check only in CI).
   reads "off" while the switch is on (`locked`, `no_relay`, `relay_unreachable`,
   `starting`), so after a restart the screen shows the switch, the address and an
   honest text before the archive is unlocked.
+
+## Update 2026-12-21 (0.2.93 test): remote uploads stalled; what the logs show
+
+- Phone log (local time = UTC+2): every upload through the tunnel hit OkHttp's
+  60 s timeout with no response (`SocketTimeoutException: timeout`, a
+  5 MB photo as well as a video), the resend did the same, then
+  `unexpected end of stream`. Home log: no 413, 408, 502 or 503; three
+  `POST /api/assets 400` from 127.0.0.1 at 16:36:39 UTC, after 153, 243 and
+  310 s, all ending in the same second. nginx logs 400 when the client side
+  closes before the body is complete, so those streams were still open and
+  unfinished minutes after the phone had given up (60 s), while the
+  websocket on the same tunnel stayed up. The size and timeout settings of
+  the door are not the cause; the upload stream stopped moving while the
+  tunnel connection lived.
+- T-REMOTE-01 now sends 50 MB through the relay and the real tunnel door
+  (answer checked by SHA-256), keeps small requests going meanwhile, drops an
+  upload half way and checks that the abandoned stream ends at the photo
+  service and that the resend arrives whole. It passes (so the home side
+  handles large bodies; the stall needs a real network path to reproduce).
+- alp-tunnel now logs, for a stream that lived 30 s or more or ended with an
+  error, its byte counts each way, how each direction ended and the path
+  (direct or relay). The next report from a failing phone shows where the
+  bytes stopped. Counts and words only.
