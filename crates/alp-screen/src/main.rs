@@ -13,6 +13,7 @@ mod chain;
 mod delete_page;
 mod dialogs;
 mod disk;
+mod disk_page;
 mod disks;
 mod display;
 mod files;
@@ -607,9 +608,24 @@ fn build(app: &adw::Application) {
             move |_| st.set_visible_child_name(alp_screen::bootpage::WAIT)
         });
     stack.add_named(&delete_preview.root, Some("delete-wizard"));
+    // The 0.3 disk cards with a sample list (same purpose; a pick only
+    // returns to the waiting page).
+    let disk_preview = disk_page::DiskPage::new(texts.clone(), {
+        let st = stack.clone();
+        Rc::new(move |_: &str, _: &serde_json::Value| {
+            st.set_visible_child_name(alp_screen::bootpage::WAIT)
+        })
+    });
+    disk_preview.show(
+        &alp_screen::disk_cards::sample(),
+        alp_screen::disk_cards::Page::FullArchive,
+    );
+    stack.add_named(&disk_preview.root, Some("disk-cards"));
     // Start on the neutral page, not the sign-in page: the first answer from
     // alpd decides (first setup, sign-in or home). `bootpage::first(None)`.
     stack.set_visible_child_name(alp_screen::bootpage::WAIT);
+    if let Ok(p) = std::env::var("ALP_SCREEN_SHOT_PAGE") {
+        stack.set_visible_child_name(&p);
     {
         let st = stack.clone();
         settings_btn.connect_clicked(move |_| st.set_visible_child_name("settings"));

@@ -188,6 +188,13 @@ fn chips(d: &Disk, page: Page) -> Vec<Chip> {
     if o["group"] == "old_archives" || d.reopenable {
         return vec![Chip::OldArchive];
     }
+    match o["why"].as_str() {
+        Some("holds_windows") => return vec![Chip::HasWindows],
+        Some("holds_macos") => return vec![Chip::HasMacOs],
+        // The stick and the disk chosen for ALP-OS: their reason only.
+        Some("start_stick" | "chosen_for_system") => return Vec::new(),
+        _ => {}
+    }
     match (caution, loss) {
         (Some("windows"), _) | (_, Some("windows")) => vec![Chip::HasWindows],
         (Some("macos"), _) | (_, Some("macos")) => vec![Chip::HasMacOs],
@@ -262,49 +269,54 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
     out
 }
 
+/// A sample (alp-installer's home fixture: Windows SSD inside, empty and
+/// full hard disks, the start stick, an old archive), for the tests and
+/// the preview page.
+pub fn sample() -> Vec<Disk> {
+    let wiz = serde_json::json!(["popup", "stop", "last_chance"]);
+    let live = serde_json::json!(["live_stick_only", "popup", "stop", "last_chance"]);
+    crate::model::install::disks(&serde_json::json!({"disks": [
+        {"name": "nvme0n1", "model": "Internal disk", "kind": "ssd", "size": "512 GB",
+         "usable": false, "contents": [], "offers": {
+            "full_system": {"show": "pick", "group": "disks", "caution": "windows",
+                "actions": [{"do": "delete", "loss": "windows", "confirm": wiz}]},
+            "full_archive": {"show": "locked", "why": "holds_windows"},
+            "live_archive": {"show": "pick", "group": "disks", "caution": "windows",
+                "actions": [{"do": "delete", "loss": "windows", "confirm": live}]},
+            "portable": {"show": "pick", "group": "disks", "caution": "windows",
+                "actions": [{"do": "folder"}]},
+            "restore": {"show": "hidden"}}},
+        {"name": "sda", "model": "Toshiba Canvio", "kind": "hdd", "size": "1 TB",
+         "usable": true, "contents": [], "offers": {
+            "full_system": {"show": "pick", "group": "disks", "actions": [{"do": "use"}]},
+            "full_archive": {"show": "pick", "group": "disks", "actions": [{"do": "use"}]},
+            "restore": {"show": "hidden"}}},
+        {"name": "sdb", "model": "WD Elements", "kind": "hdd", "size": "4 TB",
+         "usable": true, "contents": ["ntfs \"Photos\" (4000 GB)"], "offers": {
+            "full_archive": {"show": "pick", "group": "disks",
+                "actions": [{"do": "delete", "loss": "files", "confirm": wiz}]},
+            "portable": {"show": "pick", "group": "disks", "actions": [{"do": "folder"}]}}},
+        {"name": "sdc", "model": "SanDisk", "kind": "usb", "size": "32 GB",
+         "usable": false, "contents": [], "offers": {
+            "full_system": {"show": "locked", "why": "start_stick"},
+            "full_archive": {"show": "locked", "why": "start_stick"}}},
+        {"name": "sdd", "model": "Seagate Backup", "kind": "hdd", "size": "2 TB",
+         "usable": false, "reopenable": true, "contents": [], "offers": {
+            "full_archive": {"show": "pick", "group": "old_archives",
+                "actions": [{"do": "restore"}, {"do": "destroy", "confirm": wiz}]},
+            "restore": {"show": "pick", "group": "old_archives",
+                "actions": [{"do": "restore"}]}}}
+    ]}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::install;
     use serde_json::json;
 
-    /// The home fixture's offers as alp-installer gives them (view.rs test
-    /// `offers_follow_the_0_3_disk_rules`).
     fn home() -> Vec<Disk> {
-        let wiz = json!(["popup", "stop", "last_chance"]);
-        let live = json!(["live_stick_only", "popup", "stop", "last_chance"]);
-        install::disks(&json!({"disks": [
-            {"name": "nvme0n1", "model": "Internal disk", "kind": "ssd", "size": "512 GB",
-             "usable": false, "contents": [], "offers": {
-                "full_system": {"show": "pick", "group": "disks", "caution": "windows",
-                    "actions": [{"do": "delete", "loss": "windows", "confirm": wiz}]},
-                "full_archive": {"show": "locked", "why": "holds_windows"},
-                "live_archive": {"show": "pick", "group": "disks", "caution": "windows",
-                    "actions": [{"do": "delete", "loss": "windows", "confirm": live}]},
-                "portable": {"show": "pick", "group": "disks", "caution": "windows",
-                    "actions": [{"do": "folder"}]},
-                "restore": {"show": "hidden"}}},
-            {"name": "sda", "model": "Toshiba Canvio", "kind": "hdd", "size": "1 TB",
-             "usable": true, "contents": [], "offers": {
-                "full_system": {"show": "pick", "group": "disks", "actions": [{"do": "use"}]},
-                "full_archive": {"show": "pick", "group": "disks", "actions": [{"do": "use"}]},
-                "restore": {"show": "hidden"}}},
-            {"name": "sdb", "model": "WD Elements", "kind": "hdd", "size": "4 TB",
-             "usable": true, "contents": ["ntfs \"Photos\" (4000 GB)"], "offers": {
-                "full_archive": {"show": "pick", "group": "disks",
-                    "actions": [{"do": "delete", "loss": "files", "confirm": wiz}]},
-                "portable": {"show": "pick", "group": "disks", "actions": [{"do": "folder"}]}}},
-            {"name": "sdc", "model": "SanDisk", "kind": "usb", "size": "32 GB",
-             "usable": false, "contents": [], "offers": {
-                "full_system": {"show": "locked", "why": "start_stick"},
-                "full_archive": {"show": "locked", "why": "start_stick"}}},
-            {"name": "sdd", "model": "Seagate Backup", "kind": "hdd", "size": "2 TB",
-             "usable": false, "reopenable": true, "contents": [], "offers": {
-                "full_archive": {"show": "pick", "group": "old_archives",
-                    "actions": [{"do": "restore"}, {"do": "destroy", "confirm": wiz}]},
-                "restore": {"show": "pick", "group": "old_archives",
-                    "actions": [{"do": "restore"}]}}}
-        ]}))
+        sample()
     }
 
     fn labels(c: &Card) -> Vec<&str> {

@@ -165,7 +165,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .hazard-frame {
   padding: 12px;
   border-radius: 22px;
-  background-image: repeating-linear-gradient(135deg, #d4202c 0px, #d4202c 14px, #a6a6a6 14px, #a6a6a6 28px);
+  background-image: repeating-linear-gradient(135deg, #d4202c 0px, #d4202c 14px, #ffffff 14px, #ffffff 28px);
 }
 .hazard-inner {
   padding: 36px 48px;
@@ -186,6 +186,26 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 /* The first popup and the Live notice: a dialog with a yellow top edge */
 .wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #26262b; }
 .wiz-popup-inner { padding: 26px 36px; }
+.disk-page label { color: #ffffff; }
+.disk-page .dim-label { color: rgba(255,255,255,0.75); }
+.disk-step { color: #99c1f1; font-weight: 700; }
+.disk-section { margin-top: 12px; }
+.disk-card { padding: 14px 18px; border-radius: 14px; background-color: #2a2a30; border-left: 6px solid #2a2a30; }
+.disk-card-rec { border-left-color: #57e389; }
+.disk-card-archive { border: 3px dashed #2ec27e; background-color: #ffffff; }
+.disk-page .disk-card-archive > box > label, .disk-page .disk-card-archive > box > .dim-label { color: #1c1c1c; }
+.disk-card-locked { opacity: 0.55; }
+.disk-page .disk-icon { color: #ffffff; }
+.disk-page button.restore-action label { color: #1c1c1c; }
+.disk-page .disk-card-archive .disk-icon { color: #1c1c1c; }
+.disk-chip { padding: 2px 10px; border-radius: 10px; font-weight: 700; font-size: 0.9em; }
+.disk-page .chip-ok { background-color: rgba(46,194,126,0.2); color: #57e389; }
+.disk-page .disk-card-archive .chip-ok { color: #1a7f4b; }
+.disk-page .chip-plain { background-color: rgba(255,255,255,0.14); color: #ffffff; }
+.disk-page .chip-warn { background-color: rgba(245,194,17,0.2); color: #f5c211; }
+.alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #f5c211; color: #1c1c1c; }
+.alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #f8d34a; }
+.wiz-shade { background-color: rgba(0,0,0,0.7); }
 .window-card { padding: 0; background-color: #f7f7fa; }
 
 /* Frosted glass tiles on the wallpaper (home, sign-in) */
