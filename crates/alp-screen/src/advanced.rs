@@ -1037,7 +1037,7 @@ impl AdvancedUi {
         let title = style::text(&ctx.t("reset.ask.title"), &["title-1"], true);
         let lead = style::text(&ctx.t("reset.ask.lead"), &["lead"], true);
         let keep = style::button(
-            "emblem-ok-symbolic",
+            "object-select-symbolic",
             &ctx.t("reset.ask.keep"),
             &["suggested-action", "pill"],
         );
