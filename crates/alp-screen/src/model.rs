@@ -210,6 +210,42 @@ pub mod install {
         pub kind: String,
         /// Under 8 GB: the archive fills up fast (owner, 2026-11-29).
         pub small: bool,
+        /// The 0.3 disk rules per setup page (`full_system`, `full_archive`,
+        /// `live_archive`, `portable`, `restore`), as alp-installer gives
+        /// them; `Null` from an older alpd.
+        pub offers: Value,
+    }
+
+    impl Disk {
+        /// What a setup page may do with this disk: the actions (`use`,
+        /// `delete`, `folder`, `restore`, `destroy`) when it may be
+        /// picked, none when hidden or locked. A `delete` or `destroy`
+        /// goes to [`crate::delete_wizard::Wizard::from_offer`].
+        pub fn actions(&self, page: &str) -> Vec<&Value> {
+            let o = &self.offers[page];
+            if o["show"] != "pick" {
+                return Vec::new();
+            }
+            o["actions"]
+                .as_array()
+                .map(|a| a.iter().collect())
+                .unwrap_or_default()
+        }
+
+        /// Shown greyed with this reason key on a page (`start_stick`,
+        /// `holds_windows`, ...), or `None`.
+        pub fn locked_why(&self, page: &str) -> Option<&str> {
+            let o = &self.offers[page];
+            (o["show"] == "locked")
+                .then(|| o["why"].as_str().unwrap_or(""))
+                .filter(|w| !w.is_empty())
+        }
+
+        /// Not listed at all on that page (e.g. Restore lists only old
+        /// archives).
+        pub fn hidden(&self, page: &str) -> bool {
+            self.offers[page]["show"] == "hidden"
+        }
     }
 
     /// The disk's kind: alpd's `kind`, else a guess from the transport.
@@ -299,6 +335,7 @@ pub mod install {
                             small: d["size_bytes"]
                                 .as_u64()
                                 .is_some_and(|b| b > 0 && b < super::SMALL_DISK_BYTES),
+                            offers: d["offers"].clone(),
                         }
                     })
                     .collect()
@@ -2239,6 +2276,28 @@ mod tests {
         let s = Screen::from_state(&json!({"status": {"level": "note"}}));
         assert!(!s.level.needs_user());
         assert_eq!(s.home_keys().0, "lock.msg.ok");
+    }
+
+    /// The 0.3 offers reach the delete wizard unchanged.
+    #[test]
+    fn install_disk_offers() {
+        let d = install::disks(&json!({"disks": [{"name": "nvme0n1", "usable": false,
+            "offers": {
+                "full_system": {"show": "pick", "caution": "windows", "group": "disks",
+                    "actions": [{"do": "delete", "loss": "windows",
+                                 "confirm": ["popup", "stop", "last_chance"]}]},
+                "full_archive": {"show": "locked", "why": "holds_windows"},
+                "restore": {"show": "hidden"}}}]}));
+        let a = d[0].actions("full_system");
+        assert_eq!(a.len(), 1);
+        let w = crate::delete_wizard::Wizard::from_offer(a[0], "nvme0n1").unwrap();
+        assert_eq!(w.popup().0, "WINDOWS found on this hard disk");
+        assert!(d[0].actions("full_archive").is_empty());
+        assert_eq!(d[0].locked_why("full_archive"), Some("holds_windows"));
+        assert!(d[0].hidden("restore") && !d[0].hidden("full_system"));
+        // An older alpd without offers: nothing to pick from the 0.3 pages.
+        let old = install::disks(&json!({"disks": [{"name": "sda", "usable": true}]}));
+        assert!(old[0].actions("full_system").is_empty() && old[0].locked_why("x").is_none());
     }
 
     #[test]
