@@ -31,7 +31,12 @@
 #    the open state names both disks (`archive.disks`, `place.label`).
 #    The typed password made the index's restart slot (30, ADR 0051). A2
 #    ends with a planned restart (`power/off` restart): the one-time ticket
-#    is written and the restart page says the archive opens by itself.
+#    is written and alpd armed the unlock, so the restart page says the
+#    archive opens by itself. The page shows that only for the last moment
+#    before the restart, so the fact is read where it cannot be missed:
+#    alpd's shutdown line ("opens-by-itself yes", in its log and on the
+#    stick's ALP-REPORT drive, read again in A3); a page seen saying the
+#    password is needed fails.
 # A3. After that planned restart, with no password typed: the index opens
 #    by itself, both members and the pool follow, the marker is intact, the
 #    one-time slot 31 and the ticket are gone, slot 30 stays. The run is
@@ -220,8 +225,12 @@ for _ in \$(seq 60); do
     sleep 1
 done
 echo "S4-SLOT30 \$slot30"
-# A planned restart: the ticket appears just before it, and the restart
-# page's last line says the archive opens by itself.
+# A planned restart: the ticket appears just before it, and alpd's
+# shutdown line says whether it armed the unlock (the restart page's last
+# line follows from the same fact).
+( journalctl -f -n0 -o cat -u alpd.service | grep -m1 --line-buffered 'opens-by-itself' |
+    sed -u 's/.*opens-by-itself \([a-z]*\).*/S4-ARMED-LOG \1/' ) &
+sleep 1
 echo "S4-RESTART \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/power/off" -d '{"restart":true}')"
 # Each is printed when seen: the restart may cut the probe off any time.
 seen=no msg=
@@ -248,6 +257,7 @@ out=$(tr -d '\r' <"$work/a2.log" 2>/dev/null | grep -E '^S4-' || true)
 echo "$out"
 if grep -qF -- "$pw" "$work/a2.log" "$work/a2.out" 2>/dev/null; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
 grep -q '^S4-RESTART ' <<<"$out" || { tail -n 40 "$work/a2.out"; echo "FAIL: T-SCREEN-04 (part A2 did not reach the restart)" >&2; exit 1; }
+out_a2=$out
 expect "A2: the lock screen's sign-in is accepted" '^S4-SIGNIN 200' "$out"
 mirror_checks A2 "$out"
 expect "A2: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
@@ -266,8 +276,12 @@ fi
 expect "A2: the typed password made the restart slot" '^S4-SLOT30 yes' "$out"
 expect "A2: the planned restart is accepted" '^S4-RESTART 202$' "$out"
 expect "A2: the one-time ticket is written before the restart" '^S4-TICKET-SEEN yes' "$out"
-expect "A2: the restart page says the archive opens by itself" '^S4-POWER-MSG .*open by itself' "$out"
-if (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/a2.log"; then
+refuse "A2: the restart page never says the password is needed" '^S4-POWER-MSG .*Type your' "$out"
+# The restart stops the probe too, so the runner may see the probe end
+# (status 0) while the shutdown runs: the shutdown having begun after the
+# restart was asked counts as the restart (as in part C).
+if { (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/a2.log"; } ||
+    sed -n '/^S4-RESTART/,$p' "$work/a2.log" | grep -q 'Stopped target .*Graphical Interface'; then
     echo "ok:   A2: the computer restarted"
 else
     tail -n 40 "$work/a2.out"; echo "FAIL: A2: no restart after power/off (runner status $status)" >&2; fail=1
@@ -286,6 +300,11 @@ echo "S4-SLOTS \$slots"
 [ -e /var/lib/alp/live/restart-unlock ] && echo "S4-TICKET kept" || echo "S4-TICKET gone"
 journalctl -b -o cat --no-pager | grep -c 'opened once by itself' | sed 's/^/S4-OPENED-LOG /'
 st | grep -o '"console": *{[^}]*}' | head -1 | sed 's/^/S4-CONSOLE /'
+# A2's shutdown line, which alpd wrote on the stick's ALP-REPORT drive before
+# the restart (alpd's own lock on that drive, read-only).
+mkdir -p /run/s4-rep
+flock -w 60 /run/alp/report.lock sh -c 'mount -o ro /dev/disk/by-partlabel/ALP-REPORT /run/s4-rep &&
+    { tr -d "\r" </run/s4-rep/shutdown-log.txt | grep " reboot: " | tail -n 1 | sed "s/^/S4-A2-SHUTDOWN /"; umount /run/s4-rep; }'
 GUEST
 run enc A3 "$guest" 900
 expect "A3: the pool opened with no password typed" '^S4-FILES yes' "$out"
@@ -299,6 +318,16 @@ expect "A3: the restart slot (30) stays" '^S4-SLOTS .*\b30\b' "$out"
 refuse "A3: the one-time slot (31) is gone" '^S4-SLOTS .*\b31\b' "$out"
 expect "A3: the password slot (0) stays" '^S4-SLOTS 0 ' "$out"
 expect "A3: the screen still asks for the sign-in" '^S4-CONSOLE .*"state": *"locked"' "$out"
+# A2's restart page: armed, as alpd's log or its shutdown line on the stick
+# says (or the page itself, when the probe caught it).
+if grep -qE '^S4-ARMED-LOG yes$|^S4-POWER-MSG .*open by itself' <<<"$out_a2" ||
+    grep -qE '^S4-A2-SHUTDOWN .*opens-by-itself yes' <<<"$out"; then
+    echo "ok:   A2: alpd armed the restart, so its page says the archive opens by itself"
+else
+    echo "FAIL: A2: alpd armed the restart, so its page says the archive opens by itself ($(grep -hE '^S4-(ARMED-LOG|POWER-MSG|A2-SHUTDOWN) ' <<<"$out_a2"$'\n'"$out" | head -3 | tr '\n' ' '))" >&2
+    fail=1
+fi
+refuse "A2: alpd's shutdown line does not say the restart asks for the password" '^S4-A2-SHUTDOWN .*opens-by-itself no|^S4-ARMED-LOG no' "$out_a2"$'\n'"$out"
 
 # Part C: Start over on the encrypted copy (same stick and disks). It ends
 # with alpd's own restart, which stops QEMU (-no-reboot) before the probe

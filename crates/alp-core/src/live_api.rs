@@ -5211,16 +5211,7 @@ impl Live {
         }
         self.power_step(
             "off",
-            match (restart, armed_at.is_some(), encrypted) {
-                (true, true, _) => {
-                    "Restarting now… Your archive will open by itself after this restart."
-                }
-                (true, false, true) => {
-                    "Restarting now… Type your ALP-OS Password after the restart to open your archive."
-                }
-                (true, false, false) => "Restarting now…",
-                (false, ..) => "Shutting down now…",
-            },
+            power_last_words(restart, armed_at.is_some(), encrypted),
             100,
         );
         systemctl(&[verb]);
@@ -5808,6 +5799,19 @@ fn not_open() -> Fail {
 /// after a restart. Never without a real index (unit tests, development).
 fn signin_unlocks(require_index: bool, lock_state: &str, encrypting: bool) -> bool {
     require_index && lock_state == "locked" && !encrypting
+}
+
+/// The power job's last words before the computer goes (ADR 0051): the
+/// same fact as the shutdown line's "opens-by-itself yes/no".
+fn power_last_words(restart: bool, armed: bool, encrypted: bool) -> &'static str {
+    match (restart, armed, encrypted) {
+        (true, true, _) => "Restarting now… Your archive will open by itself after this restart.",
+        (true, false, true) => {
+            "Restarting now… Type your ALP-OS Password after the restart to open your archive."
+        }
+        (true, false, false) => "Restarting now…",
+        (false, ..) => "Shutting down now…",
+    }
 }
 
 /// After a restart, does the archive open by itself once (ADR 0051), or
@@ -7423,6 +7427,16 @@ mod tests {
 
     /// ADR 0051: the timer's restart waits while work runs on the archive,
     /// says why, and starts no shutdown.
+    #[test]
+    fn the_restart_page_follows_the_arming() {
+        // T-SCREEN-04 A2 reads "opens-by-itself yes" from the shutdown line
+        // and relies on this page text following it.
+        assert!(power_last_words(true, true, true).contains("open by itself"));
+        assert!(power_last_words(true, false, true).contains("Type your ALP-OS Password"));
+        assert!(!power_last_words(true, false, false).contains("open by itself"));
+        assert!(!power_last_words(false, true, true).contains("open by itself"));
+    }
+
     #[test]
     fn only_a_proven_restart_arms_and_start_over_never() {
         assert!(restart_arms(true, OpenAfter::Itself, true, false));

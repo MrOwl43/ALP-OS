@@ -105,6 +105,17 @@ EOF
 )
 # Smallest width of the window and of every page, as the screen's own user
 # on cage's display (prints MIN-WIDTH lines and quits, shows nothing).
+# When the screen restarted by itself: how its first run ended (seen a few
+# times since 2026-12-12, on main too: the first cage exits with status 0
+# within a second of its start; cause not known yet). Only read.
+firstrun=$(base64 -w0 <<'EOF'
+[ "$(systemctl show -p NRestarts --value alp-screen.service)" = 0 ] && exit 0
+journalctl -b -o short-monotonic --no-pager -u alp-screen.service | head -n 30 | sed 's/^/SCREEN-FIRST=/'
+journalctl -b -o short-monotonic --no-pager _UID=988 | head -n 30 | sed 's/^/SCREEN-FIRST-USER=/'
+journalctl -b -o short-monotonic --no-pager | grep -iE 'tty1|seat0|session c[0-9]|vhangup|segfault|traps:|coredump|alp-live-screen|alp-kiosk' |
+    head -n 40 | sed 's/^/SCREEN-AROUND=/'
+EOF
+)
 measure=$(base64 -w0 <<'EOF'
 d=$(ls /run/alp-kiosk 2>/dev/null | grep -m1 -E '^wayland-[0-9]+$')
 runuser -u alp-kiosk -- env HOME=/run/alp-kiosk XDG_RUNTIME_DIR=/run/alp-kiosk \
@@ -126,6 +137,7 @@ EOF
 probe="/bin/sleep 30
 -/usr/bin/sh -c 'systemctl is-active alp-screen.service | sed s/^/SCREEN-ACTIVE=/'
 -/usr/bin/sh -c 'systemctl show -p NRestarts --value alp-screen.service | sed s/^/SCREEN-RESTARTS=/'
+-/usr/bin/sh -c 'echo $firstrun | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'curl --unix-socket /run/alp/api/console.sock -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -o place.:.[a-z]* | grep -v null | sed s/^/PLACE=/'
 -/usr/bin/sh -c 'curl --unix-socket /run/alp/api/console.sock -s -m 20 http://127.0.0.1:8411/api/v1/live/state | grep -q temperature_c && echo TEMP-KEY=yes || echo TEMP-KEY=no'
 -/usr/bin/sh -c 'echo $measure | base64 -d | /bin/sh'
