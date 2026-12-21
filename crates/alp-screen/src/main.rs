@@ -1297,6 +1297,13 @@ fn handle(ui: &Ui, m: Msg) {
             // The size of text and controls applies to every page, also
             // the first-start and sign-in pages.
             display::apply_scale(&w);
+            // The password is being saved: alpd opened the new index but
+            // its session cookie comes with the answer, so reads say
+            // signed out. Nothing reacts (no sign-in page, the answers
+            // given stay; laptop report 0.2.93).
+            if model::setup::holds_signed_out(&w, ui.setup.pw_save()) {
+                return;
+            }
             let s = Screen::from_state(&w);
             *ui.last_bar.borrow_mut() = Some(model::bar::Bar::from_state(&w));
             {
@@ -1419,7 +1426,12 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.set.advanced.set_visible(can_install);
                 ui.set.adv.update(&w);
                 ui.inst.show_job(&job);
-                if alp_screen::bootpage::covers_home(ui.stack.visible_child_name().as_deref()) {
+                // Setup over: also the setup's Where page ("Set up later"
+                // after the password, laptop report 0.2.93).
+                if alp_screen::bootpage::setup_over_covers(
+                    ui.stack.visible_child_name().as_deref(),
+                    ui.where_.from_settings(),
+                ) {
                     ui.saver.stop();
                     ui.stack.set_visible_child_name("home");
                 }

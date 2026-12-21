@@ -6772,6 +6772,27 @@ mod tests {
             .0,
             200
         );
+        assert_eq!(STORE.load(Ordering::SeqCst), 3, "waiting");
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "recovery/commit",
+                r#"{"skip_check": true}"#
+            )),
+            (400, Some("recovery.check_required"))
+        );
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "recovery/commit",
+                r#"{"skip_check": true, "words": {}}"#
+            ))
+            .1,
+            Some("recovery.check_required")
+        );
+        assert_eq!(STORE.load(Ordering::SeqCst), 3, "still waiting");
         assert_eq!(
             key(&call(
                 &l,
