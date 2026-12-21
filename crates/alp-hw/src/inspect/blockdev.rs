@@ -847,6 +847,15 @@ fn contents(d: &Disk) -> Contents {
     if v.is_empty() && !d.fstype.is_empty() {
         v.push(describe(&d.fstype, &d.fs_label, d.size_bytes));
     }
+    // 0.3: empty means no signature at all, so a partition table without
+    // partitions is still something on the disk.
+    if v.is_empty() && !d.table.is_empty() {
+        v.push(format!(
+            "an empty partition table ({}, {})",
+            d.table,
+            size_text(d.size_bytes)
+        ));
+    }
     if v.is_empty() {
         Contents::Empty
     } else {
@@ -1133,6 +1142,11 @@ mod tests {
                 "DEVNAME=/dev/sda\nTYPE=ntfs\nLABEL=Photos\nUSAGE=filesystem\n"
             )),
             Contents::Files(vec!["ntfs \"Photos\" (500 GB)".into()])
+        );
+        // A partition table without partitions.
+        assert_eq!(
+            probed(Some("DEVNAME=/dev/sda\nPTTYPE=gpt\n")),
+            Contents::Files(vec!["an empty partition table (gpt, 500 GB)".into()])
         );
         // A signature blkid knows only by its use.
         assert_eq!(
