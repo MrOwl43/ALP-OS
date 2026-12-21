@@ -2412,7 +2412,9 @@ impl Live {
         // One opening at a time (two sign-ins at once, or the lock screen and
         // the web console): the second is told to wait, never runs cryptsetup
         // beside the first. Finishing a cut-off encryption can take long.
-        let Ok(_one) = UNLOCKING.try_lock() else {
+        // A planned restart's one-time key opening the index is waited for
+        // (seconds); the password is then checked (crypto review 2026-12-22).
+        let Some(_one) = index::opening_lock() else {
             return Err(Fail::new(
                 "index.busy",
                 "ALP-OS is opening your archive already. Please wait a moment and try again.",
@@ -4646,7 +4648,7 @@ impl Live {
                         None => {
                             eprintln!("alpd: restarting after the reset");
                             message.push_str(" The computer restarts now.");
-                            me.start_power(true);
+                            me.start_power(true, RESET_RESTART);
                         }
                         Some(f) => {
                             eprintln!("alpd: no restart after the reset: {}", f.message);
@@ -4973,9 +4975,21 @@ impl Live {
             eprintln!("alpd: scheduled restart: restarting now");
         }
         let restart = scheduled || b.get("restart").and_then(Value::as_bool).unwrap_or(false);
+        // Anyone at the screen may restart; only a signed-in console or
+        // root (the timer) makes it open the archive by itself (crypto
+        // review 2026-12-22). Checked here: power/off needs no sign-in.
+        let proven = self.console_open(req, false) || root_call(req, reboot_schedule::root_token());
+        let open = if proven {
+            OpenAfter::Itself
+        } else {
+            OpenAfter::Password
+        };
+        if restart && !proven {
+            eprintln!("alpd: restart asked without sign-in: the password is asked after it");
+        }
         Ok(Response::json(
             202,
-            &json!({"job": self.start_power(restart)}),
+            &json!({"job": self.start_power(restart, open)}),
         ))
     }
 
@@ -5001,7 +5015,7 @@ impl Live {
 
     /// Start the power job (`power.restart` or `power.off`) unless one runs
     /// already; answers the running job. Also used after a reset.
-    fn start_power(self: &Arc<Self>, restart: bool) -> Value {
+    fn start_power(self: &Arc<Self>, restart: bool, open: OpenAfter) -> Value {
         let mut pj = lock(&self.power_job);
         if let Some(j) = pj.as_ref() {
             return j.json();
@@ -5019,7 +5033,7 @@ impl Live {
             j.cancel.store(true, Ordering::SeqCst);
         }
         let me = Arc::clone(self);
-        std::thread::spawn(move || me.shut_down(restart));
+        std::thread::spawn(move || me.shut_down(restart, open));
         answer
     }
 
@@ -5072,16 +5086,17 @@ impl Live {
         }
     }
 
-    fn shut_down(&self, restart: bool) {
+    fn shut_down(&self, restart: bool, open: OpenAfter) {
         // ADR 0051: a planned restart opens the archive once by itself. The
         // restart slot's key is read now, while the index is still open; the
         // one-time slot is made at the end, after everything is closed. Not
         // after an install (the next start is another disk).
-        let auth = if restart
-            && self.require_index
-            && !live_target::active()
-            && live_install::installed_disk().is_none()
-        {
+        let auth = if restart_arms(
+            restart,
+            open,
+            self.require_index,
+            live_target::active() || live_install::installed_disk().is_some(),
+        ) {
             index::restart_auth()
         } else {
             None
@@ -5744,6 +5759,34 @@ fn signin_unlocks(require_index: bool, lock_state: &str, encrypting: bool) -> bo
     require_index && lock_state == "locked" && !encrypting
 }
 
+/// After a restart, does the archive open by itself once (ADR 0051), or
+/// ask for the password?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenAfter {
+    Itself,
+    Password,
+}
+
+/// The restart at the end of Start over never opens anything by itself
+/// (crypto review 2026-12-22), whatever is left of the index.
+const RESET_RESTART: OpenAfter = OpenAfter::Password;
+
+/// Does this shutdown arm the one-time unlock? Only a restart that may
+/// (`open`), on the installed system or the stick (`require_index`), not
+/// after an install (`installing`: the next start is another disk).
+fn restart_arms(restart: bool, open: OpenAfter, require_index: bool, installing: bool) -> bool {
+    restart && open == OpenAfter::Itself && require_index && !installing
+}
+
+/// Does `req` come from root on this computer: does it carry alpd's root
+/// token (`token`, see `reboot_schedule::ROOT_TOKEN`)? No token, no root.
+fn root_call(req: &Request, token: Option<&str>) -> bool {
+    match (req.header(reboot_schedule::ROOT_HEADER), token) {
+        (Some(v), Some(t)) => !t.is_empty() && ct_eq(v.trim(), t),
+        _ => false,
+    }
+}
+
 /// After the index did not open on sign-in (`key`): sign in with a plain
 /// password check after all? Not for a wrong password, a wait after wrong
 /// ones, an encryption that runs or an opening that runs already: those
@@ -5755,9 +5798,6 @@ fn signin_falls_back(key: &str) -> bool {
         "password.wrong" | "password.wait" | "encrypt.running" | "index.busy"
     )
 }
-
-/// Held while `unlock` opens the index (one cryptsetup open at a time).
-static UNLOCKING: Mutex<()> = Mutex::new(());
 
 /// `pts` of a terminal start: the number of the screen's pty (ADR 0047).
 fn pts_field(req: &Request) -> Result<u32, Fail> {
@@ -7332,6 +7372,39 @@ mod tests {
 
     /// ADR 0051: the timer's restart waits while work runs on the archive,
     /// says why, and starts no shutdown.
+    #[test]
+    fn only_a_proven_restart_arms_and_start_over_never() {
+        assert!(restart_arms(true, OpenAfter::Itself, true, false));
+        assert!(!restart_arms(true, OpenAfter::Password, true, false));
+        assert!(!restart_arms(false, OpenAfter::Itself, true, false));
+        assert!(!restart_arms(true, OpenAfter::Itself, false, false));
+        assert!(!restart_arms(true, OpenAfter::Itself, true, true));
+        // Start over's restart: never, in any state.
+        for (r, i, n) in [
+            (true, true, false),
+            (true, true, true),
+            (true, false, false),
+        ] {
+            assert!(!restart_arms(r, RESET_RESTART, i, n));
+        }
+    }
+
+    #[test]
+    fn only_alpds_root_token_proves_root() {
+        let with = |v: &str| Request {
+            headers: vec![(reboot_schedule::ROOT_HEADER.to_string(), v.to_string())],
+            ..Request::default()
+        };
+        let t = "0123456789abcdef";
+        assert!(root_call(&with(t), Some(t)));
+        assert!(!root_call(&with("0123456789abcdee"), Some(t)));
+        assert!(!root_call(&with(""), Some(t)));
+        assert!(!root_call(&Request::default(), Some(t)));
+        // alpd made no token: nobody is root, an empty header neither.
+        assert!(!root_call(&with(t), None));
+        assert!(!root_call(&with(""), Some("")));
+    }
+
     #[test]
     fn a_scheduled_restart_is_skipped_while_work_runs() {
         let l = live("scheduled-skip");
