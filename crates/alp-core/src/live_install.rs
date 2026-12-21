@@ -64,6 +64,11 @@ fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// An install is running now (a scheduled restart waits, ADR 0051).
+pub fn running() -> bool {
+    job().as_ref().is_some_and(|j| j.running)
+}
+
 /// The disk this boot installed ALP-OS on, once the install finished well
 /// (setup v3: its archive is prepared next, from the stick): its
 /// `alp-state` partition UUID, never a kernel name.

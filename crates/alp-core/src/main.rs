@@ -58,6 +58,8 @@ fn main() {
     live.watch_immich();
     live.watch_tunnel();
     live.auto_unlock();
+    // Settings > Advanced > Scheduled restart (ADR 0051): a transient timer.
+    live.apply_reboot_schedule();
     live.watch_archive_disk();
     let server = Arc::new(Server {
         // ALP_UI_DIR: a UI checkout for development (`ui/`).

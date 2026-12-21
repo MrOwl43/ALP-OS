@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, format, immich, immich_restore, index,
-    job, live, pairing, pool, prefs, qr, recovery, update, wifi, wifidriver,
+    job, live, pairing, pool, prefs, qr, reboot_schedule, recovery, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -523,6 +523,7 @@ fn status_for(key: &str) -> u16 {
         "recovery.failed" => 500,
         "password.wait" | "chain.wait" => 429,
         "index.busy" => 409,
+        "power.scheduled_skipped" => 409,
         "recovery.not_ready" | "recovery.old_archive" | "recovery.not_encrypted" => 409,
         "recovery.exists" | "recovery.no_pending" => 409,
         "recovery.expired" | "recovery.commit_gone" => 410,
@@ -657,6 +658,22 @@ fn systemctl_ok(args: &[&str]) -> bool {
         .args(args)
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// The index opened at start without a typed password (a planned
+/// restart's one-time unlock, or an unprotected index): the archive and
+/// Immich follow, as after the password.
+fn index_opened_at_start() {
+    systemctl(&["start", "alp-live-index.service"]);
+    // Encrypting goes on after the password (unlock); the
+    // stick must not be busy with the unpack then.
+    if index::encrypt_step().is_none() {
+        start_unpack();
+    }
+    if archive_set_up() {
+        systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+        systemctl(&["start", "--no-block", immich::UNIT]);
+    }
 }
 
 /// The index is open: unpack the photo service's images now, while setup
@@ -882,11 +899,27 @@ impl Live {
         })
     }
 
-    /// At start: let the TPM chip open the index (owner decision 2); the
-    /// archive and Immich follow. Without a chip, or when it refuses, the
-    /// screen asks for the password.
+    /// At start: a planned restart's one-time unlock opens the index
+    /// (ADR 0051); else an unprotected index opens by itself. The archive
+    /// and Immich follow. Otherwise the screen asks for the password.
     pub fn auto_unlock(self: &Arc<Self>) {
-        std::thread::spawn(|| {
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            use index::RestartTaken as Taken;
+            match index::restart_unlock_at_start() {
+                Taken::Opened => {
+                    eprintln!(
+                        "alpd: the index is open (planned restart: opened once by itself; the one-time key is removed)"
+                    );
+                    index_opened_at_start();
+                    return;
+                }
+                Taken::NotYet { left } => me.disarm_later(Duration::from_secs(left)),
+                Taken::NotUsed(why) => eprintln!(
+                    "alpd: planned-restart unlock not used ({why}); the password opens the archive"
+                ),
+                Taken::Nothing => {}
+            }
             match index::tpm_unlock().inspect(|_| {
                 // Encrypting was cut off before cryptsetup began (ADR 0018): the
                 // stick stays unprotected and can start it again.
@@ -903,21 +936,46 @@ impl Live {
                             "the security chip opened it"
                         }
                     );
-                    systemctl(&["start", "alp-live-index.service"]);
-                    // Encrypting goes on after the password (unlock); the
-                    // stick must not be busy with the unpack then.
-                    if index::encrypt_step().is_none() {
-                        start_unpack();
-                    }
-                    if archive_set_up() {
-                        systemctl(&["start", "--no-block", "alp-live-archive.service"]);
-                        systemctl(&["start", "--no-block", immich::UNIT]);
-                    }
+                    index_opened_at_start();
                 }
                 Ok(false) => {}
                 Err(e) => eprintln!("alpd: the security chip did not open the index: {e}"),
             }
         });
+    }
+
+    /// An armed one-time unlock of this boot whose restart did not come
+    /// (alpd started again meanwhile): removed when its time is up.
+    fn disarm_later(self: &Arc<Self>, after: Duration) {
+        std::thread::spawn(move || {
+            std::thread::sleep(after + Duration::from_secs(1));
+            if let index::RestartTaken::NotUsed(why) = index::restart_unlock_at_start() {
+                eprintln!("alpd: planned-restart unlock removed ({why})");
+            }
+        });
+    }
+
+    /// The scheduled restart's timer follows the setting (ADR 0051): at
+    /// start and after a change of the schedule or the time zone.
+    pub fn apply_reboot_schedule(&self) {
+        if !self.require_index {
+            return;
+        }
+        let (sched, zone) = {
+            let p = lock(&self.prefs);
+            (p.reboot.clone(), p.time_zone.clone())
+        };
+        match reboot_schedule::apply(sched.as_ref(), zone.as_deref()) {
+            Ok(()) => {
+                if let Some(s) = &sched {
+                    eprintln!(
+                        "alpd: scheduled restart: {}",
+                        s.on_calendar(zone.as_deref())
+                    );
+                }
+            }
+            Err(e) => eprintln!("alpd: scheduled restart not set: {e}"),
+        }
     }
 
     /// How long the console stays signed in without use ("Lock after").
@@ -1115,6 +1173,14 @@ impl Live {
         }
         // Level 3 (ADR 0016): the ALP password also reopens the disk. After an
         // unlock the archive opens a moment later: wait for it (at most 5 min).
+        // ADR 0051: the restart slot, made once with the typed password, so
+        // that planned restarts open the archive by themselves.
+        let proof = zeroize::Zeroizing::new(pw.to_string());
+        std::thread::spawn(move || match index::restart_key_ensure(&proof) {
+            Ok(true) => eprintln!("alpd: planned restarts can open the archive by themselves now"),
+            Ok(false) => {}
+            Err(e) => eprintln!("alpd: planned-restart unlock not prepared: {e}"),
+        });
         let typed = zeroize::Zeroizing::new(pw.to_string());
         std::thread::spawn(move || {
             let t = Instant::now();
@@ -3026,7 +3092,12 @@ impl Live {
             Fail::new("internal", "The setting was not saved. Please try again.")
         })?;
         *p = next;
-        Ok(Response::json(200, &json!({"prefs": p.json()})))
+        let answer = p.json();
+        drop(p);
+        if b.get("reboot_schedule").is_some() || b.get("time_zone").is_some() {
+            self.apply_reboot_schedule();
+        }
+        Ok(Response::json(200, &json!({"prefs": answer})))
     }
 
     /// The first screen as `wlr-randr` lists it.
@@ -4889,11 +4960,43 @@ impl Live {
     /// a forced one if the computer is still on 90 s later.
     fn power_off(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        let restart = b.get("restart").and_then(Value::as_bool).unwrap_or(false);
+        let scheduled = b.get("scheduled").and_then(Value::as_bool) == Some(true);
+        if scheduled && let Some(why) = reboot_schedule::skip_reason(&self.busy_for_restart()) {
+            // Said in the log (owner): the next time of the schedule tries again.
+            eprintln!("alpd: scheduled restart skipped: {why}");
+            return Err(Fail::new(
+                "power.scheduled_skipped",
+                format!("The scheduled restart was skipped: {why}."),
+            ));
+        }
+        if scheduled {
+            eprintln!("alpd: scheduled restart: restarting now");
+        }
+        let restart = scheduled || b.get("restart").and_then(Value::as_bool).unwrap_or(false);
         Ok(Response::json(
             202,
             &json!({"job": self.start_power(restart)}),
         ))
+    }
+
+    /// What would make a scheduled restart wait (ADR 0051).
+    fn busy_for_restart(&self) -> reboot_schedule::Busy {
+        let archive_job = {
+            let g = lock(&self.archive_job);
+            if Job::running(&g) {
+                g.as_ref().map(|j| j.id)
+            } else {
+                None
+            }
+        };
+        reboot_schedule::Busy {
+            setup_unfinished: self.require_index && !archive::setup_done(),
+            archive_job,
+            install: live_install::running() || live_target::active(),
+            update: Job::running(&lock(&self.update).job),
+            encrypting: index::encrypting(),
+            power: lock(&self.power_job).is_some(),
+        }
     }
 
     /// Start the power job (`power.restart` or `power.off`) unless one runs
@@ -4970,6 +5073,20 @@ impl Live {
     }
 
     fn shut_down(&self, restart: bool) {
+        // ADR 0051: a planned restart opens the archive once by itself. The
+        // restart slot's key is read now, while the index is still open; the
+        // one-time slot is made at the end, after everything is closed. Not
+        // after an install (the next start is another disk).
+        let auth = if restart
+            && self.require_index
+            && !live_target::active()
+            && live_install::installed_disk().is_none()
+        {
+            index::restart_auth()
+        } else {
+            None
+        };
+        let encrypted = self.require_index && index::configured().is_some() && !index::plain();
         let mut log = Vec::new();
         let mut step = |me: &Self, name: &str, message: &str, percent: u8, f: &dyn Fn() -> bool| {
             me.power_step(name, message, percent);
@@ -5035,6 +5152,14 @@ impl Live {
             }
             unit && !index::is_open()
         });
+        let armed_at = auth.as_ref().and_then(|k| match index::restart_arm(k) {
+            Ok(()) => Some(Instant::now()),
+            Err(e) => {
+                eprintln!("alpd: planned-restart unlock not armed: {e}");
+                None
+            }
+        });
+        drop(auth);
         step(
             self,
             "saving",
@@ -5042,6 +5167,12 @@ impl Live {
             85,
             &|| bounded("sync", &[], 10),
         );
+        if restart && encrypted {
+            log.push(format!(
+                "opens-by-itself {}",
+                if armed_at.is_some() { "yes" } else { "no" }
+            ));
+        }
         let verb = if restart { "reboot" } else { "poweroff" };
         let line = format!("{} {verb}: {}", live::now_rfc3339(), log.join(", "));
         eprintln!("alpd: shutdown: {line}");
@@ -5055,10 +5186,15 @@ impl Live {
         }
         self.power_step(
             "off",
-            if restart {
-                "Restarting now…"
-            } else {
-                "Shutting down now…"
+            match (restart, armed_at.is_some(), encrypted) {
+                (true, true, _) => {
+                    "Restarting now… Your archive will open by itself after this restart."
+                }
+                (true, false, true) => {
+                    "Restarting now… Type your ALP-OS Password after the restart to open your archive."
+                }
+                (true, false, false) => "Restarting now…",
+                (false, ..) => "Shutting down now…",
             },
             100,
         );
@@ -5071,6 +5207,18 @@ impl Live {
         systemctl(&[verb, "--force"]);
         std::thread::sleep(Duration::from_secs(30));
         systemctl(&[verb, "--force", "--force"]);
+        // Still here: the restart never happened. The one-time unlock goes
+        // when its time is up (ADR 0051).
+        if let Some(t) = armed_at {
+            let limit = Duration::from_secs(alp_live::index::RESTART_MAX_AGE_SECS);
+            std::thread::sleep(limit.saturating_sub(t.elapsed()));
+            match index::restart_disarm() {
+                Ok(()) => {
+                    eprintln!("alpd: the restart did not happen; planned-restart unlock removed")
+                }
+                Err(e) => eprintln!("alpd: planned-restart unlock not removed: {e}"),
+            }
+        }
     }
 
     fn chain_create(&self) -> Result<Response, Fail> {
@@ -7180,6 +7328,42 @@ mod tests {
         let c = Arc::clone(&j.cancel);
         *lock(&l.archive_job) = Some(j);
         c
+    }
+
+    /// ADR 0051: the timer's restart waits while work runs on the archive,
+    /// says why, and starts no shutdown.
+    #[test]
+    fn a_scheduled_restart_is_skipped_while_work_runs() {
+        let l = live("scheduled-skip");
+        start_job(&l);
+        let (s, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (409, Some("power.scheduled_skipped"))
+        );
+        assert!(
+            e["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("archive.create")),
+            "{e}"
+        );
+        assert!(lock(&l.power_job).is_none(), "no shutdown started");
+        // A Start over in progress, and an update.
+        *lock(&l.archive_job) = Some(Job::start("reset", "deleting", "Deleting…", Some(0)));
+        let (_, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert!(
+            e["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Start over")
+        );
+        *lock(&l.archive_job) = None;
+        // (Writing a version refuses every restart already: update.running.)
+        lock(&l.update).job = Some(Job::start("update.check", "check", "…", None));
+        let (s, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert_eq!(s, 409);
+        assert!(e["error"]["message"].as_str().unwrap().contains("update"));
+        assert!(lock(&l.power_job).is_none());
     }
 
     #[test]
