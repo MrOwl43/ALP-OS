@@ -1493,5 +1493,6 @@
  "summary.format.blank2": "Formatting prepares both disks for ALPArchive and deletes everything on them. Both disks look empty.",
  "summary.format.confirm2": "Slide to confirm that you want both disks formatted. Nothing is erased before that.",
  "recovery.legacy.15": "My paper has 15 words (made before version 0.3)",
- "recovery.legacy.12": "My paper has 12 words"
+ "recovery.legacy.12": "My paper has 12 words",
+ "delete.button": "Delete"
 }

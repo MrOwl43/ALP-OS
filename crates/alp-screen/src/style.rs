@@ -161,6 +161,31 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .setup-list { min-height: 240px; }
 /* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
 .cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
+/* 0.3 delete wizard: red-and-grey striped frame (demo 0.27 "hslide") */
+.hazard-frame {
+  padding: 12px;
+  border-radius: 22px;
+  background-image: repeating-linear-gradient(135deg, #d4202c 0px, #d4202c 14px, #a6a6a6 14px, #a6a6a6 28px);
+}
+.hazard-inner {
+  padding: 36px 48px;
+  border-radius: 12px;
+  background-color: #150608;
+  color: #ffffff;
+}
+.wiz-unsure { background-color: #f5d32a; color: #a3121c; font-weight: 700; border-radius: 6px; padding: 4px 10px; }
+.wiz-backup { background-color: #d9d9d9; color: #2a1215; font-weight: 600; border-radius: 6px; padding: 4px 10px; }
+.wiz-why { color: #ffb3a8; }
+.wiz-btn { min-height: 44px; font-weight: 700; }
+.hazard-inner label, .wiz-popup-inner label { color: #ffffff; }
+.hazard-inner .lead, .hazard-inner .dim-label, .wiz-popup-inner .lead { color: #e8e8e8; }
+.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action), .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action) { background-color: #555555; color: #ffffff; }
+.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover, .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #666666; }
+.hazard-inner button.wiz-cancel label, .wiz-popup-inner button.wiz-cancel label { color: #ffffff; }
+.hazard-inner checkbutton label { color: #ffffff; }
+/* The first popup and the Live notice: a dialog with a yellow top edge */
+.wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #26262b; }
+.wiz-popup-inner { padding: 26px 36px; }
 .window-card { padding: 0; background-color: #f7f7fa; }
 
 /* Frosted glass tiles on the wallpaper (home, sign-in) */

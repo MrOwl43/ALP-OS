@@ -10,6 +10,7 @@ mod account;
 mod activity;
 mod advanced;
 mod chain;
+mod delete_page;
 mod dialogs;
 mod disk;
 mod disks;
@@ -597,6 +598,15 @@ fn build(app: &adw::Application) {
     let saver = saver::SaverUi::new(&texts);
     stack.add_named(&saver.page, Some("saver"));
     let health = health::HealthUi::new(&ctx);
+    // The 0.3 delete wizard as a page of its own, for screenshots and the
+    // width check while the 0.3 disk pages are built (no disk is touched:
+    // the end only returns to the waiting page).
+    let delete_preview =
+        delete_page::DeletePage::new(delete_page::preview_wizard(), texts.clone(), {
+            let st = stack.clone();
+            move |_| st.set_visible_child_name(alp_screen::bootpage::WAIT)
+        });
+    stack.add_named(&delete_preview.root, Some("delete-wizard"));
     // Start on the neutral page, not the sign-in page: the first answer from
     // alpd decides (first setup, sign-in or home). `bootpage::first(None)`.
     stack.set_visible_child_name(alp_screen::bootpage::WAIT);
