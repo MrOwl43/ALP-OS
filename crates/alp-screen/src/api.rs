@@ -30,7 +30,7 @@ const MAX_ANSWER: usize = 8 * 1024 * 1024;
 /// Never wait forever for alpd (same limit as the web console).
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// For the few calls that do slow work before answering.
-const SLOW_TIMEOUT: Duration = Duration::from_secs(180);
+pub const SLOW_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// An error from alpd (its `error` object) or from the connection.
 #[derive(Debug, Clone, PartialEq)]

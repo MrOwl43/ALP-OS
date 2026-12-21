@@ -899,8 +899,8 @@ pub mod setup {
     pub enum PwSave {
         /// Not saving a password (or it was refused).
         Idle,
-        /// `password/setup` is out, no answer yet.
-        Out,
+        /// `password/setup` is out this long, no answer yet.
+        Out(std::time::Duration),
         /// Accepted this long ago; setup still waits for the next step.
         Answered(std::time::Duration),
     }
@@ -908,6 +908,13 @@ pub mod setup {
     /// How long after `password/setup` answered a signed-out state read
     /// may still arrive: one asked before the session cookie came.
     pub const SIGNED_OUT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// How long a `password/setup` that has not answered may hold signed-out
+    /// states: the request's own limit plus the grace. A worker that died
+    /// without an answer (a panic) never holds them for ever (review).
+    pub const OUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(
+        crate::api::SLOW_TIMEOUT.as_secs() + SIGNED_OUT_GRACE.as_secs(),
+    );
 
     /// `password/setup` mounts the new index before it answers with the
     /// session cookie, so state reads in between say the console is signed
@@ -920,7 +927,7 @@ pub mod setup {
         signed_out
             && match save {
                 PwSave::Idle => false,
-                PwSave::Out => true,
+                PwSave::Out(t) => t < OUT_LIMIT,
                 PwSave::Answered(t) => t < SIGNED_OUT_GRACE,
             }
     }
@@ -2998,8 +3005,8 @@ mod tests {
     #[test]
     fn the_password_is_asked_once_and_setup_waits_for_it() {
         use super::setup::{
-            PwAnswers, PwPage, PwSave, SIGNED_OUT_GRACE, Step, holds_signed_out, password_page,
-            saving_holds, step_with,
+            OUT_LIMIT, PwAnswers, PwPage, PwSave, SIGNED_OUT_GRACE, Step, holds_signed_out,
+            password_page, saving_holds, step_with,
         };
         let stick = PwAnswers {
             place: true,
@@ -3072,7 +3079,13 @@ mod tests {
         out["lock"]["state"] = "open".into();
         out["console"]["state"] = "locked".into();
         assert_eq!(step_with(&out, true), None);
-        assert!(holds_signed_out(&out, PwSave::Out));
+        assert!(holds_signed_out(
+            &out,
+            PwSave::Out(std::time::Duration::from_secs(5))
+        ));
+        // A request that never answered (its worker died) stops holding.
+        assert!(!holds_signed_out(&out, PwSave::Out(OUT_LIMIT)));
+        assert!(OUT_LIMIT > std::time::Duration::from_secs(180));
         assert!(holds_signed_out(
             &out,
             PwSave::Answered(std::time::Duration::from_secs(2))
@@ -3081,7 +3094,10 @@ mod tests {
         assert!(!holds_signed_out(&out, PwSave::Idle));
         assert!(!holds_signed_out(&out, PwSave::Answered(SIGNED_OUT_GRACE)));
         // Signed in: nothing to hold.
-        assert!(!holds_signed_out(&w, PwSave::Out));
+        assert!(!holds_signed_out(
+            &w,
+            PwSave::Out(std::time::Duration::ZERO)
+        ));
         // No password saved yet: always the password step, whatever else
         // the state says (no jump to the phone step while idle).
         for skipped in [json!([]), json!(["where", "recovery"])] {
