@@ -920,15 +920,38 @@ pub fn recovery_has() -> bool {
     let Some(dev) = rec.members.iter().find_map(|u| by_partuuid(u)) else {
         return false;
     };
+    committed_recovery(&dev)
+}
+
+/// A committed recovery slot on `dev` (a slot still pending is not one).
+/// A disk whose slots cannot be read has none that can be counted on.
+fn committed_recovery(dev: &str) -> bool {
     let pending = match recovery_state() {
         Some(RecoveryStep::Pending(n)) => Some(n),
         _ => None,
     };
-    pool::keyslots(&mut System, &dev).is_ok_and(|slots| {
-        pool::RECOVERY_SLOTS
-            .iter()
-            .any(|s| slots.contains(s) && Some(*s) != pending)
-    })
+    pool::keyslots(&mut System, dev).is_ok_and(|slots| has_committed(&slots, pending))
+}
+
+/// Pure part of [`committed_recovery`].
+fn has_committed(slots: &[u8], pending: Option<u8>) -> bool {
+    pool::RECOVERY_SLOTS
+        .iter()
+        .any(|s| slots.contains(s) && Some(*s) != pending)
+}
+
+/// Could the pool be opened again after a Start over that keeps it (owner
+/// decision 2026-12-21)? The stick's index goes, and with it the pool key
+/// (slot 0), so an encrypted pool then opens only with its recovery words
+/// (`reopen`). `None`: no pool, or no member connected to look at (a disk
+/// that is not here is not written either way).
+pub fn opens_after_keep() -> Option<bool> {
+    let rec = record()?;
+    if !rec.encrypted {
+        return Some(true);
+    }
+    let dev = rec.members.iter().find_map(|u| by_partuuid(u))?;
+    Some(committed_recovery(&dev))
 }
 
 /// First step of a new code: add `secret` to the free recovery slot of
@@ -1212,10 +1235,7 @@ pub fn start_over(
     ));
     close()
         .map_err(|e| format!("the photo disks could not be closed ({e}); nothing was erased"))?;
-    if is_mounted(TOP_MNT)
-        || is_mounted(FILES_MNT)
-        || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
-    {
+    if still_open(&rec) {
         return Err("the photo disks are still in use; nothing was erased".into());
     }
     let _ = run("udevadm", &["settle", "--timeout=30"]);
@@ -1272,6 +1292,19 @@ pub fn start_over(
         }
     }
     // Contract rule 4 in reverse: the record goes only once its disks are.
+    forget_record()?;
+    Ok(Some(reset_words(&erased, &missing)))
+}
+
+/// Is any part of the pool still open (mounted, or a LUKS mapping)?
+fn still_open(rec: &Record) -> bool {
+    is_mounted(TOP_MNT)
+        || is_mounted(FILES_MNT)
+        || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
+}
+
+/// Remove the pool record and any seed, durably; the open error goes too.
+fn forget_record() -> Result<(), String> {
     for f in [RECORD, SEED] {
         match fs::remove_file(f) {
             Ok(()) => {}
@@ -1285,7 +1318,62 @@ pub fn start_over(
             .map_err(|e| e.to_string())?;
     }
     let _ = fs::remove_file(crate::archive::OPEN_ERROR);
-    Ok(Some(reset_words(&erased, &missing)))
+    Ok(())
+}
+
+/// The result of a Start over that keeps the pool, in words (pure).
+pub fn keep_words(names: &[String], encrypted: bool) -> String {
+    let list = |v: &[String]| match v {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let what = match names {
+        [] => "the photo disks were kept as they are".to_string(),
+        [one] => format!("{one} was kept as it is, with every photo on it"),
+        _ => format!(
+            "{} were kept as they are, with every photo on them",
+            list(names)
+        ),
+    };
+    if encrypted {
+        format!("{what}; they open again only with the archive's 15 recovery words")
+    } else {
+        format!("{what}; they are not encrypted")
+    }
+}
+
+/// Start over that keeps the photos (owner decision 2026-12-21, the
+/// default): the pool is closed and forgotten, and its disks are never
+/// written. Only the record (and any seed) goes, so setup comes back; the
+/// stick's index, and so the pool key, is erased by the caller right after.
+/// An encrypted pool then opens only with its recovery words: the caller
+/// refuses this path first when the pool has none
+/// ([`opens_after_keep`]). Without a pool: nothing to do (`None`).
+///
+/// A power cut or a failure before the record is removed leaves everything
+/// as it was (Start over runs again); after it, the pool is only forgotten.
+pub fn forget(say: crate::job::Progress) -> Result<Option<String>, String> {
+    let Some(rec) = record() else {
+        return Ok(None);
+    };
+    say(&crate::job::Update::step(
+        "deleting",
+        "Closing your photo disks…",
+        3,
+    ));
+    close()
+        .map_err(|e| format!("the photo disks could not be closed ({e}); nothing was deleted"))?;
+    if still_open(&rec) {
+        return Err("the photo disks are still in use; nothing was deleted".into());
+    }
+    eprintln!(
+        "{} reset: the photo disks are kept as they are (Start over without erasing)",
+        crate::job::LOG_PREFIX
+    );
+    forget_record()?;
+    let names: Vec<String> = (0..rec.members.len()).map(|i| rec.name(i)).collect();
+    Ok(Some(keep_words(&names, rec.encrypted)))
 }
 
 #[cfg(test)]
@@ -1451,6 +1539,32 @@ mod tests {
             w(&[], &["A", "B"]),
             "no photo disk was connected, so none was erased; A and B were not found (unplugged, or erased already), so nothing was done to them"
         );
+    }
+
+    #[test]
+    fn start_over_that_keeps_says_the_disks_stay_and_what_opens_them() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            keep_words(&v(&["WDC (500 GB)", "SanDisk (31 GB)"]), true),
+            "WDC (500 GB) and SanDisk (31 GB) were kept as they are, with every photo on them; they open again only with the archive's 15 recovery words"
+        );
+        assert_eq!(
+            keep_words(&v(&["WDC (500 GB)"]), false),
+            "WDC (500 GB) was kept as it is, with every photo on it; they are not encrypted"
+        );
+        assert!(!keep_words(&[], true).contains("erased"));
+    }
+
+    #[test]
+    fn only_a_committed_recovery_slot_reopens_a_kept_pool() {
+        // Slot 0 is the pool key (in the index, erased by Start over).
+        assert!(!has_committed(&[0], None));
+        assert!(has_committed(&[0, 1], None));
+        assert!(has_committed(&[0, 2], None));
+        // A new code not confirmed yet (pending) does not count.
+        assert!(!has_committed(&[0, 1], Some(1)));
+        assert!(has_committed(&[0, 1, 2], Some(2)));
+        assert!(!has_committed(&[], None));
     }
 
     #[test]

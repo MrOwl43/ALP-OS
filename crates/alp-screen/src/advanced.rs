@@ -17,8 +17,10 @@
 //!   ends only that window, never the screen (field report 0.2.86).
 //!   Leaving the page ends the session (alpd also ends it on lock and
 //!   after a quiet time).
-//! - Reset: password, two warnings with a button, then the slide, then a
-//!   progress page that follows the `reset` job; when it is done, alpd
+//! - Start over: password, then (when there is an archive to erase) the
+//!   question whether to erase it too, "Keep" being the default (owner
+//!   decision 2026-12-21), two warnings with a button, then the slide, then
+//!   a progress page that follows the `reset` job; when it is done, alpd
 //!   restarts the computer and setup starts after the restart.
 
 use std::cell::{Cell, RefCell};
@@ -46,6 +48,8 @@ use crate::termwin::TermWin;
 const GATE: Duration = Duration::from_secs(10 * 60);
 
 struct ResetRun {
+    /// The archive was erased too (the done page's words).
+    erase: bool,
     bar: gtk4::ProgressBar,
     line: gtk4::Label,
     end: gtk4::Box,
@@ -286,7 +290,7 @@ impl AdvancedUi {
             reset_btn.connect_clicked(move |_| {
                 let m2 = m.clone();
                 dialogs::ask_password(&m.ctx, &m.page, "reset.pw.title", move |pw| {
-                    m2.reset_danger(Rc::new(pw), 1, None);
+                    m2.reset_ask(Rc::new(pw));
                 });
             });
         }
@@ -848,14 +852,95 @@ impl AdvancedUi {
 
     // --------------------------------------------------------------- reset
 
+    /// Start over's question (owner decision 2026-12-21): ALP-OS and its
+    /// settings are always reset; the archive is erased only when the
+    /// person picks that. Asked only when there is an archive to erase (a
+    /// pool, or an encrypted folder); "Keep" is the first, suggested button.
+    fn reset_ask(self: &Rc<Self>, pw: Rc<Zeroizing<String>>) {
+        let ctx = &self.ctx;
+        let kind = set::ResetArchive::from_state(&self.state.borrow());
+        if !kind.asks() {
+            self.reset_danger(pw, false, 1, None);
+            return;
+        }
+        let place = match kind {
+            set::ResetArchive::Pool => {
+                let names = set::reset_erases(&self.state.borrow());
+                if names.is_empty() {
+                    ctx.t("reset.ask.where.pool")
+                } else {
+                    set::list_names(&names)
+                }
+            }
+            _ => ctx.fill("reset.ask.where.folder", &[("name", &self.place.borrow())]),
+        };
+        let hero = style::hero("dialog-question-symbolic", Tone::Warn);
+        let title = style::text(&ctx.t("reset.ask.title"), &["title-1"], true);
+        let lead = style::text(&ctx.t("reset.ask.lead"), &["lead"], true);
+        let keep = style::button(
+            "emblem-ok-symbolic",
+            &ctx.t("reset.ask.keep"),
+            &["suggested-action", "pill"],
+        );
+        keep.set_halign(gtk4::Align::Center);
+        let keep_d = style::text(
+            &ctx.fill("reset.ask.keep.d", &[("where", &place)]),
+            &["dim-label"],
+            true,
+        );
+        let erase = style::button(
+            "user-trash-symbolic",
+            &ctx.t("reset.ask.erase"),
+            &["destructive-action", "pill"],
+        );
+        erase.set_halign(gtk4::Align::Center);
+        let erase_d = style::text(&ctx.t("reset.ask.erase.d"), &["dim-label"], true);
+        let cancel = style::button(
+            "window-close-symbolic",
+            &ctx.t("common.cancel"),
+            &["pill", "cancel-big"],
+        );
+        cancel.set_halign(gtk4::Align::Center);
+        {
+            let (m, pw) = (self.clone(), pw.clone());
+            keep.connect_clicked(move |_| m.reset_danger(pw.clone(), false, 1, None));
+        }
+        {
+            let (m, pw) = (self.clone(), pw.clone());
+            erase.connect_clicked(move |_| m.reset_danger(pw.clone(), true, 1, None));
+        }
+        {
+            let c = ctx.clone();
+            cancel.connect_clicked(move |_| c.back_to("advanced"));
+        }
+        let page = style::panel_pinned(
+            &[
+                hero.upcast_ref(),
+                title.upcast_ref(),
+                lead.upcast_ref(),
+                keep.upcast_ref(),
+                keep_d.upcast_ref(),
+                erase.upcast_ref(),
+                erase_d.upcast_ref(),
+            ],
+            cancel.upcast_ref(),
+            760,
+        );
+        ctx.show_page("danger", &page);
+        keep.grab_focus();
+    }
+
     /// The three screens: button, button, slide (0.2.7 `resetDanger`).
+    /// `erase`: the person chose to erase the archive too ([`Self::reset_ask`]);
+    /// otherwise it is kept and the pages say what opens it again.
     /// `last`: what `reset/confirm` answered when the second screen was
     /// confirmed (review S4): the third screen names the photo disks
     /// erased as connected then, and the slide sends that token, which
-    /// alpd bound to those disks.
+    /// alpd bound to those disks (or to keeping them).
     fn reset_danger(
         self: &Rc<Self>,
         pw: Rc<Zeroizing<String>>,
+        erase: bool,
         step: usize,
         last: Option<Rc<set::ResetLast>>,
     ) {
@@ -864,56 +949,45 @@ impl AdvancedUi {
         // Never say "encrypted" or "recovery key" for open files (owner
         // 2026-11-29, ADR 0029).
         let locked = alp_screen::model::setup::locked_files(&self.state.borrow());
-        // Disks ALP-OS prepared (a pool, one or a two-disk copy) are erased
-        // back to plain exFAT disks (owner report 0.2.93): named here, and
-        // only then does alpd accept the reset (`erase_disks`). On the last
-        // screen, the disks alpd found connected (review S4).
+        let kind = set::ResetArchive::from_state(&self.state.borrow());
+        let erase = erase && kind.asks();
+        let texts = set::reset_texts(kind, locked, erase);
+        // Disks ALP-OS prepared (a pool, one or a two-disk copy): erased back
+        // to plain exFAT disks only when the person chose that (owner
+        // report 0.2.93, decision 2026-12-21). On the last screen, the disks
+        // alpd found connected (review S4).
+        let state_disks = set::reset_erases(&self.state.borrow());
         let (erases, missing) = match &last {
-            Some(l) if !l.erases.is_empty() || !l.missing.is_empty() => {
+            Some(l) if erase && (!l.erases.is_empty() || !l.missing.is_empty()) => {
                 (l.erases.clone(), l.missing.clone())
             }
-            _ => (set::reset_erases(&self.state.borrow()), vec![]),
+            _ => (state_disks.clone(), vec![]),
         };
-        let pool = !erases.is_empty() || !missing.is_empty();
-        let mut lose = Vec::new();
-        if !erases.is_empty() {
-            // Review S2: an encrypted pool's keys are destroyed (nothing can
-            // be read back); a plain one is only formatted quickly.
-            lose.push(ctx.fill(
-                if locked {
-                    "reset.lose.pool"
-                } else {
-                    "reset.lose.pool.open"
-                },
-                &[("names", &set::list_names(&erases))],
-            ));
+        let names = if erases.is_empty() {
+            ctx.t("reset.ask.where.pool")
+        } else {
+            set::list_names(&erases)
+        };
+        let fill = |k: &str| ctx.fill(k, &[("names", &names), ("name", &place)]);
+        let mut lose: Vec<String> = texts
+            .lose
+            .iter()
+            // Every disk of the pool unplugged: only the "not connected" line.
+            .filter(|k| {
+                !(k.starts_with("reset.lose.pool") && erases.is_empty() && !missing.is_empty())
+            })
+            .map(|k| fill(k))
+            .collect();
+        if erase && !missing.is_empty() {
+            lose.insert(
+                lose.len() - 1,
+                ctx.fill(
+                    "reset.lose.pool.missing",
+                    &[("names", &set::list_names(&missing))],
+                ),
+            );
         }
-        if !missing.is_empty() {
-            lose.push(ctx.fill(
-                "reset.lose.pool.missing",
-                &[("names", &set::list_names(&missing))],
-            ));
-        }
-        if !pool {
-            lose.push(ctx.fill(
-                if locked {
-                    "reset.lose.archive"
-                } else {
-                    "reset.lose.archive.open"
-                },
-                &[("name", &place)],
-            ));
-        }
-        lose.push(ctx.t("reset.lose.index"));
-        let mut keep = vec![
-            ctx.t("reset.keep.disk"),
-            ctx.t("reset.keep.computer"),
-            ctx.t("reset.keep.phones"),
-        ];
-        if pool {
-            // Nothing of those disks stays.
-            keep.remove(0);
-        }
+        let keep: Vec<String> = texts.keep.iter().map(|k| fill(k)).collect();
         let cancel: Rc<dyn Fn()> = {
             let c = ctx.clone();
             Rc::new(move || c.back_to("advanced"))
@@ -921,8 +995,8 @@ impl AdvancedUi {
         let d = match step {
             1 => Danger {
                 step: Some((1, 3)),
-                title: ctx.t("reset.1.title"),
-                lead: ctx.t("reset.1.lead"),
+                title: ctx.t(texts.title),
+                lead: ctx.t(texts.lead),
                 lose,
                 keep: vec![],
                 warn: None,
@@ -931,27 +1005,24 @@ impl AdvancedUi {
                 on_cancel: cancel,
                 on_confirm: {
                     let (m, pw) = (self.clone(), pw.clone());
-                    Rc::new(move |_| m.reset_danger(pw.clone(), 2, None))
+                    Rc::new(move |_| m.reset_danger(pw.clone(), erase, 2, None))
                 },
                 extra: None,
             },
             2 => Danger {
                 step: Some((2, 3)),
                 title: ctx.t("reset.2.title"),
-                lead: ctx.t("reset.2.lead"),
+                lead: ctx.t(texts.lead2),
                 lose: vec![],
                 keep,
-                warn: Some(ctx.t(match (locked, pool) {
-                    (true, _) => "reset.2.warn",
-                    (false, true) => "reset.2.warn.pool.open",
-                    (false, false) => "reset.2.warn.open",
-                })),
+                warn: Some(ctx.t(texts.warn2)),
                 confirm: Confirm::Button(ctx.t("danger.continue")),
                 working: None,
                 on_cancel: cancel,
                 on_confirm: {
                     // The last-chance token now (the daemon checks the
-                    // password again and answers the disks it would erase).
+                    // password again and answers the disks it would erase,
+                    // or refuses to keep an archive nobody could open).
                     let (m, pw) = (self.clone(), pw.clone());
                     Rc::new(move |h| {
                         h.working();
@@ -961,13 +1032,14 @@ impl AdvancedUi {
                             move |c| {
                                 c.post(
                                     "live/reset/confirm",
-                                    &json!({"password": secret.as_str(), "erase_disks": pool}),
+                                    &json!({"password": secret.as_str(), "erase_archive": erase}),
                                 )
                             },
                             move |r| match r {
                                 Err(e) => h.fail(&e),
                                 Ok(v) => m2.reset_danger(
                                     pw2.clone(),
+                                    erase,
                                     3,
                                     Some(Rc::new(set::reset_last(&v))),
                                 ),
@@ -983,12 +1055,12 @@ impl AdvancedUi {
                 Danger {
                     step: Some((3, 3)),
                     title: ctx.t("reset.3.title"),
-                    lead: ctx.t("reset.3.lead"),
+                    lead: ctx.t(texts.lead3),
                     lose,
                     keep: vec![],
                     warn: Some(ctx.t("danger.cannot")),
-                    confirm: Confirm::Slide(ctx.t("reset.slide")),
-                    working: Some(ctx.t("reset.working")),
+                    confirm: Confirm::Slide(ctx.t(texts.slide)),
+                    working: Some(ctx.t(texts.working)),
                     on_cancel: cancel,
                     on_confirm: Rc::new(move |h| {
                         let secret = Zeroizing::new(pw.as_str().to_string());
@@ -999,14 +1071,14 @@ impl AdvancedUi {
                                 c.post(
                                     "live/reset",
                                     &json!({"password": secret.as_str(), "confirm": token,
-                                            "erase_disks": pool}),
+                                            "erase_archive": erase}),
                                 )
                             },
                             move |r| match r {
                                 Err(e) => h.fail(&e),
                                 Ok(v) => {
                                     m.close_gate();
-                                    m.reset_progress(v["job"]["message"].as_str());
+                                    m.reset_progress(erase, v["job"]["message"].as_str());
                                 }
                             },
                         );
@@ -1020,10 +1092,15 @@ impl AdvancedUi {
 
     /// The reset job: erasing can take many minutes on a big stick. It is
     /// done when the lock state is `setup` again; alpd then restarts.
-    fn reset_progress(self: &Rc<Self>, first: Option<&str>) {
+    fn reset_progress(self: &Rc<Self>, erase: bool, first: Option<&str>) {
         let ctx = &self.ctx;
         let hero = style::hero("view-refresh-symbolic", Tone::Warn);
-        let title = style::text(&ctx.t("reset.run.title"), &["title-1"], true);
+        let run_title = if erase {
+            "reset.run.title"
+        } else {
+            "reset.run.title.keep"
+        };
+        let title = style::text(&ctx.t(run_title), &["title-1"], true);
         let sub = style::text(&ctx.t("reset.run.sub"), &["lead"], true);
         let bar = gtk4::ProgressBar::builder().fraction(0.05).build();
         bar.set_accessible_role(gtk4::AccessibleRole::Img);
@@ -1049,6 +1126,7 @@ impl AdvancedUi {
         ));
         ctx.show_page("reset", &page);
         *self.reset.borrow_mut() = Some(Rc::new(ResetRun {
+            erase,
             bar,
             line,
             end,
@@ -1107,7 +1185,7 @@ impl AdvancedUi {
             // screen's old state (owner's 0.2.89 report).
             dialogs::done_page(
                 ctx,
-                &ctx.t("reset.ok"),
+                &ctx.t(if r.erase { "reset.ok" } else { "reset.ok.keep" }),
                 (!last.is_empty()).then_some(last.as_str()),
                 Some(&ctx.t("reset.go")),
                 move || crate::pages::power_off(&c, true),

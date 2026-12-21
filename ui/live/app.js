@@ -2365,7 +2365,7 @@
             h("h2", {}, t("about.credits")), group(h("p", { class: "d" }, t("about.credits.d")), h("ul", { class: "credits" }, CREDITS.map(([n, l, what]) => h("li", {}, h("b", {}, n), " · " + l + " · " + t(what)))))];
         },
         advanced() {
-          const startOver = async () => { const pw = await confirmPassword("reset.pw.title"); if (pw) resetDanger(pw, 1); };
+          const startOver = async () => { const pw = await confirmPassword("reset.pw.title"); if (pw) resetAsk(pw); };
           return [group(row(t("set.disks"), t("set.disks.d"), btn(t("set.open"), () => navigate("disks"))),
             has("media_files") ? row(t("set.files"), t("set.files.d"), btn(t("set.open"), () => navigate("files"))) : null,
             has("terminal") ? row(t("set.term"), t("set.term.d"), btn(t("set.open"), openTerminal)) : null),
@@ -2950,31 +2950,70 @@
         show("danger-done", (card) => { card.append(h("div", { class: "big-dot", "aria-hidden": "true" }, "✓"), h("h1", {}, t("danger." + reason + ".ok")), h("p", { class: "sub" }, t("confirm.ok")), h("div", { class: "actions" }, back)); }, { foot: "" });
       } });
   }
-  // Delete everything and start over: three screens (button, button, slide).
-  function resetDanger(pw, step) {
+  // Start over (owner decision 2026-12-21): ALP-OS and its settings are always reset; the archive is erased only when
+  // the person chooses that (the same rules as the screen's set::reset_texts). "pool": disks ALP-OS prepared; "folder":
+  // an encrypted folder archive; "open": an unprotected folder (its photos stay as normal files, nothing to ask).
+  function resetKind() {
+    const a = S.arch;
+    if (a.pool === "made" || a.disks.length) return "pool";
+    if (!a.state || a.state === "none") return "none";
+    return a.encrypted === false ? "open" : "folder";
+  }
+  function resetTexts(kind, locked, erase) {
+    erase = erase && (kind === "pool" || kind === "folder");
+    const pick = (a, b) => (erase ? a : b), lose = [], keep = [];
+    if (kind === "pool") (erase ? lose : keep).push(erase ? (locked ? "reset.lose.pool" : "reset.lose.pool.open") : "reset.keep.pool");
+    else if (kind === "folder") (erase ? lose : keep).push(erase ? "reset.lose.archive" : "reset.keep.archive");
+    else if (kind === "open") keep.push("reset.keep.archive.open");
+    lose.push("reset.lose.index");
+    if (!(erase && kind === "pool")) keep.push("reset.keep.disk");
+    keep.push("reset.keep.computer", "reset.keep.phones");
+    const warn2 = erase ? (locked ? "reset.2.warn" : kind === "pool" ? "reset.2.warn.pool.open" : "reset.2.warn.open")
+      : kind === "pool" ? (locked ? "reset.need.words" : "reset.need.pool.open") : kind === "folder" ? "reset.need.folder" : "reset.2.warn.settings";
+    return { erase, lose, keep, warn2, title: pick("reset.1.title", "reset.1.title.keep"), lead: pick("reset.1.lead", "reset.1.lead.keep"), lead2: pick("reset.2.lead", "reset.2.lead.keep"),
+      lead3: pick("reset.3.lead", "reset.3.lead.keep"), slide: pick("reset.slide", "reset.slide.keep"), working: pick("reset.working", "reset.working.keep"), ok: pick("reset.ok", "reset.ok.keep") };
+  }
+  function resetAsk(pw) {
+    const kind = resetKind(), cancel = () => { pw = ""; openSettings("advanced"); };
+    if (kind !== "pool" && kind !== "folder") return resetDanger(pw, 1, false);
+    const where = kind === "pool" ? (S.arch.disks.length ? S.arch.disks.join(", ") : t("reset.ask.where.pool"))
+      : t("reset.ask.where.folder", { name: S.arch.place ? " (" + (S.arch.place.label || S.arch.place.name) + ")" : "" });
+    show("danger", (card) => {
+      card.append(h("h1", {}, t("reset.ask.title")), h("p", { class: "sub" }, t("reset.ask.lead")),
+        h("div", { class: "actions" }, h("button", { class: "primary", type: "button", "data-focus": "", onclick: () => resetDanger(pw, 1, false) }, t("reset.ask.keep"))),
+        h("p", { class: "hint" }, t("reset.ask.keep.d", { where })),
+        h("div", { class: "actions" }, h("button", { class: "primary btn-danger", type: "button", onclick: () => resetDanger(pw, 1, true) }, t("reset.ask.erase"))),
+        h("p", { class: "hint" }, t("reset.ask.erase.d")),
+        h("div", { class: "actions" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: cancel }, t("common.cancel"))));
+    }, { foot: "" });
+  }
+  // Start over: three screens (button, button, slide). erase: the person chose to erase the archive too.
+  function resetDanger(pw, step, erase) {
     const place = S.arch.place ? " (" + (S.arch.place.label || S.arch.place.name) + ")" : "", cancel = () => { pw = ""; openSettings("advanced"); };
-    const lose = [t("reset.lose.archive", { name: place }), t("reset.lose.index")], keep = [t("reset.keep.disk"), t("reset.keep.computer"), t("reset.keep.phones")];
-    if (step === 1) return dangerScreen({ step: { n: 1, total: 3 }, title: t("reset.1.title"), lead: t("reset.1.lead"), lose, button: t("danger.continue"), onCancel: cancel, onConfirm: () => resetDanger(pw, 2) });
-    if (step === 2) return dangerScreen({ step: { n: 2, total: 3 }, title: t("reset.2.title"), lead: t("reset.2.lead"), keep, warn: t("reset.2.warn"), button: t("danger.continue"), onCancel: cancel, onConfirm: () => resetDanger(pw, 3) });
-    dangerScreen({ step: { n: 3, total: 3 }, title: t("reset.3.title"), lead: t("reset.3.lead"), lose, warn: t("danger.cannot"), slide: t("reset.slide"), working: t("reset.working"), onCancel: cancel,
+    const locked = S.arch.encrypted === true || (S.arch.encrypted === null && ["password", "strong"].includes(S.lock.protection));
+    const x = resetTexts(resetKind(), locked, erase), names = S.arch.disks.length ? S.arch.disks.join(", ") : t("reset.ask.where.pool");
+    const fill = (k) => t(k, { name: place, names }), lose = x.lose.map(fill), keep = x.keep.map(fill);
+    if (step === 1) return dangerScreen({ step: { n: 1, total: 3 }, title: t(x.title), lead: t(x.lead), lose, button: t("danger.continue"), onCancel: cancel, onConfirm: () => resetDanger(pw, 2, x.erase) });
+    if (step === 2) return dangerScreen({ step: { n: 2, total: 3 }, title: t("reset.2.title"), lead: t(x.lead2), keep, warn: t(x.warn2), button: t("danger.continue"), onCancel: cancel, onConfirm: () => resetDanger(pw, 3, x.erase) });
+    dangerScreen({ step: { n: 3, total: 3 }, title: t("reset.3.title"), lead: t(x.lead3), lose, warn: t("danger.cannot"), slide: t(x.slide), working: t(x.working), onCancel: cancel,
       onConfirm: async () => {
-        const r = await alp.reset(pw); pw = "";
+        const r = await alp.reset(pw, x.erase); pw = "";
         Object.assign(L, { welcomed: false, phoneDone: false, recoveryDone: false, finished: false, mode: "setup", signed: false, view: null, pair: null, seed: null, skip: {}, exited: false,
           net: { chosen: null, pw: "", nets: null }, disk: { partuuid: null, size: null }, pwd: { a: "", b: "" }, netFrom: false, netBack: null, setCat: null });
         advancedUntil = 0; hist.length = 0;
-        if (r && r.job) return resetProgress(r.job);   // 202: job "reset" (an unprotected stick is erased for real)
+        if (r && r.job) return resetProgress(r.job, x.ok);   // 202: job "reset" (an unprotected stick is erased for real)
         await refresh(); detectMode();
-        dangerDone(t("reset.ok"), () => powerOff(true), t("reset.go"));
+        dangerDone(t(x.ok), () => powerOff(true), t("reset.go"));
       } });
   }
   // The reset job: erasing can take many minutes on a big stick. It is done when lock.state is setup again; the
   // job's last message says what happened on the backup disk. alpd then restarts the computer by itself (the poll
   // loop shows its power job); the button only asks for it sooner. Setup starts after the restart.
-  function resetProgress(job) {
+  function resetProgress(job, okKey) {
     show("reset", (card) => {
       const bar = h("i"), wrap = h("div", { class: "progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100 }, bar);
       const line = waitLine(t("reset.working"), "wait.generic.slow", 120), end = h("div");
-      card.append(hero("refresh"), h("h1", {}, t("reset.run.title")), h("p", { class: "sub" }, t("reset.run.sub")), wrap, line, end);
+      card.append(hero("refresh"), h("h1", {}, t(okKey === "reset.ok.keep" ? "reset.run.title.keep" : "reset.run.title")), h("p", { class: "sub" }, t("reset.run.sub")), wrap, line, end);
       let last = job, fin = false;
       return { update(s) {
         if (fin) return;
@@ -2985,7 +3024,7 @@
         if (last && last.state === "failed") { fin = true; line.remove(); end.replaceChildren(banner("bad", last.error || { key: "reset.failed", message: last.message })); return; }
         if (s.lock.state === "setup" && (!j || j.state === "done")) {
           fin = true; detectMode();
-          dangerDone(t("reset.ok"), () => powerOff(true), t("reset.go"), last && last.state === "done" ? last.message : null);
+          dangerDone(t(okKey || "reset.ok"), () => powerOff(true), t("reset.go"), last && last.state === "done" ? last.message : null);
         }
       } };
     }, { foot: "" });

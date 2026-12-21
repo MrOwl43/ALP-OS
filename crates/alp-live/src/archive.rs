@@ -3212,12 +3212,23 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
 /// the archive made with this stick. When the disk is not here, not safe to
 /// write, or holds another archive, nothing is deleted on it. Returns what
 /// happened, in plain words. Immich must be stopped first.
-pub fn reset() -> Result<String, String> {
+///
+/// `erase`: the person chose to erase the archive too (owner decision
+/// 2026-12-21: Start over keeps the photos unless asked). Without it the
+/// archive is only forgotten: closed, its record removed, nothing on the
+/// backup disk written (it opens again with its recovery words or its
+/// password file, `archive/recover`). An unprotected folder is the same
+/// either way (its photos are the user's normal files).
+pub fn reset(erase: bool) -> Result<String, String> {
     state_ready()?;
     let Some(rec) = record() else {
         return Ok("no archive was set up".into());
     };
-    let res = delete_archive(&rec);
+    let res = if erase || rec.format == Format::Plain {
+        delete_archive(&rec)
+    } else {
+        Ok(KEPT_FOLDER.to_string())
+    };
     let closed = close();
     let what = res?;
     closed?;
@@ -3262,6 +3273,28 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
     } else {
         Ok("no archive was found on the backup disk".into())
     }
+}
+
+/// What a Start over that keeps an encrypted folder archive says.
+const KEPT_FOLDER: &str = "the archive on the backup disk was kept as it is; it opens again with its recovery words, or with the ALP-OS Password used until now";
+
+/// Could the folder archive be opened again after a Start over that keeps
+/// it (the stick's index and its key go)? `None`: no folder archive, or it
+/// is not open, so its disk cannot be looked at (a kept disk that is not
+/// here is not written either way). An unprotected folder needs no key;
+/// an encrypted one needs `recovery.conf` or `password.conf` beside it
+/// (gocryptfs), or the old archive file's recovery token.
+pub fn opens_after_keep() -> Option<bool> {
+    let rec = record()?;
+    if !is_open() || !is_mounted(HOST_MNT) {
+        return None;
+    }
+    let dir = Path::new(HOST_MNT).join(DIR);
+    Some(match rec.format {
+        Format::Plain => true,
+        Format::Gocryptfs => dir.join(RECOVERY_CONF).is_file() || dir.join(PASSWORD_CONF).is_file(),
+        Format::Luks => has_recovery(),
+    })
 }
 
 /// Model name of a disk of this computer (for the candidate list).

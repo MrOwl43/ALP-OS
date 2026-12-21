@@ -232,7 +232,10 @@ for (const sc of [1, 1.25, 1.5, 1.75, 2]) {   // without the feature prefs, so t
 {
   const page = await open("&screen=settings");
   await page.click(".setcat:has-text('Advanced')"); await password(page);
-  await page.click("button:has-text('Delete everything')"); await password(page);
+  await page.click("button:has-text('Start over')"); await password(page);
+  // Owner decision 2026-12-21: with an archive to erase, Start over asks first (Keep is the default).
+  await page.waitForTimeout(400);
+  if (await page.locator("button:has-text('Keep my archive')").count()) await page.click("button:has-text('Erase the archive too')");
   for (let i = 0; i < 2; i++) { await page.waitForTimeout(400); await page.click("button:has-text('continue')"); }
   await page.waitForSelector(".sl-knob"); await slide(page);
   await page.waitForSelector("text=Your archive was erased", { timeout: 15000 });
