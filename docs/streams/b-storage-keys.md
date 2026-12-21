@@ -35,6 +35,16 @@ members in parallel; spec block 5 says keyfile slots need no expensive KDF (the 
 bits), but `alp_storage::pool` uses cryptsetup's argon2id default. Unattended unlock: research note to
 the owner (ADR 0038 says password at every start; spec block 5 says unattended is required).
 
+Review fixes (M/combined-0.2.94): S1 `alpctl live archive open` clears the old error before it tries, and
+the state says `opening` for at most 3 minutes (`InactiveExitTimestampMonotonic`); a try systemd ended at
+its time limit (`Result=timeout`) is a real error. S2 Start over on an encrypted pool runs `cryptsetup
+erase -q` (all key slots) and `wipefs -a` on each member before the quick format (checked on a file with
+cryptsetup 2.7.5, trixie); a plain pool keeps the quick format and the warning says old photos can be found
+with recovery tools. S3 T-SCREEN-04 C has a third disk (ext4, marker) that must stay unchanged. S4
+`reset/confirm` names the disks erased and binds its token to that plan (disk id with diskseq, PARTUUIDs);
+`reset` and the job refuse a changed plan. N1 the folder archive's PARTUUID guards the format. N3 a stick
+that fails after the disks were erased says so.
+
 
 ## Plan: 0.2.92 laptop report, disk issues (branch M/fix-0292-disks)
 
