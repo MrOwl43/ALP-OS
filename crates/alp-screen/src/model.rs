@@ -1493,6 +1493,20 @@ pub mod place {
             .join(",")
     }
 
+    /// ALP-OS Live Portable (0.3, owner 2026-12-14: Portable never
+    /// deletes): only folders, never a whole disk, and no folder can turn
+    /// into an erased disk (no encryption, no second copy). Greyed rows
+    /// stay, with their reason.
+    pub fn portable_only(rows: Vec<Row>) -> Vec<Row> {
+        rows.into_iter()
+            .filter(|r| r.kind != RowKind::Erase)
+            .map(|mut r| {
+                r.erasable = None;
+                r
+            })
+            .collect()
+    }
+
     /// The skipped list with `where` added (alpd's `setup/progress` takes
     /// the whole list).
     pub fn skip_where(skipped: &[String]) -> Vec<String> {
@@ -2638,6 +2652,20 @@ mod tests {
              "model": "NVMe", "size_bytes": 1_000_000_000_000u64, "contents": []},
             {"name": "sde", "usable": false, "transport": "usb"}]}));
         rows(&places, &disks)
+    }
+
+    #[test]
+    fn portable_never_offers_an_erase() {
+        use super::place::{RowKind, erasable_disks, portable_only};
+        let all = copy_rows();
+        assert!(all.iter().any(|r| r.kind == RowKind::Erase));
+        let p = portable_only(all);
+        assert!(
+            p.iter()
+                .all(|r| r.kind != RowKind::Erase && r.erasable.is_none())
+        );
+        assert!(p.iter().any(|r| r.kind == RowKind::Folder));
+        assert!(erasable_disks(&p).is_empty());
     }
 
     fn at(r: &[super::place::Row], disk: &str) -> usize {

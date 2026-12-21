@@ -702,7 +702,12 @@ fn build(app: &adw::Application) {
     // the Where page.
     {
         let s = ui.setup.clone();
-        *ui.inst.on_keep.borrow_mut() = Some(Box::new(move || s.keep_stick()));
+        let (w, inst_w) = (ui.where_.clone(), Rc::downgrade(&ui.inst));
+        *ui.inst.on_keep.borrow_mut() = Some(Box::new(move || {
+            let way = inst_w.upgrade().map(|i| i.way());
+            w.set_portable(way == Some(install::Way::Portable));
+            s.keep_stick()
+        }));
         // Setup v3 (ADR 0034): installing; every question is asked before
         // anything is erased (system disk, password, photos, encrypt).
         let s = ui.setup.clone();

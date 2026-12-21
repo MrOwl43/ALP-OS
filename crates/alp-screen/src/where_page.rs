@@ -177,6 +177,8 @@ pub struct WhereUi {
     /// The first setup before the password is sent: the page only asks,
     /// setup.rs makes the archive afterwards ([`Pick`]).
     pre: Cell<bool>,
+    /// ALP-OS Live Portable was chosen (folders only, never an erase).
+    portable: Cell<bool>,
     /// Gets the answer in that form (wired in main.rs).
     pub on_pick: RefCell<Option<PickHook>>,
     /// The answer picked before the password is being applied
@@ -377,6 +379,7 @@ impl WhereUi {
             setup_pw,
             open_pool: RefCell::new(None),
             pre: Cell::new(false),
+            portable: Cell::new(false),
             on_pick: RefCell::new(None),
             applying: Cell::new(false),
             on_applied: RefCell::new(None),
@@ -618,6 +621,14 @@ impl WhereUi {
         self.set_locked(alp_screen::model::setup::locked_files(w));
         self.on_stick
             .set(w["hardware"]["on_stick"].as_bool() == Some(true));
+    }
+
+    /// The way chosen on the first install page: Portable lists folders
+    /// only.
+    pub fn set_portable(&self, on: bool) {
+        if self.portable.replace(on) != on {
+            *self.sig.borrow_mut() = None;
+        }
     }
 
     pub fn on_stick(&self) -> bool {
@@ -979,6 +990,11 @@ impl WhereUi {
             Vec::new()
         };
         let rows = place::rows(&places, &disks);
+        let rows = if self.portable.get() {
+            place::portable_only(rows)
+        } else {
+            rows
+        };
         let sig = place::rows_signature(&rows);
         if self.sig.borrow().as_deref() == Some(sig.as_str()) {
             return;
