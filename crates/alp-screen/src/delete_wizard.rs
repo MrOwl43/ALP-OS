@@ -124,13 +124,19 @@ impl Wizard {
     /// Settings > Disks > Delete on a disk whose format warnings (alpd's
     /// `disks/format/estimate`) say it holds an operating system: the same
     /// three screens as the setup (popup, STOP!, LAST CHANCE!). `None`
-    /// when the warnings name no operating system.
-    pub fn for_settings(warnings: &[String], disk: &str) -> Option<Wizard> {
+    /// when the warnings name no operating system, or name anything else
+    /// too (an archive, photos not yet in it: the format page lists those
+    /// losses), or `photos_at_risk`. alpd's `windows` warning also comes
+    /// from a lone EFI start-up partition, so STOP says "everything on"
+    /// the disk ([`Wizard::what`]), never only the system.
+    pub fn for_settings(warnings: &[String], photos_at_risk: bool, disk: &str) -> Option<Wizard> {
+        const OS: [&str; 3] = ["windows", "bitlocker", "system"];
+        if photos_at_risk || warnings.iter().any(|w| !OS.contains(&w.as_str())) {
+            return None;
+        }
         let has = |w: &str| warnings.iter().any(|x| x == w);
         let loss = if has("windows") || has("bitlocker") {
             "windows"
-        } else if has("macos") {
-            "macos"
         } else if has("system") {
             "unknown"
         } else {
@@ -179,6 +185,7 @@ impl Wizard {
     /// page makes the disk name bold).
     pub fn what(&self) -> String {
         match &self.loss {
+            Loss::Os(_) if self.from_settings => format!("everything on {}", self.disk),
             Loss::Os(os) => format!("{os} from {}", self.disk),
             Loss::Files => format!("all files on {}", self.disk),
             Loss::OldArchive => format!("the old ALP-Archive on {}", self.disk),
@@ -329,7 +336,8 @@ mod tests {
 
     #[test]
     fn settings_delete_uses_the_same_three_screens() {
-        let w = Wizard::for_settings(&["windows".into()], "Internal disk").unwrap();
+        let w = Wizard::for_settings(&["windows".into()], false, "Internal disk").unwrap();
+        assert_eq!(w.what(), "everything on Internal disk");
         assert_eq!(w.state(), &State::Showing(Page::Popup));
         assert_eq!(w.popup().0, "WINDOWS found on this hard disk");
         assert!(w.popup().1.contains("from this hard disk"));
@@ -344,11 +352,16 @@ mod tests {
         w.not_my_backup = true;
         w.next();
         assert_eq!(w.state(), &State::Confirmed);
-        let b = Wizard::for_settings(&["bitlocker".into()], "x").unwrap();
+        let b = Wizard::for_settings(&["bitlocker".into()], false, "x").unwrap();
         assert_eq!(b.loss, Loss::Os("Windows".into()));
-        let u = Wizard::for_settings(&["system".into()], "x").unwrap();
+        let u = Wizard::for_settings(&["system".into()], false, "x").unwrap();
         assert_eq!(u.loss, Loss::Unknown);
-        assert!(Wizard::for_settings(&["alparchive".into()], "x").is_none());
-        assert!(Wizard::for_settings(&[], "x").is_none());
+        assert!(Wizard::for_settings(&["alparchive_folder".into()], false, "x").is_none());
+        assert!(Wizard::for_settings(&[], false, "x").is_none());
+        // Other losses or photos not in the archive: the format page that
+        // lists them, not the wizard.
+        let mixed = ["windows".to_string(), "alp_pool".to_string()];
+        assert!(Wizard::for_settings(&mixed, false, "x").is_none());
+        assert!(Wizard::for_settings(&["windows".into()], true, "x").is_none());
     }
 }

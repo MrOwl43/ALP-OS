@@ -185,7 +185,9 @@ pub struct InstallUi {
     cards_group: adw::PreferencesGroup,
     cards_on: std::cell::Cell<bool>,
     /// The system disk picked with "Delete Windows and install ALP-OS"
-    /// (kept for the photos question after the password).
+    /// (kept for the photos question after the password). Never cleared:
+    /// it is only used for the same disk (`fresh_choice`, `card_picked`,
+    /// `show_view`), and a new step 1 pick replaces it.
     system_delete: RefCell<Option<String>>,
     /// "Add a second hard disk?": the disks, and the two ways to use them.
     second_group: adw::PreferencesGroup,
@@ -909,7 +911,10 @@ impl InstallUi {
     fn card_page(&self) -> Option<Page> {
         match self.view.get() {
             View::System => Some(Page::FullSystem),
-            View::Photos if self.keep_running.get() => Some(Page::LiveArchive),
+            // Keeping the stick (the Where page's pool, Settings): the
+            // 0.2.9x list stays until the Live second disk is designed (it
+            // can make a mirror of two disks; the cards pick one).
+            View::Photos if self.keep_running.get() => None,
             View::Photos => Some(Page::FullArchive),
             View::Place | View::Second => None,
         }
@@ -1334,13 +1339,26 @@ impl InstallUi {
         );
         self.choose_note.set_label("");
         // 0.3 cards replace the lists when alpd sent the disk rules.
-        let cards = self.cards_on.get() && matches!(v, View::System | View::Photos);
+        let cards = self.cards_on.get() && self.card_page().is_some();
         if cards || v == View::Second {
             self.system_group.set_visible(false);
             self.data_group.set_visible(false);
             self.reopen_group.set_visible(false);
         }
         style::set_button_text(&self.next, &text(t, "common.continue", "Continue"));
+        // A card page starts with no disk picked (Back from "Add a second
+        // hard disk?" or a Refresh must not keep a hidden answer): only
+        // the system disk and its confirmed delete stay.
+        if cards
+            && v == View::Photos
+            && let Ok(mut ch) = self.choice.try_borrow_mut()
+        {
+            ch.data.clear();
+            ch.reopen.clear();
+            ch.all_space = false;
+            let kept = self.system_delete.borrow().clone();
+            ch.delete_os = kept.filter(|k| ch.system.as_deref() == Some(k.as_str()));
+        }
         self.sync_cards(v);
         self.sync_rows();
         self.sync_next();
@@ -1675,8 +1693,10 @@ impl InstallUi {
                 }
             }
         }
+        // Card pages show no tick: nothing hidden is ticked again.
+        let cards = self.cards_on.get();
         for (n, _, c) in self.data_checks.borrow().iter() {
-            if prev.data.contains(n) {
+            if !cards && prev.data.contains(n) {
                 c.set_active(true);
             }
         }

@@ -642,7 +642,11 @@ impl DisksUi {
         // A disk with Windows or another operating system: the same three
         // screens as the setup (popup, STOP!, LAST CHANCE!; owner
         // 2026-12-21, demo 0.28), then back to the disk list.
-        if let Some(w) = alp_screen::delete_wizard::Wizard::for_settings(&est.warnings, &name) {
+        if let Some(w) = alp_screen::delete_wizard::Wizard::for_settings(
+            &est.warnings,
+            est.photos_not_in_archive > 0,
+            &name,
+        ) {
             self.format_wizard(w, d, est, mode, fs, label, pw);
             return;
         }
@@ -738,7 +742,10 @@ impl DisksUi {
             .build();
         let (me, d1, est1, label1) = (self.clone(), d.clone(), est.clone(), label.to_string());
         let pw = Rc::new(pw);
+        let shade2 = shade.clone();
         let page = crate::delete_page::DeletePage::new(w, self.ctx.texts.clone(), move |ok| {
+            // Sent once; nothing on the page works while alpd answers.
+            shade2.set_sensitive(false);
             if !ok {
                 me.open(Some(d1.id.clone()));
                 return;

@@ -288,11 +288,44 @@ pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
         }
     }
     let mut out = cards(&list, page);
+    let by_name = |n: &str| list.iter().find(|d| d.name == n);
     for c in out.old_archives.iter_mut().chain(out.disks.iter_mut()) {
-        c.buttons
-            .retain(|b| !NOT_YET.iter().any(|n| b.action["do"] == *n));
+        let d = by_name(&c.disk);
+        c.buttons.retain(|b| {
+            !NOT_YET.iter().any(|n| b.action["do"] == *n)
+                && d.is_some_and(|d| installer_takes(d, page, &b.action))
+        });
+    }
+    // A card left without a button is greyed with the scan's reason.
+    let (keep, gone): (Vec<Card>, Vec<Card>) =
+        out.disks.into_iter().partition(|c| !c.buttons.is_empty());
+    out.disks = keep;
+    for mut c in gone {
+        c.chips.retain(|ch| *ch != Chip::Recommended);
+        c.locked = by_name(&c.disk)
+            .and_then(|d| d.reason.as_ref().map(|r| r.0.clone()))
+            .filter(|k| !k.is_empty())
+            .or_else(|| Some("not_usable".into()));
+        out.locked.push(c);
     }
     out
+}
+
+/// Whether alp-installer accepts this pick (the disk rules offer by what
+/// was found on a disk; the installer also checks its size, its kind and
+/// what it can open): the disk can hold ALP-OS or the archive, a Windows
+/// or macOS delete was confirmed for it (`delete_os`), or it is an old
+/// archive to open again. A pick it would refuse is not offered, so no
+/// one goes through the delete screens for nothing.
+fn installer_takes(d: &Disk, page: Page, action: &Value) -> bool {
+    let os_delete =
+        action["do"] == "delete" && matches!(action["loss"].as_str(), Some("windows" | "macos"));
+    match (page, action["do"].as_str()) {
+        (Page::FullSystem, Some("use" | "delete")) => d.can_be_system || os_delete,
+        (_, Some("restore")) => d.reopenable,
+        (_, Some("use" | "delete")) => d.can_be_data || os_delete,
+        _ => true,
+    }
 }
 
 /// "Add a second hard disk?" (demo 0.28, full install only): the other
@@ -371,12 +404,12 @@ pub fn sample() -> Vec<Disk> {
                 "actions": [{"do": "folder"}]},
             "restore": {"show": "hidden"}}},
         {"name": "sda", "model": "Toshiba Canvio", "kind": "hdd", "size": "1 TB",
-         "usable": true, "contents": [], "offers": {
+         "usable": true, "roles": ["system", "data"], "contents": [], "offers": {
             "full_system": {"show": "pick", "group": "disks", "actions": [{"do": "use"}]},
             "full_archive": {"show": "pick", "group": "disks", "actions": [{"do": "use"}]},
             "restore": {"show": "hidden"}}},
         {"name": "sdb", "model": "WD Elements", "kind": "hdd", "size": "4 TB",
-         "usable": true, "contents": ["ntfs \"Photos\" (4000 GB)"], "offers": {
+         "usable": true, "roles": ["data"], "contents": ["ntfs \"Photos\" (4000 GB)"], "offers": {
             "full_archive": {"show": "pick", "group": "disks",
                 "actions": [{"do": "delete", "loss": "files", "confirm": wiz}]},
             "portable": {"show": "pick", "group": "disks", "actions": [{"do": "folder"}]}}},
@@ -488,6 +521,32 @@ mod tests {
     fn an_older_alpd_without_offers_shows_nothing_to_pick() {
         let d = install::disks(&json!({"disks": [{"name": "sda", "usable": true}]}));
         assert_eq!(cards(&d, Page::FullSystem), Cards::default());
+    }
+
+    #[test]
+    fn picks_the_installer_would_refuse_are_greyed() {
+        let mut d = home();
+        // An empty USB disk the disk rules offer for ALP-OS, but too small
+        // or not a system disk for the installer; a locked (encrypted)
+        // disk inside offered for deleting.
+        let mut usb = d[1].clone();
+        usb.name = "sde".into();
+        usb.can_be_system = false;
+        let mut enc = d[2].clone();
+        enc.name = "sdf".into();
+        enc.usable = false;
+        enc.can_be_data = false;
+        enc.reason = Some(("encrypted".into(), "Locked.".into()));
+        d.push(usb);
+        d.push(enc);
+        let sys = cards_for(&d, Page::FullSystem, None);
+        assert!(sys.disks.iter().all(|c| c.disk != "sde"));
+        assert!(sys.locked.iter().any(|c| c.disk == "sde"));
+        // The Windows disk stays: deleting Windows makes it usable.
+        assert!(sys.disks.iter().any(|c| c.disk == "nvme0n1"));
+        let arch = cards_for(&d, Page::FullArchive, None);
+        let f = arch.locked.iter().find(|c| c.disk == "sdf").unwrap();
+        assert_eq!(f.locked.as_deref(), Some("encrypted"));
     }
 
     #[test]

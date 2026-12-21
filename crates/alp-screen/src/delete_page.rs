@@ -17,6 +17,8 @@ use gtk4::prelude::*;
 use crate::style::{self, Tone};
 
 pub struct DeletePage {
+    /// The end (confirmed or cancelled) was reported.
+    ended: std::cell::Cell<bool>,
     pub root: gtk4::Box,
     wizard: RefCell<Wizard>,
     texts: Rc<Texts>,
@@ -53,6 +55,7 @@ impl DeletePage {
         let p = Rc::new(DeletePage {
             root,
             wizard: RefCell::new(wizard),
+            ended: std::cell::Cell::new(false),
             texts,
             on_end: Box::new(on_end),
         });
@@ -71,6 +74,12 @@ impl DeletePage {
         }
         // Read the state with the borrow released before calling out.
         let state = self.wizard.borrow().state().clone();
+        // Report the end once: a Cancel pressed after the slide (the page
+        // may stay while the caller waits for alpd) changes nothing and
+        // must not report the confirm again.
+        if !matches!(state, State::Showing(_)) && self.ended.replace(true) {
+            return;
+        }
         match state {
             State::Confirmed => (self.on_end)(true),
             State::Cancelled => (self.on_end)(false),

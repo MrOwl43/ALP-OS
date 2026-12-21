@@ -284,7 +284,7 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   }
   if (q && !(await page.locator(".dm-off .dm-item.off").count())) page.errors.push("old alpd: internal disk not offline");
   if (!q) await page.click("button.dm-item:has-text('Ultra')");
-  if (!q && !(await page.locator(".dm-acts button:has-text('Delete everything')").count())) page.errors.push("the external disk has no Format");
+  if (!q && !(await page.locator(".dm-acts button:has-text('Delete everything')").count())) page.errors.push("the external disk has no Delete");
   if (!q) for (const b of ["Eject", "Check for errors"]) if (!(await page.locator(`.dm-acts button:has-text('${b}')`).count())) page.errors.push("no " + b);
   if (!q) { await page.click(".dm-acts button:has-text('Check for errors')"); await page.waitForSelector(".dm-check"); }
   await done(page, "disks" + (q ? "-old-alpd" : ""));
