@@ -12,10 +12,14 @@ Taken once from the owner's clickable demo (0.28 reference, plan 0.3 task A1) by
 One fix while extracting: the demo's `gauge` gave `stroke-linecap` twice in one tag (browsers
 allow it, librsvg does not); the extractor keeps the later value, as a browser does.
 
-**VERIFY before release (licence):** several line icons in `ui/` have the same drawing as
-icons of the Lucide set (for example `gear`, `bell`). Lucide is under the ISC licence, which
-asks to keep its copyright notice with copies. Check where each line icon came from and add
-the notice (or redraw those icons) before shipping.
+**Licence check (2026-12-21):** the 49 line icons were compared with Lucide's published SVGs
+(lucide-static 0.200.0, 0.300.0, 0.400.0 and 1.94.0). Four are Lucide's drawings:
+`gear` (Lucide `settings`) and `bell` are exact copies of the older Lucide icons, `moon` has
+Lucide's moon path, and `sun` is Lucide's sun with the coordinates rounded. The other 45 match
+no Lucide icon (only a few share one trivial stroke, such as a short straight line). Lucide is
+ISC licensed: copies must keep its copyright and permission notice. Before release, either add
+Lucide's notice for these four icons or redraw them (owner's choice). The glyph pack (`pack/`)
+is drawn on its own 128 grid and was not compared.
 
 To make them again (only if the demo's icons change):
 
