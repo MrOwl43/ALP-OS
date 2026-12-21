@@ -1239,6 +1239,37 @@ pub fn reset_erases(w: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What `reset/confirm` answered (review S4): the single-use token and
+/// the photo disks Start over erases now (`erases`), and those of the pool
+/// not connected (`missing`, left as they are). alpd bound the token to
+/// exactly these disks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResetLast {
+    pub token: String,
+    pub erases: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+pub fn reset_last(v: &Value) -> ResetLast {
+    let names = |k: &str| -> Vec<String> {
+        v[k].as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    ResetLast {
+        token: v["confirm"].as_str().unwrap_or_default().to_string(),
+        erases: names("erases"),
+        missing: names("missing"),
+    }
+}
+
 /// "A", "A and B", "A, B and C".
 pub fn list_names(names: &[String]) -> String {
     match names {
@@ -1581,6 +1612,20 @@ mod tests {
         );
         // Live's folder archive, or an older alpd: nothing is erased.
         assert!(reset_erases(&json!({"archive": {"disks": []}})).is_empty());
+        // Review S4: the last warning names the disks alpd found connected
+        // when it issued the token.
+        let last = reset_last(&json!({"confirm": "ab12", "erases": ["WDC (500 GB)", " "],
+                                      "missing": ["SanDisk (31 GB)"]}));
+        assert_eq!(
+            last,
+            ResetLast {
+                token: "ab12".into(),
+                erases: vec!["WDC (500 GB)".into()],
+                missing: vec!["SanDisk (31 GB)".into()],
+            }
+        );
+        // An older alpd answered only the token: no names, the state's list.
+        assert_eq!(reset_last(&json!({"confirm": "ab12"})).erases.len(), 0);
         assert!(reset_erases(&json!({"archive": {"state": "open"}})).is_empty());
         let n = |v: &[&str]| list_names(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(n(&["A", "B"]), "A and B");

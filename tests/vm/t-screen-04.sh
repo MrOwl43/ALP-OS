@@ -27,9 +27,14 @@
 #    the open state names both disks (`archive.disks`, `place.label`).
 # C. The same stick, Start over (owner report 0.2.93: refused with a
 #    pool): without "erase_disks" it is refused (reset.pool); with it the
-#    reset runs, both disks become one empty exFAT partition each (no LUKS
-#    left), pool.toml is gone, the job names both disks, and the computer
-#    restarts by itself.
+#    reset runs, both disks become one empty exFAT partition each, pool.toml
+#    is gone, the job names both disks, and the computer restarts by itself.
+#    The last warning's token names both disks (review S4). Each disk's key
+#    slots were destroyed (review S2): alpd logged `cryptsetup erase` for
+#    both, and a header backup taken before the reset no longer opens the
+#    key material left on the disk (the same backup opened it before). A
+#    third disk with an ext4 file system and a marker file, not part of the
+#    pool, keeps its partition table, PARTUUID and marker (review S3).
 # The password never shows in the output.
 #
 # Usage: tests/vm/t-screen-04.sh <disk-image>
@@ -193,10 +198,50 @@ fi
 # ends, so the whole console is read from a copy.
 read -r -d '' guest <<GUEST || true
 $common
+# A third disk, not the pool's: GPT, one ext4 partition, a marker file.
+o=\$(basename "\$(readlink -f /dev/disk/by-id/virtio-ALPOTHER09)")
+blockdev --setrw "/dev/\$o"
+printf 'label: gpt\n,,L\n' | sfdisk -q "/dev/\$o" >/dev/null 2>&1
+udevadm settle
+op=\$(lsblk -nrpo NAME,TYPE "/dev/\$o" | awk '\$2 == "part" { print \$1 }' | head -1)
+blockdev --setrw "/dev/\$o"; blockdev --setrw "\$op"
+mkfs.ext4 -q -F -L s4other "\$op"
+mkdir -p /run/s4-o
+mount "\$op" /run/s4-o && echo s4-other >/run/s4-o/mark.txt && sync && umount /run/s4-o
+other_facts() {
+    local table mark
+    table=\$(sfdisk -d "/dev/\$o" 2>/dev/null | grep -vE '^(device|sector-size):' | sha256sum | cut -c1-16)
+    mark=\$(mount -o ro "\$op" /run/s4-o 2>/dev/null && cat /run/s4-o/mark.txt; umount /run/s4-o 2>/dev/null || true)
+    echo "S4-OTHER-\$1 \$table \$(blkid -p -s PTUUID -o value "/dev/\$o") \$(blkid -p -s PARTUUID -o value "\$op") \$mark"
+}
+other_facts BEFORE
+# The backup's two LUKS2 headers (32 KiB) with the key slot area as it is
+# on the raw disk now, at the partition's old start (sectors).
+comb() {
+    local size start
+    size=\$(stat -c %s "/run/s4-hdr-\$1"); start=\$(cat "/run/s4-start-\$1")
+    { head -c 32768 "/run/s4-hdr-\$1"
+      dd if="/dev/\$1" bs=512 skip="\$start" count=\$((size / 512)) status=none | tail -c +32769; } >/run/s4-comb
+    cryptsetup open --test-passphrase --key-file=/run/s4-key /run/s4-comb >/dev/null 2>&1
+}
 echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
 wait_files
+# Header backups of both members, and the key (tmpfs only, never shown):
+# each backup opens its member's key material before the reset, also when
+# its key slot area is read back from the raw disk (the offsets are right).
+cp /var/lib/alp-index/keys/pool.key /run/s4-key
+for d in "\$d1" "\$d2"; do
+    p=\$(member "\$d")
+    cat "/sys/class/block/\$(basename "\$p")/start" >"/run/s4-start-\$d"
+    cryptsetup luksHeaderBackup "\$p" --header-backup-file "/run/s4-hdr-\$d"
+    cryptsetup open --test-passphrase --key-file=/run/s4-key "/run/s4-hdr-\$d" && echo "S4-HDR-PRE opens"
+    comb "\$d" && echo "S4-COMB-PRE opens"
+done
 echo "S4-NOFLAG \$(c -o /run/s4-body -w '%{http_code}' -X POST "\$A/reset/confirm" -d '{"password":"$pw"}') \$(grep -o '"key":"[a-z._]*"' /run/s4-body | head -1)"
-t=\$(c -X POST "\$A/reset/confirm" -d '{"password":"$pw","erase_disks":true}' | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
+r=\$(c -X POST "\$A/reset/confirm" -d '{"password":"$pw","erase_disks":true}')
+t=\$(grep -o '"confirm": *"[0-9a-f]*"' <<<"\$r" | grep -o '[0-9a-f]\{16,\}')
+echo "S4-CONFIRM-ERASES \$(grep -o '"erases": *\[[^]]*\]' <<<"\$r")"
+echo "S4-CONFIRM-MISSING \$(grep -o '"missing": *\[[^]]*\]' <<<"\$r")"
 echo "S4-RESET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\",\\"erase_disks\\":true}")"
 rj=
 for _ in \$(seq 900); do
@@ -209,15 +254,24 @@ for d in "\$d1" "\$d2"; do
     echo "S4-AFTER-PARTS \$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part"' | wc -l)"
     p=\$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part" { print \$1 }' | head -1)
     echo "S4-AFTER-FS \$(blkid -p -o value -s TYPE "\$p" 2>/dev/null) \$(blkid -p -o value -s LABEL "\$p" 2>/dev/null)"
-    cryptsetup isLuks "\$p" 2>/dev/null && echo "S4-AFTER-LUKS yes"
 done
 [ -e /var/lib/alp/pool.toml ] && echo "S4-RECORD kept" || echo "S4-RECORD gone"
+echo "S4-KEYS-DESTROYED \$(journalctl -b -o cat --no-pager | grep -c 'key slots destroyed (cryptsetup erase)')"
+other_facts AFTER
+# Last (alpd restarts about 8 s after "restarting"; a cut run fails as
+# "did not finish", never passes).
+for d in "\$d1" "\$d2"; do
+    comb "\$d" && echo "S4-COMB-POST opens" || echo "S4-COMB-POST no"
+done
+rm -f /run/s4-key /run/s4-hdr-* /run/s4-comb
 echo "S4-C-END"
 sleep 600
 GUEST
 status=0
 args="-drive if=none,id=m1,format=raw,file=$work/enc-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
 args+=" -drive if=none,id=m2,format=raw,file=$work/enc-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
+truncate -s 2G "$work/other.raw"
+args+=" -drive if=none,id=m3,format=raw,file=$work/other.raw -device virtio-blk-pci,drive=m3,serial=ALPOTHER09"
 ALP_OVERLAY="$work/stick-enc.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
     ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/c.log" \
     "$here/run-vm.sh" "$image" 1200 >"$work/c.out" 2>&1 || status=$?
@@ -239,7 +293,26 @@ if [[ $(grep -c '^S4-AFTER-FS exfat Photos$' <<<"$out") == 2 ]]; then
 else
     echo "FAIL: C: each disk is an empty exFAT disk named Photos" >&2; fail=1
 fi
-refuse "C: no LUKS header is left" '^S4-AFTER-LUKS yes' "$out"
+expect "C: the last warning names both disks" '^S4-CONFIRM-ERASES "erases": *\["[^"]+", *"[^"]+"\]$' "$out"
+expect "C: the last warning misses no disk" '^S4-CONFIRM-MISSING "missing": *\[\]$' "$out"
+if [[ $(grep -c '^S4-HDR-PRE opens$' <<<"$out") == 2 && $(grep -c '^S4-COMB-PRE opens$' <<<"$out") == 2 ]]; then
+    echo "ok:   C: before the reset, header backups open both disks' key material"
+else
+    echo "FAIL: C: before the reset, header backups open both disks' key material" >&2; fail=1
+fi
+expect "C: alpd destroyed both disks' key slots" '^S4-KEYS-DESTROYED 2$' "$out"
+if [[ $(grep -c '^S4-COMB-POST no$' <<<"$out") == 2 ]]; then
+    echo "ok:   C: after the reset, no header backup opens what is left on the disks"
+else
+    echo "FAIL: C: after the reset, no header backup opens what is left on the disks" >&2; fail=1
+fi
+before=$(sed -n 's/^S4-OTHER-BEFORE //p' <<<"$out")
+after=$(sed -n 's/^S4-OTHER-AFTER //p' <<<"$out")
+if [[ $before =~ ^[0-9a-f]{16}\ [^\ ]+\ [^\ ]+\ s4-other$ && $after == "$before" ]]; then
+    echo "ok:   C: the third disk's partition table, PARTUUID and file are unchanged"
+else
+    echo "FAIL: C: the third disk's partition table, PARTUUID and file are unchanged (before '$before', after '$after')" >&2; fail=1
+fi
 expect "C: the pool record is gone" '^S4-RECORD gone' "$out"
 if (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/c.log"; then
     echo "ok:   C: the computer restarted by itself after Start over"

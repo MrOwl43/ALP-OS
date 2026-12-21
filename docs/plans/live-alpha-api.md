@@ -1143,6 +1143,14 @@ start, and nothing restarted.)
   before anything is erased when a member is not as ALP-OS made it (another partition on its disk, a copied
   disk, the system's disk). `pool.toml` goes only after the disks; a run cut short is run again (an erased disk
   counts as not connected). The job's message names each disk erased or left.
+  Review S4: `reset/confirm` answers `{"confirm", "erases": [names], "missing": [names]}`, the photo disks
+  erased as connected now (the screen's last warning names them) and the members not found; its token is bound
+  to that plan (each disk's id with diskseq and its PARTUUIDs). `reset` refuses with `400 reset.confirm` when
+  the plan changed, and the job checks it once more after closing the pool (nothing erased if it changed). A
+  plan that cannot be erased (a copied disk, another partition) is `409 reset.disks`, nothing deleted.
+  Review S2: an encrypted pool's key slots are destroyed first on each disk (`cryptsetup erase`, then
+  `wipefs -a`), so the photos left by the quick format can never be decrypted; a pool without encryption is
+  only formatted quickly, and the screen's warning says old photos could still be found with recovery tools.
 
 ### `POST /api/v1/live/archive/recover` → 202 `{ "job": Job }`
 

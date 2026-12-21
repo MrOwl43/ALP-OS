@@ -396,6 +396,7 @@ pub fn format(
         mode,
         fs_kind,
         label,
+        false,
         cancel,
         say,
     )
@@ -405,23 +406,113 @@ pub fn format(
 /// closed pool becomes a plain, empty exFAT disk, as a quick format does.
 /// `shown`: its partitions as [`crate::pool::reset_plan`] found them. Every
 /// other check of a format applies (same disk, not the system's, not
-/// write-protected, nothing mounted or held).
+/// write-protected, nothing mounted or held), and the disk must not hold
+/// Live's folder archive (review N1: a second guard besides the plan).
+/// `encrypted`: the pool is LUKS2; its key slots are destroyed first
+/// (`cryptsetup erase`, review S2), so the photos left on the disk after
+/// the quick format can never be decrypted again, with any key or the
+/// recovery words.
 pub fn erase_for_start_over(
     disk_id: &str,
     shown: &[String],
+    encrypted: bool,
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
+    let folder: Vec<String> = archive::record()
+        .map(|r| vec![r.partuuid.to_ascii_lowercase()])
+        .unwrap_or_default();
     format_with(
         disk_id,
         shown,
-        &[],
+        &folder,
         Mode::Quick,
         Fs::Exfat,
         START_OVER_LABEL,
+        encrypted,
         cancel,
         say,
     )
+}
+
+/// What destroys a LUKS partition's keys before Start over formats its
+/// disk (pure): `cryptsetup erase` (luksErase: every key slot wiped, no
+/// passphrase needed, cannot be undone) while the partition is still LUKS,
+/// then `wipefs -a` (the signatures). A partition no longer LUKS (a Start
+/// over cut short after this step) gets `wipefs` only.
+fn key_wipe_steps(part_dev: &str, luks: bool) -> Vec<(&'static str, Vec<String>)> {
+    let mut steps = Vec::new();
+    if luks {
+        steps.push((
+            "cryptsetup",
+            vec!["erase".into(), "-q".into(), part_dev.to_string()],
+        ));
+    }
+    steps.push(("wipefs", vec!["-a".into(), part_dev.to_string()]));
+    steps
+}
+
+/// Destroy the LUKS key slots on every partition of `disk` ([`key_wipe_steps`]).
+/// The disk and its partitions are made writable first (the format's
+/// allowance keeps `protect-disks` off them; the format sets them read-only
+/// again after).
+fn destroy_keys(disk: &str) -> Result<(), String> {
+    let sys = Path::new("/sys/block").join(disk);
+    let mut parts: Vec<String> = fs::read_dir(&sys)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| sys.join(n).join("partition").is_file())
+        .collect();
+    parts.sort();
+    let ok = |cmd: &str, args: &[String]| -> Result<bool, String> {
+        Command::new(cmd)
+            .args(args)
+            .output()
+            .map(|o| o.status.success())
+            .map_err(|e| format!("{cmd}: {e}"))
+    };
+    let guard = archive::disk_guard();
+    for d in std::iter::once(disk.to_string()).chain(parts.iter().cloned()) {
+        let o = Command::new("blockdev")
+            .args(["--setrw", &format!("/dev/{d}")])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(format!(
+                "the disk stays read-only: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+        }
+    }
+    drop(guard);
+    for p in &parts {
+        let dev = format!("/dev/{p}");
+        let luks = ok("cryptsetup", &["isLuks".into(), dev.clone()])?;
+        for (cmd, args) in key_wipe_steps(&dev, luks) {
+            let o = Command::new(cmd)
+                .args(&args)
+                .output()
+                .map_err(|e| format!("{cmd}: {e}"))?;
+            if !o.status.success() {
+                return Err(format!(
+                    "the encryption keys on {dev} could not be destroyed ({cmd}: {})",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ));
+            }
+        }
+        eprintln!(
+            "{} disk.format: {dev}: {}",
+            crate::job::LOG_PREFIX,
+            if luks {
+                "key slots destroyed (cryptsetup erase), signatures removed"
+            } else {
+                "no LUKS header left; signatures removed"
+            }
+        );
+    }
+    Ok(())
 }
 
 /// The name a pool's disk gets at Start over (exFAT: 11 characters).
@@ -435,6 +526,7 @@ fn format_with(
     mode: Mode,
     fs_kind: Fs,
     label: &str,
+    destroy_luks: bool,
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
@@ -461,7 +553,16 @@ fn format_with(
         }
     );
     let allowance = Allowance::take(&disk, disk_id).map_err(|e| fail("checking", e))?;
-    let res = run(&disk, disk_id, mode, fs_kind, label, cancel, say);
+    let res = run(
+        &disk,
+        disk_id,
+        mode,
+        fs_kind,
+        label,
+        destroy_luks,
+        cancel,
+        say,
+    );
     // Read-only again in every case, partitions first, then the disk.
     let mut back: Vec<String> = archive::partitions()
         .into_iter()
@@ -518,12 +619,14 @@ fn format_with(
     Ok(m)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     disk: &str,
     disk_id: &str,
     mode: Mode,
     fs_kind: Fs,
     label: &str,
+    destroy_luks: bool,
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, String> {
@@ -534,6 +637,15 @@ fn run(
             .then_some(())
             .ok_or_else(|| "the disk was unplugged; nothing was erased on another disk".to_string())
     };
+    if destroy_luks {
+        same()?;
+        say(&Update::step(
+            "erasing",
+            "Destroying the disk's encryption keys…",
+            5,
+        ));
+        destroy_keys(disk)?;
+    }
     let m = match mode {
         // Quick: no discard (that would already destroy data the user may
         // want back from a "quick" format), no overwrite.
@@ -711,6 +823,26 @@ pub fn binding(disk_id: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Review S2: a LUKS member's key slots are wiped before its signatures
+    /// and before the format; a partition already without LUKS (a run cut
+    /// short) only gets its signatures removed.
+    #[test]
+    fn start_over_destroys_the_key_slots_first() {
+        use super::*;
+        let steps = key_wipe_steps("/dev/vdb1", true);
+        let cmds: Vec<String> = steps
+            .iter()
+            .map(|(c, a)| format!("{c} {}", a.join(" ")))
+            .collect();
+        assert_eq!(
+            cmds,
+            ["cryptsetup erase -q /dev/vdb1", "wipefs -a /dev/vdb1"]
+        );
+        let steps = key_wipe_steps("/dev/vdb1", false);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].0, "wipefs");
+    }
+
     #[test]
     fn an_operating_system_needs_the_red_confirm() {
         use super::*;

@@ -360,7 +360,9 @@ pub struct Live {
     password_ok: fn(&str) -> Result<(), Fail>,
     /// Deletes the archive and the index (`reset_everything`; replaced in
     /// unit tests).
-    wipe: fn(job::Progress) -> Result<String, Fail>,
+    /// The reset's work: the plan confirmed (review S4, `None` without a
+    /// pool) and the job's progress.
+    wipe: fn(Option<&str>, job::Progress) -> Result<String, Fail>,
     /// Formats an external disk (`format_disk`, T49; replaced in unit
     /// tests). Returns the method used.
     format: FormatFn,
@@ -550,7 +552,7 @@ fn status_for(key: &str) -> u16 {
         "index.missing" => 404,
         "index.failed" => 500,
         "internal" | "immich.failed" | "reset.failed" => 500,
-        "reset.installed" | "reset.pool" | "reset.running" => 409,
+        "reset.installed" | "reset.pool" | "reset.disks" | "reset.running" => 409,
         _ => 400,
     }
 }
@@ -4472,10 +4474,20 @@ impl Live {
         )?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        // Review S4: the disks erased are those connected now, named in
+        // the answer for the last warning; the token holds that plan.
+        let plan = reset_plan()?;
+        let (erases, missing) = plan.as_deref().map(pool::plan_names).unwrap_or_default();
+        let binding = plan
+            .as_deref()
+            .map_or_else(|| RESET_CONFIRM_ID.to_string(), pool::plan_binding);
         let token = lock(&self.confirms)
-            .issue(RESET_CONFIRM_ID, RESET_CONFIRM_ID.to_string())
+            .issue(RESET_CONFIRM_ID, binding)
             .ok_or_else(|| Fail::new("internal", "The confirmation could not be prepared."))?;
-        Ok(Response::json(200, &json!({"confirm": token})))
+        Ok(Response::json(
+            200,
+            &json!({"confirm": token, "erases": erases, "missing": missing}),
+        ))
     }
 
     /// `POST reset`: "Delete everything and start over" (owner 2026-10-24).
@@ -4496,6 +4508,10 @@ impl Live {
         )?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        // Review S4: the plan as connected now must be the one the last
+        // warning named (the token is bound to it); the job checks it once
+        // more after closing the pool.
+        let bound = reset_plan()?.as_deref().map(pool::plan_binding);
         if self.require_reset_confirm {
             // The password was checked in this same request; the format also
             // needs the single-use "last chance" token (review S1).
@@ -4503,7 +4519,8 @@ impl Live {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
-            if !lock(&self.confirms).take(RESET_CONFIRM_ID, RESET_CONFIRM_ID, &given) {
+            let want = bound.as_deref().unwrap_or(RESET_CONFIRM_ID);
+            if !lock(&self.confirms).take(RESET_CONFIRM_ID, want, &given) {
                 return Err(Fail::new(
                     "reset.confirm",
                     "Please confirm the last warning again, then try once more.",
@@ -4529,7 +4546,7 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
-                what = (me.wipe)(say)
+                what = (me.wipe)(bound.as_deref(), say)
                     .map_err(|f| job::End::failed(archive::CODE_RESET, "erasing", f.message))?;
                 Ok(())
             });
@@ -5340,7 +5357,18 @@ fn format_refusal(r: archive::PrepareRefusal) -> Fail {
     }
 }
 
-fn reset_everything(say: job::Progress) -> Result<String, Fail> {
+/// The photo disks Start over would erase now (review S4), or why it
+/// cannot (nothing deleted). `None` without a pool.
+fn reset_plan() -> Result<Option<Vec<pool::MemberAt>>, Fail> {
+    pool::reset_plan_now().map_err(|e| {
+        Fail::new(
+            "reset.disks",
+            format!("Start over cannot erase your photo disks: {e}. Nothing was deleted."),
+        )
+    })
+}
+
+fn reset_everything(bound: Option<&str>, say: job::Progress) -> Result<String, Fail> {
     let failed = |e: String| {
         Fail::new(
             "reset.failed",
@@ -5357,9 +5385,19 @@ fn reset_everything(say: job::Progress) -> Result<String, Fail> {
     // A pool (disks erased by ALP-OS, owner report 0.2.93): each disk
     // becomes an empty exFAT disk; its record goes only then. The screen
     // named the disks and said their photos are deleted (`erase_disks`).
-    let disks = pool::start_over(&mut *say).map_err(failed)?;
+    let disks = pool::start_over(bound, &mut *say).map_err(failed)?;
     let folder = archive::record().is_some();
-    let what = archive::reset().map_err(failed)?;
+    let what = archive::reset().map_err(|e| match &disks {
+        // Review N3: never "nothing was deleted" after the disks were.
+        Some(d) => Fail::new(
+            "reset.failed",
+            format!(
+                "ALPArchive could not delete everything: {e}. Already done: {d}. Please try again."
+            ),
+        ),
+        None => failed(e),
+    })?;
+    let disks_erased = disks.is_some();
     let what = match disks {
         Some(d) if folder => format!("{d}; {what}"),
         Some(d) => d,
@@ -5388,7 +5426,7 @@ fn reset_everything(say: job::Progress) -> Result<String, Fail> {
     // skips setup, must never follow (owner's 0.2.89 report).
     let forgotten = index::configured().is_none();
     let forget = forgotten.then(archive::forget_first_setup);
-    reset_outcome(&what, how, forgotten, forget)
+    reset_outcome(&what, disks_erased, how, forgotten, forget)
 }
 
 /// The end of a reset, after the archive part. Pure. `index`: what the
@@ -5405,6 +5443,7 @@ fn reset_everything(say: job::Progress) -> Result<String, Fail> {
 /// - The method actually used goes into the result (review W3).
 fn reset_outcome(
     what: &str,
+    disks_erased: bool,
     index: Result<String, String>,
     forgotten: bool,
     forget: Option<Result<(), String>>,
@@ -5418,6 +5457,11 @@ fn reset_outcome(
         (Err(e), true, _) => Ok(format!(
             "{what}; the stick is not fully erased yet ({e}): the next setup finishes erasing it first"
         )),
+        // Review N3: the photo disks of a pool are erased before the
+        // stick; a stick that fails after them must say so.
+        (Err(e), false, _) if disks_erased => Err(failed(format!(
+            "ALPArchive could not delete everything: {e}. Already done: {what}. Nothing more was deleted; please try again."
+        ))),
         (Err(e), false, _) => Err(failed(format!(
             "ALPArchive could not delete everything: {e}. Nothing more was deleted; please try again."
         ))),
@@ -6231,7 +6275,7 @@ mod tests {
                     Err(Fail::new("password.wrong", "That is not the password."))
                 }
             },
-            wipe: |_| panic!("wipe must not run in this test"),
+            wipe: |_, _| panic!("wipe must not run in this test"),
             format: |_, _| panic!("format must not run in this test"),
             serious: || false,
             prefs: Mutex::new(prefs::Prefs::default()),
@@ -7762,7 +7806,7 @@ mod tests {
             (403, Some("password.wrong"))
         );
         let l = Arc::new(Live {
-            wipe: |say| {
+            wipe: |_, say| {
                 say(&job::Update::step("erasing", "Erasing the stick… 50%", 55));
                 WIPED.fetch_add(1, Ordering::SeqCst);
                 Ok("the archive file was deleted".into())
@@ -7842,6 +7886,7 @@ mod tests {
         assert_eq!(
             done(reset_outcome(
                 "the archive was deleted",
+                false,
                 Ok("wiped".into()),
                 true,
                 Some(Ok(()))
@@ -7850,12 +7895,31 @@ mod tests {
         );
         // Nothing erased on the stick (its config still names it): the
         // password still works, so trying again works.
-        let m = fail(reset_outcome("x", Err("busy".into()), false, None));
+        let m = fail(reset_outcome("x", false, Err("busy".into()), false, None));
         assert!(m.contains("busy") && m.contains("please try again"), "{m}");
+        // Review N3: a pool's photo disks were erased before the stick
+        // failed; the message says so, not only "nothing more".
+        let m = fail(reset_outcome(
+            "WDC (500 GB) was erased and is now an empty exFAT disk",
+            true,
+            Err("busy".into()),
+            false,
+            None,
+        ));
+        assert!(
+            m.contains("Already done: WDC (500 GB) was erased") && m.contains("try again"),
+            "{m}"
+        );
         // The config is gone but the erase stopped part-way: the stick is at
         // setup, which finishes the erase. Done (and the restart follows),
         // never "try again" (the password cannot be checked any more).
-        let m = done(reset_outcome("x", Err("cut".into()), true, Some(Ok(()))));
+        let m = done(reset_outcome(
+            "x",
+            false,
+            Err("cut".into()),
+            true,
+            Some(Ok(())),
+        ));
         assert!(
             m.contains("cut") && m.contains("next setup finishes"),
             "{m}"
@@ -7864,6 +7928,7 @@ mod tests {
         // and it says how to go on, not "try again".
         let m = fail(reset_outcome(
             "x",
+            false,
             Ok("wiped".into()),
             true,
             Some(Err("admin.pwd: EROFS".into())),
@@ -7942,7 +8007,7 @@ mod tests {
         let inner = Arc::try_unwrap(live("reset-confirm")).ok().unwrap();
         let l = Arc::new(Live {
             require_reset_confirm: true,
-            wipe: |_| Ok("deleted".into()),
+            wipe: |_, _| Ok("deleted".into()),
             ..inner
         });
         from_stick(&l);
@@ -7968,6 +8033,8 @@ mod tests {
         assert_eq!(s, 403);
         let (s, r) = call(&l, "POST", "reset/confirm", pw);
         assert_eq!(s, 200);
+        // No pool here: no photo disk to name (review S4).
+        assert_eq!((&r["erases"], &r["missing"]), (&json!([]), &json!([])));
         let token = r["confirm"].as_str().unwrap().to_string();
         // A wrong password with a good token still refuses (and the token
         // is not used up by a request that failed before it).

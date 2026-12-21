@@ -1105,6 +1105,52 @@ pub fn reset_plan(
     Ok(plan)
 }
 
+/// The plan Start over erases, as connected now (review S4): `None`
+/// without a pool. `reset/confirm` names its disks and binds its token to
+/// [`plan_binding`]; `reset` erases exactly this plan or refuses.
+pub fn reset_plan_now() -> Result<Option<Vec<MemberAt>>, String> {
+    let Some(rec) = record() else {
+        return Ok(None);
+    };
+    reset_plan(
+        &rec,
+        &crate::archive::partitions(),
+        &crate::archive::disk_key,
+        &crate::disks::is_system,
+    )
+    .map(Some)
+}
+
+/// A plan as one line (pure): each disk erased by its id (with diskseq,
+/// so a disk plugged in again counts as another) and partitions, each
+/// member not found by name. Two plans with the same line erase the same
+/// partitions on the same disks.
+pub fn plan_binding(plan: &[MemberAt]) -> String {
+    plan.iter()
+        .map(|m| match m {
+            MemberAt::Erase { disk_id, shown, .. } => {
+                let mut parts: Vec<String> = shown.iter().map(|u| u.to_ascii_lowercase()).collect();
+                parts.sort();
+                format!("erase {disk_id} {}", parts.join(","))
+            }
+            MemberAt::Missing { name } => format!("missing {name}"),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The names of a plan's disks (pure): those erased, those not found.
+pub fn plan_names(plan: &[MemberAt]) -> (Vec<String>, Vec<String>) {
+    let (mut erase, mut missing) = (Vec::new(), Vec::new());
+    for m in plan {
+        match m {
+            MemberAt::Erase { name, .. } => erase.push(name.clone()),
+            MemberAt::Missing { name } => missing.push(name.clone()),
+        }
+    }
+    (erase, missing)
+}
+
 /// The result of Start over on the pool, in words (pure).
 pub fn reset_words(erased: &[String], missing: &[String]) -> String {
     let list = |v: &[String]| match v {
@@ -1131,15 +1177,33 @@ pub fn reset_words(erased: &[String], missing: &[String]) -> String {
 
 /// Start over with a pool (owner report 0.2.93: it was refused). The pool
 /// is closed, then each member disk becomes one empty exFAT disk (a quick
-/// format: a new partition table and file system; the old LUKS header or
-/// Btrfs is overwritten by them). The pool's key goes with the index right
-/// after. The record goes only once every connected disk is erased, so a
+/// format: a new partition table and file system). An encrypted pool's key
+/// slots are destroyed first, so its photos can never be decrypted again;
+/// a pool without encryption is not overwritten, and its photos could be
+/// found again with special tools (the warning says so). The pool's key
+/// goes with the index right after. The record goes only once every connected disk is erased, so a
 /// power cut or a failure part-way leaves it: Start over then runs again,
 /// skipping a disk already erased (its partition is gone, so it counts as
 /// not connected). Without a pool: nothing to do (`None`).
-pub fn start_over(say: crate::job::Progress) -> Result<Option<String>, String> {
+///
+/// `bound`: the [`plan_binding`] the person confirmed (review S4). The plan
+/// is looked at again once the pool is closed; anything else (another
+/// disk, a member unplugged or plugged in, a pool that appeared) and
+/// nothing is erased. An encrypted pool's key slots are destroyed on each
+/// disk before its format (review S2, [`crate::format::erase_for_start_over`]).
+pub fn start_over(
+    bound: Option<&str>,
+    say: crate::job::Progress,
+) -> Result<Option<String>, String> {
+    const CHANGED: &str = "the photo disks connected changed since the last warning, so nothing was erased; open Start over again to see which disks it erases";
     let Some(rec) = record() else {
-        return Ok(None);
+        return match bound {
+            None => Ok(None),
+            Some(_) => Err(CHANGED.into()),
+        };
+    };
+    let Some(bound) = bound else {
+        return Err(CHANGED.into());
     };
     say(&crate::job::Update::step(
         "deleting",
@@ -1162,6 +1226,9 @@ pub fn start_over(say: crate::job::Progress) -> Result<Option<String>, String> {
         &crate::disks::is_system,
     )
     .map_err(|e| format!("{e}; nothing was erased"))?;
+    if plan_binding(&plan) != bound {
+        return Err(CHANGED.into());
+    }
     let (mut erased, mut missing) = (Vec::new(), Vec::new());
     let never = std::sync::atomic::AtomicBool::new(false);
     for m in plan {
@@ -1178,11 +1245,17 @@ pub fn start_over(say: crate::job::Progress) -> Result<Option<String>, String> {
                     crate::job::LOG_PREFIX
                 );
                 let text = format!("Erasing {name}…");
-                crate::format::erase_for_start_over(&disk_id, &shown, &never, &mut |u| {
-                    // The disk's own steps, under this job's one step.
-                    let _ = u;
-                    say(&crate::job::Update::step("deleting", text.clone(), 5));
-                })
+                crate::format::erase_for_start_over(
+                    &disk_id,
+                    &shown,
+                    rec.encrypted,
+                    &never,
+                    &mut |u| {
+                        // The disk's own steps, under this job's one step.
+                        let _ = u;
+                        say(&crate::job::Update::step("deleting", text.clone(), 5));
+                    },
+                )
                 .map_err(|e| {
                     format!(
                         "{name} could not be erased ({}); {}Start over can be run again",
@@ -1315,6 +1388,49 @@ mod tests {
         plain.fs_type = "btrfs".into();
         plain.label = "alp-pool".into();
         assert!(reset_plan(&rec, &[plain], &key, &none).is_ok());
+    }
+
+    /// Review S4: the token from the last warning is bound to the plan it
+    /// named; the same disks give the same line, any change another.
+    #[test]
+    fn start_over_erases_only_the_plan_that_was_shown() {
+        let key = |d: &str| format!("{d}-9");
+        let none = |_: &str| false;
+        let rec = mirror();
+        let parts = [
+            member("sdb", "AA", "alp-data"),
+            member("sdc", "bb", "alp-data"),
+        ];
+        let plan = reset_plan(&rec, &parts, &key, &none).unwrap();
+        let line = plan_binding(&plan);
+        assert_eq!(line, "erase sdb-9 aa; erase sdc-9 bb");
+        assert_eq!(
+            plan_names(&plan),
+            (
+                vec!["WDC (500 GB)".to_string(), "SanDisk (31 GB)".into()],
+                vec![]
+            )
+        );
+        // Looked at again: the same.
+        assert_eq!(
+            plan_binding(&reset_plan(&rec, &parts, &key, &none).unwrap()),
+            line
+        );
+        // A disk unplugged meanwhile, or plugged in again (new diskseq),
+        // or the member found on another disk: another plan.
+        let one = reset_plan(&rec, &parts[..1], &key, &none).unwrap();
+        assert_ne!(plan_binding(&one), line);
+        assert_eq!(plan_names(&one).1, vec!["SanDisk (31 GB)".to_string()]);
+        let again = |d: &str| format!("{d}-10");
+        assert_ne!(
+            plan_binding(&reset_plan(&rec, &parts, &again, &none).unwrap()),
+            line
+        );
+        let moved = [parts[0].clone(), member("sdd", "bb", "alp-data")];
+        assert_ne!(
+            plan_binding(&reset_plan(&rec, &moved, &key, &none).unwrap()),
+            line
+        );
     }
 
     #[test]
