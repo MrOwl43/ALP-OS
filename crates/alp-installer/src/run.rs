@@ -67,14 +67,49 @@ impl Runner for SystemRunner {
     }
 }
 
-/// Reads the signatures on one whole disk (`blkid -p -o export`), for
-/// [`alp_hw::inspect::blockdev::discover_probed`]: the export text, empty
-/// when blkid found nothing (exit 2), or `None` when the read failed.
+/// Lists the signatures on one whole disk (`wipefs --no-act --json`), for
+/// [`alp_hw::inspect::blockdev::discover_probed`]: its JSON on exit 0,
+/// `None` on any failure (could not start, could not open or probe).
 pub fn probe_signatures(r: &mut dyn Runner, disk: &str) -> Option<String> {
-    let args = alp_hw::inspect::blockdev::signature_probe_args(disk);
-    match r.run("blkid", &args, None) {
+    use alp_hw::inspect::blockdev::{SIGNATURE_PROBE, signature_probe_args};
+    match r.run(SIGNATURE_PROBE, &signature_probe_args(disk), None) {
         Ok(o) if o.ok() => Some(o.stdout),
-        Ok(o) if o.status == Some(2) => Some(String::new()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers every run with one fixed result.
+    struct One(Option<Output>);
+    impl Runner for One {
+        fn run(&mut self, _: &str, _: &[String], _: Option<&[u8]>) -> std::io::Result<Output> {
+            self.0
+                .clone()
+                .ok_or_else(|| std::io::Error::other("cannot start"))
+        }
+    }
+
+    #[test]
+    fn only_a_clean_exit_counts_as_a_signature_list() {
+        let out = |status, stdout: &str| {
+            One(Some(Output {
+                status,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            }))
+        };
+        let list = r#"{"signatures": []}"#;
+        assert_eq!(
+            probe_signatures(&mut out(Some(0), list), "sda").as_deref(),
+            Some(list)
+        );
+        // Could not open or probe the disk, killed, or could not start.
+        assert_eq!(probe_signatures(&mut out(Some(1), ""), "sda"), None);
+        assert_eq!(probe_signatures(&mut out(Some(2), ""), "sda"), None);
+        assert_eq!(probe_signatures(&mut out(None, list), "sda"), None);
+        assert_eq!(probe_signatures(&mut One(None), "sda"), None);
     }
 }

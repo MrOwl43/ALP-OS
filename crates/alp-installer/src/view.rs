@@ -171,13 +171,13 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
             v
         })
         .collect();
-    json!({ "disks": disks, "best": best(list) })
+    json!({ "disks": disks, "best": best(list, ctx) })
 }
 
 /// "Find the best option for me" (0.3 S5): the advice for both answers
 /// to "Keep the other system?" (`keep_os` is used only when the disk
 /// inside has one).
-fn best(list: &[Assessed]) -> Value {
+fn best(list: &[Assessed], ctx: &Context) -> Value {
     use alp_hw::inspect::best_option::{Advice, Choice, advise, seen};
     let choice = |c: &Choice| {
         json!({
@@ -193,7 +193,7 @@ fn best(list: &[Assessed]) -> Value {
             "small": a.small.as_ref().map(choice),
         })
     };
-    let s = seen(list);
+    let s = seen(list, ctx);
     json!({
         "advice": advice(&advise(&s, None)),
         "keep_os": advice(&advise(&s, Some(true))),

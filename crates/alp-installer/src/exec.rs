@@ -983,7 +983,7 @@ mod tests {
         layout: Vec<(String, Vec<&'static str>)>,
         /// Every new partition reads back with the same UUID.
         same_uuid: bool,
-        /// The read-only signature probes (`blkid -p`), kept apart from
+        /// The read-only signature probes (`wipefs --no-act`), kept apart from
         /// `calls` so the command lists stay those that change disks.
         probed: Vec<String>,
     }
@@ -995,13 +995,18 @@ mod tests {
             args: &[String],
             stdin: Option<&[u8]>,
         ) -> std::io::Result<Output> {
-            if program == "blkid" {
+            if program == "wipefs" {
                 self.probed.push(args.join(" "));
-                // Exit 2: nothing found; 1 when told to fail.
-                let status = if self.fail == Some("blkid") { 1 } else { 2 };
+                if self.fail == Some("wipefs") {
+                    return Ok(Output {
+                        status: Some(1),
+                        ..Output::default()
+                    });
+                }
                 return Ok(Output {
-                    status: Some(status),
-                    ..Output::default()
+                    status: Some(0),
+                    stdout: r#"{"signatures": []}"#.into(),
+                    stderr: String::new(),
                 });
             }
             self.calls.push((
@@ -1429,13 +1434,13 @@ mod tests {
         assert_eq!(
             m.probed,
             [
-                "-p -o export /dev/sda",
-                "-p -o export /dev/sdd",
-                "-p -o export /dev/sde"
+                "--no-act --json /dev/sda",
+                "--no-act --json /dev/sdd",
+                "--no-act --json /dev/sde"
             ]
         );
         let mut m = mock();
-        m.fail = Some("blkid");
+        m.fail = Some("wipefs");
         let e = run_it(&p, &mut m, &TestDigest(true)).0.unwrap_err();
         assert_eq!((e.code, e.step), (CODE_CHANGED, 0));
         assert_eq!(writes(&m), 0);

@@ -14,7 +14,9 @@
 //!   internal disk; the computer then starts only from the stick).
 //! - A is offered small, under the main options.
 
-use super::blockdev::{Assessed, Reason, Role, System, Verdict, find_system};
+use super::blockdev::{
+    Assessed, Context, Reason, Role, System, Verdict, find_system, usable_if_os_deleted,
+};
 
 /// Where a disk is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,19 +79,26 @@ pub struct Advice {
     pub small: Option<Choice>,
 }
 
-/// The [`Seen`] list from the disk scan. Disks the scan refuses for good
-/// (in use, no medium, write-protected) are left out.
-pub fn seen(list: &[Assessed]) -> Vec<Seen> {
+/// The [`Seen`] list from the disk scan: the start stick, and every disk
+/// setup could take (usable, or usable once the person confirms deleting
+/// its Windows or macOS in the wizard). Every other disk is left out (in
+/// use, too small, an old archive, encrypted, part of a disk group, ...):
+/// the advice never names a disk the installer would refuse or that holds
+/// an archive.
+pub fn seen(list: &[Assessed], ctx: &Context) -> Vec<Seen> {
     list.iter()
         .filter_map(|a| {
             let d = &a.disk;
             let place = match &a.verdict {
                 Verdict::NotUsable(Reason::BootStick) => Place::StartStick,
-                Verdict::NotUsable(
-                    Reason::InUse | Reason::NoMedium | Reason::ReadOnly | Reason::TooSmall { .. },
-                ) => return None,
-                _ if d.is_internal() => Place::Internal,
-                _ => Place::External,
+                Verdict::NotUsable(Reason::HoldsSystem(System::Windows | System::MacOs))
+                    if usable_if_os_deleted(d, ctx) =>
+                {
+                    Place::Internal
+                }
+                Verdict::NotUsable(_) => return None,
+                Verdict::Usable { .. } if d.is_internal() => Place::Internal,
+                Verdict::Usable { .. } => Place::External,
             };
             let has_os = !matches!(
                 find_system(d),
@@ -112,9 +121,16 @@ pub fn seen(list: &[Assessed]) -> Vec<Seen> {
 /// only when the disk inside has a system): `Some(true)` leaves only A.
 pub fn advise(disks: &[Seen], keep_os: Option<bool>) -> Advice {
     let stick = disks.iter().find(|d| d.place == Place::StartStick);
-    let mut inside = disks.iter().filter(|d| d.place == Place::Internal);
-    let int = inside.next();
-    let int2 = inside.next();
+    // "The disk inside" is the one with the computer's system on it, else
+    // an SSD, else the first; lsblk's order (sda before nvme0n1) says
+    // nothing.
+    let mut inside: Vec<&Seen> = disks
+        .iter()
+        .filter(|d| d.place == Place::Internal)
+        .collect();
+    inside.sort_by_key(|d| (!d.has_os, !d.ssd));
+    let int = inside.first().copied();
+    let int2 = inside.get(1).copied();
     let ext = disks.iter().find(|d| d.available);
     let free2 = int2.filter(|d| !d.has_os);
     let deletes = |d: &Seen| d.has_os.then(|| d.name.clone());
@@ -128,7 +144,9 @@ pub fn advise(disks: &[Seen], keep_os: Option<bool>) -> Advice {
         })
     });
     let b = int.and_then(|i| {
-        int2.or(ext).map(|arch| Choice {
+        // Never a second disk with a system on it: that delete would not
+        // be named here.
+        free2.or(ext).map(|arch| Choice {
             way: Way::Full,
             system: i.name.clone(),
             archive: arch.name.clone(),
@@ -238,6 +256,57 @@ mod tests {
         assert_eq!(a.small.as_ref().unwrap().archive, "sdb");
     }
 
+    /// lsblk lists the SATA hard disk before the NVMe SSD: the SSD is
+    /// still "the disk inside" for ALP-OS, the hard disk takes the photos.
+    #[test]
+    fn the_ssd_is_the_disk_inside_whatever_the_order() {
+        let l = [
+            d("sdz", Place::StartStick, false, false),
+            d("sda", Place::Internal, false, false),
+            d("nvme0n1", Place::Internal, true, false),
+        ];
+        let a = advise(&l, None);
+        assert_eq!(
+            (
+                a.main[0].way,
+                a.main[0].system.as_str(),
+                a.main[0].archive.as_str()
+            ),
+            (Way::Full, "nvme0n1", "sda")
+        );
+    }
+
+    /// A second disk inside with a system on it is never the photos
+    /// disk: its delete would not be named.
+    #[test]
+    fn a_second_disk_with_a_system_is_not_taken_for_photos() {
+        let mut l = vec![
+            d("sdz", Place::StartStick, false, false),
+            d("sda", Place::Internal, true, true),
+            d("sdb", Place::Internal, false, true),
+        ];
+        let a = advise(&l, None);
+        assert!(a.main.iter().all(|c| c.way != Way::Full), "{a:?}");
+        assert!(
+            a.main
+                .iter()
+                .chain(a.small.as_ref())
+                .all(|c| c.archive != "sdb")
+        );
+        // With a USB disk, the full install puts the photos there.
+        l.push(d("sdc", Place::External, false, false));
+        let a = advise(&l, None);
+        let full = a.main.iter().find(|c| c.way == Way::Full).unwrap();
+        assert_eq!(
+            (
+                full.system.as_str(),
+                full.archive.as_str(),
+                full.deletes.as_deref()
+            ),
+            ("sda", "sdc", Some("sda"))
+        );
+    }
+
     #[test]
     fn no_disk_inside() {
         let l = [
@@ -250,20 +319,21 @@ mod tests {
     #[test]
     fn the_scan_feeds_the_assistant() {
         use super::super::blockdev::{Context, Limits, discover};
+        let ctx = Context {
+            boot_disk: Some("sdb"),
+            limits: Limits {
+                system_and_data_bytes: 64_000_000_000,
+                system_bytes: 32_000_000_000,
+                data_bytes: 2_000_000_000,
+            },
+            delete_os: None,
+        };
         let list = discover(
             include_str!("../../tests/fixtures/lsblk/windows.json"),
-            &Context {
-                boot_disk: Some("sdb"),
-                limits: Limits {
-                    system_and_data_bytes: 64_000_000_000,
-                    system_bytes: 32_000_000_000,
-                    data_bytes: 2_000_000_000,
-                },
-                delete_os: None,
-            },
+            &ctx,
         )
         .unwrap();
-        let s = seen(&list);
+        let s = seen(&list, &ctx);
         let win = s.iter().find(|x| x.name == "nvme0n1").unwrap();
         assert_eq!(win.place, Place::Internal);
         assert!(win.has_os && win.ssd);

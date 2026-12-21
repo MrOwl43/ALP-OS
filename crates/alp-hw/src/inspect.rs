@@ -1138,7 +1138,7 @@ mod tests {
         let t = Tree::new("levels");
         t.file(
             "proc/cpuinfo",
-            "processor : 0\nflags : fpu lm cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx2\n",
+            "processor : 0\nflags : fpu lm cx16 lahf_lm pni popcnt sse4_1 sse4_2 ssse3 avx2\n",
         );
         let c = inspect(&t.roots(None)).cpu;
         assert!(c.is_64bit && c.x86_64_v2 && c.avx2);

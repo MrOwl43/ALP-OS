@@ -246,26 +246,37 @@ impl Disk {
         self.partitions.is_empty() && self.fstype.is_empty()
     }
 
-    /// Takes a whole-disk signature from `blkid -p -o export` output: a
-    /// file system (`TYPE`, `LABEL`) or a partition table (`PTTYPE`) lsblk
-    /// did not report. Any other signature blkid names (`USAGE` without
-    /// `TYPE`) counts as unknown contents. Never overwrites what lsblk found.
-    pub fn fill_from_blkid(&mut self, export: &str) {
-        let kv = parse_blkid_export(export);
-        let get = |k: &str| kv.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
-        if self.fstype.is_empty() {
-            if let Some(t) = get("TYPE").filter(|t| !t.is_empty()) {
-                self.fstype = t;
-                if self.fs_label.is_empty() {
-                    self.fs_label = get("LABEL").unwrap_or_default();
+    /// Takes the whole-disk signatures from `wipefs --no-act --json`: a
+    /// partition table (`gpt`, `dos`, `PMBR`) sets `table`, anything else
+    /// sets the file system (with its label). False when the text is not
+    /// wipefs' JSON. Never overwrites what lsblk found.
+    pub fn fill_from_wipefs(&mut self, json: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(json) else {
+            return false;
+        };
+        let Some(list) = v["signatures"].as_array() else {
+            return false;
+        };
+        for sig in list {
+            let t = sig["type"].as_str().unwrap_or("").trim();
+            match t {
+                "gpt" | "dos" | "PMBR" => {
+                    if self.table.is_empty() {
+                        self.table = if t == "PMBR" { "gpt" } else { t }.into();
+                    }
                 }
-            } else if get("USAGE").is_some() {
-                self.fstype = UNREAD.into();
+                _ if self.fstype.is_empty() => {
+                    self.fstype = if t.is_empty() {
+                        UNREAD.into()
+                    } else {
+                        t.into()
+                    };
+                    self.fs_label = sig["label"].as_str().unwrap_or("").to_string();
+                }
+                _ => {}
             }
         }
-        if self.table.is_empty() {
-            self.table = get("PTTYPE").unwrap_or_default();
-        }
+        true
     }
 }
 
@@ -847,11 +858,12 @@ fn contents(d: &Disk) -> Contents {
     if v.is_empty() && !d.fstype.is_empty() {
         v.push(describe(&d.fstype, &d.fs_label, d.size_bytes));
     }
-    // 0.3: empty means no signature at all, so a partition table without
-    // partitions is still something on the disk.
+    // 0.3: empty means no signature at all. A partition table with no
+    // partitions the kernel loaded may still hold some (not re-read yet,
+    // or a kind the kernel lacks).
     if v.is_empty() && !d.table.is_empty() {
         v.push(format!(
-            "an empty partition table ({}, {})",
+            "a partition table ({}) the system could not read ({})",
             d.table,
             size_text(d.size_bytes)
         ));
@@ -989,24 +1001,25 @@ pub fn discover(lsblk_json: &str, ctx: &Context) -> Result<Vec<Assessed>> {
     Ok(assess(parse_lsblk(lsblk_json)?, ctx))
 }
 
-/// The command that reads the signatures on a whole disk that looks empty
-/// to lsblk: `blkid -p -o export /dev/<name>`. It reads the disk itself
-/// (lsblk only reads the udev cache, which can miss a signature), and
-/// exits 2 when it finds nothing.
+/// The program and arguments that list every signature on a whole disk
+/// that looks empty to lsblk: `wipefs --no-act --json /dev/<name>`. It
+/// reads the disk itself (lsblk only reads the udev cache, which can miss
+/// a signature), writes nothing, exits 0 with a (maybe empty) list, and
+/// exits 1 when it cannot open or probe the disk. (blkid was not used: it
+/// exits 2 both for "nothing found" and for a disk it cannot open; review
+/// 2026-12-21, checked with util-linux 2.39.3.)
+pub const SIGNATURE_PROBE: &str = "wipefs";
+
 pub fn signature_probe_args(name: &str) -> Vec<String> {
-    ["-p", "-o", "export"]
-        .iter()
-        .map(|s| s.to_string())
-        .chain([format!("/dev/{name}")])
-        .collect()
+    vec!["--no-act".into(), "--json".into(), format!("/dev/{name}")]
 }
 
 /// Like [`discover`], but a disk that looks empty to lsblk (no partition
-/// and no file system on the whole disk) is read again with `probe` (the
-/// output of [`signature_probe_args`]: `Some` text, empty when nothing was
-/// found, or `None` when the probe failed). 0.3 rule: "empty" means no
-/// signature at all, because an empty disk is used without the delete
-/// warnings. A failed probe never counts as empty.
+/// and no file system on the whole disk) is read again with `probe`: the
+/// JSON of [`SIGNATURE_PROBE`] when it exited 0, `None` when it failed.
+/// 0.3 rule: "empty" means no signature at all, because an empty disk is
+/// used without the delete warnings. A failed or unreadable probe never
+/// counts as empty.
 pub fn discover_probed(
     lsblk_json: &str,
     ctx: &Context,
@@ -1014,9 +1027,8 @@ pub fn discover_probed(
 ) -> Result<Vec<Assessed>> {
     let mut disks = parse_lsblk(lsblk_json)?;
     for d in disks.iter_mut().filter(|d| d.looks_empty()) {
-        match probe(&d.name) {
-            Some(export) => d.fill_from_blkid(&export),
-            None => d.fstype = UNREAD.into(),
+        if !probe(&d.name).is_some_and(|j| d.fill_from_wipefs(&j)) {
+            d.fstype = UNREAD.into();
         }
     }
     Ok(assess(disks, ctx))
@@ -1134,33 +1146,41 @@ mod tests {
             assert_eq!(asked, ["sda"]);
             usable(&l, "sda").1
         };
-        // blkid found nothing (exit 2, no output).
-        assert_eq!(probed(Some("")), Contents::Empty);
+        let unknown = Contents::Files(vec!["unknown contents (500 GB)".into()]);
+        // wipefs found nothing.
+        assert_eq!(probed(Some(r#"{"signatures": []}"#)), Contents::Empty);
         // A file system on the whole disk that the udev cache missed.
         assert_eq!(
             probed(Some(
-                "DEVNAME=/dev/sda\nTYPE=ntfs\nLABEL=Photos\nUSAGE=filesystem\n"
+                r#"{"signatures": [{"device": "sda", "offset": "0x3", "type": "ntfs", "label": "Photos"}]}"#
             )),
             Contents::Files(vec!["ntfs \"Photos\" (500 GB)".into()])
         );
-        // A partition table without partitions.
+        // A partition table the kernel did not read partitions from.
         assert_eq!(
-            probed(Some("DEVNAME=/dev/sda\nPTTYPE=gpt\n")),
-            Contents::Files(vec!["an empty partition table (gpt, 500 GB)".into()])
+            probed(Some(
+                r#"{"signatures": [{"offset": "0x200", "type": "gpt"}, {"offset": "0x1fe", "type": "PMBR"}]}"#
+            )),
+            Contents::Files(vec![
+                "a partition table (gpt) the system could not read (500 GB)".into()
+            ])
         );
-        // A signature blkid knows only by its use.
+        // A signature without a type name.
         assert_eq!(
-            probed(Some("DEVNAME=/dev/sda\nUSAGE=other\n")),
-            Contents::Files(vec!["unknown contents (500 GB)".into()])
+            probed(Some(r#"{"signatures": [{"offset": "0x0"}]}"#)),
+            unknown
         );
-        // The read failed: never treated as empty.
+        // The read failed, or the answer is not wipefs' JSON (an older
+        // wipefs that prints nothing): never treated as empty.
+        assert_eq!(probed(None), unknown);
+        assert_eq!(probed(Some("")), unknown);
+        assert_eq!(probed(Some("{}")), unknown);
         assert_eq!(
-            probed(None),
-            Contents::Files(vec!["unknown contents (500 GB)".into()])
-        );
-        assert_eq!(
-            signature_probe_args("sda"),
-            ["-p", "-o", "export", "/dev/sda"]
+            (SIGNATURE_PROBE, signature_probe_args("sda")),
+            (
+                "wipefs",
+                vec!["--no-act".to_string(), "--json".into(), "/dev/sda".into()]
+            )
         );
     }
 

@@ -36,3 +36,6 @@ desktop (16 threads, 32 GB, SSD) = 10; mini PC (4 threads, 8 GB, SSD) = 7.
   screen and the search choice read the result.
 - A 2011 laptop rates 4 (Good, small search), not 1 as in one demo example: ALP-OS runs well
   there as an archive; only a processor without x86-64-v2 or under 2 GB memory is "too old".
+- Memory is what the computer reports: memory taken by built-in graphics can put a "2 GB" or
+  "4 GB" machine just under a step (1.8 GB and 3.5 GB cut-offs). Built-in eMMC storage and
+  virtual disks count as an SSD. A VM on QEMU's default `qemu64` processor (no x86-64-v2) rates 1.
