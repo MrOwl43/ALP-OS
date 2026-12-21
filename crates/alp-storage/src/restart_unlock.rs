@@ -101,12 +101,31 @@ fn error(detail: impl Into<String>) -> HwError {
     }
 }
 
-fn hex(key: &UnlockKey) -> Zeroizing<Vec<u8>> {
-    let mut buf = Zeroizing::new(Vec::with_capacity(UNLOCK_KEY_HEX + 1));
+/// A wiped buffer with room for `cap` bytes from the start: filling it up
+/// to `cap` never moves it (a move would leave an unwiped copy behind).
+fn secret_buf(cap: usize) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(Vec::with_capacity(cap))
+}
+
+/// Append `key`'s text form (64 bytes) to `buf`, within its capacity.
+fn push_hex(buf: &mut Zeroizing<Vec<u8>>, key: &UnlockKey) {
+    debug_assert!(
+        buf.capacity() - buf.len() >= UNLOCK_KEY_HEX,
+        "would reallocate"
+    );
     // Writing to a Vec cannot fail.
-    let _ = key.write_hex(&mut *buf);
+    let _ = key.write_hex(&mut **buf);
+}
+
+fn hex(key: &UnlockKey) -> Zeroizing<Vec<u8>> {
+    let mut buf = secret_buf(UNLOCK_KEY_HEX);
+    push_hex(&mut buf, key);
     buf
 }
+
+/// cryptsetup's exit code for "no key available with this passphrase"
+/// (the same test as `index::wrong_or`; never its English text).
+const WRONG_KEY: i32 = 2;
 
 /// The LUKS UUID of `dev` (the ticket names the index it belongs to).
 fn luks_uuid(r: &mut dyn Run, dev: &str) -> Result<String> {
@@ -118,8 +137,13 @@ fn luks_uuid(r: &mut dyn Run, dev: &str) -> Result<String> {
     Ok(uuid.to_string())
 }
 
-/// Does `key` open `slot` of `dev`? Nothing is opened.
+/// Does `key` open `slot` of `dev`? Nothing is opened. An empty slot is
+/// "no" without asking cryptsetup (it answers that with exit code 1, like
+/// a wrong parameter).
 fn opens(r: &mut dyn Run, dev: &str, slot: u8, key: &UnlockKey) -> Result<bool> {
+    if !keyslots(r, dev)?.contains(&slot) {
+        return Ok(false);
+    }
     let out = r.run(
         "cryptsetup",
         &owned(&[
@@ -133,11 +157,9 @@ fn opens(r: &mut dyn Run, dev: &str, slot: u8, key: &UnlockKey) -> Result<bool> 
         ]),
         Some(&hex(key)),
     );
-    // A wrong key: "No key available with this passphrase"; an empty slot:
-    // "No usable keyslot is available" (cryptsetup 2.7.5, checked).
     if out.ok {
         Ok(true)
-    } else if out.stderr.contains("No key available") || out.stderr.contains("No usable keyslot") {
+    } else if out.code == Some(WRONG_KEY) {
         Ok(false)
     } else {
         Err(fail(&format!("test {dev} slot {slot}"), &out))
@@ -163,8 +185,9 @@ pub fn add_auth(r: &mut dyn Run, dev: &str, password: &str, auth: &UnlockKey) ->
             "key slot {AUTH_SLOT} of {dev} is in use already"
         )));
     }
-    let mut input = Zeroizing::new(password.as_bytes().to_vec());
-    input.extend_from_slice(&hex(auth));
+    let mut input = secret_buf(password.len() + UNLOCK_KEY_HEX + 1);
+    input.extend_from_slice(password.as_bytes());
+    push_hex(&mut input, auth);
     input.push(b'\n');
     let mut args = owned(&[
         "luksAddKey",
@@ -182,6 +205,67 @@ pub fn add_auth(r: &mut dyn Run, dev: &str, password: &str, auth: &UnlockKey) ->
         return Err(fail(&format!("luksAddKey {dev} slot {AUTH_SLOT}"), &out));
     }
     Ok(())
+}
+
+/// Remove restart slot 30 with the typed `password` as proof (cryptsetup
+/// checks it against the other slots, also in batch mode: checked with
+/// 2.7.5). Not there: nothing to do.
+pub fn remove_auth(r: &mut dyn Run, dev: &str, password: &str) -> Result<()> {
+    if !keyslots(r, dev)?.contains(&AUTH_SLOT) {
+        return Ok(());
+    }
+    let out = r.run(
+        "cryptsetup",
+        &owned(&[
+            "luksKillSlot",
+            "--batch-mode",
+            NO_TOKENS,
+            "--key-file=-",
+            &format!("--keyfile-size={}", password.len()),
+            dev,
+            &AUTH_SLOT.to_string(),
+        ]),
+        Some(password.as_bytes()),
+    );
+    if !out.ok {
+        return Err(fail(&format!("luksKillSlot {dev} {AUTH_SLOT}"), &out));
+    }
+    Ok(())
+}
+
+/// After the typed `password` opened the index: make sure slot 30 opens
+/// with the key kept in the index. `stored`: that key, if any; `store`
+/// keeps a new key inside the index (atomically). Order, so the kept key
+/// never stops matching a slot 30 that holds it:
+/// - slot 30 opens with `stored`: nothing to do (`Ok(false)`);
+/// - slot 30 holds another key (a kept key lost or damaged): it is
+///   removed first, with the password as proof (slots 30 and 31 are
+///   ALP-OS's, ADR 0051);
+/// - then a new key is stored, then slot 30 is made with it (`Ok(true)`).
+///   A power cut between the two leaves a key without a slot: made again
+///   next time.
+pub fn ensure_auth(
+    r: &mut dyn Run,
+    dev: &str,
+    password: &str,
+    stored: Option<&UnlockKey>,
+    store: &mut dyn FnMut(&UnlockKey) -> std::result::Result<(), String>,
+) -> Result<bool> {
+    if password.is_empty() {
+        return Err(error("the password is empty"));
+    }
+    if keyslots(r, dev)?.contains(&AUTH_SLOT) {
+        if let Some(k) = stored
+            && opens(r, dev, AUTH_SLOT, k)?
+        {
+            return Ok(false);
+        }
+        remove_auth(r, dev, password)?;
+    }
+    let key = UnlockKey::generate().map_err(|e| error(e.to_string()))?;
+    store(&key).map_err(|e| error(format!("the restart key: {e}")))?;
+    add_auth(r, dev, password, &key)?;
+    Ok(true)
 }
 
 /// Before a planned restart: make the one-time slot and its ticket. The
@@ -216,9 +300,10 @@ pub fn arm(
         key: Some(key),
     };
     write_ticket(ticket, &t).map_err(|e| error(format!("the ticket: {e}")))?;
-    let mut input = hex(auth);
+    let mut input = secret_buf(2 * UNLOCK_KEY_HEX + 1);
+    push_hex(&mut input, auth);
     if let Some(k) = &t.key {
-        input.extend_from_slice(&hex(k));
+        push_hex(&mut input, k);
     }
     input.push(b'\n');
     let mut args = owned(&[
@@ -426,7 +511,8 @@ fn kill_once(r: &mut dyn Run, dev: &str) -> Result<()> {
 fn write_ticket(path: &Path, t: &Ticket) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     std::fs::create_dir_all(dir)?;
-    let mut body = Zeroizing::new(Vec::new());
+    // Room for the lines and the key from the start (see `secret_buf`).
+    let mut body = secret_buf(256 + t.uuid.len() + t.boot.len());
     write!(
         body,
         "{MAGIC}\nuuid={}\nboot={}\nat={}\n",
@@ -434,7 +520,7 @@ fn write_ticket(path: &Path, t: &Ticket) -> std::io::Result<()> {
     )?;
     if let Some(k) = &t.key {
         body.extend_from_slice(b"key=");
-        body.extend_from_slice(&hex(k));
+        push_hex(&mut body, k);
         body.push(b'\n');
     }
     let name = path
@@ -549,13 +635,17 @@ mod tests {
             self.calls.push((args.to_vec(), input.clone()));
             let ok = |stdout: String| Out {
                 ok: true,
+                code: None,
                 stdout,
                 stderr: String::new(),
             };
-            let no = |stderr: &str| Out {
+            // Exit codes as cryptsetup's; the text is not English on
+            // purpose: only the code may be read.
+            let no = |code: i32, stderr: &str| Out {
                 ok: false,
+                code: Some(code),
                 stdout: String::new(),
-                stderr: stderr.into(),
+                stderr: format!("(translated) {stderr}"),
             };
             let size =
                 |a: &[String]| flag(a, "--keyfile-size").map(|n| n.parse::<usize>().unwrap());
@@ -572,7 +662,7 @@ mod tests {
                 "luksAddKey" => {
                     assert!(args.contains(&"--batch-mode".to_string()));
                     if self.add_fails {
-                        return no("Not enough space in the header.");
+                        return no(1, "Not enough space in the header.");
                     }
                     let n = size(args).expect("existing key size");
                     let (old, rest) = input.split_at(n);
@@ -584,11 +674,11 @@ mod tests {
                         None => self.slots.values().any(|k| k == old),
                     };
                     if !proof {
-                        return no("No key available with this passphrase.");
+                        return no(2, "No key available with this passphrase.");
                     }
                     let slot: u8 = flag(args, "--new-key-slot").unwrap().parse().unwrap();
                     if self.slots.contains_key(&slot) {
-                        return no("Key slot is in use.");
+                        return no(1, "Key slot is in use.");
                     }
                     self.slots.insert(slot, new.to_vec());
                     let kdf = args
@@ -603,8 +693,8 @@ mod tests {
                     let n = size(args).unwrap_or(input.len());
                     let key = &input[..n.min(input.len())];
                     match self.slots.get(&slot) {
-                        None => no("No usable keyslot is available."),
-                        Some(k) if k != key => no("No key available with this passphrase."),
+                        None => no(1, "No usable keyslot is available."),
+                        Some(k) if k != key => no(2, "No key available with this passphrase."),
                         Some(_) => {
                             if !args.contains(&"--test-passphrase".to_string()) {
                                 self.opened.push(args.last().unwrap().clone());
@@ -614,7 +704,15 @@ mod tests {
                     }
                 }
                 "luksKillSlot" => {
-                    let slot: u8 = args[3].parse().unwrap();
+                    let slot: u8 = args.last().unwrap().parse().unwrap();
+                    // With a key file, cryptsetup checks it against the
+                    // other slots (also in batch mode).
+                    if let Some(n) = size(args) {
+                        let proof = &input[..n];
+                        if !self.slots.iter().any(|(s, k)| *s != slot && k == proof) {
+                            return no(2, "No key available with this passphrase.");
+                        }
+                    }
                     self.slots.remove(&slot);
                     ok(String::new())
                 }
@@ -674,6 +772,108 @@ mod tests {
         assert!(args.contains(&"--pbkdf-force-iterations".to_string()));
         assert!(input.starts_with(PW.as_bytes()));
         no_secret_in_args(&l, &[PW.as_bytes().to_vec(), key_text(&auth)]);
+    }
+
+    fn store_into(
+        cell: &std::cell::RefCell<Option<Vec<u8>>>,
+    ) -> impl FnMut(&UnlockKey) -> std::result::Result<(), String> + '_ {
+        move |k| {
+            *cell.borrow_mut() = Some(key_text(k));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ensure_auth_makes_keeps_and_repairs_slot_30() {
+        let mut l = Luks::new();
+        let kept = std::cell::RefCell::new(None);
+        // First time: a key is stored, then slot 30 is made with it.
+        assert!(ensure_auth(&mut l, DEV, PW, None, &mut store_into(&kept)).unwrap());
+        let k1 = kept.borrow().clone().unwrap();
+        assert_eq!(l.slots[&AUTH_SLOT], k1);
+        // Again with the kept key: nothing changes.
+        let stored = UnlockKey::from_hex(std::str::from_utf8(&k1).unwrap()).unwrap();
+        let n = l.calls.len();
+        assert!(!ensure_auth(&mut l, DEV, PW, Some(&stored), &mut store_into(&kept)).unwrap());
+        assert!(
+            l.calls[n..]
+                .iter()
+                .all(|(a, _)| a[0] != "luksAddKey" && a[0] != "luksKillSlot")
+        );
+        assert_eq!(kept.borrow().as_ref(), Some(&k1));
+        // The kept key lost (or damaged): slot 30 is removed with the
+        // password as proof BEFORE a new key is stored, then made again.
+        // A store that fails after the removal: slot 30 is free, never
+        // left holding a key other than the kept one.
+        let mut refuse = |_: &UnlockKey| Err("disk full".to_string());
+        assert!(ensure_auth(&mut l, DEV, PW, None, &mut refuse).is_err());
+        assert!(!l.slots.contains_key(&AUTH_SLOT));
+        assert_eq!(
+            kept.borrow().as_ref(),
+            Some(&k1),
+            "the kept key is unchanged"
+        );
+        let mut store = store_into(&kept);
+        assert!(ensure_auth(&mut l, DEV, PW, None, &mut store).unwrap());
+        let kill = l
+            .calls
+            .iter()
+            .rposition(|(a, _)| a[0] == "luksKillSlot")
+            .expect("slot 30 removed");
+        let add = l
+            .calls
+            .iter()
+            .rposition(|(a, _)| a[0] == "luksAddKey")
+            .unwrap();
+        assert!(kill < add);
+        assert_eq!(l.calls[kill].1, PW.as_bytes(), "the password is the proof");
+        let k2 = kept.borrow().clone().unwrap();
+        assert_ne!(k2, k1);
+        assert_eq!(l.slots[&AUTH_SLOT], k2);
+        // A wrong password removes nothing and stores nothing.
+        let before = kept.borrow().clone();
+        assert!(ensure_auth(&mut l, DEV, "wrong password", None, &mut store_into(&kept)).is_err());
+        assert_eq!(l.slots[&AUTH_SLOT], k2);
+        assert_eq!(*kept.borrow(), before);
+    }
+
+    #[test]
+    fn remove_auth_needs_the_password() {
+        let (mut l, _) = ready();
+        assert!(remove_auth(&mut l, DEV, "wrong password").is_err());
+        assert!(l.slots.contains_key(&AUTH_SLOT));
+        remove_auth(&mut l, DEV, PW).unwrap();
+        assert!(!l.slots.contains_key(&AUTH_SLOT) && l.slots.contains_key(&0));
+        // Gone already: nothing to do.
+        remove_auth(&mut l, DEV, PW).unwrap();
+    }
+
+    #[test]
+    fn only_exit_code_2_means_a_wrong_key() {
+        // Any other failure (out of memory, an I/O error) is an error,
+        // never "not ready" (which would lead to making the slot again).
+        struct Broken(Luks);
+        impl Run for Broken {
+            fn run(&mut self, p: &str, a: &[String], i: Option<&[u8]>) -> Out {
+                if a[0] == "open" {
+                    return Out {
+                        ok: false,
+                        code: Some(3),
+                        stdout: String::new(),
+                        stderr: "No key available with this passphrase.".into(),
+                    };
+                }
+                self.0.run(p, a, i)
+            }
+        }
+        let (l, auth) = ready();
+        let mut b = Broken(l);
+        assert!(auth_ready(&mut b, DEV, &auth).is_err());
+        // An empty slot is "no" without asking cryptsetup.
+        let mut l = Luks::new();
+        let n = l.calls.len();
+        assert!(!auth_ready(&mut l, DEV, &auth).unwrap());
+        assert!(l.calls[n..].iter().all(|(a, _)| a[0] != "open"));
     }
 
     #[test]

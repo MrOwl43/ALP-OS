@@ -8,13 +8,68 @@
 //! image needs no unit for it. The timer runs `alpctl live power
 //! scheduled`, which asks alpd for the same restart as the Restart button
 //! (the archive opens by itself afterwards).
+//!
+//! Only a restart asked by a signed-in console or by root on this computer
+//! (the timer) opens the archive by itself (crypto review 2026-12-22). Root
+//! proves itself with [`ROOT_TOKEN`]: a random value alpd writes at every
+//! start, readable by root only, sent back in [`ROOT_HEADER`]. (The socket
+//! peer's credentials would say the same, but reading them needs code this
+//! workspace forbids or a Rust API that is not stable yet.)
+
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 /// The transient timer and service.
 pub const UNIT: &str = "alp-scheduled-reboot";
 /// What the timer runs.
 pub const COMMAND: [&str; 4] = ["/usr/bin/alpctl", "live", "power", "scheduled"];
+/// alpd's token for calls from root (0600, root; made at every alpd start).
+pub const ROOT_TOKEN: &str = "/run/alp/root.token";
+/// The request header that carries it (lower case, as alpd reads headers).
+pub const ROOT_HEADER: &str = "x-alp-root";
+static TOKEN: OnceLock<Zeroizing<String>> = OnceLock::new();
+
+/// At alpd's start: make [`ROOT_TOKEN`] (a new value each start). An error
+/// leaves no token: the timer's restarts then ask for the password.
+pub fn root_token_init() -> Result<(), String> {
+    let t = root_token_write(Path::new(ROOT_TOKEN))?;
+    let _ = TOKEN.set(t);
+    Ok(())
+}
+
+/// The token alpd made (None: not made).
+pub fn root_token() -> Option<&'static str> {
+    TOKEN.get().map(|t| t.as_str())
+}
+
+/// Write a new random token to `path`, readable by its owner only: a
+/// fresh file (create_new, 0600) renamed over the old one.
+fn root_token_write(path: &Path) -> Result<Zeroizing<String>, String> {
+    let key = alp_crypto::keys::UnlockKey::generate().map_err(|e| e.to_string())?;
+    let mut text = Zeroizing::new(Vec::with_capacity(alp_crypto::keys::UNLOCK_KEY_HEX));
+    key.write_hex(&mut *text).map_err(|e| e.to_string())?;
+    let token = Zeroizing::new(String::from_utf8_lossy(&text).into_owned());
+    let dir = path.parent().ok_or("no folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    f.write_all(token.as_bytes())
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(token)
+}
+
 /// Weekdays as the API names them (systemd's names, lower case).
 pub const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 /// The last day of the month offered: every month has it.
@@ -214,28 +269,41 @@ pub fn apply(s: Option<&Schedule>, zone: Option<&str>) -> Result<(), String> {
             .stderr(std::process::Stdio::null())
             .status();
     };
-    quiet(&["stop", &format!("{UNIT}.timer")]);
-    quiet(&[
-        "reset-failed",
-        &format!("{UNIT}.timer"),
-        &format!("{UNIT}.service"),
-    ]);
+    let (timer, service) = (format!("{UNIT}.timer"), format!("{UNIT}.service"));
+    let clear = || {
+        // Both: systemd-run makes the two, and refuses ("already loaded")
+        // while either is still loaded.
+        quiet(&["stop", &timer, &service]);
+        quiet(&["reset-failed", &timer, &service]);
+    };
+    clear();
     let Some(s) = s else {
         return Ok(());
     };
-    let o = std::process::Command::new("systemd-run")
-        .args(run_args(s, zone_for_timer(zone)))
-        .output()
-        .map_err(|e| format!("systemd-run: {e}"))?;
-    if o.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "systemd-run failed: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
+    let args = run_args(s, zone_for_timer(zone));
+    // A stopped transient unit is unloaded by systemd shortly after, not
+    // always before the next call: tried again a few times (any failure;
+    // systemd-run has no exit code of its own for that case).
+    let mut last = String::new();
+    for attempt in 0..APPLY_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            clear();
+        }
+        let o = std::process::Command::new("systemd-run")
+            .args(&args)
+            .output()
+            .map_err(|e| format!("systemd-run: {e}"))?;
+        if o.status.success() {
+            return Ok(());
+        }
+        last = String::from_utf8_lossy(&o.stderr).trim().to_string();
     }
+    Err(format!("systemd-run failed: {last}"))
 }
+
+/// How often [`apply`] tries `systemd-run`.
+const APPLY_TRIES: u32 = 4;
 
 /// Why a scheduled restart must wait, from what alpd knows now (the first
 /// reason found), or None when it may restart.
@@ -279,13 +347,17 @@ pub fn skip_reason(b: &Busy) -> Option<String> {
 }
 
 /// The request the timer's `alpctl live power scheduled` sends to alpd's
-/// console socket (Origin and JSON as the console requires).
-pub fn request() -> String {
+/// console socket (Origin and JSON as the console requires), with root's
+/// token when it could be read (else the restart asks for the password).
+pub fn request(token: Option<&str>) -> Zeroizing<String> {
     let body = r#"{"restart":true,"scheduled":true}"#;
-    format!(
-        "POST /api/v1/live/power/off HTTP/1.0\r\nHost: 127.0.0.1:8411\r\nOrigin: http://127.0.0.1:8411\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+    let root = token.map_or(String::new(), |t| format!("X-Alp-Root: {t}\r\n"));
+    let root = Zeroizing::new(root);
+    Zeroizing::new(format!(
+        "POST /api/v1/live/power/off HTTP/1.0\r\nHost: 127.0.0.1:8411\r\nOrigin: http://127.0.0.1:8411\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\n\r\n{body}",
+        root.as_str(),
         body.len()
-    )
+    ))
 }
 
 /// `alpctl live power scheduled` (the timer's command): ask alpd for the
@@ -301,7 +373,11 @@ pub fn cli(args: &[&str]) -> i32 {
         let mut s = std::os::unix::net::UnixStream::connect("/run/alp/api/console.sock")
             .map_err(|e| e.to_string())?;
         let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
-        s.write_all(request().as_bytes())
+        let token = std::fs::read_to_string(ROOT_TOKEN).ok().map(Zeroizing::new);
+        if token.is_none() {
+            eprintln!("scheduled restart: no {ROOT_TOKEN}; the archive will ask for the password");
+        }
+        s.write_all(request(token.as_ref().map(|t| t.trim())).as_bytes())
             .map_err(|e| e.to_string())?;
         let mut answer = String::new();
         s.read_to_string(&mut answer).map_err(|e| e.to_string())?;
@@ -421,8 +497,38 @@ mod tests {
     }
 
     #[test]
+    fn the_request_carries_roots_token_only_when_read() {
+        let r = request(Some("abc123"));
+        assert!(r.contains("\r\nX-Alp-Root: abc123\r\n"));
+        assert!(!request(None).to_lowercase().contains(ROOT_HEADER));
+        // The header alpd reads is the lower-case name of the one sent.
+        assert!(
+            r.to_lowercase()
+                .contains(&format!("\r\n{ROOT_HEADER}: abc123\r\n"))
+        );
+    }
+
+    #[test]
+    fn the_root_token_is_new_each_time_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("alp-root-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("root.token");
+        let a = root_token_write(&p).unwrap();
+        assert_eq!(a.len(), 64);
+        assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), *a);
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let b = root_token_write(&p).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), *b);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn the_request_is_a_console_post() {
-        let r = request();
+        let r = request(None);
         assert!(r.starts_with("POST /api/v1/live/power/off HTTP/1.0\r\n"));
         assert!(r.contains("\r\nOrigin: http://127.0.0.1:8411\r\n"));
         assert!(r.contains("\r\nContent-Type: application/json\r\n"));

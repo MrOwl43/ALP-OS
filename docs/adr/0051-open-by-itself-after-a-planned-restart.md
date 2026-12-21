@@ -63,8 +63,27 @@ the password and cleans up.
 **When it is not armed** (the restart still happens; the screen then asks for the password): the index is not
 open or not encrypted, slot 30 is not made yet (an archive that has not had its password typed since this version),
 "Encrypt later" is running or was cut off, serious encryption was chosen (ADR 0013), the restart follows an install
-from the stick (the next start is another disk), or the restart follows Start over. Turning the computer off never
-arms it.
+from the stick (the next start is another disk), or the restart follows Start over (an explicit "do not arm" from
+the reset path, not left to the erased index). Turning the computer off never arms it.
+
+**Who may ask for it** (crypto review 2026-12-22). `power/off` needs no sign-in, so anyone at the screen can restart.
+Only a request from a signed-in console session, or from root on this computer, arms the unlock; any other restart
+still happens and asks for the password afterwards. Root is the scheduled timer's `alpctl`: alpd writes a random
+token to `/run/alp/root.token` (0600, root, new at every alpd start) and `alpctl` sends it back in an `X-Alp-Root`
+header (compared in constant time). Reading the socket peer's credentials (SO_PEERCRED) would prove the same, but
+needs `unsafe` code (forbidden in this workspace) or a Rust API that is not stable yet.
+
+**Opening with the one-time key and a password at the same time.** The start-up opening holds the same lock as a
+password opening, and a password opening waits for it (seconds). A password opening never answers yes without
+checking the password: when the index is already open or mapped, the password is still tested
+(`cryptsetup open --test-passphrase`). If the one-time key opened the index but it did not mount, the mapping is
+closed again (the password opens it as usual).
+
+**Slot 30 kept in step with its key.** After the password opened the index, slot 30 is checked before the kept key
+is ever replaced. If it opens with the kept key, nothing changes. If it holds another key (the kept key was lost or
+damaged), it is removed first, with the password as the proof, then a new key is stored and slot 30 is made with it.
+Turning serious encryption on removes slot 30 (password as proof), the kept key and any armed ticket. cryptsetup's
+answers are read by exit code (2: no key available), never by its English messages.
 
 **Never weakens the other slots, never logs secrets.** Slots 30 and 31 are separate slots; the password and the
 recovery words keep their own. Slot 31 is only killed when the ticket says it is ours (written before the slot) and
@@ -96,6 +115,8 @@ under way. A missed time (the computer was off) is not caught up.
   clock could still use a ticket left by a cut restart. Stated plainly, accepted by the owner's choice of E.
 - Flash media keep old blocks after a file is deleted: a key read from such a leftover is useless once slot 31 is
   removed (the next start). Old LUKS header blocks have the same limit as any LUKS key change (LUKS FAQ).
+- With a scheduled restart, the exposure window happens at a known time (the schedule is visible in Settings): an
+  attacker who knows it knows when the disk holds a usable ticket. Accepted with E; option D removes the ticket.
 - Option D later replaces the ticket with a TPM seal tied to a signed boot; slots 30/31 and the lifecycle stay.
 - Needs a crypto review before it reaches users (key handling, slot handling, PBKDF2 choice).
 

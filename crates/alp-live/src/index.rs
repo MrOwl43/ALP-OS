@@ -663,6 +663,10 @@ pub fn set_serious(password: &str) -> Result<(), Fail> {
     write_atomic(&settings_path(), &t.to_string()).map_err(failed)?;
     set_config("tpm", false.into()).map_err(failed)?;
     set_config("tpm_disabled", true.into()).map_err(failed)?;
+    if !plain() {
+        let (name, _) = index_partition().map_err(failed)?;
+        restart_key_remove(&format!("/dev/{name}"), password).map_err(failed)?;
+    }
     if tpm_present() {
         let (name, _) = index_partition().map_err(failed)?;
         run_stdin(
@@ -1090,43 +1094,83 @@ pub fn unlock(password: &str) -> Result<(), Fail> {
         }
         return check(password);
     }
-    if is_open() {
-        return Ok(());
+    let open = is_open();
+    let (dev, resume) = if open {
+        (String::new(), false)
+    } else {
+        let (name, _) = index_partition()
+            .map_err(|e| Fail::new("index.missing", format!("The index was not found: {e}.")))?;
+        let dev = format!("/dev/{name}");
+        let resume = reencrypt_pending(&dev);
+        (dev, resume)
+    };
+    let mapped = Path::new(&format!("/dev/mapper/{MAPPER}")).exists();
+    for step in unlock_steps(open, mapped, resume) {
+        match step {
+            // Already open or mapped (another start opened it, or a
+            // planned restart's one-time key): the password is still checked
+            // (crypto review 2026-12-22: never Ok without it).
+            UnlockStep::Check => check(password)?,
+            // Encrypt later was cut off (ADR 0018): finish it first.
+            UnlockStep::Resume => run_stdin_at(
+                Some(reencrypt_dir().map_err(|e| Fail::new("index.failed", e))?),
+                "cryptsetup",
+                &[
+                    "reencrypt",
+                    "--resume-only",
+                    NO_TOKENS,
+                    "--key-file=-",
+                    "--batch-mode",
+                    &dev,
+                ],
+                password,
+            )
+            .map(drop)
+            .map_err(|e| wrong_or(e, "index.failed"))?,
+            UnlockStep::Open => run_stdin(
+                "cryptsetup",
+                &["open", NO_TOKENS, "--key-file=-", &dev, MAPPER],
+                password,
+            )
+            .map(drop)
+            .map_err(|e| wrong_or(e, "index.failed"))?,
+            UnlockStep::Mount => mount().map_err(|e| {
+                Fail::new(
+                    "index.failed",
+                    format!("The index could not be opened: {e}."),
+                )
+            })?,
+        }
     }
-    let (name, _) = index_partition()
-        .map_err(|e| Fail::new("index.missing", format!("The index was not found: {e}.")))?;
-    let dev = format!("/dev/{name}");
-    if reencrypt_pending(&dev) {
-        // Encrypt later was cut off (ADR 0018): finish it first.
-        run_stdin_at(
-            Some(reencrypt_dir().map_err(|e| Fail::new("index.failed", e))?),
-            "cryptsetup",
-            &[
-                "reencrypt",
-                "--resume-only",
-                NO_TOKENS,
-                "--key-file=-",
-                "--batch-mode",
-                &dev,
-            ],
-            password,
-        )
-        .map_err(|e| wrong_or(e, "index.failed"))?;
+    Ok(())
+}
+
+/// A step of [`unlock`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnlockStep {
+    /// `cryptsetup open --test-passphrase` with the password.
+    Check,
+    /// Finish a cut-off "Encrypt later" with the password.
+    Resume,
+    /// `cryptsetup open` with the password.
+    Open,
+    Mount,
+}
+
+/// What [`unlock`] does for an encrypted index: every way checks the
+/// password (an open or check) before it answers yes.
+fn unlock_steps(open: bool, mapped: bool, resume: bool) -> Vec<UnlockStep> {
+    use UnlockStep::*;
+    if open {
+        return vec![Check];
     }
-    if !Path::new(&format!("/dev/mapper/{MAPPER}")).exists() {
-        run_stdin(
-            "cryptsetup",
-            &["open", NO_TOKENS, "--key-file=-", &dev, MAPPER],
-            password,
-        )
-        .map_err(|e| wrong_or(e, "index.failed"))?;
+    let mut v = Vec::new();
+    if resume {
+        v.push(Resume);
     }
-    mount().map_err(|e| {
-        Fail::new(
-            "index.failed",
-            format!("The index could not be opened: {e}."),
-        )
-    })
+    v.push(if mapped { Check } else { Open });
+    v.push(Mount);
+    v
 }
 
 /// Close the index (after Immich and the archive).
@@ -1413,20 +1457,39 @@ pub fn restart_key_ensure(password: &str) -> Result<bool, String> {
     if let Err(e) = alp_storage::restart_unlock::clear_orphan(&mut sys, &dev, &restart_ticket()) {
         eprintln!("ALP-OS Live: restart unlock: {}", e.detail);
     }
-    if let Some(k) = restart_key()
-        && alp_storage::restart_unlock::auth_ready(&mut sys, &dev, &k).map_err(|e| e.detail)?
-    {
-        return Ok(false);
+    // Slot 30 is checked before the kept key is ever replaced; one that
+    // holds another key is removed first, the password being the proof.
+    let stored = restart_key();
+    alp_storage::restart_unlock::ensure_auth(
+        &mut sys,
+        &dev,
+        password,
+        stored.as_ref(),
+        &mut |key| {
+            // 64 bytes, allocated once (never moved, see restart_unlock).
+            let mut text =
+                zeroize::Zeroizing::new(Vec::with_capacity(alp_crypto::keys::UNLOCK_KEY_HEX));
+            key.write_hex(&mut *text).map_err(|e| e.to_string())?;
+            let text = std::str::from_utf8(&text).map_err(|e| e.to_string())?;
+            write_atomic(&path(RESTART_KEY_REL), text)
+        },
+    )
+    .map_err(|e| e.detail)
+}
+
+/// Serious encryption turned on (ADR 0013): the password at every start,
+/// so no planned restart may open the index by itself. Slot 30 goes, with
+/// the typed password as proof, then the kept key and any armed ticket.
+fn restart_key_remove(dev: &str, password: &str) -> Result<(), String> {
+    let _one = restart_lock();
+    let mut sys = alp_storage::pool::System;
+    alp_storage::restart_unlock::disarm(&mut sys, dev, &restart_ticket()).map_err(|e| e.detail)?;
+    alp_storage::restart_unlock::remove_auth(&mut sys, dev, password).map_err(|e| e.detail)?;
+    match fs::remove_file(path(RESTART_KEY_REL)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
-    // The key is stored first: a power cut before the slot leaves a key
-    // without a slot, made again next time; never a slot without a key.
-    let key = alp_crypto::keys::UnlockKey::generate().map_err(|e| e.to_string())?;
-    let mut text = zeroize::Zeroizing::new(Vec::new());
-    key.write_hex(&mut *text).map_err(|e| e.to_string())?;
-    let text = zeroize::Zeroizing::new(String::from_utf8_lossy(&text).into_owned());
-    write_atomic(&path(RESTART_KEY_REL), &text)?;
-    alp_storage::restart_unlock::add_auth(&mut sys, &dev, password, &key).map_err(|e| e.detail)?;
-    Ok(true)
 }
 
 /// Before a planned restart, while the index is still open: the restart
@@ -1477,11 +1540,16 @@ pub fn restart_disarm() -> Result<(), String> {
 /// slot are gone afterwards, whether it opened or not.
 pub fn restart_unlock_at_start() -> RestartTaken {
     use alp_storage::restart_unlock::{Taken, take};
-    let _one = restart_lock();
     let ticket = restart_ticket();
     if !ticket.exists() {
         return Taken::Nothing;
     }
+    // The same lock as a password opening (crypto review 2026-12-22): a
+    // sign-in waits until the index is open (and then checks its password)
+    // or until this gave up. The flag first, so it never sees "busy".
+    let _auto = AutoOpening::start();
+    let _opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = restart_lock();
     let Ok((name, _)) = index_partition() else {
         // No index (Start over, a new stick): the ticket has nothing to open.
         let _ = fs::remove_file(&ticket);
@@ -1511,9 +1579,57 @@ pub fn restart_unlock_at_start() -> RestartTaken {
     if o.taken == Taken::Opened
         && let Err(e) = mount()
     {
-        return Taken::NotUsed(format!("the index opened but did not mount: {e}"));
+        // Never left unlocked without a mount: the password opens it again.
+        let closed = run("cryptsetup", &["close", MAPPER]).map_or_else(
+            |c| format!("; not closed: {c}"),
+            |_| "; closed again".into(),
+        );
+        return Taken::NotUsed(format!("the index opened but did not mount: {e}{closed}"));
     }
     o.taken
+}
+
+/// One opening of the index at a time: with the password (alpd's `unlock`
+/// and sign-in) or with a planned restart's one-time key.
+pub static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The one-time key is opening the index now (a password opening waits).
+static AUTO_OPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct AutoOpening;
+
+impl AutoOpening {
+    fn start() -> Self {
+        AUTO_OPENING.store(true, std::sync::atomic::Ordering::SeqCst);
+        AutoOpening
+    }
+}
+
+impl Drop for AutoOpening {
+    fn drop(&mut self) {
+        AUTO_OPENING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The opening lock for a password opening: at once when free; waited for
+/// while the one-time key opens the index (seconds); None while another
+/// password opening runs (it can take long: "index.busy").
+pub fn opening_lock() -> Option<std::sync::MutexGuard<'static, ()>> {
+    take_opening(&OPENING, &AUTO_OPENING)
+}
+
+fn take_opening<'a>(
+    m: &'a std::sync::Mutex<()>,
+    auto: &std::sync::atomic::AtomicBool,
+) -> Option<std::sync::MutexGuard<'a, ()>> {
+    use std::sync::TryLockError;
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) if auto.load(std::sync::atomic::Ordering::SeqCst) => {
+            Some(m.lock().unwrap_or_else(|e| e.into_inner()))
+        }
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
@@ -1561,6 +1677,57 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use super::{UnlockStep, take_opening, unlock_steps};
+
+    #[test]
+    fn every_unlock_checks_the_password_before_it_mounts() {
+        use UnlockStep::*;
+        for open in [false, true] {
+            for mapped in [false, true] {
+                for resume in [false, true] {
+                    let steps = unlock_steps(open, mapped, resume);
+                    let proof = steps.iter().position(|s| matches!(s, Check | Open));
+                    assert!(proof.is_some(), "{open} {mapped} {resume}: {steps:?}");
+                    if let Some(m) = steps.iter().position(|s| *s == Mount) {
+                        assert!(proof < Some(m), "{steps:?}");
+                    }
+                }
+            }
+        }
+        // Opened by a planned restart's key (mapped, not yet mounted, or
+        // mounted): the password is checked, never skipped.
+        assert_eq!(unlock_steps(false, true, false), [Check, Mount]);
+        assert_eq!(unlock_steps(true, true, false), [Check]);
+        assert_eq!(unlock_steps(false, false, false), [Open, Mount]);
+    }
+
+    #[test]
+    fn a_password_opening_waits_for_the_one_time_key() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        let m = Arc::new(Mutex::new(()));
+        let auto = Arc::new(AtomicBool::new(false));
+        // Another password opening runs: busy at once.
+        let g = m.lock().unwrap();
+        assert!(take_opening(&m, &auto).is_none());
+        drop(g);
+        assert!(take_opening(&m, &auto).is_some());
+        // The one-time key opens the index: the password opening waits.
+        auto.store(true, Ordering::SeqCst);
+        let held = m.lock().unwrap();
+        let (m2, a2) = (Arc::clone(&m), Arc::clone(&auto));
+        let t = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let got = take_opening(&m2, &a2).is_some();
+            (got, start.elapsed())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        auto.store(false, Ordering::SeqCst);
+        drop(held);
+        let (got, waited) = t.join().unwrap();
+        assert!(got && waited >= std::time::Duration::from_millis(250));
+    }
+
     #[test]
     fn a_partition_with_a_volume_is_not_formatted_without_a_reason() {
         use super::Holds::*;

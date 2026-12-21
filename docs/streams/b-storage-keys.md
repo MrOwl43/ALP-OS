@@ -76,6 +76,16 @@ the workspace and alp-screen with the gui feature; shellcheck 0.11.0 on t-screen
 restart's timer was not run on a real systemd (only `systemd-analyze calendar`); a power cut during arming is
 covered by unit tests only.
 
+Crypto review fixes (2026-12-22, same branch): (1) start-up opening holds `index::OPENING`, password openings
+wait for it; `index::unlock` always checks the password (`unlock_steps`); mapping closed if the mount fails.
+(2) only a signed-in console or root (`/run/alp/root.token`, header `X-Alp-Root`) arms; SO_PEERCRED not used
+(`unsafe_code = forbid`, `UnixStream::peer_cred` unstable). (3) `restart_unlock::ensure_auth`: slot 30 checked
+before the kept key changes; another key there is killed with the password first. (4) `RESET_RESTART` =
+password after Start over. (5) secret buffers sized once. (6) serious encryption removes slot 30, the key and
+the ticket. `opens()` reads exit code 2 (empty slot: no cryptsetup call; verified rc 1 empty, 2 wrong, 4 no
+device). `luksKillSlot` with a wrong password refuses (rc 2, verified). `reboot_schedule::apply` stops both
+units and retries systemd-run (not run on a real systemd).
+
 ## Plan: 0.2.93 laptop report, disk issues (branch M/f093-disks)
 
 Files: `crates/alp-live/src/{pool,disks,media}.rs`, `crates/alp-core/src/live_api.rs`,
