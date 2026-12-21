@@ -201,6 +201,13 @@ pub struct InstallUi {
     /// password is sent and started when the plan erases nothing
     /// ([`InstallUi::reopen_picked`]).
     pending_reopen: RefCell<Option<String>>,
+    /// A stick card's pick being checked with a plan before it is kept
+    /// ([`disk_cards::stick_plan_check`]).
+    pending_card: RefCell<Option<StickPick>>,
+    /// What the last stick pick applied after the password was: a restore
+    /// (`true`) or a disk prepared (`false`). After a failure only a pick
+    /// of the same kind applies (the protection answer was given for it).
+    stick_kind: std::cell::Cell<Option<bool>>,
     /// The first start's answer before the password is sent (`None`:
     /// Back to the password page). Wired in main.rs to setup.rs.
     pub on_first_pick: RefCell<Option<FirstPickHook>>,
@@ -891,6 +898,8 @@ impl InstallUi {
             on_stick_pick: RefCell::new(None),
             stick_after_pw: std::cell::Cell::new(false),
             pending_reopen: RefCell::new(None),
+            pending_card: RefCell::new(None),
+            stick_kind: std::cell::Cell::new(None),
             auto_start: std::cell::Cell::new(false),
             on_erase_failed: RefCell::new(None),
             on_erase_started: RefCell::new(None),
@@ -1087,19 +1096,29 @@ impl InstallUi {
         if let Some(way) = self.stick_way() {
             let pick = disk_cards::stick_pick(&self.disks.borrow(), way, disk, action);
             let Some(p) = pick else {
+                self.choose_note.set_label(&text(
+                    &self.texts,
+                    "install.stick.changed",
+                    "The disks changed. Choose again.",
+                ));
+                self.reload();
                 return;
             };
-            if self.stick_after_pw.get() {
-                // The password is saved: applied at once (its plan is
-                // checked again, as after "Ready to set up").
-                if p.reopen {
-                    self.reopen_picked(&p.disk.disk);
-                } else {
-                    self.erase_picked(std::slice::from_ref(&p.disk), p.delete_os);
-                }
-            } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
-                f(p);
+            if self.stick_after_pw.get() && self.stick_kind.get().is_some_and(|k| k != p.reopen) {
+                self.choose_note.set_label(&text(
+                    &self.texts,
+                    "install.stick.samekind",
+                    "Your password is already saved for this kind of setup. Choose a disk of the same kind, or start the setup again.",
+                ));
+                return;
             }
+            // Checked with a plan first: what the installer would do must
+            // be this very pick (the card's delete included).
+            self.choose_note.set_label("");
+            self.next.set_sensitive(false);
+            let body = disk_cards::stick_plan_body(&p);
+            *self.pending_card.borrow_mut() = Some(p);
+            self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
             return;
         }
         let Some(page) = self.card_page() else {
@@ -1523,6 +1542,7 @@ impl InstallUi {
             [one] if delete_os => Some(one.disk.clone()),
             _ => None,
         };
+        self.stick_kind.set(Some(false));
         *self.choice.borrow_mut() = Choice {
             data: disks.iter().map(|e| e.disk.clone()).collect(),
             delete_os,
@@ -1545,8 +1565,23 @@ impl InstallUi {
             ..Choice::default()
         };
         *self.pending_reopen.borrow_mut() = Some(disk.to_string());
+        self.stick_kind.set(Some(true));
         let body = self.choice.borrow().json();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+    }
+
+    /// A stick card's pick, checked with its plan: on to the password (or,
+    /// with the password saved, applied at once and planned again).
+    fn stick_checked(self: &Rc<Self>, p: StickPick) {
+        if self.stick_after_pw.get() {
+            if p.reopen {
+                self.reopen_picked(&p.disk.disk);
+            } else {
+                self.erase_picked(std::slice::from_ref(&p.disk), p.delete_os);
+            }
+        } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
+            f(p);
+        }
     }
 
     /// The stick's way whose archive disk is picked on cards (0.3), when
@@ -1575,6 +1610,27 @@ impl InstallUi {
         self.show_view(View::Photos);
         self.load();
         self.choose_note.set_label(why);
+    }
+
+    /// In the stick's setup, "Restore" and "Keep ALP-Archive inside this
+    /// computer" exist only as cards: greyed until alpd's disk rules came
+    /// (never the old folder list instead).
+    fn sync_way_rows(&self) {
+        let ready = self.cards_on.get() || self.mode.get() != Mode::Setup;
+        for (w, c) in &self.place_ways {
+            if !matches!(w, Way::Restore | Way::Internal) {
+                continue;
+            }
+            if !ready {
+                c.set_active(false);
+            }
+            if let Some(r) = c
+                .ancestor(adw::ActionRow::static_type())
+                .and_downcast::<adw::ActionRow>()
+            {
+                r.set_sensitive(ready);
+            }
+        }
     }
 
     /// The stick's cards again from the password page (Back), keeping the
@@ -1721,6 +1777,9 @@ impl InstallUi {
             c.set_active(false);
         }
         self.stick_after_pw.set(false);
+        self.stick_kind.set(None);
+        self.cards_on.set(false);
+        self.sync_way_rows();
         self.way.set(Way::Full);
         self.keep_running.set(pool);
         self.show_view(view);
@@ -1863,6 +1922,28 @@ impl InstallUi {
                 self.show_disks(&[]);
                 self.choose_note.set_label(&err(e));
             }
+            InstallMsg::Plan(Ok(w)) if self.pending_card.borrow().is_some() => {
+                let p = install::plan(&w);
+                let Some(card) = self.pending_card.borrow_mut().take() else {
+                    return;
+                };
+                match disk_cards::stick_plan_check(&card, &p) {
+                    Some(ok) => self.stick_checked(ok),
+                    None => {
+                        self.choose_note.set_label(&text(
+                            &self.texts,
+                            "install.stick.changed",
+                            "The disks changed. Choose again.",
+                        ));
+                        self.reload();
+                    }
+                }
+            }
+            InstallMsg::Plan(Err(e)) if self.pending_card.borrow().is_some() => {
+                self.pending_card.borrow_mut().take();
+                self.sync_next();
+                self.choose_note.set_label(&err(e));
+            }
             InstallMsg::Plan(Ok(w)) if self.pending_reopen.borrow().is_some() => {
                 let p = install::plan(&w);
                 let disk = self.pending_reopen.borrow_mut().take().unwrap_or_default();
@@ -1962,6 +2043,7 @@ impl InstallUi {
         self.system_checks.borrow_mut().clear();
         *self.disks.borrow_mut() = disks.to_vec();
         self.cards_on.set(disks.iter().any(|d| !d.offers.is_null()));
+        self.sync_way_rows();
         let t = &self.texts;
         let mut rows = self.rows.borrow_mut();
         // A hidden button anchors the group: the disks look round (one

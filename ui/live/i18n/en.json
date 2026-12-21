@@ -1554,5 +1554,9 @@
  "install.reopen.changed": "The disks changed. Choose the disk with your ALP-Archive again.",
  "summary.restored": "Restored, nothing deleted",
  "summary.deleted": "Deleted and prepared",
- "summary.prepared": "Prepared (disk was empty)"
+ "summary.prepared": "Prepared (disk was empty)",
+ "install.reason.own_disks_risk": "Windows or macOS is on another disk inside this computer. Writing here could be undone by it. Delete that system first, or use a hard disk you plug in.",
+ "install.reason.restore_several": "More than one ALP-Archive disk is connected. Leave only the disk to restore connected, then check again.",
+ "install.stick.changed": "The disks changed. Choose again.",
+ "install.stick.samekind": "Your password is already saved for this kind of setup. Choose a disk of the same kind, or start the setup again."
 }

@@ -214,6 +214,9 @@ pub mod install {
         /// with its keys. False for an unencrypted one; an old archive from
         /// an alpd that does not say counts as encrypted (fail closed).
         pub old_encrypted: bool,
+        /// Built into the computer (`internal`, the disk rules' test);
+        /// `None` from an older alpd that does not say.
+        pub internal: Option<bool>,
         /// `ssd`, `hdd`, `usb` (any disk on USB) or `card`, empty when
         /// unknown.
         /// The archive is best kept on a hard disk (owner, 2026-11-25).
@@ -341,6 +344,7 @@ pub mod install {
                             reason: (!usable)
                                 .then(|| (s(&d["reason"]["key"]), s(&d["reason"]["text"]))),
                             reopenable: !usable && d["reopenable"].as_bool().unwrap_or(false),
+                            internal: d["internal"].as_bool(),
                             old_encrypted: !usable
                                 && d["reopenable"].as_bool().unwrap_or(false)
                                 && d["old_encrypted"].as_bool().unwrap_or(true),

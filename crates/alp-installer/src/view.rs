@@ -149,6 +149,9 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
                 "kind": d.kind(),
                 "long_term": d.long_term(),
                 "removable": d.removable,
+                // Built into the computer (not removable, not USB or a
+                // memory card): the same test as the disk rules.
+                "internal": d.is_internal(),
             });
             // The 0.3 rules (not used by the 0.2.9x screens yet).
             if let Some(o) = offers(a, ctx) {

@@ -411,32 +411,74 @@ impl StickWay {
 
 /// Greyed on ALP-OS Live Archive: a disk inside the computer (demo 0.28:
 /// "Not used when you run from the USB stick"; the owner allows deleting
-/// it only in scenario C).
+/// it only in scenario C). Also a disk alpd cannot place (fail closed).
 pub const LIVE_INTERNAL: &str = "live_internal";
 /// Greyed on "Keep ALP-Archive inside this computer": a disk plugged in
-/// from outside (that is ALP-OS Live Archive).
+/// from outside (that is ALP-OS Live Archive), or one alpd cannot place.
 pub const C_EXTERNAL: &str = "c_external";
+/// Greyed on "Keep ALP-Archive inside this computer": another disk inside
+/// holds Windows or macOS (ADR 0046: Windows' Fast Startup can undo or
+/// damage what is written to the computer's other disks).
+pub const OWN_DISKS_RISK: &str = "own_disks_risk";
 /// Greyed everywhere on the stick: an encrypted old archive. Restoring it
 /// from the stick would keep its key in the stick's unencrypted index or
 /// hand out new words (ADR 0041 is not built yet).
 pub const RESTORE_ENCRYPTED: &str = "restore_encrypted";
+/// Greyed on the stick: more than one unencrypted old archive disk is
+/// connected. The stick restores one disk; an archive on two disks (or a
+/// second archive plugged in) could not be told apart and would stop the
+/// setup half way.
+pub const RESTORE_SEVERAL: &str = "restore_several";
+
+/// Windows or macOS on the disk, as alpd's disk rules say on any page.
+fn holds_desktop_os(d: &Disk) -> bool {
+    let os = |v: &Value| matches!(v.as_str(), Some("windows" | "macos"));
+    d.offers.as_object().is_some_and(|pages| {
+        pages.values().any(|o| {
+            os(&o["caution"])
+                || matches!(o["why"].as_str(), Some("holds_windows" | "holds_macos"))
+                || o["actions"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| os(&x["loss"])))
+        })
+    })
+}
 
 /// The cards of a stick way: alpd's `live_archive` (or `restore`) rules,
 /// narrowed to that way's disks, with [`cards_for`]'s installer checks.
 pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
     let page = way.page();
     let key = page.key();
+    let inside = |d: &Disk| d.internal == Some(true);
+    let os_inside: Vec<&str> = disks
+        .iter()
+        .filter(|d| inside(d) && holds_desktop_os(d))
+        .map(|d| d.name.as_str())
+        .collect();
+    let plain_old = disks
+        .iter()
+        .filter(|d| d.reopenable && !d.old_encrypted)
+        .count();
     let mut list = disks.to_vec();
     for d in list.iter_mut() {
         if d.offers.is_null() || d.hidden(key) || d.locked_why(key).is_some() {
             continue;
         }
         let why = if d.reopenable {
-            d.old_encrypted.then_some(RESTORE_ENCRYPTED)
+            if d.old_encrypted {
+                Some(RESTORE_ENCRYPTED)
+            } else if plain_old > 1 {
+                Some(RESTORE_SEVERAL)
+            } else {
+                None
+            }
         } else {
             match way {
-                StickWay::Live if !d.usb => Some(LIVE_INTERNAL),
-                StickWay::Internal if d.usb => Some(C_EXTERNAL),
+                StickWay::Live if d.internal != Some(false) => Some(LIVE_INTERNAL),
+                StickWay::Internal if !inside(d) => Some(C_EXTERNAL),
+                StickWay::Internal if os_inside.iter().any(|n| *n != d.name) => {
+                    Some(OWN_DISKS_RISK)
+                }
                 _ => None,
             }
         };
@@ -491,8 +533,59 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
         title: card.title.clone(),
         reopen: p.reopen.is_some(),
         delete_os: p.delete_os.is_some(),
-        internal: !d.usb,
+        internal: d.internal == Some(true),
     })
+}
+
+/// The `install/plan` body that checks a stick card's pick before it is
+/// kept: keep running, the disk to prepare (with its confirmed Windows or
+/// macOS delete) or the old archive to open again.
+pub fn stick_plan_body(p: &StickPick) -> Value {
+    let disk = &p.disk.disk;
+    let mut v = serde_json::json!({"system": null, "keep_running": true});
+    if p.reopen {
+        v["data"] = serde_json::json!([]);
+        v["reopen"] = serde_json::json!([disk]);
+    } else {
+        v["data"] = serde_json::json!([disk]);
+        if p.delete_os {
+            v["delete_os"] = serde_json::json!(disk);
+        }
+    }
+    v
+}
+
+/// The pick as that plan sees it, or `None` when the plan would do
+/// something else (another disk, a disk swapped under the same name, an
+/// erase for a restore). A disk with Windows or macOS has no contents in
+/// the disk list (it is not usable there); the plan, made with the
+/// confirmed delete, names them, so the pick takes the plan's contents and
+/// the plan after the password must find them again unchanged.
+pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Option<StickPick> {
+    if p.reopen {
+        return crate::model::install::reopen_starts_unasked(plan, &p.disk.disk).then(|| p.clone());
+    }
+    let d = &p.disk;
+    let [(name, _, _, contents)] = plan.erases.as_slice() else {
+        return None;
+    };
+    let [(id_name, model, bytes)] = plan.erase_ids.as_slice() else {
+        return None;
+    };
+    let same = *name == d.disk
+        && *id_name == d.disk
+        && *model == d.model
+        && *bytes == d.size_bytes
+        && d.size_bytes > 0
+        && plan.reopen.is_empty();
+    // Without a confirmed delete the disk list's contents must already be
+    // the plan's (nothing new appeared on the disk since).
+    if !same || (!p.delete_os && *contents != d.contents) {
+        return None;
+    }
+    let mut out = p.clone();
+    out.disk.contents = contents.clone();
+    Some(out)
 }
 
 /// A sample (alp-installer's home fixture: Windows SSD inside, empty and
@@ -716,8 +809,10 @@ mod tests {
     /// (USB) and offered for an archive; the old archive unencrypted or not.
     fn stick_home(old_encrypted: bool) -> Vec<Disk> {
         let mut d = home();
-        for x in d.iter_mut().filter(|x| x.name == "sda" || x.name == "sdb") {
-            x.usb = true;
+        for x in d.iter_mut() {
+            x.internal = Some(x.name == "nvme0n1");
+            x.usb = x.name != "nvme0n1";
+            x.size_bytes = 512_000_000_000;
         }
         d[1].offers["live_archive"] = json!({"show": "pick", "group": "disks",
             "actions": [{"do": "use"}]});
@@ -799,5 +894,89 @@ mod tests {
         let old = install::disks(&json!({"disks": [{"name": "sdd", "usable": false,
             "reopenable": true}]}));
         assert!(old[0].old_encrypted);
+    }
+
+    #[test]
+    fn inside_this_computer_keeps_off_a_second_disk_next_to_windows() {
+        // An empty second disk inside, next to the Windows disk.
+        let mut d = stick_home(false);
+        let mut second = d[1].clone();
+        second.name = "sde".into();
+        second.usb = false;
+        second.internal = Some(true);
+        d.push(second);
+        let c = stick_cards(&d, StickWay::Internal);
+        assert_eq!(locked_why(&c, "sde").as_deref(), Some(OWN_DISKS_RISK));
+        // The Windows disk itself may still be deleted and used.
+        assert!(c.disks.iter().any(|c| c.disk == "nvme0n1"));
+        // Without Windows inside, the empty disk is offered.
+        let clean: Vec<Disk> = d.into_iter().filter(|x| x.name != "nvme0n1").collect();
+        let c = stick_cards(&clean, StickWay::Internal);
+        assert!(c.disks.iter().any(|c| c.disk == "sde"));
+    }
+
+    #[test]
+    fn a_disk_alpd_cannot_place_is_kept_off_both_ways() {
+        let mut d = stick_home(false);
+        for x in d.iter_mut() {
+            x.internal = None;
+        }
+        assert_eq!(
+            locked_why(&stick_cards(&d, StickWay::Live), "sda").as_deref(),
+            Some(LIVE_INTERNAL)
+        );
+        assert_eq!(
+            locked_why(&stick_cards(&d, StickWay::Internal), "nvme0n1").as_deref(),
+            Some(C_EXTERNAL)
+        );
+    }
+
+    #[test]
+    fn two_unencrypted_old_archive_disks_are_not_restored_from_the_stick() {
+        let mut d = stick_home(false);
+        let mut other = d[4].clone();
+        other.name = "sdf".into();
+        d.push(other);
+        let c = stick_cards(&d, StickWay::Restore);
+        assert!(c.old_archives.is_empty());
+        assert_eq!(locked_why(&c, "sdd").as_deref(), Some(RESTORE_SEVERAL));
+        assert!(stick_pick(&d, StickWay::Restore, "sdd", &json!({"do": "restore"})).is_none());
+    }
+
+    #[test]
+    fn a_stick_pick_takes_the_contents_its_plan_names() {
+        use crate::model::install::plan;
+        let d = stick_home(false);
+        let win = json!({"do": "delete", "loss": "windows",
+            "confirm": ["live_stick_only", "popup", "stop", "last_chance"]});
+        let p = stick_pick(&d, StickWay::Internal, "nvme0n1", &win).unwrap();
+        assert!(p.disk.contents.is_empty());
+        let body = stick_plan_body(&p);
+        assert_eq!(body["data"], json!(["nvme0n1"]));
+        assert_eq!(body["delete_os"], "nvme0n1");
+        assert_eq!(body["keep_running"], true);
+        let erase = |name: &str, model: &str, bytes: u64| {
+            plan(
+                &json!({"erases": [{"name": name, "model": model, "size": "512 GB",
+                "size_bytes": bytes, "contents": ["an operating system (Windows)"]}],
+                "confirm_token": "ab"}),
+            )
+        };
+        let (m, b) = (p.disk.model.clone(), p.disk.size_bytes);
+        let ok = stick_plan_check(&p, &erase("nvme0n1", &m, b)).unwrap();
+        assert_eq!(ok.disk.contents, ["an operating system (Windows)"]);
+        assert!(stick_plan_check(&p, &erase("sda", &m, b)).is_none());
+        assert!(stick_plan_check(&p, &erase("nvme0n1", "Other", b)).is_none());
+        // An empty disk: contents must already match (here they do not).
+        let e = stick_pick(&d, StickWay::Live, "sda", &json!({"do": "use"})).unwrap();
+        let (m, b) = (e.disk.model.clone(), e.disk.size_bytes);
+        assert!(stick_plan_check(&e, &erase("sda", &m, b)).is_none());
+        assert!(stick_plan_body(&e).get("delete_os").is_none());
+        // A restore: nothing erased, that disk reopened.
+        let r = stick_pick(&d, StickWay::Restore, "sdd", &json!({"do": "restore"})).unwrap();
+        assert_eq!(stick_plan_body(&r)["reopen"], json!(["sdd"]));
+        let fine = plan(&json!({"erases": [], "reopen": ["sdd"], "confirm_token": "ab"}));
+        assert!(stick_plan_check(&r, &fine).is_some());
+        assert!(stick_plan_check(&r, &erase("sdd", "", 1)).is_none());
     }
 }
