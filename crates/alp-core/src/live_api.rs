@@ -4458,7 +4458,11 @@ impl Live {
     /// everything. Needs the password again; answers a single-use token
     /// that `POST reset` takes within the confirm limit. Wipes nothing.
     fn reset_confirm(&self, req: &Request) -> Result<Response, Fail> {
-        reset_allowed(self.on_stick(), pool::record().is_some())?;
+        reset_allowed(
+            self.on_stick(),
+            pool::record().is_some(),
+            erase_disks_ok(req),
+        )?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
         let token = lock(&self.confirms)
@@ -4478,7 +4482,11 @@ impl Live {
     /// The console is signed out at once; `lock.state` is `setup` when the
     /// job is `done`, and the job's message says what happened on the disk.
     fn reset(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
-        reset_allowed(self.on_stick(), pool::record().is_some())?;
+        reset_allowed(
+            self.on_stick(),
+            pool::record().is_some(),
+            erase_disks_ok(req),
+        )?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
         if self.require_reset_confirm {
@@ -5335,8 +5343,21 @@ fn reset_everything(say: job::Progress) -> Result<String, Fail> {
         )
     };
     systemctl(&["stop", immich::UNIT]);
+    // The image store's bind of the pool's @immich/store holds the pool
+    // (as at shutdown).
+    systemctl(&["stop", immich::IMAGES_UNIT]);
     systemctl(&["stop", "alp-live-archive.service"]);
+    // A pool (disks erased by ALP-OS, owner report 0.2.93): each disk
+    // becomes an empty exFAT disk; its record goes only then. The screen
+    // named the disks and said their photos are deleted (`erase_disks`).
+    let disks = pool::start_over(&mut *say).map_err(failed)?;
+    let folder = archive::record().is_some();
     let what = archive::reset().map_err(failed)?;
+    let what = match disks {
+        Some(d) if folder => format!("{d}; {what}"),
+        Some(d) => d,
+        None => what,
+    };
     say(&job::Update::step("erasing", "Erasing the stick…", 10));
     systemctl(&["stop", "alp-live-index.service"]);
     let how = index::reset(&mut |done, total, speed| {
@@ -5405,29 +5426,40 @@ fn reset_running() -> Fail {
 
 /// May "Delete everything" run? Pure. `on_stick`: ALP-OS runs from the
 /// USB stick (`None`: not known). `pool`: a photos pool on whole disks
-/// prepared by ALPArchive (`pool.toml`). The reset only knows the stick's
-/// index and the folder archive.
+/// prepared by ALPArchive (`pool.toml`). `erase_disks`: the request says
+/// the person was told those disks are erased (`"erase_disks": true`).
 ///
 /// - An installed computer (or one not known to run from the stick): its
 ///   pool and record would stay, still open with the recovery words, and
 ///   the next setup could not finish (no key, no installer seed). The
 ///   owner's decision (0.2.89 report, option A): refused, reinstall instead.
-/// - A whole disk kept from the stick (ADR 0029): the same pool problem;
-///   refused until a pool's reset is designed.
-fn reset_allowed(on_stick: Option<bool>, pool: bool) -> Result<(), Fail> {
+/// - A pool on the stick (a whole disk kept from the stick, or a two-disk
+///   copy): owner report 0.2.93, Start over erases those disks back to
+///   plain exFAT disks ([`pool::start_over`]). Only when the request says
+///   the person saw that warning; a client that did not show it (an older
+///   screen or web console) is refused, and nothing is deleted.
+fn reset_allowed(on_stick: Option<bool>, pool: bool, erase_disks: bool) -> Result<(), Fail> {
     if on_stick != Some(true) {
         return Err(Fail::new(
             "reset.installed",
             "Start over is not available on an installed ALPArchive, so nothing was deleted. To start over, reinstall from the USB stick.",
         ));
     }
-    if pool {
+    if pool && !erase_disks {
         return Err(Fail::new(
             "reset.pool",
-            "Start over cannot erase photo disks prepared by ALPArchive yet, so nothing was deleted. To start over, write ALP-OS to the USB stick again and set it up from the beginning.",
+            "Start over erases the photo disks ALPArchive prepared, and every photo on them. Start it again from Settings on the ALPArchive screen, which names those disks first. Nothing was deleted.",
         ));
     }
     Ok(())
+}
+
+/// `"erase_disks": true` in a reset request (absent or anything else: no).
+fn erase_disks_ok(req: &Request) -> bool {
+    body(req)
+        .ok()
+        .and_then(|b| b.get("erase_disks").and_then(Value::as_bool))
+        == Some(true)
 }
 
 /// Restart the computer by itself after `POST reset`? Only when everything
@@ -7717,12 +7749,17 @@ mod tests {
     }
 
     #[test]
-    fn start_over_runs_only_from_the_stick_without_a_pool() {
+    fn start_over_runs_only_from_the_stick() {
         // Owner's decision (0.2.89, option A): an installed computer, or one
         // not known to run from the stick, reinstalls instead.
-        assert!(reset_allowed(Some(true), false).is_ok());
-        for (on_stick, pool) in [(Some(false), true), (Some(false), false), (None, false)] {
-            let f = reset_allowed(on_stick, pool).unwrap_err();
+        assert!(reset_allowed(Some(true), false, false).is_ok());
+        for (on_stick, pool, erase) in [
+            (Some(false), true, true),
+            (Some(false), false, false),
+            (None, false, false),
+            (None, true, true),
+        ] {
+            let f = reset_allowed(on_stick, pool, erase).unwrap_err();
             assert_eq!((f.key, status_for(f.key)), ("reset.installed", 409));
             assert!(
                 f.message.contains("reinstall from the USB stick"),
@@ -7730,10 +7767,14 @@ mod tests {
                 f.message
             );
         }
-        // A whole disk kept from the stick: the pool cannot be erased yet.
-        let f = reset_allowed(Some(true), true).unwrap_err();
+        // A pool on the stick (owner report 0.2.93): its disks are erased,
+        // but only when the request says the person was told so.
+        let f = reset_allowed(Some(true), true, false).unwrap_err();
         assert_eq!((f.key, status_for(f.key)), ("reset.pool", 409));
-        assert!(f.message.contains("nothing was deleted"));
+        assert!(f.message.contains("Nothing was deleted"));
+        assert!(reset_allowed(Some(true), true, true).is_ok());
+        // The flag means nothing without a pool.
+        assert!(reset_allowed(Some(true), false, true).is_ok());
     }
 
     #[test]

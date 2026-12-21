@@ -1020,8 +1020,323 @@ pub fn close() -> Result<(), String> {
     pool::close(rec.members.len(), TOP_MNT, &mut System).map_err(|e| e.to_string())
 }
 
+/// One member disk of the pool at Start over ([`reset_plan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemberAt {
+    /// Erased and made one empty exFAT disk: its screen name, kernel
+    /// name, disk id ([`crate::archive::disk_key`]) and its partitions now
+    /// (the format checks again that they are still exactly these).
+    Erase {
+        name: String,
+        disk: String,
+        disk_id: String,
+        shown: Vec<String>,
+    },
+    /// Not found now (unplugged, or erased by a Start over that was cut
+    /// short): left as it is, named in the result.
+    Missing { name: String },
+}
+
+/// What Start over does to each member disk (pure). Refused, before
+/// anything is erased, when a member is not as ALP-OS made it: found on two
+/// disks (a copied disk), not an `alp-data` partition or `alp-pool` file
+/// system, on the disk ALP-OS runs from, or on a disk with any partition
+/// that is not one of the pool's (the installer erased the whole disk, so
+/// anything else there is not ours). `key` gives a disk's id, `system` says
+/// whether ALP-OS runs from that disk.
+pub fn reset_plan(
+    rec: &Record,
+    parts: &[crate::archive::Part],
+    key: &dyn Fn(&str) -> String,
+    system: &dyn Fn(&str) -> bool,
+) -> Result<Vec<MemberAt>, String> {
+    let ours = |u: &str| rec.members.iter().any(|m| m.eq_ignore_ascii_case(u));
+    let mut plan: Vec<MemberAt> = Vec::new();
+    for (i, member) in rec.members.iter().enumerate() {
+        let name = rec.name(i);
+        let found: Vec<&crate::archive::Part> = parts
+            .iter()
+            .filter(|p| !p.partuuid.is_empty() && p.partuuid.eq_ignore_ascii_case(member))
+            .collect();
+        let p = match found.as_slice() {
+            [] => {
+                plan.push(MemberAt::Missing { name });
+                continue;
+            }
+            [one] => *one,
+            _ => {
+                return Err(format!(
+                    "{name} seems to be connected twice (a copied disk?); remove the copy and try again"
+                ));
+            }
+        };
+        if !crate::archive::pool_member(p) {
+            return Err(format!(
+                "{name} is not as ALPArchive prepared it, so it is not erased"
+            ));
+        }
+        if system(&p.disk) {
+            return Err(format!(
+                "{name} is the disk ALP-OS runs from; it is never erased"
+            ));
+        }
+        let shown: Vec<String> = parts
+            .iter()
+            .filter(|x| x.disk == p.disk)
+            .map(|x| x.partuuid.clone())
+            .collect();
+        if !shown.iter().all(|u| ours(u)) {
+            return Err(format!(
+                "{name} holds more than ALPArchive's photos, so it is not erased"
+            ));
+        }
+        let already = plan
+            .iter()
+            .any(|m| matches!(m, MemberAt::Erase { disk, .. } if *disk == p.disk));
+        if !already {
+            plan.push(MemberAt::Erase {
+                name,
+                disk: p.disk.clone(),
+                disk_id: key(&p.disk),
+                shown,
+            });
+        }
+    }
+    Ok(plan)
+}
+
+/// The result of Start over on the pool, in words (pure).
+pub fn reset_words(erased: &[String], missing: &[String]) -> String {
+    let list = |v: &[String]| match v {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let mut out = match erased {
+        [] => "no photo disk was connected, so none was erased".to_string(),
+        [one] => format!("{one} was erased and is now an empty exFAT disk"),
+        _ => format!("{} were erased and are now empty exFAT disks", list(erased)),
+    };
+    if !missing.is_empty() {
+        let one = missing.len() == 1;
+        out.push_str(&format!(
+            "; {} {} not found (unplugged, or erased already), so nothing was done to {}",
+            list(missing),
+            if one { "was" } else { "were" },
+            if one { "it" } else { "them" },
+        ));
+    }
+    out
+}
+
+/// Start over with a pool (owner report 0.2.93: it was refused). The pool
+/// is closed, then each member disk becomes one empty exFAT disk (a quick
+/// format: a new partition table and file system; the old LUKS header or
+/// Btrfs is overwritten by them). The pool's key goes with the index right
+/// after. The record goes only once every connected disk is erased, so a
+/// power cut or a failure part-way leaves it: Start over then runs again,
+/// skipping a disk already erased (its partition is gone, so it counts as
+/// not connected). Without a pool: nothing to do (`None`).
+pub fn start_over(say: crate::job::Progress) -> Result<Option<String>, String> {
+    let Some(rec) = record() else {
+        return Ok(None);
+    };
+    say(&crate::job::Update::step(
+        "deleting",
+        "Closing your photo disks…",
+        3,
+    ));
+    close()
+        .map_err(|e| format!("the photo disks could not be closed ({e}); nothing was erased"))?;
+    if is_mounted(TOP_MNT)
+        || is_mounted(FILES_MNT)
+        || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
+    {
+        return Err("the photo disks are still in use; nothing was erased".into());
+    }
+    let _ = run("udevadm", &["settle", "--timeout=30"]);
+    let plan = reset_plan(
+        &rec,
+        &crate::archive::partitions(),
+        &crate::archive::disk_key,
+        &crate::disks::is_system,
+    )
+    .map_err(|e| format!("{e}; nothing was erased"))?;
+    let (mut erased, mut missing) = (Vec::new(), Vec::new());
+    let never = std::sync::atomic::AtomicBool::new(false);
+    for m in plan {
+        match m {
+            MemberAt::Missing { name } => missing.push(name),
+            MemberAt::Erase {
+                name,
+                disk_id,
+                shown,
+                ..
+            } => {
+                eprintln!(
+                    "{} reset: erasing the photo disk {disk_id} (Start over, password and last warning checked)",
+                    crate::job::LOG_PREFIX
+                );
+                let text = format!("Erasing {name}…");
+                crate::format::erase_for_start_over(&disk_id, &shown, &never, &mut |u| {
+                    // The disk's own steps, under this job's one step.
+                    let _ = u;
+                    say(&crate::job::Update::step("deleting", text.clone(), 5));
+                })
+                .map_err(|e| {
+                    format!(
+                        "{name} could not be erased ({}); {}Start over can be run again",
+                        crate::archive::end_text(&e),
+                        if erased.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} already erased. ", reset_words(&erased, &[]))
+                        }
+                    )
+                })?;
+                erased.push(name);
+            }
+        }
+    }
+    // Contract rule 4 in reverse: the record goes only once its disks are.
+    for f in [RECORD, SEED] {
+        match fs::remove_file(f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{f}: {e}")),
+        }
+    }
+    if let Some(dir) = Path::new(RECORD).parent() {
+        fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| e.to_string())?;
+    }
+    let _ = fs::remove_file(crate::archive::OPEN_ERROR);
+    Ok(Some(reset_words(&erased, &missing)))
+}
+
 #[cfg(test)]
 mod tests {
+    fn member(disk: &str, partuuid: &str, part_label: &str) -> crate::archive::Part {
+        crate::archive::Part {
+            name: format!("{disk}1"),
+            disk: disk.into(),
+            partuuid: partuuid.into(),
+            part_label: part_label.into(),
+            fs_type: "crypto_LUKS".into(),
+            ..Default::default()
+        }
+    }
+
+    fn mirror() -> Record {
+        Record {
+            fs_uuid: "f".into(),
+            members: vec!["aa".into(), "bb".into()],
+            data_profile: "raid1".into(),
+            names: vec!["WDC (500 GB)".into(), "SanDisk (31 GB)".into()],
+            encrypted: true,
+        }
+    }
+
+    /// Owner report 0.2.93: Start over with a two-disk copy erases both
+    /// disks, and only disks that are exactly as ALP-OS made them.
+    #[test]
+    fn start_over_erases_only_the_pools_own_disks() {
+        let key = |d: &str| format!("{d}-9");
+        let none = |_: &str| false;
+        let rec = mirror();
+        let windows = crate::archive::Part {
+            name: "sda1".into(),
+            disk: "sda".into(),
+            partuuid: "win".into(),
+            fs_type: "ntfs".into(),
+            ..Default::default()
+        };
+        let parts = [
+            windows.clone(),
+            member("sdb", "AA", "alp-data"),
+            member("sdc", "bb", "alp-data"),
+        ];
+        let plan = reset_plan(&rec, &parts, &key, &none).unwrap();
+        assert_eq!(
+            plan,
+            [
+                MemberAt::Erase {
+                    name: "WDC (500 GB)".into(),
+                    disk: "sdb".into(),
+                    disk_id: "sdb-9".into(),
+                    shown: vec!["AA".into()],
+                },
+                MemberAt::Erase {
+                    name: "SanDisk (31 GB)".into(),
+                    disk: "sdc".into(),
+                    disk_id: "sdc-9".into(),
+                    shown: vec!["bb".into()],
+                },
+            ]
+        );
+        // The Windows disk is never in the plan.
+        assert!(
+            plan.iter()
+                .all(|m| !matches!(m, MemberAt::Erase { disk, .. } if disk == "sda"))
+        );
+        // One disk unplugged (or already erased by a run cut short): the
+        // other is erased, the missing one named.
+        let plan = reset_plan(&rec, &parts[..2], &key, &none).unwrap();
+        assert!(matches!(&plan[0], MemberAt::Erase { disk, .. } if disk == "sdb"));
+        assert_eq!(
+            plan[1],
+            MemberAt::Missing {
+                name: "SanDisk (31 GB)".into()
+            }
+        );
+        // Refused before anything is erased: a copied disk, a partition
+        // ALP-OS did not make, another partition on the disk, the system's
+        // disk.
+        let twice = [parts[1].clone(), member("sdd", "aa", "alp-data")];
+        assert!(
+            reset_plan(&rec, &twice, &key, &none)
+                .unwrap_err()
+                .contains("twice")
+        );
+        let mut foreign = parts[1].clone();
+        foreign.part_label = "Basic data".into();
+        foreign.label = String::new();
+        let e = reset_plan(&rec, &[foreign], &key, &none).unwrap_err();
+        assert!(e.contains("not as ALPArchive prepared it"), "{e}");
+        let mut extra = windows;
+        extra.disk = "sdb".into();
+        let e = reset_plan(&rec, &[parts[1].clone(), extra], &key, &none).unwrap_err();
+        assert!(e.contains("more than"), "{e}");
+        let e = reset_plan(&rec, &parts, &key, &|d: &str| d == "sdc").unwrap_err();
+        assert!(e.contains("never erased"), "{e}");
+        // An unencrypted pool's member (Btrfs labelled alp-pool) counts too.
+        let mut plain = member("sdb", "aa", "");
+        plain.fs_type = "btrfs".into();
+        plain.label = "alp-pool".into();
+        assert!(reset_plan(&rec, &[plain], &key, &none).is_ok());
+    }
+
+    #[test]
+    fn start_over_says_what_happened_to_each_disk() {
+        let w = |e: &[&str], m: &[&str]| {
+            let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            reset_words(&v(e), &v(m))
+        };
+        assert_eq!(
+            w(&["WDC (500 GB)", "SanDisk (31 GB)"], &[]),
+            "WDC (500 GB) and SanDisk (31 GB) were erased and are now empty exFAT disks"
+        );
+        assert_eq!(
+            w(&["WDC (500 GB)"], &["SanDisk (31 GB)"]),
+            "WDC (500 GB) was erased and is now an empty exFAT disk; SanDisk (31 GB) was not found (unplugged, or erased already), so nothing was done to it"
+        );
+        assert_eq!(
+            w(&[], &["A", "B"]),
+            "no photo disk was connected, so none was erased; A and B were not found (unplugged, or erased already), so nothing was done to them"
+        );
+    }
+
     #[test]
     fn a_refused_open_is_retried_only_once_its_disks_are_there() {
         let refused = "ALP-STO-005: 1 of 1 disks missing";

@@ -1135,8 +1135,14 @@ start, and nothing restarted.)
   stick, `reset` and `reset/confirm` answer `409 reset.installed` before
   the password is checked, nothing deleted: "To start over, reinstall from
   the USB stick." Its photos pool (`pool.toml` and the disks) has no reset
-  yet. A whole disk kept from the stick (a pool there too) answers
-  `409 reset.pool` the same way.
+  yet.
+- **A pool on the stick** (a whole disk kept from the stick, or a two-disk copy; owner report 0.2.93):
+  `reset/confirm` and `reset` need `"erase_disks": true` in the body (the client named the disks from
+  `archive.disks` and said every photo on them is deleted); without it `409 reset.pool`, nothing deleted. The job
+  then closes the pool and quick-formats each connected member disk as one empty exFAT disk ("Photos"), refusing
+  before anything is erased when a member is not as ALP-OS made it (another partition on its disk, a copied
+  disk, the system's disk). `pool.toml` goes only after the disks; a run cut short is run again (an erased disk
+  counts as not connected). The job's message names each disk erased or left.
 
 ### `POST /api/v1/live/archive/recover` → 202 `{ "job": Job }`
 

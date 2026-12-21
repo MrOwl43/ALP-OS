@@ -855,22 +855,35 @@ impl AdvancedUi {
         // Never say "encrypted" or "recovery key" for open files (owner
         // 2026-11-29, ADR 0029).
         let locked = alp_screen::model::setup::locked_files(&self.state.borrow());
+        // Disks ALP-OS prepared (a pool, one or a two-disk copy) are erased
+        // back to plain exFAT disks (owner report 0.2.93): named here, and
+        // only then does alpd accept the reset (`erase_disks`).
+        let erases = set::reset_erases(&self.state.borrow());
+        let pool = !erases.is_empty();
         let lose = vec![
-            ctx.fill(
-                if locked {
-                    "reset.lose.archive"
-                } else {
-                    "reset.lose.archive.open"
-                },
-                &[("name", &place)],
-            ),
+            if pool {
+                ctx.fill("reset.lose.pool", &[("names", &set::list_names(&erases))])
+            } else {
+                ctx.fill(
+                    if locked {
+                        "reset.lose.archive"
+                    } else {
+                        "reset.lose.archive.open"
+                    },
+                    &[("name", &place)],
+                )
+            },
             ctx.t("reset.lose.index"),
         ];
-        let keep = vec![
+        let mut keep = vec![
             ctx.t("reset.keep.disk"),
             ctx.t("reset.keep.computer"),
             ctx.t("reset.keep.phones"),
         ];
+        if pool {
+            // Nothing of those disks stays.
+            keep.remove(0);
+        }
         let cancel: Rc<dyn Fn()> = {
             let c = ctx.clone();
             Rc::new(move || c.back_to("advanced"))
@@ -931,11 +944,12 @@ impl AdvancedUi {
                                 // checks the password again), then the reset.
                                 let t = c.post(
                                     "live/reset/confirm",
-                                    &json!({"password": secret.as_str()}),
+                                    &json!({"password": secret.as_str(), "erase_disks": pool}),
                                 )?;
                                 c.post(
                                     "live/reset",
-                                    &json!({"password": secret.as_str(), "confirm": t["confirm"]}),
+                                    &json!({"password": secret.as_str(), "confirm": t["confirm"],
+                                            "erase_disks": pool}),
                                 )
                             },
                             move |r| match r {

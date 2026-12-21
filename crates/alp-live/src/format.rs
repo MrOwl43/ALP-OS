@@ -168,7 +168,8 @@ pub fn check(disk_id: &str, shown: &[String]) -> Result<String, PrepareRefusal> 
     check_with(disk_id, shown, &archive::archive_partuuids())
 }
 
-/// [`check`] with the archive's partitions given.
+/// [`check`] with the archive's partitions given: Start over erases the
+/// pool's own members ([`erase_for_start_over`]) once the pool is closed.
 fn check_with(
     disk_id: &str,
     shown: &[String],
@@ -388,9 +389,58 @@ pub fn format(
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
+    format_with(
+        disk_id,
+        shown,
+        &archive::archive_partuuids(),
+        mode,
+        fs_kind,
+        label,
+        cancel,
+        say,
+    )
+}
+
+/// Start over with a pool (owner report 0.2.93): one member disk of the
+/// closed pool becomes a plain, empty exFAT disk, as a quick format does.
+/// `shown`: its partitions as [`crate::pool::reset_plan`] found them. Every
+/// other check of a format applies (same disk, not the system's, not
+/// write-protected, nothing mounted or held).
+pub fn erase_for_start_over(
+    disk_id: &str,
+    shown: &[String],
+    cancel: &AtomicBool,
+    say: Progress,
+) -> Result<Method, End> {
+    format_with(
+        disk_id,
+        shown,
+        &[],
+        Mode::Quick,
+        Fs::Exfat,
+        START_OVER_LABEL,
+        cancel,
+        say,
+    )
+}
+
+/// The name a pool's disk gets at Start over (exFAT: 11 characters).
+pub const START_OVER_LABEL: &str = "Photos";
+
+#[allow(clippy::too_many_arguments)]
+fn format_with(
+    disk_id: &str,
+    shown: &[String],
+    archive_parts: &[String],
+    mode: Mode,
+    fs_kind: Fs,
+    label: &str,
+    cancel: &AtomicBool,
+    say: Progress,
+) -> Result<Method, End> {
     let fail = |step, e: String| End::failed(CODE_FORMAT_FAILED, step, e);
     say(&Update::step("checking", "Checking the disk…", 2));
-    let disk = check(disk_id, shown).map_err(|r| {
+    let disk = check_with(disk_id, shown, archive_parts).map_err(|r| {
         End::failed(
             CODE_NO_FORMAT,
             "checking",
