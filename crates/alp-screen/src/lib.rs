@@ -11,6 +11,7 @@ pub mod delete_wizard;
 pub mod disk_cards;
 pub mod diskadvice;
 pub mod displaymodes;
+pub mod files_view;
 pub mod firstscreen;
 pub mod holdkey;
 pub mod home_status;
