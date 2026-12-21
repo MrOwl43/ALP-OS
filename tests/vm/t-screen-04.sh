@@ -7,7 +7,8 @@
 # install/start with two data disks, archive/create-pool). CI only (installed
 # version). Two independent halves, each on its own CI runner so neither
 # nears the hour: "enc" (A, A2, A3, C: four boots, group installed-d) and
-# "plain" (B, B2, D: three boots, group installed-e); "all" runs both. Two
+# "plain" (B, B2, D, E: four boots, group installed-e; E is the encrypted
+# keep, here because this runner had one boot less); "all" runs both. Two
 # sparse 24 GiB files per part in this script's own work directory (never a
 # disk of this machine).
 # A. Encrypted: the plan erases both disks and plans raid1; the start is
@@ -58,6 +59,15 @@
 #    mounts (read-only) and the marker file is intact; the job says both
 #    disks were kept. (Opening a kept pool in the next setup on the stick
 #    is not built yet; one extra boot.)
+# E. A new stick and two new disks, an encrypted mirror kept by Start over
+#    (one boot; review B1 and S4). With both members' by-partuuid links
+#    hidden (alpd sees no member connected) keeping is refused
+#    (reset.keep_unknown); with them back and no recovery words it is
+#    refused (reset.keep_unopenable). A known passphrase is then put into
+#    recovery slot 1 of both members (a stand-in for committed words). Now
+#    the keep runs: setup comes back, pool.toml is gone, each member's LUKS
+#    header backup (header and key slots) is byte for byte the same as
+#    before, and each still opens with that passphrase from slot 1.
 # The password never shows in the output.
 #
 # Usage: tests/vm/t-screen-04.sh <disk-image> [enc|plain|all]
@@ -543,10 +553,112 @@ else
     echo "FAIL: D: both disks keep their partition table, PARTUUID, file system and label (before '$before', after '$after')" >&2; fail=1
 fi
 expect "D: the kept pool still mounts and the file is intact" '^S4-KEEP-MARK intact' "$out"
-if (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/d.log"; then
+if { (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/d.log"; } ||
+    sed -n '/^S4-D-END/,$p' "$work/d.log" | grep -q 'Stopped target .*Graphical Interface'; then
     echo "ok:   D: the computer restarted by itself after Start over"
 else
     tail -n 40 "$work/d.out"; echo "FAIL: D: no restart after Start over (runner status $status)" >&2; fail=1
+fi
+
+# Part E: an encrypted mirror on a new stick and new disks, kept by Start
+# over. Like C and D it ends with alpd's own restart.
+truncate -s 24G "$work/keep-1.raw" "$work/keep-2.raw"
+read -r -d '' guest <<GUEST || true
+$common
+echo "S4-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
+make_mirror
+echo s4-kept > /var/lib/alp-pool/files/s4-mark.txt && sync
+keep_key() { c -o /run/s4-body -w '%{http_code}' -X POST "\$A/reset/confirm" -d '{"password":"$pw"}'; echo " \$(grep -o '"key":"[a-z._]*"' /run/s4-body | head -1)"; }
+# Review B1: alpd sees no member connected (their by-partuuid links moved
+# aside, nothing on the disks touched): an encrypted pool it cannot look at.
+mkdir -p /run/s4-hide
+for d in "\$d1" "\$d2"; do
+    u=\$(lsblk -no PARTUUID "\$(member "\$d")")
+    mv "/dev/disk/by-partuuid/\$u" /run/s4-hide/
+done
+echo "S4-E-UNKNOWN \$(keep_key)"
+mv /run/s4-hide/* /dev/disk/by-partuuid/
+udevadm settle
+echo "S4-E-NOWORDS \$(keep_key)"
+# A stand-in for committed recovery words: a known passphrase (tmpfs only,
+# never shown) in recovery slot 1 of both members, added with the pool key.
+cp /var/lib/alp-index/keys/pool.key /run/s4-key
+head -c 32 /dev/urandom | base64 -w0 >/run/s4-words
+for d in "\$d1" "\$d2"; do
+    cryptsetup luksAddKey --key-file=/run/s4-key --key-slot 1 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 "\$(member "\$d")" /run/s4-words && echo "S4-E-SLOT added"
+done
+rm -f /run/s4-key
+hdr() {
+    for d in "\$d1" "\$d2"; do
+        rm -f /run/s4-h
+        cryptsetup luksHeaderBackup "\$(member "\$d")" --header-backup-file /run/s4-h
+        echo "S4-E-HDR-\$1 \$d \$(sha256sum </run/s4-h | cut -c1-16)"
+    done
+    rm -f /run/s4-h
+}
+hdr BEFORE
+r=\$(c -X POST "\$A/reset/confirm" -d '{"password":"$pw"}')
+t=\$(grep -o '"confirm": *"[0-9a-f]*"' <<<"\$r" | grep -o '[0-9a-f]\{16,\}')
+echo "S4-E-RESET \$(c -o /dev/null -w "%{http_code}" -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\"}")"
+rj=
+for _ in \$(seq 600); do
+    rj=\$(st | grep -o '"job": *{[^}]*"id": *"reset"[^}]*}' | head -1)
+    grep -qE '"state": *"(done|failed)"|"step": *"restarting"' <<<"\$rj" && break
+    sleep 1
+done
+echo "S4-E-JOB \$rj"
+st | tr -d '\n' | grep -o '"lock": *{[^}]*}' | head -1 | sed 's/^/S4-E-LOCK /'
+[ -e /var/lib/alp/pool.toml ] && echo "S4-E-RECORD kept" || echo "S4-E-RECORD gone"
+hdr AFTER
+for d in "\$d1" "\$d2"; do
+    cryptsetup open --test-passphrase --key-slot 1 --key-file=/run/s4-words "\$(member "\$d")" && echo "S4-E-OPENS yes" || echo "S4-E-OPENS no"
+done
+rm -f /run/s4-words
+echo "S4-E-END"
+sleep 600
+GUEST
+status=0
+args="-drive if=none,id=m1,format=raw,file=$work/keep-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
+args+=" -drive if=none,id=m2,format=raw,file=$work/keep-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
+ALP_OVERLAY="$work/stick-keep.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/e.log" \
+    "$here/run-vm.sh" "$image" 1500 >"$work/e.out" 2>&1 || status=$?
+out=$(tr -d '\r' <"$work/e.log" 2>/dev/null | grep -E '^S4-' || true)
+echo "$out"
+if grep -qF -- "$pw" "$work/e.log" "$work/e.out" 2>/dev/null; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+grep -q '^S4-E-END' <<<"$out" || { tail -n 40 "$work/e.out"; echo "FAIL: T-SCREEN-04 (part E did not finish)" >&2; exit 1; }
+expect "E: an encrypting password is set on the stick" '^S4-PW 200' "$out"
+expect "E: the start is accepted" '^S4-START 202$' "$out"
+expect "E: the pool is mounted" '^S4-FILES yes' "$out"
+expect "E: keeping a pool alpd cannot look at is refused" '^S4-E-UNKNOWN 409 "key":"reset.keep_unknown"' "$out"
+expect "E: keeping a pool with no recovery words is refused" '^S4-E-NOWORDS 409 "key":"reset.keep_unopenable"' "$out"
+if [[ $(grep -c '^S4-E-SLOT added$' <<<"$out") == 2 ]]; then
+    echo "ok:   E: both members got the stand-in recovery slot"
+else
+    echo "FAIL: E: both members got the stand-in recovery slot" >&2; fail=1
+fi
+expect "E: Start over keeping the archive is accepted" '^S4-E-RESET 202$' "$out"
+expect "E: the reset ran and restarts" '^S4-E-JOB .*"step": *"restarting"' "$out"
+expect "E: the job says the disks open with the recovery words" '^S4-E-JOB .*were kept as they are, with every photo on them; they open again only with the archive' "$out"
+expect "E: setup comes back" '^S4-E-LOCK "lock": *\{.*"state": *"setup"' "$out"
+expect "E: the pool record is gone" '^S4-E-RECORD gone' "$out"
+before=$(sed -n 's/^S4-E-HDR-BEFORE //p' <<<"$out")
+after=$(sed -n 's/^S4-E-HDR-AFTER //p' <<<"$out")
+if [[ $(grep -c . <<<"$before") == 2 && $after == "$before" ]]; then
+    echo "ok:   E: both members' LUKS headers and key slots are unchanged"
+else
+    echo "FAIL: E: both members' LUKS headers and key slots are unchanged (before '$before', after '$after')" >&2; fail=1
+fi
+if [[ $(grep -c '^S4-E-OPENS yes$' <<<"$out") == 2 ]]; then
+    echo "ok:   E: both kept members still open with the recovery slot"
+else
+    echo "FAIL: E: both kept members still open with the recovery slot" >&2; fail=1
+fi
+if { (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/e.log"; } ||
+    sed -n '/^S4-E-END/,$p' "$work/e.log" | grep -q 'Stopped target .*Graphical Interface'; then
+    echo "ok:   E: the computer restarted by itself after Start over"
+else
+    tail -n 40 "$work/e.out"; echo "FAIL: E: no restart after Start over (runner status $status)" >&2; fail=1
 fi
 
 fi
