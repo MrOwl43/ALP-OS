@@ -25,6 +25,15 @@
 # A2 also: from the sign-in until the archive is open the state never says
 #    `missing` (owner report 0.2.93: a warning showed while it opened), and
 #    the open state names both disks (`archive.disks`, `place.label`).
+#    The typed password made the index's restart slot (30, ADR 0051). A2
+#    ends with a planned restart (`power/off` restart): the one-time ticket
+#    is written and the restart page says the archive opens by itself.
+# A3. After that planned restart, with no password typed: the index opens
+#    by itself, both members and the pool follow, the marker is intact, the
+#    one-time slot 31 and the ticket are gone, slot 30 stays. The run is
+#    then cut off (an unplanned stop, like a power cut).
+# C also: after that unplanned stop the index stays locked until the
+#    password is typed (ADR 0038 unchanged for power cuts).
 # C. The same stick, Start over (owner report 0.2.93: refused with a
 #    pool): without "erase_disks" it is refused (reset.pool); with it the
 #    reset runs, both disks become one empty exFAT partition each, pool.toml
@@ -175,8 +184,43 @@ echo "S4-SNAP \$(st | tr -d '\n')"
 pool_facts
 grep -qx s4-encrypted /var/lib/alp-pool/files/s4-mark.txt && echo "S4-MARK intact" || echo "S4-MARK lost"
 cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S4-OPEN-ERROR /'
+# ADR 0051: the typed password made the restart slot (in a background
+# thread after the sign-in).
+idx=\$(cryptsetup status alp-index | awk '\$1 == "device:" { print \$2 }')
+slot30=no
+for _ in \$(seq 60); do
+    cryptsetup luksDump "\$idx" | grep -qE '^ +30: luks2' && { slot30=yes; break; }
+    sleep 1
+done
+echo "S4-SLOT30 \$slot30"
+# A planned restart: the ticket appears just before it, and the restart
+# page's last line says the archive opens by itself.
+echo "S4-RESTART \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/power/off" -d '{"restart":true}')"
+# Each is printed when seen: the restart may cut the probe off any time.
+seen=no msg=
+for _ in \$(seq 900); do
+    if [ "\$seen" = no ] && [ -e /var/lib/alp/live/restart-unlock ]; then
+        seen=yes; echo "S4-TICKET-SEEN yes"
+    fi
+    if [ -z "\$msg" ]; then
+        msg=\$(st | grep -o '"message": *"Restarting now[^"]*"' | head -1)
+        [ -n "\$msg" ] && echo "S4-POWER-MSG \$msg"
+    fi
+    [ "\$seen" = yes ] && [ -n "\$msg" ] && break
+    sleep 0.2
+done
+sleep 600
 GUEST
-run enc A2 "$guest" 900
+status=0
+args="-drive if=none,id=m1,format=raw,file=$work/enc-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
+args+=" -drive if=none,id=m2,format=raw,file=$work/enc-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
+ALP_OVERLAY="$work/stick-enc.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/a2.log" \
+    "$here/run-vm.sh" "$image" 900 >"$work/a2.out" 2>&1 || status=$?
+out=$(tr -d '\r' <"$work/a2.log" 2>/dev/null | grep -E '^S4-' || true)
+echo "$out"
+if grep -qF -- "$pw" "$work/a2.log" "$work/a2.out" 2>/dev/null; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+grep -q '^S4-RESTART ' <<<"$out" || { tail -n 40 "$work/a2.out"; echo "FAIL: T-SCREEN-04 (part A2 did not reach the restart)" >&2; exit 1; }
 expect "A2: the lock screen's sign-in is accepted" '^S4-SIGNIN 200' "$out"
 mirror_checks A2 "$out"
 expect "A2: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
@@ -192,6 +236,42 @@ else
     echo "FAIL: A2: the state names both disks of the copy: $(jq -c '.archive | {state, disks, place}' <<<"$snap" 2>&1 | head -c 400)" >&2
     fail=1
 fi
+expect "A2: the typed password made the restart slot" '^S4-SLOT30 yes' "$out"
+expect "A2: the planned restart is accepted" '^S4-RESTART 202$' "$out"
+expect "A2: the one-time ticket is written before the restart" '^S4-TICKET-SEEN yes' "$out"
+expect "A2: the restart page says the archive opens by itself" '^S4-POWER-MSG .*open by itself' "$out"
+if (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/a2.log"; then
+    echo "ok:   A2: the computer restarted"
+else
+    tail -n 40 "$work/a2.out"; echo "FAIL: A2: no restart after power/off (runner status $status)" >&2; fail=1
+fi
+
+# Part A3: after the planned restart, nobody types the password.
+read -r -d '' guest <<GUEST || true
+$common
+wait_files
+pool_facts
+grep -qx s4-encrypted /var/lib/alp-pool/files/s4-mark.txt && echo "S4-MARK intact" || echo "S4-MARK lost"
+mountpoint -q /var/lib/alp-index && echo "S4-INDEX open" || echo "S4-INDEX locked"
+idx=\$(cryptsetup status alp-index | awk '\$1 == "device:" { print \$2 }')
+slots=\$(cryptsetup luksDump "\$idx" | grep -oE '^ +[0-9]+: luks2' | tr -d ' ' | cut -d: -f1 | tr '\n' ' ')
+echo "S4-SLOTS \$slots"
+[ -e /var/lib/alp/live/restart-unlock ] && echo "S4-TICKET kept" || echo "S4-TICKET gone"
+journalctl -b -o cat --no-pager | grep -c 'opened once by itself' | sed 's/^/S4-OPENED-LOG /'
+st | grep -o '"console": *{[^}]*}' | head -1 | sed 's/^/S4-CONSOLE /'
+GUEST
+run enc A3 "$guest" 900
+expect "A3: the pool opened with no password typed" '^S4-FILES yes' "$out"
+mirror_checks A3 "$out"
+expect "A3: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
+expect "A3: the file is intact" '^S4-MARK intact' "$out"
+expect "A3: the index is open" '^S4-INDEX open' "$out"
+expect "A3: alpd says the one-time unlock opened it" '^S4-OPENED-LOG [1-9]' "$out"
+expect "A3: the one-time ticket is gone" '^S4-TICKET gone' "$out"
+expect "A3: the restart slot (30) stays" '^S4-SLOTS .*\b30\b' "$out"
+refuse "A3: the one-time slot (31) is gone" '^S4-SLOTS .*\b31\b' "$out"
+expect "A3: the password slot (0) stays" '^S4-SLOTS 0 ' "$out"
+expect "A3: the screen still asks for the sign-in" '^S4-CONSOLE .*"state": *"locked"' "$out"
 
 # Part C: Start over on the encrypted copy (same stick and disks). It ends
 # with alpd's own restart, which stops QEMU (-no-reboot) before the probe
@@ -224,6 +304,10 @@ comb() {
       dd if="/dev/\$1" bs=512 skip="\$start" count=\$((size / 512)) status=none | tail -c +32769; } >/run/s4-comb
     cryptsetup open --test-passphrase --key-file=/run/s4-key /run/s4-comb >/dev/null 2>&1
 }
+# After A3's unplanned stop the index waits for the password (ADR 0038).
+sleep 20
+mountpoint -q /var/lib/alp-index && echo "S4-C-INDEX open" || echo "S4-C-INDEX locked"
+mountpoint -q /var/lib/alp-pool/files && echo "S4-C-POOL open" || echo "S4-C-POOL locked"
 echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
 wait_files
 # Header backups of both members, and the key (tmpfs only, never shown):
@@ -279,6 +363,8 @@ out=$(tr -d '\r' <"$work/c.log" 2>/dev/null | grep -E '^S4-' || true)
 echo "$out"
 if grep -qF -- "$pw" "$work/c.log" "$work/c.out" 2>/dev/null; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
 grep -q '^S4-C-END' <<<"$out" || { tail -n 40 "$work/c.out"; echo "FAIL: T-SCREEN-04 (part C did not finish)" >&2; exit 1; }
+expect "C: after an unplanned stop the index waits for the password" '^S4-C-INDEX locked' "$out"
+expect "C: after an unplanned stop the archive stays closed" '^S4-C-POOL locked' "$out"
 expect "C: Start over without the disks' warning is refused" '^S4-NOFLAG 409 "key":"reset.pool"' "$out"
 expect "C: Start over with the warning is accepted" '^S4-RESET 202$' "$out"
 expect "C: the reset erased both disks and restarts" '^S4-RESET-JOB .*"step": *"restarting"' "$out"
