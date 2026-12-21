@@ -146,14 +146,16 @@ expect "A: a file is written" '^S4-MARK written' "$out"
 read -r -d '' guest <<GUEST || true
 $common
 echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
-saw=no
+saw=no opening=no
 for _ in \$(seq 180); do
     s=\$(st | tr -d '\n')
     grep -q '"archive.missing"' <<<"\$s" && saw=yes
+    grep -q '"state":"opening"' <<<"\$s" && opening=yes
     mountpoint -q /var/lib/alp-pool/files && break
     sleep 1
 done
 echo "S4-SAW-MISSING \$saw"
+echo "S4-SAW-OPENING \$opening"
 wait_files
 echo "S4-SNAP \$(st | tr -d '\n')"
 pool_facts
@@ -166,6 +168,8 @@ mirror_checks A2 "$out"
 expect "A2: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
 expect "A2: both pool devices are the LUKS mappings" '^S4-MAPPER-PATHS 2$' "$out"
 expect "A2: the file is intact" '^S4-MARK intact' "$out"
+expect "A2: no \"missing\" warning while the archive opened" '^S4-SAW-MISSING no' "$out"
+grep -m1 '^S4-SAW-OPENING ' <<<"$out" || true
 snap=$(tr -d '\r' <<<"$out" | grep -m1 '^S4-SNAP ' | cut -d' ' -f2- || true)
 if jq -e '(.archive.disks | length == 2) and (.archive.place.label | test(" and ")) and .archive.state == "open"' \
     >/dev/null 2>&1 <<<"$snap"; then

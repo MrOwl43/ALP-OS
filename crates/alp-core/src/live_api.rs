@@ -3418,6 +3418,11 @@ impl Live {
                     index::plain,
                 ),
             }),
+            // Owner report 0.2.93: after a restart and sign-in the
+            // archive's unit is still opening it (a few seconds: each
+            // encrypted disk's key, the mount); that is not a missing disk,
+            // so no warning while it runs.
+            archive::Status::Missing(_) if archive_opening() => none_json("opening", None),
             archive::Status::Missing(why) => {
                 // A disk that showed up after the start stopped waiting for
                 // it (field report 0.2.89: a USB photos disk on a real
@@ -5596,6 +5601,38 @@ fn alert(key: &str, level: &str, message: &str, code: Option<&str>) -> Value {
 /// error, Immich paused, the archive disk's own health. Each has a level
 /// (ADR 0023); critical only from alpd's own checks (review R7).
 /// "A", "A and B", "A, B and C".
+/// Is the archive's unit opening the archive now? Asked only while the
+/// index is open and the archive is not (the state's `missing` branch).
+fn archive_opening() -> bool {
+    let out = |args: &[&str]| {
+        Command::new("systemctl")
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let active = out(&["is-active", ARCHIVE_UNIT]);
+    // A start job still waiting (queued by the sign-in, not running yet).
+    let jobs = if active.trim() == "activating" {
+        String::new()
+    } else {
+        out(&["list-jobs", "--no-legend", ARCHIVE_UNIT])
+    };
+    opening_of(&active, &jobs)
+}
+
+/// [`archive_opening`] from `systemctl is-active` and `systemctl list-jobs
+/// --no-legend` output (pure): the unit is activating, or a start job for
+/// it is queued. A failed or inactive unit without a job is not opening
+/// (then the state says why it is not open).
+fn opening_of(active: &str, jobs: &str) -> bool {
+    active.trim() == "activating"
+        || jobs.lines().any(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            f.get(1) == Some(&ARCHIVE_UNIT) && f.get(2) == Some(&"start")
+        })
+}
+
 /// `archive.place` (pure): Live's folder archive names its partition; a
 /// pool (whole disks prepared by ALP-OS, one or a two-disk copy) names
 /// every member disk in its label, as the installer or setup showed them.
@@ -6199,6 +6236,26 @@ mod tests {
             assert_eq!(e.key, "setup.invalid");
         }
     }
+    /// Owner report 0.2.93: right after the sign-in the archive is being
+    /// opened; the screen showed a warning instead of "opening".
+    #[test]
+    fn the_archive_is_opening_while_its_unit_starts() {
+        assert!(opening_of("activating\n", ""));
+        let queued = "412 alp-live-archive.service start waiting\n";
+        assert!(opening_of("inactive\n", queued));
+        assert!(!opening_of("inactive\n", ""));
+        assert!(!opening_of("failed\n", ""));
+        // Being stopped (Start over, shutdown) is not opening.
+        assert!(!opening_of(
+            "deactivating\n",
+            "9 alp-live-archive.service stop running\n"
+        ));
+        assert!(!opening_of(
+            "inactive\n",
+            "9 alp-immich.service start waiting\n"
+        ));
+    }
+
     /// Owner report 0.2.93: a two-disk copy (pool) named no disk, so the
     /// screen fell back to "This computer" (read as the Windows disk).
     #[test]

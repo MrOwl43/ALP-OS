@@ -51,6 +51,9 @@ pub struct Screen {
     /// alpd's plain message for the worst alert, if any.
     pub message: Option<String>,
     pub alerts: usize,
+    /// The archive is being opened after the sign-in (`archive.state`
+    /// `opening`; owner report 0.2.93: a warning showed meanwhile).
+    pub opening: bool,
 }
 
 impl Screen {
@@ -75,6 +78,7 @@ impl Screen {
             level: Level::from_wire(status["level"].as_str().unwrap_or("ok")),
             message: status["message"].as_str().map(str::to_string),
             alerts: w["alerts"].as_array().map_or(0, Vec::len),
+            opening: w["archive"]["state"].as_str() == Some("opening"),
         }
     }
 
@@ -83,6 +87,8 @@ impl Screen {
     pub fn home_keys(&self) -> (&'static str, Option<&'static str>) {
         if self.level.needs_user() {
             ("home.title.attn", None)
+        } else if self.opening {
+            ("home.title.opening", Some("home.sub.opening"))
         } else {
             ("lock.msg.ok", Some("home.sub.ok"))
         }
@@ -1509,7 +1515,10 @@ pub mod home {
             Tiles {
                 open_files: !super::setup::locked_files(w),
                 archive_locked: state == "locked" && super::setup::needs_password(w),
-                show: !matches!(state, "none" | "failed" | "creating" | "missing"),
+                show: !matches!(
+                    state,
+                    "none" | "failed" | "creating" | "missing" | "opening"
+                ),
                 photos: ph["photos"].as_u64().unwrap_or(0),
                 free_bytes: ar["free_bytes"].as_u64().unwrap_or(0),
                 space,
@@ -1896,6 +1905,8 @@ pub mod bar {
                     Some(("tray.disk.locked", Tone::Warn))
                 }
                 "creating" => Some(("tray.disk.creating", Tone::Warn)),
+                // Being opened after the sign-in: not a problem.
+                "opening" => Some(("tray.disk.opening", Tone::Ok)),
                 "none" | "failed" => Some(("tray.disk.none", Tone::Warn)),
                 _ => None,
             };
@@ -2232,6 +2243,35 @@ mod tests {
         assert_eq!(s.message.as_deref(), Some("Connect the archive disk."));
         assert_eq!(s.alerts, 2);
         assert_eq!(s.home_keys().0, "home.title.attn");
+    }
+
+    /// Owner report 0.2.93: right after a restart and sign-in the archive
+    /// is opened (seconds); the home said "Something needs your attention".
+    #[test]
+    fn an_opening_archive_is_no_warning() {
+        let w = json!({"archive": {"state": "opening", "error": null}, "status": {"level": "ok"}});
+        let s = Screen::from_state(&w);
+        assert!(s.opening && !s.level.needs_user());
+        assert_eq!(
+            s.home_keys(),
+            ("home.title.opening", Some("home.sub.opening"))
+        );
+        // Tiles wait for the open archive (no zeros meanwhile).
+        assert!(!home::Tiles::from_state(&w).show);
+        // A real problem still wins.
+        let bad = json!({"archive": {"state": "opening"}, "status": {"level": "now"}});
+        assert_eq!(Screen::from_state(&bad).home_keys().0, "home.title.attn");
+        // Not "missing": no "Needs you" and no warning list entry.
+        assert!(
+            crate::set::needs_you(&w)
+                .iter()
+                .all(|(k, _, _)| !k.starts_with("needs.disk"))
+        );
+        assert!(
+            crate::set::warnings(&w)
+                .iter()
+                .all(|(_, k)| *k != "status.bad.archive")
+        );
     }
 
     #[test]

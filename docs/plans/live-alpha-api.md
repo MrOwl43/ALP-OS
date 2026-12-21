@@ -700,7 +700,7 @@ area starts.
   zeros until open. `space` (also `archive.space`): `ok`, `low` (below
   10 %), `full` (reserve reached: uploads are paused).
 - `archive.state`: `locked` (password not typed yet) | `none` (not set up with this stick) | `creating` (see
-  `job`) | `open` |
+  `job`) | `opening` (the archive's unit is opening it after the sign-in; no `error`; 0.2.93) | `open` |
   `missing` (set up, but the disk or file is not found; see `error`) | `failed` (see `error`). `place`, sizes:
   `null`/0 unless `open`. With a pool, an open archive's `place` is `{partuuid: null, name: "", label: "<every
   member disk's name, joined with and>"}`; `archive.disks` lists each pool disk's screen name in every state
