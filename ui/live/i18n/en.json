@@ -1342,6 +1342,7 @@
  "install.way.portable": "ALP-Portable",
  "install.way.portable.d": "A well-organised folder you can easily use on other devices.",
  "install.way.portable.q": "For moving files quickly. You get one neat folder, but no gallery, no lock and no earlier versions.",
+ "install.way.soon": "Coming in the next test version.",
  "install.two.title": "Add a second hard disk?",
  "install.two.sub": "Your ALP-Archive can use two hard disks. Your first disk is {name}.",
  "install.two.mirror": "Keep a second copy (safer)",

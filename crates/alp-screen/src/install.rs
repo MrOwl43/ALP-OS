@@ -1268,10 +1268,17 @@ impl InstallUi {
             rows.push(row);
             return;
         }
-        for (i, c) in list.iter().enumerate() {
+        let mut shown = 0;
+        for c in &list {
             let Some(way) = c["way"].as_str().and_then(Way::from_best) else {
                 continue;
             };
+            // Greyed on the first page in the stick's setup (see `start`).
+            if way == Way::Internal && self.mode.get() == Mode::Setup {
+                continue;
+            }
+            let i = shown;
+            shown += 1;
             let title = match way {
                 Way::Full => text(t, "install.way.full", "Install on this computer"),
                 Way::Internal => text(
@@ -1329,6 +1336,11 @@ impl InstallUi {
             self.best_group.add(&row);
             rows.push(row);
         }
+    }
+
+    /// The way picked on the first page.
+    pub fn way(&self) -> Way {
+        self.way.get()
     }
 
     /// A fresh answer for this question: the system disk of setup v3's
@@ -1600,8 +1612,20 @@ impl InstallUi {
         // Pool: the stick is kept; elsewhere nothing is picked yet.
         self.place_install.set_active(false);
         self.place_keep.set_active(false);
-        for (_, c) in &self.place_ways {
+        // The stick's setup cannot restore an archive or keep it on the
+        // disk inside yet (the Where page has no cards for them): greyed
+        // there, not a click that does something else. Settings can.
+        let soon = text(t, "install.way.soon", "Coming in the next test version.");
+        for (w, c) in &self.place_ways {
             c.set_active(false);
+            let ready = *w == Way::Portable || self.mode.get() != Mode::Setup;
+            if let Some(r) = c
+                .ancestor(adw::ActionRow::static_type())
+                .and_downcast::<adw::ActionRow>()
+            {
+                r.set_sensitive(ready);
+                r.set_tooltip_text((!ready).then_some(soon.as_str()));
+            }
         }
         self.way.set(Way::Full);
         self.keep_running.set(pool);
