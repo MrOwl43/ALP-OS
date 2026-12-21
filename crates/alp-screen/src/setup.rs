@@ -196,6 +196,11 @@ pub struct SetupUi {
     /// `password/setup` is out, or it was accepted and "Later" on the
     /// disk step is still being sent ([`PwAnswers::saving`]).
     sending: Cell<bool>,
+    /// `password/setup` is out (no answer yet), and when it was accepted:
+    /// signed-out state reads in between are the save's own wait
+    /// ([`setup::holds_signed_out`], laptop report 0.2.93).
+    pw_out: Cell<bool>,
+    pw_answered: Cell<Option<std::time::Instant>>,
     /// "No password" on the keep-open confirm (both paths, owner
     /// 2026-12-01): protection `none`, nothing typed is sent.
     no_pw: Cell<bool>,
@@ -444,15 +449,6 @@ pub(crate) fn page_at(
 
 fn main_button(icon: &str, s: &str) -> gtk4::Button {
     style::button(icon, s, &["suggested-action", "pill"])
-}
-
-/// "Set up later", "Done": in the pinned footer under the main button,
-/// never above it in the scrolling part.
-fn quiet_button(s: &str) -> gtk4::Button {
-    gtk4::Button::builder()
-        .label(s)
-        .css_classes(["flat", "pill", "pin"])
-        .build()
 }
 
 /// Why a page after the point of no return has no Back
@@ -1398,8 +1394,8 @@ impl SetupUi {
         confirm_nav.append(&confirm_back);
         confirm_nav.append(&gtk4::Box::builder().hexpand(true).build());
         confirm_nav.append(&confirm_go);
-        // The check is optional (UX strategy 0.2.89, owner 2026-12-12).
-        let confirm_skip = quiet_button(&t.t("recovery.confirm.skip"));
+        // The check cannot be skipped (owner, 0.2.93 test; it was optional
+        // since UX strategy 0.2.89).
         let confirm_note = style::Note::new("bad", "");
         let grid = gtk4::Grid::builder()
             .row_spacing(style::px(12))
@@ -1424,7 +1420,6 @@ impl SetupUi {
                     grid.upcast_ref(),
                     confirm_note.root.upcast_ref(),
                     confirm_nav.upcast_ref(),
-                    confirm_skip.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1524,6 +1519,8 @@ impl SetupUi {
             held: RefCell::new(None),
             chosen: RefCell::new(None),
             sending: Cell::new(false),
+            pw_out: Cell::new(false),
+            pw_answered: Cell::new(None),
             no_pw: Cell::new(false),
             nopw_box: nopw_box.clone(),
             system: RefCell::new(None),
@@ -1850,8 +1847,6 @@ impl SetupUi {
             }
             let u = ui.clone();
             confirm_back.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
-            let u = ui.clone();
-            confirm_skip.connect_clicked(move |_| u.commit_skip());
             let u = ui.clone();
             finish.connect_clicked(move |_| {
                 u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
@@ -2181,6 +2176,8 @@ impl SetupUi {
             return;
         }
         self.sending.set(true);
+        self.pw_out.set(true);
+        self.pw_answered.set(None);
         self.pw_go.set_sensitive(false);
         self.pw_note.set("");
         self.show_page(PwPage::Saving);
@@ -2813,6 +2810,19 @@ impl SetupUi {
         }
     }
 
+    /// Where the password save is, for [`setup::holds_signed_out`]: only
+    /// while this screen waits for the setup to move on (`sending`).
+    pub fn pw_save(&self) -> setup::PwSave {
+        if !self.sending.get() {
+            return setup::PwSave::Idle;
+        }
+        match (self.pw_out.get(), self.pw_answered.get()) {
+            (true, _) => setup::PwSave::Out,
+            (false, Some(t)) => setup::PwSave::Answered(t.elapsed()),
+            (false, None) => setup::PwSave::Idle,
+        }
+    }
+
     /// The disk picked is being erased and prepared (install.rs
     /// `erase_picked`): stop waiting; the install progress, then the pool
     /// page, follow.
@@ -2976,20 +2986,6 @@ impl SetupUi {
             "live/recovery/commit"
         };
         self.call(move |c| SetupMsg::Committed(c.post_slow(path, &body)));
-    }
-
-    /// "Skip the check": the words shown are kept without typing three
-    /// back (alpd's `skip_check`; the check is optional).
-    fn commit_skip(&self) {
-        self.confirm_go.set_sensitive(false);
-        self.confirm_note
-            .say("", &self.texts.t("recovery.confirming"));
-        let path = if self.install_words.get() && !self.standalone.get() {
-            "live/install/words/commit"
-        } else {
-            "live/recovery/commit"
-        };
-        self.call(move |c| SetupMsg::Committed(c.post_slow(path, &json!({ "skip_check": true }))));
     }
 
     /// Settings > Password: the recovery pages, outside first-start setup.
@@ -3367,6 +3363,9 @@ impl SetupUi {
         let t = &self.texts;
         match m {
             SetupMsg::Password(r) => {
+                self.pw_out.set(false);
+                self.pw_answered
+                    .set(r.is_ok().then(std::time::Instant::now));
                 match r {
                     // Saved (the form stays shut, so the password cannot be
                     // set twice). The wait stays until alpd's state moves on

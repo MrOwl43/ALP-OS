@@ -1438,7 +1438,6 @@
  "hw.net.needsdriver": "This Wi-Fi chip needs a driver. Connect a network cable once, then press Install.",
  "err.archive.needs_whole": "To encrypt, the disk must be erased and prepared for ALPArchive first. Choose \"Erase and prepare this disk\", or set up without encryption.",
  "protect.yes.erase": "Encryption needs a disk that is erased and prepared for ALPArchive.",
- "recovery.confirm.skip": "Skip this check (I wrote the words down)",
  "summary.files": "These disks hold files. Everything on them is erased for good.",
  "summary.slide": "Slide to the end to erase these disks.",
  "protect.needs_whole.web": "To encrypt, go back and choose \"Prepare this disk\": encryption needs a disk that is erased and prepared for ALPArchive.",

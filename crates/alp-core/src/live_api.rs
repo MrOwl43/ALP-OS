@@ -1592,17 +1592,14 @@ impl Live {
     /// After too many wrong tries new words replace them (show them again).
     fn install_words_commit(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        let skip = skip_check(&b);
-        let typed = match b.get("words") {
-            None if skip => serde_json::Map::new(),
-            w => w
-                .and_then(Value::as_object)
-                .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?
-                .clone(),
-        };
-        // Words must be waiting either way (skipping commits only those).
+        no_skip(&b)?;
+        let typed = b
+            .get("words")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?
+            .clone();
         let right = live_target::words(|code, ask| {
-            skip || ask.iter().fold(true, |ok, &i| {
+            ask.iter().fold(true, |ok, &i| {
                 let w = typed
                     .get(&i.to_string())
                     .and_then(Value::as_str)
@@ -1632,14 +1629,11 @@ impl Live {
     /// after a few tries, or 30 minutes, the new code is thrown away.
     fn recovery_commit(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        let skip = skip_check(&b);
-        let none = serde_json::Map::new();
-        let typed = match b.get("words") {
-            None if skip => &none,
-            w => w
-                .and_then(Value::as_object)
-                .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?,
-        };
+        no_skip(&b)?;
+        let typed = b
+            .get("words")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?;
         let mut pending = lock(&self.pending_recovery);
         let Some(p) = pending.as_mut() else {
             if self.recovery_expired.swap(false, Ordering::SeqCst) {
@@ -1655,15 +1649,14 @@ impl Live {
             (self.rec.cancel)();
             return Err(recovery_expired());
         }
-        let right = skip
-            || p.ask.iter().fold(true, |ok, &i| {
-                let w = typed
-                    .get(&i.to_string())
-                    .and_then(Value::as_str)
-                    .map(|w| w.trim().to_lowercase())
-                    .unwrap_or_default();
-                ct_eq(&w, &p.words[i - 1]) & ok
-            });
+        let right = p.ask.iter().fold(true, |ok, &i| {
+            let w = typed
+                .get(&i.to_string())
+                .and_then(Value::as_str)
+                .map(|w| w.trim().to_lowercase())
+                .unwrap_or_default();
+            ct_eq(&w, &p.words[i - 1]) & ok
+        });
         if !right {
             p.tries += 1;
             if p.tries >= RECOVERY_COMMIT_TRIES {
@@ -5969,13 +5962,18 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `"skip_check": true` on a words commit: the person chose to skip
-/// typing three words back (optional check, owner decision 2026-12-12:
-/// UX strategy 0.2.89). The words are the same; only the check is left out.
-fn skip_check(b: &Value) -> bool {
-    b.get("skip_check")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+/// The three words are always typed back (owner, 0.2.93 test; the check
+/// was optional since UX strategy 0.2.89): a words commit that asks to
+/// skip it (`"skip_check": true`, older screens) is refused and changes
+/// nothing.
+fn no_skip(b: &Value) -> Result<(), Fail> {
+    if b.get("skip_check").and_then(Value::as_bool) == Some(true) {
+        return Err(Fail::new(
+            "recovery.check_required",
+            "Please type the three words. This check cannot be skipped.",
+        ));
+    }
+    Ok(())
 }
 
 /// `GET phone/connection`: addresses, the certificate file, what nginx
@@ -6698,18 +6696,9 @@ mod tests {
             "said once"
         );
 
-        // The three-word check is optional (UX strategy 0.2.89): skipping
-        // it commits the waiting code, and only a waiting one.
-        assert_eq!(
-            key(&call(
-                &l,
-                "POST",
-                "recovery/commit",
-                r#"{"skip_check": true}"#
-            ))
-            .1,
-            Some("recovery.no_pending")
-        );
+        // The three words are always typed back (owner, 0.2.93 test): a
+        // commit that asks to skip the check is refused and changes
+        // nothing, with words or without, the new code still waiting.
         assert_eq!(
             call(
                 &l,
@@ -6720,6 +6709,27 @@ mod tests {
             .0,
             200
         );
+        assert_eq!(STORE.load(Ordering::SeqCst), 3, "waiting");
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "recovery/commit",
+                r#"{"skip_check": true}"#
+            )),
+            (400, Some("recovery.check_required"))
+        );
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "recovery/commit",
+                r#"{"skip_check": true, "words": {}}"#
+            ))
+            .1,
+            Some("recovery.check_required")
+        );
+        assert_eq!(STORE.load(Ordering::SeqCst), 3, "still waiting");
         assert_eq!(
             key(&call(
                 &l,
@@ -6729,13 +6739,19 @@ mod tests {
             ))
             .1,
             Some("request.json"),
-            "no words and no skip"
+            "no words"
         );
         assert_eq!(
-            call(&l, "POST", "recovery/commit", r#"{"skip_check": true}"#).0,
-            200
+            key(&call(
+                &l,
+                "POST",
+                "install/words/commit",
+                r#"{"skip_check": true}"#
+            ))
+            .1,
+            Some("recovery.check_required")
         );
-        assert_eq!(STORE.load(Ordering::SeqCst), 1, "committed");
+        assert_eq!(STORE.load(Ordering::SeqCst), 3, "nothing committed");
     }
 
     #[test]
