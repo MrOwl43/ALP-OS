@@ -15,8 +15,11 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   take the disk); Windows/macOS delete guard `--delete-os` checked again at execute time; delete
   wizard logic (`alp-screen::delete_wizard`) and GTK pages (`delete_page`, preview page
   "delete-wizard"; STOP icon waits for the icon pack). Two review rounds, no blockers.
-- Open (owner): Settings > disk format can still erase a Windows/macOS disk with one red warning
-  (`os_erase`); asked whether it should use the same wizard.
+- Also: "empty" disk = wipefs finds no signature (plan and execute time); hardware rating 1-10
+  (ADR 0050, not on a screen yet); "Find the best option" advice (`best_option`, `best` in
+  `alp-installer disks`); screen model reads the offers. Review round done, fixes applied.
+- Owner decided 2026-12-21: Settings > disk format deletes Windows/macOS only through the same
+  three screens. Waits for the demo; today it is still one red warning (`os_erase`).
 - Next: put the wizard and offers into the 0.3 disk pages (S6/S7) once the demo is approved; then
   the other screens in plan order.
 
