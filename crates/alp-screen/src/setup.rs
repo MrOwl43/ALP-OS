@@ -451,15 +451,6 @@ fn main_button(icon: &str, s: &str) -> gtk4::Button {
     style::button(icon, s, &["suggested-action", "pill"])
 }
 
-/// "Set up later", "Done": in the pinned footer under the main button,
-/// never above it in the scrolling part.
-fn quiet_button(s: &str) -> gtk4::Button {
-    gtk4::Button::builder()
-        .label(s)
-        .css_classes(["flat", "pill", "pin"])
-        .build()
-}
-
 /// Why a page after the point of no return has no Back
 /// ([`setup::Leave::Stay`]): a quiet line in the pinned footer.
 fn why_line(t: &Texts, key: &str, fallback: &str) -> gtk4::Label {
@@ -1403,8 +1394,8 @@ impl SetupUi {
         confirm_nav.append(&confirm_back);
         confirm_nav.append(&gtk4::Box::builder().hexpand(true).build());
         confirm_nav.append(&confirm_go);
-        // The check is optional (UX strategy 0.2.89, owner 2026-12-12).
-        let confirm_skip = quiet_button(&t.t("recovery.confirm.skip"));
+        // The check cannot be skipped (owner, 0.2.93 test; it was optional
+        // since UX strategy 0.2.89).
         let confirm_note = style::Note::new("bad", "");
         let grid = gtk4::Grid::builder()
             .row_spacing(style::px(12))
@@ -1429,7 +1420,6 @@ impl SetupUi {
                     grid.upcast_ref(),
                     confirm_note.root.upcast_ref(),
                     confirm_nav.upcast_ref(),
-                    confirm_skip.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1857,8 +1847,6 @@ impl SetupUi {
             }
             let u = ui.clone();
             confirm_back.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
-            let u = ui.clone();
-            confirm_skip.connect_clicked(move |_| u.commit_skip());
             let u = ui.clone();
             finish.connect_clicked(move |_| {
                 u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
@@ -2998,20 +2986,6 @@ impl SetupUi {
             "live/recovery/commit"
         };
         self.call(move |c| SetupMsg::Committed(c.post_slow(path, &body)));
-    }
-
-    /// "Skip the check": the words shown are kept without typing three
-    /// back (alpd's `skip_check`; the check is optional).
-    fn commit_skip(&self) {
-        self.confirm_go.set_sensitive(false);
-        self.confirm_note
-            .say("", &self.texts.t("recovery.confirming"));
-        let path = if self.install_words.get() && !self.standalone.get() {
-            "live/install/words/commit"
-        } else {
-            "live/recovery/commit"
-        };
-        self.call(move |c| SetupMsg::Committed(c.post_slow(path, &json!({ "skip_check": true }))));
     }
 
     /// Settings > Password: the recovery pages, outside first-start setup.

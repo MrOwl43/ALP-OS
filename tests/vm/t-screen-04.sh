@@ -11,7 +11,9 @@
 #    accepted; the pool is mounted; Data, Metadata and System are RAID1 and
 #    no single or DUP chunk is left; the alp-data partition of EACH chosen
 #    disk is LUKS; the pool has two devices, both /dev/mapper mappings. A
-#    marker file is written.
+#    marker file is written. The recovery words' three-word check cannot
+#    be skipped (owner, 0.2.93): recovery/commit with "skip_check" is
+#    refused (recovery.check_required).
 # A2. The same stick restarted: the lock screen's sign-in opens the index
 #    and BOTH members (two alp-pool mappings), the pool mounts with two
 #    devices and none missing, still RAID1, the marker is intact.
@@ -122,6 +124,7 @@ $common
 echo "S4-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
 make_mirror
 pool_facts
+echo "S4-SKIPCHECK \$(c -X POST "\$A/recovery/commit" -d '{"skip_check":true}' | grep -o '"key":"[a-z_.]*"' | head -1)"
 echo s4-encrypted > /var/lib/alp-pool/files/s4-mark.txt && sync && echo "S4-MARK written"
 st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S4-STATE /'
 journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S4-LOG /'
@@ -138,6 +141,7 @@ refuse "A: no chosen disk is plain or missing" '^S4-MEMBER (plain|none)' "$out"
 expect "A: both pool devices are the LUKS mappings" '^S4-MAPPER-PATHS 2$' "$out"
 expect "A: the state says encrypted" '^S4-STATE "encrypted":true' "$out"
 expect "A: a file is written" '^S4-MARK written' "$out"
+expect "A: the three-word check cannot be skipped" '^S4-SKIPCHECK "key":"recovery.check_required"' "$out"
 
 # Part A2: restart; the sign-in opens both members.
 read -r -d '' guest <<GUEST || true
