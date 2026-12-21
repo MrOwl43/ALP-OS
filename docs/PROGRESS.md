@@ -11,8 +11,14 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   mandatory (ADR 0048); two disks: second copy by default, "use all the space" option in the
   installer and API (ADR 0049; screen waits for the demo). cargo test/clippy and T-UI-SMOKE pass;
   VM tests not run (owner rule).
-- Next: wire disk_rules into the disk list and alpd; delete wizard screens (popup > STOP > LAST
-  CHANCE) per the demo; then the other screens in plan order.
+- Also done: per-disk `offers` in `alp-installer disks` (delete offered only when the install would
+  take the disk); Windows/macOS delete guard `--delete-os` checked again at execute time; delete
+  wizard logic (`alp-screen::delete_wizard`) and GTK pages (`delete_page`, preview page
+  "delete-wizard"; STOP icon waits for the icon pack). Two review rounds, no blockers.
+- Open (owner): Settings > disk format can still erase a Windows/macOS disk with one red warning
+  (`os_erase`); asked whether it should use the same wizard.
+- Next: put the wizard and offers into the 0.3 disk pages (S6/S7) once the demo is approved; then
+  the other screens in plan order.
 
 ## 0.2.92 field fixes (2026-12-18, branch M/combined-0.2.93)
 
