@@ -4,6 +4,7 @@
 //! draws what these give and sends the user's actions back to alpd.
 
 pub mod about;
+pub mod about_view;
 pub mod api;
 pub mod backup_status;
 pub mod bootpage;
@@ -11,23 +12,30 @@ pub mod delete_wizard;
 pub mod disk_cards;
 pub mod diskadvice;
 pub mod displaymodes;
+pub mod files_view;
 pub mod firstscreen;
 pub mod holdkey;
 pub mod home_status;
+pub mod home_view;
 pub mod i18n;
+pub mod icons;
+pub mod lock_view;
 pub mod lockminimal;
 pub mod meter;
 pub mod model;
 pub mod msgkind;
 pub mod netset;
+pub mod notes_view;
 pub mod overload;
 pub mod paging;
+pub mod password_rules;
 pub mod phones_tile;
 pub mod privacy;
 pub mod resetplan;
 pub mod secretfolder;
 pub mod set;
 pub mod settings_privacy;
+pub mod settings_tabs;
 pub mod setupflow;
 pub mod slide_alt;
 pub mod start;

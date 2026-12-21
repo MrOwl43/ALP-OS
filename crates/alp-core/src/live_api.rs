@@ -8494,3 +8494,7 @@ mod live_api_random_hex_tests;
 
 #[path = "live_api_network.rs"]
 mod network;
+
+#[cfg(test)]
+#[path = "live_api_status_table.rs"]
+mod live_api_status_table;
