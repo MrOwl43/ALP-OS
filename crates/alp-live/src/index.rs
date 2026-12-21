@@ -1356,6 +1356,166 @@ pub fn space_level(size: u64, free: u64, low_percent: u64) -> &'static str {
     }
 }
 
+// ------------------------------------------------ planned restart (ADR 0051)
+
+/// How long an armed one-time unlock may wait for its restart.
+pub const RESTART_MAX_AGE_SECS: u64 = alp_storage::restart_unlock::MAX_AGE_SECS;
+/// What [`restart_unlock_at_start`] found.
+pub use alp_storage::restart_unlock::Taken as RestartTaken;
+
+/// The restart slot's key, inside the index (never outside it).
+const RESTART_KEY_REL: &str = "keys/restart.key";
+/// One restart-unlock step at a time (made, armed, used, removed).
+static RESTART: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn restart_lock() -> std::sync::MutexGuard<'static, ()> {
+    RESTART.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The one-time ticket on the plain state partition (0600, root).
+fn restart_ticket() -> PathBuf {
+    Path::new(STATE_DIR).join("live/restart-unlock")
+}
+
+fn restart_clock() -> alp_storage::restart_unlock::Clock {
+    alp_storage::restart_unlock::Clock {
+        boot: fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .map(|b| b.trim().to_string())
+            .unwrap_or_default(),
+        secs: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    }
+}
+
+fn restart_key() -> Option<alp_crypto::keys::UnlockKey> {
+    let text = zeroize::Zeroizing::new(fs::read_to_string(path(RESTART_KEY_REL)).ok()?);
+    alp_crypto::keys::UnlockKey::from_hex(&text).ok()
+}
+
+/// Nothing to do for a planned restart here: no encrypted index, or one
+/// that is being encrypted, or serious encryption (password every start).
+fn restart_unsupported() -> bool {
+    configured().is_none() || plain() || encrypting() || encrypt_step().is_some()
+}
+
+/// After the typed password opened the index (sign-in, setup, unlock):
+/// make the restart slot once (ADR 0051), and remove a one-time slot no
+/// ticket claims. `Ok(true)`: the slot was made now. Never logs a secret.
+pub fn restart_key_ensure(password: &str) -> Result<bool, String> {
+    let _one = restart_lock();
+    if restart_unsupported() || !is_open() || serious() {
+        return Ok(false);
+    }
+    let (name, _) = index_partition()?;
+    let dev = format!("/dev/{name}");
+    let mut sys = alp_storage::pool::System;
+    if let Err(e) = alp_storage::restart_unlock::clear_orphan(&mut sys, &dev, &restart_ticket()) {
+        eprintln!("ALP-OS Live: restart unlock: {}", e.detail);
+    }
+    if let Some(k) = restart_key()
+        && alp_storage::restart_unlock::auth_ready(&mut sys, &dev, &k).map_err(|e| e.detail)?
+    {
+        return Ok(false);
+    }
+    // The key is stored first: a power cut before the slot leaves a key
+    // without a slot, made again next time; never a slot without a key.
+    let key = alp_crypto::keys::UnlockKey::generate().map_err(|e| e.to_string())?;
+    let mut text = zeroize::Zeroizing::new(Vec::new());
+    key.write_hex(&mut *text).map_err(|e| e.to_string())?;
+    let text = zeroize::Zeroizing::new(String::from_utf8_lossy(&text).into_owned());
+    write_atomic(&path(RESTART_KEY_REL), &text)?;
+    alp_storage::restart_unlock::add_auth(&mut sys, &dev, password, &key).map_err(|e| e.detail)?;
+    Ok(true)
+}
+
+/// Before a planned restart, while the index is still open: the restart
+/// slot's key (None: this restart will ask for the password).
+pub fn restart_auth() -> Option<alp_crypto::keys::UnlockKey> {
+    if restart_unsupported() || !is_open() || serious() {
+        return None;
+    }
+    restart_key()
+}
+
+/// The last step of a planned restart: arm the one-time unlock with the
+/// key [`restart_auth`] read (the index may be closed by now).
+pub fn restart_arm(auth: &alp_crypto::keys::UnlockKey) -> Result<(), String> {
+    let _one = restart_lock();
+    let (name, _) = index_partition()?;
+    alp_storage::restart_unlock::arm(
+        &mut alp_storage::pool::System,
+        &format!("/dev/{name}"),
+        &restart_ticket(),
+        auth,
+        &restart_clock(),
+    )
+    .map_err(|e| e.detail)
+}
+
+/// Remove an armed one-time unlock (the restart did not happen).
+pub fn restart_disarm() -> Result<(), String> {
+    let _one = restart_lock();
+    let ticket = restart_ticket();
+    if !ticket.exists() {
+        return Ok(());
+    }
+    match index_partition() {
+        Ok((name, _)) => alp_storage::restart_unlock::disarm(
+            &mut alp_storage::pool::System,
+            &format!("/dev/{name}"),
+            &ticket,
+        )
+        .map_err(|e| e.detail),
+        // No index any more (Start over): only the ticket goes.
+        Err(_) => fs::remove_file(&ticket).map_err(|e| e.to_string()),
+    }
+}
+
+/// At start, before the screen asks for the password: open the index once
+/// with a planned restart's ticket (ADR 0051). The ticket and the one-time
+/// slot are gone afterwards, whether it opened or not.
+pub fn restart_unlock_at_start() -> RestartTaken {
+    use alp_storage::restart_unlock::{Taken, take};
+    let _one = restart_lock();
+    let ticket = restart_ticket();
+    if !ticket.exists() {
+        return Taken::Nothing;
+    }
+    let Ok((name, _)) = index_partition() else {
+        // No index (Start over, a new stick): the ticket has nothing to open.
+        let _ = fs::remove_file(&ticket);
+        return Taken::NotUsed("no index to open".into());
+    };
+    let dev = format!("/dev/{name}");
+    let mut sys = alp_storage::pool::System;
+    if restart_unsupported()
+        || reencrypt_pending(&dev)
+        || is_open()
+        || Path::new(&format!("/dev/mapper/{MAPPER}")).exists()
+    {
+        // Not usable now. Same boot and still in time: leave it (the
+        // restart may be on its way); otherwise remove it.
+        if let Some(left) = alp_storage::restart_unlock::pending(&ticket, &restart_clock()) {
+            return Taken::NotYet { left };
+        }
+        if let Err(e) = alp_storage::restart_unlock::disarm(&mut sys, &dev, &ticket) {
+            eprintln!("ALP-OS Live: restart unlock: {}", e.detail);
+        }
+        return Taken::NotUsed("the index is not waiting for a password".into());
+    }
+    let o = take(&mut sys, &dev, MAPPER, &ticket, &restart_clock());
+    if let Some(c) = &o.cleanup {
+        eprintln!("ALP-OS Live: restart unlock: cleanup: {c}");
+    }
+    if o.taken == Taken::Opened
+        && let Err(e) = mount()
+    {
+        return Taken::NotUsed(format!("the index opened but did not mount: {e}"));
+    }
+    o.taken
+}
+
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
     // A fresh state (the installed disk's, setup v3) has no live/ yet.
     if let Some(dir) = path.parent() {

@@ -23,6 +23,7 @@ pub mod paging;
 pub mod phones_tile;
 pub mod privacy;
 pub mod resetplan;
+pub mod restartplan;
 pub mod secretfolder;
 pub mod set;
 pub mod settings_privacy;

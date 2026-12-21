@@ -72,6 +72,10 @@ pub const FIRST_SETUP_FORGETS: &[&str] = &[
     // the next start is automatic (DHCP) again.
     "live/network.json",
     "live/network.tmp",
+    // A planned restart's one-time ticket (ADR 0051) and its temporary
+    // file: they name the old index, whose key slots are gone.
+    "live/restart-unlock",
+    "live/.restart-unlock.tmp",
 ];
 
 /// Forget the first setup in `state_dir` (see [`FIRST_SETUP_FORGETS`]).

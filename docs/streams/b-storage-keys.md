@@ -36,6 +36,46 @@ it); an encrypted folder opens again through `archive/recover` (web console's Wh
 screen). Owner decision open (see the report). Not changed: Start over stays refused on an installed
 system (`reset.installed`, owner option A of 2026-12-15).
 
+## Plan: open the archive by itself after a planned restart (branch M/f094-unlock, ADR 0051)
+
+Owner decision 2026-12-21: option E now (one-time unlock for ALP-OS's own restarts), D (TPM tied to a
+signed boot) later; plus a scheduled restart. Design: ADR 0051 (amends ADR 0038; spec block 5 note).
+Not touched: the reset code (`reset`, `reset_everything`, pool.rs/set.rs reset paths: another worker).
+No new dependencies.
+
+Files:
+- `crates/alp-crypto/src/keys.rs`: `UnlockKey` (32 random bytes from /dev/urandom, used as 64 hex
+  characters on cryptsetup's stdin; wiped on drop, never printed).
+- `crates/alp-storage/src/restart_unlock.rs` (new): the lifecycle on the `Run` trait (mockable): the
+  restart slot 30 (`add_auth`, `auth_ready`), the one-time slot 31 and its ticket (`arm`, `take`,
+  `disarm`). Ticket: `/var/lib/alp/live/restart-unlock` (0600), key + LUKS UUID + boot id + time.
+- `crates/alp-live/src/index.rs`: wiring (paths, boot id, clock, mapper, mount); key in
+  `keys/restart.key` inside the index.
+- `crates/alp-live/src/reboot_schedule.rs` (new) + `prefs.rs`: the schedule (off, daily, weekly,
+  monthly 1-28, one date; HH:MM in the screen's time zone), `OnCalendar=` text, transient timer via
+  `systemd-run` (no image unit).
+- `crates/alp-core/src/live_api.rs`: make slot 30 after a typed password; arm in `shut_down(restart)`;
+  take at start (`auto_unlock`); `power/off {"scheduled":true}` skip rules; prefs apply the timer.
+  `live_install.rs`/`live_target.rs`: small "running"/"active" helpers.
+- `crates/alpctl/src/main.rs`: `alpctl live power scheduled` (the timer's command).
+- `crates/alp-screen/src/advanced.rs` + `ui/live/i18n/en.json`: plain "Scheduled restart" group with
+  the i pop-up.
+- Tests: unit tests (lifecycle with mock cryptsetup and a scratch folder; schedule rules); VM:
+  T-SCREEN-04 gains a planned restart (A3: opens by itself) and an unplanned one (C: asks again).
+
+VERIFY (done 2026-12-21, Debian trixie container, cryptsetup 2.7.5 on a file): luksAddKey with the
+existing key and the new key on one stdin (`--keyfile-size`, `--force-password`), `--key-slot` (existing)
++ `--new-key-slot`, slots 30/31 (32 refused: "between 0 and 31"), pbkdf2 1000 iterations recorded,
+`--test-passphrase --key-slot=31`, `luksKillSlot --batch-mode` with empty stdin, the slot gone after
+("No usable keyslot"). trixie's systemd, `systemd-analyze calendar`: `*-*-* 03:00:00`, `Mon *-*-* ...`,
+`*-*-15 ...`, `2027-01-02 ...`, a time zone suffix (`Asia/Jerusalem`, `Etc/GMT-2`); a past or impossible date says "Next elapse: never". `systemd-run --on-calendar=` and `--timer-property=` exist.
+
+Status (2026-12-21): built on M/f094-unlock. Local checks pass (cargo fmt, clippy -D warnings and tests for
+the workspace and alp-screen with the gui feature; shellcheck 0.11.0 on t-screen-04.sh). Not run: T-SCREEN-04
+(CI only; split on the merge into combined-0.2.95: installed-d runs the encrypted half A, A2, A3, C, installed-e the unencrypted half B, B2, D). The Start over reset forgets the one-time ticket (FIRST_SETUP_FORGETS). Open: a crypto review (ADR 0051 last bullet); the scheduled
+restart's timer was not run on a real systemd (only `systemd-analyze calendar`); a power cut during arming is
+covered by unit tests only.
+
 ## Plan: 0.2.93 laptop report, disk issues (branch M/f093-disks)
 
 Files: `crates/alp-live/src/{pool,disks,media}.rs`, `crates/alp-core/src/live_api.rs`,

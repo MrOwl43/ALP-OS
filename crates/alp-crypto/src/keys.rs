@@ -103,6 +103,85 @@ impl fmt::Debug for PoolKey {
     }
 }
 
+/// A random 256-bit key for the index's restart slots (ADR 0051): the
+/// permanent restart slot (kept inside the index) and the one-time slot of
+/// a planned restart. Used as text: 64 lowercase hex characters, which is
+/// what reaches `cryptsetup` on stdin (a binary key could hold the newline
+/// that ends a passphrase there). Never printed; wiped on drop.
+pub struct UnlockKey(Zeroizing<[u8; 32]>);
+
+/// Length of an [`UnlockKey`] as text.
+pub const UNLOCK_KEY_HEX: usize = 64;
+
+impl UnlockKey {
+    /// A new key: 32 bytes from the kernel's random source (`/dev/urandom`,
+    /// the same source as [`PoolKey::generate`]).
+    pub fn generate() -> Result<Self> {
+        let mut f = std::fs::File::open("/dev/urandom").map_err(unlock_error)?;
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        std::io::Read::read_exact(&mut f, &mut bytes[..]).map_err(unlock_error)?;
+        Ok(Self(bytes))
+    }
+
+    /// Read the key from its text form (surrounding white space is
+    /// ignored). Anything but 64 hex characters is refused.
+    pub fn from_hex(text: &str) -> Result<Self> {
+        let t = text.trim().as_bytes();
+        if t.len() != UNLOCK_KEY_HEX {
+            return Err(bad_unlock_key());
+        }
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        for (i, pair) in t.chunks(2).enumerate() {
+            let hi = hex_value(pair[0]).ok_or_else(bad_unlock_key)?;
+            let lo = hex_value(pair[1]).ok_or_else(bad_unlock_key)?;
+            bytes[i] = (hi << 4) | lo;
+        }
+        Ok(Self(bytes))
+    }
+
+    /// Write the text form (64 hex characters, no newline) to `out`: the
+    /// stdin pipe of `cryptsetup`, or a wiped buffer that becomes a 0600
+    /// file (the restart key inside the index, the one-time ticket).
+    pub fn write_hex(&self, out: &mut dyn Write) -> std::io::Result<()> {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut text = Zeroizing::new([0u8; UNLOCK_KEY_HEX]);
+        for (i, b) in self.0.iter().enumerate() {
+            text[2 * i] = DIGITS[usize::from(b >> 4)];
+            text[2 * i + 1] = DIGITS[usize::from(b & 0x0f)];
+        }
+        out.write_all(&text[..])
+    }
+}
+
+fn hex_value(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn unlock_error(e: std::io::Error) -> crate::CryptoError {
+    crate::CryptoError {
+        code: "ALP-KEY-004",
+        detail: format!("restart key: {e}"),
+    }
+}
+
+fn bad_unlock_key() -> crate::CryptoError {
+    crate::CryptoError {
+        code: "ALP-KEY-004",
+        detail: "restart key: not 64 hex characters".into(),
+    }
+}
+
+impl fmt::Debug for UnlockKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UnlockKey(<redacted>)")
+    }
+}
+
 /// The node identity (Ed25519), root of trust for the ledger and device
 /// certificates (spec block 5). Holds the private key; never printed.
 pub struct Identity {
@@ -170,5 +249,31 @@ mod tests {
         let mut out = Vec::new();
         k.write_key_file(&mut out).unwrap();
         assert_eq!(out.len(), 64);
+    }
+
+    #[test]
+    fn unlock_key_is_256_bits_as_64_hex_and_reads_back() {
+        let a = UnlockKey::generate().unwrap();
+        let b = UnlockKey::generate().unwrap();
+        assert_ne!(a.0.as_slice(), b.0.as_slice());
+        let mut text = Vec::new();
+        a.write_hex(&mut text).unwrap();
+        assert_eq!(text.len(), 64);
+        assert!(
+            text.iter()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        let back = UnlockKey::from_hex(&format!("{}\n", String::from_utf8(text).unwrap())).unwrap();
+        assert_eq!(back.0.as_slice(), a.0.as_slice());
+        assert_eq!(format!("{a:?}"), "UnlockKey(<redacted>)");
+    }
+
+    #[test]
+    fn unlock_key_refuses_wrong_text() {
+        for bad in ["", "abc", &"g".repeat(64), &"a".repeat(63), &"a".repeat(65)] {
+            assert_eq!(UnlockKey::from_hex(bad).unwrap_err().code, "ALP-KEY-004");
+        }
+        let k = UnlockKey::from_hex(&format!("0F{}", "0".repeat(62))).unwrap();
+        assert_eq!(k.0[0], 0x0f);
     }
 }
