@@ -363,3 +363,23 @@ run the real firewall rules or the unit (static check only in CI).
   characters of its public endpoint id, the same tag the "connected" and
   "disconnected" lines already carry (public, not a secret; never an IP
   address or the full id).
+
+## Update 2026-12-21 (0.2.93 test, part 2): the direct path over mobile data
+
+Owner's answers: test relay, the phone's Connection row said DIRECT, phone on
+mobile data, latest app. Checked in the pinned crates (iroh 1.4.1, noq 1.4.0):
+QUIC starts at 1200 bytes and searches up to 1452 with black-hole detection
+on (reset to 1200 after loss, retry after 60 s); iroh pings every 5 s and
+drops a direct path that is idle for 15 s (the relay path stays); we set none
+of this. `tests/ci/t-remote-02.sh` (Docker, needs NET_ADMIN) drops UDP on the
+direct path: (big) every packet above 1300 bytes from the start, (midway) all
+direct packets 2 s into the upload. A 10 MB upload at 1 MB/s (10 s) arrived
+whole in 20 s and 26 s: one stall of 10 to 16 s, then recovery, never the
+minutes seen in the field. So a pure MTU black hole or a dead direct path is
+handled by iroh and is not the cause. Not found: a reproduction of the
+field stall. Open candidates: a mobile path that stays "alive" for pings
+but loses or throttles bulk data; the QUIC controller (Cubic) on a lossy,
+bufferbloated uplink (NewReno measured the same, BBR3 worse, in a crude
+netem harness, so no controller change is justified); the phone's path
+changing without migration. The 0.2.93 slow-stream log line on the home side
+(path word, bytes each way) is the next evidence.
