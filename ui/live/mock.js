@@ -181,7 +181,7 @@
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 ${s+32} ${s+32}" shape-rendering="crispEdges"><rect x="-16" y="-16" width="${s+32}" height="${s+32}" fill="#fff"/><g fill="#000">${r}${fin(0,0)}${fin(n-7,0)}${fin(0,n-7)}</g></svg>`;
   }
   const WORDS = "acorn,border,candle,dune,ember,fable,garden,harbor".split(",");   // chain code: 8 words
-  const RWORDS = "island,jungle,kettle,lantern,meadow,nectar,orchard,pebble,quiver,river,saddle,timber,umbrella,velvet,willow".split(",");   // recovery code: 15 words
+  const RWORDS = "island,jungle,kettle,lantern,meadow,nectar,orchard,pebble,quiver,river,saddle,timber".split(",");   // recovery code: 12 words (0.3)
   const fail = (what, key, msg, extra) => { if (failOnce === what) { failOnce = null; throw E(key, msg, 400, extra); } };
 
   window.MockApi = {
@@ -282,7 +282,7 @@
           }
           if (W.archive.serious && !(body.passphrase && body.passphrase.length >= 8)) throw E("recovery.passphrase", "The extra passphrase needs 8 to 128 characters.");
           if (!FEATURES.includes("recovery_commit")) { W.archive.recovery = "set"; W.archive.recovery_made = new Date().toISOString(); }
-          pendingRec = [2, 7, 13];
+          pendingRec = [2, 7, 11];
           return { words: RWORDS.slice(), recovery_key: RWORDS.join(" "), qr_text: "alparchive-recovery:1:" + RWORDS.join("-"), qr_svg: qr(321), confirm: FEATURES.includes("recovery_commit") ? pendingRec : undefined };
         case "POST live/recovery/commit": await sl(300);
           if (!pendingRec) throw E("recovery.no_pending", "There is no new code to keep. Make one again.", 409);
@@ -381,7 +381,7 @@
           { const tw = String(body.recovery_key || "").trim().toLowerCase().split(/[\s,-]+/).filter(Boolean), n = tw.length;
             const old = n === 8 && tw.every((x) => /^[cbdefghijklnrtuv]{8}$/.test(x));   // 64-letter key of an archive made before
             if (n === 8 && !old) throw E("recovery.chain_code", "This is a chain code (8 words).");
-            if (n !== 15 && !old) throw E("recovery.word_count", "A recovery code has 15 words."); }
+            if (n !== 12 && n !== 15 && !old) throw E("recovery.word_count", "A recovery code has 12 words (15 on older papers)."); }
           W.archive.state = "creating"; jobStart = Date.now(); return { job: { id: "archive.recover", state: "running", step: "checking", percent: 10, error: null } };
         case "POST live/gallery/delete": if (!pwOk(body.password)) throw E("password.wrong", "That password is not right. Please try again.", 403); return { deleted: (body.ids || []).length };
         case "POST live/gallery/trash/empty": if (!pwOk(body.password)) throw E("password.wrong", "That password is not right. Please try again.", 403); return {};
@@ -400,7 +400,7 @@
         case "POST live/chain/join": await sl(1500);
           fail("chain", "chain.word_unknown", "One of the words is not in the list.", { index: 7 });
           { const n = body.words.filter(Boolean).length;
-            if (n === 15) throw E("chain.recovery_code", "This is a recovery code (15 words).");
+            if (n === 12 || n === 15) throw E("chain.recovery_code", "This is a recovery code (12 or 15 words).");
             if (n !== 8 && n !== 24) throw E("chain.word_count", "A chain code has 8 words."); }
           W.chain = { state: "member", chain_id: "3f9c2a1be04d7781", role: "joined" }; return { chain_id: "3f9c2a1be04d7781" };
         case "POST live/power/off":

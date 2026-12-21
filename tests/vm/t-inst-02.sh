@@ -68,7 +68,7 @@ expect "a plan the person did not confirm is refused" '^SETUP3-STALE "result":"A
 expect "installed" '^SETUP3-INSTALLED "result":"ok"' "$out"
 expect "then the archive is prepared, still from the stick" '^SETUP3-PLACE-INSTALLED "place":"preparing"' "$out"
 expect "prepared; the words wait" '^SETUP3-TARGET words' "$out"
-expect "15 recovery words" '^SETUP3-WORDS-COUNT 15' "$out"
+expect "12 recovery words" '^SETUP3-WORDS-COUNT 12' "$out"
 expect "wrong words refused" '^SETUP3-COMMIT-WRONG "key":"recovery.commit_wrong"' "$out"
 expect "the right words confirm the code" '^SETUP3-COMMIT \{\}' "$out"
 expect "ready after the words" '^SETUP3-TARGET-AFTER-WORDS ready' "$out"
@@ -194,9 +194,9 @@ out=$(ALP_DISK_SERIAL=ALPTARGET01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe3b" AL
 # The words of this throw-away test pool are kept for part 5, not printed.
 words=$(sed -n 's/^REC-WORDLIST //p' <<<"$out" | tr -d '\r' | head -1)
 grep -v '^REC-WORDLIST' <<<"$out"
-[[ $words =~ ^[a-z]+( [a-z]+){14}$ ]] || { echo "FAIL: no 15 recovery words for part 5" >&2; fail=1; }
+[[ $words =~ ^[a-z]+( [a-z]+){11}$ ]] || { echo "FAIL: no 12 recovery words for part 5" >&2; fail=1; }
 (( status == 0 )) || { echo "FAIL: T-INST-02 (restart failed)" >&2; exit 1; }
-expect "recovery code made (15 words)" '^REC-WORDS 15' "$out"
+expect "recovery code made (12 words)" '^REC-WORDS 12' "$out"
 expect "pending code: pool key + setup code + new slot" '^REC-SLOTS-PENDING 3' "$out"
 expect "three words typed back accepted" '^REC-COMMIT \{\}' "$out"
 if [[ $(grep -c '^REC-SLOTS 2$' <<<"$out") == 2 ]]; then

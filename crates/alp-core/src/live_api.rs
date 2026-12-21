@@ -234,7 +234,7 @@ const GALLERY_STUCK_SECS: u64 = 600;
 const FAMILY_RETRY: Duration = Duration::from_secs(30);
 
 /// How long a new recovery code waits for its words to be confirmed.
-/// Writing 15 words down carefully can take a while (0.2.7 laptop test:
+/// Writing 12 words down carefully can take a while (0.2.7 laptop test:
 /// the check failed with "no new code is waiting"), so half an hour.
 const RECOVERY_PENDING_FOR: Duration = Duration::from_secs(30 * 60);
 /// Wrong confirmations before a pending code is thrown away.
@@ -280,7 +280,7 @@ fn install_words() -> Result<Response, Fail> {
     })
 }
 
-/// Three different positions out of 15 (kernel randomness), in order.
+/// Three different positions out of the 12 words (kernel randomness), in order.
 fn recovery_positions() -> Result<[usize; 3], Fail> {
     use std::io::Read;
     let mut picked: Vec<usize> = Vec::with_capacity(3);
@@ -288,7 +288,7 @@ fn recovery_positions() -> Result<[usize; 3], Fail> {
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
         .map_err(|e| Fail::new("internal", format!("No random numbers: {e}")))?;
-    // 240 = 16 × 15: no bias. 16 bytes leave three usable ones but with a
+    // 240 = 20 × 12: no bias. 16 bytes leave three usable ones but with a
     // chance of about 1e-9; draw again then.
     for &x in b.iter().filter(|&&x| x < 240) {
         let n = usize::from(x) % recovery::WORDS + 1;
@@ -1485,7 +1485,7 @@ impl Live {
     }
 
     /// `POST recovery/create {password, replace, passphrase}`: a new
-    /// 15-word recovery code (ADR 0013), shown once. Two steps (T42,
+    /// 12-word recovery code (ADR 0013), shown once. Two steps (T42,
     /// security review 2026-11-01): this binds it to the archive only as a
     /// pending config; the current code keeps working until
     /// `recovery/commit` checks three of the words. The ALP password is
@@ -1619,17 +1619,14 @@ impl Live {
     /// After too many wrong tries new words replace them (show them again).
     fn install_words_commit(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        let skip = skip_check(&b);
-        let typed = match b.get("words") {
-            None if skip => serde_json::Map::new(),
-            w => w
-                .and_then(Value::as_object)
-                .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?
-                .clone(),
-        };
-        // Words must be waiting either way (skipping commits only those).
+        refuse_skip_check(&b)?;
+        let typed = b
+            .get("words")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?
+            .clone();
         let right = live_target::words(|code, ask| {
-            skip || ask.iter().fold(true, |ok, &i| {
+            ask.iter().fold(true, |ok, &i| {
                 let w = typed
                     .get(&i.to_string())
                     .and_then(Value::as_str)
@@ -1659,14 +1656,11 @@ impl Live {
     /// after a few tries, or 30 minutes, the new code is thrown away.
     fn recovery_commit(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        let skip = skip_check(&b);
-        let none = serde_json::Map::new();
-        let typed = match b.get("words") {
-            None if skip => &none,
-            w => w
-                .and_then(Value::as_object)
-                .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?,
-        };
+        refuse_skip_check(&b)?;
+        let typed = b
+            .get("words")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?;
         let mut pending = lock(&self.pending_recovery);
         let Some(p) = pending.as_mut() else {
             if self.recovery_expired.swap(false, Ordering::SeqCst) {
@@ -1682,15 +1676,14 @@ impl Live {
             (self.rec.cancel)();
             return Err(recovery_expired());
         }
-        let right = skip
-            || p.ask.iter().fold(true, |ok, &i| {
-                let w = typed
-                    .get(&i.to_string())
-                    .and_then(Value::as_str)
-                    .map(|w| w.trim().to_lowercase())
-                    .unwrap_or_default();
-                ct_eq(&w, &p.words[i - 1]) & ok
-            });
+        let right = p.ask.iter().fold(true, |ok, &i| {
+            let w = typed
+                .get(&i.to_string())
+                .and_then(Value::as_str)
+                .map(|w| w.trim().to_lowercase())
+                .unwrap_or_default();
+            ct_eq(&w, &p.words[i - 1]) & ok
+        });
         if !right {
             p.tries += 1;
             if p.tries >= RECOVERY_COMMIT_TRIES {
@@ -3774,7 +3767,7 @@ impl Live {
         if pool::seed_reopen() {
             return Err(Fail::new(
                 "archive.reopen_needed",
-                "These disks hold an archive: type its 15 recovery words to open it.",
+                "These disks hold an archive: type its recovery words to open it (12 words, or 15 on papers from versions before 0.3).",
             ));
         }
         // Only a level that is surely encrypted counts as encrypted here:
@@ -3855,7 +3848,7 @@ impl Live {
         let RecoveryInput::Secret(secret) = recovery_input(&typed, &passphrase)? else {
             return Err(Fail::new(
                 "recovery.old_archive",
-                "This is an old 64-letter key; this archive opens with its 15 words.",
+                "This is an old 64-letter key; this archive opens with its recovery words.",
             ));
         };
         let job = Job::start(
@@ -5107,7 +5100,7 @@ impl Live {
 }
 
 /// What `archive/recover` was given: an old 64-letter key (archives made
-/// before 2026-10-24) or the secret of a 15-word code.
+/// before 2026-10-24) or the secret of a 12- or 15-word code.
 enum RecoveryInput {
     Legacy(zeroize::Zeroizing<String>),
     Secret(zeroize::Zeroizing<String>),
@@ -5117,7 +5110,7 @@ enum RecoveryInput {
 
 /// Check a typed recovery code before any job starts: the old 64-letter
 /// key first (its 8 dash-separated groups must not look like 8 words),
-/// then 15 words (an 8-word chain code gets its own hint).
+/// then 12 or 15 words (an 8-word chain code gets its own hint).
 fn recovery_input(typed: &str, passphrase: &str) -> Result<RecoveryInput, Fail> {
     if let Some(k) = archive::normalize_recovery_key(typed) {
         return Ok(RecoveryInput::Legacy(zeroize::Zeroizing::new(k)));
@@ -5126,7 +5119,7 @@ fn recovery_input(typed: &str, passphrase: &str) -> Result<RecoveryInput, Fail> 
     if words.len() < 2 {
         return Err(Fail::new(
             "recovery.format",
-            "A recovery code has 15 words. Please check it.",
+            "A recovery code has 12 words (15 on papers from versions before 0.3). Please check it.",
         ));
     }
     let code = recovery::parse(&words)?;
@@ -6000,13 +5993,18 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `"skip_check": true` on a words commit: the person chose to skip
-/// typing three words back (optional check, owner decision 2026-12-12:
-/// UX strategy 0.2.89). The words are the same; only the check is left out.
-fn skip_check(b: &Value) -> bool {
-    b.get("skip_check")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+/// The three-word check is mandatory (owner decision 2026-12-13, 0.3):
+/// a words commit that asks to skip it (`"skip_check": true`, sent by
+/// 0.2.89 clients) is refused, so no code is kept that was never typed
+/// back.
+fn refuse_skip_check(b: &Value) -> Result<(), Fail> {
+    if b.get("skip_check").and_then(Value::as_bool) == Some(true) {
+        return Err(Fail::new(
+            "recovery.check_required",
+            "Please type the three words asked for. This check makes sure your paper is right.",
+        ));
+    }
+    Ok(())
 }
 
 /// `GET phone/connection`: addresses, the certificate file, what nginx
@@ -6729,8 +6727,8 @@ mod tests {
             "said once"
         );
 
-        // The three-word check is optional (UX strategy 0.2.89): skipping
-        // it commits the waiting code, and only a waiting one.
+        // The three-word check is mandatory (0.3): asking to skip it is
+        // refused, with or without a waiting code, and keeps nothing.
         assert_eq!(
             key(&call(
                 &l,
@@ -6739,7 +6737,7 @@ mod tests {
                 r#"{"skip_check": true}"#
             ))
             .1,
-            Some("recovery.no_pending")
+            Some("recovery.check_required")
         );
         assert_eq!(
             call(
@@ -6760,13 +6758,21 @@ mod tests {
             ))
             .1,
             Some("request.json"),
-            "no words and no skip"
+            "no words"
         );
         assert_eq!(
-            call(&l, "POST", "recovery/commit", r#"{"skip_check": true}"#).0,
-            200
+            key(&call(
+                &l,
+                "POST",
+                "recovery/commit",
+                r#"{"skip_check": true}"#
+            ))
+            .1,
+            Some("recovery.check_required")
         );
-        assert_eq!(STORE.load(Ordering::SeqCst), 1, "committed");
+        assert_eq!(STORE.load(Ordering::SeqCst), 3, "still pending, not kept");
+        assert_eq!(call(&l, "POST", "recovery/cancel", "{}").0, 200);
+        assert_eq!(STORE.load(Ordering::SeqCst), 1);
     }
 
     #[test]

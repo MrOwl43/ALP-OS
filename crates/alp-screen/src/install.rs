@@ -431,7 +431,7 @@ impl InstallUi {
             .description(text(
                 t,
                 "install.reopen.sub",
-                "Tick a disk to open it again with your 15 recovery words after the restart. It is never erased.",
+                "Tick a disk to open it again with your recovery words after the restart. It is never erased.",
             ))
             .visible(false)
             .build();
@@ -1538,7 +1538,7 @@ impl InstallUi {
                 .subtitle(text(
                     t,
                     "install.kept.row",
-                    "Opened with your 15 recovery words after the restart",
+                    "Opened with your recovery words after the restart",
                 ))
                 .build();
             row.add_prefix(&style::chip("drive-harddisk-symbolic", Tone::Ok, 20));

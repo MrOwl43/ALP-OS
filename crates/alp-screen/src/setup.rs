@@ -98,8 +98,31 @@ pub(crate) fn setup_body(pw: &str, encrypt: Option<bool>, no_pw: bool) -> Value 
     }
 }
 
-/// The words of the recovery code (ADR 0013).
-const WORDS: usize = 15;
+/// The words of a new recovery code (ADR 0013; 12 from 0.3, owner
+/// decision 2026-12-21).
+const WORDS: usize = 12;
+/// Words on a recovery paper made before 0.3; still typed to reopen.
+const LEGACY_WORDS: usize = 15;
+
+/// Place `cells` (one per word) in three columns read downwards, like the
+/// paper: 12 words in columns of four, 15 in columns of five. Cells past
+/// `n` are hidden, with their entries.
+fn lay_out_words(grid: &gtk4::Grid, cells: &[gtk4::Box], n: usize) {
+    let rows = n.div_ceil(3).max(1);
+    for (i, cell) in cells.iter().enumerate() {
+        if cell.parent().is_some() {
+            grid.remove(cell);
+        }
+        let shown = i < n;
+        cell.set_visible(shown);
+        if let Some(e) = cell.last_child() {
+            e.set_visible(shown);
+        }
+        if shown {
+            grid.attach(cell, (i / rows) as i32, (i % rows) as i32, 1, 1);
+        }
+    }
+}
 
 pub enum SetupMsg {
     Password(Result<Value, ApiError>),
@@ -446,15 +469,6 @@ fn main_button(icon: &str, s: &str) -> gtk4::Button {
     style::button(icon, s, &["suggested-action", "pill"])
 }
 
-/// "Set up later", "Done": in the pinned footer under the main button,
-/// never above it in the scrolling part.
-fn quiet_button(s: &str) -> gtk4::Button {
-    gtk4::Button::builder()
-        .label(s)
-        .css_classes(["flat", "pill", "pin"])
-        .build()
-}
-
 /// Why a page after the point of no return has no Back
 /// ([`setup::Leave::Stay`]): a quiet line in the pinned footer.
 fn why_line(t: &Texts, key: &str, fallback: &str) -> gtk4::Label {
@@ -534,9 +548,9 @@ fn error_text(t: &Texts, e: &ApiError) -> String {
     t.err(&e.key, &e.message)
 }
 
-/// The recovery words on a white "sheet of paper": three columns of five,
-/// read down each column (1-5, 6-10, 11-15), a large clear typeface,
-/// each word with its number. Returns the sheet and the 15 word labels.
+/// The recovery words on a white "sheet of paper": three columns of four,
+/// read down each column (1-4, 5-8, 9-12), a large clear typeface,
+/// each word with its number. Returns the sheet and the 12 word labels.
 fn paper(t: &Texts) -> (gtk4::Box, Vec<gtk4::Label>) {
     let sheet = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -565,16 +579,19 @@ fn paper(t: &Texts) -> (gtk4::Box, Vec<gtk4::Label>) {
             .build();
         cell.append(&n);
         cell.append(&w);
-        grid.attach(&cell, (i / 5) as i32, (i % 5) as i32, 1, 1);
+        grid.attach(&cell, (i / 4) as i32, (i % 4) as i32, 1, 1);
         words.push(w);
     }
     sheet.append(&grid);
     (sheet, words)
 }
 
-/// The 15 entries for typing a recovery code, laid out like the sheet it
-/// was written on: three columns of five, read down each column, numbered.
-/// Pasting or typing the whole code into one entry spreads it out.
+/// The entries for typing a recovery code, laid out like the sheet it was
+/// written on: three columns read down, numbered. 12 words by default; a
+/// link switches to the 15 words of a paper made before 0.3. Hidden
+/// entries are not visible (`Entry::is_visible`), so callers read only the
+/// shown ones. Pasting or typing the whole code into one entry spreads it
+/// out.
 pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
     let sheet = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -587,8 +604,9 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
         .column_homogeneous(true)
         .halign(gtk4::Align::Center)
         .build();
-    let mut entries = Vec::with_capacity(WORDS);
-    for i in 0..WORDS {
+    let mut entries = Vec::with_capacity(LEGACY_WORDS);
+    let mut cells = Vec::with_capacity(LEGACY_WORDS);
+    for i in 0..LEGACY_WORDS {
         let cell = gtk4::Box::builder().spacing(style::px(8)).build();
         let n = gtk4::Label::builder()
             .label(format!("{}.", i + 1))
@@ -607,9 +625,10 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
         )]);
         cell.append(&n);
         cell.append(&e);
-        grid.attach(&cell, (i / 5) as i32, (i % 5) as i32, 1, 1);
+        cells.push(cell);
         entries.push(e);
     }
+    lay_out_words(&grid, &cells, WORDS);
     // Several words in one entry (pasted, or typed with spaces): one per
     // entry from here on.
     for (i, e) in entries.iter().enumerate() {
@@ -627,7 +646,12 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
             // The keyboard moves on at once (the next key lands in the next
             // word); the texts are set after this change is done (GTK
             // refuses edits inside it).
-            let next = (i + parts.len()).min(WORDS - 1);
+            let shown = all
+                .iter()
+                .filter(|e| WidgetExt::is_visible(*e))
+                .count()
+                .max(1);
+            let next = (i + parts.len()).min(shown - 1);
             if let Some(n) = all.get(next) {
                 n.grab_focus();
             }
@@ -654,6 +678,23 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
         }
     }
     sheet.append(&grid);
+    // "My paper has 15 words" (made before 0.3) and back.
+    let switch = gtk4::Button::builder()
+        .label(t.t("recovery.legacy.15"))
+        .css_classes(["flat", "link"])
+        .halign(gtk4::Align::Center)
+        .build();
+    {
+        let (to12, to15) = (t.t("recovery.legacy.12"), t.t("recovery.legacy.15"));
+        let grid = grid.clone();
+        switch.connect_clicked(move |b| {
+            let legacy = cells.last().is_some_and(|c| !c.is_visible());
+            let n = if legacy { LEGACY_WORDS } else { WORDS };
+            lay_out_words(&grid, &cells, n);
+            b.set_label(if legacy { &to12 } else { &to15 });
+        });
+    }
+    sheet.append(&switch);
     (sheet, entries)
 }
 
@@ -920,7 +961,7 @@ impl SetupUi {
             &text(
                 t,
                 "protect.enc.does1",
-                "Encryption locks your files with your Archive Lock Password (your ALP-OS Password), and you get 15 recovery words.",
+                "Encryption locks your files with your Archive Lock Password (your ALP-OS Password), and you get 12 recovery words.",
             ),
         );
         does.root.set_hexpand(true);
@@ -934,7 +975,7 @@ impl SetupUi {
             text(
                 t,
                 "protect.enc.words",
-                "You get 15 recovery words. They open the archive if the password is lost.",
+                "You get 12 recovery words. They open the archive if the password is lost.",
             ),
             later.clone(),
         ]
@@ -953,7 +994,7 @@ impl SetupUi {
                 &text(
                     t,
                     "protect.enc.cannot",
-                    "If you lose both the password and the 15 words, nobody can open your files, not even us.",
+                    "If you lose both the password and the 12 words, nobody can open your files, not even us.",
                 ),
             )
             .root,
@@ -1273,7 +1314,7 @@ impl SetupUi {
                 t,
                 2,
                 ("folder-open-symbolic", Tone::Ok),
-                &text(t, "reopen.title", "Type your 15 recovery words"),
+                &text(t, "reopen.title", "Type your recovery words"),
                 &text(
                     t,
                     "reopen.sub",
@@ -1398,8 +1439,7 @@ impl SetupUi {
         confirm_nav.append(&confirm_back);
         confirm_nav.append(&gtk4::Box::builder().hexpand(true).build());
         confirm_nav.append(&confirm_go);
-        // The check is optional (UX strategy 0.2.89, owner 2026-12-12).
-        let confirm_skip = quiet_button(&t.t("recovery.confirm.skip"));
+        // The check is mandatory (owner 2026-12-13, 0.3): no skip button.
         let confirm_note = style::Note::new("bad", "");
         let grid = gtk4::Grid::builder()
             .row_spacing(style::px(12))
@@ -1424,7 +1464,6 @@ impl SetupUi {
                     grid.upcast_ref(),
                     confirm_note.root.upcast_ref(),
                     confirm_nav.upcast_ref(),
-                    confirm_skip.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1850,8 +1889,6 @@ impl SetupUi {
             }
             let u = ui.clone();
             confirm_back.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
-            let u = ui.clone();
-            confirm_skip.connect_clicked(move |_| u.commit_skip());
             let u = ui.clone();
             finish.connect_clicked(move |_| {
                 u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
@@ -2839,6 +2876,7 @@ impl SetupUi {
         let typed: Vec<Zeroizing<String>> = self
             .words
             .iter()
+            .filter(|e| WidgetExt::is_visible(*e))
             .map(|e| Zeroizing::new(e.text().trim().to_lowercase()))
             .collect();
         if let Some(i) = typed.iter().position(|w| w.is_empty()) {
@@ -2847,7 +2885,7 @@ impl SetupUi {
                 &text(
                     &self.texts,
                     "reopen.missing",
-                    "Please type all 15 words. Word {n} is empty.",
+                    "Please type all the words. Word {n} is empty.",
                 )
                 .replace("{n}", &(i + 1).to_string()),
             );
@@ -2976,20 +3014,6 @@ impl SetupUi {
             "live/recovery/commit"
         };
         self.call(move |c| SetupMsg::Committed(c.post_slow(path, &body)));
-    }
-
-    /// "Skip the check": the words shown are kept without typing three
-    /// back (alpd's `skip_check`; the check is optional).
-    fn commit_skip(&self) {
-        self.confirm_go.set_sensitive(false);
-        self.confirm_note
-            .say("", &self.texts.t("recovery.confirming"));
-        let path = if self.install_words.get() && !self.standalone.get() {
-            "live/install/words/commit"
-        } else {
-            "live/recovery/commit"
-        };
-        self.call(move |c| SetupMsg::Committed(c.post_slow(path, &json!({ "skip_check": true }))));
     }
 
     /// Settings > Password: the recovery pages, outside first-start setup.

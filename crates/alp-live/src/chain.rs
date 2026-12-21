@@ -2,7 +2,7 @@
 //! The sync chain, alpha (ADR 0009 #6, ADR 0010, ADR 0013): a chain code
 //! of 8 words from the BIP-39 English list identifies and joins the family
 //! chain, like Brave Sync. The words belong only to the chain; they are
-//! never an encryption key (the recovery code has 15 words, see
+//! never an encryption key (the recovery code has 12 words, see
 //! `recovery`). 8 words = 88 bits: 80 random bits from the kernel and an
 //! 8-bit checksum, the first byte of SHA-256 over the 80 bits (ADR 0013);
 //! a typo is caught with probability 255/256. Chains made before keep their
@@ -272,7 +272,7 @@ pub fn words_from_qr(text: &str) -> Result<Vec<String>, Fail> {
         })
 }
 
-/// Check typed words: count (a 15-word recovery code gets its own hint),
+/// Check typed words: count (a 12- or 15-word recovery code gets its own hint),
 /// each word in the list, then the checksum.
 pub fn parse(words: &[String]) -> Result<Phrase, Fail> {
     let words: Vec<String> = words
@@ -283,10 +283,10 @@ pub fn parse(words: &[String]) -> Result<Phrase, Fail> {
         .collect();
     match words.len() {
         WORDS | LEGACY_WORDS => {}
-        crate::recovery::WORDS => {
+        crate::recovery::WORDS | crate::recovery::LEGACY_WORDS => {
             return Err(Fail::new(
                 "chain.recovery_code",
-                "This is a recovery code (15 words). It is only for reopening your archive; a chain code has 8 words.",
+                "This is a recovery code (12 or 15 words). It is only for reopening your archive; a chain code has 8 words.",
             ));
         }
         n => {
@@ -451,7 +451,13 @@ mod tests {
             parse(&split(fifteen)).unwrap_err().key,
             "chain.recovery_code"
         );
-        let short: Vec<String> = ZERO24.split(' ').take(12).map(String::from).collect();
+        let twelve: Vec<String> = ZERO24.split(' ').take(12).map(String::from).collect();
+        assert_eq!(
+            parse(&twelve).unwrap_err().key,
+            "chain.recovery_code",
+            "12 words: a 0.3 recovery code"
+        );
+        let short: Vec<String> = ZERO24.split(' ').take(10).map(String::from).collect();
         assert_eq!(parse(&short).unwrap_err().key, "chain.word_count");
         let mut typo = split(ZERO8);
         typo[6] = "abandn".into();

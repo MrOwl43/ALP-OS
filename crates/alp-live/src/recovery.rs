@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The recovery code (owner decision 2026-10-24, ADR 0013): 15 BIP-39
-//! English words (160 random bits + 5-bit checksum) that reopen the archive
-//! when the stick is lost. Shown once, never stored on the stick.
+//! The recovery code (ADR 0013; owner decision 2026-12-21 for 0.3): 12
+//! BIP-39 English words (128 random bits + 4-bit checksum) that reopen the
+//! archive when the stick is lost. Shown once, never stored on the stick.
+//! Archives made before 0.3 have 15 words (160 bits): those still open
+//! with their own words ([`LEGACY_WORDS`]); new codes always have 12.
 //!
 //! No own cryptography: word list, checksum and the BIP-39 seed (PBKDF2-
 //! HMAC-SHA512 over the words, salt "mnemonic" + passphrase) come from the
@@ -24,8 +26,12 @@ use zeroize::Zeroizing;
 
 use crate::fail::Fail;
 
-pub const WORDS: usize = 15;
-const ENTROPY_BYTES: usize = 20;
+/// Words in a new recovery code. BIP-39 allows 12, 15, 18, 21 or 24
+/// words; the owner asked for fewer than 15 and 12 is the shortest.
+pub const WORDS: usize = 12;
+/// Words in a recovery code made before 0.3; still accepted.
+pub const LEGACY_WORDS: usize = 15;
+const ENTROPY_BYTES: usize = 16;
 const QR_PREFIX: &str = "alparchive-recovery:1:";
 pub const MIN_PASSPHRASE: usize = 8;
 pub const MAX_PASSPHRASE: usize = 128;
@@ -72,7 +78,7 @@ fn mnemonic(words: &[String]) -> Mnemonic {
     Mnemonic::parse_in(Language::English, phrase.as_str()).unwrap_or_else(|_| unreachable!())
 }
 
-/// A new code from 160 bits of kernel randomness.
+/// A new code from 128 bits of kernel randomness.
 pub fn generate() -> Result<Code, Fail> {
     let mut entropy = Zeroizing::new([0u8; ENTROPY_BYTES]);
     fs::File::open("/dev/urandom")
@@ -108,17 +114,19 @@ pub fn split_words(text: &str) -> Vec<String> {
 pub fn parse(words: &[String]) -> Result<Code, Fail> {
     let words: Vec<String> = words.iter().flat_map(|w| split_words(w)).collect();
     match words.len() {
-        WORDS => {}
+        WORDS | LEGACY_WORDS => {}
         crate::chain::WORDS => {
             return Err(Fail::new(
                 "recovery.chain_code",
-                "This is a chain code (8 words). The recovery code has 15 words; it is on the paper from the recovery page.",
+                "This is a chain code (8 words). The recovery code has 12 words (15 on papers from versions before 0.3); it is on the paper from the recovery page.",
             ));
         }
         n => {
             return Err(Fail::new(
                 "recovery.word_count",
-                format!("A recovery code has {WORDS} words; this has {n}."),
+                format!(
+                    "A recovery code has {WORDS} words (or {LEGACY_WORDS} on papers from versions before 0.3); this has {n}."
+                ),
             ));
         }
     }
@@ -247,6 +255,34 @@ mod tests {
         );
     }
 
+    // 12-word (128-bit) vectors from the published BIP-39 test vector
+    // file (trezor/python-mnemonic vectors.json, passphrase "TREZOR").
+    const T0: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const T0_SEED_TREZOR: &str = "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04";
+
+    #[test]
+    fn bip39_12_word_vectors() {
+        assert_eq!(from_entropy(&[0u8; 16]).unwrap().phrase().as_str(), T0);
+        assert_eq!(
+            from_entropy(&[0x7f; 16]).unwrap().phrase().as_str(),
+            "legal winner thank year wave sausage worth useful legal winner thank yellow"
+        );
+        assert_eq!(
+            from_entropy(&[0xff; 16]).unwrap().phrase().as_str(),
+            "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong"
+        );
+        let c = parse(&w(T0)).unwrap();
+        assert_eq!(c.unlock_secret("TREZOR").as_str(), T0_SEED_TREZOR);
+    }
+
+    #[test]
+    fn old_15_word_codes_still_open() {
+        // Archives made before 0.3 keep their 15 words and the same secret.
+        let c = parse(&w(V0)).unwrap();
+        assert_eq!(c.words().len(), LEGACY_WORDS);
+        assert_eq!(c.unlock_secret("TREZOR").as_str(), V0_SEED_TREZOR);
+    }
+
     #[test]
     fn unlock_secret_follows_bip39_and_the_passphrase() {
         let c = parse(&w(V0)).unwrap();
@@ -259,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_codes_have_15_words_and_parse() {
+    fn generated_codes_have_12_words_and_parse() {
         let c = generate().unwrap();
         assert_eq!(c.words().len(), WORDS);
         let again = parse(&split_words(&c.qr_text())).unwrap();
@@ -274,8 +310,8 @@ mod tests {
         assert!(parse(&w(&format!("  {}  ", V0.replace(' ', "  ")))).is_ok());
         let eight = "abandon abandon abandon abandon abandon abandon abandon abandon";
         assert_eq!(parse(&w(eight)).unwrap_err().key, "recovery.chain_code");
-        let twelve: Vec<String> = V0.split(' ').take(12).map(String::from).collect();
-        assert_eq!(parse(&twelve).unwrap_err().key, "recovery.word_count");
+        let thirteen: Vec<String> = V0.split(' ').take(13).map(String::from).collect();
+        assert_eq!(parse(&thirteen).unwrap_err().key, "recovery.word_count");
         let mut typo: Vec<String> = V0.split(' ').map(String::from).collect();
         typo[3] = "abandn".into();
         let e = parse(&typo).unwrap_err();

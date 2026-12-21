@@ -89,7 +89,7 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   if (await page.locator("text=Print this page").count()) page.errors.push("Print button still there");
   await page.check("#saved"); await page.click("button:has-text('Continue')");
   await page.waitForSelector("#cw2");
-  await page.fill("#cw2", "jungle"); await page.fill("#cw7", "orchard"); await page.fill("#cw13", "umbrella");
+  await page.fill("#cw2", "jungle"); await page.fill("#cw7", "orchard"); await page.fill("#cw11", "saddle");
   await page.click("button:has-text('Check')");
   await page.waitForSelector("text=Your recovery code is ready");
   if (await page.locator(".words").count()) page.errors.push("words still on screen after commit");

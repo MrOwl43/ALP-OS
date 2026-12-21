@@ -1979,7 +1979,7 @@ pub fn has_recovery() -> bool {
 /// key slot made by `systemd-cryptenroll --recovery-key` (it generates the
 /// key; no own cryptography), unlocked with the key file. The old recovery
 /// slot is wiped after the new one is made. The key is returned once and
-/// never written anywhere. New archives use 15 words ([`bind_recovery`]).
+/// never written anywhere. New archives use 12 words ([`bind_recovery`]).
 pub fn recovery_create() -> Result<zeroize::Zeroizing<String>, String> {
     if !is_open() || !crate::index::is_open() {
         return Err("the archive is not open".into());
@@ -2728,7 +2728,7 @@ pub const PASSWORD_WRONG: &str = "This password does not open this archive. It n
 /// The 64-letter key typed for a new archive, words for an old one, or a
 /// new archive without a recovery code (also `recovery.wrong`).
 pub const RECOVERY_NEEDS_WORDS: &str =
-    "This archive opens with its 15 recovery words, not with a 64-letter key.";
+    "This archive opens with its recovery words, not with a 64-letter key.";
 pub const RECOVERY_NEEDS_KEY: &str = "This archive was made with an earlier test version: it opens with its 64-letter recovery key, not with words.";
 pub const RECOVERY_NONE: &str =
     "This archive has no recovery code yet, so it opens only with the stick it was made with.";

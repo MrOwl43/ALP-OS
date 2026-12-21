@@ -1834,7 +1834,7 @@
       // The words once, with the QR to photograph. No printing (the kiosk cannot print, security review 1.5).
       function showWords() {
         card.classList.add("frame-rec");
-        const shown = code.words ? h("ol", { class: "words selectable", dir: "ltr" }, code.words.map((w) => h("li", {}, w)))   // 15 words (ADR 0013)
+        const shown = code.words ? h("ol", { class: "words selectable", dir: "ltr" }, code.words.map((w) => h("li", {}, w)))   // 12 words (ADR 0013; 15 before 0.3)
           : h("div", { class: "rkeys selectable", dir: "ltr" }, String(code.recovery_key).split("-").map((g) => h("span", { class: "rk" }, g)));
         const ok = h("input", { type: "checkbox", id: "saved" });
         const go = h("button", { class: "primary", disabled: true, onclick: () => (Array.isArray(code.confirm) && code.confirm.length && has("recovery_commit") ? confirmWords() : finish()) }, t("common.continue"));
@@ -1859,10 +1859,7 @@
           h("h2", {}, t("recovery.confirm.title")), h("p", { class: "fine" }, t("recovery.confirm.sub")),
           h("div", { class: "wordin three" }, pos.map((n, i) => h("div", { class: "field c-rec" }, h("label", { for: "cw" + n, class: "codelabel c-rec" }, t("recovery.confirm.n", { n })), ins[i]))), res,
           h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, t("recovery.confirm.go")),
-            h("button", { class: "link", type: "button", "data-back": "", onclick: showWords }, t("common.back")),
-            h("button", { class: "link later", type: "button", onclick: async () => {   // the check is optional (UX strategy 0.2.89)
-              res.replaceChildren(waitLine(t("recovery.confirming"), "wait.generic.slow", 30));
-              try { await alp.recoverySkipCheck(); committed = true; await refresh(); finish(); } catch (e) { confirmWords(e); } } }, t("recovery.confirm.skip"))));
+            h("button", { class: "link", type: "button", "data-back": "", onclick: showWords }, t("common.back"))));   // the check is mandatory (0.3): no skip
         body.replaceChildren(f); ins[0].focus();
       }
       function finish() {
