@@ -305,6 +305,9 @@ fn recovery_positions() -> Result<[usize; 3], Fail> {
 
 /// Key of the reset confirmation in [`format::Confirms`] (not a disk id).
 const RESET_CONFIRM_ID: &str = "reset:everything";
+/// What a Start over token that keeps the archive is bound to: never the
+/// same as an erase (owner decision 2026-12-21).
+const RESET_KEEP_BINDING: &str = "reset:keep-archive";
 
 pub struct Live {
     /// The hardware check, made in the background at start
@@ -361,8 +364,9 @@ pub struct Live {
     /// Deletes the archive and the index (`reset_everything`; replaced in
     /// unit tests).
     /// The reset's work: the plan confirmed (review S4, `None` without a
-    /// pool) and the job's progress.
-    wipe: fn(Option<&str>, job::Progress) -> Result<String, Fail>,
+    /// pool or when keeping), whether the archive is erased too (owner
+    /// decision 2026-12-21; `false`: kept) and the job's progress.
+    wipe: fn(Option<&str>, bool, job::Progress) -> Result<String, Fail>,
     /// Formats an external disk (`format_disk`, T49; replaced in unit
     /// tests). Returns the method used.
     format: FormatFn,
@@ -552,7 +556,11 @@ fn status_for(key: &str) -> u16 {
         "index.missing" => 404,
         "index.failed" => 500,
         "internal" | "immich.failed" | "reset.failed" => 500,
-        "reset.installed" | "reset.pool" | "reset.disks" | "reset.running" => 409,
+        "reset.installed"
+        | "reset.pool"
+        | "reset.disks"
+        | "reset.running"
+        | "reset.keep_unopenable" => 409,
         _ => 400,
     }
 }
@@ -4467,26 +4475,24 @@ impl Live {
     /// everything. Needs the password again; answers a single-use token
     /// that `POST reset` takes within the confirm limit. Wipes nothing.
     fn reset_confirm(&self, req: &Request) -> Result<Response, Fail> {
-        reset_allowed(
-            self.on_stick(),
-            pool::record().is_some(),
-            erase_disks_ok(req),
-        )?;
+        reset_allowed(self.on_stick())?;
+        let erase = erase_archive_ok(req);
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        if !erase {
+            keep_refusal(pool::opens_after_keep(), archive::opens_after_keep())?;
+        }
         // Review S4: the disks erased are those connected now, named in
         // the answer for the last warning; the token holds that plan.
-        let plan = reset_plan()?;
+        let plan = if erase { reset_plan()? } else { None };
         let (erases, missing) = plan.as_deref().map(pool::plan_names).unwrap_or_default();
-        let binding = plan
-            .as_deref()
-            .map_or_else(|| RESET_CONFIRM_ID.to_string(), pool::plan_binding);
+        let binding = reset_binding(erase, plan.as_deref());
         let token = lock(&self.confirms)
             .issue(RESET_CONFIRM_ID, binding)
             .ok_or_else(|| Fail::new("internal", "The confirmation could not be prepared."))?;
         Ok(Response::json(
             200,
-            &json!({"confirm": token, "erases": erases, "missing": missing}),
+            &json!({"confirm": token, "erase_archive": erase, "erases": erases, "missing": missing}),
         ))
     }
 
@@ -4501,17 +4507,21 @@ impl Live {
     /// The console is signed out at once; `lock.state` is `setup` when the
     /// job is `done`, and the job's message says what happened on the disk.
     fn reset(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
-        reset_allowed(
-            self.on_stick(),
-            pool::record().is_some(),
-            erase_disks_ok(req),
-        )?;
+        reset_allowed(self.on_stick())?;
+        // Owner decision 2026-12-21: the archive is erased only when the
+        // person chose that; any other request (an older client too) keeps it.
+        let erase = erase_archive_ok(req);
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        if !erase {
+            keep_refusal(pool::opens_after_keep(), archive::opens_after_keep())?;
+        }
         // Review S4: the plan as connected now must be the one the last
         // warning named (the token is bound to it); the job checks it once
         // more after closing the pool.
-        let bound = reset_plan()?.as_deref().map(pool::plan_binding);
+        let plan = if erase { reset_plan()? } else { None };
+        let want = reset_binding(erase, plan.as_deref());
+        let bound = plan.as_deref().map(pool::plan_binding);
         if self.require_reset_confirm {
             // The password was checked in this same request; the format also
             // needs the single-use "last chance" token (review S1).
@@ -4519,8 +4529,7 @@ impl Live {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
-            let want = bound.as_deref().unwrap_or(RESET_CONFIRM_ID);
-            if !lock(&self.confirms).take(RESET_CONFIRM_ID, want, &given) {
+            if !lock(&self.confirms).take(RESET_CONFIRM_ID, &want, &given) {
                 return Err(Fail::new(
                     "reset.confirm",
                     "Please confirm the last warning again, then try once more.",
@@ -4546,7 +4555,7 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
-                what = (me.wipe)(bound.as_deref(), say)
+                what = (me.wipe)(bound.as_deref(), erase, say)
                     .map_err(|f| job::End::failed(archive::CODE_RESET, "erasing", f.message))?;
                 Ok(())
             });
@@ -5368,7 +5377,7 @@ fn reset_plan() -> Result<Option<Vec<pool::MemberAt>>, Fail> {
     })
 }
 
-fn reset_everything(bound: Option<&str>, say: job::Progress) -> Result<String, Fail> {
+fn reset_everything(bound: Option<&str>, erase: bool, say: job::Progress) -> Result<String, Fail> {
     let failed = |e: String| {
         Fail::new(
             "reset.failed",
@@ -5384,19 +5393,28 @@ fn reset_everything(bound: Option<&str>, say: job::Progress) -> Result<String, F
     systemctl(&["stop", "alp-live-archive.service"]);
     // A pool (disks erased by ALP-OS, owner report 0.2.93): each disk
     // becomes an empty exFAT disk; its record goes only then. The screen
-    // named the disks and said their photos are deleted (`erase_disks`).
-    let disks = pool::start_over(bound, &mut *say).map_err(failed)?;
+    // named the disks and said their photos are deleted (`erase_archive`).
+    // Kept (owner decision 2026-12-21, the default): only forgotten, its
+    // disks are never written.
+    let disks = if erase {
+        pool::start_over(bound, &mut *say)
+    } else {
+        pool::forget(&mut *say)
+    }
+    .map_err(failed)?;
     let folder = archive::record().is_some();
-    let what = archive::reset().map_err(|e| match &disks {
+    let what = archive::reset(erase).map_err(|e| match &disks {
         // Review N3: never "nothing was deleted" after the disks were.
-        Some(d) => Fail::new(
+        Some(d) if erase => Fail::new(
             "reset.failed",
             format!(
                 "ALPArchive could not delete everything: {e}. Already done: {d}. Please try again."
             ),
         ),
-        None => failed(e),
+        _ => failed(e),
     })?;
+    // The pool was erased or forgotten before the stick (said if the
+    // stick then fails).
     let disks_erased = disks.is_some();
     let what = match disks {
         Some(d) if folder => format!("{d}; {what}"),
@@ -5476,41 +5494,63 @@ fn reset_running() -> Fail {
 }
 
 /// May "Delete everything" run? Pure. `on_stick`: ALP-OS runs from the
-/// USB stick (`None`: not known). `pool`: a photos pool on whole disks
-/// prepared by ALPArchive (`pool.toml`). `erase_disks`: the request says
-/// the person was told those disks are erased (`"erase_disks": true`).
+/// USB stick (`None`: not known).
 ///
-/// - An installed computer (or one not known to run from the stick): its
-///   pool and record would stay, still open with the recovery words, and
-///   the next setup could not finish (no key, no installer seed). The
-///   owner's decision (0.2.89 report, option A): refused, reinstall instead.
-/// - A pool on the stick (a whole disk kept from the stick, or a two-disk
-///   copy): owner report 0.2.93, Start over erases those disks back to
-///   plain exFAT disks ([`pool::start_over`]). Only when the request says
-///   the person saw that warning; a client that did not show it (an older
-///   screen or web console) is refused, and nothing is deleted.
-fn reset_allowed(on_stick: Option<bool>, pool: bool, erase_disks: bool) -> Result<(), Fail> {
+/// An installed computer (or one not known to run from the stick): its
+/// pool and record would stay, still open with the recovery words, and the
+/// next setup could not finish (no key, no installer seed). The owner's
+/// decision (0.2.89 report, option A): refused, reinstall instead.
+///
+/// A pool on the stick needs no flag any more (owner decision 2026-12-21):
+/// without `erase_archive` it is kept ([`keep_refusal`]), with it erased.
+fn reset_allowed(on_stick: Option<bool>) -> Result<(), Fail> {
     if on_stick != Some(true) {
         return Err(Fail::new(
             "reset.installed",
             "Start over is not available on an installed ALPArchive, so nothing was deleted. To start over, reinstall from the USB stick.",
         ));
     }
-    if pool && !erase_disks {
-        return Err(Fail::new(
-            "reset.pool",
-            "Start over erases the photo disks ALPArchive prepared, and every photo on them. Start it again from Settings on the ALPArchive screen, which names those disks first. Nothing was deleted.",
-        ));
-    }
     Ok(())
 }
 
-/// `"erase_disks": true` in a reset request (absent or anything else: no).
-fn erase_disks_ok(req: &Request) -> bool {
-    body(req)
-        .ok()
-        .and_then(|b| b.get("erase_disks").and_then(Value::as_bool))
-        == Some(true)
+/// The person chose to erase the archive too: `"erase_archive": true`, or
+/// the older name `"erase_disks": true` (a client that named the pool's
+/// disks as erased). Absent or anything else: the archive is kept.
+fn erase_archive_ok(req: &Request) -> bool {
+    body(req).ok().is_some_and(|b| {
+        ["erase_archive", "erase_disks"]
+            .iter()
+            .any(|k| b.get(*k).and_then(Value::as_bool) == Some(true))
+    })
+}
+
+/// What a reset token is bound to (pure): an erase to the disk plan the
+/// last warning named (review S4; the plain id without a pool), a keep to
+/// its own value, so neither token can run the other.
+fn reset_binding(erase: bool, plan: Option<&[pool::MemberAt]>) -> String {
+    match (erase, plan) {
+        (false, _) => RESET_KEEP_BINDING.to_string(),
+        (true, Some(p)) => pool::plan_binding(p),
+        (true, None) => RESET_CONFIRM_ID.to_string(),
+    }
+}
+
+/// May Start over keep the archive (pure)? The stick's index goes, and with
+/// it the key this stick held for the archive, so a kept encrypted archive
+/// then opens only with what it carries itself: its recovery words (the
+/// pool, the folder) or its password file (the folder). Refused, nothing
+/// deleted, when ALP-OS can tell it could never be opened again (`Some(false)`
+/// for the pool or the folder): a kept archive nobody can open is a deleted
+/// one that still looks kept. `None`: nothing to look at (no such archive,
+/// or its disks not here; a disk that is not here is not written either way).
+fn keep_refusal(pool: Option<bool>, folder: Option<bool>) -> Result<(), Fail> {
+    if pool == Some(false) || folder == Some(false) {
+        return Err(Fail::new(
+            "reset.keep_unopenable",
+            "Your archive is encrypted and has no recovery words yet, so after Start over nobody could open it again. Make your recovery words first (Settings), or choose to erase the archive too. Nothing was deleted.",
+        ));
+    }
+    Ok(())
 }
 
 /// Restart the computer by itself after `POST reset`? Only when everything
@@ -6275,7 +6315,7 @@ mod tests {
                     Err(Fail::new("password.wrong", "That is not the password."))
                 }
             },
-            wipe: |_, _| panic!("wipe must not run in this test"),
+            wipe: |_, _, _| panic!("wipe must not run in this test"),
             format: |_, _| panic!("format must not run in this test"),
             serious: || false,
             prefs: Mutex::new(prefs::Prefs::default()),
@@ -7806,7 +7846,7 @@ mod tests {
             (403, Some("password.wrong"))
         );
         let l = Arc::new(Live {
-            wipe: |_, say| {
+            wipe: |_, _, say| {
                 say(&job::Update::step("erasing", "Erasing the stick… 50%", 55));
                 WIPED.fetch_add(1, Ordering::SeqCst);
                 Ok("the archive file was deleted".into())
@@ -7940,14 +7980,9 @@ mod tests {
     fn start_over_runs_only_from_the_stick() {
         // Owner's decision (0.2.89, option A): an installed computer, or one
         // not known to run from the stick, reinstalls instead.
-        assert!(reset_allowed(Some(true), false, false).is_ok());
-        for (on_stick, pool, erase) in [
-            (Some(false), true, true),
-            (Some(false), false, false),
-            (None, false, false),
-            (None, true, true),
-        ] {
-            let f = reset_allowed(on_stick, pool, erase).unwrap_err();
+        assert!(reset_allowed(Some(true)).is_ok());
+        for on_stick in [Some(false), None] {
+            let f = reset_allowed(on_stick).unwrap_err();
             assert_eq!((f.key, status_for(f.key)), ("reset.installed", 409));
             assert!(
                 f.message.contains("reinstall from the USB stick"),
@@ -7955,14 +7990,72 @@ mod tests {
                 f.message
             );
         }
-        // A pool on the stick (owner report 0.2.93): its disks are erased,
-        // but only when the request says the person was told so.
-        let f = reset_allowed(Some(true), true, false).unwrap_err();
-        assert_eq!((f.key, status_for(f.key)), ("reset.pool", 409));
-        assert!(f.message.contains("Nothing was deleted"));
-        assert!(reset_allowed(Some(true), true, true).is_ok());
-        // The flag means nothing without a pool.
-        assert!(reset_allowed(Some(true), false, true).is_ok());
+    }
+
+    #[test]
+    fn start_over_keeps_the_archive_unless_asked() {
+        // Owner decision 2026-12-21: erase only with the person's "yes";
+        // an older client without the field keeps the archive.
+        let req = |b: &str| Request {
+            method: "POST".into(),
+            path: format!("{PREFIX}reset"),
+            body: b.as_bytes().to_vec(),
+            ..Request::default()
+        };
+        for b in [
+            r#"{"password":"x"}"#,
+            r#"{"password":"x","erase_archive":false}"#,
+            r#"{"password":"x","erase_archive":"yes"}"#,
+            r#"{"password":"x","erase_disks":false}"#,
+            "not json",
+        ] {
+            assert!(!erase_archive_ok(&req(b)), "{b}");
+        }
+        for b in [
+            r#"{"password":"x","erase_archive":true}"#,
+            r#"{"password":"x","erase_disks":true}"#,
+        ] {
+            assert!(erase_archive_ok(&req(b)), "{b}");
+        }
+    }
+
+    #[test]
+    fn a_kept_archive_must_open_again_without_this_stick() {
+        // Nothing to look at, or every kept archive opens: allowed.
+        for (p, f) in [
+            (None, None),
+            (Some(true), None),
+            (None, Some(true)),
+            (Some(true), Some(true)),
+        ] {
+            assert!(keep_refusal(p, f).is_ok(), "{p:?} {f:?}");
+        }
+        // An encrypted pool or folder without its own way back in: refused.
+        for (p, f) in [
+            (Some(false), None),
+            (None, Some(false)),
+            (Some(false), Some(true)),
+        ] {
+            let e = keep_refusal(p, f).unwrap_err();
+            assert_eq!((e.key, status_for(e.key)), ("reset.keep_unopenable", 409));
+            assert!(e.message.contains("Nothing was deleted"), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn a_keep_token_never_erases_and_an_erase_token_names_its_disks() {
+        let plan = vec![pool::MemberAt::Erase {
+            name: "WDC (500 GB)".into(),
+            disk: "sdb".into(),
+            disk_id: "wwn-1-7".into(),
+            shown: vec!["AA".into()],
+        }];
+        let keep = reset_binding(false, None);
+        assert_eq!(keep, reset_binding(false, Some(&plan)));
+        assert_ne!(keep, reset_binding(true, None));
+        assert_ne!(keep, reset_binding(true, Some(&plan)));
+        assert_eq!(reset_binding(true, Some(&plan)), pool::plan_binding(&plan));
+        assert_eq!(reset_binding(true, None), RESET_CONFIRM_ID);
     }
 
     #[test]
@@ -8007,7 +8100,7 @@ mod tests {
         let inner = Arc::try_unwrap(live("reset-confirm")).ok().unwrap();
         let l = Arc::new(Live {
             require_reset_confirm: true,
-            wipe: |_, _| Ok("deleted".into()),
+            wipe: |_, _, _| Ok("deleted".into()),
             ..inner
         });
         from_stick(&l);
@@ -8056,6 +8149,105 @@ mod tests {
             (s, e["error"]["key"].as_str()),
             (400, Some("reset.confirm"))
         );
+    }
+
+    #[test]
+    fn the_reset_job_erases_only_what_the_last_warning_said() {
+        // Owner decision 2026-12-21: keep (the default) and erase each have
+        // their own token; the job is told which one was confirmed.
+        static ERASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(9);
+        let inner = Arc::try_unwrap(live("reset-keep")).ok().unwrap();
+        let l = Arc::new(Live {
+            require_reset_confirm: true,
+            wipe: |bound, erase, _| {
+                assert!(bound.is_none(), "no pool here");
+                ERASE.store(u8::from(erase), Ordering::SeqCst);
+                Ok("done".into())
+            },
+            ..inner
+        });
+        from_stick(&l);
+        let wait = |l: &Arc<Live>| {
+            let t = Instant::now();
+            while lock(&l.archive_job)
+                .as_ref()
+                .is_some_and(|j| j.state == "running")
+                && t.elapsed() < Duration::from_secs(10)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let token = |l: &Arc<Live>, body: &str| {
+            let (s, r) = call(l, "POST", "reset/confirm", body);
+            assert_eq!(s, 200, "{r}");
+            r["confirm"].as_str().unwrap().to_string()
+        };
+        // A keep token (no field: an older client) cannot erase.
+        let keep = token(&l, r#"{"password": "right password"}"#);
+        let (s, e) = call(
+            &l,
+            "POST",
+            "reset",
+            &format!(
+                r#"{{"password": "right password", "confirm": "{keep}", "erase_archive": true}}"#
+            ),
+        );
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (400, Some("reset.confirm"))
+        );
+        assert_eq!(ERASE.load(Ordering::SeqCst), 9, "nothing ran");
+        // An erase token cannot keep (the person saw the erase warning).
+        let erase = token(
+            &l,
+            r#"{"password": "right password", "erase_archive": true}"#,
+        );
+        let (s, e) = call(
+            &l,
+            "POST",
+            "reset",
+            &format!(r#"{{"password": "right password", "confirm": "{erase}"}}"#),
+        );
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (400, Some("reset.confirm"))
+        );
+        assert_eq!(ERASE.load(Ordering::SeqCst), 9, "nothing ran");
+        // Keep: confirmed and run as a keep.
+        let keep = token(
+            &l,
+            r#"{"password": "right password", "erase_archive": false}"#,
+        );
+        let (s, _) = call(
+            &l,
+            "POST",
+            "reset",
+            &format!(r#"{{"password": "right password", "confirm": "{keep}"}}"#),
+        );
+        assert_eq!(s, 202);
+        wait(&l);
+        assert_eq!(ERASE.load(Ordering::SeqCst), 0, "kept");
+        // Erase: confirmed and run as an erase.
+        let (s, r) = call(
+            &l,
+            "POST",
+            "reset/confirm",
+            r#"{"password": "right password", "erase_archive": true}"#,
+        );
+        assert_eq!((s, &r["erase_archive"]), (200, &json!(true)));
+        let erase = r["confirm"].as_str().unwrap().to_string();
+        *lock(&l.archive_job) = None;
+        let (s, _) = call(
+            &l,
+            "POST",
+            "reset",
+            &format!(
+                r#"{{"password": "right password", "confirm": "{erase}", "erase_archive": true}}"#
+            ),
+        );
+        assert_eq!(s, 202);
+        wait(&l);
+        assert_eq!(ERASE.load(Ordering::SeqCst), 1, "erased");
     }
 
     #[test]
