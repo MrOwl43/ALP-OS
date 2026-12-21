@@ -178,6 +178,57 @@ pub enum Group {
     Disks,
 }
 
+/// The [`Facts`] of a disk from the disk scan ([`super::blockdev`]), or
+/// `None` for a disk setup cannot use for any reason these rules decide
+/// (in use, no medium, write-protected, too small, part of another
+/// system's disk group, ALP-OS itself, a start-up disc of another system,
+/// a USB disk while the start stick is unknown): those keep their greyed
+/// reason from the scan. `chosen_for_system` is filled in by the caller.
+///
+/// `Found::Empty` comes only from the scan's own "nothing on it"
+/// (`Contents::Empty`: no partition table entries and no file system).
+pub fn facts(a: &super::blockdev::Assessed) -> Option<Facts> {
+    use super::blockdev::{Contents, Reason, System, Verdict, find_system, reopenable};
+    let d = &a.disk;
+    let place = if d.is_internal() {
+        Place::Internal
+    } else {
+        Place::External
+    };
+    let desktop = |s: Option<System>| match s {
+        Some(System::Windows) => Some(DesktopOs::Windows),
+        Some(System::MacOs) => Some(DesktopOs::MacOs),
+        _ => None,
+    };
+    let found = match &a.verdict {
+        Verdict::NotUsable(Reason::BootStick) => {
+            return Some(Facts {
+                place: Place::StartStick,
+                found: Found::Files,
+                chosen_for_system: false,
+            });
+        }
+        Verdict::NotUsable(Reason::HoldsSystem(s)) => Found::Os(desktop(Some(*s))?),
+        Verdict::NotUsable(Reason::AlpArchive) => Found::OldArchive,
+        Verdict::NotUsable(Reason::Encrypted) if reopenable(d) => Found::OldArchive,
+        Verdict::NotUsable(Reason::Encrypted) => Found::Encrypted,
+        Verdict::NotUsable(_) => return None,
+        Verdict::Usable {
+            contents: Contents::Empty,
+            ..
+        } => Found::Empty,
+        Verdict::Usable { .. } => match desktop(find_system(d)) {
+            Some(os) => Found::Os(os),
+            None => Found::Files,
+        },
+    };
+    Some(Facts {
+        place,
+        found,
+        chosen_for_system: false,
+    })
+}
+
 const WIZARD: [Confirm; 3] = [Confirm::Popup, Confirm::Stop, Confirm::LastChance];
 
 fn wizard(live_internal: bool) -> Vec<Confirm> {

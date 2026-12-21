@@ -7,6 +7,7 @@
 
 use alp_hw::RaidProfile;
 use alp_hw::inspect::blockdev::{Assessed, Contents, Role, Transport, Verdict, size_text};
+use alp_hw::inspect::disk_rules;
 use serde_json::{Value, json};
 
 use crate::plan::InstallPlan;
@@ -47,6 +48,89 @@ pub fn profile(p: RaidProfile) -> &'static str {
     }
 }
 
+fn os_name(os: disk_rules::DesktopOs) -> &'static str {
+    match os {
+        disk_rules::DesktopOs::Windows => "windows",
+        disk_rules::DesktopOs::MacOs => "macos",
+    }
+}
+
+fn confirm_list(c: &[disk_rules::Confirm]) -> Value {
+    use disk_rules::Confirm::*;
+    json!(
+        c.iter()
+            .map(|c| match c {
+                LiveStartsOnlyFromStick => "live_stick_only",
+                Popup => "popup",
+                Stop => "stop",
+                LastChance => "last_chance",
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+/// One offer of the 0.3 disk rules ([`disk_rules::offer`]) as JSON, for
+/// the screen's disk cards: `show` is `hidden`, `locked` (with `why`) or
+/// `pick` (with `actions`, `caution`, `group`).
+fn offer_json(o: &disk_rules::Offer) -> Value {
+    use disk_rules::{Action, Group, Locked, Loss, Offer};
+    match o {
+        Offer::Hidden => json!({"show": "hidden"}),
+        Offer::Locked(l) => json!({"show": "locked", "why": match l {
+            Locked::StartStick => "start_stick".to_string(),
+            Locked::ChosenForSystem => "chosen_for_system".into(),
+            Locked::HoldsOs(os) => format!("holds_{}", os_name(*os)),
+            Locked::NeedsFullInstall => "needs_full_install".into(),
+            Locked::ChooseRestore => "choose_restore".into(),
+        }}),
+        Offer::Pick {
+            actions,
+            caution,
+            group,
+        } => json!({
+            "show": "pick",
+            "group": match group {
+                Group::OldArchives => "old_archives",
+                Group::Disks => "disks",
+            },
+            "caution": caution.map(os_name),
+            "actions": actions.iter().map(|a| match a {
+                Action::Use => json!({"do": "use"}),
+                Action::Folder => json!({"do": "folder"}),
+                Action::Restore => json!({"do": "restore"}),
+                Action::DestroyArchive { confirm } => {
+                    json!({"do": "destroy", "confirm": confirm_list(confirm)})
+                }
+                Action::Delete { loss, confirm } => json!({
+                    "do": "delete",
+                    "loss": match loss {
+                        Loss::Os(os) => os_name(*os),
+                        Loss::Files => "files",
+                        Loss::OldArchive => "old_archive",
+                        Loss::Unknown => "unknown",
+                    },
+                    "confirm": confirm_list(confirm),
+                }),
+            }).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+/// What every setup page may offer for this disk (0.3 disk rules), or
+/// `None` when the scan's greyed reason stands. The system disk of a full
+/// install is not chosen yet here; the screen asks again with it set.
+fn offers(a: &Assessed) -> Option<Value> {
+    use disk_rules::{Mode, Step, offer};
+    let f = disk_rules::facts(a)?;
+    Some(json!({
+        "full_system": offer_json(&offer(Mode::Full, Step::SystemDisk, f)),
+        "full_archive": offer_json(&offer(Mode::Full, Step::ArchiveDisk, f)),
+        "live_archive": offer_json(&offer(Mode::LiveArchive, Step::ArchiveDisk, f)),
+        "portable": offer_json(&offer(Mode::LivePortable, Step::ArchiveDisk, f)),
+        "restore": offer_json(&offer(Mode::Restore, Step::ArchiveDisk, f)),
+    }))
+}
+
 /// Every connected disk, usable or not. A disk that cannot be used carries
 /// the reason's translation key and English text; the screen greys it out.
 pub fn disks(list: &[Assessed]) -> Value {
@@ -66,6 +150,10 @@ pub fn disks(list: &[Assessed]) -> Value {
                 "long_term": d.long_term(),
                 "removable": d.removable,
             });
+            // The 0.3 rules (not used by the 0.2.9x screens yet).
+            if let Some(o) = offers(a) {
+                v["offers"] = o;
+            }
             match &a.verdict {
                 Verdict::Usable { roles, contents: c } => {
                     v["usable"] = json!(true);
@@ -184,6 +272,59 @@ mod tests {
             .iter()
             .find(|d| d["name"] == name)
             .unwrap()
+    }
+
+    /// The 0.3 offers on the home fixture: Windows laptop disk (nvme0n1),
+    /// empty internal (sda), internal with files (sdb), start stick (sdc),
+    /// empty USB (sdd) and empty internal (sde).
+    #[test]
+    fn offers_follow_the_0_3_disk_rules() {
+        let v = disks(&home());
+        let o = |name: &str, page: &str| by_name(&v, name)["offers"][page].clone();
+        let acts = |x: &Value| -> Vec<String> {
+            x["actions"]
+                .as_array()
+                .map(|a| a.iter().map(|a| a["do"].as_str().unwrap().into()).collect())
+                .unwrap_or_default()
+        };
+        // Windows on the laptop's own disk: deleted only for ALP-OS itself,
+        // with the full wizard and the red bubble.
+        let w = o("nvme0n1", "full_system");
+        assert_eq!(acts(&w), ["delete"]);
+        assert_eq!(w["caution"], "windows");
+        assert_eq!(w["actions"][0]["loss"], "windows");
+        assert_eq!(
+            w["actions"][0]["confirm"],
+            json!(["popup", "stop", "last_chance"])
+        );
+        assert_eq!(o("nvme0n1", "full_archive")["why"], "holds_windows");
+        // Live: the extra "starts only from the stick" screen first.
+        assert_eq!(
+            o("nvme0n1", "live_archive")["actions"][0]["confirm"][0],
+            "live_stick_only"
+        );
+        // Portable: a folder next to Windows, never a delete.
+        assert_eq!(acts(&o("nvme0n1", "portable")), ["folder"]);
+        // Empty disks are used as they are.
+        for d in ["sda", "sdd", "sde"] {
+            assert_eq!(acts(&o(d, "full_archive")), ["use"], "{d}");
+        }
+        assert_eq!(acts(&o("sdd", "full_system")), ["use"]);
+        // Files: delete with the wizard, or a folder in Portable.
+        assert_eq!(acts(&o("sdb", "full_archive")), ["delete"]);
+        assert_eq!(acts(&o("sdb", "portable")), ["folder"]);
+        // The stick is never offered.
+        for page in [
+            "full_system",
+            "full_archive",
+            "live_archive",
+            "portable",
+            "restore",
+        ] {
+            assert_eq!(o("sdc", page)["why"], "start_stick", "{page}");
+        }
+        // Restore lists only old archives.
+        assert_eq!(o("sda", "restore")["show"], "hidden");
     }
 
     #[test]
