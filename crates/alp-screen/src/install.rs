@@ -18,6 +18,12 @@
 //! - An old ALP-OS archive disk (plan `0.2.8-reopen-archive.md`) can be
 //!   ticked there to open it again with the recovery words. It is never
 //!   erased; it cannot be mixed with new archive disks.
+//! - 0.3 (demo 0.27/0.28): when alpd sends the disk rules (`offers`), the
+//!   disk and photos questions show one card per disk
+//!   ([`crate::disk_page`]) instead of the 0.2.9x lists; a red button runs
+//!   the delete wizard (popup, STOP!, LAST CHANCE!) before anything is
+//!   picked. A full install with another empty disk inside then asks
+//!   "Add a second hard disk?" (second copy by default, or all the space).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,6 +31,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use alp_screen::api::{ApiError, Client};
+use alp_screen::disk_cards::{self, Page};
 use alp_screen::i18n::Texts;
 use alp_screen::model::install::{self, Disk, Job, Plan};
 use alp_screen::model::place::Erasable;
@@ -53,6 +60,12 @@ struct Choice {
     /// First start of the installed system (ADR 0032): only the photos
     /// disks; none ticked keeps them on the disk ALPArchive runs from.
     first_start: bool,
+    /// The disk whose Windows or macOS the person confirmed deleting in
+    /// the delete wizard (0.3; alp-installer refuses any other disk).
+    delete_os: Option<String>,
+    /// Two archive disks as one big space instead of a second copy
+    /// (owner 2026-12-21: the second copy is the default).
+    all_space: bool,
 }
 
 impl Choice {
@@ -68,6 +81,12 @@ impl Choice {
         if !self.reopen.is_empty() {
             v["reopen"] = json!(self.reopen);
         }
+        if let Some(d) = &self.delete_os {
+            v["delete_os"] = json!(d);
+        }
+        if self.all_space && self.data.len() == 2 {
+            v["space"] = json!("all");
+        }
         v
     }
 }
@@ -81,6 +100,9 @@ enum View {
     System,
     /// "Where should your photos be kept?"
     Photos,
+    /// "Add a second hard disk?" (demo 0.28): after an archive card, in a
+    /// full install with another empty disk inside.
+    Second,
 }
 
 /// Why the disk list is open.
@@ -158,6 +180,19 @@ pub struct InstallUi {
     /// The plan shown says a disk to erase holds files.
     holds_files: std::cell::Cell<bool>,
     progress_title: gtk4::Label,
+    /// The 0.3 cards (alpd sent the disk rules), drawn in `cards_group`.
+    cards: Rc<crate::disk_page::DiskPage>,
+    cards_group: adw::PreferencesGroup,
+    cards_on: std::cell::Cell<bool>,
+    /// The system disk picked with "Delete Windows and install ALP-OS"
+    /// (kept for the photos question after the password).
+    system_delete: RefCell<Option<String>>,
+    /// "Add a second hard disk?": the disks, and the two ways to use them.
+    second_group: adw::PreferencesGroup,
+    second_rows: RefCell<Vec<(String, adw::ActionRow, gtk4::CheckButton)>>,
+    space_group: adw::PreferencesGroup,
+    mirror: gtk4::CheckButton,
+    all_space: gtk4::CheckButton,
     mode: std::cell::Cell<Mode>,
     view: std::cell::Cell<View>,
     title: gtk4::Label,
@@ -449,7 +484,65 @@ impl InstallUi {
         on_system.root.append(&on_system_help.button);
         let note_group = adw::PreferencesGroup::new();
         note_group.add(&on_system.root);
+        // 0.3 cards: the DiskPage reports to the InstallUi made below.
+        let target: Rc<RefCell<std::rc::Weak<InstallUi>>> =
+            Rc::new(RefCell::new(std::rc::Weak::new()));
+        let cards = crate::disk_page::DiskPage::embedded(texts.clone(), {
+            let target = target.clone();
+            Rc::new(move |disk: &str, action: &Value| {
+                if let Some(u) = target.borrow().upgrade() {
+                    u.card_picked(disk, action);
+                }
+            })
+        });
+        let cards_group = adw::PreferencesGroup::builder().visible(false).build();
+        cards_group.add(&cards.root);
+        // "Add a second hard disk?" (demo 0.28).
+        let second_group = adw::PreferencesGroup::builder().visible(false).build();
+        let space_group = adw::PreferencesGroup::builder().visible(false).build();
+        let mirror = gtk4::CheckButton::new();
+        let all_space = gtk4::CheckButton::new();
+        all_space.set_group(Some(&mirror));
+        mirror.set_active(true);
+        let mirror_row = adw::ActionRow::builder()
+            .title(text(t, "install.two.mirror", "Keep a second copy (safer)"))
+            .subtitle(text(
+                t,
+                "install.two.mirror.d",
+                "Both disks hold the same photos and files.",
+            ))
+            .subtitle_lines(0)
+            .build();
+        mirror_row.add_prefix(&mirror);
+        mirror_row.set_activatable_widget(Some(&mirror));
+        let space_help = style::Help::new(
+            "",
+            &text(
+                t,
+                "install.two.all.help",
+                "If one disk breaks, the files on it are lost.",
+            ),
+        );
+        let all_row = adw::ActionRow::builder()
+            .title(text(t, "install.two.all", "Use all the space"))
+            .subtitle(text(
+                t,
+                "install.two.all.d",
+                "You get the space of both disks.",
+            ))
+            .subtitle_lines(0)
+            .build();
+        all_row.add_prefix(&all_space);
+        all_row.add_suffix(&space_help.button);
+        all_row.set_activatable_widget(Some(&all_space));
+        for r in [&mirror_row, &all_row] {
+            r.add_css_class("big-choice");
+            space_group.add(r);
+        }
         choose.add(&place_group);
+        choose.add(&cards_group);
+        choose.add(&second_group);
+        choose.add(&space_group);
         choose.add(&system_group);
         choose.add(&reopen_group);
         choose.add(&data_group);
@@ -589,7 +682,10 @@ impl InstallUi {
             ],
             crate::style::SETUP_W,
         ));
-        stack.add_named(&choose_box, Some("install"));
+        // The delete wizard covers the whole page, not only the cards.
+        let choose_host = gtk4::Overlay::builder().child(&choose_box).build();
+        cards.set_host(&choose_host);
+        stack.add_named(&choose_host, Some("install"));
         stack.add_named(&confirm_box, Some("install-confirm"));
         stack.add_named(&progress, Some("install-progress"));
 
@@ -607,6 +703,15 @@ impl InstallUi {
             pre: std::cell::Cell::new(false),
             holds_files: std::cell::Cell::new(false),
             progress_title,
+            cards,
+            cards_group,
+            cards_on: std::cell::Cell::new(false),
+            system_delete: RefCell::new(None),
+            second_group,
+            second_rows: RefCell::new(Vec::new()),
+            space_group,
+            mirror: mirror.clone(),
+            all_space: all_space.clone(),
             mode: std::cell::Cell::new(Mode::Settings),
             view: std::cell::Cell::new(View::Place),
             title,
@@ -650,10 +755,16 @@ impl InstallUi {
             done: done.clone(),
         });
 
+        *target.borrow_mut() = Rc::downgrade(&ui);
         {
             let u = ui.clone();
             cancel.connect_clicked(move |_| {
                 match (u.view.get(), u.mode.get()) {
+                    // Back from "Add a second hard disk?" to the cards.
+                    (View::Second, _) => {
+                        u.show_view(View::Photos);
+                        return;
+                    }
                     (_, Mode::FirstStart | Mode::SetupPhotos) => {
                         // Before the password is sent: back to it.
                         if u.pre.get()
@@ -692,7 +803,17 @@ impl InstallUi {
         }
         {
             let u = ui.clone();
-            next.connect_clicked(move |b| {
+            next.connect_clicked(move |_| u.advance());
+        }
+        ui.wire_rest(&refresh, &place_install, &place_keep, &slide, &go, &done);
+        ui
+    }
+
+    /// Next: the next question, or the plan for the answers given.
+    fn advance(self: &Rc<Self>) {
+        let u = self;
+        {
+            {
                 match u.view.get() {
                     // Keeping the stick in the setup: nothing to plan or
                     // erase; the photos' disk is chosen after the password.
@@ -721,14 +842,208 @@ impl InstallUi {
                         }
                         return;
                     }
+                    View::Second => {
+                        let two = u
+                            .second_rows
+                            .borrow()
+                            .iter()
+                            .find_map(|(n, _, c)| c.is_active().then(|| n.clone()));
+                        let mut ch = u.choice.borrow_mut();
+                        ch.data.truncate(1);
+                        ch.all_space = false;
+                        if let Some(n) = two {
+                            ch.data.push(n);
+                            ch.all_space = u.all_space.is_active();
+                        }
+                    }
                     View::System | View::Photos => {}
                 }
-                b.set_sensitive(false);
+                u.next.set_sensitive(false);
                 u.choose_note.set_label("");
                 let body = u.choice.borrow().json();
                 u.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
-            });
+            }
         }
+    }
+
+    /// A card's button (after the delete wizard for a red one): the answer
+    /// to this question, then on at once (the demo has no Next here).
+    fn card_picked(self: &Rc<Self>, disk: &str, action: &Value) {
+        let Some(page) = self.card_page() else {
+            return;
+        };
+        let Some(p) = disk_cards::picked(page, disk, action) else {
+            return;
+        };
+        if let Some(sys) = p.system {
+            self.pick_system(Some(sys));
+            *self.system_delete.borrow_mut() = p.delete_os;
+            self.choice.borrow_mut().delete_os = self.system_delete.borrow().clone();
+            self.advance();
+            return;
+        }
+        {
+            let mut ch = self.choice.borrow_mut();
+            ch.data = p.data.into_iter().collect();
+            ch.reopen = p.reopen.into_iter().collect();
+            ch.all_space = false;
+            let kept = self.system_delete.borrow().clone();
+            ch.delete_os = p
+                .delete_os
+                .or(kept.filter(|k| ch.system.as_deref() == Some(k.as_str())));
+        }
+        let first = self.choice.borrow().data.first().cloned();
+        if page == Page::FullArchive
+            && let Some(first) = first
+        {
+            let sys = self.choice.borrow().system.clone();
+            if !disk_cards::second_disks(&self.disks.borrow(), &first, sys.as_deref()).is_empty() {
+                self.show_view(View::Second);
+                return;
+            }
+        }
+        self.advance();
+    }
+
+    /// Which cards this question shows (`None`: not a disk question).
+    fn card_page(&self) -> Option<Page> {
+        match self.view.get() {
+            View::System => Some(Page::FullSystem),
+            View::Photos if self.keep_running.get() => Some(Page::LiveArchive),
+            View::Photos => Some(Page::FullArchive),
+            View::Place | View::Second => None,
+        }
+    }
+
+    /// Draws the cards of this question, or "Add a second hard disk?".
+    fn sync_cards(self: &Rc<Self>, v: View) {
+        let page = self.card_page().filter(|_| self.cards_on.get());
+        self.cards_group.set_visible(page.is_some());
+        let system = self.choice.try_borrow().ok().and_then(|c| c.system.clone());
+        if let Some(page) = page {
+            let (_, title, lead) = crate::disk_page::DiskPage::heading(page);
+            self.title.set_label(title);
+            self.cards_group.set_description(Some(lead));
+            let c = disk_cards::cards_for(&self.disks.borrow(), page, system.as_deref());
+            self.cards.show_cards(c, page);
+        }
+        self.second_group.set_visible(v == View::Second);
+        if v != View::Second {
+            self.space_group.set_visible(false);
+            return;
+        }
+        let t = &self.texts;
+        let first = self
+            .choice
+            .try_borrow()
+            .ok()
+            .and_then(|c| c.data.first().cloned())
+            .unwrap_or_default();
+        let first_name = self
+            .disks
+            .borrow()
+            .iter()
+            .find(|d| d.name == first)
+            .map(|d| {
+                if d.model.is_empty() {
+                    d.name.clone()
+                } else {
+                    d.model.clone()
+                }
+            })
+            .unwrap_or_else(|| first.clone());
+        self.title
+            .set_label(&text(t, "install.two.title", "Add a second hard disk?"));
+        self.second_group.set_description(Some(
+            &text(
+                t,
+                "install.two.sub",
+                "Your ALP-Archive can use two hard disks. Your first disk is {name}.",
+            )
+            .replace("{name}", &first_name),
+        ));
+        for (_, r, _) in self.second_rows.borrow_mut().drain(..) {
+            self.second_group.remove(&r);
+        }
+        let list = disk_cards::second_disks(&self.disks.borrow(), &first, system.as_deref());
+        for c in list {
+            let row = adw::ActionRow::builder()
+                .title(&c.title)
+                .subtitle(format!("{} \u{b7} {}", c.kind, c.size))
+                .build();
+            let check = gtk4::CheckButton::new();
+            row.add_prefix(&disk_icon(c.kind == "USB"));
+            row.add_prefix(&check);
+            row.set_activatable_widget(Some(&check));
+            let (u, name) = (self.clone(), c.disk.clone());
+            check.connect_toggled(move |b| {
+                // One second disk at most; a second click takes it away.
+                if b.is_active() {
+                    for (n, _, other) in u.second_rows.borrow().iter() {
+                        if *n != name {
+                            other.set_active(false);
+                        }
+                    }
+                }
+                u.sync_second();
+            });
+            self.second_group.add(&row);
+            self.second_rows.borrow_mut().push((c.disk, row, check));
+        }
+        // The second copy is the default each time (owner 2026-12-21).
+        self.mirror.set_active(true);
+        self.sync_second();
+    }
+
+    /// The two ways show once a second disk is picked; the button says
+    /// what happens.
+    fn sync_second(&self) {
+        let picked = self
+            .second_rows
+            .borrow()
+            .iter()
+            .any(|(_, _, c)| c.is_active());
+        self.space_group.set_visible(picked);
+        style::set_button_text(
+            &self.next,
+            &if picked {
+                text(&self.texts, "common.continue", "Continue")
+            } else {
+                text(&self.texts, "install.two.one", "Use one hard disk")
+            },
+        );
+        self.next.set_sensitive(true);
+    }
+
+    /// A fresh answer for this question: the system disk of setup v3's
+    /// photos page, and the Windows/macOS delete confirmed for it.
+    fn fresh_choice(&self) -> Choice {
+        let system = self.photos_system();
+        let delete_os = self
+            .system_delete
+            .borrow()
+            .clone()
+            .filter(|d| system.as_deref() == Some(d.as_str()));
+        Choice {
+            first_start: self.mode.get() == Mode::FirstStart,
+            system,
+            delete_os,
+            ..Choice::default()
+        }
+    }
+}
+
+impl InstallUi {
+    fn wire_rest(
+        self: &Rc<Self>,
+        refresh: &gtk4::Button,
+        place_install: &gtk4::CheckButton,
+        place_keep: &gtk4::CheckButton,
+        slide: &gtk4::Scale,
+        go: &gtk4::Button,
+        done: &gtk4::Button,
+    ) {
+        let ui = self;
         {
             let u = ui.clone();
             refresh.connect_clicked(move |_| u.reload());
@@ -782,7 +1097,6 @@ impl InstallUi {
                 }
             });
         }
-        ui
     }
 
     fn call(&self, f: impl FnOnce(&Client) -> InstallMsg + Send + 'static) {
@@ -946,11 +1260,7 @@ impl InstallUi {
         self.sync_steps();
         let t = &self.texts;
         let first = self.mode.get() == Mode::FirstStart;
-        *self.choice.borrow_mut() = Choice {
-            first_start: first,
-            system: self.photos_system(),
-            ..Choice::default()
-        };
+        *self.choice.borrow_mut() = self.fresh_choice();
         if !first {
             self.pre.set(false);
         }
@@ -982,7 +1292,7 @@ impl InstallUi {
     }
 
     /// Shows one question of the choose page.
-    fn show_view(&self, v: View) {
+    fn show_view(self: &Rc<Self>, v: View) {
         let t = &self.texts;
         self.view.set(v);
         self.title.set_label(&match v {
@@ -997,6 +1307,7 @@ impl InstallUi {
                 "install.photos.title",
                 "Where should your photos be kept?",
             ),
+            View::Second => text(t, "install.two.title", "Add a second hard disk?"),
         });
         self.place_group.set_visible(v == View::Place);
         self.system_group.set_visible(v == View::System);
@@ -1022,6 +1333,15 @@ impl InstallUi {
             },
         );
         self.choose_note.set_label("");
+        // 0.3 cards replace the lists when alpd sent the disk rules.
+        let cards = self.cards_on.get() && matches!(v, View::System | View::Photos);
+        if cards || v == View::Second {
+            self.system_group.set_visible(false);
+            self.data_group.set_visible(false);
+            self.reopen_group.set_visible(false);
+        }
+        style::set_button_text(&self.next, &text(t, "common.continue", "Continue"));
+        self.sync_cards(v);
         self.sync_rows();
         self.sync_next();
     }
@@ -1040,7 +1360,13 @@ impl InstallUi {
             // Keeping the stick needs a disk for the photos (the installer
             // refuses without one).
             View::Photos => !self.keep_running.get() || !ch.data.is_empty(),
+            // "Use one hard disk" or Continue: always an answer.
+            View::Second => true,
         };
+        // Step 1 with cards: a card's button is the answer (no Next, as in
+        // the demo).
+        let cards_system = self.cards_on.get() && self.view.get() == View::System;
+        self.next.set_visible(!cards_system);
         self.next.set_sensitive(ok);
     }
 
@@ -1141,18 +1467,12 @@ impl InstallUi {
         // Kept over a Refresh: what is still listed and still ticked.
         // The disks are picked again; which question this is stays (the
         // first start must never turn into a keep-running plan).
-        let prev = std::mem::replace(
-            &mut *self.choice.borrow_mut(),
-            Choice {
-                first_start: self.mode.get() == Mode::FirstStart,
-                system: self.photos_system(),
-                ..Choice::default()
-            },
-        );
+        let prev = std::mem::replace(&mut *self.choice.borrow_mut(), self.fresh_choice());
         self.data_checks.borrow_mut().clear();
         self.reopen_checks.borrow_mut().clear();
         self.system_checks.borrow_mut().clear();
         *self.disks.borrow_mut() = disks.to_vec();
+        self.cards_on.set(disks.iter().any(|d| !d.offers.is_null()));
         let t = &self.texts;
         let mut rows = self.rows.borrow_mut();
         // A hidden button anchors the group: the disks look round (one
@@ -1706,5 +2026,31 @@ mod tests {
         );
         let c = Choice::default();
         assert_eq!(c.json()["keep_running"], true);
+    }
+
+    #[test]
+    fn delete_os_and_all_space_reach_alpd() {
+        // "Delete Windows and install ALP-OS", confirmed in the wizard.
+        let c = Choice {
+            system: Some("nvme0n1".into()),
+            delete_os: Some("nvme0n1".into()),
+            ..Choice::default()
+        };
+        assert_eq!(
+            c.json(),
+            json!({"system": "nvme0n1", "data": [], "delete_os": "nvme0n1"})
+        );
+        // Two disks: the second copy unless "Use all the space".
+        let mut c = Choice {
+            system: Some("nvme0n1".into()),
+            data: vec!["sda".into(), "sdb".into()],
+            ..Choice::default()
+        };
+        assert!(c.json().get("space").is_none());
+        c.all_space = true;
+        assert_eq!(c.json()["space"], "all");
+        // Never with one disk.
+        c.data.pop();
+        assert!(c.json().get("space").is_none());
     }
 }

@@ -22,6 +22,12 @@ pub type OnPick = Rc<dyn Fn(&str, &Value)>;
 
 pub struct DiskPage {
     pub root: gtk4::Overlay,
+    /// Inside the install page (which has its own title and scrolls):
+    /// no step, title or lead line, no scrolling of its own.
+    embedded: bool,
+    /// Where the delete wizard is drawn: the whole install page when
+    /// embedded ([`DiskPage::set_host`]), else this page.
+    host: std::cell::RefCell<Option<gtk4::Overlay>>,
     list: gtk4::Box,
     texts: Rc<Texts>,
     on_pick: OnPick,
@@ -49,22 +55,39 @@ fn drive_icon(kind: &str) -> gtk4::Image {
 
 impl DiskPage {
     pub fn new(texts: Rc<Texts>, on_pick: OnPick) -> Rc<Self> {
+        Self::build(texts, on_pick, false)
+    }
+
+    /// For the real setup's disk page (`install.rs`), which shows the
+    /// title and scrolls.
+    pub fn embedded(texts: Rc<Texts>, on_pick: OnPick) -> Rc<Self> {
+        Self::build(texts, on_pick, true)
+    }
+
+    fn build(texts: Rc<Texts>, on_pick: OnPick, embedded: bool) -> Rc<Self> {
+        let pad = if embedded { 0 } else { 48 };
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
-            .margin_start(style::px(48))
-            .margin_end(style::px(48))
-            .margin_top(style::px(24))
+            .margin_start(style::px(pad))
+            .margin_end(style::px(pad))
+            .margin_top(style::px(pad / 2))
             .css_classes(["disk-page"])
             .build();
-        let scroll = gtk4::ScrolledWindow::builder()
-            .child(&list)
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .vexpand(true)
-            .build();
-        let root = gtk4::Overlay::builder().child(&scroll).build();
+        let root = if embedded {
+            gtk4::Overlay::builder().child(&list).build()
+        } else {
+            let scroll = gtk4::ScrolledWindow::builder()
+                .child(&list)
+                .hscrollbar_policy(gtk4::PolicyType::Never)
+                .vexpand(true)
+                .build();
+            gtk4::Overlay::builder().child(&scroll).build()
+        };
         Rc::new(DiskPage {
             root,
+            embedded,
+            host: std::cell::RefCell::new(None),
             list,
             texts,
             on_pick,
@@ -73,10 +96,17 @@ impl DiskPage {
 
     /// Draws the cards of `page` for `disks`.
     pub fn show(self: &Rc<Self>, disks: &[Disk], page: Page) {
-        while let Some(c) = self.list.first_child() {
-            self.list.remove(&c);
-        }
-        let (step, title, lead) = match page {
+        self.show_cards(cards(disks, page), page);
+    }
+
+    /// Draw the delete wizard over `o` (the whole install page).
+    pub fn set_host(&self, o: &gtk4::Overlay) {
+        *self.host.borrow_mut() = Some(o.clone());
+    }
+
+    /// The page's demo texts: step line, title, lead.
+    pub fn heading(page: Page) -> (&'static str, &'static str, &'static str) {
+        match page {
             Page::FullSystem => (
                 "Step 1: ALP-OS",
                 "Install ALP-OS",
@@ -92,15 +122,26 @@ impl DiskPage {
                 "Where your ALP-Archive will be created?",
                 "Where should your photos be kept?",
             ),
-        };
-        self.list.append(&style::text(step, &["disk-step"], false));
-        self.list.append(&style::text(title, &["title-1"], false));
-        self.list.append(&style::text(lead, &["dim-label"], false));
+        }
+    }
+
+    /// Draws `cards` (from [`alp_screen::disk_cards::cards`] or
+    /// [`alp_screen::disk_cards::cards_for`]) for `page`.
+    pub fn show_cards(self: &Rc<Self>, cards: Cards, page: Page) {
+        while let Some(c) = self.list.first_child() {
+            self.list.remove(&c);
+        }
+        if !self.embedded {
+            let (step, title, lead) = Self::heading(page);
+            self.list.append(&style::text(step, &["disk-step"], false));
+            self.list.append(&style::text(title, &["title-1"], false));
+            self.list.append(&style::text(lead, &["dim-label"], false));
+        }
         let Cards {
             old_archives,
             disks: usable,
             locked,
-        } = cards(disks, page);
+        } = cards;
         let section = |s: &str| style::text(s, &["heading", "disk-section"], false);
         if !old_archives.is_empty() {
             self.list.append(&section("ALP-Archive found. Restore it?"));
@@ -217,14 +258,20 @@ impl DiskPage {
         let disk = disk.to_string();
         let action = action.clone();
         let shade2 = shade.clone();
+        let host = self
+            .host
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.root.clone());
+        let host2 = host.clone();
         let page = DeletePage::new(w, self.texts.clone(), move |ok| {
-            me.root.remove_overlay(&shade2);
+            host2.remove_overlay(&shade2);
             if ok {
                 (me.on_pick)(&disk, &action);
             }
         });
         page.root.set_hexpand(true);
         shade.append(&page.root);
-        self.root.add_overlay(&shade);
+        host.add_overlay(&shade);
     }
 }

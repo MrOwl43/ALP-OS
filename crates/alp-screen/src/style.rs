@@ -161,7 +161,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .setup-list { min-height: 240px; }
 /* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
 .cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
-/* 0.3 delete wizard: red-and-grey striped frame (demo 0.27 "hslide") */
+/* 0.3 delete wizard: red-and-white striped frame on STOP and LAST CHANCE (owner, demo 0.28) */
 .hazard-frame {
   padding: 12px;
   border-radius: 22px;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The delete wizard's screens (0.3, clickable demo 0.27 pages "hslide"
-//! and "hslide2"): each page inside a red-and-grey striped frame. The
+//! and "hslide2"): each page inside a red-and-white striped frame. The
 //! logic is [`alp_screen::delete_wizard`]; this file only draws its pages
 //! and reports the end: `on_end(true)` once LAST CHANCE! is slid (or Enter
 //! held), `on_end(false)` on any Cancel. Nothing is deleted here: the

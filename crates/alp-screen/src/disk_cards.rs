@@ -269,6 +269,90 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
     out
 }
 
+/// Actions the installer cannot carry out yet: left out of the real setup
+/// (alp-installer has no way to wipe an old archive; it only opens one).
+const NOT_YET: &[&str] = &["destroy"];
+
+/// The cards of an archive page in the real setup: the disk chosen for
+/// ALP-OS in step 1 is greyed ("already chosen for ALP-OS"; alp-installer
+/// lists the disks before step 1, so it cannot say so itself), and
+/// actions the installer cannot do yet ([`NOT_YET`]) are left out.
+pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
+    let mut list = disks.to_vec();
+    if page != Page::FullSystem {
+        for d in list.iter_mut().filter(|d| Some(d.name.as_str()) == system) {
+            if !d.offers.is_null() && !d.hidden(page.key()) {
+                d.offers[page.key()] =
+                    serde_json::json!({"show": "locked", "why": "chosen_for_system"});
+            }
+        }
+    }
+    let mut out = cards(&list, page);
+    for c in out.old_archives.iter_mut().chain(out.disks.iter_mut()) {
+        c.buttons
+            .retain(|b| !NOT_YET.iter().any(|n| b.action["do"] == *n));
+    }
+    out
+}
+
+/// "Add a second hard disk?" (demo 0.28, full install only): the other
+/// empty disks inside the computer the archive could also use. Never a
+/// USB disk, the first archive disk or the disk chosen for ALP-OS, and
+/// never one that would need deleting.
+pub fn second_disks(disks: &[Disk], first: &str, system: Option<&str>) -> Vec<Card> {
+    cards_for(disks, Page::FullArchive, system)
+        .disks
+        .into_iter()
+        .filter(|c| c.disk != first && c.kind != "USB" && c.kind != "Card")
+        .filter(|c| !c.buttons.is_empty() && c.buttons.iter().all(|b| b.action["do"] == "use"))
+        .map(|mut c| {
+            c.chips.retain(|ch| *ch != Chip::Recommended);
+            c
+        })
+        .collect()
+}
+
+/// What a card's button asks the installer for, as alpd's
+/// `install/plan` body names it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Picked {
+    /// The disk for ALP-OS (step 1 of a full install).
+    pub system: Option<String>,
+    /// The disk the archive is created on.
+    pub data: Option<String>,
+    /// An old archive to open again (never erased).
+    pub reopen: Option<String>,
+    /// The disk whose Windows or macOS the person confirmed deleting in
+    /// the wizard (`delete_os`; alp-installer refuses it for any other
+    /// disk or page).
+    pub delete_os: Option<String>,
+}
+
+/// The pick of `action` on `disk` (after the delete wizard, for a red
+/// button). `None` for an action the setup does not carry out here.
+pub fn picked(page: Page, disk: &str, action: &Value) -> Option<Picked> {
+    let d = Some(disk.to_string());
+    let os = matches!(action["loss"].as_str(), Some("windows" | "macos"));
+    let delete_os = (action["do"] == "delete" && os).then(|| disk.to_string());
+    Some(match (page, action["do"].as_str()?) {
+        (Page::FullSystem, "use" | "delete") => Picked {
+            system: d,
+            delete_os,
+            ..Picked::default()
+        },
+        (Page::FullArchive | Page::LiveArchive, "use" | "delete") => Picked {
+            data: d,
+            delete_os,
+            ..Picked::default()
+        },
+        (Page::FullArchive | Page::LiveArchive | Page::Restore, "restore") => Picked {
+            reopen: d,
+            ..Picked::default()
+        },
+        _ => return None,
+    })
+}
+
 /// A sample (alp-installer's home fixture: Windows SSD inside, empty and
 /// full hard disks, the start stick, an old archive), for the tests and
 /// the preview page.
@@ -404,5 +488,59 @@ mod tests {
     fn an_older_alpd_without_offers_shows_nothing_to_pick() {
         let d = install::disks(&json!({"disks": [{"name": "sda", "usable": true}]}));
         assert_eq!(cards(&d, Page::FullSystem), Cards::default());
+    }
+
+    #[test]
+    fn real_setup_greys_the_system_disk_and_leaves_out_destroy() {
+        let c = cards_for(&home(), Page::FullArchive, Some("sda"));
+        let sda = c.locked.iter().find(|c| c.disk == "sda").unwrap();
+        assert_eq!(sda.locked.as_deref(), Some("chosen_for_system"));
+        assert!(c.disks.iter().all(|c| c.disk != "sda"));
+        assert_eq!(labels(&c.old_archives[0]), ["Restore ALP-Archive"]);
+        // Step 1 itself is unchanged.
+        assert_eq!(
+            cards_for(&home(), Page::FullSystem, Some("sda")),
+            cards(&home(), Page::FullSystem)
+        );
+    }
+
+    #[test]
+    fn second_disk_only_other_empty_internal_disks() {
+        let mut d = home();
+        // Another empty hard disk, and an empty USB disk (never offered).
+        let mut extra = d[1].clone();
+        extra.name = "sde".into();
+        let mut usb = d[1].clone();
+        usb.name = "sdf".into();
+        usb.kind = "usb".into();
+        d.push(extra);
+        d.push(usb);
+        let names = |v: Vec<Card>| v.into_iter().map(|c| c.disk).collect::<Vec<_>>();
+        assert_eq!(names(second_disks(&d, "sda", None)), ["sde"]);
+        assert_eq!(names(second_disks(&d, "sde", None)), ["sda"]);
+        // The disk for ALP-OS and disks that need deleting never count.
+        assert!(second_disks(&d, "sde", Some("sda")).is_empty());
+        assert!(second_disks(&home(), "sda", None).is_empty());
+        assert!(second_disks(&d, "sda", None)[0].chips == [Chip::Empty]);
+    }
+
+    #[test]
+    fn picks_name_only_the_confirmed_os_disk() {
+        let wiz = json!(["popup", "stop", "last_chance"]);
+        let win = json!({"do": "delete", "loss": "windows", "confirm": wiz});
+        let p = picked(Page::FullSystem, "nvme0n1", &win).unwrap();
+        assert_eq!(p.system.as_deref(), Some("nvme0n1"));
+        assert_eq!(p.delete_os.as_deref(), Some("nvme0n1"));
+        // Deleting files is no OS delete.
+        let files = json!({"do": "delete", "loss": "files", "confirm": wiz});
+        let p = picked(Page::FullArchive, "sdb", &files).unwrap();
+        assert_eq!((p.data.as_deref(), p.delete_os), (Some("sdb"), None));
+        let p = picked(Page::LiveArchive, "nvme0n1", &win).unwrap();
+        assert_eq!(p.delete_os.as_deref(), Some("nvme0n1"));
+        let p = picked(Page::FullArchive, "sdd", &json!({"do": "restore"})).unwrap();
+        assert_eq!((p.reopen.as_deref(), p.data), (Some("sdd"), None));
+        assert!(picked(Page::FullArchive, "sdd", &json!({"do": "destroy"})).is_none());
+        assert!(picked(Page::Portable, "sdb", &json!({"do": "folder"})).is_none());
+        assert!(picked(Page::FullSystem, "sdd", &json!({"do": "restore"})).is_none());
     }
 }
