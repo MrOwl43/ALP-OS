@@ -308,7 +308,7 @@ const SPECIAL_TYPES: [&str; 3] = [
 ];
 
 /// One partition on a disk of this computer, as seen by Live.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Part {
     /// On an external (USB) disk that is not the ALP-OS stick.
     pub external: bool,
@@ -3016,6 +3016,37 @@ pub fn status() -> Status {
     })
 }
 
+/// The partitions the archive is on (lower case): the pool's members (a
+/// photos disk erased by ALP-OS, or a two-disk copy), else Live's folder
+/// archive. The pool first, as in [`status`] and [`close`]. Empty without
+/// an archive.
+pub fn archive_partuuids() -> Vec<String> {
+    crate::pool::record()
+        .map(|r| r.members)
+        .or_else(|| record().map(|r| vec![r.partuuid]))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|u| u.to_ascii_lowercase())
+        .collect()
+}
+
+/// The kernel names of the disks in `parts` that hold one of `archive`'s
+/// partitions (pure; each disk once, in the order of `parts`). Owner
+/// report 0.2.93: only Live's folder archive was known, so a pool member
+/// showed in Files as "encrypted with another system".
+pub fn disks_holding(parts: &[Part], archive: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in parts {
+        if !p.partuuid.is_empty()
+            && archive.iter().any(|a| a.eq_ignore_ascii_case(&p.partuuid))
+            && !out.contains(&p.disk)
+        {
+            out.push(p.disk.clone());
+        }
+    }
+    out
+}
+
 /// The disk id ([`disk_key`]) of the disk that holds this stick's archive
 /// partition now, if it is plugged in.
 pub fn archive_disk_key() -> Option<String> {
@@ -3793,8 +3824,14 @@ pub fn cli(args: &[&str]) -> i32 {
             // The disk this try saw, looked up before it (alpd's watcher
             // tries again only for another plug-in: `retry_open`).
             let disk = archive_disk_key().unwrap_or_default();
-            let r = open();
+            // Before the try (review S1, 0.2.93): a try that systemd ends at
+            // TimeoutStartSec writes nothing after it, and an old "disks
+            // missing" left here made alpd start it again for ever. This
+            // try counts as tried for its disk until it says otherwise.
             let _ = fs::create_dir_all("/run/alp");
+            let _ = fs::write(OPEN_ERROR, "");
+            let _ = fs::write(OPEN_TRIED, disk.as_str());
+            let r = open();
             let _ = fs::write(OPEN_ERROR, r.as_ref().err().map_or("", String::as_str));
             let _ = fs::write(OPEN_TRIED, if r.is_ok() { "" } else { disk.as_str() });
             r

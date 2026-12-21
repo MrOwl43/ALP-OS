@@ -222,7 +222,8 @@ pub struct SetupUi {
     /// `password/setup` is out (no answer yet), and when it was accepted:
     /// signed-out state reads in between are the save's own wait
     /// ([`setup::holds_signed_out`], laptop report 0.2.93).
-    pw_out: Cell<bool>,
+    /// When the `password/setup` request went out (None: not out).
+    pw_out: Cell<Option<std::time::Instant>>,
     pw_answered: Cell<Option<std::time::Instant>>,
     /// "No password" on the keep-open confirm (both paths, owner
     /// 2026-12-01): protection `none`, nothing typed is sent.
@@ -1587,7 +1588,7 @@ impl SetupUi {
             held: RefCell::new(None),
             chosen: RefCell::new(None),
             sending: Cell::new(false),
-            pw_out: Cell::new(false),
+            pw_out: Cell::new(None),
             pw_answered: Cell::new(None),
             no_pw: Cell::new(false),
             nopw_box: nopw_box.clone(),
@@ -2244,7 +2245,7 @@ impl SetupUi {
             return;
         }
         self.sending.set(true);
-        self.pw_out.set(true);
+        self.pw_out.set(Some(std::time::Instant::now()));
         self.pw_answered.set(None);
         self.pw_go.set_sensitive(false);
         self.pw_note.set("");
@@ -2885,9 +2886,9 @@ impl SetupUi {
             return setup::PwSave::Idle;
         }
         match (self.pw_out.get(), self.pw_answered.get()) {
-            (true, _) => setup::PwSave::Out,
-            (false, Some(t)) => setup::PwSave::Answered(t.elapsed()),
-            (false, None) => setup::PwSave::Idle,
+            (Some(t), _) => setup::PwSave::Out(t.elapsed()),
+            (None, Some(t)) => setup::PwSave::Answered(t.elapsed()),
+            (None, None) => setup::PwSave::Idle,
         }
     }
 
@@ -3432,7 +3433,7 @@ impl SetupUi {
         let t = &self.texts;
         match m {
             SetupMsg::Password(r) => {
-                self.pw_out.set(false);
+                self.pw_out.set(None);
                 self.pw_answered
                     .set(r.is_ok().then(std::time::Instant::now));
                 match r {

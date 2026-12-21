@@ -51,6 +51,9 @@ pub struct Screen {
     /// alpd's plain message for the worst alert, if any.
     pub message: Option<String>,
     pub alerts: usize,
+    /// The archive is being opened after the sign-in (`archive.state`
+    /// `opening`; owner report 0.2.93: a warning showed meanwhile).
+    pub opening: bool,
 }
 
 impl Screen {
@@ -75,6 +78,7 @@ impl Screen {
             level: Level::from_wire(status["level"].as_str().unwrap_or("ok")),
             message: status["message"].as_str().map(str::to_string),
             alerts: w["alerts"].as_array().map_or(0, Vec::len),
+            opening: w["archive"]["state"].as_str() == Some("opening"),
         }
     }
 
@@ -83,6 +87,8 @@ impl Screen {
     pub fn home_keys(&self) -> (&'static str, Option<&'static str>) {
         if self.level.needs_user() {
             ("home.title.attn", None)
+        } else if self.opening {
+            ("home.title.opening", Some("home.sub.opening"))
         } else {
             ("lock.msg.ok", Some("home.sub.ok"))
         }
@@ -930,8 +936,8 @@ pub mod setup {
     pub enum PwSave {
         /// Not saving a password (or it was refused).
         Idle,
-        /// `password/setup` is out, no answer yet.
-        Out,
+        /// `password/setup` is out this long, no answer yet.
+        Out(std::time::Duration),
         /// Accepted this long ago; setup still waits for the next step.
         Answered(std::time::Duration),
     }
@@ -939,6 +945,13 @@ pub mod setup {
     /// How long after `password/setup` answered a signed-out state read
     /// may still arrive: one asked before the session cookie came.
     pub const SIGNED_OUT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// How long a `password/setup` that has not answered may hold signed-out
+    /// states: the request's own limit plus the grace. A worker that died
+    /// without an answer (a panic) never holds them for ever (review).
+    pub const OUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(
+        crate::api::SLOW_TIMEOUT.as_secs() + SIGNED_OUT_GRACE.as_secs(),
+    );
 
     /// `password/setup` mounts the new index before it answers with the
     /// session cookie, so state reads in between say the console is signed
@@ -951,7 +964,7 @@ pub mod setup {
         signed_out
             && match save {
                 PwSave::Idle => false,
-                PwSave::Out => true,
+                PwSave::Out(t) => t < OUT_LIMIT,
                 PwSave::Answered(t) => t < SIGNED_OUT_GRACE,
             }
     }
@@ -1578,7 +1591,10 @@ pub mod home {
             Tiles {
                 open_files: !super::setup::locked_files(w),
                 archive_locked: state == "locked" && super::setup::needs_password(w),
-                show: !matches!(state, "none" | "failed" | "creating" | "missing"),
+                show: !matches!(
+                    state,
+                    "none" | "failed" | "creating" | "missing" | "opening"
+                ),
                 photos: ph["photos"].as_u64().unwrap_or(0),
                 free_bytes: ar["free_bytes"].as_u64().unwrap_or(0),
                 space,
@@ -1965,6 +1981,8 @@ pub mod bar {
                     Some(("tray.disk.locked", Tone::Warn))
                 }
                 "creating" => Some(("tray.disk.creating", Tone::Warn)),
+                // Being opened after the sign-in: not a problem.
+                "opening" => Some(("tray.disk.opening", Tone::Ok)),
                 "none" | "failed" => Some(("tray.disk.none", Tone::Warn)),
                 _ => None,
             };
@@ -2301,6 +2319,35 @@ mod tests {
         assert_eq!(s.message.as_deref(), Some("Connect the archive disk."));
         assert_eq!(s.alerts, 2);
         assert_eq!(s.home_keys().0, "home.title.attn");
+    }
+
+    /// Owner report 0.2.93: right after a restart and sign-in the archive
+    /// is opened (seconds); the home said "Something needs your attention".
+    #[test]
+    fn an_opening_archive_is_no_warning() {
+        let w = json!({"archive": {"state": "opening", "error": null}, "status": {"level": "ok"}});
+        let s = Screen::from_state(&w);
+        assert!(s.opening && !s.level.needs_user());
+        assert_eq!(
+            s.home_keys(),
+            ("home.title.opening", Some("home.sub.opening"))
+        );
+        // Tiles wait for the open archive (no zeros meanwhile).
+        assert!(!home::Tiles::from_state(&w).show);
+        // A real problem still wins.
+        let bad = json!({"archive": {"state": "opening"}, "status": {"level": "now"}});
+        assert_eq!(Screen::from_state(&bad).home_keys().0, "home.title.attn");
+        // Not "missing": no "Needs you" and no warning list entry.
+        assert!(
+            crate::set::needs_you(&w)
+                .iter()
+                .all(|(k, _, _)| !k.starts_with("needs.disk"))
+        );
+        assert!(
+            crate::set::warnings(&w)
+                .iter()
+                .all(|(_, k)| *k != "status.bad.archive")
+        );
     }
 
     #[test]
@@ -3017,8 +3064,8 @@ mod tests {
     #[test]
     fn the_password_is_asked_once_and_setup_waits_for_it() {
         use super::setup::{
-            PwAnswers, PwPage, PwSave, SIGNED_OUT_GRACE, Step, holds_signed_out, password_page,
-            saving_holds, step_with,
+            OUT_LIMIT, PwAnswers, PwPage, PwSave, SIGNED_OUT_GRACE, Step, holds_signed_out,
+            password_page, saving_holds, step_with,
         };
         let stick = PwAnswers {
             place: true,
@@ -3091,7 +3138,13 @@ mod tests {
         out["lock"]["state"] = "open".into();
         out["console"]["state"] = "locked".into();
         assert_eq!(step_with(&out, true), None);
-        assert!(holds_signed_out(&out, PwSave::Out));
+        assert!(holds_signed_out(
+            &out,
+            PwSave::Out(std::time::Duration::from_secs(5))
+        ));
+        // A request that never answered (its worker died) stops holding.
+        assert!(!holds_signed_out(&out, PwSave::Out(OUT_LIMIT)));
+        assert!(OUT_LIMIT > std::time::Duration::from_secs(180));
         assert!(holds_signed_out(
             &out,
             PwSave::Answered(std::time::Duration::from_secs(2))
@@ -3100,7 +3153,10 @@ mod tests {
         assert!(!holds_signed_out(&out, PwSave::Idle));
         assert!(!holds_signed_out(&out, PwSave::Answered(SIGNED_OUT_GRACE)));
         // Signed in: nothing to hold.
-        assert!(!holds_signed_out(&w, PwSave::Out));
+        assert!(!holds_signed_out(
+            &w,
+            PwSave::Out(std::time::Duration::ZERO)
+        ));
         // No password saved yet: always the password step, whatever else
         // the state says (no jump to the phone step while idle).
         for skipped in [json!([]), json!(["where", "recovery"])] {

@@ -143,19 +143,15 @@ pub fn mount_options(fs_type: &str) -> &'static str {
     }
 }
 
-/// Why this partition may not be mounted, or `None`. `archive_disk` is
-/// the disk the archive record points to (every partition of it is
-/// refused); `probe` is `blkid -p`'s verdict ([`probe_verdict`]), `None`
+/// Why this partition may not be mounted, or `None`. `archive_disks` are
+/// the disks the archive is on (Live's folder archive, or every member of
+/// a pool; every partition of them is refused); `probe` is `blkid -p`'s verdict ([`probe_verdict`]), `None`
 /// while it was not run yet (the cheap checks come first).
-pub fn refusal(
-    p: &Part,
-    archive_disk: Option<&str>,
-    probe: Option<ProbeVerdict>,
-) -> Option<String> {
+pub fn refusal(p: &Part, archive_disks: &[String], probe: Option<ProbeVerdict>) -> Option<String> {
     if !p.external {
         return Some("The computer's own disks are never opened here.".into());
     }
-    if archive_disk == Some(p.disk.as_str()) {
+    if archive_disks.contains(&p.disk) {
         return Some("This is your backup disk; its files are in the gallery.".into());
     }
     if p.fs_type == "crypto_LUKS" {
@@ -222,18 +218,14 @@ fn probe(name: &str) -> ProbeVerdict {
 }
 
 /// All checks, the cheap ones first; `blkid` runs only when they pass.
-fn verdict(p: &Part, archive_disk: Option<&str>) -> Option<String> {
-    refusal(p, archive_disk, None).or_else(|| refusal(p, None, Some(probe(&p.name))))
+fn verdict(p: &Part, archive_disks: &[String]) -> Option<String> {
+    refusal(p, archive_disks, None).or_else(|| refusal(p, &[], Some(probe(&p.name))))
 }
 
-/// The disk the archive is on, from the record on the stick and the
-/// partitions now plugged in.
-fn archive_disk(parts: &[Part]) -> Option<String> {
-    let rec = archive::record()?;
-    parts
-        .iter()
-        .find(|p| p.partuuid.eq_ignore_ascii_case(&rec.partuuid))
-        .map(|p| p.disk.clone())
+/// The disks the archive is on (its record on the stick, or the pool's
+/// members), from the partitions now plugged in.
+fn archive_disks(parts: &[Part]) -> Vec<String> {
+    archive::disks_holding(parts, &archive::archive_partuuids())
 }
 
 /// The key that ties an id to a partition: a swapped or re-plugged disk
@@ -341,7 +333,7 @@ fn is_mounted(at: &Path) -> bool {
 pub fn list() -> Result<Vec<Media>, Fail> {
     let _g = locked();
     let parts = archive::partitions();
-    let adisk = archive_disk(&parts);
+    let adisks = archive_disks(&parts);
     let mut ids = load_ids();
     let mut out = Vec::new();
     for p in parts.iter().filter(|p| p.external) {
@@ -354,7 +346,7 @@ pub fn list() -> Result<Vec<Media>, Fail> {
                 id
             }
         };
-        let no = verdict(p, adisk.as_deref());
+        let no = verdict(p, &adisks);
         out.push(Media {
             mounted: is_mounted(&mount_point(&id)),
             id,
@@ -410,7 +402,7 @@ fn resolve(id: &str) -> Result<Part, Fail> {
         .find(|p| part_key(p) == key)
         .cloned()
         .ok_or_else(not_found)?;
-    if let Some(why) = verdict(&p, archive_disk(&parts).as_deref()) {
+    if let Some(why) = verdict(&p, &archive_disks(&parts)) {
         return Err(refused(why));
     }
     if crate::format::formatting(&p.disk) {
@@ -702,21 +694,21 @@ mod tests {
     fn only_external_allowed_file_systems() {
         for fs in ["vfat", "exfat", "ntfs", "ext4", "hfsplus", "iso9660"] {
             assert_eq!(
-                refusal(&part(true, "sdb", fs), None, Some(ProbeVerdict::Clear)),
+                refusal(&part(true, "sdb", fs), &[], Some(ProbeVerdict::Clear)),
                 None,
                 "{fs}"
             );
         }
         for fs in ["btrfs", "xfs", "squashfs", "crypto_LUKS", "", "zfs_member"] {
             assert!(
-                refusal(&part(true, "sdb", fs), None, Some(ProbeVerdict::Clear)).is_some(),
+                refusal(&part(true, "sdb", fs), &[], Some(ProbeVerdict::Clear)).is_some(),
                 "{fs}"
             );
         }
         assert!(
             refusal(
                 &part(false, "nvme0n1", "ext4"),
-                None,
+                &[],
                 Some(ProbeVerdict::Clear)
             )
             .is_some()
@@ -729,7 +721,7 @@ mod tests {
         assert!(
             refusal(
                 &part(true, "sdb", "exfat"),
-                Some("sdb"),
+                &["sdb".to_string()],
                 Some(ProbeVerdict::Clear)
             )
             .is_some()
@@ -737,14 +729,34 @@ mod tests {
         assert_eq!(
             refusal(
                 &part(true, "sdc", "exfat"),
-                Some("sdb"),
+                &["sdb".to_string()],
                 Some(ProbeVerdict::Clear)
             ),
             None
         );
+        // A pool (two-disk copy): every member disk is the archive's, and
+        // says so, not "encrypted with another system" (owner report 0.2.93).
+        let pool = ["sdb".to_string(), "sdd".to_string()];
+        let luks = part(true, "sdd", "crypto_LUKS");
+        assert_eq!(
+            refusal(&luks, &pool, Some(ProbeVerdict::Clear)).as_deref(),
+            Some("This is your backup disk; its files are in the gallery.")
+        );
+        let members = vec!["pu-b".to_string(), "PU-D".to_string()];
+        let mut a = part(true, "sdb", "crypto_LUKS");
+        a.partuuid = "PU-B".into();
+        let mut d = part(true, "sdd", "crypto_LUKS");
+        d.partuuid = "pu-d".into();
+        let mut d2 = d.clone();
+        d2.name = "sdd2".into();
+        let other = part(true, "sdc", "exfat");
+        assert_eq!(
+            archive::disks_holding(&[a, other, d, d2], &members),
+            ["sdb", "sdd"]
+        );
         for v in [ProbeVerdict::Ambiguous, ProbeVerdict::Unchecked] {
             assert!(
-                refusal(&part(true, "sdc", "exfat"), None, Some(v)).is_some(),
+                refusal(&part(true, "sdc", "exfat"), &[], Some(v)).is_some(),
                 "{v:?}"
             );
         }

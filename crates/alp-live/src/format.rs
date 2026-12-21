@@ -121,13 +121,14 @@ pub fn label(given: &str) -> Option<String> {
 
 /// The decision of [`check`] (pure, for the tests): `now` = the disk's
 /// current id (None: gone), `parts` = its partitions now, `archive` = the
-/// PARTUUID the archive record points to, `in_use` = something of the
-/// disk is mounted, `shown` = the PARTUUIDs the user saw.
+/// archive's partitions (Live's record, or every pool member: owner report
+/// 0.2.93), `in_use` = something of the disk is mounted, `shown` = the
+/// PARTUUIDs the user saw.
 pub fn decision(
     disk_id: &str,
     now: Option<&str>,
     parts: &[&Part],
-    archive: Option<&str>,
+    archive: &[String],
     in_use: bool,
     shown: &[String],
     system_disk: bool,
@@ -146,8 +147,9 @@ pub fn decision(
     if system_disk {
         return no("ALP-OS runs from this disk. It is never formatted here.");
     }
-    if let Some(a) = archive
-        && parts.iter().any(|p| p.partuuid.eq_ignore_ascii_case(a))
+    if parts
+        .iter()
+        .any(|p| archive.iter().any(|a| p.partuuid.eq_ignore_ascii_case(a)))
     {
         return no("This is your backup disk. It is never formatted here.");
     }
@@ -163,6 +165,16 @@ pub fn decision(
 /// Look at disk `disk_id` now and decide whether it may be formatted with
 /// the partitions `shown`. Returns the disk's kernel name.
 pub fn check(disk_id: &str, shown: &[String]) -> Result<String, PrepareRefusal> {
+    check_with(disk_id, shown, &archive::archive_partuuids())
+}
+
+/// [`check`] with the archive's partitions given: Start over erases the
+/// pool's own members ([`erase_for_start_over`]) once the pool is closed.
+fn check_with(
+    disk_id: &str,
+    shown: &[String],
+    archive_parts: &[String],
+) -> Result<String, PrepareRefusal> {
     let name = archive::disk_of_id(disk_id).ok_or(PrepareRefusal::NotFound)?;
     let now = Path::new("/sys/block")
         .join(name)
@@ -170,12 +182,11 @@ pub fn check(disk_id: &str, shown: &[String]) -> Result<String, PrepareRefusal> 
         .then(|| archive::disk_key(name));
     let all = archive::partitions();
     let parts: Vec<&Part> = all.iter().filter(|p| p.disk == name).collect();
-    let rec = archive::record().map(|r| r.partuuid);
     decision(
         disk_id,
         now.as_deref(),
         &parts,
-        rec.as_deref(),
+        archive_parts,
         archive::disk_in_use(name) || archive::disk_held(name),
         shown,
         crate::disks::is_system(name),
@@ -378,9 +389,150 @@ pub fn format(
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
+    format_with(
+        disk_id,
+        shown,
+        &archive::archive_partuuids(),
+        mode,
+        fs_kind,
+        label,
+        false,
+        cancel,
+        say,
+    )
+}
+
+/// Start over with a pool (owner report 0.2.93): one member disk of the
+/// closed pool becomes a plain, empty exFAT disk, as a quick format does.
+/// `shown`: its partitions as [`crate::pool::reset_plan`] found them. Every
+/// other check of a format applies (same disk, not the system's, not
+/// write-protected, nothing mounted or held), and the disk must not hold
+/// Live's folder archive (review N1: a second guard besides the plan).
+/// `encrypted`: the pool is LUKS2; its key slots are destroyed first
+/// (`cryptsetup erase`, review S2), so the photos left on the disk after
+/// the quick format can never be decrypted again, with any key or the
+/// recovery words.
+pub fn erase_for_start_over(
+    disk_id: &str,
+    shown: &[String],
+    encrypted: bool,
+    cancel: &AtomicBool,
+    say: Progress,
+) -> Result<Method, End> {
+    let folder: Vec<String> = archive::record()
+        .map(|r| vec![r.partuuid.to_ascii_lowercase()])
+        .unwrap_or_default();
+    format_with(
+        disk_id,
+        shown,
+        &folder,
+        Mode::Quick,
+        Fs::Exfat,
+        START_OVER_LABEL,
+        encrypted,
+        cancel,
+        say,
+    )
+}
+
+/// What destroys a LUKS partition's keys before Start over formats its
+/// disk (pure): `cryptsetup erase` (luksErase: every key slot wiped, no
+/// passphrase needed, cannot be undone) while the partition is still LUKS,
+/// then `wipefs -a` (the signatures). A partition no longer LUKS (a Start
+/// over cut short after this step) gets `wipefs` only.
+fn key_wipe_steps(part_dev: &str, luks: bool) -> Vec<(&'static str, Vec<String>)> {
+    let mut steps = Vec::new();
+    if luks {
+        steps.push((
+            "cryptsetup",
+            vec!["erase".into(), "-q".into(), part_dev.to_string()],
+        ));
+    }
+    steps.push(("wipefs", vec!["-a".into(), part_dev.to_string()]));
+    steps
+}
+
+/// Destroy the LUKS key slots on every partition of `disk` ([`key_wipe_steps`]).
+/// The disk and its partitions are made writable first (the format's
+/// allowance keeps `protect-disks` off them; the format sets them read-only
+/// again after).
+fn destroy_keys(disk: &str) -> Result<(), String> {
+    let sys = Path::new("/sys/block").join(disk);
+    let mut parts: Vec<String> = fs::read_dir(&sys)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| sys.join(n).join("partition").is_file())
+        .collect();
+    parts.sort();
+    let ok = |cmd: &str, args: &[String]| -> Result<bool, String> {
+        Command::new(cmd)
+            .args(args)
+            .output()
+            .map(|o| o.status.success())
+            .map_err(|e| format!("{cmd}: {e}"))
+    };
+    let guard = archive::disk_guard();
+    for d in std::iter::once(disk.to_string()).chain(parts.iter().cloned()) {
+        let o = Command::new("blockdev")
+            .args(["--setrw", &format!("/dev/{d}")])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(format!(
+                "the disk stays read-only: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+        }
+    }
+    drop(guard);
+    for p in &parts {
+        let dev = format!("/dev/{p}");
+        let luks = ok("cryptsetup", &["isLuks".into(), dev.clone()])?;
+        for (cmd, args) in key_wipe_steps(&dev, luks) {
+            let o = Command::new(cmd)
+                .args(&args)
+                .output()
+                .map_err(|e| format!("{cmd}: {e}"))?;
+            if !o.status.success() {
+                return Err(format!(
+                    "the encryption keys on {dev} could not be destroyed ({cmd}: {})",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ));
+            }
+        }
+        eprintln!(
+            "{} disk.format: {dev}: {}",
+            crate::job::LOG_PREFIX,
+            if luks {
+                "key slots destroyed (cryptsetup erase), signatures removed"
+            } else {
+                "no LUKS header left; signatures removed"
+            }
+        );
+    }
+    Ok(())
+}
+
+/// The name a pool's disk gets at Start over (exFAT: 11 characters).
+pub const START_OVER_LABEL: &str = "Photos";
+
+#[allow(clippy::too_many_arguments)]
+fn format_with(
+    disk_id: &str,
+    shown: &[String],
+    archive_parts: &[String],
+    mode: Mode,
+    fs_kind: Fs,
+    label: &str,
+    destroy_luks: bool,
+    cancel: &AtomicBool,
+    say: Progress,
+) -> Result<Method, End> {
     let fail = |step, e: String| End::failed(CODE_FORMAT_FAILED, step, e);
     say(&Update::step("checking", "Checking the disk…", 2));
-    let disk = check(disk_id, shown).map_err(|r| {
+    let disk = check_with(disk_id, shown, archive_parts).map_err(|r| {
         End::failed(
             CODE_NO_FORMAT,
             "checking",
@@ -401,7 +553,16 @@ pub fn format(
         }
     );
     let allowance = Allowance::take(&disk, disk_id).map_err(|e| fail("checking", e))?;
-    let res = run(&disk, disk_id, mode, fs_kind, label, cancel, say);
+    let res = run(
+        &disk,
+        disk_id,
+        mode,
+        fs_kind,
+        label,
+        destroy_luks,
+        cancel,
+        say,
+    );
     // Read-only again in every case, partitions first, then the disk.
     let mut back: Vec<String> = archive::partitions()
         .into_iter()
@@ -458,12 +619,14 @@ pub fn format(
     Ok(m)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     disk: &str,
     disk_id: &str,
     mode: Mode,
     fs_kind: Fs,
     label: &str,
+    destroy_luks: bool,
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, String> {
@@ -474,6 +637,15 @@ fn run(
             .then_some(())
             .ok_or_else(|| "the disk was unplugged; nothing was erased on another disk".to_string())
     };
+    if destroy_luks {
+        same()?;
+        say(&Update::step(
+            "erasing",
+            "Destroying the disk's encryption keys…",
+            5,
+        ));
+        destroy_keys(disk)?;
+    }
     let m = match mode {
         // Quick: no discard (that would already destroy data the user may
         // want back from a "quick" format), no overwrite.
@@ -651,6 +823,26 @@ pub fn binding(disk_id: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Review S2: a LUKS member's key slots are wiped before its signatures
+    /// and before the format; a partition already without LUKS (a run cut
+    /// short) only gets its signatures removed.
+    #[test]
+    fn start_over_destroys_the_key_slots_first() {
+        use super::*;
+        let steps = key_wipe_steps("/dev/vdb1", true);
+        let cmds: Vec<String> = steps
+            .iter()
+            .map(|(c, a)| format!("{c} {}", a.join(" ")))
+            .collect();
+        assert_eq!(
+            cmds,
+            ["cryptsetup erase -q /dev/vdb1", "wipefs -a /dev/vdb1"]
+        );
+        let steps = key_wipe_steps("/dev/vdb1", false);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].0, "wipefs");
+    }
+
     #[test]
     fn an_operating_system_needs_the_red_confirm() {
         use super::*;
@@ -688,32 +880,45 @@ mod tests {
         let a = part("sdb1", "aaaa", true);
         let b = part("sdb2", "bbbb", true);
         let ps = [&a, &b];
-        let ok = |arch, used, s: &[&str]| {
-            decision("sdb-7", Some("sdb-7"), &ps, arch, used, &shown(s), false)
+        let ok = |arch: &[&str], used, s: &[&str]| {
+            decision(
+                "sdb-7",
+                Some("sdb-7"),
+                &ps,
+                &shown(arch),
+                used,
+                &shown(s),
+                false,
+            )
         };
-        assert_eq!(ok(None, false, &["bbbb", "aaaa"]), Ok(()));
+        assert_eq!(ok(&[], false, &["bbbb", "aaaa"]), Ok(()));
         // Swapped or re-plugged disk, or partitions changed since the list.
         assert_eq!(
             decision(
                 "sdb-7",
                 Some("sdb-8"),
                 &ps,
-                None,
+                &[],
                 false,
                 &shown(&["aaaa", "bbbb"]),
                 false,
             ),
             Err(PrepareRefusal::NotFound)
         );
-        assert_eq!(ok(None, false, &["aaaa"]), Err(PrepareRefusal::Changed));
+        assert_eq!(ok(&[], false, &["aaaa"]), Err(PrepareRefusal::Changed));
         // The archive's disk, by PARTUUID of any of its partitions.
         assert!(matches!(
-            ok(Some("BBBB"), false, &["aaaa", "bbbb"]),
+            ok(&["BBBB"], false, &["aaaa", "bbbb"]),
+            Err(PrepareRefusal::Refused(m)) if m.contains("backup disk")
+        ));
+        // Any member of a pool (two-disk copy) is the archive's disk too.
+        assert!(matches!(
+            ok(&["zzzz", "aaaa"], false, &["aaaa", "bbbb"]),
             Err(PrepareRefusal::Refused(m)) if m.contains("backup disk")
         ));
         // Mounted (Import / Files open).
         assert!(matches!(
-            ok(None, true, &["aaaa", "bbbb"]),
+            ok(&[], true, &["aaaa", "bbbb"]),
             Err(PrepareRefusal::Refused(m)) if m.contains("Eject")
         ));
         // A computer's own disk may be formatted (owner 2026-12-12); the
@@ -724,7 +929,7 @@ mod tests {
                 "sda-1",
                 Some("sda-1"),
                 &[&i],
-                None,
+                &[],
                 false,
                 &shown(&["iiii"]),
                 false
@@ -732,17 +937,17 @@ mod tests {
             Ok(())
         );
         assert!(matches!(
-            decision("sda-1", Some("sda-1"), &[&i], None, false, &shown(&["iiii"]), true),
+            decision("sda-1", Some("sda-1"), &[&i], &[], false, &shown(&["iiii"]), true),
             Err(PrepareRefusal::Refused(m)) if m.contains("ALP-OS runs from")
         ));
         let mut r = part("sdb1", "rrrr", true);
         r.read_only = true;
         assert!(matches!(
-            decision("sdb-7", Some("sdb-7"), &[&r], None, false, &shown(&["rrrr"]), false),
+            decision("sdb-7", Some("sdb-7"), &[&r], &[], false, &shown(&["rrrr"]), false),
             Err(PrepareRefusal::Refused(m)) if m.contains("write-protected")
         ));
         assert_eq!(
-            decision("sdb-7", Some("sdb-7"), &[], None, false, &[], false),
+            decision("sdb-7", Some("sdb-7"), &[], &[], false, &[], false),
             Err(PrepareRefusal::NotFound)
         );
     }

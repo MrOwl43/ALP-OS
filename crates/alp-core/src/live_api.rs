@@ -360,7 +360,9 @@ pub struct Live {
     password_ok: fn(&str) -> Result<(), Fail>,
     /// Deletes the archive and the index (`reset_everything`; replaced in
     /// unit tests).
-    wipe: fn(job::Progress) -> Result<String, Fail>,
+    /// The reset's work: the plan confirmed (review S4, `None` without a
+    /// pool) and the job's progress.
+    wipe: fn(Option<&str>, job::Progress) -> Result<String, Fail>,
     /// Formats an external disk (`format_disk`, T49; replaced in unit
     /// tests). Returns the method used.
     format: FormatFn,
@@ -550,7 +552,7 @@ fn status_for(key: &str) -> u16 {
         "index.missing" => 404,
         "index.failed" => 500,
         "internal" | "immich.failed" | "reset.failed" => 500,
-        "reset.installed" | "reset.pool" | "reset.running" => 409,
+        "reset.installed" | "reset.pool" | "reset.disks" | "reset.running" => 409,
         _ => 400,
     }
 }
@@ -3395,6 +3397,7 @@ impl Live {
         let job = lock(&self.archive_job).clone();
         let none_json = |state: &str, error: Option<Value>| {
             json!({"state": state, "place": null, "size_bytes": 0, "free_bytes": 0, "space": "ok",
+                   "disks": pool::disk_names(),
                    "job": job.as_ref().map(Job::json), "error": error, "recovery": "none",
                    "serious": index::is_open() && (self.serious)()})
         };
@@ -3420,7 +3423,10 @@ impl Live {
                 free_bytes,
             } => json!({
                 "state": "open",
-                "place": place.map(|p| json!({"partuuid": p.partuuid, "name": p.name, "label": p.label})),
+                "place": place_json(place.as_ref(), &pool::disk_names()),
+                // Every disk the archive is on, by name (owner report
+                // 0.2.93: a two-disk copy named neither disk).
+                "disks": pool::disk_names(),
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
@@ -3438,43 +3444,62 @@ impl Live {
                     index::plain,
                 ),
             }),
-            archive::Status::Missing(why) => {
-                // A disk that showed up after the start stopped waiting for
-                // it (field report 0.2.89: a USB photos disk on a real
-                // computer): open the pool again, no restart needed.
-                if missing.is_empty() && pool::open_again_due() {
-                    systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+            // Owner report 0.2.93: after a restart and sign-in the
+            // archive's unit is still opening it (a few seconds: each
+            // encrypted disk's key, the mount); that is not a missing disk,
+            // so no warning while it runs.
+            // Review S1: only while it runs, at most 3 minutes; a try that
+            // took longer (or that systemd ended at its time limit) is a
+            // real error below, not "opening" for ever.
+            archive::Status::Missing(why) => match archive_opening() {
+                Opening::Running => {
+                    let mut v = none_json("opening", None);
+                    v["missing_disks"] = json!(missing);
+                    v
                 }
-                let names = pool::disk_names();
-                let why = if !missing.is_empty() {
-                    format!(
-                        "The archive could not be opened because {} {} not connected. Connect {}: the archive then opens by itself.",
-                        list_names(&missing),
-                        if missing.len() == 1 { "is" } else { "are" },
-                        if missing.len() == 1 { "it" } else { "them" },
-                    )
-                } else if names.is_empty() {
-                    why
-                } else {
-                    // Name the disks it is on, so the user knows which one
-                    // to look at.
-                    format!(
-                        "{why} {} {}.",
-                        if names.len() == 1 {
-                            "Its disk:"
-                        } else {
-                            "Its disks:"
-                        },
-                        list_names(&names),
-                    )
-                };
-                let mut v = none_json(
-                    "missing",
-                    Some(fail_json(&Fail::new("archive.missing", why))),
-                );
-                v["missing_disks"] = json!(missing);
-                v
-            }
+                opening => {
+                    // A disk that showed up after the start stopped waiting for
+                    // it (field report 0.2.89: a USB photos disk on a real
+                    // computer): open the pool again, no restart needed.
+                    if missing.is_empty() && pool::open_again_due() {
+                        systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+                    }
+                    let names = pool::disk_names();
+                    let why = if opening == Opening::TooLong && missing.is_empty() {
+                        OPEN_TOO_LONG.to_string()
+                    } else {
+                        why
+                    };
+                    let why = if !missing.is_empty() {
+                        format!(
+                            "The archive could not be opened because {} {} not connected. Connect {}: the archive then opens by itself.",
+                            list_names(&missing),
+                            if missing.len() == 1 { "is" } else { "are" },
+                            if missing.len() == 1 { "it" } else { "them" },
+                        )
+                    } else if names.is_empty() {
+                        why
+                    } else {
+                        // Name the disks it is on, so the user knows which one
+                        // to look at.
+                        format!(
+                            "{why} {} {}.",
+                            if names.len() == 1 {
+                                "Its disk:"
+                            } else {
+                                "Its disks:"
+                            },
+                            list_names(&names),
+                        )
+                    };
+                    let mut v = none_json(
+                        "missing",
+                        Some(fail_json(&Fail::new("archive.missing", why))),
+                    );
+                    v["missing_disks"] = json!(missing);
+                    v
+                }
+            },
             archive::Status::None => match job.as_ref().and_then(|j| j.error.clone()) {
                 Some(e) => none_json("failed", Some(fail_json(&e))),
                 None => none_json("none", None),
@@ -4473,13 +4498,27 @@ impl Live {
     /// everything. Needs the password again; answers a single-use token
     /// that `POST reset` takes within the confirm limit. Wipes nothing.
     fn reset_confirm(&self, req: &Request) -> Result<Response, Fail> {
-        reset_allowed(self.on_stick(), pool::record().is_some())?;
+        reset_allowed(
+            self.on_stick(),
+            pool::record().is_some(),
+            erase_disks_ok(req),
+        )?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        // Review S4: the disks erased are those connected now, named in
+        // the answer for the last warning; the token holds that plan.
+        let plan = reset_plan()?;
+        let (erases, missing) = plan.as_deref().map(pool::plan_names).unwrap_or_default();
+        let binding = plan
+            .as_deref()
+            .map_or_else(|| RESET_CONFIRM_ID.to_string(), pool::plan_binding);
         let token = lock(&self.confirms)
-            .issue(RESET_CONFIRM_ID, RESET_CONFIRM_ID.to_string())
+            .issue(RESET_CONFIRM_ID, binding)
             .ok_or_else(|| Fail::new("internal", "The confirmation could not be prepared."))?;
-        Ok(Response::json(200, &json!({"confirm": token})))
+        Ok(Response::json(
+            200,
+            &json!({"confirm": token, "erases": erases, "missing": missing}),
+        ))
     }
 
     /// `POST reset`: "Delete everything and start over" (owner 2026-10-24).
@@ -4493,9 +4532,17 @@ impl Live {
     /// The console is signed out at once; `lock.state` is `setup` when the
     /// job is `done`, and the job's message says what happened on the disk.
     fn reset(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
-        reset_allowed(self.on_stick(), pool::record().is_some())?;
+        reset_allowed(
+            self.on_stick(),
+            pool::record().is_some(),
+            erase_disks_ok(req),
+        )?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        // Review S4: the plan as connected now must be the one the last
+        // warning named (the token is bound to it); the job checks it once
+        // more after closing the pool.
+        let bound = reset_plan()?.as_deref().map(pool::plan_binding);
         if self.require_reset_confirm {
             // The password was checked in this same request; the format also
             // needs the single-use "last chance" token (review S1).
@@ -4503,7 +4550,8 @@ impl Live {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
-            if !lock(&self.confirms).take(RESET_CONFIRM_ID, RESET_CONFIRM_ID, &given) {
+            let want = bound.as_deref().unwrap_or(RESET_CONFIRM_ID);
+            if !lock(&self.confirms).take(RESET_CONFIRM_ID, want, &given) {
                 return Err(Fail::new(
                     "reset.confirm",
                     "Please confirm the last warning again, then try once more.",
@@ -4529,7 +4577,7 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
-                what = (me.wipe)(say)
+                what = (me.wipe)(bound.as_deref(), say)
                     .map_err(|f| job::End::failed(archive::CODE_RESET, "erasing", f.message))?;
                 Ok(())
             });
@@ -5340,7 +5388,18 @@ fn format_refusal(r: archive::PrepareRefusal) -> Fail {
     }
 }
 
-fn reset_everything(say: job::Progress) -> Result<String, Fail> {
+/// The photo disks Start over would erase now (review S4), or why it
+/// cannot (nothing deleted). `None` without a pool.
+fn reset_plan() -> Result<Option<Vec<pool::MemberAt>>, Fail> {
+    pool::reset_plan_now().map_err(|e| {
+        Fail::new(
+            "reset.disks",
+            format!("Start over cannot erase your photo disks: {e}. Nothing was deleted."),
+        )
+    })
+}
+
+fn reset_everything(bound: Option<&str>, say: job::Progress) -> Result<String, Fail> {
     let failed = |e: String| {
         Fail::new(
             "reset.failed",
@@ -5350,8 +5409,31 @@ fn reset_everything(say: job::Progress) -> Result<String, Fail> {
         )
     };
     systemctl(&["stop", immich::UNIT]);
+    // The image store's bind of the pool's @immich/store holds the pool
+    // (as at shutdown).
+    systemctl(&["stop", immich::IMAGES_UNIT]);
     systemctl(&["stop", "alp-live-archive.service"]);
-    let what = archive::reset().map_err(failed)?;
+    // A pool (disks erased by ALP-OS, owner report 0.2.93): each disk
+    // becomes an empty exFAT disk; its record goes only then. The screen
+    // named the disks and said their photos are deleted (`erase_disks`).
+    let disks = pool::start_over(bound, &mut *say).map_err(failed)?;
+    let folder = archive::record().is_some();
+    let what = archive::reset().map_err(|e| match &disks {
+        // Review N3: never "nothing was deleted" after the disks were.
+        Some(d) => Fail::new(
+            "reset.failed",
+            format!(
+                "ALPArchive could not delete everything: {e}. Already done: {d}. Please try again."
+            ),
+        ),
+        None => failed(e),
+    })?;
+    let disks_erased = disks.is_some();
+    let what = match disks {
+        Some(d) if folder => format!("{d}; {what}"),
+        Some(d) => d,
+        None => what,
+    };
     say(&job::Update::step("erasing", "Erasing the stick…", 10));
     systemctl(&["stop", "alp-live-index.service"]);
     let how = index::reset(&mut |done, total, speed| {
@@ -5375,7 +5457,7 @@ fn reset_everything(say: job::Progress) -> Result<String, Fail> {
     // skips setup, must never follow (owner's 0.2.89 report).
     let forgotten = index::configured().is_none();
     let forget = forgotten.then(archive::forget_first_setup);
-    reset_outcome(&what, how, forgotten, forget)
+    reset_outcome(&what, disks_erased, how, forgotten, forget)
 }
 
 /// The end of a reset, after the archive part. Pure. `index`: what the
@@ -5392,6 +5474,7 @@ fn reset_everything(say: job::Progress) -> Result<String, Fail> {
 /// - The method actually used goes into the result (review W3).
 fn reset_outcome(
     what: &str,
+    disks_erased: bool,
     index: Result<String, String>,
     forgotten: bool,
     forget: Option<Result<(), String>>,
@@ -5405,6 +5488,11 @@ fn reset_outcome(
         (Err(e), true, _) => Ok(format!(
             "{what}; the stick is not fully erased yet ({e}): the next setup finishes erasing it first"
         )),
+        // Review N3: the photo disks of a pool are erased before the
+        // stick; a stick that fails after them must say so.
+        (Err(e), false, _) if disks_erased => Err(failed(format!(
+            "ALPArchive could not delete everything: {e}. Already done: {what}. Nothing more was deleted; please try again."
+        ))),
         (Err(e), false, _) => Err(failed(format!(
             "ALPArchive could not delete everything: {e}. Nothing more was deleted; please try again."
         ))),
@@ -5420,29 +5508,40 @@ fn reset_running() -> Fail {
 
 /// May "Delete everything" run? Pure. `on_stick`: ALP-OS runs from the
 /// USB stick (`None`: not known). `pool`: a photos pool on whole disks
-/// prepared by ALPArchive (`pool.toml`). The reset only knows the stick's
-/// index and the folder archive.
+/// prepared by ALPArchive (`pool.toml`). `erase_disks`: the request says
+/// the person was told those disks are erased (`"erase_disks": true`).
 ///
 /// - An installed computer (or one not known to run from the stick): its
 ///   pool and record would stay, still open with the recovery words, and
 ///   the next setup could not finish (no key, no installer seed). The
 ///   owner's decision (0.2.89 report, option A): refused, reinstall instead.
-/// - A whole disk kept from the stick (ADR 0029): the same pool problem;
-///   refused until a pool's reset is designed.
-fn reset_allowed(on_stick: Option<bool>, pool: bool) -> Result<(), Fail> {
+/// - A pool on the stick (a whole disk kept from the stick, or a two-disk
+///   copy): owner report 0.2.93, Start over erases those disks back to
+///   plain exFAT disks ([`pool::start_over`]). Only when the request says
+///   the person saw that warning; a client that did not show it (an older
+///   screen or web console) is refused, and nothing is deleted.
+fn reset_allowed(on_stick: Option<bool>, pool: bool, erase_disks: bool) -> Result<(), Fail> {
     if on_stick != Some(true) {
         return Err(Fail::new(
             "reset.installed",
             "Start over is not available on an installed ALPArchive, so nothing was deleted. To start over, reinstall from the USB stick.",
         ));
     }
-    if pool {
+    if pool && !erase_disks {
         return Err(Fail::new(
             "reset.pool",
-            "Start over cannot erase photo disks prepared by ALPArchive yet, so nothing was deleted. To start over, write ALP-OS to the USB stick again and set it up from the beginning.",
+            "Start over erases the photo disks ALPArchive prepared, and every photo on them. Start it again from Settings on the ALPArchive screen, which names those disks first. Nothing was deleted.",
         ));
     }
     Ok(())
+}
+
+/// `"erase_disks": true` in a reset request (absent or anything else: no).
+fn erase_disks_ok(req: &Request) -> bool {
+    body(req)
+        .ok()
+        .and_then(|b| b.get("erase_disks").and_then(Value::as_bool))
+        == Some(true)
 }
 
 /// Restart the computer by itself after `POST reset`? Only when everything
@@ -5616,6 +5715,107 @@ fn alert(key: &str, level: &str, message: &str, code: Option<&str>) -> Value {
 /// error, Immich paused, the archive disk's own health. Each has a level
 /// (ADR 0023); critical only from alpd's own checks (review R7).
 /// "A", "A and B", "A, B and C".
+/// Where the archive's unit is with opening the archive ([`opening_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// Not opening: the state says why the archive is not open.
+    No,
+    /// Opening now (activating, or its start job queued).
+    Running,
+    /// The last try ran out of time ([`OPENING_LIMIT_SECS`], or systemd
+    /// ended it at `TimeoutStartSec`): a disk that hangs, not "opening".
+    TooLong,
+}
+
+/// How long a try may say "opening": the unit's `TimeoutStartSec` (3 min,
+/// `alp-live-archive.service`).
+const OPENING_LIMIT_SECS: u64 = 180;
+
+const OPEN_TOO_LONG: &str = "The archive did not open within 3 minutes, so ALPArchive stopped trying. A disk may be failing or very slow. Restart the server; if this happens again, check the disks.";
+
+/// Is the archive's unit opening the archive now? Asked only while the
+/// index is open and the archive is not (the state's `missing` branch).
+fn archive_opening() -> Opening {
+    let out = |args: &[&str]| {
+        Command::new("systemctl")
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let show = out(&[
+        "show",
+        "-p",
+        "ActiveState,Result,InactiveExitTimestampMonotonic",
+        ARCHIVE_UNIT,
+    ]);
+    // A start job still waiting (queued by the sign-in, not running yet).
+    let jobs = out(&["list-jobs", "--no-legend", ARCHIVE_UNIT]);
+    // Seconds since boot, as microseconds like systemd's monotonic stamps.
+    // /proc/uptime counts a suspend too, so after one a try ends "opening"
+    // early, never late.
+    let now = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok())
+        .map(|s| (s * 1e6) as u64);
+    opening_of(&show, &jobs, now)
+}
+
+/// [`archive_opening`] from `systemctl show -p
+/// ActiveState,Result,InactiveExitTimestampMonotonic`, `systemctl list-jobs
+/// --no-legend` and the time since boot in microseconds (pure). Opening:
+/// the unit is activating (for less than [`OPENING_LIMIT_SECS`]) or a
+/// start job for it is queued. A try that ran longer, or that ended with
+/// `Result=timeout`, is [`Opening::TooLong`]. A failed or inactive unit
+/// without a job is not opening (then the state says why it is not open).
+fn opening_of(show: &str, jobs: &str, now_us: Option<u64>) -> Opening {
+    let field = |k: &str| {
+        show.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .unwrap_or("")
+            .trim()
+    };
+    let activating = field("ActiveState") == "activating";
+    let queued = jobs.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.get(1) == Some(&ARCHIVE_UNIT) && f.get(2) == Some(&"start")
+    });
+    if activating {
+        let since = field("InactiveExitTimestampMonotonic")
+            .parse::<u64>()
+            .ok()
+            .filter(|t| *t > 0);
+        return match (since, now_us) {
+            (Some(s), Some(n)) if n.saturating_sub(s) >= OPENING_LIMIT_SECS * 1_000_000 => {
+                Opening::TooLong
+            }
+            _ => Opening::Running,
+        };
+    }
+    if queued {
+        Opening::Running
+    } else if field("Result") == "timeout" {
+        Opening::TooLong
+    } else {
+        Opening::No
+    }
+}
+
+/// `archive.place` (pure): Live's folder archive names its partition; a
+/// pool (whole disks prepared by ALP-OS, one or a two-disk copy) names
+/// every member disk in its label, as the installer or setup showed them.
+/// Owner report 0.2.93: a pool sent no place, so Home said "This computer"
+/// and Settings a bare "Backup disk", read as the laptop's Windows disk.
+fn place_json(place: Option<&archive::Part>, pool_names: &[String]) -> Value {
+    match place {
+        Some(p) => json!({"partuuid": p.partuuid, "name": p.name, "label": p.label}),
+        None if !pool_names.is_empty() => {
+            json!({"partuuid": null, "name": "", "label": list_names(pool_names)})
+        }
+        None => Value::Null,
+    }
+}
+
 fn list_names(names: &[String]) -> String {
     match names {
         [] => String::new(),
@@ -5962,6 +6162,13 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
             }
         }
     }
+    if let Some(disks) = v["archive"]["disks"].as_array_mut() {
+        for d in disks {
+            if let Some(s) = d.as_str().map(mask) {
+                *d = s.into();
+            }
+        }
+    }
     if let Some(ports) = v["network"]["ports"].as_array_mut() {
         for p in ports {
             if let Some(s) = p["ssid"].as_str().map(mask) {
@@ -6099,7 +6306,7 @@ mod tests {
                     Err(Fail::new("password.wrong", "That is not the password."))
                 }
             },
-            wipe: |_| panic!("wipe must not run in this test"),
+            wipe: |_, _| panic!("wipe must not run in this test"),
             format: |_, _| panic!("format must not run in this test"),
             serious: || false,
             prefs: Mutex::new(prefs::Prefs::default()),
@@ -6202,10 +6409,104 @@ mod tests {
             assert_eq!(e.key, "setup.invalid");
         }
     }
+    /// Owner report 0.2.93: right after the sign-in the archive is being
+    /// opened; the screen showed a warning instead of "opening".
+    #[test]
+    fn the_archive_is_opening_while_its_unit_starts() {
+        let show = |state: &str, result: &str, since: u64| {
+            format!(
+                "ActiveState={state}\nResult={result}\nInactiveExitTimestampMonotonic={since}\n"
+            )
+        };
+        let s = 1_000_000;
+        let now = Some(1000 * s);
+        let started = show("activating", "success", 990 * s);
+        assert_eq!(opening_of(&started, "", now), Opening::Running);
+        let queued = "412 alp-live-archive.service start waiting\n";
+        assert_eq!(
+            opening_of(&show("inactive", "success", 0), queued, now),
+            Opening::Running
+        );
+        // No clock or no stamp: still opening (systemd ends it at 3 min).
+        assert_eq!(opening_of(&started, "", None), Opening::Running);
+        // Review S1: a disk that hangs the try is no longer "opening"
+        // after 3 minutes, and a try systemd ended at its limit is an error.
+        let long = show("activating", "success", 1000 * s - OPENING_LIMIT_SECS * s);
+        assert_eq!(opening_of(&long, "", now), Opening::TooLong);
+        assert_eq!(
+            opening_of(&show("failed", "timeout", 10 * s), "", now),
+            Opening::TooLong
+        );
+        // A new try after a timed-out one is opening again.
+        assert_eq!(
+            opening_of(&show("failed", "timeout", 10 * s), queued, now),
+            Opening::Running
+        );
+        // Failed otherwise, or never started: the state says why.
+        assert_eq!(
+            opening_of(&show("failed", "exit-code", 10 * s), "", now),
+            Opening::No
+        );
+        assert_eq!(opening_of("", "", now), Opening::No);
+        // Being stopped (Start over, shutdown) is not opening.
+        assert_eq!(
+            opening_of(
+                &show("deactivating", "success", 10 * s),
+                "9 alp-live-archive.service stop running\n",
+                now
+            ),
+            Opening::No
+        );
+        // Another unit's start job is not this one's.
+        assert_eq!(
+            opening_of(
+                &show("inactive", "success", 0),
+                "9 alp-immich.service start waiting\n",
+                now
+            ),
+            Opening::No
+        );
+    }
+
+    /// Owner report 0.2.93: a two-disk copy (pool) named no disk, so the
+    /// screen fell back to "This computer" (read as the Windows disk).
+    #[test]
+    fn the_archive_place_names_every_pool_disk() {
+        let names = [
+            "WDC WD5000LPCX (500 GB)".to_string(),
+            "SanDisk 3.2Gen1 (31 GB)".into(),
+        ];
+        let v = place_json(None, &names);
+        assert_eq!(
+            v["label"],
+            "WDC WD5000LPCX (500 GB) and SanDisk 3.2Gen1 (31 GB)"
+        );
+        assert!(v["partuuid"].is_null());
+        assert_eq!(
+            place_json(None, &names[..1])["label"],
+            "WDC WD5000LPCX (500 GB)"
+        );
+        // No pool and no folder archive: no place.
+        assert!(place_json(None, &[]).is_null());
+        // Live's folder archive keeps its partition.
+        let p = archive::Part {
+            name: "sdb1".into(),
+            partuuid: "a1".into(),
+            label: "Photos".into(),
+            ..Default::default()
+        };
+        let v = place_json(Some(&p), &names);
+        assert_eq!(
+            (v["name"].as_str(), v["label"].as_str()),
+            (Some("sdb1"), Some("Photos"))
+        );
+    }
+
     #[test]
     fn lock_screen_hides_names() {
         let mut v = json!({"console": {"state": "open"}, "hardware": {"report_file": "hw.txt"},
-            "archive": {"place": {"name": "sdb1", "label": "My Passport"}},
+            "archive": {"place": {"name": "sdb1", "label": "My Passport"},
+                        "disks": ["WDC Blue (500 GB)", "SanDisk (31 GB)"]},
             "network": {"ports": [{"ssid": "Home"}, {"ssid": null}]},
             "phone": {"server_url": "https://x", "account": "family@x", "photos": 3},
             "chain": {"chain_id": "ab"}});
@@ -6213,6 +6514,7 @@ mod tests {
         assert_eq!(v["console"]["state"], "locked");
         assert_eq!(v["archive"]["place"]["label"], "M••••••••");
         assert_eq!(v["archive"]["place"]["name"], "s•••");
+        assert_eq!(v["archive"]["disks"], json!(["W••••••••", "S••••••••"]));
         assert_eq!(v["network"]["ports"][0]["ssid"], "H•••");
         assert!(v["network"]["ports"][1]["ssid"].is_null());
         assert!(v["phone"]["account"].is_null() && v["chain"]["chain_id"].is_null());
@@ -7569,7 +7871,7 @@ mod tests {
             (403, Some("password.wrong"))
         );
         let l = Arc::new(Live {
-            wipe: |say| {
+            wipe: |_, say| {
                 say(&job::Update::step("erasing", "Erasing the stick… 50%", 55));
                 WIPED.fetch_add(1, Ordering::SeqCst);
                 Ok("the archive file was deleted".into())
@@ -7649,6 +7951,7 @@ mod tests {
         assert_eq!(
             done(reset_outcome(
                 "the archive was deleted",
+                false,
                 Ok("wiped".into()),
                 true,
                 Some(Ok(()))
@@ -7657,12 +7960,31 @@ mod tests {
         );
         // Nothing erased on the stick (its config still names it): the
         // password still works, so trying again works.
-        let m = fail(reset_outcome("x", Err("busy".into()), false, None));
+        let m = fail(reset_outcome("x", false, Err("busy".into()), false, None));
         assert!(m.contains("busy") && m.contains("please try again"), "{m}");
+        // Review N3: a pool's photo disks were erased before the stick
+        // failed; the message says so, not only "nothing more".
+        let m = fail(reset_outcome(
+            "WDC (500 GB) was erased and is now an empty exFAT disk",
+            true,
+            Err("busy".into()),
+            false,
+            None,
+        ));
+        assert!(
+            m.contains("Already done: WDC (500 GB) was erased") && m.contains("try again"),
+            "{m}"
+        );
         // The config is gone but the erase stopped part-way: the stick is at
         // setup, which finishes the erase. Done (and the restart follows),
         // never "try again" (the password cannot be checked any more).
-        let m = done(reset_outcome("x", Err("cut".into()), true, Some(Ok(()))));
+        let m = done(reset_outcome(
+            "x",
+            false,
+            Err("cut".into()),
+            true,
+            Some(Ok(())),
+        ));
         assert!(
             m.contains("cut") && m.contains("next setup finishes"),
             "{m}"
@@ -7671,6 +7993,7 @@ mod tests {
         // and it says how to go on, not "try again".
         let m = fail(reset_outcome(
             "x",
+            false,
             Ok("wiped".into()),
             true,
             Some(Err("admin.pwd: EROFS".into())),
@@ -7679,12 +8002,17 @@ mod tests {
     }
 
     #[test]
-    fn start_over_runs_only_from_the_stick_without_a_pool() {
+    fn start_over_runs_only_from_the_stick() {
         // Owner's decision (0.2.89, option A): an installed computer, or one
         // not known to run from the stick, reinstalls instead.
-        assert!(reset_allowed(Some(true), false).is_ok());
-        for (on_stick, pool) in [(Some(false), true), (Some(false), false), (None, false)] {
-            let f = reset_allowed(on_stick, pool).unwrap_err();
+        assert!(reset_allowed(Some(true), false, false).is_ok());
+        for (on_stick, pool, erase) in [
+            (Some(false), true, true),
+            (Some(false), false, false),
+            (None, false, false),
+            (None, true, true),
+        ] {
+            let f = reset_allowed(on_stick, pool, erase).unwrap_err();
             assert_eq!((f.key, status_for(f.key)), ("reset.installed", 409));
             assert!(
                 f.message.contains("reinstall from the USB stick"),
@@ -7692,10 +8020,14 @@ mod tests {
                 f.message
             );
         }
-        // A whole disk kept from the stick: the pool cannot be erased yet.
-        let f = reset_allowed(Some(true), true).unwrap_err();
+        // A pool on the stick (owner report 0.2.93): its disks are erased,
+        // but only when the request says the person was told so.
+        let f = reset_allowed(Some(true), true, false).unwrap_err();
         assert_eq!((f.key, status_for(f.key)), ("reset.pool", 409));
-        assert!(f.message.contains("nothing was deleted"));
+        assert!(f.message.contains("Nothing was deleted"));
+        assert!(reset_allowed(Some(true), true, true).is_ok());
+        // The flag means nothing without a pool.
+        assert!(reset_allowed(Some(true), false, true).is_ok());
     }
 
     #[test]
@@ -7740,7 +8072,7 @@ mod tests {
         let inner = Arc::try_unwrap(live("reset-confirm")).ok().unwrap();
         let l = Arc::new(Live {
             require_reset_confirm: true,
-            wipe: |_| Ok("deleted".into()),
+            wipe: |_, _| Ok("deleted".into()),
             ..inner
         });
         from_stick(&l);
@@ -7766,6 +8098,8 @@ mod tests {
         assert_eq!(s, 403);
         let (s, r) = call(&l, "POST", "reset/confirm", pw);
         assert_eq!(s, 200);
+        // No pool here: no photo disk to name (review S4).
+        assert_eq!((&r["erases"], &r["missing"]), (&json!([]), &json!([])));
         let token = r["confirm"].as_str().unwrap().to_string();
         // A wrong password with a good token still refuses (and the token
         // is not used up by a request that failed before it).

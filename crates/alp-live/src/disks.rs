@@ -227,21 +227,35 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
     s
 }
 
-/// The archive disk's own health (SMART), or None when there is no
-/// archive, its disk is not here, or the disk does not answer.
+/// The archive disks' own health (SMART): the worst of every disk the
+/// archive is on (each member of a pool, owner report 0.2.93), or None
+/// when there is no archive, its disks are not here, or none answers.
 pub fn archive_disk_health() -> Option<&'static str> {
-    let rec = archive::record()?;
-    let part = archive::partitions()
-        .into_iter()
-        .find(|p| p.partuuid.eq_ignore_ascii_case(&rec.partuuid))?;
+    let disks = archive::disks_holding(&archive::partitions(), &archive::archive_partuuids());
+    if disks.is_empty() {
+        return None;
+    }
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-    let d = r.disks.iter().find(|d| d.id.0 == part.disk)?;
-    smart(
-        &part.disk,
-        &archive::disk_key(&part.disk),
-        d.transport == DiskTransport::Usb,
-    )
-    .health
+    worst_health(disks.iter().filter_map(|name| {
+        let d = r.disks.iter().find(|d| d.id.0 == *name)?;
+        smart(
+            name,
+            &archive::disk_key(name),
+            d.transport == DiskTransport::Usb,
+        )
+        .health
+    }))
+}
+
+/// The worst of several disks' health words (pure): failing, then wear,
+/// then healthy; None when no disk answered.
+pub fn worst_health(all: impl Iterator<Item = &'static str>) -> Option<&'static str> {
+    let rank = |h: &str| match h {
+        "failing" => 2,
+        "wear" => 1,
+        _ => 0,
+    };
+    all.max_by_key(|h| rank(h))
 }
 
 /// Whether a disk holds this stick's archive, and how that archive is now.
@@ -346,13 +360,9 @@ pub fn holds_archive(mine: &[&Part], archive_parts: &[String]) -> bool {
 pub fn list_json() -> Value {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
     let parts = archive::partitions();
-    // The archive's partitions: the pool's members (an erased, encrypted
-    // photos disk, on the stick too), or Live's folder archive.
-    // The pool first, as everywhere in `archive` (open, close, status).
-    let archive_parts: Vec<String> = crate::pool::record()
-        .map(|r| r.members)
-        .or_else(|| archive::record().map(|r| vec![r.partuuid]))
-        .unwrap_or_default();
+    // The archive's partitions: the pool's members (disks erased by
+    // ALP-OS, one or a two-disk copy), or Live's folder archive.
+    let archive_parts = archive::archive_partuuids();
     let (archive_open, index_open) = (archive::is_open(), crate::index::is_open());
     let encrypted = !crate::index::plain();
     let disks: Vec<Value> = classes_in(&r)
@@ -760,6 +770,17 @@ mod tests {
     /// Owner report 0.2.92: the pool's photos disk (an erased, encrypted
     /// disk, also with the stick) is the archive's disk like Live's folder
     /// archive's disk.
+    #[test]
+    fn the_worst_disk_health_counts() {
+        assert_eq!(
+            worst_health(["healthy", "failing", "wear"].into_iter()),
+            Some("failing")
+        );
+        assert_eq!(worst_health(["healthy", "wear"].into_iter()), Some("wear"));
+        assert_eq!(worst_health(["healthy"].into_iter()), Some("healthy"));
+        assert_eq!(worst_health(std::iter::empty()), None);
+    }
+
     #[test]
     fn a_pool_member_is_the_archive_disk() {
         let part = |uuid: &str| Part {

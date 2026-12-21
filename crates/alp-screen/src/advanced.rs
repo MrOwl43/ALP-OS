@@ -286,7 +286,7 @@ impl AdvancedUi {
             reset_btn.connect_clicked(move |_| {
                 let m2 = m.clone();
                 dialogs::ask_password(&m.ctx, &m.page, "reset.pw.title", move |pw| {
-                    m2.reset_danger(Rc::new(pw), 1);
+                    m2.reset_danger(Rc::new(pw), 1, None);
                 });
             });
         }
@@ -857,35 +857,74 @@ impl AdvancedUi {
     // --------------------------------------------------------------- reset
 
     /// The three screens: button, button, slide (0.2.7 `resetDanger`).
-    fn reset_danger(self: &Rc<Self>, pw: Rc<Zeroizing<String>>, step: usize) {
+    /// `last`: what `reset/confirm` answered when the second screen was
+    /// confirmed (review S4): the third screen names the photo disks
+    /// erased as connected then, and the slide sends that token, which
+    /// alpd bound to those disks.
+    fn reset_danger(
+        self: &Rc<Self>,
+        pw: Rc<Zeroizing<String>>,
+        step: usize,
+        last: Option<Rc<set::ResetLast>>,
+    ) {
         let ctx = &self.ctx;
         let place = self.place.borrow().clone();
         // Never say "encrypted" or "recovery key" for open files (owner
         // 2026-11-29, ADR 0029).
         let locked = alp_screen::model::setup::locked_files(&self.state.borrow());
-        let lose = vec![
-            ctx.fill(
+        // Disks ALP-OS prepared (a pool, one or a two-disk copy) are erased
+        // back to plain exFAT disks (owner report 0.2.93): named here, and
+        // only then does alpd accept the reset (`erase_disks`). On the last
+        // screen, the disks alpd found connected (review S4).
+        let (erases, missing) = match &last {
+            Some(l) if !l.erases.is_empty() || !l.missing.is_empty() => {
+                (l.erases.clone(), l.missing.clone())
+            }
+            _ => (set::reset_erases(&self.state.borrow()), vec![]),
+        };
+        let pool = !erases.is_empty() || !missing.is_empty();
+        let mut lose = Vec::new();
+        if !erases.is_empty() {
+            // Review S2: an encrypted pool's keys are destroyed (nothing can
+            // be read back); a plain one is only formatted quickly.
+            lose.push(ctx.fill(
+                if locked {
+                    "reset.lose.pool"
+                } else {
+                    "reset.lose.pool.open"
+                },
+                &[("names", &set::list_names(&erases))],
+            ));
+        }
+        if !missing.is_empty() {
+            lose.push(ctx.fill(
+                "reset.lose.pool.missing",
+                &[("names", &set::list_names(&missing))],
+            ));
+        }
+        if !pool {
+            lose.push(ctx.fill(
                 if locked {
                     "reset.lose.archive"
                 } else {
                     "reset.lose.archive.open"
                 },
                 &[("name", &place)],
-            ),
-            ctx.t("reset.lose.index"),
-        ];
-        let keep = vec![
+            ));
+        }
+        lose.push(ctx.t("reset.lose.index"));
+        let mut keep = vec![
             ctx.t("reset.keep.disk"),
             ctx.t("reset.keep.computer"),
             ctx.t("reset.keep.phones"),
         ];
+        if pool {
+            // Nothing of those disks stays.
+            keep.remove(0);
+        }
         let cancel: Rc<dyn Fn()> = {
             let c = ctx.clone();
             Rc::new(move || c.back_to("advanced"))
-        };
-        let next = |n: usize| -> Rc<dyn Fn(Rc<dialogs::DangerHandle>)> {
-            let (m, pw) = (self.clone(), pw.clone());
-            Rc::new(move |_| m.reset_danger(pw.clone(), n))
         };
         let d = match step {
             1 => Danger {
@@ -898,7 +937,10 @@ impl AdvancedUi {
                 confirm: Confirm::Button(ctx.t("danger.continue")),
                 working: None,
                 on_cancel: cancel,
-                on_confirm: next(2),
+                on_confirm: {
+                    let (m, pw) = (self.clone(), pw.clone());
+                    Rc::new(move |_| m.reset_danger(pw.clone(), 2, None))
+                },
                 extra: None,
             },
             2 => Danger {
@@ -907,19 +949,45 @@ impl AdvancedUi {
                 lead: ctx.t("reset.2.lead"),
                 lose: vec![],
                 keep,
-                warn: Some(ctx.t(if locked {
-                    "reset.2.warn"
-                } else {
-                    "reset.2.warn.open"
+                warn: Some(ctx.t(match (locked, pool) {
+                    (true, _) => "reset.2.warn",
+                    (false, true) => "reset.2.warn.pool.open",
+                    (false, false) => "reset.2.warn.open",
                 })),
                 confirm: Confirm::Button(ctx.t("danger.continue")),
                 working: None,
                 on_cancel: cancel,
-                on_confirm: next(3),
+                on_confirm: {
+                    // The last-chance token now (the daemon checks the
+                    // password again and answers the disks it would erase).
+                    let (m, pw) = (self.clone(), pw.clone());
+                    Rc::new(move |h| {
+                        h.working();
+                        let secret = Zeroizing::new(pw.as_str().to_string());
+                        let (m2, pw2) = (m.clone(), pw.clone());
+                        m.ctx.clone().run(
+                            move |c| {
+                                c.post(
+                                    "live/reset/confirm",
+                                    &json!({"password": secret.as_str(), "erase_disks": pool}),
+                                )
+                            },
+                            move |r| match r {
+                                Err(e) => h.fail(&e),
+                                Ok(v) => m2.reset_danger(
+                                    pw2.clone(),
+                                    3,
+                                    Some(Rc::new(set::reset_last(&v))),
+                                ),
+                            },
+                        );
+                    })
+                },
                 extra: None,
             },
             _ => {
                 let (m, pw) = (self.clone(), pw.clone());
+                let token = last.as_ref().map(|l| l.token.clone()).unwrap_or_default();
                 Danger {
                     step: Some((3, 3)),
                     title: ctx.t("reset.3.title"),
@@ -932,18 +1000,14 @@ impl AdvancedUi {
                     on_cancel: cancel,
                     on_confirm: Rc::new(move |h| {
                         let secret = Zeroizing::new(pw.as_str().to_string());
+                        let token = token.clone();
                         let m = m.clone();
                         m.ctx.clone().run(
                             move |c| {
-                                // The last-chance token first (the daemon
-                                // checks the password again), then the reset.
-                                let t = c.post(
-                                    "live/reset/confirm",
-                                    &json!({"password": secret.as_str()}),
-                                )?;
                                 c.post(
                                     "live/reset",
-                                    &json!({"password": secret.as_str(), "confirm": t["confirm"]}),
+                                    &json!({"password": secret.as_str(), "confirm": token,
+                                            "erase_disks": pool}),
                                 )
                             },
                             move |r| match r {

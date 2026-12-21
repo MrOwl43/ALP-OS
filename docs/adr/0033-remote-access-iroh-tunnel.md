@@ -359,4 +359,7 @@ run the real firewall rules or the unit (static check only in CI).
 - alp-tunnel now logs, for a stream that lived 30 s or more or ended with an
   error, its byte counts each way, how each direction ended and the path
   (direct or relay). The next report from a failing phone shows where the
-  bytes stopped. Counts and words only.
+  bytes stopped. Counts and words, plus the phone's short id: the first 10
+  characters of its public endpoint id, the same tag the "connected" and
+  "disconnected" lines already carry (public, not a secret; never an IP
+  address or the full id).

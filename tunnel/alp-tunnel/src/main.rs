@@ -299,7 +299,10 @@ async fn main() {
                     // and nothing on the home side said why. A stream that
                     // lived long or ended with an error is logged with its
                     // byte counts, how it ended and the path (direct or
-                    // relay). Counts and words only: no address, no id.
+                    // relay). Counts and words, and the phone's short id
+                    // (first 10 characters of its public endpoint id, as in
+                    // the connected/disconnected lines): no address, never
+                    // the full id.
                     let secs = started.elapsed().as_secs();
                     if secs >= SLOW_STREAM_SECS || up.is_err() || down.is_err() {
                         eprintln!(
