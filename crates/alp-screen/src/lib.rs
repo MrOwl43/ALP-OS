@@ -17,6 +17,7 @@ pub mod holdkey;
 pub mod home_status;
 pub mod home_view;
 pub mod i18n;
+pub mod icons;
 pub mod lockminimal;
 pub mod meter;
 pub mod model;
