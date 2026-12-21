@@ -212,7 +212,7 @@ other_facts() {
     local table mark
     table=\$(sfdisk -d "/dev/\$o" 2>/dev/null | grep -vE '^(device|sector-size):' | sha256sum | cut -c1-16)
     mark=\$(mount -o ro "\$op" /run/s4-o 2>/dev/null && cat /run/s4-o/mark.txt; umount /run/s4-o 2>/dev/null || true)
-    echo "S4-OTHER-\$1 \$table \$(blkid -p -s PTUUID -o value "/dev/\$o") \$(blkid -p -s PARTUUID -o value "\$op") \$mark"
+    echo "S4-OTHER-\$1 \$table \$(sfdisk --disk-id "/dev/\$o") \$(blkid -p -s PARTUUID -o value "\$op") \$mark"
 }
 other_facts BEFORE
 # The backup's two LUKS2 headers (32 KiB) with the key slot area as it is
@@ -314,7 +314,11 @@ else
     echo "FAIL: C: the third disk's partition table, PARTUUID and file are unchanged (before '$before', after '$after')" >&2; fail=1
 fi
 expect "C: the pool record is gone" '^S4-RECORD gone' "$out"
-if (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/c.log"; then
+# The reset's restart stops the probe too, so the runner may see the probe end
+# (status 0) while the shutdown runs: the shutdown having begun after the
+# checks counts as the restart.
+if { (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/c.log"; } ||
+    sed -n '/^S4-C-END/,$p' "$work/c.log" | grep -q 'Stopped target .*Graphical Interface'; then
     echo "ok:   C: the computer restarted by itself after Start over"
 else
     tail -n 40 "$work/c.out"; echo "FAIL: C: no restart after Start over (runner status $status)" >&2; fail=1
