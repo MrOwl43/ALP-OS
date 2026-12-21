@@ -133,6 +133,17 @@ fn choice_for(path: StartPath, data: Vec<String>, reopen: Vec<String>, all_space
     }
 }
 
+/// 0.3 disk rules: Windows or macOS is deleted only for ALP-OS itself (the
+/// system disk of an install) or, in Live, for the archive on the
+/// computer's own disk (scenario C). Never at the first start.
+fn delete_os_fits(path: &StartPath, data: &[String], disk: &str) -> bool {
+    match path {
+        StartPath::InstallTo { system_disk } => system_disk == disk,
+        StartPath::KeepRunning => data.iter().any(|d| d == disk),
+        _ => false,
+    }
+}
+
 fn fail(code: &str, detail: &str) -> ExitCode {
     eprintln!("{code}: {detail}");
     println!("RESULT {code}");
@@ -146,9 +157,16 @@ fn main() -> ExitCode {
         Err(e) => return fail("ALP-INST-400", &e),
     };
     let boot = boot_disk();
+    // The disk with Windows or macOS that the person confirmed in the
+    // delete wizard (0.3): read before the discovery, which uses it.
+    let delete_os: Option<String> = args
+        .windows(2)
+        .find(|w| w[0] == "--delete-os")
+        .map(|w| w[1].clone());
     let ctx = Context {
         boot_disk: boot.as_deref(),
         limits,
+        delete_os: delete_os.as_deref(),
     };
     let mut runner = SystemRunner;
     let disks = match lsblk(&mut runner, LSBLK_LIST_ARGS)
@@ -208,6 +226,9 @@ fn main() -> ExitCode {
             "--system" => system = Some(value.clone()),
             "--data" => data.push(value.clone()),
             "--reopen" => reopen.push(value.clone()),
+            // Read before the discovery (above); checked against the
+            // choice below.
+            "--delete-os" => {}
             "--confirm-token" => token = value.clone(),
             "--confirm-erase" => {
                 confirm = value
@@ -243,6 +264,14 @@ fn main() -> ExitCode {
     {
         return fail("ALP-INST-402", &e);
     }
+    if let Some(d) = &delete_os
+        && !delete_os_fits(&path, &data, d)
+    {
+        return fail(
+            "ALP-INST-402",
+            &format!("--delete-os {d}: only the system disk of an install, or a Live archive disk"),
+        );
+    }
     let choice = choice_for(path, data, reopen, all_space);
     let p = match plan(&disks, &choice) {
         Ok(p) => p,
@@ -276,6 +305,7 @@ fn main() -> ExitCode {
         );
     }
     let mut cfg = ExecConfig::image_defaults(boot, limits);
+    cfg.delete_os = delete_os.clone();
     cfg.image_version = std::fs::read_to_string("/etc/os-release")
         .ok()
         .and_then(|t| {
@@ -318,7 +348,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{choice_for, settled_in};
+    use super::{choice_for, delete_os_fits, settled_in};
     use alp_installer::plan::StartPath;
 
     /// Setup v3 (ADR 0034): every choice is made before installing, so an
@@ -348,6 +378,30 @@ mod tests {
             alp_installer::plan::ProfileChoice::AllSpace,
             "--all-space"
         );
+    }
+
+    #[test]
+    fn windows_is_deleted_only_for_the_system_or_a_live_archive() {
+        let sys = StartPath::InstallTo {
+            system_disk: "nvme0n1".into(),
+        };
+        assert!(delete_os_fits(&sys, &[], "nvme0n1"));
+        assert!(!delete_os_fits(&sys, &["nvme0n1".into()], "sdb"));
+        assert!(
+            !delete_os_fits(&sys, &["sdb".into()], "sdb"),
+            "not an install's archive disk"
+        );
+        assert!(delete_os_fits(
+            &StartPath::KeepRunning,
+            &["nvme0n1".into()],
+            "nvme0n1"
+        ));
+        assert!(!delete_os_fits(&StartPath::KeepRunning, &[], "nvme0n1"));
+        assert!(!delete_os_fits(
+            &StartPath::FirstStart,
+            &["nvme0n1".into()],
+            "nvme0n1"
+        ));
     }
 
     #[test]

@@ -552,6 +552,7 @@ mod tests {
         discover(
             json,
             &Context {
+                delete_os: None,
                 boot_disk: boot,
                 limits: limits(),
             },
@@ -799,6 +800,47 @@ mod tests {
         // Not without the disk it started from.
         assert_eq!(
             code(plan(&disks(HOME, None), &first(&["sde"]))),
+            CODE_REFUSED
+        );
+    }
+
+    #[test]
+    fn windows_on_the_laptop_disk_only_after_the_wizard() {
+        // Without the wizard's confirmation the Windows disk is refused.
+        assert_eq!(
+            code(plan(&home(), &install("nvme0n1", &[], ProfileChoice::Auto))),
+            CODE_REFUSED
+        );
+        // Confirmed (alp-installer --delete-os nvme0n1): usable, and the
+        // erase list names Windows.
+        let l = discover(
+            HOME,
+            &Context {
+                delete_os: Some("nvme0n1"),
+                boot_disk: Some("sdc"),
+                limits: limits(),
+            },
+        )
+        .unwrap();
+        let p = plan(&l, &install("nvme0n1", &["sde"], ProfileChoice::Auto)).unwrap();
+        let e = p.erases.iter().find(|e| e.disk == "nvme0n1").unwrap();
+        match &e.contents {
+            Contents::Files(lines) => assert!(lines[0].contains("Windows"), "{lines:?}"),
+            Contents::Empty => panic!("Windows not named"),
+        }
+        assert!(p.needs_strong_warning());
+        // Only that disk: the confirmation names no other.
+        let l2 = discover(
+            HOME,
+            &Context {
+                delete_os: Some("sdb"),
+                boot_disk: Some("sdc"),
+                limits: limits(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            code(plan(&l2, &install("nvme0n1", &[], ProfileChoice::Auto))),
             CODE_REFUSED
         );
     }

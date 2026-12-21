@@ -610,6 +610,12 @@ pub struct Context<'a> {
     /// or `None` when it was not found.
     pub boot_disk: Option<&'a str>,
     pub limits: Limits,
+    /// 0.3: the one disk with Windows or macOS on the computer's own disk
+    /// that the person confirmed in the delete wizard (popup, STOP, LAST
+    /// CHANCE; `alp-installer --delete-os`). Only that disk becomes usable,
+    /// after the same warnings as any other system; every other such disk
+    /// stays refused.
+    pub delete_os: Option<&'a str>,
 }
 
 /// What a usable disk can be used for.
@@ -841,8 +847,9 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     let mut os_line: Option<String> = None;
     if !unfinished && let Some(s) = find_system(d) {
         let found = [s];
+        let confirmed = ctx.delete_os == Some(d.name.as_str());
         let erasable = !matches!(s, System::AlpOs | System::StartMedia)
-            && os_policy(&found, d.is_internal(), false) == OsPolicy::AfterWarnings;
+            && os_policy(&found, d.is_internal(), confirmed) == OsPolicy::AfterWarnings;
         if !erasable {
             return no(Reason::HoldsSystem(s));
         }
@@ -950,6 +957,7 @@ mod tests {
 
     fn ctx(boot: Option<&str>) -> Context<'_> {
         Context {
+            delete_os: None,
             boot_disk: boot,
             limits: Limits {
                 system_and_data_bytes: 64 * GB,

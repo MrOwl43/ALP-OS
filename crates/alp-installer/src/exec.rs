@@ -97,6 +97,10 @@ pub struct ExecConfig {
     pub profile: String,
     /// When the user confirmed (RFC 3339, UTC).
     pub confirmed_at: String,
+    /// The disk with Windows or macOS confirmed in the delete wizard
+    /// (`--delete-os`); the fresh discovery before writing must see it the
+    /// same way the plan did.
+    pub delete_os: Option<String>,
 }
 
 impl ExecConfig {
@@ -115,6 +119,7 @@ impl ExecConfig {
             installer_version: env!("CARGO_PKG_VERSION").into(),
             profile: "generic-x86_64".into(),
             confirmed_at: String::new(),
+            delete_os: None,
         }
     }
 }
@@ -338,6 +343,7 @@ pub fn execute(
     }
     let list = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_LIST_ARGS), None)?;
     let ctx = Context {
+        delete_os: cfg.delete_os.as_deref(),
         boot_disk: cfg.boot_disk.as_deref(),
         limits: cfg.limits,
     };
@@ -917,6 +923,7 @@ mod tests {
         discover(
             HOME,
             &Context {
+                delete_os: None,
                 boot_disk: Some("sdc"),
                 limits: limits(),
             },
@@ -1325,6 +1332,7 @@ mod tests {
         let found = discover(
             &list,
             &Context {
+                delete_os: None,
                 boot_disk: Some("sdc"),
                 limits: limits(),
             },

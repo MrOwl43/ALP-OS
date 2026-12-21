@@ -254,6 +254,7 @@ mod tests {
         discover(
             include_str!("../tests/fixtures/lsblk/home.json"),
             &Context {
+                delete_os: None,
                 boot_disk: Some("sdc"),
                 limits: Limits {
                     system_and_data_bytes: 64 * GB,

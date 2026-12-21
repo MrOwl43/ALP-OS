@@ -7,7 +7,8 @@
 //! - `GET install/disks`: every connected disk, greyed ones with a reason
 //!   (`alp-installer disks`).
 //! - `POST install/plan` `{"system": "sda" | null, "keep_running": bool,
-//!   "data": ["sdb", ...], "space": "copy" | "all"}`: what would be erased, with what is on it now
+//!   "data": ["sdb", ...], "space": "copy" | "all", "delete_os": "nvme0n1"}`:
+//!   what would be erased, with what is on it now
 //!   (`alp-installer plan ...`). Writes nothing.
 //! - `POST install/start`: the same choice plus `"confirm_erase"`, the
 //!   exact list of disks the user saw on the confirm screen. The installer
@@ -166,6 +167,12 @@ fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
     for d in names(&b["data"])? {
         args.push("--data".into());
         args.push(d);
+    }
+    // 0.3: the disk with Windows or macOS confirmed in the delete wizard
+    // (the installer checks it is the system disk or a Live archive disk).
+    if !b["delete_os"].is_null() {
+        args.push("--delete-os".into());
+        args.push(disk_name(&b["delete_os"])?);
     }
     // Two disks: a second copy of everything is the standard; "space":
     // "all" uses both disks' whole space instead (owner 2026-12-21).
@@ -522,6 +529,13 @@ mod tests {
         let a = choice_args("plan", &json!({"system": "sda", "space": "copy"})).unwrap();
         assert_eq!(a, ["plan", "--system", "sda"]);
         assert!(choice_args("plan", &json!({"system": "sda", "space": "raid0"})).is_err());
+        let a = choice_args(
+            "plan",
+            &json!({"system": "nvme0n1", "delete_os": "nvme0n1"}),
+        )
+        .unwrap();
+        assert_eq!(a, ["plan", "--system", "nvme0n1", "--delete-os", "nvme0n1"]);
+        assert!(choice_args("plan", &json!({"system": "sda", "delete_os": "../x"})).is_err());
 
         let a = choice_args("plan", &json!({"keep_running": true, "data": ["sdb"]})).unwrap();
         assert_eq!(a, ["plan", "--keep-running", "--data", "sdb"]);
