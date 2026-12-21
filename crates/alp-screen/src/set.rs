@@ -1279,6 +1279,106 @@ pub fn list_names(names: &[String]) -> String {
     }
 }
 
+/// What Start over could also erase (owner decision 2026-12-21: it always
+/// resets ALP-OS and its settings, and asks whether to erase the archive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetArchive {
+    /// No archive set up.
+    None,
+    /// Disks ALP-OS prepared (a pool: one disk, or a two-disk copy).
+    Pool,
+    /// An encrypted folder archive on a backup disk.
+    Folder,
+    /// An unprotected folder: its photos stay as normal files either way,
+    /// so there is nothing to ask.
+    OpenFolder,
+}
+
+impl ResetArchive {
+    pub fn from_state(w: &Value) -> Self {
+        if w["pool"].as_str() == Some("made") || !reset_erases(w).is_empty() {
+            return Self::Pool;
+        }
+        match w["archive"]["state"].as_str().unwrap_or("none") {
+            "none" => Self::None,
+            _ if crate::model::setup::locked_files(w) => Self::Folder,
+            _ => Self::OpenFolder,
+        }
+    }
+
+    /// Is the person asked whether to erase it too?
+    pub fn asks(self) -> bool {
+        matches!(self, Self::Pool | Self::Folder)
+    }
+}
+
+/// The text keys of Start over's pages for the person's answer (pure).
+/// `erase`: they chose to erase the archive too (only when asked).
+/// Every lose and keep key is filled with `{names}` (the pool's disks) and
+/// `{name}` (the backup disk); keys without them ignore both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetTexts {
+    pub title: &'static str,
+    pub lead: &'static str,
+    pub lose: Vec<&'static str>,
+    pub keep: Vec<&'static str>,
+    pub lead2: &'static str,
+    pub warn2: &'static str,
+    pub lead3: &'static str,
+    pub slide: &'static str,
+    pub working: &'static str,
+    pub run_title: &'static str,
+    pub ok: &'static str,
+}
+
+pub fn reset_texts(kind: ResetArchive, locked: bool, erase: bool) -> ResetTexts {
+    let erase = erase && kind.asks();
+    let pick = |a: &'static str, b: &'static str| if erase { a } else { b };
+    let mut lose = Vec::new();
+    let mut keep = Vec::new();
+    match (kind, erase) {
+        (ResetArchive::Pool, true) => lose.push(if locked {
+            "reset.lose.pool"
+        } else {
+            "reset.lose.pool.open"
+        }),
+        (ResetArchive::Folder, true) => lose.push("reset.lose.archive"),
+        (ResetArchive::Pool, false) => keep.push("reset.keep.pool"),
+        (ResetArchive::Folder, false) => keep.push("reset.keep.archive"),
+        (ResetArchive::OpenFolder, _) => keep.push("reset.keep.archive.open"),
+        (ResetArchive::None, _) => {}
+    }
+    lose.push("reset.lose.index");
+    // Nothing of erased photo disks stays.
+    if !(erase && kind == ResetArchive::Pool) {
+        keep.push("reset.keep.disk");
+    }
+    keep.extend(["reset.keep.computer", "reset.keep.phones"]);
+    let warn2 = match (kind, erase, locked) {
+        (_, true, true) => "reset.2.warn",
+        (ResetArchive::Pool, true, false) => "reset.2.warn.pool.open",
+        (_, true, false) => "reset.2.warn.open",
+        // Kept: what opens it again (the stick's key is erased).
+        (ResetArchive::Pool, false, true) => "reset.need.words",
+        (ResetArchive::Pool, false, false) => "reset.need.pool.open",
+        (ResetArchive::Folder, false, _) => "reset.need.folder",
+        _ => "reset.2.warn.settings",
+    };
+    ResetTexts {
+        title: pick("reset.1.title", "reset.1.title.keep"),
+        lead: pick("reset.1.lead", "reset.1.lead.keep"),
+        lose,
+        keep,
+        lead2: pick("reset.2.lead", "reset.2.lead.keep"),
+        warn2,
+        lead3: pick("reset.3.lead", "reset.3.lead.keep"),
+        slide: pick("reset.slide", "reset.slide.keep"),
+        working: pick("reset.working", "reset.working.keep"),
+        run_title: pick("reset.run.title", "reset.run.title.keep"),
+        ok: pick("reset.ok", "reset.ok.keep"),
+    }
+}
+
 /// The archive's disks that are not connected now (`archive.missing_disks`,
 /// names as the user saw them in the installer), for `{name}` in
 /// `needs.disk.named`.
@@ -1631,6 +1731,86 @@ mod tests {
         assert_eq!(n(&["A", "B"]), "A and B");
         assert_eq!(n(&["A", "B", "C"]), "A, B and C");
         assert_eq!(n(&["A"]), "A");
+    }
+
+    #[test]
+    fn start_over_asks_only_when_there_is_an_archive_to_erase() {
+        let k = |w: Value| ResetArchive::from_state(&w);
+        assert_eq!(
+            k(json!({"pool": "made", "archive": {"state": "open"}})),
+            ResetArchive::Pool
+        );
+        assert_eq!(
+            k(json!({"archive": {"state": "missing", "disks": ["WDC (500 GB)"]}})),
+            ResetArchive::Pool
+        );
+        assert_eq!(
+            k(json!({"archive": {"state": "open", "encrypted": true}})),
+            ResetArchive::Folder
+        );
+        assert_eq!(
+            k(json!({"archive": {"state": "open", "encrypted": false}})),
+            ResetArchive::OpenFolder
+        );
+        assert_eq!(k(json!({"archive": {"state": "none"}})), ResetArchive::None);
+        assert_eq!(k(json!({})), ResetArchive::None);
+        assert!(ResetArchive::Pool.asks() && ResetArchive::Folder.asks());
+        assert!(!ResetArchive::OpenFolder.asks() && !ResetArchive::None.asks());
+    }
+
+    #[test]
+    fn start_over_texts_for_both_answers() {
+        // Keep (the default): nothing of the archive is in the lose list,
+        // the kept disks are, and the warning says what opens them again.
+        let t = reset_texts(ResetArchive::Pool, true, false);
+        assert_eq!(t.lose, ["reset.lose.index"]);
+        assert_eq!(
+            t.keep,
+            [
+                "reset.keep.pool",
+                "reset.keep.disk",
+                "reset.keep.computer",
+                "reset.keep.phones"
+            ]
+        );
+        assert_eq!(t.warn2, "reset.need.words");
+        assert_eq!(
+            (t.title, t.slide, t.ok),
+            ("reset.1.title.keep", "reset.slide.keep", "reset.ok.keep")
+        );
+        assert_eq!(
+            reset_texts(ResetArchive::Pool, false, false).warn2,
+            "reset.need.pool.open"
+        );
+        assert_eq!(
+            reset_texts(ResetArchive::Folder, true, false).warn2,
+            "reset.need.folder"
+        );
+        // Erase: today's warnings (review S2: an open pool is only
+        // formatted quickly).
+        let t = reset_texts(ResetArchive::Pool, true, true);
+        assert_eq!(t.lose, ["reset.lose.pool", "reset.lose.index"]);
+        assert_eq!(t.keep, ["reset.keep.computer", "reset.keep.phones"]);
+        assert_eq!((t.warn2, t.slide), ("reset.2.warn", "reset.slide"));
+        let t = reset_texts(ResetArchive::Pool, false, true);
+        assert_eq!(t.lose[0], "reset.lose.pool.open");
+        assert_eq!(t.warn2, "reset.2.warn.pool.open");
+        let t = reset_texts(ResetArchive::Folder, true, true);
+        assert_eq!(t.lose, ["reset.lose.archive", "reset.lose.index"]);
+        assert!(t.keep.contains(&"reset.keep.disk"));
+        // Nothing to ask: "erase" cannot be chosen, the photos of an open
+        // folder stay as normal files.
+        let t = reset_texts(ResetArchive::OpenFolder, false, true);
+        assert_eq!(t.lose, ["reset.lose.index"]);
+        assert_eq!(t.keep[0], "reset.keep.archive.open");
+        assert_eq!(t.slide, "reset.slide.keep");
+        let t = reset_texts(ResetArchive::None, false, false);
+        assert_eq!(t.warn2, "reset.2.warn.settings");
+        assert!(
+            !t.keep
+                .iter()
+                .any(|k| k.contains("archive") || k.contains("pool"))
+        );
     }
 
     #[test]

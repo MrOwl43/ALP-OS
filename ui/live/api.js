@@ -60,7 +60,7 @@
       lock: { state: (w.lock || {}).state, wait: (w.lock || {}).retry_after_seconds || 0, tpm: (w.lock || {}).tpm || "none", protection: (w.lock || {}).protection || null },
       console: { state: (w.console || {}).state || "open", idle: (w.console || {}).idle_lock_seconds || 300, hidden: Array.isArray((w.console || {}).hidden) ? w.console.hidden : [] },
       index: { size: (w.index || {}).size_bytes || 0, free: (w.index || {}).free_bytes || 0, space: (w.index || {}).space || "ok" },
-      arch: { state: ar.state, encrypted: typeof ar.encrypted === "boolean" ? ar.encrypted : null, space: ar.space || "ok", health: ar.health || null, recovery: ar.recovery || "none", passwordReopen: ar.password_reopen !== false, serious: !!ar.serious, job: ar.job, place: ar.place, size: ar.size_bytes || 0, free: ar.free_bytes || 0, error: ar.error, missingDisks: Array.isArray(ar.missing_disks) ? ar.missing_disks : [] },
+      arch: { state: ar.state, encrypted: typeof ar.encrypted === "boolean" ? ar.encrypted : null, space: ar.space || "ok", health: ar.health || null, recovery: ar.recovery || "none", passwordReopen: ar.password_reopen !== false, serious: !!ar.serious, job: ar.job, place: ar.place, size: ar.size_bytes || 0, free: ar.free_bytes || 0, error: ar.error, missingDisks: Array.isArray(ar.missing_disks) ? ar.missing_disks : [], disks: Array.isArray(ar.disks) ? ar.disks.filter((d) => typeof d === "string" && d.trim()) : [], pool: typeof w.pool === "string" ? w.pool : "none" },
       immich: { state: im.state, stuck: !!im.stuck, restoreAsk: !!im.restore_ask, detail: im.detail || null, consoleUrl: im.console_url || null, galleryUrl: im.gallery_url || null, error: im.error || null, startingFor: im.seconds_starting == null ? null : im.seconds_starting },
       pairing: { window: (w.pairing || {}).window_seconds || null, pending: (w.pairing || {}).pending || [], devices: ((w.pairing || {}).devices || []).filter((d) => !d.revoked), strict: !!(w.pairing || {}).strict },
       phone: { url: ph.server_url, account: ph.account, paired: !!ph.paired, phones: ph.phones || 0, photos: ph.photos || 0, last: ph.last_upload, devices: ph.devices || [], now: ph.connected_now || [] },
@@ -206,7 +206,8 @@
     chainCode: () => raw("GET", "live/chain/code"),
     chainLeave: () => raw("POST", "live/chain/leave", {}),
     cancelArchive: () => raw("POST", "live/archive/cancel", {}),
-    reset: async (password) => { const t = await raw("POST", "live/reset/confirm", { password }); return raw("POST", "live/reset", { password, confirm: t.confirm }); },     // 202 { job } (job "reset"); an older alpd answers 200
+    // Start over (owner decision 2026-12-21): erase_archive only when the person chose to erase the archive too; without it alpd keeps it.
+    reset: async (password, erase) => { const b = { password, erase_archive: erase === true }; const t = await raw("POST", "live/reset/confirm", b); return raw("POST", "live/reset", { ...b, confirm: t.confirm }); },     // 202 { job } (job "reset"); an older alpd answers 200
     powerOff: (restart) => raw("POST", "live/power/off", restart === true ? { restart: true } : {}),   // 202 { job } (power.off); an older alpd answers {}
   };
 })();
