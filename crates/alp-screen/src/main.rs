@@ -624,8 +624,6 @@ fn build(app: &adw::Application) {
     // Start on the neutral page, not the sign-in page: the first answer from
     // alpd decides (first setup, sign-in or home). `bootpage::first(None)`.
     stack.set_visible_child_name(alp_screen::bootpage::WAIT);
-    if let Ok(p) = std::env::var("ALP_SCREEN_SHOT_PAGE") {
-        stack.set_visible_child_name(&p);
     {
         let st = stack.clone();
         settings_btn.connect_clicked(move |_| st.set_visible_child_name("settings"));
