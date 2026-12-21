@@ -1,5 +1,41 @@
 # Stream B notes: storage and keys
 
+## Plan: Start over keeps the archive unless asked (owner decision 2026-12-21, branch M/f094-reset)
+
+Owner: Start over always resets ALP-OS and its settings; the person is asked whether to also erase the
+archive (default: keep the photos).
+
+Files: `crates/alp-live/src/{pool,archive}.rs`, `crates/alp-core/src/live_api.rs`,
+`crates/alp-screen/src/{advanced,set}.rs`, `ui/live/{app,api}.js`, `ui/live/i18n/en.json`,
+`docs/plans/live-alpha-api.md`, T-SCREEN-04. Not touched: archive open path, Advanced page rows, timers
+(another worker). No new dependencies.
+
+1. API: `reset/confirm` and `reset` take `"erase_archive": true` (older name `erase_disks: true` too).
+   Absent or false: keep. Keep: the pool is closed and forgotten (`pool.toml`, seed), its disks are
+   not written; an encrypted folder archive is forgotten, its files stay; a plain folder as today.
+   The stick's index and old setup files are erased as today; setup comes back after the restart.
+   Erase: today's path unchanged (plan binding, key slots destroyed, exFAT). The confirm token is
+   bound to the choice (a keep token cannot erase, an erase token is bound to the disk plan).
+2. Key rule: keep destroys the index and so the pool key. Keep is refused (`reset.keep_unopenable`,
+   nothing deleted) when ALP-OS can tell the kept archive could never be opened again: an encrypted
+   pool without committed recovery words, an encrypted folder without recovery words or a password
+   file. Not known (disks not connected): allowed, as erase then leaves those disks too.
+3. Re-attach after keep: find out what exists; if Live has no path, stop and report (no big feature).
+4. Screen and web console: a plain question page ("Keep my photos" default / "Erase the archive too")
+   when there is something to erase (a pool, or an encrypted folder); the warnings say what stays and
+   what is needed to open it again.
+
+Tests: unit tests (both answers, token binding, keep guard, pool forget order); T-SCREEN-04 C: encrypted
+erase as today plus the keep guard; new part D keeps the plain mirror (one extra boot).
+
+Status (2026-12-21): 1, 2 and 4 done; cargo fmt/clippy/tests (workspace and alp-screen), check-i18n,
+shellcheck 0.11.0 pass locally. NOT run: T-SCREEN-04 C/D (CI, needs an image), tests/ui/smoke.mjs (no
+Playwright here). Item 3 finding: a kept pool cannot be opened again from the stick's setup today (the
+screen hides "Open this archive" when keeping the stick; only an install to another system disk offers
+it); an encrypted folder opens again through `archive/recover` (web console's Where page only, not the
+screen). Owner decision open (see the report). Not changed: Start over stays refused on an installed
+system (`reset.installed`, owner option A of 2026-12-15).
+
 ## Plan: 0.2.93 laptop report, disk issues (branch M/f093-disks)
 
 Files: `crates/alp-live/src/{pool,disks,media}.rs`, `crates/alp-core/src/live_api.rs`,

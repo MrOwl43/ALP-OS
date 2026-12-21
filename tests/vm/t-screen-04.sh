@@ -25,16 +25,27 @@
 # A2 also: from the sign-in until the archive is open the state never says
 #    `missing` (owner report 0.2.93: a warning showed while it opened), and
 #    the open state names both disks (`archive.disks`, `place.label`).
-# C. The same stick, Start over (owner report 0.2.93: refused with a
-#    pool): without "erase_disks" it is refused (reset.pool); with it the
-#    reset runs, both disks become one empty exFAT partition each, pool.toml
-#    is gone, the job names both disks, and the computer restarts by itself.
+# C. The same stick, Start over that erases the archive (owner report
+#    0.2.93; decision 2026-12-21: keep is the default). Keeping is refused
+#    first (reset.keep_unopenable, nothing deleted): this encrypted pool has
+#    no committed recovery words, and the stick's key goes with the index.
+#    With "erase_archive" the reset runs, both disks become one empty exFAT
+#    partition each, pool.toml is gone, the job names both disks, and the
+#    computer restarts by itself.
 #    The last warning's token names both disks (review S4). Each disk's key
 #    slots were destroyed (review S2): alpd logged `cryptsetup erase` for
 #    both, and a header backup taken before the reset no longer opens the
 #    key material left on the disk (the same backup opened it before). A
 #    third disk with an ext4 file system and a marker file, not part of the
 #    pool, keeps its partition table, PARTUUID and marker (review S3).
+# D. The plain mirror of B (same stick and disks), Start over that keeps the
+#    archive (no "erase_archive", as an older client sends it): the token
+#    names no disk to erase, the reset runs and restarts by itself, setup
+#    comes back (lock state "setup"), pool.toml is gone, each disk keeps its
+#    partition table, PARTUUID, file system UUID and label, the pool still
+#    mounts (read-only) and the marker file is intact; the job says both
+#    disks were kept. (Opening a kept pool in the next setup on the stick
+#    is not built yet; one extra boot.)
 # The password never shows in the output.
 #
 # Usage: tests/vm/t-screen-04.sh <disk-image>
@@ -238,11 +249,13 @@ for d in "\$d1" "\$d2"; do
     comb "\$d" && echo "S4-COMB-PRE opens"
 done
 echo "S4-NOFLAG \$(c -o /run/s4-body -w '%{http_code}' -X POST "\$A/reset/confirm" -d '{"password":"$pw"}') \$(grep -o '"key":"[a-z._]*"' /run/s4-body | head -1)"
-r=\$(c -X POST "\$A/reset/confirm" -d '{"password":"$pw","erase_disks":true}')
+echo "S4-NOFLAG-RESET \$(c -o /run/s4-body -w '%{http_code}' -X POST "\$A/reset" -d '{"password":"$pw"}') \$(grep -o '"key":"[a-z._]*"' /run/s4-body | head -1)"
+[ -e /var/lib/alp/pool.toml ] && mountpoint -q /var/lib/alp-pool/files && echo "S4-NOFLAG-KEPT yes"
+r=\$(c -X POST "\$A/reset/confirm" -d '{"password":"$pw","erase_archive":true}')
 t=\$(grep -o '"confirm": *"[0-9a-f]*"' <<<"\$r" | grep -o '[0-9a-f]\{16,\}')
 echo "S4-CONFIRM-ERASES \$(grep -o '"erases": *\[[^]]*\]' <<<"\$r")"
 echo "S4-CONFIRM-MISSING \$(grep -o '"missing": *\[[^]]*\]' <<<"\$r")"
-echo "S4-RESET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\",\\"erase_disks\\":true}")"
+echo "S4-RESET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\",\\"erase_archive\\":true}")"
 rj=
 for _ in \$(seq 900); do
     rj=\$(st | grep -o '"job": *{[^}]*"id": *"reset"[^}]*}' | head -1)
@@ -279,7 +292,9 @@ out=$(tr -d '\r' <"$work/c.log" 2>/dev/null | grep -E '^S4-' || true)
 echo "$out"
 if grep -qF -- "$pw" "$work/c.log" "$work/c.out" 2>/dev/null; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
 grep -q '^S4-C-END' <<<"$out" || { tail -n 40 "$work/c.out"; echo "FAIL: T-SCREEN-04 (part C did not finish)" >&2; exit 1; }
-expect "C: Start over without the disks' warning is refused" '^S4-NOFLAG 409 "key":"reset.pool"' "$out"
+expect "C: keeping a pool with no recovery words is refused (confirm)" '^S4-NOFLAG 409 "key":"reset.keep_unopenable"' "$out"
+expect "C: keeping a pool with no recovery words is refused (reset)" '^S4-NOFLAG-RESET 409 "key":"reset.keep_unopenable"' "$out"
+expect "C: the refused keep changed nothing" '^S4-NOFLAG-KEPT yes' "$out"
 expect "C: Start over with the warning is accepted" '^S4-RESET 202$' "$out"
 expect "C: the reset erased both disks and restarts" '^S4-RESET-JOB .*"step": *"restarting"' "$out"
 expect "C: the job names what happened to the disks" '^S4-RESET-JOB .*were erased and are now empty exFAT disks' "$out"
@@ -365,6 +380,75 @@ else
     echo "FAIL: B2: the pool's devices are still the two partitions" >&2; fail=1
 fi
 expect "B2: the file is intact" '^S4-MARK intact' "$out"
+
+# Part D: Start over on the plain copy, keeping the archive (the default).
+# Like C it ends with alpd's own restart.
+read -r -d '' guest <<GUEST || true
+$common
+disk_facts() {
+    for d in "\$d1" "\$d2"; do
+        p=\$(member "\$d")
+        echo "S4-DISK-\$1 \$d \$(sfdisk -d "/dev/\$d" 2>/dev/null | grep -vE '^(device|sector-size):' | sha256sum | cut -c1-16) \$(blkid -p -s PARTUUID -o value "\$p") \$(blkid -p -s TYPE -o value "\$p") \$(blkid -p -s UUID -o value "\$p") \$(blkid -p -s LABEL -o value "\$p")"
+    done
+}
+echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
+wait_files
+disk_facts BEFORE
+r=\$(c -X POST "\$A/reset/confirm" -d '{"password":"$pw"}')
+t=\$(grep -o '"confirm": *"[0-9a-f]*"' <<<"\$r" | grep -o '[0-9a-f]\{16,\}')
+echo "S4-KEEP-ERASES \$(grep -o '"erases": *\[[^]]*\]' <<<"\$r")"
+echo "S4-KEEP-RESET \$(c -o /dev/null -w "%{http_code}" -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\"}")"
+rj=
+for _ in \$(seq 600); do
+    rj=\$(st | grep -o '"job": *{[^}]*"id": *"reset"[^}]*}' | head -1)
+    grep -qE '"state": *"(done|failed)"|"step": *"restarting"' <<<"\$rj" && break
+    sleep 1
+done
+echo "S4-KEEP-JOB \$rj"
+st | tr -d '\n' | grep -o '"lock": *{[^}]*}' | head -1 | sed 's/^/S4-KEEP-LOCK /'
+[ -e /var/lib/alp/pool.toml ] && echo "S4-KEEP-RECORD kept" || echo "S4-KEEP-RECORD gone"
+disk_facts AFTER
+btrfs device scan >/dev/null 2>&1 || true
+mkdir -p /run/s4-k
+if mount -o ro,subvol=@archive "\$(member "\$d1")" /run/s4-k; then
+    grep -qx s4-plain /run/s4-k/s4-mark.txt && echo "S4-KEEP-MARK intact" || echo "S4-KEEP-MARK lost"
+    umount /run/s4-k
+else
+    echo "S4-KEEP-MARK no-mount"
+fi
+echo "S4-D-END"
+sleep 600
+GUEST
+status=0
+args="-drive if=none,id=m1,format=raw,file=$work/plain-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
+args+=" -drive if=none,id=m2,format=raw,file=$work/plain-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
+ALP_OVERLAY="$work/stick-plain.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/d.log" \
+    "$here/run-vm.sh" "$image" 1200 >"$work/d.out" 2>&1 || status=$?
+out=$(tr -d '\r' <"$work/d.log" 2>/dev/null | grep -E '^S4-' || true)
+echo "$out"
+if grep -qF -- "$pw" "$work/d.log" "$work/d.out" 2>/dev/null; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+grep -q '^S4-D-END' <<<"$out" || { tail -n 40 "$work/d.out"; echo "FAIL: T-SCREEN-04 (part D did not finish)" >&2; exit 1; }
+expect "D: the keep token names no disk to erase" '^S4-KEEP-ERASES "erases": *\[\]$' "$out"
+expect "D: Start over without erase_archive is accepted" '^S4-KEEP-RESET 202$' "$out"
+expect "D: the reset ran and restarts" '^S4-KEEP-JOB .*"step": *"restarting"' "$out"
+expect "D: the job says both disks were kept" '^S4-KEEP-JOB .*were kept as they are, with every photo on them' "$out"
+refuse "D: the job erased no disk" '^S4-KEEP-JOB .*(were erased|was erased)' "$out"
+expect "D: setup comes back" '^S4-KEEP-LOCK "lock": *\{.*"state": *"setup"' "$out"
+expect "D: the pool record is gone" '^S4-KEEP-RECORD gone' "$out"
+before=$(sed -n 's/^S4-DISK-BEFORE //p' <<<"$out")
+after=$(sed -n 's/^S4-DISK-AFTER //p' <<<"$out")
+if [[ $(grep -c . <<<"$before") == 2 && $before =~ btrfs\ [0-9a-f-]{36}\ alp-pool && $after == "$before" ]]; then
+    echo "ok:   D: both disks keep their partition table, PARTUUID, file system and label"
+else
+    echo "FAIL: D: both disks keep their partition table, PARTUUID, file system and label (before '$before', after '$after')" >&2; fail=1
+fi
+expect "D: the kept pool still mounts and the file is intact" '^S4-KEEP-MARK intact' "$out"
+if (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/d.log"; then
+    echo "ok:   D: the computer restarted by itself after Start over"
+else
+    tail -n 40 "$work/d.out"; echo "FAIL: D: no restart after Start over (runner status $status)" >&2; fail=1
+fi
 
 (( fail == 0 )) || { echo "FAIL: T-SCREEN-04" >&2; exit 1; }
 echo "PASS: T-SCREEN-04"
