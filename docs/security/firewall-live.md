@@ -35,6 +35,15 @@ VM; the image has nftables 1.1.3 and uses no newer syntax).
    switches and Wi-Fi access points that do not (for example
    multicast-to-unicast), which send it only to members that answer
    queries. IGMP stays on the link.
+9. TCP and UDP 20000-20099 (`ALP_USER_LAN_PORTS`, ADR 0047, owner decision
+   2026-12-18): the services of the Terminal's limited user `alp-user`
+   (and its containers, published by pasta), from the same private ranges
+   as 443 only, to this computer's own addresses only (`fib daddr type
+   local`: no broadcast). Not from the internet, and not through remote
+   access (alp-tunnel may open only the tunnel door, output chain). Its
+   other ports 20100-29999 stay loopback only. T-TERM-01 checks it from a
+   network namespace behind a veth pair (192.168.77.2 reaches 20000 TCP and
+   UDP and pasta's 20002; 20100 and a 100.64.77.2 source do not).
 
 Forward: drop. Output: accept (alpha).
 

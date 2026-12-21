@@ -16,13 +16,17 @@
 #    Terminal three times (ADR 0047): a window over the screen, no web
 #    process: the limited user's shell (alp-user-shell@N) runs as alp-user
 #    on a pty whose other end the screen alone holds, with its home on the
-#    archive (the pool's @apps/alp-user bound at /var/home/alp-user); when
+#    archive (the pool's @apps/alp-user.img mounted at /var/home/alp-user,
+#    its size limit: about 10 % of the pool); when
 #    the system ends the session, the window closes by itself and the
 #    screen does not crash (CI run 50203019872: SIGSEGV when VTE's "eof"
 #    closed the window inside its own callback). Each time the main screen keeps the same
 #    process, never restarts, alpd answers, the unit's memory stays under
 #    its ceiling (MemoryMax set, no out-of-memory kill). After Home: no web
-#    window left. Then the archive closes (alpctl, as at shutdown) with a
+#    window left. The user fills its home: the write fails with "No space
+#    left on device" while the pool still has room and the photos'
+#    subvolume still takes a file (owner decision 2026-12-18). Then the
+#    archive closes (alpctl, as at shutdown) with a
 #    service of the user running, a stray process of the user in its home
 #    and a Terminal start pressed at the same moment: the close succeeds,
 #    the home is unbound, the user's manager, sessions and processes are
@@ -140,14 +144,14 @@ done
 # The Terminal's shell: its unit, the user of its bash, whether the other
 # end of its pty is held by the screen alone (the unit's own check,
 # alp-pty-check; the owner of /dev/pts/N is the unit's user, systemd gives
-# it the terminal), and whether the home is the pool's folder.
+# it the terminal), and whether the home is the pool's file system.
 ushell() {
     local u n b
     u=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | awk '{print $1}' | head -n 1)
     n=${u#alp-user-shell@}; n=${n%.service}
     b=$(pgrep -o -t "pts/$n" bash 2>/dev/null)
     echo "shell=${u:-none} user=$( [ -n "$b" ] && ps -o user= -p "$b") pty-screen=$( [ -n "$n" ] && /usr/lib/alp/alp-pty-check "$n" >/dev/null 2>&1 && echo yes || echo no)" \
-        "home=$(findmnt -no SOURCE /var/home/alp-user 2>/dev/null | grep -o '@apps/alp-user' || echo none)"
+        "home=$(losetup -nO BACK-FILE "$(findmnt -no SOURCE /var/home/alp-user 2>/dev/null)" 2>/dev/null | grep -o '@apps/alp-user\.img' || echo none)"
 }
 # The session ends from the system's side, as alpd ends it (the lock, an
 # hour): the console API's cookie is the screen's own since it signed in,
@@ -164,8 +168,25 @@ for i in 1 2 3; do
     say "TERM-HOME $i windows=$(webs '') shells=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | wc -l) $(grep -o 'terminal-window=[a-z]*' "$f.status" 2>/dev/null || echo terminal-window=unknown) $(facts)"
 done
 journalctl -b -u 'alp-user-shell@*' -o cat --no-pager | tail -n 10 | sed 's/^/SCR2 USHELL /'
+# The home's size limit (ADR 0047, owner decision 2026-12-18): 10 % of the
+# pool, fixed when the home was made. The user fills it (fallocate for
+# speed, then a real write): the write fails with "No space left on
+# device", the pool keeps room, and the photos' subvolume still takes a
+# file (as root, the archive's own writer is the photo service).
+dfb() { df -B1 --output="$1" "$2" 2>/dev/null | tail -n 1 | tr -d ' '; }
+asuser() { (cd /var/home/alp-user && setpriv --reuid=58415 --regid=58415 --clear-groups "$@"); }
+pool=$(dfb size /run/alp/pool) lim=$(dfb size /var/home/alp-user) room=$(dfb avail /var/home/alp-user)
+ratio=no
+[ -n "$pool" ] && [ -n "$lim" ] && [ "$lim" -le $((pool / 10)) ] && [ "$lim" -ge $((pool * 8 / 100)) ] && ratio=ok
+asuser fallocate -l $(( ${room:-0} - (8 << 20) )) /var/home/alp-user/t-fill-1 2>/dev/null
+asuser dd if=/dev/zero of=/var/home/alp-user/t-fill-2 bs=1M count=64 conv=fsync >/run/t-screen-02-fill.out 2>&1
+write=$(grep -q 'No space left on device' /run/t-screen-02-fill.out && echo enospc || echo "other:$(tail -n 1 /run/t-screen-02-fill.out | tr ' ' _)")
+proom=no; [ "$(dfb avail /run/alp/pool)" -gt $((1 << 30)) ] 2>/dev/null && proom=yes
+photos=no; dd if=/dev/zero of=/var/lib/alp-pool/files/t-screen-02-cap bs=1M count=16 conv=fsync 2>/dev/null && photos=ok
+rm -f /var/home/alp-user/t-fill-1 /var/home/alp-user/t-fill-2 /var/lib/alp-pool/files/t-screen-02-cap
+say "CAP pool=$pool limit=$lim ratio=$ratio write=$write pool-room=$proom photos=$photos file-on-pool=$(du -B1 /run/alp/pool/@apps/alp-user.img 2>/dev/null | cut -f1)"
 # The archive closes with the user's things running (reviews S4, S6), on
-# alpd's real path: userhome::show bound the pool's @apps/alp-user when the
+# alpd's real path: userhome::show mounted the pool's @apps/alp-user.img when the
 # pool was made, and hide runs inside the archive's close (alpctl, as at
 # shutdown). A service in the user's manager, a stray process of the user
 # keeping the home busy, and a Terminal pressed right before the close:
@@ -262,23 +283,43 @@ for _ in $(seq 120); do
     sleep 1
 done
 echo "SCR2 BACK screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service)" >/dev/console
+# 5. Ctrl+Alt+F2 typed by the host on the screen: the maintenance login on
+# tty2 (ADR 0047); then Ctrl+Alt+F1 back to the same screen process.
+vt() { cat /sys/class/tty/tty0/active; }
+for _ in $(seq 150); do [ "$(vt)" = tty2 ] && break; sleep 1; done
+sleep 5
+p=$(systemctl show -p MainPID --value alp-screen.service)
+echo "SCR2 VT2 active=$(vt) login=$(grep -c 'login:' /dev/vcs2) pid=$p" >/dev/console
+for _ in $(seq 90); do [ "$(vt)" = tty1 ] && break; sleep 1; done
+sleep 5
+echo "SCR2 VT1 active=$(vt) screen=$(systemctl is-active alp-screen.service) same=$( [ "$(systemctl show -p MainPID --value alp-screen.service)" = "$p" ] && echo yes || echo no)" >/dev/console
 BACK
 systemd-run --unit=t-screen-02-back /bin/sh /run/t-screen-02-back.sh >/dev/null
 AGENT
 agent_b64=$(base64 -w0 <<<"$agent")
 
-# Host side, after the probe: type "s" and Enter on tty1, wait for BACK.
+# Host side, after the probe: type "s" and Enter on tty1, wait for BACK;
+# then Ctrl+Alt+F2 on the screen (tried again while the screen that just
+# came back starts), wait for VT2, and Ctrl+Alt+F1 back, wait for VT1.
 # shellcheck disable=SC2153,SC2329
 hook() {
-    printf 'sendkey s\n' | socat - "UNIX-CONNECT:$ALP_MONITOR_SOCK" >/dev/null
+    key() { printf 'sendkey %s\n' "$1" | socat - "UNIX-CONNECT:$ALP_MONITOR_SOCK" >/dev/null; }
+    seen() { grep -a "SCR2 $1 " "$ALP_SERIAL_LOG" 2>/dev/null | tail -n 1 | tr -d '\r' | grep .; }
+    key s
     sleep 1
-    printf 'sendkey ret\n' | socat - "UNIX-CONNECT:$ALP_MONITOR_SOCK" >/dev/null
+    key ret
     local i
-    for ((i = 0; i < 180; i++)); do
-        grep -a 'SCR2 BACK' "$ALP_SERIAL_LOG" 2>/dev/null | tail -n 1 | tr -d '\r' | grep . && return 0
-        sleep 1
+    for ((i = 0; i < 180; i++)); do seen BACK && break; sleep 1; done
+    seen BACK >/dev/null || { echo "SCR2 BACK none"; return 0; }
+    for ((i = 0; i < 12; i++)); do
+        key ctrl-alt-f2
+        sleep 10
+        [ "$(seen VT2 | grep -c 'active=tty2')" = 1 ] && break
     done
-    echo "SCR2 BACK none"
+    for ((i = 0; i < 20; i++)); do seen VT2 && break; sleep 1; done || true
+    key ctrl-alt-f1
+    for ((i = 0; i < 120; i++)); do seen VT1 && return 0; sleep 1; done
+    echo "SCR2 VT1 none"
 }
 export -f hook
 
@@ -320,12 +361,14 @@ for i in 1 2 3; do
         "^SCR2 PHOTOS $i .*active=active pid=$pid restarts=$base api=200"
     expect "Photos $i, then Home: no web window left" "^SCR2 PHOTOS-HOME $i windows=0 active=active pid=$pid restarts=$base"
     expect "Terminal $i: a window over the screen (no web process), the limited user's shell on the screen's pty, its home on the pool" \
-        "^SCR2 TERM $i windows=0 shell=alp-user-shell@[0-9]+\\.service user=alp-user pty-screen=yes home=@apps/alp-user"
+        "^SCR2 TERM $i windows=0 shell=alp-user-shell@[0-9]+\\.service user=alp-user pty-screen=yes home=@apps/alp-user\\.img"
     expect "Terminal $i: the main screen is the same process, never restarted" \
         "^SCR2 TERM $i .*active=active pid=$pid restarts=$base api=200"
     expect "Terminal $i, ended by the system: no shell left, the window closed by itself, the screen the same" \
         "^SCR2 TERM-HOME $i windows=0 shells=0 terminal-window=false active=active pid=$pid restarts=$base"
 done
+expect "the Terminal home's limit is about 10 % of the pool; writing past it fails while the pool has room, and the photos still write" \
+    '^SCR2 CAP pool=[0-9]+ limit=[0-9]+ ratio=ok write=enospc pool-room=yes photos=ok '
 expect "podman's user units fail neither for the screen's user nor for the limited user" '^SCR2 PODMAN-UNITS kiosk=0 user=0 '
 expect "no program but the user's listens on 20000-29999 (its firewall ports)" '^SCR2 PORTS20K others=0$'
 expect "before the close: the home bound, the user's manager and processes running" '^SCR2 BEFORE-CLOSE home=bound manager=active procs=[1-9]'
@@ -344,6 +387,8 @@ expect "no web window stopped by itself" '^SCR2 STOPPED-BY-ITSELF 0'
 expect "after giving up, the text screen took over" '^SCR2 GAVE-UP screen=(failed|inactive) text=active'
 expect "the text screen offers the normal screen back (s and Enter)" '^SCR2 HINT yes'
 expect "s and Enter brought the graphical screen back" 'SCR2 BACK screen=active text=(inactive|failed)'
+expect "Ctrl+Alt+F2 on the screen shows the maintenance login on tty2" 'SCR2 VT2 active=tty2 login=[1-9]'
+expect "Ctrl+Alt+F1 from tty2 comes back to the same screen" 'SCR2 VT1 active=tty1 screen=active same=yes'
 (( status == 0 )) || fail=1
 if (( fail )); then
     grep -E 'SCR2 (BOOT|PRE|LOG|LIMITS|UNIT|CRASH)|SCREEN-|Last console' <<<"$out" | tr -d '\r' | tail -n 80 || true

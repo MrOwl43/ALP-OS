@@ -34,13 +34,16 @@ RuntimeDirectoryMode=0700
 # fallback, and GTK's cairo renderer. VERIFY GSK_RENDERER=cairo on GTK 4.18.
 Environment=HOME=/run/alp-kiosk XDG_SESSION_TYPE=wayland WLR_RENDERER_ALLOW_SOFTWARE=1
 ExecStartPre=/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -e "$c" ] && exit 0; done; sleep 1; done; echo "ALP-OS: no graphics device" >&2; exit 1'
-# -s: Ctrl+Alt+F<n> switches consoles (maintenance login on tty2).
+# No -s (ADR 0047, owner decision 2026-12-18): cage's own Ctrl+Alt+F<n>
+# switch asks logind as alp-kiosk, which logind refuses without polkit, and
+# cage swallowed the key. Without -s cage passes the key to alp-screen,
+# which asks alpd (root) to show the maintenance login on tty2 (Ctrl+Alt+F2).
 # XDG_RUNTIME_DIR: cage's Wayland socket goes into this unit's own runtime
 # directory (writable under ProtectSystem=strict, owned by User=). The PAM
 # session's /run/user/<uid> stayed read-only: "%U" in a system unit is the
 # service manager's uid (0), not User='s, so a ReadWritePaths= on it missed
 # ("Unable to open Wayland socket: Invalid argument", T-SCREEN-01).
-ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk /usr/bin/cage -d -s -- /usr/lib/alp/alp-screen
+ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk /usr/bin/cage -d -- /usr/lib/alp/alp-screen
 Restart=always
 RestartSec=3
 # direct: a crash that is restarted does not pass through "failed", so

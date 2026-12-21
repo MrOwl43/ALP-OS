@@ -76,7 +76,8 @@ This is accepted, for three reasons:
   `Xorg.wrap` and others) in case a package brings them. After any package
   change, T-TERM-01 lists what is left and fails on anything new.
 - **Read-only system.** `ProtectSystem=strict` in both units: writable only
-  its home (`/var/home/alp-user`, the pool's `@apps/alp-user`) and
+  its home (`/var/home/alp-user`, its own ext4 file system in the pool's
+  `@apps/alp-user.img`, mounted `nosuid,nodev`) and
   `/run/user/58415`; the stick's state, the index, the archive, Immich's data
   and store, `/run/alp`, admin's home and `/dev/mqueue` are hidden. Private
   `/tmp` and `/var/tmp`, a private IPC namespace and an own 64 MB
@@ -89,8 +90,11 @@ This is accepted, for three reasons:
   traffic there, so a program listening there while Immich is down could
   fake the server), tcp 8410-8414, udp 5353 and udp 8415 (both open to the
   home network). systemd enforces this for every process of the units, in
-  any network namespace (pasta and the containers too). So nothing of the
-  user is reachable from the home network.
+  any network namespace (pasta and the containers too). From the home
+  network (private source addresses only, to this computer's own
+  addresses) only its TCP and UDP 20000-20099 are reachable (owner decision
+  2026-12-18); never from the internet or through remote access, and
+  20100-29999 stays loopback only.
 - **Containers.** Its own `~/.config/containers/storage.conf`, written as
   the user by `alp-user-prepare` as the first step of its manager and of
   each session (never by alpd or root; atomic, never follows links), so its
@@ -100,8 +104,14 @@ This is accepted, for three reasons:
 - **The pty.** The screen holds `/dev/pts/N` until alpd answered; each
   terminal unit's `alp-pty-check` refuses a pty whose other end is not held
   only by `alp-kiosk` (review S1).
+- **Size limit (owner decision 2026-12-18).** The home is a sparse,
+  nodatacow file of 10 % of the pool, fixed when it is made: at the limit
+  the user gets "No space left on device", the photos keep the rest. The
+  file is root's (0600) in root's `@apps` (0711), under `/run/alp` (hidden
+  from the user), so the user never touches the file system's raw bytes.
+  No pool-wide btrfs quota (ADR 0047, Decision 3).
 - **Closing the archive.** One lock (`/run/alp/userhome.lock`) for the
-  home's bind and unbind and a Terminal start; the close kills what is
+  home's mount and unmount and a Terminal start; the close kills what is
   left of uid 58415 and its container ids and never fails on the user's
   account (review S4).
 - **Accepted:** sudo's `LOCAL` means any local tty or pty; every user can
@@ -109,12 +119,17 @@ This is accepted, for three reasons:
   arguments); the system D-Bus is reachable (avahi can publish names on the
   home network, logind can take an inhibitor lock); user namespaces are
   reachable (rootless podman). Details in ADR 0047.
-- **Open (owner):** a size limit for its folder (it can fill the archive
-  disk); ADR 0047 open point 3.
+- **The maintenance login (Ctrl+Alt+F2).** alpd's `console/tty2` route
+  (no sign-in; it only shows tty2, whose login asks admin's password)
+  switches as root; cage runs without `-s`. Any local program that can
+  reach alpd's console socket can switch the screen to tty2: not alp-user
+  or alp-term (their output rules), and the person at the screen gets back
+  with Ctrl+Alt+F1.
 - **Checks:** `tests/ci/check-terminal.sh` (configuration) and T-TERM-01's
   probe, typed into a real session and run in the user's manager (no
   sudo/su/pkexec, the set-ID and capability list, `/etc` and `/usr` not
   writable, its home writable, the bind and firewall rules, private
-  `/tmp`, IPC and `/dev/shm`, podman's store and ids, pasta), and
-  T-SCREEN-02 (alpd's real bind and close of the home on an installed
-  pool).
+  `/tmp`, IPC and `/dev/shm`, podman's store and ids, pasta, the
+  home-network ports from a veth namespace), and T-SCREEN-02 (alpd's real
+  mount and close of the home on an installed pool, the size limit,
+  Ctrl+Alt+F2 and back).

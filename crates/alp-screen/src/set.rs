@@ -1331,6 +1331,20 @@ pub fn admin_shell_keys(
     ctrl && alt && shift && !other && (letter == Some('t') || keycode == 28)
 }
 
+/// Ctrl+Alt+F2 and no other modifier but Shift (ADR 0047): the
+/// maintenance login on tty2. With Ctrl and Alt held the keymap names the
+/// key `XF86Switch_VT_2`, otherwise `F2`; `keycode` (XKB, the F2 key's
+/// place: 68) also counts.
+pub fn maintenance_login_keys(
+    name: Option<&str>,
+    keycode: u32,
+    ctrl: bool,
+    alt: bool,
+    other: bool,
+) -> bool {
+    ctrl && alt && !other && (matches!(name, Some("F2" | "XF86Switch_VT_2")) || keycode == 68)
+}
+
 /// `D•••'s iPhone` style shortening is the lock screen's; here only the
 /// seconds a person has been idle decide the saver.
 pub fn idle_over(idle_seconds: u64, since_last_touch: u64, in_gallery: bool) -> bool {
@@ -1380,6 +1394,26 @@ mod tests {
         assert!(!admin_shell_keys(t, 28, false, true, true, false));
         assert!(!admin_shell_keys(t, 28, true, true, true, true));
         assert!(!admin_shell_keys(Some('r'), 27, true, true, true, false));
+    }
+
+    #[test]
+    fn the_maintenance_login_is_ctrl_alt_f2() {
+        let vt2 = Some("XF86Switch_VT_2");
+        assert!(maintenance_login_keys(vt2, 68, true, true, false));
+        assert!(maintenance_login_keys(Some("F2"), 68, true, true, false));
+        // Another keymap: the key's place still counts.
+        assert!(maintenance_login_keys(None, 68, true, true, false));
+        assert!(!maintenance_login_keys(vt2, 68, true, false, false));
+        assert!(!maintenance_login_keys(vt2, 68, false, true, false));
+        assert!(!maintenance_login_keys(vt2, 68, true, true, true));
+        assert!(!maintenance_login_keys(Some("F1"), 67, true, true, false));
+        assert!(!maintenance_login_keys(
+            Some("XF86Switch_VT_3"),
+            69,
+            true,
+            true,
+            false
+        ));
     }
 
     #[test]

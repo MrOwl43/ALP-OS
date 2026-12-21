@@ -48,9 +48,12 @@ pub fn available() -> bool {
 /// `user_shell` in the state: whether a session runs and whether the
 /// archive is open for it (the screen says why it cannot open otherwise).
 pub fn state_json() -> Value {
+    let space = if available() { userhome::space() } else { None };
     json!({
         "state": if RUNNING.load(Ordering::SeqCst) { "running" } else { "off" },
-        "archive": available() && userhome::is_open(),
+        "archive": space.is_some(),
+        // The home's use and its size limit (ADR 0047), while it is there.
+        "space": space.map(|(used, limit)| json!({"used": used, "limit": limit})),
     })
 }
 
@@ -93,7 +96,7 @@ pub fn start(pts: u32, signed_in: impl Fn() -> bool + Send + 'static) -> Result<
     if !userhome::is_open() {
         return Err(Fail::new(
             "user_shell.no_archive",
-            "The Terminal works only while your archive is open: your own space is on the archive disk. Connect the archive disk and open it first.",
+            "The Terminal keeps your own files on an archive disk prepared by ALP-OS, so it opens only while that disk is open. It works after you install ALP-OS, or with a disk ALP-OS erased for your archive, but not with a photo folder on another disk.",
         ));
     }
     crate::live_pty::check(pts, "user_shell.pty")?;

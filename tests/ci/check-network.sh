@@ -146,15 +146,21 @@ check "firewall: alp-tunnel reaches only the tunnel door and the DNS stub locall
     is "$tunnel_out" "$expected_tunnel_out"
 # The Terminal's limited user and its containers' ids (ADR 0047, security
 # review B1) may open only the DNS stub and their own ports 20000-29999 on
-# this computer: exactly these three output lines and these two defines.
+# this computer: exactly these three output lines and these defines. Its
+# services are reachable on 20000-20099 (TCP and UDP) from private
+# home-network addresses only (owner decision 2026-12-18): exactly these
+# two input lines.
 user_out=$(grep -F 'ALP_USER_' <<<"$active" || true)
-# shellcheck disable=SC2016  # $ALP_USER_UIDS/$ALP_USER_PORTS are nft's variables, compared literally
+# shellcheck disable=SC2016  # $ALP_USER_UIDS/$ALP_USER_PORTS/$LAN4/$LAN6 are nft's variables, compared literally
 expected_user_out='define ALP_USER_UIDS = { 58415, 200000-265535 }
 define ALP_USER_PORTS = 20000-29999
+define ALP_USER_LAN_PORTS = 20000-20099
+meta l4proto { tcp, udp } th dport $ALP_USER_LAN_PORTS ip saddr $LAN4 fib daddr type local ct state new accept
+meta l4proto { tcp, udp } th dport $ALP_USER_LAN_PORTS ip6 saddr $LAN6 fib daddr type local ct state new accept
 oifname "lo" meta skuid $ALP_USER_UIDS ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
 oifname "lo" meta skuid $ALP_USER_UIDS meta l4proto { tcp, udp } th dport $ALP_USER_PORTS accept
 oifname "lo" meta skuid $ALP_USER_UIDS ct state new counter reject'
-check "firewall: alp-user reaches only the DNS stub and its own ports 20000-29999 locally" \
+check "firewall: alp-user reaches only the DNS stub and its own ports 20000-29999 locally; 20000-20099 open to the home network only" \
     "firewall: alp-user's rules differ from the reviewed ones: ${user_out:-none}" \
     is "$user_out" "$expected_user_out"
 check "firewall: alp-tunnel's uid is 58414" "firewall: ALP_TUNNEL_UID is not 58414" \

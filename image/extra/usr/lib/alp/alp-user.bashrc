@@ -14,6 +14,8 @@ echo "The system is read-only here and there is no administrator access."
 echo "Containers: podman (rootless). Started with 'podman run -d' or as"
 echo "Quadlet units in ~/.config/containers/systemd, they keep running"
 echo "after this window closes, until the archive is closed."
+echo "Services you run here can use ports 20000-20099 on your home network"
+echo "(publish them on those ports, for example 'podman run -p 20000:80 ...')."
 echo "Type 'exit' to end. It also ends when the screen locks and after one hour."
 # shellcheck disable=SC1091 # the user's own file, on the archive
 [[ -f $HOME/.bashrc ]] && . "$HOME/.bashrc"

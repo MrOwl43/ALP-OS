@@ -1314,6 +1314,16 @@ sudo (which asks the ALP-OS Password again). Behind the console sign-in.
   `opened`/`closed`, fixed reason); `500 admin_shell.failed` also when that
   line cannot be written.
 
+### Settings terminal and the maintenance login (ADR 0047, 2026-12-18)
+
+- State: `user_shell: {"state": "off" | "running", "archive": bool,
+  "space": null | {"used": bytes, "limit": bytes}}`. `archive` is true while
+  the user's home (its own file system on the pool, 10 % of the pool) is
+  mounted; `space` is its use and size limit then.
+- `POST console/tty2 {}` → 200 `{}`: shows the maintenance login on tty2
+  (the screen's Ctrl+Alt+F2). No sign-in needed: that login asks admin's
+  password itself. `500 console.tty2` when logind did not switch.
+
 ## Other errors
 
 `404 request.not_found`, `405 request.method`, `400 request.json` (body is
