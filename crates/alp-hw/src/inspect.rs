@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::{DiskId, DiskInfo, DiskTransport, PartitionInfo};
 
 pub mod blockdev;
+pub mod disk_rules;
 
 /// `SecureBoot` variable in the EFI global variable namespace (UEFI spec,
 /// `EFI_GLOBAL_VARIABLE`), as named by efivarfs.

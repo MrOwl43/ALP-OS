@@ -1,0 +1,637 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What setup offers for each disk in ALP-OS 0.3 (the owner's disk rules,
+//! 2026-12-14 to 2026-12-17, as drawn in clickable demo 0.27).
+//!
+//! Pure: the caller describes a disk ([`Facts`]) and the setup path
+//! ([`Mode`], [`Step`]); [`offer`] says which buttons the disk card shows
+//! and which confirmation screens each button needs. Nothing here looks at
+//! hardware or touches a disk. `alpd` still refuses to erase the disk ALP-OS
+//! runs from, whatever a caller asks (the server guard is separate).
+//!
+//! The rules, in short:
+//! - An empty disk is used as it is: nothing is deleted, no confirmation.
+//! - Deleting anything goes through the delete wizard: the popup, STOP!
+//!   (Cancel or Continue, "back up first"), then LAST CHANCE! (two ticks and
+//!   the slide). Nothing is confirmed again after "Ready to set up".
+//! - A full install may delete Windows or macOS on the disk chosen for
+//!   ALP-OS.
+//! - Live may delete the computer's own disk to keep the ALP-Archive there
+//!   (scenario C), with one more screen first: the computer then starts only
+//!   with the ALP-OS USB stick.
+//! - Portable never deletes: files go into a folder next to what is there.
+//! - An old ALP-Archive is offered for restore; destroying it is offered only
+//!   in a full install or Live, never in Restore or Portable.
+//! - The USB stick ALP-OS runs from is never offered.
+
+/// How the user chose to use ALP-OS on the "How do you want to use
+/// ALP-OS?" page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// ALP-OS is installed on a disk of this computer.
+    Full,
+    /// "ALP-OS Live Archive": runs from the USB stick, the ALP-Archive is
+    /// on a disk.
+    LiveArchive,
+    /// "ALP-OS Live Portable": runs from the USB stick, devices copy files
+    /// into a folder; not an ALP-Archive.
+    LivePortable,
+    /// Runs from the USB stick and brings back an old ALP-Archive.
+    Restore,
+}
+
+/// Which disk the current setup page asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Step 1 of a full install: the disk ALP-OS is installed on.
+    SystemDisk,
+    /// The disk that keeps the ALP-Archive (or the files folder).
+    ArchiveDisk,
+}
+
+/// Where a disk is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Built into the computer.
+    Internal,
+    /// Plugged in from outside (USB and similar).
+    External,
+    /// The USB stick ALP-OS started from.
+    StartStick,
+}
+
+/// A desktop operating system that setup names on the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopOs {
+    Windows,
+    MacOs,
+}
+
+/// What is on a disk now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    Empty,
+    /// Files but no operating system.
+    Files,
+    /// Windows or macOS.
+    Os(DesktopOs),
+    /// An ALP-Archive made earlier (here or on another computer).
+    OldArchive,
+    /// Encrypted by something else (BitLocker, another system's LUKS):
+    /// ALP-OS cannot look inside or keep a folder there.
+    Encrypted,
+}
+
+/// One disk, as the disk scan saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Facts {
+    pub place: Place,
+    pub found: Found,
+    /// This disk was already chosen for ALP-OS in step 1.
+    pub chosen_for_system: bool,
+}
+
+/// A confirmation screen of the delete wizard, in the order shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    /// Live only, the computer's own disk: "This computer will start only
+    /// with the ALP-OS USB stick" (scenario C).
+    LiveStartsOnlyFromStick,
+    /// The first popup ("WINDOWS found ... DELETE" or "Files found").
+    Popup,
+    /// STOP! with Cancel and Continue, advising a backup first.
+    Stop,
+    /// LAST CHANCE! with two ticks and the slide (or hold Enter).
+    LastChance,
+}
+
+/// What the warning screens say is lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loss {
+    Os(DesktopOs),
+    Files,
+    OldArchive,
+    /// Something ALP-OS cannot read (encrypted by another system).
+    Unknown,
+}
+
+/// A button on a disk card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// "Use for ALP-OS" / "Use for ALP-Archive": nothing is deleted.
+    Use,
+    /// "Delete ... and install ALP-OS" / "Delete ... and use".
+    Delete { loss: Loss, confirm: Vec<Confirm> },
+    /// "Use as a files folder" (Portable): nothing is deleted.
+    Folder,
+    /// "Restore ALP-Archive": nothing is deleted.
+    Restore,
+    /// "Destroy ALP-Archive" (behind the "..." menu).
+    DestroyArchive { confirm: Vec<Confirm> },
+}
+
+impl Action {
+    /// True for the buttons that delete something.
+    pub fn deletes(&self) -> bool {
+        matches!(self, Action::Delete { .. } | Action::DestroyArchive { .. })
+    }
+}
+
+/// Why a disk is listed but cannot be picked on this page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Locked {
+    /// The USB stick ALP-OS runs from.
+    StartStick,
+    /// Already chosen for ALP-OS in step 1.
+    ChosenForSystem,
+    /// Holds Windows or macOS; this page does not delete it.
+    HoldsOs(DesktopOs),
+    /// Portable cannot keep a folder here (macOS or encrypted disk); only a
+    /// full installation could use it, after deleting everything.
+    NeedsFullInstall,
+    /// An old ALP-Archive while Portable is chosen: go back and choose
+    /// Restore.
+    ChooseRestore,
+}
+
+/// How the disk card is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offer {
+    /// Not listed on this page at all.
+    Hidden,
+    /// Listed in the folded "not available" group with the reason.
+    Locked(Locked),
+    /// Listed with these buttons. `caution` is the red bubble
+    /// "CAUTION: Windows is on this disk!".
+    Pick {
+        actions: Vec<Action>,
+        caution: Option<DesktopOs>,
+        group: Group,
+    },
+}
+
+/// The list a disk card goes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    /// "ALP-Archive found. Restore it?"
+    OldArchives,
+    /// "Hard disks you can install on" / "Hard disks you can use".
+    Disks,
+}
+
+const WIZARD: [Confirm; 3] = [Confirm::Popup, Confirm::Stop, Confirm::LastChance];
+
+fn wizard(live_internal: bool) -> Vec<Confirm> {
+    let mut v = Vec::with_capacity(4);
+    if live_internal {
+        v.push(Confirm::LiveStartsOnlyFromStick);
+    }
+    v.extend(WIZARD);
+    v
+}
+
+fn loss(found: Found) -> Loss {
+    match found {
+        Found::Os(os) => Loss::Os(os),
+        Found::OldArchive => Loss::OldArchive,
+        Found::Encrypted => Loss::Unknown,
+        Found::Empty | Found::Files => Loss::Files,
+    }
+}
+
+fn pick(actions: Vec<Action>, caution: Option<DesktopOs>) -> Offer {
+    Offer::Pick {
+        actions,
+        caution,
+        group: Group::Disks,
+    }
+}
+
+/// The offer for one disk on one setup page.
+pub fn offer(mode: Mode, step: Step, d: Facts) -> Offer {
+    if d.place == Place::StartStick {
+        return Offer::Locked(Locked::StartStick);
+    }
+    match step {
+        Step::SystemDisk => system_disk(mode, d),
+        Step::ArchiveDisk => archive_disk(mode, d),
+    }
+}
+
+fn system_disk(mode: Mode, d: Facts) -> Offer {
+    // Only a full install has a system disk step; the Live modes run from
+    // the stick.
+    if mode != Mode::Full {
+        return Offer::Hidden;
+    }
+    match (d.place, d.found) {
+        (Place::Internal, Found::Empty) | (Place::External, Found::Empty) => {
+            pick(vec![Action::Use], None)
+        }
+        (Place::Internal, found @ (Found::Os(_) | Found::Files | Found::Encrypted)) => {
+            let caution = match found {
+                Found::Os(os) => Some(os),
+                _ => None,
+            };
+            pick(
+                vec![Action::Delete {
+                    loss: loss(found),
+                    confirm: wizard(false),
+                }],
+                caution,
+            )
+        }
+        // External disks with something on them, and old archives, are
+        // never offered for the system (they belong to the archive step).
+        _ => Offer::Hidden,
+    }
+}
+
+fn archive_disk(mode: Mode, d: Facts) -> Offer {
+    if d.chosen_for_system {
+        return Offer::Locked(Locked::ChosenForSystem);
+    }
+    if d.found == Found::OldArchive {
+        return match mode {
+            Mode::LivePortable => Offer::Locked(Locked::ChooseRestore),
+            Mode::Restore => Offer::Pick {
+                actions: vec![Action::Restore],
+                caution: None,
+                group: Group::OldArchives,
+            },
+            Mode::Full | Mode::LiveArchive => Offer::Pick {
+                actions: vec![
+                    Action::Restore,
+                    Action::DestroyArchive {
+                        confirm: wizard(false),
+                    },
+                ],
+                caution: None,
+                group: Group::OldArchives,
+            },
+        };
+    }
+    match mode {
+        // Restore lists only old archives.
+        Mode::Restore => Offer::Hidden,
+        Mode::LivePortable => match (d.place, d.found) {
+            (Place::External, Found::Os(os)) => Offer::Locked(Locked::HoldsOs(os)),
+            (_, Found::Os(DesktopOs::MacOs)) | (_, Found::Encrypted) => {
+                Offer::Locked(Locked::NeedsFullInstall)
+            }
+            _ => pick(vec![Action::Folder], None),
+        },
+        Mode::LiveArchive => match (d.place, d.found) {
+            (_, Found::Empty) => pick(vec![Action::Use], None),
+            (Place::Internal, found) => {
+                let caution = match found {
+                    Found::Os(os) => Some(os),
+                    _ => None,
+                };
+                pick(
+                    vec![Action::Delete {
+                        loss: loss(found),
+                        confirm: wizard(true),
+                    }],
+                    caution,
+                )
+            }
+            (_, Found::Os(os)) => Offer::Locked(Locked::HoldsOs(os)),
+            (_, found) => pick(
+                vec![Action::Delete {
+                    loss: loss(found),
+                    confirm: wizard(false),
+                }],
+                None,
+            ),
+        },
+        Mode::Full => match d.found {
+            Found::Empty => pick(vec![Action::Use], None),
+            // In a full install Windows or macOS is deleted only in step 1,
+            // for ALP-OS itself.
+            Found::Os(os) => Offer::Locked(Locked::HoldsOs(os)),
+            found => pick(
+                vec![Action::Delete {
+                    loss: loss(found),
+                    confirm: wizard(false),
+                }],
+                None,
+            ),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Confirm::*;
+    use DesktopOs::*;
+    use Found::*;
+    use Mode::*;
+    use Place::*;
+    use Step::*;
+
+    fn f(place: Place, found: Found) -> Facts {
+        Facts {
+            place,
+            found,
+            chosen_for_system: false,
+        }
+    }
+
+    fn actions(o: &Offer) -> Vec<Action> {
+        match o {
+            Offer::Pick { actions, .. } => actions.clone(),
+            _ => vec![],
+        }
+    }
+
+    /// Every (mode, step, place, found) combination: no rule panics, and
+    /// the safety promises hold everywhere.
+    #[test]
+    fn safety_promises_hold_for_every_combination() {
+        let modes = [Full, LiveArchive, LivePortable, Restore];
+        let steps = [SystemDisk, ArchiveDisk];
+        let places = [Internal, External, StartStick];
+        let founds = [Empty, Files, Os(Windows), Os(MacOs), OldArchive, Encrypted];
+        for m in modes {
+            for s in steps {
+                for p in places {
+                    for x in founds {
+                        for chosen in [false, true] {
+                            let d = Facts {
+                                place: p,
+                                found: x,
+                                chosen_for_system: chosen,
+                            };
+                            let o = offer(m, s, d);
+                            let acts = actions(&o);
+                            let ctx = format!("{m:?} {s:?} {d:?} -> {o:?}");
+                            // The start stick is never offered.
+                            if p == StartStick {
+                                assert_eq!(o, Offer::Locked(Locked::StartStick), "{ctx}");
+                            }
+                            // Portable and Restore never delete.
+                            if matches!(m, LivePortable | Restore) {
+                                assert!(!acts.iter().any(Action::deletes), "{ctx}");
+                            }
+                            // An empty disk is never deleted.
+                            if x == Empty {
+                                assert!(!acts.iter().any(Action::deletes), "{ctx}");
+                            }
+                            for a in &acts {
+                                match a {
+                                    Action::Delete { confirm, .. }
+                                    | Action::DestroyArchive { confirm } => {
+                                        // Every delete runs the full wizard,
+                                        // ending with LAST CHANCE.
+                                        assert_eq!(confirm.last(), Some(&LastChance), "{ctx}");
+                                        assert!(confirm.ends_with(&WIZARD), "{ctx}");
+                                        // The extra Live screen only for
+                                        // Live on the computer's own disk.
+                                        let live_int = m == LiveArchive && p == Internal;
+                                        assert_eq!(
+                                            confirm.contains(&LiveStartsOnlyFromStick),
+                                            live_int && matches!(a, Action::Delete { .. }),
+                                            "{ctx}"
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            // Old archives are never deleted without being
+                            // offered for restore too.
+                            if acts
+                                .iter()
+                                .any(|a| matches!(a, Action::DestroyArchive { .. }))
+                            {
+                                assert!(acts.contains(&Action::Restore), "{ctx}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The demo's disk cards, one row per case (mode, step, disk) ->
+    /// expected buttons, from `dlist`/`dActs` in clickable demo 0.27.
+    #[test]
+    fn demo_027_table() {
+        let del = |loss, live| Action::Delete {
+            loss,
+            confirm: wizard(live),
+        };
+        let destroy = Action::DestroyArchive {
+            confirm: wizard(false),
+        };
+        let cases: Vec<(&str, Mode, Step, Facts, Offer)> = vec![
+            // Full install, step 1 (L1, L2, D3: Windows laptop/desktop).
+            (
+                "full sys windows",
+                Full,
+                SystemDisk,
+                f(Internal, Os(Windows)),
+                pick(vec![del(Loss::Os(Windows), false)], Some(Windows)),
+            ),
+            (
+                "full sys mac (L4)",
+                Full,
+                SystemDisk,
+                f(Internal, Os(MacOs)),
+                pick(vec![del(Loss::Os(MacOs), false)], Some(MacOs)),
+            ),
+            (
+                "full sys empty internal (L3, D4)",
+                Full,
+                SystemDisk,
+                f(Internal, Empty),
+                pick(vec![Action::Use], None),
+            ),
+            (
+                "full sys empty external SSD",
+                Full,
+                SystemDisk,
+                f(External, Empty),
+                pick(vec![Action::Use], None),
+            ),
+            (
+                "full sys external with files hidden",
+                Full,
+                SystemDisk,
+                f(External, Files),
+                Offer::Hidden,
+            ),
+            (
+                "full sys old archive hidden",
+                Full,
+                SystemDisk,
+                f(External, OldArchive),
+                Offer::Hidden,
+            ),
+            // Full install, step 2.
+            (
+                "full arch: system disk itself",
+                Full,
+                ArchiveDisk,
+                Facts {
+                    place: Internal,
+                    found: Empty,
+                    chosen_for_system: true,
+                },
+                Offer::Locked(Locked::ChosenForSystem),
+            ),
+            (
+                "full arch: empty external (L1 hard disk)",
+                Full,
+                ArchiveDisk,
+                f(External, Empty),
+                pick(vec![Action::Use], None),
+            ),
+            (
+                "full arch: WD Elements with files (X2)",
+                Full,
+                ArchiveDisk,
+                f(External, Files),
+                pick(vec![del(Loss::Files, false)], None),
+            ),
+            (
+                "full arch: old archive (X1)",
+                Full,
+                ArchiveDisk,
+                f(External, OldArchive),
+                Offer::Pick {
+                    actions: vec![Action::Restore, destroy.clone()],
+                    caution: None,
+                    group: Group::OldArchives,
+                },
+            ),
+            (
+                "full arch: macOS backup disk (X3)",
+                Full,
+                ArchiveDisk,
+                f(External, Os(MacOs)),
+                Offer::Locked(Locked::HoldsOs(MacOs)),
+            ),
+            (
+                "full arch: second internal empty (D2)",
+                Full,
+                ArchiveDisk,
+                f(Internal, Empty),
+                pick(vec![Action::Use], None),
+            ),
+            // Live Archive.
+            (
+                "live: Windows internal = scenario C",
+                LiveArchive,
+                ArchiveDisk,
+                f(Internal, Os(Windows)),
+                pick(vec![del(Loss::Os(Windows), true)], Some(Windows)),
+            ),
+            (
+                "live: empty internal",
+                LiveArchive,
+                ArchiveDisk,
+                f(Internal, Empty),
+                pick(vec![Action::Use], None),
+            ),
+            (
+                "live: files on external",
+                LiveArchive,
+                ArchiveDisk,
+                f(External, Files),
+                pick(vec![del(Loss::Files, false)], None),
+            ),
+            (
+                "live: old archive",
+                LiveArchive,
+                ArchiveDisk,
+                f(External, OldArchive),
+                Offer::Pick {
+                    actions: vec![Action::Restore, destroy],
+                    caution: None,
+                    group: Group::OldArchives,
+                },
+            ),
+            (
+                "live: no system step",
+                LiveArchive,
+                SystemDisk,
+                f(Internal, Empty),
+                Offer::Hidden,
+            ),
+            // Live Portable.
+            (
+                "portable: Windows internal gets a folder",
+                LivePortable,
+                ArchiveDisk,
+                f(Internal, Os(Windows)),
+                pick(vec![Action::Folder], None),
+            ),
+            (
+                "portable: macOS internal",
+                LivePortable,
+                ArchiveDisk,
+                f(Internal, Os(MacOs)),
+                Offer::Locked(Locked::NeedsFullInstall),
+            ),
+            (
+                "portable: encrypted internal",
+                LivePortable,
+                ArchiveDisk,
+                f(Internal, Encrypted),
+                Offer::Locked(Locked::NeedsFullInstall),
+            ),
+            (
+                "portable: files on external",
+                LivePortable,
+                ArchiveDisk,
+                f(External, Files),
+                pick(vec![Action::Folder], None),
+            ),
+            (
+                "portable: old archive",
+                LivePortable,
+                ArchiveDisk,
+                f(External, OldArchive),
+                Offer::Locked(Locked::ChooseRestore),
+            ),
+            (
+                "portable: macOS backup disk",
+                LivePortable,
+                ArchiveDisk,
+                f(External, Os(MacOs)),
+                Offer::Locked(Locked::HoldsOs(MacOs)),
+            ),
+            // Restore.
+            (
+                "restore: old archive",
+                Restore,
+                ArchiveDisk,
+                f(External, OldArchive),
+                Offer::Pick {
+                    actions: vec![Action::Restore],
+                    caution: None,
+                    group: Group::OldArchives,
+                },
+            ),
+            (
+                "restore: other disks hidden",
+                Restore,
+                ArchiveDisk,
+                f(External, Files),
+                Offer::Hidden,
+            ),
+            // The stick, everywhere.
+            (
+                "stick",
+                Full,
+                ArchiveDisk,
+                f(StartStick, Files),
+                Offer::Locked(Locked::StartStick),
+            ),
+        ];
+        for (name, m, s, d, want) in cases {
+            assert_eq!(offer(m, s, d), want, "{name}");
+        }
+    }
+}
