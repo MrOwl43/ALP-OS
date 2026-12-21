@@ -43,6 +43,19 @@ pub fn covers_home(page: Option<&str>) -> bool {
     matches!(page, Some(WAIT | "lock" | "saver"))
 }
 
+/// Name of the Where page ("Where should your photos be kept?") in the
+/// page stack.
+pub const WHERE: &str = "where";
+
+/// Setup is over (alpd gives no setup step) while the home page is due:
+/// the pages [`covers_home`] names, and the first setup's Where page too
+/// (laptop report 0.2.93: "Set up later" there was sent and kept, but the
+/// page stayed, so the button seemed to do nothing). Opened from Settings
+/// (`where_from_settings`) the Where page stays until the person leaves it.
+pub fn setup_over_covers(page: Option<&str>, where_from_settings: bool) -> bool {
+    covers_home(page) || (page == Some(WHERE) && !where_from_settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +95,15 @@ mod tests {
         assert!(covers_home(Some("lock")));
         assert!(!covers_home(Some("settings")));
         assert!(!covers_home(None));
+    }
+
+    #[test]
+    fn setup_over_leaves_the_setup_where_page_for_home() {
+        // "Set up later" on the Where page after the password: setup ends.
+        assert!(setup_over_covers(Some(WHERE), false));
+        // Opened from Settings: it stays until the person leaves it.
+        assert!(!setup_over_covers(Some(WHERE), true));
+        assert!(setup_over_covers(Some("lock"), true));
+        assert!(!setup_over_covers(Some("settings"), false));
     }
 }

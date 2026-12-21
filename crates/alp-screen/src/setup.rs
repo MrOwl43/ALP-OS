@@ -196,6 +196,11 @@ pub struct SetupUi {
     /// `password/setup` is out, or it was accepted and "Later" on the
     /// disk step is still being sent ([`PwAnswers::saving`]).
     sending: Cell<bool>,
+    /// `password/setup` is out (no answer yet), and when it was accepted:
+    /// signed-out state reads in between are the save's own wait
+    /// ([`setup::holds_signed_out`], laptop report 0.2.93).
+    pw_out: Cell<bool>,
+    pw_answered: Cell<Option<std::time::Instant>>,
     /// "No password" on the keep-open confirm (both paths, owner
     /// 2026-12-01): protection `none`, nothing typed is sent.
     no_pw: Cell<bool>,
@@ -1524,6 +1529,8 @@ impl SetupUi {
             held: RefCell::new(None),
             chosen: RefCell::new(None),
             sending: Cell::new(false),
+            pw_out: Cell::new(false),
+            pw_answered: Cell::new(None),
             no_pw: Cell::new(false),
             nopw_box: nopw_box.clone(),
             system: RefCell::new(None),
@@ -2181,6 +2188,8 @@ impl SetupUi {
             return;
         }
         self.sending.set(true);
+        self.pw_out.set(true);
+        self.pw_answered.set(None);
         self.pw_go.set_sensitive(false);
         self.pw_note.set("");
         self.show_page(PwPage::Saving);
@@ -2813,6 +2822,19 @@ impl SetupUi {
         }
     }
 
+    /// Where the password save is, for [`setup::holds_signed_out`]: only
+    /// while this screen waits for the setup to move on (`sending`).
+    pub fn pw_save(&self) -> setup::PwSave {
+        if !self.sending.get() {
+            return setup::PwSave::Idle;
+        }
+        match (self.pw_out.get(), self.pw_answered.get()) {
+            (true, _) => setup::PwSave::Out,
+            (false, Some(t)) => setup::PwSave::Answered(t.elapsed()),
+            (false, None) => setup::PwSave::Idle,
+        }
+    }
+
     /// The disk picked is being erased and prepared (install.rs
     /// `erase_picked`): stop waiting; the install progress, then the pool
     /// page, follow.
@@ -3367,6 +3389,9 @@ impl SetupUi {
         let t = &self.texts;
         match m {
             SetupMsg::Password(r) => {
+                self.pw_out.set(false);
+                self.pw_answered
+                    .set(r.is_ok().then(std::time::Instant::now));
                 match r {
                     // Saved (the form stays shut, so the password cannot be
                     // set twice). The wait stays until alpd's state moves on

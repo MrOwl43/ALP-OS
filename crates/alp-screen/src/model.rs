@@ -887,6 +887,38 @@ pub mod setup {
         matches!(step, Step::Password | Step::Where { .. })
     }
 
+    /// Where the screen's `password/setup` request is, for
+    /// [`holds_signed_out`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PwSave {
+        /// Not saving a password (or it was refused).
+        Idle,
+        /// `password/setup` is out, no answer yet.
+        Out,
+        /// Accepted this long ago; setup still waits for the next step.
+        Answered(std::time::Duration),
+    }
+
+    /// How long after `password/setup` answered a signed-out state read
+    /// may still arrive: one asked before the session cookie came.
+    pub const SIGNED_OUT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// `password/setup` mounts the new index before it answers with the
+    /// session cookie, so state reads in between say the console is signed
+    /// out (`console.state` `locked`). That is the setup's own wait, not a
+    /// sign-in: the screen keeps its "please wait" page and every answer
+    /// given (laptop report 0.2.93: the sign-in page flashed, the disk
+    /// answer was dropped, nothing was erased and the Where page came back).
+    pub fn holds_signed_out(w: &Value, save: PwSave) -> bool {
+        let signed_out = w["console"]["state"].as_str().unwrap_or("open") != "open";
+        signed_out
+            && match save {
+                PwSave::Idle => false,
+                PwSave::Out => true,
+                PwSave::Answered(t) => t < SIGNED_OUT_GRACE,
+            }
+    }
+
     /// How a setup page can be left (owner 2026-12-14): a Back button on
     /// every page; after the point of no return ("Set up ALP-OS" on the
     /// summary, ADR 0034 #2) a Cancel only while alpd can still stop the
@@ -2925,7 +2957,10 @@ mod tests {
     /// moves on by itself before it is saved.
     #[test]
     fn the_password_is_asked_once_and_setup_waits_for_it() {
-        use super::setup::{PwAnswers, PwPage, Step, password_page, saving_holds, step_with};
+        use super::setup::{
+            PwAnswers, PwPage, PwSave, SIGNED_OUT_GRACE, Step, holds_signed_out, password_page,
+            saving_holds, step_with,
+        };
         let stick = PwAnswers {
             place: true,
             ..PwAnswers::default()
@@ -2989,6 +3024,24 @@ mod tests {
         // Once alpd moves on, the wait ends.
         assert!(!saving_holds(&Step::Phone));
         assert!(!saving_holds(&Step::Recovery));
+        // Laptop report 0.2.93: while password/setup runs, alpd has
+        // mounted the index but the cookie comes only with the answer, so
+        // reads say signed out. No setup step then (the screen used to
+        // drop its answers and show the sign-in page): the wait holds.
+        let mut out = w.clone();
+        out["lock"]["state"] = "open".into();
+        out["console"]["state"] = "locked".into();
+        assert_eq!(step_with(&out, true), None);
+        assert!(holds_signed_out(&out, PwSave::Out));
+        assert!(holds_signed_out(
+            &out,
+            PwSave::Answered(std::time::Duration::from_secs(2))
+        ));
+        // Not saving, or long after the answer: a real sign-out.
+        assert!(!holds_signed_out(&out, PwSave::Idle));
+        assert!(!holds_signed_out(&out, PwSave::Answered(SIGNED_OUT_GRACE)));
+        // Signed in: nothing to hold.
+        assert!(!holds_signed_out(&w, PwSave::Out));
         // No password saved yet: always the password step, whatever else
         // the state says (no jump to the phone step while idle).
         for skipped in [json!([]), json!(["where", "recovery"])] {

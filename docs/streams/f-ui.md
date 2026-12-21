@@ -1,6 +1,36 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream F (screen and console UI): notes
 
+## Plan: 0.2.93 laptop test, setup disk loop (branch M/f093-setup)
+
+Owner report: after "Ready to set up" (Keep on the stick, two copies,
+encrypted) a short wait, a flash of the sign-in page, then the old Where
+page; "Set up later" there did nothing; the 3-word check could be skipped.
+
+Root cause (boot-log-2.txt, 15:48:41-15:49:24 password/setup, no
+`archive.create` or installer line until the owner's own retry at 16:11):
+`password/setup` mounts the new index before it answers with the session
+cookie. alpd answers state reads in between as signed out
+(`console.state` `locked`), so `step` is `None`; `SetupUi::show(None)`
+dropped the held disk answer (`chosen`) and the wait, and main.rs showed
+the sign-in page. The answer then found no pick: nothing was erased, and
+the next read (`pool` none, no archive) showed the Where page after the
+password. There "Later" sent `skipped: where`; setup was over (`None`) but
+the Where page is not a setup page, so nothing replaced it.
+
+- `model.rs` `setup::holds_signed_out` (+ `PwSave`): a signed-out read
+  while `password/setup` is out, or up to 10 s after its answer (a read
+  sent before the cookie came), keeps the wait page and every answer.
+  `setup.rs` tracks the password request; `main.rs` holds before anything
+  else reacts. Unit tests.
+- `bootpage.rs` `setup_over_covers`: setup over, the setup's Where page
+  (not opened from Settings) gives way to home. Unit test.
+- 3-word check (owner 0.2.93: no skip): the screen's and the web console's
+  "Skip this check" go; alpd refuses `skip_check` on `recovery/commit` and
+  `install/words/commit`. Unit tests updated.
+- VM: the scenarios drive alpd's API, not the screen's pages; the screen
+  logic is covered by unit tests (see the report).
+
 ## Plan: second copy (two-disk mirror) back in setup (branch M/b4-setup-mirror)
 
 Owner: the two-disk copy goes "back in setup", off by default, under the one

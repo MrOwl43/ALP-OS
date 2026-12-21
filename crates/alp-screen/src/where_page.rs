@@ -52,7 +52,7 @@ use crate::Msg;
 use crate::style::{self, Tone};
 
 /// The stack page's name.
-pub const PAGE: &str = "where";
+pub const PAGE: &str = alp_screen::bootpage::WHERE;
 /// The first-start step shown ("Step 7 of 9": the archive's step).
 const STEP: usize = 7;
 /// How often the list is asked again while the page shows.
@@ -622,6 +622,11 @@ impl WhereUi {
 
     pub fn on_stick(&self) -> bool {
         self.on_stick.get()
+    }
+
+    /// Opened from Settings (not a setup step): setup's end leaves it be.
+    pub fn from_settings(&self) -> bool {
+        self.standalone.get()
     }
 
     fn enter(&self) {
