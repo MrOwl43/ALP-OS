@@ -212,7 +212,7 @@ other_facts() {
     local table mark
     table=\$(sfdisk -d "/dev/\$o" 2>/dev/null | grep -vE '^(device|sector-size):' | sha256sum | cut -c1-16)
     mark=\$(mount -o ro "\$op" /run/s4-o 2>/dev/null && cat /run/s4-o/mark.txt; umount /run/s4-o 2>/dev/null || true)
-    echo "S4-OTHER-\$1 \$table \$(sfdisk --disk-id "/dev/\$o") \$(blkid -p -s PARTUUID -o value "\$op") \$mark"
+    echo "S4-OTHER-\$1 \$table \$(sfdisk --disk-id "/dev/\$o") \$(sfdisk --part-uuid "/dev/\$o" 1) \$mark"
 }
 other_facts BEFORE
 # The backup's two LUKS2 headers (32 KiB) with the key slot area as it is
