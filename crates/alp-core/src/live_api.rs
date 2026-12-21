@@ -3415,44 +3415,58 @@ impl Live {
             // archive's unit is still opening it (a few seconds: each
             // encrypted disk's key, the mount); that is not a missing disk,
             // so no warning while it runs.
-            archive::Status::Missing(_) if archive_opening() => none_json("opening", None),
-            archive::Status::Missing(why) => {
-                // A disk that showed up after the start stopped waiting for
-                // it (field report 0.2.89: a USB photos disk on a real
-                // computer): open the pool again, no restart needed.
-                if missing.is_empty() && pool::open_again_due() {
-                    systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+            // Review S1: only while it runs, at most 3 minutes; a try that
+            // took longer (or that systemd ended at its time limit) is a
+            // real error below, not "opening" for ever.
+            archive::Status::Missing(why) => match archive_opening() {
+                Opening::Running => {
+                    let mut v = none_json("opening", None);
+                    v["missing_disks"] = json!(missing);
+                    v
                 }
-                let names = pool::disk_names();
-                let why = if !missing.is_empty() {
-                    format!(
-                        "The archive could not be opened because {} {} not connected. Connect {}: the archive then opens by itself.",
-                        list_names(&missing),
-                        if missing.len() == 1 { "is" } else { "are" },
-                        if missing.len() == 1 { "it" } else { "them" },
-                    )
-                } else if names.is_empty() {
-                    why
-                } else {
-                    // Name the disks it is on, so the user knows which one
-                    // to look at.
-                    format!(
-                        "{why} {} {}.",
-                        if names.len() == 1 {
-                            "Its disk:"
-                        } else {
-                            "Its disks:"
-                        },
-                        list_names(&names),
-                    )
-                };
-                let mut v = none_json(
-                    "missing",
-                    Some(fail_json(&Fail::new("archive.missing", why))),
-                );
-                v["missing_disks"] = json!(missing);
-                v
-            }
+                opening => {
+                    // A disk that showed up after the start stopped waiting for
+                    // it (field report 0.2.89: a USB photos disk on a real
+                    // computer): open the pool again, no restart needed.
+                    if missing.is_empty() && pool::open_again_due() {
+                        systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+                    }
+                    let names = pool::disk_names();
+                    let why = if opening == Opening::TooLong && missing.is_empty() {
+                        OPEN_TOO_LONG.to_string()
+                    } else {
+                        why
+                    };
+                    let why = if !missing.is_empty() {
+                        format!(
+                            "The archive could not be opened because {} {} not connected. Connect {}: the archive then opens by itself.",
+                            list_names(&missing),
+                            if missing.len() == 1 { "is" } else { "are" },
+                            if missing.len() == 1 { "it" } else { "them" },
+                        )
+                    } else if names.is_empty() {
+                        why
+                    } else {
+                        // Name the disks it is on, so the user knows which one
+                        // to look at.
+                        format!(
+                            "{why} {} {}.",
+                            if names.len() == 1 {
+                                "Its disk:"
+                            } else {
+                                "Its disks:"
+                            },
+                            list_names(&names),
+                        )
+                    };
+                    let mut v = none_json(
+                        "missing",
+                        Some(fail_json(&Fail::new("archive.missing", why))),
+                    );
+                    v["missing_disks"] = json!(missing);
+                    v
+                }
+            },
             archive::Status::None => match job.as_ref().and_then(|j| j.error.clone()) {
                 Some(e) => none_json("failed", Some(fail_json(&e))),
                 None => none_json("none", None),
@@ -5626,9 +5640,27 @@ fn alert(key: &str, level: &str, message: &str, code: Option<&str>) -> Value {
 /// error, Immich paused, the archive disk's own health. Each has a level
 /// (ADR 0023); critical only from alpd's own checks (review R7).
 /// "A", "A and B", "A, B and C".
+/// Where the archive's unit is with opening the archive ([`opening_of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// Not opening: the state says why the archive is not open.
+    No,
+    /// Opening now (activating, or its start job queued).
+    Running,
+    /// The last try ran out of time ([`OPENING_LIMIT_SECS`], or systemd
+    /// ended it at `TimeoutStartSec`): a disk that hangs, not "opening".
+    TooLong,
+}
+
+/// How long a try may say "opening": the unit's `TimeoutStartSec` (3 min,
+/// `alp-live-archive.service`).
+const OPENING_LIMIT_SECS: u64 = 180;
+
+const OPEN_TOO_LONG: &str = "The archive did not open within 3 minutes, so ALPArchive stopped trying. A disk may be failing or very slow. Restart the server; if this happens again, check the disks.";
+
 /// Is the archive's unit opening the archive now? Asked only while the
 /// index is open and the archive is not (the state's `missing` branch).
-fn archive_opening() -> bool {
+fn archive_opening() -> Opening {
     let out = |args: &[&str]| {
         Command::new("systemctl")
             .args(args)
@@ -5636,26 +5668,62 @@ fn archive_opening() -> bool {
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
             .unwrap_or_default()
     };
-    let active = out(&["is-active", ARCHIVE_UNIT]);
+    let show = out(&[
+        "show",
+        "-p",
+        "ActiveState,Result,InactiveExitTimestampMonotonic",
+        ARCHIVE_UNIT,
+    ]);
     // A start job still waiting (queued by the sign-in, not running yet).
-    let jobs = if active.trim() == "activating" {
-        String::new()
-    } else {
-        out(&["list-jobs", "--no-legend", ARCHIVE_UNIT])
-    };
-    opening_of(&active, &jobs)
+    let jobs = out(&["list-jobs", "--no-legend", ARCHIVE_UNIT]);
+    // Seconds since boot, as microseconds like systemd's monotonic stamps.
+    // /proc/uptime counts a suspend too, so after one a try ends "opening"
+    // early, never late.
+    let now = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok())
+        .map(|s| (s * 1e6) as u64);
+    opening_of(&show, &jobs, now)
 }
 
-/// [`archive_opening`] from `systemctl is-active` and `systemctl list-jobs
-/// --no-legend` output (pure): the unit is activating, or a start job for
-/// it is queued. A failed or inactive unit without a job is not opening
-/// (then the state says why it is not open).
-fn opening_of(active: &str, jobs: &str) -> bool {
-    active.trim() == "activating"
-        || jobs.lines().any(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            f.get(1) == Some(&ARCHIVE_UNIT) && f.get(2) == Some(&"start")
-        })
+/// [`archive_opening`] from `systemctl show -p
+/// ActiveState,Result,InactiveExitTimestampMonotonic`, `systemctl list-jobs
+/// --no-legend` and the time since boot in microseconds (pure). Opening:
+/// the unit is activating (for less than [`OPENING_LIMIT_SECS`]) or a
+/// start job for it is queued. A try that ran longer, or that ended with
+/// `Result=timeout`, is [`Opening::TooLong`]. A failed or inactive unit
+/// without a job is not opening (then the state says why it is not open).
+fn opening_of(show: &str, jobs: &str, now_us: Option<u64>) -> Opening {
+    let field = |k: &str| {
+        show.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .unwrap_or("")
+            .trim()
+    };
+    let activating = field("ActiveState") == "activating";
+    let queued = jobs.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.get(1) == Some(&ARCHIVE_UNIT) && f.get(2) == Some(&"start")
+    });
+    if activating {
+        let since = field("InactiveExitTimestampMonotonic")
+            .parse::<u64>()
+            .ok()
+            .filter(|t| *t > 0);
+        return match (since, now_us) {
+            (Some(s), Some(n)) if n.saturating_sub(s) >= OPENING_LIMIT_SECS * 1_000_000 => {
+                Opening::TooLong
+            }
+            _ => Opening::Running,
+        };
+    }
+    if queued {
+        Opening::Running
+    } else if field("Result") == "timeout" {
+        Opening::TooLong
+    } else {
+        Opening::No
+    }
 }
 
 /// `archive.place` (pure): Live's folder archive names its partition; a
@@ -6270,20 +6338,59 @@ mod tests {
     /// opened; the screen showed a warning instead of "opening".
     #[test]
     fn the_archive_is_opening_while_its_unit_starts() {
-        assert!(opening_of("activating\n", ""));
+        let show = |state: &str, result: &str, since: u64| {
+            format!(
+                "ActiveState={state}\nResult={result}\nInactiveExitTimestampMonotonic={since}\n"
+            )
+        };
+        let s = 1_000_000;
+        let now = Some(1000 * s);
+        let started = show("activating", "success", 990 * s);
+        assert_eq!(opening_of(&started, "", now), Opening::Running);
         let queued = "412 alp-live-archive.service start waiting\n";
-        assert!(opening_of("inactive\n", queued));
-        assert!(!opening_of("inactive\n", ""));
-        assert!(!opening_of("failed\n", ""));
+        assert_eq!(
+            opening_of(&show("inactive", "success", 0), queued, now),
+            Opening::Running
+        );
+        // No clock or no stamp: still opening (systemd ends it at 3 min).
+        assert_eq!(opening_of(&started, "", None), Opening::Running);
+        // Review S1: a disk that hangs the try is no longer "opening"
+        // after 3 minutes, and a try systemd ended at its limit is an error.
+        let long = show("activating", "success", 1000 * s - OPENING_LIMIT_SECS * s);
+        assert_eq!(opening_of(&long, "", now), Opening::TooLong);
+        assert_eq!(
+            opening_of(&show("failed", "timeout", 10 * s), "", now),
+            Opening::TooLong
+        );
+        // A new try after a timed-out one is opening again.
+        assert_eq!(
+            opening_of(&show("failed", "timeout", 10 * s), queued, now),
+            Opening::Running
+        );
+        // Failed otherwise, or never started: the state says why.
+        assert_eq!(
+            opening_of(&show("failed", "exit-code", 10 * s), "", now),
+            Opening::No
+        );
+        assert_eq!(opening_of("", "", now), Opening::No);
         // Being stopped (Start over, shutdown) is not opening.
-        assert!(!opening_of(
-            "deactivating\n",
-            "9 alp-live-archive.service stop running\n"
-        ));
-        assert!(!opening_of(
-            "inactive\n",
-            "9 alp-immich.service start waiting\n"
-        ));
+        assert_eq!(
+            opening_of(
+                &show("deactivating", "success", 10 * s),
+                "9 alp-live-archive.service stop running\n",
+                now
+            ),
+            Opening::No
+        );
+        // Another unit's start job is not this one's.
+        assert_eq!(
+            opening_of(
+                &show("inactive", "success", 0),
+                "9 alp-immich.service start waiting\n",
+                now
+            ),
+            Opening::No
+        );
     }
 
     /// Owner report 0.2.93: a two-disk copy (pool) named no disk, so the

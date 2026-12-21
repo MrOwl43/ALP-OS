@@ -3824,8 +3824,14 @@ pub fn cli(args: &[&str]) -> i32 {
             // The disk this try saw, looked up before it (alpd's watcher
             // tries again only for another plug-in: `retry_open`).
             let disk = archive_disk_key().unwrap_or_default();
-            let r = open();
+            // Before the try (review S1, 0.2.93): a try that systemd ends at
+            // TimeoutStartSec writes nothing after it, and an old "disks
+            // missing" left here made alpd start it again for ever. This
+            // try counts as tried for its disk until it says otherwise.
             let _ = fs::create_dir_all("/run/alp");
+            let _ = fs::write(OPEN_ERROR, "");
+            let _ = fs::write(OPEN_TRIED, disk.as_str());
+            let r = open();
             let _ = fs::write(OPEN_ERROR, r.as_ref().err().map_or("", String::as_str));
             let _ = fs::write(OPEN_TRIED, if r.is_ok() { "" } else { disk.as_str() });
             r
