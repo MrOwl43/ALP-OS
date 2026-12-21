@@ -51,6 +51,11 @@ pub struct Cpu {
     pub model: String,
     pub threads: u32,
     pub is_64bit: bool,
+    /// x86-64-v2 (SSE4.2, POPCNT, ...): about 2009 or newer.
+    pub x86_64_v2: bool,
+    /// AVX2: about 2013 or newer; local photo-search models need it to
+    /// run at a usable speed.
+    pub avx2: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,14 +224,21 @@ fn cpu(proc: &Path) -> Cpu {
         .lines()
         .filter(|l| field(l, "processor").is_some())
         .count() as u32;
-    let is_64bit = info
+    let flags = info
         .lines()
         .find_map(|l| field(l, "flags"))
-        .is_some_and(|f| f.split_whitespace().any(|x| x == "lm"));
+        .unwrap_or_default();
+    let has = |f: &str| flags.split_whitespace().any(|x| x == f);
     Cpu {
         model: model.split_whitespace().collect::<Vec<_>>().join(" "),
         threads,
-        is_64bit,
+        is_64bit: has("lm"),
+        x86_64_v2: [
+            "lm", "cx16", "lahf_lm", "popcnt", "sse4_1", "sse4_2", "ssse3",
+        ]
+        .iter()
+        .all(|f| has(f)),
+        avx2: has("avx2"),
     }
 }
 
@@ -979,7 +991,10 @@ mod tests {
             Cpu {
                 model: "Intel(R) Core(TM) i5-8250U".into(),
                 threads: 2,
-                is_64bit: true
+                is_64bit: true,
+                // The fixture lists only "fpu lm sse".
+                x86_64_v2: false,
+                avx2: false
             }
         );
         assert_eq!(
@@ -1115,6 +1130,24 @@ mod tests {
             disk("sdc", false, false, None),
         ];
         assert_eq!(status(&r).0, Status::Ok);
+    }
+
+    #[test]
+    fn processor_levels_come_from_the_flags() {
+        let t = Tree::new("levels");
+        t.file(
+            "proc/cpuinfo",
+            "processor : 0\nflags : fpu lm cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx2\n",
+        );
+        let c = inspect(&t.roots(None)).cpu;
+        assert!(c.is_64bit && c.x86_64_v2 && c.avx2);
+        let t = Tree::new("levels-old");
+        t.file(
+            "proc/cpuinfo",
+            "processor : 0\nflags : fpu lm cx16 lahf_lm ssse3\n",
+        );
+        let c = inspect(&t.roots(None)).cpu;
+        assert!(c.is_64bit && !c.x86_64_v2 && !c.avx2);
     }
 
     #[test]
