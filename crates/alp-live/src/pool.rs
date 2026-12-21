@@ -814,7 +814,7 @@ pub fn open() -> Result<Opened, String> {
 }
 
 /// Recovery code on the pool (ADR 0013, plan `0.2.8-first-start.md`): a
-/// LUKS key slot made from the 15 words on every member, in one of the two
+/// LUKS key slot made from the recovery words on every member, in one of the two
 /// recovery slots. A new code goes into the free slot ("pending"); after
 /// the user typed words back, the state file says "commit" and only then
 /// the old slot is removed. The state file is in the index, so a restart

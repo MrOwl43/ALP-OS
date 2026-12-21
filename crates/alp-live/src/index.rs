@@ -592,7 +592,7 @@ pub fn tpm_present() -> bool {
 
 /// Always `none`: ALP-OS does not use a security chip (owner decision
 /// 2026-12-12, reverses the 2026-10-19 TPM2 auto-unlock). The password (or
-/// the 15 words) is typed at every start of an encrypted archive. The
+/// the recovery words) is typed at every start of an encrypted archive. The
 /// function stays so older alpd answers and clients keep their shape.
 pub fn tpm_state() -> &'static str {
     "none"

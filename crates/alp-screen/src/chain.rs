@@ -374,7 +374,7 @@ impl ChainUi {
 
     /// Several words in one box (pasted, or typed with spaces) spread over
     /// the boxes; a whole old 24 word code joins at once, a recovery code
-    /// (15 words) is turned down.
+    /// (12 or 15 words) is turned down.
     fn spread_pastes(self: &Rc<Self>) {
         for (i, e) in self.entries.iter().enumerate() {
             let u = Rc::downgrade(self);
@@ -390,7 +390,9 @@ impl ChainUi {
                 if parts.len() < 2 {
                     return;
                 }
-                if parts.len() == 15 {
+                // A recovery code (12 words, or 15 before 0.3) is never
+                // spread into the chain entries.
+                if parts.len() == 12 || parts.len() == 15 {
                     e.set_text("");
                     u.join_note
                         .say("bad", &u.ctx.err_text(&local("chain.recovery_code")));

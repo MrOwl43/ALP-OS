@@ -337,6 +337,17 @@ mod tests {
         assert_eq!(c.data_disks, ["vdb"]);
         let c = choice_for(StartPath::KeepRunning, vec!["vdb".into()], vec![], false);
         assert!(!c.archive_later);
+        assert_eq!(
+            c.profile,
+            alp_installer::plan::ProfileChoice::Auto,
+            "a second copy by default"
+        );
+        let c = choice_for(sys(), vec!["vdb".into(), "vdc".into()], vec![], true);
+        assert_eq!(
+            c.profile,
+            alp_installer::plan::ProfileChoice::AllSpace,
+            "--all-space"
+        );
     }
 
     #[test]

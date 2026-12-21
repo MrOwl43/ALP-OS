@@ -1549,7 +1549,7 @@ impl Live {
     /// `POST install/prepare {protection, password}` (setup v3, ADR 0034):
     /// once this boot's install finished, prepare the installed disks'
     /// archive from the stick. `password` (encrypted index and pool, with
-    /// the 15 words), `console` (a password for the system; files open) or
+    /// the recovery words), `console` (a password for the system; files open) or
     /// `none` (no password; files open). Only while the stick itself has
     /// no password (its index would use the same names).
     fn install_prepare(&self, req: &Request) -> Result<Response, Fail> {
@@ -3821,7 +3821,7 @@ impl Live {
 
     /// `POST archive/reopen-pool {words, passphrase?}` (installed system,
     /// plan 0.2.8-reopen-archive): open the old archive disks the installer
-    /// seed names with the 15 recovery words and give them the new pool
+    /// seed names with the recovery words and give them the new pool
     /// key. Every disk is checked with the words before anything changes,
     /// so a wrong code changes nothing. Runs as the `archive.reopen` job.
     fn archive_reopen_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
@@ -6412,6 +6412,29 @@ mod tests {
             setup_or_open(false, "locked").is_ok(),
             "no index: tests and dev"
         );
+    }
+
+    /// The three-word check of a new install's words cannot be skipped
+    /// (0.3): refused before any words are looked at.
+    #[test]
+    fn install_words_commit_refuses_skipping_the_check() {
+        let l = live("plain");
+        let req = |body: &str| Request {
+            method: "POST".into(),
+            path: format!("{PREFIX}install/words/commit"),
+            body: body.as_bytes().to_vec(),
+            ..Request::default()
+        };
+        let e = l
+            .install_words_commit(&req(r#"{"skip_check": true}"#))
+            .unwrap_err();
+        assert_eq!(e.key, "recovery.check_required");
+        let e = l
+            .install_words_commit(&req(r#"{"skip_check": true, "words": {}}"#))
+            .unwrap_err();
+        assert_eq!(e.key, "recovery.check_required");
+        let e = l.install_words_commit(&req("{}")).unwrap_err();
+        assert_eq!(e.key, "request.json", "words are required");
     }
 
     /// Setup v3: the helper closes every alp-index / alp-pool-* mapping,

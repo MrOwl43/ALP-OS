@@ -512,6 +512,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.last().map(String::as_str), Some("--all-space"));
+        // The install itself gets the same flag as the plan it confirms.
+        let a = choice_args(
+            "install",
+            &json!({"system": "sda", "data": ["sdb", "sde"], "space": "all"}),
+        )
+        .unwrap();
+        assert_eq!(a.last().map(String::as_str), Some("--all-space"));
         let a = choice_args("plan", &json!({"system": "sda", "space": "copy"})).unwrap();
         assert_eq!(a, ["plan", "--system", "sda"]);
         assert!(choice_args("plan", &json!({"system": "sda", "space": "raid0"})).is_err());

@@ -413,8 +413,11 @@ impl AccountUi {
         });
         let (ctx2, go2) = (ctx.clone(), go.clone());
         go.connect_clicked(move |_| {
+            // Only the shown entries (12, or 15 for a paper made before
+            // 0.3): words left in hidden ones are never sent.
             let typed: Vec<Zeroizing<String>> = words
                 .iter()
+                .filter(|e| gtk4::prelude::WidgetExt::is_visible(*e))
                 .map(|e| Zeroizing::new(e.text().trim().to_lowercase()))
                 .filter(|w| !w.is_empty())
                 .collect();

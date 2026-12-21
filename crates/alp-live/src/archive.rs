@@ -2446,7 +2446,7 @@ pub fn password_bindable(f: &BindFacts) -> bool {
 /// [`password_reopen`] from its facts (pure): bound, or never bindable.
 /// Owner report 0.2.92: after setup on the stick with an erased, encrypted
 /// photos disk (a pool: LUKS, its key in the index, reopened elsewhere with
-/// the 15 recovery words) the step stayed in "Needs you" for good, with
+/// the recovery words) the step stayed in "Needs you" for good, with
 /// nothing it could do.
 pub fn reopen_settled(f: &BindFacts, bound: bool) -> bool {
     !password_bindable(f) || bound

@@ -4,7 +4,7 @@
 //! chosen in the installer, make the recovery code (shown once, three
 //! words typed back), connect a phone, finish. When the installer kept an
 //! old archive (plan `0.2.8-reopen-archive.md`), the archive step asks for
-//! its 15 recovery words instead and no new code is made. Every step is an alpd call;
+//! its recovery words instead and no new code is made. Every step is an alpd call;
 //! which page shows comes from alpd's state ([`model::setup::step`]), so a
 //! restart continues where setup stopped.
 
@@ -349,7 +349,7 @@ pub struct SetupUi {
     rec_ask: gtk4::Box,
     rec_make: gtk4::Button,
     rec_what: style::Note,
-    /// The sheet with the 15 words, and its word labels (shown once).
+    /// The sheet with the recovery words, and its word labels (shown once).
     rec_paper: gtk4::Box,
     rec_words: Vec<gtk4::Label>,
     rec_keep: style::Note,
@@ -588,7 +588,7 @@ fn paper(t: &Texts) -> (gtk4::Box, Vec<gtk4::Label>) {
 
 /// The entries for typing a recovery code, laid out like the sheet it was
 /// written on: three columns read down, numbered. 12 words by default; a
-/// link switches to the 15 words of a paper made before 0.3. Hidden
+/// link switches to the recovery words of a paper made before 0.3. Hidden
 /// entries are not visible (`Entry::is_visible`), so callers read only the
 /// shown ones. Pasting or typing the whole code into one entry spreads it
 /// out.
@@ -629,10 +629,37 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
         entries.push(e);
     }
     lay_out_words(&grid, &cells, WORDS);
+    // "My paper has 15 words" (made before 0.3) and back.
+    let switch = gtk4::Button::builder()
+        .label(t.t("recovery.legacy.15"))
+        .css_classes(["flat", "link"])
+        .halign(gtk4::Align::Center)
+        .build();
+    let to12 = Rc::new(t.t("recovery.legacy.12"));
+    let to15 = Rc::new(t.t("recovery.legacy.15"));
+    let cells = Rc::new(cells);
+    // Show `n` entries and name the other layout on the link.
+    let set_count = {
+        let (grid, cells, switch) = (grid.clone(), cells.clone(), switch.clone());
+        let (to12, to15) = (to12.clone(), to15.clone());
+        Rc::new(move |n: usize| {
+            lay_out_words(&grid, &cells, n);
+            switch.set_label(if n == LEGACY_WORDS { &to12 } else { &to15 });
+        })
+    };
+    let shown = |all: &[gtk4::Entry]| {
+        all.iter()
+            .filter(|e| WidgetExt::is_visible(*e))
+            .count()
+            .max(1)
+    };
     // Several words in one entry (pasted, or typed with spaces): one per
-    // entry from here on.
+    // entry from here on. More words than shown (a 15-word paper pasted
+    // into the 12-word sheet) switch to the 15-word layout first, so no
+    // word lands in a hidden entry.
     for (i, e) in entries.iter().enumerate() {
         let all = entries.clone();
+        let set_count = set_count.clone();
         e.connect_changed(move |e| {
             let text = e.text();
             let parts: Vec<&str> = text.split_whitespace().collect();
@@ -643,15 +670,14 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
                 .iter()
                 .map(|p| Zeroizing::new(p.to_string()))
                 .collect();
+            if i + parts.len() > shown(&all) && i + parts.len() <= LEGACY_WORDS {
+                set_count(LEGACY_WORDS);
+            }
+            let visible = shown(&all);
             // The keyboard moves on at once (the next key lands in the next
             // word); the texts are set after this change is done (GTK
             // refuses edits inside it).
-            let shown = all
-                .iter()
-                .filter(|e| WidgetExt::is_visible(*e))
-                .count()
-                .max(1);
-            let next = (i + parts.len()).min(shown - 1);
+            let next = (i + parts.len()).min(visible - 1);
             if let Some(n) = all.get(next) {
                 n.grab_focus();
             }
@@ -660,7 +686,7 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
                 if parts.is_empty() {
                     e.set_text("");
                 }
-                for (k, w) in parts.iter().enumerate() {
+                for (k, w) in parts.iter().enumerate().take(visible.saturating_sub(i)) {
                     if let Some(target) = all.get(i + k) {
                         target.set_text(w);
                     }
@@ -670,28 +696,21 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
                 }
             });
         });
-        // Enter goes to the next word.
+        // Enter goes to the next shown word.
         if let Some(n) = entries.get(i + 1).cloned() {
             e.connect_activate(move |_| {
-                n.grab_focus();
+                if WidgetExt::is_visible(&n) {
+                    n.grab_focus();
+                }
             });
         }
     }
     sheet.append(&grid);
-    // "My paper has 15 words" (made before 0.3) and back.
-    let switch = gtk4::Button::builder()
-        .label(t.t("recovery.legacy.15"))
-        .css_classes(["flat", "link"])
-        .halign(gtk4::Align::Center)
-        .build();
     {
-        let (to12, to15) = (t.t("recovery.legacy.12"), t.t("recovery.legacy.15"));
-        let grid = grid.clone();
-        switch.connect_clicked(move |b| {
+        let cells = cells.clone();
+        switch.connect_clicked(move |_| {
             let legacy = cells.last().is_some_and(|c| !c.is_visible());
-            let n = if legacy { LEGACY_WORDS } else { WORDS };
-            lay_out_words(&grid, &cells, n);
-            b.set_label(if legacy { &to12 } else { &to15 });
+            set_count(if legacy { LEGACY_WORDS } else { WORDS });
         });
     }
     sheet.append(&switch);
@@ -869,7 +888,7 @@ impl SetupUi {
             .selection_mode(gtk4::SelectionMode::None)
             .css_classes(["boxed-list"])
             .build();
-        // The trade-off in plain words, and the 15 words said here (UX
+        // The trade-off in plain words, and the recovery words said here (UX
         // review 0.2.86, P1 setup 6).
         choices.append(&choice(
             &protect_no,
@@ -1251,7 +1270,7 @@ impl SetupUi {
             Some(PAGES[1]),
         );
 
-        // 2b. An old archive opened again: its 15 recovery words.
+        // 2b. An old archive opened again: its recovery words.
         let (sheet, words) = word_sheet(t);
         let pp_on = gtk4::CheckButton::builder()
             .label(text(

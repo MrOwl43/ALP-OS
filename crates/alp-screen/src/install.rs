@@ -16,7 +16,7 @@
 //!   ticked keeps the photos on the disk ALPArchive runs from, ticked disks
 //!   are erased after the confirm (slide when one holds files).
 //! - An old ALP-OS archive disk (plan `0.2.8-reopen-archive.md`) can be
-//!   ticked there to open it again with the 15 recovery words. It is never
+//!   ticked there to open it again with the recovery words. It is never
 //!   erased; it cannot be mixed with new archive disks.
 
 use std::cell::RefCell;

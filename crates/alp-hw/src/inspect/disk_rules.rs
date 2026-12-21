@@ -261,8 +261,11 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
             Mode::Full | Mode::LiveArchive => Offer::Pick {
                 actions: vec![
                     Action::Restore,
+                    // Live: destroying an archive on the computer's own
+                    // disk gets the same extra screen as any Live delete
+                    // there.
                     Action::DestroyArchive {
-                        confirm: wizard(false),
+                        confirm: wizard(mode == Mode::LiveArchive && d.place == Place::Internal),
                     },
                 ],
                 caution: None,
@@ -378,6 +381,19 @@ mod tests {
                             if x == Empty {
                                 assert!(!acts.iter().any(Action::deletes), "{ctx}");
                             }
+                            // "Use" prepares the disk without the wizard:
+                            // only ever for an empty disk.
+                            if acts.contains(&Action::Use) {
+                                assert_eq!(x, Empty, "{ctx}");
+                            }
+                            // A files folder only in Portable, and Restore
+                            // only for an old archive.
+                            if acts.contains(&Action::Folder) {
+                                assert_eq!(m, LivePortable, "{ctx}");
+                            }
+                            if acts.contains(&Action::Restore) {
+                                assert_eq!(x, OldArchive, "{ctx}");
+                            }
                             for a in &acts {
                                 match a {
                                     Action::Delete { confirm, .. }
@@ -391,7 +407,7 @@ mod tests {
                                         let live_int = m == LiveArchive && p == Internal;
                                         assert_eq!(
                                             confirm.contains(&LiveStartsOnlyFromStick),
-                                            live_int && matches!(a, Action::Delete { .. }),
+                                            live_int,
                                             "{ctx}"
                                         );
                                     }

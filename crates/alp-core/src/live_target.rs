@@ -8,7 +8,7 @@
 //!
 //! - `POST install/prepare {protection, password}`: once this boot's install
 //!   finished; a job (`state.install.target`). Encrypting also makes the
-//!   15 recovery words first and binds them as a pending key slot.
+//!   12 recovery words first and binds them as a pending key slot.
 //! - `POST install/words`: the words to write down (encrypting only).
 //! - `POST install/words/commit {words}`: three words typed back.
 //! - `POST install/finish`: closes everything; then the screen says

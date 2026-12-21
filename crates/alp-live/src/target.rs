@@ -120,7 +120,7 @@ fn has_index_partition(d: &DiskInfo) -> bool {
 /// The protection chosen in setup (ADR 0016 levels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
-    /// Encrypted index and encrypted pool (the 15 words).
+    /// Encrypted index and encrypted pool (the recovery words).
     Password,
     /// A password for the system only; files open (ADR 0029).
     Console,

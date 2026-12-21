@@ -24,7 +24,7 @@ pub enum Step {
     InstallChoice,
     /// Choose archive location (disk list).
     ArchiveLocation,
-    /// Open an existing archive with the ALP-OS Password or the 15 words.
+    /// Open an existing archive with the ALP-OS Password or the recovery words.
     UnlockExisting,
     /// Password entry (required if no existing archive).
     Password,

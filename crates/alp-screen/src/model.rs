@@ -462,7 +462,7 @@ pub mod setup {
             stoppable: bool,
         },
         /// The installer kept old archive disks (`pool` `reopen`): type the
-        /// 15 recovery words to open them (`archive/reopen-pool`).
+        /// recovery words to open them (`archive/reopen-pool`).
         Words {
             /// The `archive.reopen` job runs.
             running: bool,
@@ -509,7 +509,7 @@ pub mod setup {
         Running(String),
         /// Preparing stopped (alpd's words and code).
         Failed(String),
-        /// Encrypting: the 15 words wait to be written down.
+        /// Encrypting: the recovery words wait to be written down.
         Words,
         /// Done; `install/finish` closes everything.
         Ready,
@@ -535,7 +535,7 @@ pub mod setup {
     /// one question per view). It opens on "stays unlocked"; the
     /// locked-padlock button starts the encrypt path: explanation, then
     /// the slide, then the ALP-OS Password typed again, and only then the
-    /// 15 words.
+    /// the recovery words.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ProtectView {
         /// Open padlock: keep the archive unlocked (the default), slide.
@@ -797,7 +797,7 @@ pub mod setup {
         {
             return Some(where_step(None));
         }
-        // The 15 words only when the files are locked (owner 2026-11-29).
+        // The recovery words only when the files are locked (owner 2026-11-29).
         if a["state"].as_str() == Some("open")
             && a["recovery"].as_str() != Some("set")
             && !skipped("recovery")
@@ -913,11 +913,11 @@ pub mod setup {
         Making { stoppable: bool },
         /// "ALPArchive is installed": remove the stick, restart.
         Installed,
-        /// The 15 recovery words, shown once.
+        /// The recovery words, shown once.
         Words,
         /// Three of the words typed back.
         WordsCheck,
-        /// An old archive kept by the installer: its 15 words.
+        /// An old archive kept by the installer: its recovery words.
         Reopen,
         /// "All ready! Connect a phone?"
         Phone,
@@ -1009,7 +1009,7 @@ pub mod security {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Security {
-        /// Encrypted: opens with the ALP-OS Password or the 15 words.
+        /// Encrypted: opens with the ALP-OS Password or the recovery words.
         Encrypted,
         /// Not encrypted: anyone with the disk can open the files.
         Open,
@@ -2896,7 +2896,7 @@ mod tests {
             step(&at("none", "none", plain.clone(), json!([]))),
             Some(Step::Phone)
         );
-        // Made and encrypted: the 15 words.
+        // Made and encrypted: the recovery words.
         let locked = json!({"state": "open", "recovery": "none", "encrypted": true, "job": null});
         assert_eq!(
             step(&at("password", "none", locked, json!([]))),
