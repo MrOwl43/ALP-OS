@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{DiskId, DiskInfo, DiskTransport, PartitionInfo};
 
+pub mod best_option;
 pub mod blockdev;
 pub mod disk_rules;
 

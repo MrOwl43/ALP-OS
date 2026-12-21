@@ -171,7 +171,33 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
             v
         })
         .collect();
-    json!({ "disks": disks })
+    json!({ "disks": disks, "best": best(list) })
+}
+
+/// "Find the best option for me" (0.3 S5): the advice for both answers
+/// to "Keep the other system?" (`keep_os` is used only when the disk
+/// inside has one).
+fn best(list: &[Assessed]) -> Value {
+    use alp_hw::inspect::best_option::{Advice, Choice, advise, seen};
+    let choice = |c: &Choice| {
+        json!({
+            "way": c.way.key(),
+            "system": c.system,
+            "archive": c.archive,
+            "deletes": c.deletes,
+        })
+    };
+    let advice = |a: &Advice| {
+        json!({
+            "main": a.main.iter().map(choice).collect::<Vec<_>>(),
+            "small": a.small.as_ref().map(choice),
+        })
+    };
+    let s = seen(list);
+    json!({
+        "advice": advice(&advise(&s, None)),
+        "keep_os": advice(&advise(&s, Some(true))),
+    })
 }
 
 /// A plan, for the confirm screen: what is erased (with what is on it
@@ -345,6 +371,22 @@ mod tests {
         let win = by_name(&v, "nvme0n1");
         assert_eq!(win["reason"]["key"], "holds_windows");
         assert!(win.get("offers").is_none(), "{win}");
+    }
+
+    /// Home fixture: Windows SSD inside, empty internal disks, start stick
+    /// sdc: full install first (ALP-OS on the disk inside, photos on the
+    /// second disk inside), Windows deleted only in the wizard.
+    #[test]
+    fn best_option_on_the_home_fixture() {
+        let v = disks(&home(), &ctx());
+        let main = &v["best"]["advice"]["main"];
+        assert_eq!(main[0]["way"], "full");
+        assert_eq!(main[0]["system"], "nvme0n1");
+        assert_eq!(main[0]["deletes"], "nvme0n1");
+        assert_eq!(main[1]["way"], "internal");
+        assert_eq!(v["best"]["advice"]["small"]["way"], "live");
+        assert_eq!(v["best"]["keep_os"]["main"][0]["way"], "live");
+        assert!(v["best"]["keep_os"]["small"].is_null());
     }
 
     #[test]
