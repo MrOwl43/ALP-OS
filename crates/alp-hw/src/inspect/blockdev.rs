@@ -240,6 +240,35 @@ pub fn parse_blkid_export(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+impl Disk {
+    /// No partition and no whole-disk file system, as far as lsblk knows.
+    pub fn looks_empty(&self) -> bool {
+        self.partitions.is_empty() && self.fstype.is_empty()
+    }
+
+    /// Takes a whole-disk signature from `blkid -p -o export` output: a
+    /// file system (`TYPE`, `LABEL`) or a partition table (`PTTYPE`) lsblk
+    /// did not report. Any other signature blkid names (`USAGE` without
+    /// `TYPE`) counts as unknown contents. Never overwrites what lsblk found.
+    pub fn fill_from_blkid(&mut self, export: &str) {
+        let kv = parse_blkid_export(export);
+        let get = |k: &str| kv.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        if self.fstype.is_empty() {
+            if let Some(t) = get("TYPE").filter(|t| !t.is_empty()) {
+                self.fstype = t;
+                if self.fs_label.is_empty() {
+                    self.fs_label = get("LABEL").unwrap_or_default();
+                }
+            } else if get("USAGE").is_some() {
+                self.fstype = UNREAD.into();
+            }
+        }
+        if self.table.is_empty() {
+            self.table = get("PTTYPE").unwrap_or_default();
+        }
+    }
+}
+
 impl Partition {
     /// Takes the file system type and label from `blkid -p -o export`
     /// output when lsblk had none. Never overwrites what lsblk found.
@@ -799,7 +828,7 @@ pub fn size_text(bytes: u64) -> String {
 
 fn contents(d: &Disk) -> Contents {
     let describe = |fstype: &str, label: &str, size: u64| {
-        let what = if fstype.is_empty() {
+        let what = if fstype.is_empty() || fstype == UNREAD {
             "unknown contents"
         } else {
             fstype
@@ -951,6 +980,43 @@ pub fn discover(lsblk_json: &str, ctx: &Context) -> Result<Vec<Assessed>> {
     Ok(assess(parse_lsblk(lsblk_json)?, ctx))
 }
 
+/// The command that reads the signatures on a whole disk that looks empty
+/// to lsblk: `blkid -p -o export /dev/<name>`. It reads the disk itself
+/// (lsblk only reads the udev cache, which can miss a signature), and
+/// exits 2 when it finds nothing.
+pub fn signature_probe_args(name: &str) -> Vec<String> {
+    ["-p", "-o", "export"]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([format!("/dev/{name}")])
+        .collect()
+}
+
+/// Like [`discover`], but a disk that looks empty to lsblk (no partition
+/// and no file system on the whole disk) is read again with `probe` (the
+/// output of [`signature_probe_args`]: `Some` text, empty when nothing was
+/// found, or `None` when the probe failed). 0.3 rule: "empty" means no
+/// signature at all, because an empty disk is used without the delete
+/// warnings. A failed probe never counts as empty.
+pub fn discover_probed(
+    lsblk_json: &str,
+    ctx: &Context,
+    probe: &mut dyn FnMut(&str) -> Option<String>,
+) -> Result<Vec<Assessed>> {
+    let mut disks = parse_lsblk(lsblk_json)?;
+    for d in disks.iter_mut().filter(|d| d.looks_empty()) {
+        match probe(&d.name) {
+            Some(export) => d.fill_from_blkid(&export),
+            None => d.fstype = UNREAD.into(),
+        }
+    }
+    Ok(assess(disks, ctx))
+}
+
+/// The whole-disk "file system" of a disk whose signature probe failed:
+/// shown as unknown contents, so it is never used without the warnings.
+pub const UNREAD: &str = "unread";
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1043,6 +1109,45 @@ mod tests {
         let (roles, contents) = usable(&l, "sda");
         assert_eq!(roles, vec![Role::SystemAndData, Role::System, Role::Data]);
         assert_eq!(contents, Contents::Empty);
+    }
+
+    /// 0.3: "empty" means no signature at all. A disk lsblk sees as blank
+    /// is read again; anything found there, or a failed read, is not empty.
+    #[test]
+    fn empty_only_when_the_disk_itself_shows_no_signature() {
+        let probed = |answer: Option<&str>| {
+            let mut asked = Vec::new();
+            let l = discover_probed(fixture("blank"), &ctx(Some("sdz")), &mut |n| {
+                asked.push(n.to_string());
+                answer.map(str::to_string)
+            })
+            .unwrap();
+            assert_eq!(asked, ["sda"]);
+            usable(&l, "sda").1
+        };
+        // blkid found nothing (exit 2, no output).
+        assert_eq!(probed(Some("")), Contents::Empty);
+        // A file system on the whole disk that the udev cache missed.
+        assert_eq!(
+            probed(Some(
+                "DEVNAME=/dev/sda\nTYPE=ntfs\nLABEL=Photos\nUSAGE=filesystem\n"
+            )),
+            Contents::Files(vec!["ntfs \"Photos\" (500 GB)".into()])
+        );
+        // A signature blkid knows only by its use.
+        assert_eq!(
+            probed(Some("DEVNAME=/dev/sda\nUSAGE=other\n")),
+            Contents::Files(vec!["unknown contents (500 GB)".into()])
+        );
+        // The read failed: never treated as empty.
+        assert_eq!(
+            probed(None),
+            Contents::Files(vec!["unknown contents (500 GB)".into()])
+        );
+        assert_eq!(
+            signature_probe_args("sda"),
+            ["-p", "-o", "export", "/dev/sda"]
+        );
     }
 
     #[test]

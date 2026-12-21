@@ -24,12 +24,12 @@
 use std::collections::BTreeSet;
 
 use alp_core::firstboot::{FirstbootSeed, SEED_FORMAT_VERSION, SeedMember};
-use alp_hw::inspect::blockdev::{Context, Limits, PartType, discover};
+use alp_hw::inspect::blockdev::{Context, Limits, PartType, discover_probed};
 use alp_hw::{DiskId, PoolMember, PoolPlan};
 use serde_json::Value;
 
 use crate::plan::{InstallPlan, Step};
-use crate::run::Runner;
+use crate::run::{Runner, probe_signatures};
 use crate::seed;
 
 /// Two discoveries differ, or a disk's identity changed.
@@ -347,7 +347,8 @@ pub fn execute(
         boot_disk: cfg.boot_disk.as_deref(),
         limits: cfg.limits,
     };
-    let fresh = discover(&list, &ctx).map_err(|e| x.fail(e.code, e.detail))?;
+    let fresh = discover_probed(&list, &ctx, &mut |d| probe_signatures(&mut *x.runner, d))
+        .map_err(|e| x.fail(e.code, e.detail))?;
     plan.recheck(&fresh).map_err(|e| x.fail(e.code, e.detail))?;
     let ids_json = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_ID_ARGS), None)?;
     let ids = parse_identities(&ids_json).map_err(|e| x.fail(CODE_DISK_LIST, e))?;
@@ -884,6 +885,7 @@ mod tests {
     use crate::plan::{Choice, Layout, ProfileChoice, StartPath, plan};
     use crate::run::Output;
     use alp_hw::inspect::blockdev::Assessed;
+    use alp_hw::inspect::blockdev::discover;
 
     const GB: u64 = 1_000_000_000;
     const HOME: &str = include_str!("../tests/fixtures/lsblk/home.json");
@@ -981,6 +983,9 @@ mod tests {
         layout: Vec<(String, Vec<&'static str>)>,
         /// Every new partition reads back with the same UUID.
         same_uuid: bool,
+        /// The read-only signature probes (`blkid -p`), kept apart from
+        /// `calls` so the command lists stay those that change disks.
+        probed: Vec<String>,
     }
 
     impl Runner for Mock {
@@ -990,6 +995,15 @@ mod tests {
             args: &[String],
             stdin: Option<&[u8]>,
         ) -> std::io::Result<Output> {
+            if program == "blkid" {
+                self.probed.push(args.join(" "));
+                // Exit 2: nothing found; 1 when told to fail.
+                let status = if self.fail == Some("blkid") { 1 } else { 2 };
+                return Ok(Output {
+                    status: Some(status),
+                    ..Output::default()
+                });
+            }
             self.calls.push((
                 program.into(),
                 args.to_vec(),
@@ -1407,6 +1421,24 @@ mod tests {
     fn nothing_is_written_when_the_preflight_fails() {
         let p = install("sda", &["sde", "sdd"]);
         let writes = |m: &Mock| programs(m).iter().filter(|p| *p != "lsblk").count();
+
+        // The disks that look empty (sda, sdd, sde) are read again before
+        // the recheck, and a failed read stops it.
+        let mut m = mock();
+        let _ = run_it(&p, &mut m, &TestDigest(true));
+        assert_eq!(
+            m.probed,
+            [
+                "-p -o export /dev/sda",
+                "-p -o export /dev/sdd",
+                "-p -o export /dev/sde"
+            ]
+        );
+        let mut m = mock();
+        m.fail = Some("blkid");
+        let e = run_it(&p, &mut m, &TestDigest(true)).0.unwrap_err();
+        assert_eq!((e.code, e.step), (CODE_CHANGED, 0));
+        assert_eq!(writes(&m), 0);
 
         // Block 4 digest not ready.
         let mut m = mock();

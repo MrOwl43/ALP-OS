@@ -28,7 +28,7 @@
 
 use std::process::ExitCode;
 
-use alp_hw::inspect::blockdev::{Context, Limits, Reason, Verdict, discover};
+use alp_hw::inspect::blockdev::{Context, Limits, Reason, Verdict, discover_probed};
 use alp_installer::exec::{
     ContractDigest, ExecConfig, LSBLK_ID_ARGS, LSBLK_LIST_ARGS, execute, parse_identities,
 };
@@ -172,9 +172,13 @@ fn main() -> ExitCode {
         delete_os: delete_os.as_deref(),
     };
     let mut runner = SystemRunner;
-    let disks = match lsblk(&mut runner, LSBLK_LIST_ARGS)
-        .and_then(|j| discover(&j, &ctx).map_err(|e| e.to_string()))
-    {
+    let disks = match lsblk(&mut runner, LSBLK_LIST_ARGS).and_then(|j| {
+        let mut probe = SystemRunner;
+        discover_probed(&j, &ctx, &mut |d| {
+            alp_installer::run::probe_signatures(&mut probe, d)
+        })
+        .map_err(|e| e.to_string())
+    }) {
         Ok(d) => d,
         Err(e) => return fail("ALP-INST-400", &e),
     };

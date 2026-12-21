@@ -66,3 +66,15 @@ impl Runner for SystemRunner {
         })
     }
 }
+
+/// Reads the signatures on one whole disk (`blkid -p -o export`), for
+/// [`alp_hw::inspect::blockdev::discover_probed`]: the export text, empty
+/// when blkid found nothing (exit 2), or `None` when the read failed.
+pub fn probe_signatures(r: &mut dyn Runner, disk: &str) -> Option<String> {
+    let args = alp_hw::inspect::blockdev::signature_probe_args(disk);
+    match r.run("blkid", &args, None) {
+        Ok(o) if o.ok() => Some(o.stdout),
+        Ok(o) if o.status == Some(2) => Some(String::new()),
+        _ => None,
+    }
+}
