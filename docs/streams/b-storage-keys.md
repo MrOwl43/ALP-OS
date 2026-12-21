@@ -26,6 +26,15 @@ Not touched: `where_page.rs`, `setup.rs`, `install.rs` (another worker). No new 
 Tests: unit tests per fix (pure functions); T-SCREEN-04 gains Start over on the mirror (C) and the
 state's disk names (A2). VM tests: CI only.
 
+Status (2026-12-21): 1-3 done on M/f093-disks (cargo fmt/clippy/tests, shellcheck 0.11.0 pass locally);
+T-SCREEN-04 A2/C not run yet (CI). Open: a power cut during Start over is covered by unit tests of
+`reset_plan` only (no VM power-cut test). Slow opening (laptop log): sign-in 21:11:19, archive open
+21:11:27 (two LUKS2 argon2id key slots opened one after the other, 13 s CPU, 1 GB peak), Immich up
+21:11:46, phone certificate 21:11:56. Possible later speed-ups, each needs a crypto review: open the
+members in parallel; spec block 5 says keyfile slots need no expensive KDF (the pool key is 512 random
+bits), but `alp_storage::pool` uses cryptsetup's argon2id default. Unattended unlock: research note to
+the owner (ADR 0038 says password at every start; spec block 5 says unattended is required).
+
 
 ## Plan: 0.2.92 laptop report, disk issues (branch M/fix-0292-disks)
 
