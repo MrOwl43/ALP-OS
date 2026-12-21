@@ -1387,7 +1387,7 @@ fn handle(ui: &Ui, m: Msg) {
                 // after the password, laptop report 0.2.93).
                 if alp_screen::bootpage::setup_over_covers(
                     ui.stack.visible_child_name().as_deref(),
-                    ui.where_.from_settings(),
+                    ui.where_.opened_from_settings(),
                 ) {
                     ui.saver.stop();
                     ui.stack.set_visible_child_name("home");

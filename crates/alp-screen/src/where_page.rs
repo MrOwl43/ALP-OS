@@ -625,7 +625,7 @@ impl WhereUi {
     }
 
     /// Opened from Settings (not a setup step): setup's end leaves it be.
-    pub fn from_settings(&self) -> bool {
+    pub fn opened_from_settings(&self) -> bool {
         self.standalone.get()
     }
 
