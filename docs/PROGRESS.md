@@ -2,6 +2,18 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
+
+- Base: M/combined-0.2.93 + M/term-decisions (holds all 0.2.89 work). Reference for screens:
+  clickable demo 0.27; plan `docs/plan-0.3` in the GUI repo.
+- Done: `alp_hw::inspect::disk_rules` (what setup offers per disk, all-combinations safety test,
+  not wired yet); recovery code 12 BIP-39 words, old 15-word papers still open, three-word check
+  mandatory (ADR 0048); two disks: second copy by default, "use all the space" option in the
+  installer and API (ADR 0049; screen waits for the demo). cargo test/clippy and T-UI-SMOKE pass;
+  VM tests not run (owner rule).
+- Next: wire disk_rules into the disk list and alpd; delete wizard screens (popup > STOP > LAST
+  CHANCE) per the demo; then the other screens in plan order.
+
 ## 0.2.92 field fixes (2026-12-18, branch M/combined-0.2.93)
 
 - State: batches 1-4 from the owner's "ALP-OS test 0.2.92.docx" merged; full CI green
