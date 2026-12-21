@@ -207,7 +207,10 @@
     chainLeave: () => raw("POST", "live/chain/leave", {}),
     cancelArchive: () => raw("POST", "live/archive/cancel", {}),
     // Start over (owner decision 2026-12-21): erase_archive only when the person chose to erase the archive too; without it alpd keeps it.
-    reset: async (password, erase) => { const b = { password, erase_archive: erase === true }; const t = await raw("POST", "live/reset/confirm", b); return raw("POST", "live/reset", { ...b, confirm: t.confirm }); },     // 202 { job } (job "reset"); an older alpd answers 200
+    // Review S2: the confirm comes at the second warning, so the last one names the photo disks alpd found connected
+    // (erases, missing; its token is bound to them).
+    resetConfirm: (password, erase) => raw("POST", "live/reset/confirm", { password, erase_archive: erase === true }),   // { confirm, erase_archive, erases, missing }
+    reset: (password, erase, confirm) => raw("POST", "live/reset", { password, erase_archive: erase === true, confirm }),     // 202 { job } (job "reset"); an older alpd answers 200
     powerOff: (restart) => raw("POST", "live/power/off", restart === true ? { restart: true } : {}),   // 202 { job } (power.off); an older alpd answers {}
   };
 })();

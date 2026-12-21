@@ -1719,6 +1719,7 @@
       card.querySelector(".hero").innerHTML = ICON.warn;
       card.append(h("div", { class: "dcols" }, cfg.lose && cfg.lose.length ? dlist("lose", "danger.lose", cfg.lose) : null, cfg.keep && cfg.keep.length ? dlist("keep", "danger.keep", cfg.keep) : null));
       if (cfg.warn) card.append(h("p", { class: "dcannot" }, cfg.warn));
+      if (cfg.error) card.append(banner("bad", cfg.error));
       if (cfg.extra) card.querySelector("h1").before(h("div", { class: "dextra" }, cfg.extra));
       const res = h("div"), cancel = h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", "data-focus": "", onclick: cfg.onCancel }, t("common.cancel"));
       let control;
@@ -2988,16 +2989,28 @@
     }, { foot: "" });
   }
   // Start over: three screens (button, button, slide). erase: the person chose to erase the archive too.
-  function resetDanger(pw, step, erase) {
+  // last: what reset/confirm answered at the second warning (review S2): the third names the photo disks alpd found
+  // connected then (erases, missing), and the slide sends its token. err: why the second warning's confirm failed.
+  function resetDanger(pw, step, erase, last, err) {
     const place = S.arch.place ? " (" + (S.arch.place.label || S.arch.place.name) + ")" : "", cancel = () => { pw = ""; openSettings("advanced"); };
     const locked = S.arch.encrypted === true || (S.arch.encrypted === null && ["password", "strong"].includes(S.lock.protection));
-    const x = resetTexts(resetKind(), locked, erase), names = S.arch.disks.length ? S.arch.disks.join(", ") : t("reset.ask.where.pool");
-    const fill = (k) => t(k, { name: place, names }), lose = x.lose.map(fill), keep = x.keep.map(fill);
+    const x = resetTexts(resetKind(), locked, erase), list = (v) => (Array.isArray(v) ? v.filter((d) => typeof d === "string" && d.trim()) : []);
+    const erases = x.erase && last ? list(last.erases) : S.arch.disks, missing = x.erase && last ? list(last.missing) : [];
+    const names = erases.length ? erases.join(", ") : t("reset.ask.where.pool");
+    const fill = (k) => t(k, { name: place, names }), keep = x.keep.map(fill);
+    // Every disk of the pool unplugged: only the "not connected" line.
+    const lose = x.lose.filter((k) => !(k.startsWith("reset.lose.pool") && !erases.length && missing.length)).map(fill);
+    if (x.erase && missing.length) lose.splice(lose.length - 1, 0, t("reset.lose.pool.missing", { names: missing.join(", ") }));
     if (step === 1) return dangerScreen({ step: { n: 1, total: 3 }, title: t(x.title), lead: t(x.lead), lose, button: t("danger.continue"), onCancel: cancel, onConfirm: () => resetDanger(pw, 2, x.erase) });
-    if (step === 2) return dangerScreen({ step: { n: 2, total: 3 }, title: t("reset.2.title"), lead: t(x.lead2), keep, warn: t(x.warn2), button: t("danger.continue"), onCancel: cancel, onConfirm: () => resetDanger(pw, 3, x.erase) });
+    if (step === 2) return dangerScreen({ step: { n: 2, total: 3 }, title: t("reset.2.title"), lead: t(x.lead2), keep, warn: t(x.warn2), error: err, button: t("danger.continue"), onCancel: cancel,
+      onConfirm: async () => {
+        let r;
+        try { r = await alp.resetConfirm(pw, x.erase); } catch (e) { return resetDanger(pw, 2, x.erase, null, e); }
+        resetDanger(pw, 3, x.erase, r || {});
+      } });
     dangerScreen({ step: { n: 3, total: 3 }, title: t("reset.3.title"), lead: t(x.lead3), lose, warn: t("danger.cannot"), slide: t(x.slide), working: t(x.working), onCancel: cancel,
       onConfirm: async () => {
-        const r = await alp.reset(pw, x.erase); pw = "";
+        const r = await alp.reset(pw, x.erase, (last && last.confirm) || ""); pw = "";
         Object.assign(L, { welcomed: false, phoneDone: false, recoveryDone: false, finished: false, mode: "setup", signed: false, view: null, pair: null, seed: null, skip: {}, exited: false,
           net: { chosen: null, pw: "", nets: null }, disk: { partuuid: null, size: null }, pwd: { a: "", b: "" }, netFrom: false, netBack: null, setCat: null });
         advancedUntil = 0; hist.length = 0;
