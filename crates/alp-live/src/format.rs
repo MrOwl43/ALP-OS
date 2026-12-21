@@ -121,13 +121,14 @@ pub fn label(given: &str) -> Option<String> {
 
 /// The decision of [`check`] (pure, for the tests): `now` = the disk's
 /// current id (None: gone), `parts` = its partitions now, `archive` = the
-/// PARTUUID the archive record points to, `in_use` = something of the
-/// disk is mounted, `shown` = the PARTUUIDs the user saw.
+/// archive's partitions (Live's record, or every pool member: owner report
+/// 0.2.93), `in_use` = something of the disk is mounted, `shown` = the
+/// PARTUUIDs the user saw.
 pub fn decision(
     disk_id: &str,
     now: Option<&str>,
     parts: &[&Part],
-    archive: Option<&str>,
+    archive: &[String],
     in_use: bool,
     shown: &[String],
     system_disk: bool,
@@ -146,8 +147,9 @@ pub fn decision(
     if system_disk {
         return no("ALP-OS runs from this disk. It is never formatted here.");
     }
-    if let Some(a) = archive
-        && parts.iter().any(|p| p.partuuid.eq_ignore_ascii_case(a))
+    if parts
+        .iter()
+        .any(|p| archive.iter().any(|a| p.partuuid.eq_ignore_ascii_case(a)))
     {
         return no("This is your backup disk. It is never formatted here.");
     }
@@ -163,6 +165,16 @@ pub fn decision(
 /// Look at disk `disk_id` now and decide whether it may be formatted with
 /// the partitions `shown`. Returns the disk's kernel name.
 pub fn check(disk_id: &str, shown: &[String]) -> Result<String, PrepareRefusal> {
+    check_with(disk_id, shown, &archive::archive_partuuids())
+}
+
+/// [`check`] with the archive's partitions given: Start over erases the
+/// pool's own members ([`erase_for_start_over`]) once the pool is closed.
+fn check_with(
+    disk_id: &str,
+    shown: &[String],
+    archive_parts: &[String],
+) -> Result<String, PrepareRefusal> {
     let name = archive::disk_of_id(disk_id).ok_or(PrepareRefusal::NotFound)?;
     let now = Path::new("/sys/block")
         .join(name)
@@ -170,12 +182,11 @@ pub fn check(disk_id: &str, shown: &[String]) -> Result<String, PrepareRefusal> 
         .then(|| archive::disk_key(name));
     let all = archive::partitions();
     let parts: Vec<&Part> = all.iter().filter(|p| p.disk == name).collect();
-    let rec = archive::record().map(|r| r.partuuid);
     decision(
         disk_id,
         now.as_deref(),
         &parts,
-        rec.as_deref(),
+        archive_parts,
         archive::disk_in_use(name) || archive::disk_held(name),
         shown,
         crate::disks::is_system(name),
@@ -378,9 +389,58 @@ pub fn format(
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
+    format_with(
+        disk_id,
+        shown,
+        &archive::archive_partuuids(),
+        mode,
+        fs_kind,
+        label,
+        cancel,
+        say,
+    )
+}
+
+/// Start over with a pool (owner report 0.2.93): one member disk of the
+/// closed pool becomes a plain, empty exFAT disk, as a quick format does.
+/// `shown`: its partitions as [`crate::pool::reset_plan`] found them. Every
+/// other check of a format applies (same disk, not the system's, not
+/// write-protected, nothing mounted or held).
+pub fn erase_for_start_over(
+    disk_id: &str,
+    shown: &[String],
+    cancel: &AtomicBool,
+    say: Progress,
+) -> Result<Method, End> {
+    format_with(
+        disk_id,
+        shown,
+        &[],
+        Mode::Quick,
+        Fs::Exfat,
+        START_OVER_LABEL,
+        cancel,
+        say,
+    )
+}
+
+/// The name a pool's disk gets at Start over (exFAT: 11 characters).
+pub const START_OVER_LABEL: &str = "Photos";
+
+#[allow(clippy::too_many_arguments)]
+fn format_with(
+    disk_id: &str,
+    shown: &[String],
+    archive_parts: &[String],
+    mode: Mode,
+    fs_kind: Fs,
+    label: &str,
+    cancel: &AtomicBool,
+    say: Progress,
+) -> Result<Method, End> {
     let fail = |step, e: String| End::failed(CODE_FORMAT_FAILED, step, e);
     say(&Update::step("checking", "Checking the disk…", 2));
-    let disk = check(disk_id, shown).map_err(|r| {
+    let disk = check_with(disk_id, shown, archive_parts).map_err(|r| {
         End::failed(
             CODE_NO_FORMAT,
             "checking",
@@ -688,32 +748,45 @@ mod tests {
         let a = part("sdb1", "aaaa", true);
         let b = part("sdb2", "bbbb", true);
         let ps = [&a, &b];
-        let ok = |arch, used, s: &[&str]| {
-            decision("sdb-7", Some("sdb-7"), &ps, arch, used, &shown(s), false)
+        let ok = |arch: &[&str], used, s: &[&str]| {
+            decision(
+                "sdb-7",
+                Some("sdb-7"),
+                &ps,
+                &shown(arch),
+                used,
+                &shown(s),
+                false,
+            )
         };
-        assert_eq!(ok(None, false, &["bbbb", "aaaa"]), Ok(()));
+        assert_eq!(ok(&[], false, &["bbbb", "aaaa"]), Ok(()));
         // Swapped or re-plugged disk, or partitions changed since the list.
         assert_eq!(
             decision(
                 "sdb-7",
                 Some("sdb-8"),
                 &ps,
-                None,
+                &[],
                 false,
                 &shown(&["aaaa", "bbbb"]),
                 false,
             ),
             Err(PrepareRefusal::NotFound)
         );
-        assert_eq!(ok(None, false, &["aaaa"]), Err(PrepareRefusal::Changed));
+        assert_eq!(ok(&[], false, &["aaaa"]), Err(PrepareRefusal::Changed));
         // The archive's disk, by PARTUUID of any of its partitions.
         assert!(matches!(
-            ok(Some("BBBB"), false, &["aaaa", "bbbb"]),
+            ok(&["BBBB"], false, &["aaaa", "bbbb"]),
+            Err(PrepareRefusal::Refused(m)) if m.contains("backup disk")
+        ));
+        // Any member of a pool (two-disk copy) is the archive's disk too.
+        assert!(matches!(
+            ok(&["zzzz", "aaaa"], false, &["aaaa", "bbbb"]),
             Err(PrepareRefusal::Refused(m)) if m.contains("backup disk")
         ));
         // Mounted (Import / Files open).
         assert!(matches!(
-            ok(None, true, &["aaaa", "bbbb"]),
+            ok(&[], true, &["aaaa", "bbbb"]),
             Err(PrepareRefusal::Refused(m)) if m.contains("Eject")
         ));
         // A computer's own disk may be formatted (owner 2026-12-12); the
@@ -724,7 +797,7 @@ mod tests {
                 "sda-1",
                 Some("sda-1"),
                 &[&i],
-                None,
+                &[],
                 false,
                 &shown(&["iiii"]),
                 false
@@ -732,17 +805,17 @@ mod tests {
             Ok(())
         );
         assert!(matches!(
-            decision("sda-1", Some("sda-1"), &[&i], None, false, &shown(&["iiii"]), true),
+            decision("sda-1", Some("sda-1"), &[&i], &[], false, &shown(&["iiii"]), true),
             Err(PrepareRefusal::Refused(m)) if m.contains("ALP-OS runs from")
         ));
         let mut r = part("sdb1", "rrrr", true);
         r.read_only = true;
         assert!(matches!(
-            decision("sdb-7", Some("sdb-7"), &[&r], None, false, &shown(&["rrrr"]), false),
+            decision("sdb-7", Some("sdb-7"), &[&r], &[], false, &shown(&["rrrr"]), false),
             Err(PrepareRefusal::Refused(m)) if m.contains("write-protected")
         ));
         assert_eq!(
-            decision("sdb-7", Some("sdb-7"), &[], None, false, &[], false),
+            decision("sdb-7", Some("sdb-7"), &[], &[], false, &[], false),
             Err(PrepareRefusal::NotFound)
         );
     }

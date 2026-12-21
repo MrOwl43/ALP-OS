@@ -22,6 +22,14 @@
 #    the two chosen disks' alp-data partitions. A marker file is written.
 # B2. The same stick restarted: the plain pool opens and mounts again with
 #    two devices, still RAID1, the marker is intact.
+# A2 also: from the sign-in until the archive is open the state never says
+#    `missing` (owner report 0.2.93: a warning showed while it opened), and
+#    the open state names both disks (`archive.disks`, `place.label`).
+# C. The same stick, Start over (owner report 0.2.93: refused with a
+#    pool): without "erase_disks" it is refused (reset.pool); with it the
+#    reset runs, both disks become one empty exFAT partition each (no LUKS
+#    left), pool.toml is gone, the job names both disks, and the computer
+#    restarts by itself.
 # The password never shows in the output.
 #
 # Usage: tests/vm/t-screen-04.sh <disk-image>
@@ -147,7 +155,18 @@ expect "A: the three-word check cannot be skipped" '^S4-SKIPCHECK "key":"recover
 read -r -d '' guest <<GUEST || true
 $common
 echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
+saw=no opening=no
+for _ in \$(seq 180); do
+    s=\$(st | tr -d '\n')
+    grep -q '"archive.missing"' <<<"\$s" && saw=yes
+    grep -q '"state":"opening"' <<<"\$s" && opening=yes
+    mountpoint -q /var/lib/alp-pool/files && break
+    sleep 1
+done
+echo "S4-SAW-MISSING \$saw"
+echo "S4-SAW-OPENING \$opening"
 wait_files
+echo "S4-SNAP \$(st | tr -d '\n')"
 pool_facts
 grep -qx s4-encrypted /var/lib/alp-pool/files/s4-mark.txt && echo "S4-MARK intact" || echo "S4-MARK lost"
 cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S4-OPEN-ERROR /'
@@ -158,6 +177,75 @@ mirror_checks A2 "$out"
 expect "A2: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
 expect "A2: both pool devices are the LUKS mappings" '^S4-MAPPER-PATHS 2$' "$out"
 expect "A2: the file is intact" '^S4-MARK intact' "$out"
+expect "A2: no \"missing\" warning while the archive opened" '^S4-SAW-MISSING no' "$out"
+grep -m1 '^S4-SAW-OPENING ' <<<"$out" || true
+snap=$(tr -d '\r' <<<"$out" | grep -m1 '^S4-SNAP ' | cut -d' ' -f2- || true)
+if jq -e '(.archive.disks | length == 2) and (.archive.place.label | test(" and ")) and .archive.state == "open"' \
+    >/dev/null 2>&1 <<<"$snap"; then
+    echo "ok:   A2: the state names both disks of the copy"
+else
+    echo "FAIL: A2: the state names both disks of the copy: $(jq -c '.archive | {state, disks, place}' <<<"$snap" 2>&1 | head -c 400)" >&2
+    fail=1
+fi
+
+# Part C: Start over on the encrypted copy (same stick and disks). It ends
+# with alpd's own restart, which stops QEMU (-no-reboot) before the probe
+# ends, so the whole console is read from a copy.
+read -r -d '' guest <<GUEST || true
+$common
+echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
+wait_files
+echo "S4-NOFLAG \$(c -o /run/s4-body -w '%{http_code}' -X POST "\$A/reset/confirm" -d '{"password":"$pw"}') \$(grep -o '"key":"[a-z._]*"' /run/s4-body | head -1)"
+t=\$(c -X POST "\$A/reset/confirm" -d '{"password":"$pw","erase_disks":true}' | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
+echo "S4-RESET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\",\\"erase_disks\\":true}")"
+rj=
+for _ in \$(seq 900); do
+    rj=\$(st | grep -o '"job": *{[^}]*"id": *"reset"[^}]*}' | head -1)
+    grep -qE '"state": *"(done|failed)"|"step": *"restarting"' <<<"\$rj" && break
+    sleep 1
+done
+echo "S4-RESET-JOB \$rj"
+for d in "\$d1" "\$d2"; do
+    echo "S4-AFTER-PARTS \$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part"' | wc -l)"
+    p=\$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part" { print \$1 }' | head -1)
+    echo "S4-AFTER-FS \$(blkid -p -o value -s TYPE "\$p" 2>/dev/null) \$(blkid -p -o value -s LABEL "\$p" 2>/dev/null)"
+    cryptsetup isLuks "\$p" 2>/dev/null && echo "S4-AFTER-LUKS yes"
+done
+[ -e /var/lib/alp/pool.toml ] && echo "S4-RECORD kept" || echo "S4-RECORD gone"
+echo "S4-C-END"
+sleep 600
+GUEST
+status=0
+args="-drive if=none,id=m1,format=raw,file=$work/enc-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
+args+=" -drive if=none,id=m2,format=raw,file=$work/enc-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
+ALP_OVERLAY="$work/stick-enc.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/c.log" \
+    "$here/run-vm.sh" "$image" 1200 >"$work/c.out" 2>&1 || status=$?
+out=$(tr -d '\r' <"$work/c.log" 2>/dev/null | grep -E '^S4-' || true)
+echo "$out"
+if grep -qF -- "$pw" "$work/c.log" "$work/c.out" 2>/dev/null; then echo "FAIL: the password showed in the output" >&2; fail=1; fi
+grep -q '^S4-C-END' <<<"$out" || { tail -n 40 "$work/c.out"; echo "FAIL: T-SCREEN-04 (part C did not finish)" >&2; exit 1; }
+expect "C: Start over without the disks' warning is refused" '^S4-NOFLAG 409 "key":"reset.pool"' "$out"
+expect "C: Start over with the warning is accepted" '^S4-RESET 202$' "$out"
+expect "C: the reset erased both disks and restarts" '^S4-RESET-JOB .*"step": *"restarting"' "$out"
+expect "C: the job names what happened to the disks" '^S4-RESET-JOB .*were erased and are now empty exFAT disks' "$out"
+if [[ $(grep -c '^S4-AFTER-PARTS 1$' <<<"$out") == 2 ]]; then
+    echo "ok:   C: each disk has one partition"
+else
+    echo "FAIL: C: each disk has one partition" >&2; fail=1
+fi
+if [[ $(grep -c '^S4-AFTER-FS exfat Photos$' <<<"$out") == 2 ]]; then
+    echo "ok:   C: each disk is an empty exFAT disk named Photos"
+else
+    echo "FAIL: C: each disk is an empty exFAT disk named Photos" >&2; fail=1
+fi
+refuse "C: no LUKS header is left" '^S4-AFTER-LUKS yes' "$out"
+expect "C: the pool record is gone" '^S4-RECORD gone' "$out"
+if (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/c.log"; then
+    echo "ok:   C: the computer restarted by itself after Start over"
+else
+    tail -n 40 "$work/c.out"; echo "FAIL: C: no restart after Start over (runner status $status)" >&2; fail=1
+fi
 
 # Part B: not encrypted (files kept unlocked, a console password).
 truncate -s 24G "$work/plain-1.raw" "$work/plain-2.raw"

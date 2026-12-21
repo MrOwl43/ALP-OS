@@ -308,7 +308,7 @@ const SPECIAL_TYPES: [&str; 3] = [
 ];
 
 /// One partition on a disk of this computer, as seen by Live.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Part {
     /// On an external (USB) disk that is not the ALP-OS stick.
     pub external: bool,
@@ -3014,6 +3014,37 @@ pub fn status() -> Status {
     } else {
         format!("The archive could not be opened: {why}.")
     })
+}
+
+/// The partitions the archive is on (lower case): the pool's members (a
+/// photos disk erased by ALP-OS, or a two-disk copy), else Live's folder
+/// archive. The pool first, as in [`status`] and [`close`]. Empty without
+/// an archive.
+pub fn archive_partuuids() -> Vec<String> {
+    crate::pool::record()
+        .map(|r| r.members)
+        .or_else(|| record().map(|r| vec![r.partuuid]))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|u| u.to_ascii_lowercase())
+        .collect()
+}
+
+/// The kernel names of the disks in `parts` that hold one of `archive`'s
+/// partitions (pure; each disk once, in the order of `parts`). Owner
+/// report 0.2.93: only Live's folder archive was known, so a pool member
+/// showed in Files as "encrypted with another system".
+pub fn disks_holding(parts: &[Part], archive: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in parts {
+        if !p.partuuid.is_empty()
+            && archive.iter().any(|a| a.eq_ignore_ascii_case(&p.partuuid))
+            && !out.contains(&p.disk)
+        {
+            out.push(p.disk.clone());
+        }
+    }
+    out
 }
 
 /// The disk id ([`disk_key`]) of the disk that holds this stick's archive
