@@ -1342,7 +1342,6 @@
  "install.way.portable": "ALP-Portable",
  "install.way.portable.d": "A well-organised folder you can easily use on other devices.",
  "install.way.portable.q": "For moving files quickly. You get one neat folder, but no gallery, no lock and no earlier versions.",
- "install.way.soon": "Coming in the next test version.",
  "install.two.title": "Add a second hard disk?",
  "install.two.sub": "Your ALP-Archive can use two hard disks. Your first disk is {name}.",
  "install.two.mirror": "Keep a second copy (safer)",
@@ -1548,5 +1547,12 @@
  "summary.format.confirm2": "Slide to confirm that you want both disks formatted. Nothing is erased before that.",
  "recovery.legacy.15": "My paper has 15 words (made before version 0.3)",
  "recovery.legacy.12": "My paper has 12 words",
- "delete.button": "Delete"
+ "delete.button": "Delete",
+ "install.reason.live_internal": "Not used when you run from the USB stick. To keep your ALP-Archive inside this computer, go back and choose that way.",
+ "install.reason.c_external": "Plugged in from outside. For a hard disk you plug in, go back and choose ALP-OS Live.",
+ "install.reason.restore_encrypted": "Encrypted. Restoring it from the USB stick comes in a later test version.",
+ "install.reopen.changed": "The disks changed. Choose the disk with your ALP-Archive again.",
+ "summary.restored": "Restored, nothing deleted",
+ "summary.deleted": "Deleted and prepared",
+ "summary.prepared": "Prepared (disk was empty)"
 }

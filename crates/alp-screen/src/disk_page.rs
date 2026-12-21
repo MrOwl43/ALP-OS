@@ -117,6 +117,12 @@ impl DiskPage {
                 "Restore an ALP-Archive",
                 "Choose the hard disk with your old ALP-Archive.",
             ),
+            // Demo 0.28: ALP-OS Live stays on the stick.
+            Page::LiveArchive => (
+                "Step 2: ALP-Archive",
+                "Where will your ALP-Archive be created?",
+                "Choose ALP-Archive disk. ALP-OS Live stays on the USB stick.",
+            ),
             _ => (
                 "Step 2: ALP-Archive",
                 "Where will your ALP-Archive be created?",

@@ -386,6 +386,115 @@ pub fn picked(page: Page, disk: &str, action: &Value) -> Option<Picked> {
     })
 }
 
+/// The ways of the stick's setup whose archive disk is picked on cards
+/// (0.3 "How do you want to set up ALP-OS and Archive?"). ALP-OS Live
+/// Portable keeps the Where page's folder list (it never deletes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StickWay {
+    /// ALP-OS Live Archive: the archive on a disk plugged in from outside.
+    Live,
+    /// "Keep ALP-Archive inside this computer" (scenario C): the archive on
+    /// the computer's own disk, which then starts only with the stick.
+    Internal,
+    /// Restore an old ALP-Archive.
+    Restore,
+}
+
+impl StickWay {
+    pub fn page(self) -> Page {
+        match self {
+            StickWay::Restore => Page::Restore,
+            StickWay::Live | StickWay::Internal => Page::LiveArchive,
+        }
+    }
+}
+
+/// Greyed on ALP-OS Live Archive: a disk inside the computer (demo 0.28:
+/// "Not used when you run from the USB stick"; the owner allows deleting
+/// it only in scenario C).
+pub const LIVE_INTERNAL: &str = "live_internal";
+/// Greyed on "Keep ALP-Archive inside this computer": a disk plugged in
+/// from outside (that is ALP-OS Live Archive).
+pub const C_EXTERNAL: &str = "c_external";
+/// Greyed everywhere on the stick: an encrypted old archive. Restoring it
+/// from the stick would keep its key in the stick's unencrypted index or
+/// hand out new words (ADR 0041 is not built yet).
+pub const RESTORE_ENCRYPTED: &str = "restore_encrypted";
+
+/// The cards of a stick way: alpd's `live_archive` (or `restore`) rules,
+/// narrowed to that way's disks, with [`cards_for`]'s installer checks.
+pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
+    let page = way.page();
+    let key = page.key();
+    let mut list = disks.to_vec();
+    for d in list.iter_mut() {
+        if d.offers.is_null() || d.hidden(key) || d.locked_why(key).is_some() {
+            continue;
+        }
+        let why = if d.reopenable {
+            d.old_encrypted.then_some(RESTORE_ENCRYPTED)
+        } else {
+            match way {
+                StickWay::Live if !d.usb => Some(LIVE_INTERNAL),
+                StickWay::Internal if d.usb => Some(C_EXTERNAL),
+                _ => None,
+            }
+        };
+        if let Some(why) = why {
+            d.offers[key] = serde_json::json!({"show": "locked", "why": why});
+        }
+    }
+    cards_for(&list, page, None)
+}
+
+/// A card's answer in the stick's setup, before the password is sent: the
+/// disk is erased and prepared (or opened again) only after "Ready to set
+/// up". Any delete was confirmed in the delete wizard on the card, so that
+/// page asks nothing more (owner 2026-12-15: nothing after Ready).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StickPick {
+    /// The disk as the card showed it: the fresh plan must name the same
+    /// disk with the same contents ([`crate::model::install::plan_starts_unasked`]).
+    pub disk: crate::model::place::Erasable,
+    /// The card's title, for "Ready to set up".
+    pub title: String,
+    /// An old archive opened again (never erased).
+    pub reopen: bool,
+    /// Windows or macOS on it, deleting confirmed in the wizard
+    /// (alp-installer's `--delete-os`).
+    pub delete_os: bool,
+    /// A disk inside the computer (scenario C).
+    pub internal: bool,
+}
+
+/// The answer of `action` on `disk` in `way`, only when that very button
+/// is on that disk's card now (so a stale or forged action picks nothing).
+pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> Option<StickPick> {
+    let cards = stick_cards(disks, way);
+    let card = cards
+        .old_archives
+        .iter()
+        .chain(&cards.disks)
+        .find(|c| c.disk == disk)?;
+    if !card.buttons.iter().any(|b| b.action == *action) {
+        return None;
+    }
+    let p = picked(way.page(), disk, action)?;
+    let d = disks.iter().find(|d| d.name == disk)?;
+    Some(StickPick {
+        disk: crate::model::place::Erasable {
+            disk: d.name.clone(),
+            contents: d.contents.clone(),
+            model: d.model.clone(),
+            size_bytes: d.size_bytes,
+        },
+        title: card.title.clone(),
+        reopen: p.reopen.is_some(),
+        delete_os: p.delete_os.is_some(),
+        internal: !d.usb,
+    })
+}
+
 /// A sample (alp-installer's home fixture: Windows SSD inside, empty and
 /// full hard disks, the start stick, an old archive), for the tests and
 /// the preview page.
@@ -601,5 +710,94 @@ mod tests {
         assert!(picked(Page::FullArchive, "sdd", &json!({"do": "destroy"})).is_none());
         assert!(picked(Page::Portable, "sdb", &json!({"do": "folder"})).is_none());
         assert!(picked(Page::FullSystem, "sdd", &json!({"do": "restore"})).is_none());
+    }
+
+    /// The home sample seen from the stick: the two hard disks plugged in
+    /// (USB) and offered for an archive; the old archive unencrypted or not.
+    fn stick_home(old_encrypted: bool) -> Vec<Disk> {
+        let mut d = home();
+        for x in d.iter_mut().filter(|x| x.name == "sda" || x.name == "sdb") {
+            x.usb = true;
+        }
+        d[1].offers["live_archive"] = json!({"show": "pick", "group": "disks",
+            "actions": [{"do": "use"}]});
+        d[2].offers["live_archive"] = json!({"show": "pick", "group": "disks",
+            "actions": [{"do": "delete", "loss": "files",
+                "confirm": ["popup", "stop", "last_chance"]}]});
+        d[2].can_be_data = true;
+        d[4].offers["live_archive"] = json!({"show": "pick", "group": "old_archives",
+            "actions": [{"do": "restore"}]});
+        d[4].old_encrypted = old_encrypted;
+        d
+    }
+
+    fn locked_why(c: &Cards, disk: &str) -> Option<String> {
+        c.locked.iter().find(|c| c.disk == disk)?.locked.clone()
+    }
+
+    #[test]
+    fn live_archive_greys_the_disk_inside() {
+        let c = stick_cards(&stick_home(false), StickWay::Live);
+        assert_eq!(locked_why(&c, "nvme0n1").as_deref(), Some(LIVE_INTERNAL));
+        let usable: Vec<_> = c.disks.iter().map(|c| c.disk.as_str()).collect();
+        assert_eq!(usable, ["sda", "sdb"]);
+        assert_eq!(c.disks[0].chips, [Chip::Recommended, Chip::Empty]);
+        assert_eq!(labels(&c.disks[1]), ["Delete files and use"]);
+        assert_eq!(c.old_archives[0].disk, "sdd");
+    }
+
+    #[test]
+    fn inside_this_computer_offers_only_the_disk_inside() {
+        let d = stick_home(false);
+        let c = stick_cards(&d, StickWay::Internal);
+        assert_eq!(locked_why(&c, "sda").as_deref(), Some(C_EXTERNAL));
+        assert_eq!(locked_why(&c, "sdb").as_deref(), Some(C_EXTERNAL));
+        let w = c.disks.iter().find(|c| c.disk == "nvme0n1").unwrap();
+        assert_eq!(labels(w), ["Delete Windows and use"]);
+        // The wizard starts with "starts only with the USB stick".
+        assert_eq!(w.buttons[0].action["confirm"][0], "live_stick_only");
+        let p = stick_pick(&d, StickWay::Internal, "nvme0n1", &w.buttons[0].action).unwrap();
+        assert!(p.delete_os && p.internal && !p.reopen);
+        assert_eq!(p.disk.disk, "nvme0n1");
+    }
+
+    #[test]
+    fn a_stick_pick_needs_the_button_on_the_card() {
+        let d = stick_home(false);
+        let use_it = json!({"do": "use"});
+        let p = stick_pick(&d, StickWay::Live, "sda", &use_it).unwrap();
+        assert!(!p.delete_os && !p.reopen && !p.internal);
+        assert_eq!(p.title, "Toshiba Canvio");
+        // Not on Live: the disk inside, even with the right words.
+        let win = json!({"do": "delete", "loss": "windows",
+            "confirm": ["live_stick_only", "popup", "stop", "last_chance"]});
+        assert!(stick_pick(&d, StickWay::Live, "nvme0n1", &win).is_none());
+        // A delete the card does not offer (sda is empty).
+        let del = json!({"do": "delete", "loss": "files",
+            "confirm": ["popup", "stop", "last_chance"]});
+        assert!(stick_pick(&d, StickWay::Live, "sda", &del).is_none());
+        // Unknown disk.
+        assert!(stick_pick(&d, StickWay::Live, "sdz", &use_it).is_none());
+    }
+
+    #[test]
+    fn the_stick_restores_only_an_unencrypted_old_archive() {
+        let restore = json!({"do": "restore"});
+        let plain = stick_home(false);
+        let c = stick_cards(&plain, StickWay::Restore);
+        assert_eq!(labels(&c.old_archives[0]), ["Restore ALP-Archive"]);
+        let p = stick_pick(&plain, StickWay::Restore, "sdd", &restore).unwrap();
+        assert!(p.reopen && !p.delete_os);
+        let enc = stick_home(true);
+        for way in [StickWay::Restore, StickWay::Live, StickWay::Internal] {
+            let c = stick_cards(&enc, way);
+            assert!(c.old_archives.is_empty(), "{way:?}");
+            assert_eq!(locked_why(&c, "sdd").as_deref(), Some(RESTORE_ENCRYPTED));
+            assert!(stick_pick(&enc, way, "sdd", &restore).is_none());
+        }
+        // An alpd that does not say counts as encrypted.
+        let old = install::disks(&json!({"disks": [{"name": "sdd", "usable": false,
+            "reopenable": true}]}));
+        assert!(old[0].old_encrypted);
     }
 }

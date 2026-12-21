@@ -249,6 +249,9 @@ pub struct SetupUi {
     pub show_install_photos: RefCell<Option<NameHook>>,
     /// Setup v3: back to "Which disk?" (keeping it), from the password page.
     pub back_to_system: RefCell<Option<Rc<dyn Fn()>>>,
+    /// 0.3 stick cards: back to the way's disk cards, from the password
+    /// page (main.rs).
+    pub back_to_cards: RefCell<Option<Rc<dyn Fn()>>>,
     /// Shows the Where page in its before-password form (main.rs).
     pub show_where_pre: RefCell<Option<FlagHook>>,
     /// Installed system whose seed leaves the photos disks to be chosen
@@ -379,6 +382,9 @@ pub struct SetupUi {
     /// this screen (owner 2026-11-29: no disk is chosen there; alpd says
     /// the place is settled once the password is set).
     kept_stick: Cell<bool>,
+    /// The archive's disk is picked on the 0.3 stick cards (Live Archive,
+    /// inside this computer, Restore), not on the Where page.
+    stick_cards: Cell<bool>,
     /// The ALP password just set with encryption, for the Where page's
     /// new archive (shared with it); forgotten when setup moves on.
     pub setup_pw: Rc<std::cell::RefCell<Option<Zeroizing<String>>>>,
@@ -1600,6 +1606,7 @@ impl SetupUi {
             install_back: Cell::new(false),
             show_install_photos: RefCell::new(None),
             back_to_system: RefCell::new(None),
+            back_to_cards: RefCell::new(None),
             show_where_pre: RefCell::new(None),
             choose: Cell::new(false),
             show_disks: RefCell::new(None),
@@ -1690,6 +1697,7 @@ impl SetupUi {
             open_install: std::cell::RefCell::new(None),
             show_where: std::cell::RefCell::new(None),
             kept_stick: Cell::new(false),
+            stick_cards: Cell::new(false),
             setup_pw: Rc::new(std::cell::RefCell::new(None)),
             standalone: Cell::new(false),
             on_standalone_done: std::cell::RefCell::new(None),
@@ -2277,6 +2285,7 @@ impl SetupUi {
         }
         *self.system.borrow_mut() = Some(system);
         self.kept_stick.set(true);
+        self.stick_cards.set(false);
         self.pw_note.set("");
         // 0.2.89 order: the photos' place next, then the password.
         self.next_question();
@@ -2504,10 +2513,34 @@ impl SetupUi {
         self.system.borrow_mut().take();
         self.kept_stick.set(true);
         self.forget_answers();
+        self.stick_cards.set(false);
         self.pw_note.set("");
         // 0.2.89 order: where the archive goes on the stick, then the
         // password.
         self.next_question();
+    }
+
+    /// 0.3, running from the stick: a disk card of Live Archive, "Keep
+    /// ALP-Archive inside this computer" or Restore was picked (nothing is
+    /// erased or opened yet). The password comes next; a restore keeps the
+    /// archive as it is, so "encrypt or keep open" is not asked (only an
+    /// unencrypted old archive is offered on the stick, disk_cards).
+    pub fn stick_picked(&self, p: alp_screen::disk_cards::StickPick) {
+        self.system.borrow_mut().take();
+        self.kept_stick.set(true);
+        self.forget_answers();
+        self.stick_cards.set(true);
+        self.pw_note.set("");
+        if p.reopen {
+            self.encrypt.set(Some(false));
+        }
+        *self.chosen.borrow_mut() = Some(Pick::Card(p));
+        self.next_question();
+    }
+
+    /// Is the archive's disk picked on the 0.3 stick cards?
+    pub fn stick_cards(&self) -> bool {
+        self.stick_cards.get()
     }
 
     /// Was the stick kept on this screen (see [`setup::step_with`])?
@@ -2610,6 +2643,13 @@ impl SetupUi {
                             f(sys);
                         }
                     }
+                    // 0.3 stick cards: the way's cards again.
+                    None if self.stick_cards.get() => {
+                        let hook = self.back_to_cards.borrow().clone();
+                        if let Some(f) = hook {
+                            f();
+                        }
+                    }
                     None if self.place.get() => {
                         let hook = self.show_where_pre.borrow().clone();
                         if let Some(f) = hook {
@@ -2669,6 +2709,9 @@ impl SetupUi {
         let chosen = self.chosen.borrow().clone();
         match chosen.as_ref() {
             Some(Pick::Erase(..)) => true,
+            // A stick card: the disk is erased and prepared; a restore is
+            // not (it keeps its own protection).
+            Some(Pick::Card(c)) => !c.reopen,
             Some(Pick::Disks(d)) => {
                 d.choice.get("reopen").is_none()
                     && (!d.erase.is_empty() || self.system.borrow().is_some())
@@ -2737,6 +2780,24 @@ impl SetupUi {
             )),
             Some(Pick::Disks(_)) => {
                 Some((text(t, "summary.same", "The same disk as ALP-OS"), None))
+            }
+            // A stick card: any delete was confirmed in the wizard; here
+            // it is only named (owner 2026-12-15: nothing after Ready).
+            Some(Pick::Card(c)) if c.reopen => Some((
+                c.title.clone(),
+                Some((
+                    text(t, "summary.restored", "Restored, nothing deleted"),
+                    "success",
+                )),
+            )),
+            Some(Pick::Card(c)) => {
+                erases = true;
+                let tag = if c.disk.holds_files() || c.delete_os {
+                    text(t, "summary.deleted", "Deleted and prepared")
+                } else {
+                    text(t, "summary.prepared", "Prepared (disk was empty)")
+                };
+                Some((c.title.clone(), Some((tag, "warning"))))
             }
             None => None,
         };
@@ -3237,7 +3298,9 @@ impl SetupUi {
             Step::Password => match setup::password_page(self.answers()) {
                 PwPage::Password => PAGES[0],
                 PwPage::Where => {
-                    let installing = self.system.borrow().is_some() || self.choose.get();
+                    let installing = self.system.borrow().is_some()
+                        || self.choose.get()
+                        || self.stick_cards.get();
                     let on_where = visible.as_deref() == Some(crate::where_page::PAGE)
                         || (installing
                             && visible

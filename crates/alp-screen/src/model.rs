@@ -210,6 +210,10 @@ pub mod install {
         /// Not usable, but an ALP-OS archive the recovery words can open
         /// again (plan 0.2.8-reopen-archive): never erased.
         pub reopenable: bool,
+        /// That old archive is encrypted (`old_encrypted`): it opens only
+        /// with its keys. False for an unencrypted one; an old archive from
+        /// an alpd that does not say counts as encrypted (fail closed).
+        pub old_encrypted: bool,
         /// `ssd`, `hdd`, `usb` (any disk on USB) or `card`, empty when
         /// unknown.
         /// The archive is best kept on a hard disk (owner, 2026-11-25).
@@ -337,6 +341,9 @@ pub mod install {
                             reason: (!usable)
                                 .then(|| (s(&d["reason"]["key"]), s(&d["reason"]["text"]))),
                             reopenable: !usable && d["reopenable"].as_bool().unwrap_or(false),
+                            old_encrypted: !usable
+                                && d["reopenable"].as_bool().unwrap_or(false)
+                                && d["old_encrypted"].as_bool().unwrap_or(true),
                             kind: kind(d),
                             small: d["size_bytes"]
                                 .as_u64()
@@ -413,6 +420,18 @@ pub mod install {
                 .unwrap_or_default(),
             data_profile: s(&w["pool"]["data_profile"]),
         }
+    }
+
+    /// The restore picked on a stick's card starts without asking again
+    /// only when the fresh plan erases nothing and opens exactly that old
+    /// archive disk again; anything else is refused (nothing is shown for
+    /// confirming: a restore never erases).
+    pub fn reopen_starts_unasked(p: &Plan, disk: &str) -> bool {
+        p.erases.is_empty()
+            && p.erase_ids.is_empty()
+            && p.reopen.len() == 1
+            && p.reopen[0] == disk
+            && !p.confirm_token.is_empty()
     }
 
     /// The erase the person confirmed starts without asking again (the
@@ -2699,6 +2718,21 @@ mod tests {
              "model": "NVMe", "size_bytes": 1_000_000_000_000u64, "contents": []},
             {"name": "sde", "usable": false, "transport": "usb"}]}));
         rows(&places, &disks)
+    }
+
+    #[test]
+    fn a_stick_restore_starts_only_when_it_erases_nothing() {
+        use super::install::{plan, reopen_starts_unasked};
+        let ok = plan(&json!({"erases": [], "reopen": ["sdd"], "confirm_token": "ab"}));
+        assert!(reopen_starts_unasked(&ok, "sdd"));
+        assert!(!reopen_starts_unasked(&ok, "sde"));
+        let no_token = plan(&json!({"erases": [], "reopen": ["sdd"]}));
+        assert!(!reopen_starts_unasked(&no_token, "sdd"));
+        let erases = plan(&json!({"erases": [{"disk": "sdd", "model": "X",
+            "size": "2 TB", "contents": []}], "reopen": ["sdd"], "confirm_token": "ab"}));
+        assert!(!reopen_starts_unasked(&erases, "sdd"));
+        let two = plan(&json!({"erases": [], "reopen": ["sdd", "sde"], "confirm_token": "ab"}));
+        assert!(!reopen_starts_unasked(&two, "sdd"));
     }
 
     #[test]

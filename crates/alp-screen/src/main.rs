@@ -744,7 +744,13 @@ fn build(app: &adw::Application) {
             // Confirmed on the "Ready to set up" page: planned again and
             // erased at once (the install confirm page only when a disk
             // changed meanwhile). Two disks: the second copy (a mirror).
-            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e),
+            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false),
+            // 0.3 stick cards: the delete (if any) was confirmed in the
+            // wizard; the plan is checked again before anything starts.
+            Some(where_page::Pick::Card(c)) if c.reopen => i.reopen_picked(&c.disk.disk),
+            Some(where_page::Pick::Card(c)) => {
+                i.erase_picked(std::slice::from_ref(&c.disk), c.delete_os)
+            }
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.
             Some(where_page::Pick::Disks(d)) => i.start_first(&d),
@@ -754,6 +760,12 @@ fn build(app: &adw::Application) {
         // install pages (`true`: before the password is sent).
         let i = inst.clone();
         *ui.setup.show_disks.borrow_mut() = Some(Rc::new(move |pre| i.open_first(pre)));
+        // 0.3 stick cards: the pick goes to the password step; Back from
+        // there opens the cards again.
+        let s = ui.setup.clone();
+        *ui.inst.on_stick_pick.borrow_mut() = Some(Box::new(move |p| s.stick_picked(p)));
+        let i = inst.clone();
+        *ui.setup.back_to_cards.borrow_mut() = Some(Rc::new(move || i.back_to_stick_cards()));
         let s = ui.setup.clone();
         *ui.inst.on_first_pick.borrow_mut() =
             Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
@@ -763,10 +775,15 @@ fn build(app: &adw::Application) {
         // again with the reason (the password is saved already).
         let s = ui.setup.clone();
         *ui.inst.on_erase_started.borrow_mut() = Some(Box::new(move || s.erase_started()));
-        let (w, s) = (where_.clone(), ui.setup.clone());
+        let (w, s, i) = (where_.clone(), ui.setup.clone(), Rc::downgrade(&inst));
         *ui.inst.on_erase_failed.borrow_mut() = Some(Box::new(move |why| {
             s.pick_applied(false);
-            w.show_failure(&why);
+            // A stick card: its cards again with the reason, never the
+            // old list (which could make a folder instead).
+            match i.upgrade() {
+                Some(i) if s.stick_cards() => i.show_stick_failure(&why),
+                _ => w.show_failure(&why),
+            }
         }));
         let (i, u) = (inst.clone(), ui.clone());
         *where_.open_pool.borrow_mut() = Some(Box::new(move |from_settings| {

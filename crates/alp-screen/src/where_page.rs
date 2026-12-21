@@ -83,6 +83,11 @@ pub enum Pick {
     /// and confirmed on the install pages; prepared right after the
     /// password is sent.
     Disks(crate::install::DisksPick),
+    /// The stick's setup (0.3): a disk card of ALP-OS Live Archive, "Keep
+    /// ALP-Archive inside this computer" or Restore, picked on the install
+    /// pages (any delete confirmed there in the wizard); erased and
+    /// prepared, or opened again, right after the password is sent.
+    Card(alp_screen::disk_cards::StickPick),
 }
 
 /// What the page says to setup.rs in its first-start, before-password

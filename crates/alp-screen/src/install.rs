@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use alp_screen::api::{ApiError, Client};
-use alp_screen::disk_cards::{self, Page};
+use alp_screen::disk_cards::{self, Page, StickPick, StickWay};
 use alp_screen::i18n::Texts;
 use alp_screen::model::install::{self, Disk, Job, Plan};
 use alp_screen::model::place::Erasable;
@@ -175,6 +175,9 @@ pub struct DisksPick {
 /// Told why an erase could not start ([`InstallUi::on_erase_failed`]).
 pub type WhyHook = Box<dyn Fn(String)>;
 
+/// Gets a stick card's answer ([`InstallUi::on_stick_pick`]).
+pub type StickPickHook = Box<dyn Fn(StickPick)>;
+
 /// Gets the first start's answer ([`InstallUi::on_first_pick`]).
 pub type FirstPickHook = Box<dyn Fn(Option<DisksPick>)>;
 
@@ -187,6 +190,17 @@ pub struct InstallUi {
     pub on_keep: RefCell<Option<Box<dyn Fn()>>>,
     /// Back from the pool's disk list to the Where page (main.rs).
     pub back_pool: RefCell<Option<Box<dyn Fn()>>>,
+    /// A card of the stick's setup (Live Archive, inside this computer,
+    /// Restore) was picked before the password is sent; wired in main.rs
+    /// to setup.rs, which asks the password, then "Ready to set up".
+    pub on_stick_pick: RefCell<Option<StickPickHook>>,
+    /// The stick's cards are open again after the password was saved (a
+    /// pick could not be applied): a card's button applies at once.
+    stick_after_pw: std::cell::Cell<bool>,
+    /// The restore picked on a stick card, planned again right after the
+    /// password is sent and started when the plan erases nothing
+    /// ([`InstallUi::reopen_picked`]).
+    pending_reopen: RefCell<Option<String>>,
     /// The first start's answer before the password is sent (`None`:
     /// Back to the password page). Wired in main.rs to setup.rs.
     pub on_first_pick: RefCell<Option<FirstPickHook>>,
@@ -874,6 +888,9 @@ impl InstallUi {
             on_keep: RefCell::new(None),
             back_pool: RefCell::new(None),
             pending_erase: RefCell::new(None),
+            on_stick_pick: RefCell::new(None),
+            stick_after_pw: std::cell::Cell::new(false),
+            pending_reopen: RefCell::new(None),
             auto_start: std::cell::Cell::new(false),
             on_erase_failed: RefCell::new(None),
             on_erase_started: RefCell::new(None),
@@ -1008,6 +1025,12 @@ impl InstallUi {
                 match u.view.get() {
                     // Keeping the stick in the setup: nothing to plan or
                     // erase; the photos' disk is chosen after the password.
+                    // 0.3: Live Archive, inside this computer and Restore
+                    // pick their disk on cards here.
+                    View::Place if u.stick_way().is_some() => {
+                        u.show_view(View::Photos);
+                        return;
+                    }
                     View::Place if u.keep_running.get() && u.mode.get() == Mode::Setup => {
                         if let Some(f) = u.on_keep.borrow().as_ref() {
                             f();
@@ -1061,6 +1084,24 @@ impl InstallUi {
     /// A card's button (after the delete wizard for a red one): the answer
     /// to this question, then on at once (the demo has no Next here).
     fn card_picked(self: &Rc<Self>, disk: &str, action: &Value) {
+        if let Some(way) = self.stick_way() {
+            let pick = disk_cards::stick_pick(&self.disks.borrow(), way, disk, action);
+            let Some(p) = pick else {
+                return;
+            };
+            if self.stick_after_pw.get() {
+                // The password is saved: applied at once (its plan is
+                // checked again, as after "Ready to set up").
+                if p.reopen {
+                    self.reopen_picked(&p.disk.disk);
+                } else {
+                    self.erase_picked(std::slice::from_ref(&p.disk), p.delete_os);
+                }
+            } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
+                f(p);
+            }
+            return;
+        }
         let Some(page) = self.card_page() else {
             return;
         };
@@ -1101,6 +1142,8 @@ impl InstallUi {
     fn card_page(&self) -> Option<Page> {
         match self.view.get() {
             View::System => Some(Page::FullSystem),
+            // The stick's setup (0.3): its way's cards.
+            View::Photos if self.stick_way().is_some() => self.stick_way().map(StickWay::page),
             // Restoring from the stick lists only old archives.
             View::Photos if self.keep_running.get() && self.way.get() == Way::Restore => {
                 Some(Page::Restore)
@@ -1123,7 +1166,10 @@ impl InstallUi {
             let (_, title, lead) = crate::disk_page::DiskPage::heading(page);
             self.title.set_label(title);
             self.cards_group.set_description(Some(lead));
-            let c = disk_cards::cards_for(&self.disks.borrow(), page, system.as_deref());
+            let c = match self.stick_way() {
+                Some(way) => disk_cards::stick_cards(&self.disks.borrow(), way),
+                None => disk_cards::cards_for(&self.disks.borrow(), page, system.as_deref()),
+            };
             self.cards.show_cards(c, page);
         }
         self.second_group.set_visible(v == View::Second);
@@ -1273,10 +1319,6 @@ impl InstallUi {
             let Some(way) = c["way"].as_str().and_then(Way::from_best) else {
                 continue;
             };
-            // Greyed on the first page in the stick's setup (see `start`).
-            if way == Way::Internal && self.mode.get() == Mode::Setup {
-                continue;
-            }
             let i = shown;
             shown += 1;
             let title = match way {
@@ -1471,17 +1513,80 @@ impl InstallUi {
     /// confirm token) and starts at once when the plan erases exactly those
     /// disks with the contents confirmed. Anything else (a disk changed
     /// meanwhile) shows the install confirm page instead, with the slide.
-    pub fn erase_picked(self: &Rc<Self>, disks: &[Erasable]) {
+    /// `delete_os`: the one disk's Windows or macOS was confirmed deleted
+    /// in the delete wizard of a stick card (alp-installer's `--delete-os`).
+    pub fn erase_picked(self: &Rc<Self>, disks: &[Erasable], delete_os: bool) {
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
+        let delete_os = match disks {
+            [one] if delete_os => Some(one.disk.clone()),
+            _ => None,
+        };
         *self.choice.borrow_mut() = Choice {
             data: disks.iter().map(|e| e.disk.clone()).collect(),
+            delete_os,
             ..Choice::default()
         };
         *self.pending_erase.borrow_mut() = Some(disks.to_vec());
         let body = self.choice.borrow().json();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+    }
+
+    /// The restore picked on a stick card, after the password was sent:
+    /// planned again, then started when the plan erases nothing and opens
+    /// that disk ([`install::reopen_starts_unasked`]); else refused.
+    pub fn reopen_picked(self: &Rc<Self>, disk: &str) {
+        self.mode.set(Mode::Pool);
+        self.pre.set(false);
+        self.keep_running.set(true);
+        *self.choice.borrow_mut() = Choice {
+            reopen: vec![disk.to_string()],
+            ..Choice::default()
+        };
+        *self.pending_reopen.borrow_mut() = Some(disk.to_string());
+        let body = self.choice.borrow().json();
+        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+    }
+
+    /// The stick's way whose archive disk is picked on cards (0.3), when
+    /// this is the stick's setup and alpd sent the disk rules.
+    fn stick_way(&self) -> Option<StickWay> {
+        if self.mode.get() != Mode::Setup || !self.keep_running.get() || !self.cards_on.get() {
+            return None;
+        }
+        match self.way.get() {
+            Way::Live => Some(StickWay::Live),
+            Way::Internal => Some(StickWay::Internal),
+            Way::Restore => Some(StickWay::Restore),
+            Way::Full | Way::Portable => None,
+        }
+    }
+
+    /// The stick's cards again, after the password was saved and the
+    /// picked disk could not be prepared (`why`): another card applies at
+    /// once.
+    pub fn show_stick_failure(self: &Rc<Self>, why: &str) {
+        self.mode.set(Mode::Setup);
+        self.pre.set(false);
+        self.sync_steps();
+        self.keep_running.set(true);
+        self.stick_after_pw.set(true);
+        self.show_view(View::Photos);
+        self.load();
+        self.choose_note.set_label(why);
+    }
+
+    /// The stick's cards again from the password page (Back), keeping the
+    /// way chosen.
+    pub fn back_to_stick_cards(self: &Rc<Self>) {
+        self.mode.set(Mode::Setup);
+        self.pre.set(false);
+        self.sync_steps();
+        self.keep_running.set(true);
+        self.stick_after_pw.set(false);
+        self.show_view(View::Photos);
+        self.load();
     }
 
     /// The pending erase's plan came: start, or show it for confirming.
@@ -1612,21 +1717,10 @@ impl InstallUi {
         // Pool: the stick is kept; elsewhere nothing is picked yet.
         self.place_install.set_active(false);
         self.place_keep.set_active(false);
-        // The stick's setup cannot restore an archive or keep it on the
-        // disk inside yet (the Where page has no cards for them): greyed
-        // there, not a click that does something else. Settings can.
-        let soon = text(t, "install.way.soon", "Coming in the next test version.");
-        for (w, c) in &self.place_ways {
+        for (_, c) in &self.place_ways {
             c.set_active(false);
-            let ready = *w == Way::Portable || self.mode.get() != Mode::Setup;
-            if let Some(r) = c
-                .ancestor(adw::ActionRow::static_type())
-                .and_downcast::<adw::ActionRow>()
-            {
-                r.set_sensitive(ready);
-                r.set_tooltip_text((!ready).then_some(soon.as_str()));
-            }
         }
+        self.stick_after_pw.set(false);
         self.way.set(Way::Full);
         self.keep_running.set(pool);
         self.show_view(view);
@@ -1734,7 +1828,9 @@ impl InstallUi {
         };
         // Step 1 with cards: a card's button is the answer (no Next, as in
         // the demo).
-        let cards_system = self.cards_on.get() && self.view.get() == View::System;
+        let cards_system = self.cards_on.get()
+            && (self.view.get() == View::System
+                || (self.view.get() == View::Photos && self.stick_way().is_some()));
         self.next
             .set_visible(!cards_system && self.view.get() != View::Best);
         self.next.set_sensitive(ok);
@@ -1767,6 +1863,25 @@ impl InstallUi {
                 self.show_disks(&[]);
                 self.choose_note.set_label(&err(e));
             }
+            InstallMsg::Plan(Ok(w)) if self.pending_reopen.borrow().is_some() => {
+                let p = install::plan(&w);
+                let disk = self.pending_reopen.borrow_mut().take().unwrap_or_default();
+                if install::reopen_starts_unasked(&p, &disk) {
+                    *self.token.borrow_mut() = p.confirm_token.clone();
+                    self.shown.borrow_mut().clear();
+                    let mut body = self.choice.borrow().json();
+                    body["confirm_erase"] = json!([]);
+                    body["confirm_token"] = json!(p.confirm_token);
+                    self.auto_start.set(true);
+                    self.call(move |c| InstallMsg::Started(c.post("live/install/start", &body)));
+                } else {
+                    self.erase_failed(text(
+                        &self.texts,
+                        "install.reopen.changed",
+                        "The disks changed. Choose the disk with your ALP-Archive again.",
+                    ));
+                }
+            }
             InstallMsg::Plan(Ok(w)) => {
                 let p = install::plan(&w);
                 let pending = self.pending_erase.borrow_mut().take();
@@ -1789,7 +1904,8 @@ impl InstallUi {
                 }
             }
             InstallMsg::Plan(Err(e)) => {
-                if self.pending_erase.borrow_mut().take().is_some() {
+                let reopen = self.pending_reopen.borrow_mut().take().is_some();
+                if self.pending_erase.borrow_mut().take().is_some() || reopen {
                     self.erase_failed(err(e));
                     return;
                 }

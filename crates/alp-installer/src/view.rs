@@ -166,6 +166,9 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
                     // An old archive disk: the screen offers "open it
                     // again" (never erase) when this is true.
                     v["reopenable"] = json!(alp_hw::inspect::blockdev::reopenable(d));
+                    // Its members are encrypted: it opens only with its
+                    // keys (the stick cannot restore it yet, ADR 0041).
+                    v["old_encrypted"] = json!(alp_hw::inspect::blockdev::reopenable_encrypted(d));
                 }
             }
             v

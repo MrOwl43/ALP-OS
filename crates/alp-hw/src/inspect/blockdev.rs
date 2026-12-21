@@ -592,6 +592,14 @@ pub fn reopenable(d: &Disk) -> bool {
         && (kind("crypto_LUKS") || kind("btrfs"))
 }
 
+/// An old archive ([`reopenable`]) whose members are encrypted (the pool's
+/// LUKS containers): it opens only with its keys. An unencrypted one
+/// (Btrfs directly on the partitions) is `false`, and so is any disk that
+/// is not an old archive.
+pub fn reopenable_encrypted(d: &Disk) -> bool {
+    reopenable(d) && d.partitions.iter().all(|p| p.fstype == "crypto_LUKS")
+}
+
 /// The most specific operating system on the disk, if any (plan (b)).
 pub fn find_system(d: &Disk) -> Option<System> {
     let windows_disk = d
@@ -1330,6 +1338,7 @@ mod tests {
         let sdb = l.iter().find(|a| a.disk.name == "sdb").unwrap();
         assert_eq!(sdb.verdict, Verdict::NotUsable(Reason::AlpArchive));
         assert!(reopenable(&sdb.disk));
+        assert!(reopenable_encrypted(&sdb.disk));
         // Without the pool's LUKS label: some other encrypted data.
         let l = run("alp", Some("sdc"));
         assert!(!reopenable(
@@ -1345,6 +1354,7 @@ mod tests {
         let sdb = l2.iter().find(|a| a.disk.name == "sdb").unwrap();
         assert_eq!(sdb.verdict, Verdict::NotUsable(Reason::AlpArchive));
         assert!(reopenable(&sdb.disk));
+        assert!(!reopenable_encrypted(&sdb.disk));
         // The system disk is never an archive to reopen.
         assert!(!reopenable(
             &l.iter().find(|a| a.disk.name == "sda").unwrap().disk
