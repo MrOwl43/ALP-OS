@@ -561,7 +561,8 @@ fn status_for(key: &str) -> u16 {
         | "reset.pool"
         | "reset.disks"
         | "reset.running"
-        | "reset.keep_unopenable" => 409,
+        | "reset.keep_unopenable"
+        | "reset.keep_unknown" => 409,
         _ => 400,
     }
 }
@@ -5666,9 +5667,11 @@ fn reset_allowed(on_stick: Option<bool>) -> Result<(), Fail> {
 /// disks as erased). Absent or anything else: the archive is kept.
 fn erase_archive_ok(req: &Request) -> bool {
     body(req).ok().is_some_and(|b| {
-        ["erase_archive", "erase_disks"]
-            .iter()
-            .any(|k| b.get(*k).and_then(Value::as_bool) == Some(true))
+        // An explicit answer in the new field wins over the older name.
+        match b.get("erase_archive").and_then(Value::as_bool) {
+            Some(v) => v,
+            None => b.get("erase_disks").and_then(Value::as_bool) == Some(true),
+        }
     })
 }
 
@@ -5687,15 +5690,23 @@ fn reset_binding(erase: bool, plan: Option<&[pool::MemberAt]>) -> String {
 /// it the key this stick held for the archive, so a kept encrypted archive
 /// then opens only with what it carries itself: its recovery words (the
 /// pool, the folder) or its password file (the folder). Refused, nothing
-/// deleted, when ALP-OS can tell it could never be opened again (`Some(false)`
-/// for the pool or the folder): a kept archive nobody can open is a deleted
-/// one that still looks kept. `None`: nothing to look at (no such archive,
-/// or its disks not here; a disk that is not here is not written either way).
-fn keep_refusal(pool: Option<bool>, folder: Option<bool>) -> Result<(), Fail> {
-    if pool == Some(false) || folder == Some(false) {
+/// deleted:
+/// - `reset.keep_unopenable` when it could never be opened again (a kept
+///   archive nobody can open is a deleted one that still looks kept);
+/// - `reset.keep_unknown` (review B1) when an encrypted archive is recorded
+///   but could not be looked at (its disks not connected or not readable).
+fn keep_refusal(pool: archive::KeepCheck, folder: archive::KeepCheck) -> Result<(), Fail> {
+    use archive::KeepCheck::{Never, Unknown};
+    if pool == Never || folder == Never {
         return Err(Fail::new(
             "reset.keep_unopenable",
             "Your archive is encrypted and has no recovery words yet, so after Start over nobody could open it again. Make your recovery words first (Settings), or choose to erase the archive too. Nothing was deleted.",
+        ));
+    }
+    if pool == Unknown || folder == Unknown {
+        return Err(Fail::new(
+            "reset.keep_unknown",
+            "ALPArchive cannot check that your encrypted archive will open again after Start over. Connect your photo disks first, or choose to erase the archive. Nothing was deleted.",
         ));
     }
     Ok(())
@@ -8191,6 +8202,8 @@ mod tests {
             r#"{"password":"x","erase_archive":false}"#,
             r#"{"password":"x","erase_archive":"yes"}"#,
             r#"{"password":"x","erase_disks":false}"#,
+            // Review N1: an explicit "no" wins over the older name.
+            r#"{"password":"x","erase_archive":false,"erase_disks":true}"#,
             "not json",
         ] {
             assert!(!erase_archive_ok(&req(b)), "{b}");
@@ -8205,23 +8218,37 @@ mod tests {
 
     #[test]
     fn a_kept_archive_must_open_again_without_this_stick() {
-        // Nothing to look at, or every kept archive opens: allowed.
+        use archive::KeepCheck::{Never, NoArchive, Opens, Unknown};
+        // Nothing recorded, or every kept archive opens: allowed.
         for (p, f) in [
-            (None, None),
-            (Some(true), None),
-            (None, Some(true)),
-            (Some(true), Some(true)),
+            (NoArchive, NoArchive),
+            (Opens, NoArchive),
+            (NoArchive, Opens),
+            (Opens, Opens),
         ] {
             assert!(keep_refusal(p, f).is_ok(), "{p:?} {f:?}");
         }
         // An encrypted pool or folder without its own way back in: refused.
         for (p, f) in [
-            (Some(false), None),
-            (None, Some(false)),
-            (Some(false), Some(true)),
+            (Never, NoArchive),
+            (NoArchive, Never),
+            (Never, Opens),
+            (Never, Unknown),
         ] {
             let e = keep_refusal(p, f).unwrap_err();
             assert_eq!((e.key, status_for(e.key)), ("reset.keep_unopenable", 409));
+            assert!(e.message.contains("Nothing was deleted"), "{}", e.message);
+        }
+        // Review B1: encrypted but not looked at (disks unplugged): refused,
+        // never allowed, since the stick held the only key it knows of.
+        for (p, f) in [(Unknown, NoArchive), (NoArchive, Unknown), (Opens, Unknown)] {
+            let e = keep_refusal(p, f).unwrap_err();
+            assert_eq!((e.key, status_for(e.key)), ("reset.keep_unknown", 409));
+            assert!(
+                e.message.contains("Connect your photo disks first"),
+                "{}",
+                e.message
+            );
             assert!(e.message.contains("Nothing was deleted"), "{}", e.message);
         }
     }

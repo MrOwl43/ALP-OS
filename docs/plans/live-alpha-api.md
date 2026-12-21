@@ -1139,15 +1139,19 @@ start, and nothing restarted.)
   yet.
 - **Keep or erase the archive** (owner decision 2026-12-21): Start over always resets ALP-OS and its settings
   (the stick's index and old setup files, as above); the archive is erased only with `"erase_archive": true`
-  in `reset/confirm` and `reset` (the older name `"erase_disks": true` counts too). Absent or anything else
+  in `reset/confirm` and `reset` (the older name `"erase_disks": true` counts too, unless `erase_archive` is
+  given as `false`, which always wins). Absent or anything else
   (an older client too): **kept**. Kept means: a pool is closed and forgotten (`pool.toml` and any seed go,
   its disks are never written); an encrypted folder archive is closed and forgotten (its files, with
-  `recovery.conf` and `password.conf`, stay); an unprotected folder as before (its photos stay, only its id
-  file goes). The stick's index goes in both cases, and with it the pool key, so a kept encrypted archive
+  `recovery.conf` and `password.conf`, stay); an unprotected folder is forgotten too, its disk not touched
+  (review S1; with erase it goes as before: its photos stay, only its id file goes). The stick's index goes in both cases, and with it the pool key, so a kept encrypted archive
   opens again only with what it carries itself. Keep is refused with `409 reset.keep_unopenable`, nothing
   deleted, when alpd can tell that could never happen: an encrypted pool without committed recovery words on
   a connected member, or an open encrypted folder without `recovery.conf`, `password.conf` (or the old
-  archive file's recovery token). The token of `reset/confirm` is bound to the answer: a keep token never
+  archive file's recovery token). Review B1: an encrypted archive that is recorded but cannot be looked at
+  (no member of the pool connected or its key slots unreadable; the folder's disk not mounted, or the old
+  archive file not open) is refused too, `409 reset.keep_unknown` ("Connect your photo disks first, or choose
+  to erase the archive"), since the stick may hold its only key. The token of `reset/confirm` is bound to the answer: a keep token never
   runs an erase and an erase token never a keep (`400 reset.confirm`). `reset/confirm` echoes
   `"erase_archive"`; `erases` and `missing` are empty when keeping. The job's message names the kept disks
   ("… were kept as they are, with every photo on them; they open again only with the archive's 15 recovery

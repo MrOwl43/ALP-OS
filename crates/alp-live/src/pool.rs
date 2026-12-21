@@ -27,7 +27,7 @@ use alp_hw::{HwError, inspect};
 use alp_storage::pool::{self, Opened, System};
 use alp_storage::seed_check;
 
-use crate::archive::{ARCHIVE_UID, FILES_MNT, POOL_MNT, STATE_DIR};
+use crate::archive::{ARCHIVE_UID, FILES_MNT, KeepCheck, POOL_MNT, STATE_DIR};
 
 /// The first-boot seed (`alp_core::state::paths().firstboot_seed`).
 pub const SEED: &str = "/var/lib/alp/firstboot-seed.toml";
@@ -943,15 +943,40 @@ fn has_committed(slots: &[u8], pending: Option<u8>) -> bool {
 /// Could the pool be opened again after a Start over that keeps it (owner
 /// decision 2026-12-21)? The stick's index goes, and with it the pool key
 /// (slot 0), so an encrypted pool then opens only with its recovery words
-/// (`reopen`). `None`: no pool, or no member connected to look at (a disk
-/// that is not here is not written either way).
-pub fn opens_after_keep() -> Option<bool> {
-    let rec = record()?;
+/// (`reopen`). Review B1: a member not connected, or whose key slots cannot
+/// be read, is [`KeepCheck::Unknown`], never a yes.
+pub fn opens_after_keep() -> KeepCheck {
+    let Some(rec) = record() else {
+        return KeepCheck::NoArchive;
+    };
     if !rec.encrypted {
-        return Some(true);
+        return KeepCheck::Opens;
     }
-    let dev = rec.members.iter().find_map(|u| by_partuuid(u))?;
-    Some(committed_recovery(&dev))
+    let pending = match recovery_state() {
+        Some(RecoveryStep::Pending(n)) => Some(n),
+        _ => None,
+    };
+    let slots = rec
+        .members
+        .iter()
+        .find_map(|u| by_partuuid(u))
+        .map(|dev| pool::keyslots(&mut System, &dev).map_err(drop));
+    keep_check(true, slots.as_ref().map(|r| r.as_deref()), pending)
+}
+
+/// Pure part of [`opens_after_keep`]: `slots` of the first member
+/// connected (`None`: none connected; `Err`: not readable).
+fn keep_check(
+    encrypted: bool,
+    slots: Option<Result<&[u8], &()>>,
+    pending: Option<u8>,
+) -> KeepCheck {
+    match (encrypted, slots) {
+        (false, _) => KeepCheck::Opens,
+        (true, None | Some(Err(_))) => KeepCheck::Unknown,
+        (true, Some(Ok(s))) if has_committed(s, pending) => KeepCheck::Opens,
+        (true, Some(Ok(_))) => KeepCheck::Never,
+    }
 }
 
 /// First step of a new code: add `secret` to the free recovery slot of
@@ -1303,19 +1328,24 @@ fn still_open(rec: &Record) -> bool {
         || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
 }
 
-/// Remove the pool record and any seed, durably; the open error goes too.
+/// Remove any seed and the pool record, durably; the open error goes too.
+///
+/// Review S3: the seed goes first and durably, then the record. A power cut
+/// between them leaves a record without a seed (the pool opens as before,
+/// Start over runs again), never a seed without a record, which the next
+/// start would take as disks to make a new pool on.
 fn forget_record() -> Result<(), String> {
-    for f in [RECORD, SEED] {
+    for f in [SEED, RECORD] {
         match fs::remove_file(f) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{f}: {e}")),
         }
-    }
-    if let Some(dir) = Path::new(RECORD).parent() {
-        fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| e.to_string())?;
+        if let Some(dir) = Path::new(f).parent() {
+            fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
     }
     let _ = fs::remove_file(crate::archive::OPEN_ERROR);
     Ok(())
@@ -1553,6 +1583,22 @@ mod tests {
             "WDC (500 GB) was kept as it is, with every photo on it; they are not encrypted"
         );
         assert!(!keep_words(&[], true).contains("erased"));
+    }
+
+    #[test]
+    fn a_kept_pool_that_cannot_be_looked_at_is_never_a_yes() {
+        // Review B1: the only key goes with the index; an encrypted pool
+        // whose disks are not connected or not readable cannot be checked.
+        assert_eq!(keep_check(true, None, None), KeepCheck::Unknown);
+        assert_eq!(keep_check(true, Some(Err(&())), None), KeepCheck::Unknown);
+        assert_eq!(keep_check(true, Some(Ok(&[0])), None), KeepCheck::Never);
+        assert_eq!(
+            keep_check(true, Some(Ok(&[0, 1])), Some(1)),
+            KeepCheck::Never
+        );
+        assert_eq!(keep_check(true, Some(Ok(&[0, 2])), None), KeepCheck::Opens);
+        // Not encrypted: no key to lose, connected or not.
+        assert_eq!(keep_check(false, None, None), KeepCheck::Opens);
     }
 
     #[test]

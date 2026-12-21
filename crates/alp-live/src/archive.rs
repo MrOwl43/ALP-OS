@@ -3228,8 +3228,12 @@ pub fn reset(erase: bool) -> Result<String, String> {
     let Some(rec) = record() else {
         return Ok("no archive was set up".into());
     };
-    let res = if erase || rec.format == Format::Plain {
+    // Kept (review S1): the disk is left alone, an unprotected folder's
+    // id file too (its photos are the user's normal files either way).
+    let res = if erase {
         delete_archive(&rec)
+    } else if rec.format == Format::Plain {
+        Ok(KEPT_PLAIN.to_string())
     } else {
         Ok(KEPT_FOLDER.to_string())
     };
@@ -3279,26 +3283,57 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
     }
 }
 
+/// What a Start over that keeps an unprotected folder archive says.
+const KEPT_PLAIN: &str = "the archive on the backup disk was kept as it is; its photos are in the folder ALPArchive/files";
+
 /// What a Start over that keeps an encrypted folder archive says.
 const KEPT_FOLDER: &str = "the archive on the backup disk was kept as it is; it opens again with its recovery words, or with the ALP-OS Password used until now";
 
-/// Could the folder archive be opened again after a Start over that keeps
-/// it (the stick's index and its key go)? `None`: no folder archive, or it
-/// is not open, so its disk cannot be looked at (a kept disk that is not
-/// here is not written either way). An unprotected folder needs no key;
-/// an encrypted one needs `recovery.conf` or `password.conf` beside it
-/// (gocryptfs), or the old archive file's recovery token.
-pub fn opens_after_keep() -> Option<bool> {
-    let rec = record()?;
-    if !is_open() || !is_mounted(HOST_MNT) {
-        return None;
-    }
+/// Could an archive be opened again after a Start over that keeps it (the
+/// stick's index, and the key it held, go)? Owner decision 2026-12-21;
+/// review B1: "cannot tell" is never "yes".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepCheck {
+    /// No such archive is recorded: nothing to keep.
+    NoArchive,
+    /// It carries its own way back in (recovery words, a password file),
+    /// or needs none (not encrypted).
+    Opens,
+    /// It is encrypted and nothing but this stick's key opens it.
+    Never,
+    /// It is encrypted and could not be looked at (its disk is not
+    /// connected, or not readable now).
+    Unknown,
+}
+
+/// [`KeepCheck`] of Live's folder archive. An unprotected folder needs no
+/// key. An encrypted one needs `recovery.conf` or `password.conf` beside it
+/// (gocryptfs), read whenever its disk is mounted (also when the archive
+/// did not open), or the old archive file's recovery token (only while it
+/// is open).
+pub fn opens_after_keep() -> KeepCheck {
+    let Some(rec) = record() else {
+        return KeepCheck::NoArchive;
+    };
     let dir = Path::new(HOST_MNT).join(DIR);
-    Some(match rec.format {
-        Format::Plain => true,
-        Format::Gocryptfs => dir.join(RECOVERY_CONF).is_file() || dir.join(PASSWORD_CONF).is_file(),
-        Format::Luks => has_recovery(),
-    })
+    match rec.format {
+        Format::Plain => KeepCheck::Opens,
+        Format::Gocryptfs if is_mounted(HOST_MNT) => {
+            if dir.join(RECOVERY_CONF).is_file() || dir.join(PASSWORD_CONF).is_file() {
+                KeepCheck::Opens
+            } else {
+                KeepCheck::Never
+            }
+        }
+        Format::Luks if is_open() => {
+            if has_recovery() {
+                KeepCheck::Opens
+            } else {
+                KeepCheck::Never
+            }
+        }
+        Format::Gocryptfs | Format::Luks => KeepCheck::Unknown,
+    }
 }
 
 /// Model name of a disk of this computer (for the candidate list).
