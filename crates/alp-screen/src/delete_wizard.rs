@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The delete wizard of 0.3 setup (clickable demo 0.27, owner rules of
+//! 2026-12-14 and 2026-12-15): before anything on a disk is deleted, the
+//! person sees, in order, the screens alpd's disk rules list for that
+//! button (`offers.<page>.actions[].confirm` from `install/disks`):
+//!
+//! 1. `live_stick_only` (Live on the computer's own disk): "This computer
+//!    needs the ALP-OS USB stick to start", Cancel / "I understand.
+//!    Continue".
+//! 2. `popup`: "WINDOWS found on this hard disk" (or FILES, ALP-ARCHIVE),
+//!    Cancel / Delete.
+//! 3. `stop`: the STOP sign, "If you're unsure what you're doing, it's time
+//!    to click Cancel.", Cancel / Continue.
+//! 4. `last_chance`: two ticks, then the slide (or hold Enter); Cancel.
+//!
+//! Cancel on any screen leaves the disk untouched and goes back to the
+//! disk list. Nothing is confirmed again after "Ready to set up". This
+//! module is the logic only; the GTK pages draw [`Page`] and call
+//! [`Wizard::next`] / [`Wizard::tick`].
+
+use serde_json::Value;
+
+/// What the screens say is deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loss {
+    /// Windows or macOS ("Windows", "macOS").
+    Os(String),
+    Files,
+    OldArchive,
+    Unknown,
+}
+
+impl Loss {
+    /// From the offer's `loss` (`windows`, `macos`, `files`,
+    /// `old_archive`, `unknown`); `destroy` actions have none and lose an
+    /// old archive.
+    pub fn from_offer(action: &Value) -> Loss {
+        match (action["do"].as_str(), action["loss"].as_str()) {
+            (Some("destroy"), _) => Loss::OldArchive,
+            (_, Some("windows")) => Loss::Os("Windows".into()),
+            (_, Some("macos")) => Loss::Os("macOS".into()),
+            (_, Some("files")) => Loss::Files,
+            (_, Some("old_archive")) => Loss::OldArchive,
+            _ => Loss::Unknown,
+        }
+    }
+}
+
+/// One screen of the wizard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    LiveStickOnly,
+    Popup,
+    Stop,
+    LastChance,
+}
+
+impl Page {
+    fn parse(s: &str) -> Option<Page> {
+        match s {
+            "live_stick_only" => Some(Page::LiveStickOnly),
+            "popup" => Some(Page::Popup),
+            "stop" => Some(Page::Stop),
+            "last_chance" => Some(Page::LastChance),
+            _ => None,
+        }
+    }
+}
+
+/// Where the wizard is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Showing(Page),
+    /// Every screen confirmed: the disk may be deleted now.
+    Confirmed,
+    /// Cancel: nothing happens to the disk.
+    Cancelled,
+}
+
+/// The wizard for one delete button.
+#[derive(Debug, Clone)]
+pub struct Wizard {
+    pages: Vec<Page>,
+    at: usize,
+    state: State,
+    /// The two ticks on LAST CHANCE!
+    pub understood: bool,
+    pub not_my_backup: bool,
+    pub loss: Loss,
+    /// The disk's name as the list shows it ("WD Elements", "Internal
+    /// disk (512 GB)").
+    pub disk: String,
+}
+
+impl Wizard {
+    /// From one action of an offer. Refuses (None) an action whose confirm
+    /// list does not end with LAST CHANCE!, or names an unknown screen: a
+    /// delete is never confirmed by fewer screens than alpd asked for.
+    pub fn from_offer(action: &Value, disk: &str) -> Option<Wizard> {
+        let pages: Vec<Page> = action["confirm"]
+            .as_array()?
+            .iter()
+            .map(|p| p.as_str().and_then(Page::parse))
+            .collect::<Option<_>>()?;
+        if pages.last() != Some(&Page::LastChance) {
+            return None;
+        }
+        Some(Wizard {
+            state: State::Showing(pages[0]),
+            pages,
+            at: 0,
+            understood: false,
+            not_my_backup: false,
+            loss: Loss::from_offer(action),
+            disk: disk.to_string(),
+        })
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// The forward button of the current page (Continue, Delete, the
+    /// slide). On LAST CHANCE! it only works with both ticks.
+    pub fn next(&mut self) {
+        let State::Showing(p) = self.state else {
+            return;
+        };
+        if p == Page::LastChance && !self.can_slide() {
+            return;
+        }
+        self.at += 1;
+        self.state = match self.pages.get(self.at) {
+            Some(p) => State::Showing(*p),
+            None => State::Confirmed,
+        };
+    }
+
+    /// Cancel or Back, on any page.
+    pub fn cancel(&mut self) {
+        if matches!(self.state, State::Showing(_)) {
+            self.state = State::Cancelled;
+        }
+    }
+
+    /// Both ticks of LAST CHANCE! are set: the slide is enabled.
+    pub fn can_slide(&self) -> bool {
+        self.understood && self.not_my_backup
+    }
+
+    /// What is deleted, for "You are about to DELETE …" (plain text; the
+    /// page makes the disk name bold).
+    pub fn what(&self) -> String {
+        match &self.loss {
+            Loss::Os(os) => format!("{os} from {}", self.disk),
+            Loss::Files => format!("all files on {}", self.disk),
+            Loss::OldArchive => format!("the old ALP-Archive on {}", self.disk),
+            Loss::Unknown => format!("everything on {}", self.disk),
+        }
+    }
+
+    /// Title and text of the first popup.
+    pub fn popup(&self) -> (String, String) {
+        match &self.loss {
+            Loss::Os(os) => (
+                format!("{} found on this hard disk", os.to_uppercase()),
+                format!(
+                    "You are about to delete the {os} operating system to install ALP-OS here. This cannot be undone."
+                ),
+            ),
+            Loss::OldArchive => (
+                "ALP-ARCHIVE found on this hard disk".into(),
+                "You are about to delete the old ALP-Archive. This cannot be undone.".into(),
+            ),
+            Loss::Files => (
+                "FILES found on this hard disk".into(),
+                format!(
+                    "You are about to delete all files on {}. This cannot be undone.",
+                    self.disk
+                ),
+            ),
+            Loss::Unknown => (
+                "Delete this hard disk?".into(),
+                format!(
+                    "Everything on {} will be deleted. This cannot be undone.",
+                    self.disk
+                ),
+            ),
+        }
+    }
+}
+
+/// Fixed texts of the screens (British English, from demo 0.27).
+pub mod text {
+    pub const STOP_UNSURE: &str = "If you're unsure what you're doing, it's time to click Cancel.";
+    pub const STOP_BACKUP: &str = "Make sure you've made a backup before you click Continue.";
+    pub const LAST_TITLE: &str = "LAST CHANCE!";
+    pub const LAST_WHY: &str = "Why do we ask so many times?";
+    pub const LAST_WHY_HELP: &str = "Deleted files often cannot be restored. The ALP-Archive Project recognises how important personal files are, and we do everything we can to prevent deleting them by mistake or by accident. Deleting a disk that holds valuable data is a serious event, so we prefer to confirm three times.";
+    pub const TICK_UNDERSTAND: &str =
+        "I understand that everything will be deleted and cannot be restored";
+    pub const TICK_NOT_BACKUP: &str = "This is NOT the disk I want to back up";
+    pub const SLIDE: &str = "Slide to confirm";
+    pub const HOLD_ENTER: &str = "Or hold Enter for two seconds";
+    pub const LIVE_TITLE: &str = "This computer needs the ALP-OS USB stick to start";
+    pub const LIVE_ADVICE: &str = "Keep it safe and leave it plugged in.";
+    pub const LIVE_TEXT: &str = "Your ALP-Archive will be on the internal disk.";
+    pub const LIVE_HELP: &str = "ALP-OS starts from the USB stick. This computer needs it to start (until you install another operating system.)";
+    pub const LIVE_OK: &str = "I understand. Continue";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn windows() -> Value {
+        json!({"do": "delete", "loss": "windows", "confirm": ["popup", "stop", "last_chance"]})
+    }
+
+    #[test]
+    fn every_screen_in_order_then_confirmed() {
+        let mut w = Wizard::from_offer(&windows(), "Internal disk (512 GB)").unwrap();
+        assert_eq!(w.state(), &State::Showing(Page::Popup));
+        w.next();
+        assert_eq!(w.state(), &State::Showing(Page::Stop));
+        w.next();
+        assert_eq!(w.state(), &State::Showing(Page::LastChance));
+        // The slide does nothing until both ticks are set.
+        w.next();
+        assert_eq!(w.state(), &State::Showing(Page::LastChance));
+        w.understood = true;
+        w.next();
+        assert_eq!(w.state(), &State::Showing(Page::LastChance));
+        w.not_my_backup = true;
+        assert!(w.can_slide());
+        w.next();
+        assert_eq!(w.state(), &State::Confirmed);
+        // Nothing moves after the end.
+        w.next();
+        w.cancel();
+        assert_eq!(w.state(), &State::Confirmed);
+    }
+
+    #[test]
+    fn cancel_anywhere_leaves_the_disk() {
+        for steps in 0..3 {
+            let mut w = Wizard::from_offer(&windows(), "x").unwrap();
+            for _ in 0..steps {
+                w.next();
+            }
+            w.cancel();
+            assert_eq!(w.state(), &State::Cancelled, "{steps}");
+            w.next();
+            assert_eq!(w.state(), &State::Cancelled);
+        }
+    }
+
+    #[test]
+    fn live_screen_comes_first() {
+        let a = json!({"do": "delete", "loss": "windows",
+            "confirm": ["live_stick_only", "popup", "stop", "last_chance"]});
+        let w = Wizard::from_offer(&a, "x").unwrap();
+        assert_eq!(w.state(), &State::Showing(Page::LiveStickOnly));
+    }
+
+    #[test]
+    fn short_or_unknown_lists_are_refused() {
+        for c in [
+            json!([]),
+            json!(["popup", "stop"]),
+            json!(["popup", "maybe", "last_chance"]),
+            json!("last_chance"),
+        ] {
+            let a = json!({"do": "delete", "loss": "files", "confirm": c});
+            assert!(Wizard::from_offer(&a, "x").is_none(), "{c}");
+        }
+        assert!(Wizard::from_offer(&json!({"do": "use"}), "x").is_none());
+    }
+
+    #[test]
+    fn texts_name_what_is_lost() {
+        let w = Wizard::from_offer(&windows(), "Internal disk").unwrap();
+        assert_eq!(w.what(), "Windows from Internal disk");
+        assert_eq!(w.popup().0, "WINDOWS found on this hard disk");
+        let d = json!({"do": "destroy", "confirm": ["popup", "stop", "last_chance"]});
+        let w = Wizard::from_offer(&d, "Seagate Backup").unwrap();
+        assert_eq!(w.loss, Loss::OldArchive);
+        assert!(w.popup().0.starts_with("ALP-ARCHIVE"));
+        let f =
+            json!({"do": "delete", "loss": "files", "confirm": ["popup", "stop", "last_chance"]});
+        let w = Wizard::from_offer(&f, "WD Elements").unwrap();
+        assert_eq!(w.what(), "all files on WD Elements");
+        assert!(w.popup().1.contains("WD Elements"));
+    }
+}
