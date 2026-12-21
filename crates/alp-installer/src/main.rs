@@ -119,11 +119,15 @@ fn settled_in(pool: &std::path::Path, seed: &std::path::Path) -> Option<String> 
 /// given before installing, so an install never leaves the photos disks to
 /// the first start; with no `--data` the photos stay on the system disk
 /// ("this disk", refused when it has no room for both).
-fn choice_for(path: StartPath, data: Vec<String>, reopen: Vec<String>) -> Choice {
+fn choice_for(path: StartPath, data: Vec<String>, reopen: Vec<String>, all_space: bool) -> Choice {
     Choice {
         path,
         data_disks: data,
-        profile: ProfileChoice::Auto,
+        profile: if all_space {
+            ProfileChoice::AllSpace
+        } else {
+            ProfileChoice::Auto
+        },
         reopen_disks: reopen,
         archive_later: false,
     }
@@ -178,6 +182,7 @@ fn main() -> ExitCode {
     let mut system = None;
     let mut keep = false;
     let mut first = false;
+    let mut all_space = false;
     let mut data = Vec::new();
     let mut reopen = Vec::new();
     let mut confirm = Vec::new();
@@ -190,6 +195,10 @@ fn main() -> ExitCode {
         }
         if flag == "--first-start" {
             first = true;
+            continue;
+        }
+        if flag == "--all-space" {
+            all_space = true;
             continue;
         }
         let Some(value) = it.next() else {
@@ -234,7 +243,7 @@ fn main() -> ExitCode {
     {
         return fail("ALP-INST-402", &e);
     }
-    let choice = choice_for(path, data, reopen);
+    let choice = choice_for(path, data, reopen, all_space);
     let p = match plan(&disks, &choice) {
         Ok(p) => p,
         Err(e) => return fail(e.code, &e.detail),
@@ -320,13 +329,13 @@ mod tests {
         let sys = || StartPath::InstallTo {
             system_disk: "vda".into(),
         };
-        let c = choice_for(sys(), vec![], vec![]);
+        let c = choice_for(sys(), vec![], vec![], false);
         assert!(!c.archive_later);
         assert!(c.data_disks.is_empty());
-        let c = choice_for(sys(), vec!["vdb".into()], vec![]);
+        let c = choice_for(sys(), vec!["vdb".into()], vec![], false);
         assert!(!c.archive_later);
         assert_eq!(c.data_disks, ["vdb"]);
-        let c = choice_for(StartPath::KeepRunning, vec!["vdb".into()], vec![]);
+        let c = choice_for(StartPath::KeepRunning, vec!["vdb".into()], vec![], false);
         assert!(!c.archive_later);
     }
 

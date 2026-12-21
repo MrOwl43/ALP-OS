@@ -49,8 +49,16 @@ pub enum StartPath {
 /// Data protection: automatic (spec block 4) or an explicit choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileChoice {
-    /// One disk `dup`, two or more `raid1`.
+    /// One disk `dup`, two or more `raid1`: the standard, a second copy
+    /// of everything (owner 2026-12-21: the mirror is the default).
     Auto,
+    /// "Use all the space" on two disks (owner 2026-12-18 and 2026-12-21):
+    /// data `single` over both, so the archive holds as much as both disks
+    /// together; metadata stays `raid1`, so the file system itself
+    /// survives one disk, but the files whose blocks were on a lost disk
+    /// are gone. One disk: the same as `Auto`. More than two: refused (the
+    /// archive uses at most two disks).
+    AllSpace,
     /// Advanced: one of `single` (one disk only), `raid1c3` (three disks
     /// or more), `raid10` (four or more). RAID5/6 do not exist in
     /// [`RaidProfile`].
@@ -273,6 +281,11 @@ fn profiles(n: usize, choice: ProfileChoice) -> Result<(RaidProfile, RaidProfile
         (_, 0) => Err(refuse("no data disk".into())),
         (ProfileChoice::Auto, 1) => Ok((Dup, Dup)),
         (ProfileChoice::Auto, _) => Ok((Raid1, Raid1)),
+        (ProfileChoice::AllSpace, 1) => Ok((Dup, Dup)),
+        (ProfileChoice::AllSpace, 2) => Ok((Single, Raid1)),
+        (ProfileChoice::AllSpace, n) => Err(refuse(format!(
+            "\"use all the space\" takes one or two disks, not {n}"
+        ))),
         // Spec block 4: switch data to single; metadata stays dup.
         (ProfileChoice::Explicit(Single), 1) => Ok((Single, Dup)),
         (ProfileChoice::Explicit(Dup), 1) => Ok((Dup, Dup)),
@@ -787,6 +800,33 @@ mod tests {
         assert_eq!(
             code(plan(&disks(HOME, None), &first(&["sde"]))),
             CODE_REFUSED
+        );
+    }
+
+    #[test]
+    fn two_disks_copy_by_default_or_use_all_the_space() {
+        use RaidProfile::*;
+        // The standard: a second copy (owner 2026-12-21).
+        assert_eq!(profiles(2, ProfileChoice::Auto).unwrap(), (Raid1, Raid1));
+        // "Use all the space": data over both, the file system kept twice.
+        assert_eq!(
+            profiles(2, ProfileChoice::AllSpace).unwrap(),
+            (Single, Raid1)
+        );
+        assert_eq!(profiles(1, ProfileChoice::AllSpace).unwrap(), (Dup, Dup));
+        assert!(profiles(3, ProfileChoice::AllSpace).is_err());
+        assert!(profiles(0, ProfileChoice::AllSpace).is_err());
+        let l = installed("");
+        let mut c = first(&["sde", "sdd"]);
+        c.profile = ProfileChoice::AllSpace;
+        let p = plan(&l, &c).unwrap();
+        let sk = pool(&p);
+        assert_eq!((sk.data_profile, sk.metadata_profile), (Single, Raid1));
+        assert_eq!(sk.protection, Protection::None, "a lost disk loses files");
+        let both = plan(&l, &first(&["sde", "sdd"])).unwrap();
+        assert!(
+            sk.usable_bytes > pool(&both).usable_bytes,
+            "all the space holds more than a second copy"
         );
     }
 

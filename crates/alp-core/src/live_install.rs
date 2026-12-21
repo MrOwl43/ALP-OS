@@ -7,7 +7,7 @@
 //! - `GET install/disks`: every connected disk, greyed ones with a reason
 //!   (`alp-installer disks`).
 //! - `POST install/plan` `{"system": "sda" | null, "keep_running": bool,
-//!   "data": ["sdb", ...]}`: what would be erased, with what is on it now
+//!   "data": ["sdb", ...], "space": "copy" | "all"}`: what would be erased, with what is on it now
 //!   (`alp-installer plan ...`). Writes nothing.
 //! - `POST install/start`: the same choice plus `"confirm_erase"`, the
 //!   exact list of disks the user saw on the confirm screen. The installer
@@ -166,6 +166,13 @@ fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
     for d in names(&b["data"])? {
         args.push("--data".into());
         args.push(d);
+    }
+    // Two disks: a second copy of everything is the standard; "space":
+    // "all" uses both disks' whole space instead (owner 2026-12-21).
+    match b.get("space").and_then(Value::as_str) {
+        None | Some("copy") => {}
+        Some("all") => args.push("--all-space".into()),
+        Some(_) => return Err(bad("\"space\" is \"copy\" or \"all\".")),
     }
     // Old archive disks to open again with the recovery words (never
     // erased; the installer checks they are archive disks).
@@ -499,6 +506,16 @@ mod tests {
         );
         let a = choice_args("install", &json!({"system": "sda"})).unwrap();
         assert_eq!(a, ["install", "--system", "sda"]);
+        let a = choice_args(
+            "plan",
+            &json!({"system": "sda", "data": ["sdb", "sde"], "space": "all"}),
+        )
+        .unwrap();
+        assert_eq!(a.last().map(String::as_str), Some("--all-space"));
+        let a = choice_args("plan", &json!({"system": "sda", "space": "copy"})).unwrap();
+        assert_eq!(a, ["plan", "--system", "sda"]);
+        assert!(choice_args("plan", &json!({"system": "sda", "space": "raid0"})).is_err());
+
         let a = choice_args("plan", &json!({"keep_running": true, "data": ["sdb"]})).unwrap();
         assert_eq!(a, ["plan", "--keep-running", "--data", "sdb"]);
         let a = choice_args(
