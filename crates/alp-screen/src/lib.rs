@@ -8,6 +8,7 @@ pub mod api;
 pub mod backup_status;
 pub mod bootpage;
 pub mod delete_wizard;
+pub mod disk_cards;
 pub mod diskadvice;
 pub mod displaymodes;
 pub mod firstscreen;
