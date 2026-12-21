@@ -20,6 +20,9 @@
 #    the two chosen disks' alp-data partitions. A marker file is written.
 # B2. The same stick restarted: the plain pool opens and mounts again with
 #    two devices, still RAID1, the marker is intact.
+# A2 also: from the sign-in until the archive is open the state never says
+#    `missing` (owner report 0.2.93: a warning showed while it opened), and
+#    the open state names both disks (`archive.disks`, `place.label`).
 # The password never shows in the output.
 #
 # Usage: tests/vm/t-screen-04.sh <disk-image>
@@ -143,7 +146,16 @@ expect "A: a file is written" '^S4-MARK written' "$out"
 read -r -d '' guest <<GUEST || true
 $common
 echo "S4-SIGNIN \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/console/signin" -d '{"password":"$pw"}')"
+saw=no
+for _ in \$(seq 180); do
+    s=\$(st | tr -d '\n')
+    grep -q '"archive.missing"' <<<"\$s" && saw=yes
+    mountpoint -q /var/lib/alp-pool/files && break
+    sleep 1
+done
+echo "S4-SAW-MISSING \$saw"
 wait_files
+echo "S4-SNAP \$(st | tr -d '\n')"
 pool_facts
 grep -qx s4-encrypted /var/lib/alp-pool/files/s4-mark.txt && echo "S4-MARK intact" || echo "S4-MARK lost"
 cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S4-OPEN-ERROR /'
@@ -154,6 +166,14 @@ mirror_checks A2 "$out"
 expect "A2: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
 expect "A2: both pool devices are the LUKS mappings" '^S4-MAPPER-PATHS 2$' "$out"
 expect "A2: the file is intact" '^S4-MARK intact' "$out"
+snap=$(tr -d '\r' <<<"$out" | grep -m1 '^S4-SNAP ' | cut -d' ' -f2- || true)
+if jq -e '(.archive.disks | length == 2) and (.archive.place.label | test(" and ")) and .archive.state == "open"' \
+    >/dev/null 2>&1 <<<"$snap"; then
+    echo "ok:   A2: the state names both disks of the copy"
+else
+    echo "FAIL: A2: the state names both disks of the copy: $(jq -c '.archive | {state, disks, place}' <<<"$snap" 2>&1 | head -c 400)" >&2
+    fail=1
+fi
 
 # Part B: not encrypted (files kept unlocked, a console password).
 truncate -s 24G "$work/plain-1.raw" "$work/plain-2.raw"

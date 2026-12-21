@@ -3371,6 +3371,7 @@ impl Live {
         let job = lock(&self.archive_job).clone();
         let none_json = |state: &str, error: Option<Value>| {
             json!({"state": state, "place": null, "size_bytes": 0, "free_bytes": 0, "space": "ok",
+                   "disks": pool::disk_names(),
                    "job": job.as_ref().map(Job::json), "error": error, "recovery": "none",
                    "serious": index::is_open() && (self.serious)()})
         };
@@ -3396,7 +3397,10 @@ impl Live {
                 free_bytes,
             } => json!({
                 "state": "open",
-                "place": place.map(|p| json!({"partuuid": p.partuuid, "name": p.name, "label": p.label})),
+                "place": place_json(place.as_ref(), &pool::disk_names()),
+                // Every disk the archive is on, by name (owner report
+                // 0.2.93: a two-disk copy named neither disk).
+                "disks": pool::disk_names(),
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
@@ -5592,6 +5596,21 @@ fn alert(key: &str, level: &str, message: &str, code: Option<&str>) -> Value {
 /// error, Immich paused, the archive disk's own health. Each has a level
 /// (ADR 0023); critical only from alpd's own checks (review R7).
 /// "A", "A and B", "A, B and C".
+/// `archive.place` (pure): Live's folder archive names its partition; a
+/// pool (whole disks prepared by ALP-OS, one or a two-disk copy) names
+/// every member disk in its label, as the installer or setup showed them.
+/// Owner report 0.2.93: a pool sent no place, so Home said "This computer"
+/// and Settings a bare "Backup disk", read as the laptop's Windows disk.
+fn place_json(place: Option<&archive::Part>, pool_names: &[String]) -> Value {
+    match place {
+        Some(p) => json!({"partuuid": p.partuuid, "name": p.name, "label": p.label}),
+        None if !pool_names.is_empty() => {
+            json!({"partuuid": null, "name": "", "label": list_names(pool_names)})
+        }
+        None => Value::Null,
+    }
+}
+
 fn list_names(names: &[String]) -> String {
     match names {
         [] => String::new(),
@@ -5938,6 +5957,13 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
             }
         }
     }
+    if let Some(disks) = v["archive"]["disks"].as_array_mut() {
+        for d in disks {
+            if let Some(s) = d.as_str().map(mask) {
+                *d = s.into();
+            }
+        }
+    }
     if let Some(ports) = v["network"]["ports"].as_array_mut() {
         for p in ports {
             if let Some(s) = p["ssid"].as_str().map(mask) {
@@ -6173,10 +6199,45 @@ mod tests {
             assert_eq!(e.key, "setup.invalid");
         }
     }
+    /// Owner report 0.2.93: a two-disk copy (pool) named no disk, so the
+    /// screen fell back to "This computer" (read as the Windows disk).
+    #[test]
+    fn the_archive_place_names_every_pool_disk() {
+        let names = [
+            "WDC WD5000LPCX (500 GB)".to_string(),
+            "SanDisk 3.2Gen1 (31 GB)".into(),
+        ];
+        let v = place_json(None, &names);
+        assert_eq!(
+            v["label"],
+            "WDC WD5000LPCX (500 GB) and SanDisk 3.2Gen1 (31 GB)"
+        );
+        assert!(v["partuuid"].is_null());
+        assert_eq!(
+            place_json(None, &names[..1])["label"],
+            "WDC WD5000LPCX (500 GB)"
+        );
+        // No pool and no folder archive: no place.
+        assert!(place_json(None, &[]).is_null());
+        // Live's folder archive keeps its partition.
+        let p = archive::Part {
+            name: "sdb1".into(),
+            partuuid: "a1".into(),
+            label: "Photos".into(),
+            ..Default::default()
+        };
+        let v = place_json(Some(&p), &names);
+        assert_eq!(
+            (v["name"].as_str(), v["label"].as_str()),
+            (Some("sdb1"), Some("Photos"))
+        );
+    }
+
     #[test]
     fn lock_screen_hides_names() {
         let mut v = json!({"console": {"state": "open"}, "hardware": {"report_file": "hw.txt"},
-            "archive": {"place": {"name": "sdb1", "label": "My Passport"}},
+            "archive": {"place": {"name": "sdb1", "label": "My Passport"},
+                        "disks": ["WDC Blue (500 GB)", "SanDisk (31 GB)"]},
             "network": {"ports": [{"ssid": "Home"}, {"ssid": null}]},
             "phone": {"server_url": "https://x", "account": "family@x", "photos": 3},
             "chain": {"chain_id": "ab"}});
@@ -6184,6 +6245,7 @@ mod tests {
         assert_eq!(v["console"]["state"], "locked");
         assert_eq!(v["archive"]["place"]["label"], "M••••••••");
         assert_eq!(v["archive"]["place"]["name"], "s•••");
+        assert_eq!(v["archive"]["disks"], json!(["W••••••••", "S••••••••"]));
         assert_eq!(v["network"]["ports"][0]["ssid"], "H•••");
         assert!(v["network"]["ports"][1]["ssid"].is_null());
         assert!(v["phone"]["account"].is_null() && v["chain"]["chain_id"].is_null());
