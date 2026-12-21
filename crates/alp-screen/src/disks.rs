@@ -386,7 +386,7 @@ impl DisksUi {
         let res = style::text("", &["dim-label"], false);
         res.set_visible(false);
         if d.can_format() {
-            let b = style::button("edit-clear-all-symbolic", &ctx.t("fmt.go"), &[]);
+            let b = style::button("user-trash-symbolic", &ctx.t("fmt.go"), &[]);
             let (me, d2) = (self.clone(), d.clone());
             b.connect_clicked(move |_| me.format_start(&d2));
             acts.append(&b);
@@ -639,6 +639,13 @@ impl DisksUi {
     ) {
         let ctx = &self.ctx;
         let name = d.title();
+        // A disk with Windows or another operating system: the same three
+        // screens as the setup (popup, STOP!, LAST CHANCE!; owner
+        // 2026-12-21, demo 0.28), then back to the disk list.
+        if let Some(w) = alp_screen::delete_wizard::Wizard::for_settings(&est.warnings, &name) {
+            self.format_wizard(w, d, est, mode, fs, label, pw);
+            return;
+        }
         let mut lose = vec![match est.files {
             Some(n) => ctx.fill(
                 "fmt.lose.counted",
@@ -708,6 +715,57 @@ impl DisksUi {
                 extra: None,
             },
         );
+    }
+
+    /// The delete wizard for a disk that holds an operating system; the
+    /// format is sent only once LAST CHANCE! is confirmed (alpd still
+    /// checks the password, the confirm token and `os_erase`).
+    #[allow(clippy::too_many_arguments)]
+    fn format_wizard(
+        self: &Rc<Self>,
+        w: alp_screen::delete_wizard::Wizard,
+        d: &DiskItem,
+        est: &Estimate,
+        mode: &'static str,
+        fs: &'static str,
+        label: &str,
+        pw: Zeroizing<String>,
+    ) {
+        let shade = gtk4::Box::builder()
+            .css_classes(["wiz-shade"])
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        let (me, d1, est1, label1) = (self.clone(), d.clone(), est.clone(), label.to_string());
+        let pw = Rc::new(pw);
+        let page = crate::delete_page::DeletePage::new(w, self.ctx.texts.clone(), move |ok| {
+            if !ok {
+                me.open(Some(d1.id.clone()));
+                return;
+            }
+            let body = set::format_body(&d1, mode, &pw, &label1, fs, &est1);
+            let (me2, d2, name) = (me.clone(), d1.clone(), label1.clone());
+            me.ctx
+                .clone()
+                .post("live/disks/format", body, move |r| match r {
+                    Ok(_) => {
+                        let shown = if name.is_empty() { d2.title() } else { name };
+                        me2.progress(&d2, &shown, mode == "secure");
+                    }
+                    Err(e) => {
+                        let t = if e.key == "format.confirm_stale" {
+                            text(&me2.ctx.texts, "fmt.stale", "The disk changed.")
+                        } else {
+                            me2.ctx.texts.err(&e.key, &e.message)
+                        };
+                        me2.ctx.note.say("warn", &t);
+                        me2.open(Some(d2.id.clone()));
+                    }
+                });
+        });
+        page.root.set_hexpand(true);
+        shade.append(&page.root);
+        self.ctx.show_page("format", &shade);
     }
 
     fn progress(self: &Rc<Self>, d: &DiskItem, name: &str, secure: bool) {

@@ -971,7 +971,7 @@
  "import.found": "Photos found on {name}",
  "import.found.sub": "Import them into your archive? Nothing on the disk is changed.",
  "import.found.yes": "Import them",
- "fmt.go": "Format",
+ "fmt.go": "Delete everything…",
  "fmt.secure": "Secure format",
  "fmt.secure.d": "Overwrites the whole disk so old files are very hard to recover. About {n} minutes.",
  "fmt.label": "Name for the disk (optional)",

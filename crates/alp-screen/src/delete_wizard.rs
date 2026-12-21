@@ -90,6 +90,10 @@ pub struct Wizard {
     /// The disk's name as the list shows it ("WD Elements", "Internal
     /// disk (512 GB)").
     pub disk: String,
+    /// Settings > Disks (owner 2026-12-21, demo 0.28): the popup says the
+    /// operating system is deleted "from this hard disk", not "to install
+    /// ALP-OS here".
+    pub from_settings: bool,
 }
 
 impl Wizard {
@@ -113,7 +117,30 @@ impl Wizard {
             not_my_backup: false,
             loss: Loss::from_offer(action),
             disk: disk.to_string(),
+            from_settings: false,
         })
+    }
+
+    /// Settings > Disks > Delete on a disk whose format warnings (alpd's
+    /// `disks/format/estimate`) say it holds an operating system: the same
+    /// three screens as the setup (popup, STOP!, LAST CHANCE!). `None`
+    /// when the warnings name no operating system.
+    pub fn for_settings(warnings: &[String], disk: &str) -> Option<Wizard> {
+        let has = |w: &str| warnings.iter().any(|x| x == w);
+        let loss = if has("windows") || has("bitlocker") {
+            "windows"
+        } else if has("macos") {
+            "macos"
+        } else if has("system") {
+            "unknown"
+        } else {
+            return None;
+        };
+        let action = serde_json::json!({"do": "delete", "loss": loss,
+            "confirm": ["popup", "stop", "last_chance"]});
+        let mut w = Wizard::from_offer(&action, disk)?;
+        w.from_settings = true;
+        Some(w)
     }
 
     pub fn state(&self) -> &State {
@@ -164,9 +191,15 @@ impl Wizard {
         match &self.loss {
             Loss::Os(os) => (
                 format!("{} found on this hard disk", os.to_uppercase()),
-                format!(
-                    "You are about to delete the {os} operating system to install ALP-OS here. This cannot be undone."
-                ),
+                if self.from_settings {
+                    format!(
+                        "You are about to delete the {os} operating system from this hard disk. This cannot be undone."
+                    )
+                } else {
+                    format!(
+                        "You are about to delete the {os} operating system to install ALP-OS here. This cannot be undone."
+                    )
+                },
             ),
             Loss::OldArchive => (
                 "ALP-ARCHIVE found on this hard disk".into(),
@@ -292,5 +325,30 @@ mod tests {
         let w = Wizard::from_offer(&f, "WD Elements").unwrap();
         assert_eq!(w.what(), "all files on WD Elements");
         assert!(w.popup().1.contains("WD Elements"));
+    }
+
+    #[test]
+    fn settings_delete_uses_the_same_three_screens() {
+        let w = Wizard::for_settings(&["windows".into()], "Internal disk").unwrap();
+        assert_eq!(w.state(), &State::Showing(Page::Popup));
+        assert_eq!(w.popup().0, "WINDOWS found on this hard disk");
+        assert!(w.popup().1.contains("from this hard disk"));
+        let mut w = w;
+        w.next();
+        assert_eq!(w.state(), &State::Showing(Page::Stop));
+        w.next();
+        assert_eq!(w.state(), &State::Showing(Page::LastChance));
+        w.next();
+        assert_eq!(w.state(), &State::Showing(Page::LastChance), "ticks first");
+        w.understood = true;
+        w.not_my_backup = true;
+        w.next();
+        assert_eq!(w.state(), &State::Confirmed);
+        let b = Wizard::for_settings(&["bitlocker".into()], "x").unwrap();
+        assert_eq!(b.loss, Loss::Os("Windows".into()));
+        let u = Wizard::for_settings(&["system".into()], "x").unwrap();
+        assert_eq!(u.loss, Loss::Unknown);
+        assert!(Wizard::for_settings(&["alparchive".into()], "x").is_none());
+        assert!(Wizard::for_settings(&[], "x").is_none());
     }
 }
