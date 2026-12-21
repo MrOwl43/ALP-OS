@@ -31,3 +31,9 @@ The password typed at start must also reach the index: the native screen's lock 
 locked index as `unlock` does (one opening at a time; never while "Encrypt later" runs; wrong passwords share one
 back-off with `unlock`). When the index fails to open for another reason than the password, the console still opens
 after a password check, so Settings stay reachable and the archive stays locked.
+
+## Amended 2026-12-21 (ADR 0051)
+
+The owner chose option E: after ALP-OS's own planned restarts (Restart button, update restart, scheduled
+restart) the archive opens once by itself with a one-time LUKS key slot that is removed at the next start. A
+power cut or crash still asks for the password, and the security chip is still not used. Details: ADR 0051.
