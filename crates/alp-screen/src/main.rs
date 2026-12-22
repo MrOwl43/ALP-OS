@@ -486,11 +486,14 @@ fn build(app: &adw::Application) {
 
     // Not homogeneous in height: the tallest page (Settings, Home) must
     // not set the minimum height of the window, or a setup page on a
-    // 1366 x 768 screen runs off the bottom (UX gate 0.2.89 pass 3).
+    // 1366 x 768 screen runs off the bottom (UX gate 0.2.89 pass 3). The
+    // same for the width: the widest page (Files, the disk cards) must not
+    // push a setup page's "Continue" off the right edge at large text.
     let stack = gtk4::Stack::builder()
         .transition_type(gtk4::StackTransitionType::Crossfade)
         .transition_duration(150)
         .vhomogeneous(false)
+        .hhomogeneous(false)
         .vexpand(true)
         .build();
     let ctx = dialogs::Ctx {
