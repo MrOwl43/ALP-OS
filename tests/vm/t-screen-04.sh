@@ -396,7 +396,26 @@ echo "S4-RESET-JOB \$rj"
 journalctl -b -o cat --no-pager | grep -E 'alpd: .*reset|ALP-JOB reset|alp-live:' | tail -n 20 | sed 's/^/S4-RESET-LOG /'
 # What holds the pool's mapping when the close is refused (seen 2026-12-22).
 if grep -q 'still in use' <<<"\$rj"; then
-    { for h in /sys/class/block/dm-*/holders/*; do [ -e "\$h" ] && echo "holder \$h"; done
+    # A folder detached with "umount --lazy" keeps the disks open but is in
+    # no mountinfo: name who detached it and who still holds it.
+    { journalctl -b -o cat --no-pager | grep -E 'was busy; detached|could not be detached|home is busy' | tail -n 5
+      ids=" \$(cat /proc/[0-9]*/mountinfo 2>/dev/null | cut -d' ' -f1 | sort -u | tr '\\n' ' ')"
+      # Open files are read from fdinfo (never reopened: a FIFO would block);
+      # a current folder has no fdinfo, so that folder is opened.
+      for l in /proc/[0-9]*/cwd /proc/[0-9]*/fd/*; do
+          t=\$(readlink "\$l" 2>/dev/null) || continue
+          [[ \$t == /* && \$t != /memfd:* && \$t != /dmabuf:* ]] || continue
+          p=\${l#/proc/}
+          p=\${p%%/*}
+          if [[ \$l == */cwd ]]; then
+              m=\$({ exec 9<"\$l/" && awk '\$1 == "mnt_id:" { print \$2 }' "/proc/\$BASHPID/fdinfo/9"; } 2>/dev/null)
+          else
+              m=\$(awk '\$1 == "mnt_id:" { print \$2 }' "/proc/\$p/fdinfo/\${l##*/}" 2>/dev/null)
+          fi
+          [[ -n \$m && \$ids != *" \$m "* ]] || continue
+          echo "detached-hold \$p \$(tr '\\0' ' ' <"/proc/\$p/cmdline" 2>/dev/null | head -c 80) -> \$t"
+      done
+      for h in /sys/class/block/dm-*/holders/*; do [ -e "\$h" ] && echo "holder \$h"; done
       dmsetup info -c 2>&1
       grep -E 'alp-pool|/run/alp/pool|alp-index|alp-user' /proc/self/mountinfo
       for p in /proc/[0-9]*; do
