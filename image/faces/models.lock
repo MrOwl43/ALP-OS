@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Face models (ADR 0052): <file> <size in bytes> <sha256> <url>
+# SHA-256 and size are the LFS object ids that Hugging Face's API reports for
+# each file (huggingface.co/api/models/<repo>/tree/main, read 2026-12-22).
+# They must also match ModelInfo in crates/alp-faces/src/model.rs.
+# YuNet 2023mar, OpenCV Zoo, MIT.
+face_detection_yunet_2023mar.onnx 232589 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4 https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx
+# AuraFace v1 recognition file, fal, Apache-2.0. Only this file of the repository is used.
+auraface_glintr100.onnx 260694151 a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60 https://huggingface.co/fal/AuraFace-v1/resolve/main/glintr100.onnx

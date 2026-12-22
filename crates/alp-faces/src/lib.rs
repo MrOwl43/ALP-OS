@@ -2,9 +2,10 @@
 //! Face recognition for the family photo archive (ADR 0052).
 //!
 //! Faces are found by YuNet (MIT) and turned into 512-number "embeddings"
-//! by AuraFace (Apache-2.0). Neither model file is in this crate yet: they
-//! run behind [`model::FaceDetector`] and [`model::FaceEmbedder`], and the
-//! code here is everything around them that does not depend on the model:
+//! by AuraFace (Apache-2.0). The models run behind [`model::FaceDetector`]
+//! and [`model::FaceEmbedder`]; the ONNX Runtime backend for them is in
+//! [`onnx`] (feature `onnx`, which also builds the `alp-faces` program).
+//! The rest does not depend on the model:
 //!
 //! - [`detect`]: decoding YuNet's raw outputs, overlap removal and a face
 //!   quality check (size, score, frontal or side view);
@@ -21,8 +22,12 @@
 
 pub mod align;
 pub mod detect;
+pub mod eval;
 pub mod family;
+pub mod image;
 pub mod model;
+#[cfg(feature = "onnx")]
+pub mod onnx;
 pub mod store;
 
 #[cfg(test)]

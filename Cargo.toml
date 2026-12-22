@@ -45,6 +45,12 @@ bitcoin_hashes = { version = "=0.14.101", default-features = false }
 # SHA3-256 for plan digests (spec block 4: one canonical digest per confirmed plan;
 # RustCrypto's implementation, no own cryptography; MIT OR Apache-2.0).
 sha3 = { version = "=0.11.0", default-features = false }
+# ONNX Runtime bindings for the face models (ADR 0052; pykeio/ort, MIT OR Apache-2.0).
+# rc.9 speaks ONNX Runtime's 1.20 API; `load-dynamic` opens Debian trixie's
+# libonnxruntime1.21 at run time instead of downloading binaries at build time.
+ort = { version = "=2.0.0-rc.9", default-features = false, features = ["load-dynamic"] }
+# JPEG decoding of Immich's preview images for face detection (ADR 0052; MIT OR Apache-2.0 OR Zlib).
+zune-jpeg = { version = "=0.5.17", default-features = false, features = ["std", "x86"] }
 alp-core = { path = "crates/alp-core", version = "=0.0.0" }
 alp-crypto = { path = "crates/alp-crypto", version = "=0.0.0" }
 alp-storage = { path = "crates/alp-storage", version = "=0.0.0" }

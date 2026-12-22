@@ -1,0 +1,13 @@
+# Public test people for `alp-faces eval` (ADR 0052): <folder name> <Wikimedia Commons category>
+# Only files whose Commons licence is public domain or CC0 are downloaded.
+# Change the list freely; categories that do not exist are skipped.
+obama Barack_Obama_in_2010
+biden Joe_Biden_in_2010
+hclinton Hillary_Clinton_in_2010
+mobama Michelle_Obama_in_2010
+harris Kamala_Harris_in_2021
+pence Mike_Pence_in_2018
+pelosi Nancy_Pelosi_in_2019
+schumer Chuck_Schumer_in_2019
+koch Christina_Koch
+skelly Scott_Kelly_(astronaut)
