@@ -1,0 +1,1166 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Import: photos and videos from a plugged-in disk or card into the
+//! archive's folders (plan `files-import-archive-only.md` section 4, ADR
+//! 0051), built for cards of a few gigabytes and disks of many terabytes
+//! alike.
+//!
+//! - **The source is only read.** It is mounted read-only
+//!   ([`crate::media`]); links are never followed.
+//! - **Nothing in the archive is changed or replaced.** A name that is
+//!   taken gets a number.
+//! - **It can stop at any moment** (power cut, unplugged, full, the person)
+//!   and goes on later: what is done is noted per disk, by name, size and
+//!   date, so nothing is read twice and a card put in again shows only what
+//!   is new. The list of files lives on the disk, not in memory; one folder
+//!   of the source is worked on at a time.
+//! - **Every file is checked:** SHA-256 while it is read, and again from the
+//!   finished copy, before it counts. The sum stays in the catalog
+//!   ([`Catalog`]), which also finds a photo that is in the archive already.
+//!
+//! This module knows no disk ids, mounts or tools: the caller gives the
+//! folders, and the metadata through [`Meta`].
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bitcoin_hashes::{Hash, HashEngine, sha256};
+
+use crate::layout::{self, Day, FileFacts, Kind, MonthState, Source};
+
+const BLOCK: usize = 1 << 20;
+/// Files read for metadata, and placed, in one go.
+const BATCH: usize = 250;
+/// Room that always stays free in the archive.
+pub const KEEP_FREE: u64 = 2 << 30;
+/// Unfinished copies, in the archive (so the last step is only a new name).
+pub const STAGING: &str = ".alp-import";
+/// Folders deeper than this are left out (a disk made to be endless).
+const DEPTH: usize = 64;
+const O_NOFOLLOW: i32 = 0o400_000;
+
+/// What is known about a file from inside it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub taken: Option<Day>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+}
+
+/// Reads dates and cameras (an outside program; no parser of our own).
+/// Answers in the order asked; `None` where a file says nothing.
+pub trait Meta {
+    fn read(&mut self, files: &[PathBuf]) -> Vec<Facts>;
+}
+
+/// Why an import ended before its end. Each can go on later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stop {
+    /// The person stopped it.
+    Asked,
+    /// The disk was unplugged.
+    SourceGone,
+    /// No room left in the archive; this much more is needed.
+    Full { more: u64 },
+    /// The archive cannot be written.
+    Archive(String),
+}
+
+/// What was found on the disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Found {
+    pub photos: u64,
+    pub videos: u64,
+    /// Files beside photos (`.xmp`, `.aae`): they go with them.
+    pub beside: u64,
+    pub bytes: u64,
+    /// Imported from this disk before.
+    pub known: u64,
+    /// Folders or names that could not be read.
+    pub unread: u64,
+}
+
+/// How far an import is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct At {
+    pub files: u64,
+    pub all_files: u64,
+    pub bytes: u64,
+    pub all_bytes: u64,
+    /// Copied into the archive.
+    pub photos: u64,
+    pub videos: u64,
+    /// In the archive already, so not copied again.
+    pub same: u64,
+    /// Could not be read from the disk; everything else went on.
+    pub failed: u64,
+}
+
+/// The folders an import works with.
+#[derive(Debug, Clone)]
+pub struct Places {
+    /// The disk's root.
+    pub source: PathBuf,
+    /// The archive's top folder.
+    pub archive: PathBuf,
+    /// Our notes about this disk ([`Notes`]), in the index.
+    pub notes: PathBuf,
+    /// The catalog of the archive's files, in the index.
+    pub catalog: PathBuf,
+    /// Who owns the archive's files (`None` in tests).
+    pub owner: Option<u32>,
+}
+
+/// A path as one word: any name a disk can hold.
+fn word(p: &Path) -> String {
+    let mut out = String::new();
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_graphic() && b != b'%' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02x}"));
+        }
+    }
+    out
+}
+
+fn unword(w: &str) -> Option<PathBuf> {
+    let b = w.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    let p = PathBuf::from(<std::ffi::OsStr as OsStrExt>::from_bytes(&out));
+    // Our own lists, but never a way out of the folder all the same.
+    p.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then_some(p)
+}
+
+/// One file of the source as the list has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Item {
+    path: PathBuf,
+    size: u64,
+    date: i64,
+}
+
+impl Item {
+    fn line(&self) -> String {
+        format!("{} {} {}", self.size, self.date, word(&self.path))
+    }
+
+    fn parse(l: &str) -> Option<Self> {
+        let mut w = l.split(' ');
+        let (size, date, path) = (w.next()?, w.next()?, w.next()?);
+        if w.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            path: unword(path)?,
+            size: size.parse().ok()?,
+            date: date.parse().ok()?,
+        })
+    }
+
+    /// Short enough to keep one for every file of a full disk in memory.
+    fn key(&self) -> u64 {
+        short(&self.line())
+    }
+}
+
+fn short(text: &str) -> u64 {
+    let mut e = sha256::HashEngine::default();
+    e.input(text.as_bytes());
+    let hex = sha256::Hash::from_engine(e).to_string();
+    u64::from_str_radix(&hex[..16], 16).unwrap_or(0)
+}
+
+/// Lines of a list; one cut off by a power cut is no line.
+fn lines(at: &Path) -> impl Iterator<Item = String> {
+    fs::File::open(at)
+        .ok()
+        .map(BufReader::new)
+        .into_iter()
+        .flat_map(|r| r.lines().map_while(Result::ok))
+}
+
+/// Adds lines to a list and makes them safe now and then.
+struct List {
+    file: BufWriter<fs::File>,
+    since: u32,
+}
+
+impl List {
+    fn open(at: &Path) -> std::io::Result<Self> {
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(at)?;
+        if f.metadata()?.len() > 0 {
+            // A line cut off by a power cut ends here.
+            f.write_all(b"\n")?;
+        }
+        Ok(Self {
+            file: BufWriter::new(f),
+            since: 0,
+        })
+    }
+
+    fn add(&mut self, line: &str) -> std::io::Result<()> {
+        writeln!(self.file, "{line}")?;
+        self.since += 1;
+        if self.since >= 100 {
+            self.keep()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn keep(&mut self) -> std::io::Result<()> {
+        self.since = 0;
+        self.file.flush()?;
+        self.file.get_ref().sync_data()
+    }
+}
+
+/// Names that are never a person's photos: what macOS, Windows, Android and
+/// cameras keep for themselves.
+fn system_name(name: &str) -> bool {
+    name.starts_with("._")
+        || [
+            ".trashes",
+            ".trash",
+            ".spotlight-v100",
+            ".fseventsd",
+            ".temporaryitems",
+            ".thumbnails",
+            "$recycle.bin",
+            "system volume information",
+            "lost.dir",
+            "lost+found",
+        ]
+        .contains(&name.to_ascii_lowercase().as_str())
+}
+
+/// What was imported from this disk before, and the list of what to import.
+struct Notes {
+    dir: PathBuf,
+}
+
+impl Notes {
+    fn list(&self) -> PathBuf {
+        self.dir.join("list")
+    }
+    fn done(&self) -> PathBuf {
+        self.dir.join("done")
+    }
+
+    fn known(&self) -> HashSet<u64> {
+        lines(&self.done())
+            .filter_map(|l| Item::parse(&l))
+            .map(|i| i.key())
+            .collect()
+    }
+}
+
+/// Look through the disk (or the folders `only`) and write the list of what
+/// can be imported. Fast: names, sizes and dates only.
+pub fn scan(
+    p: &Places,
+    only: &[PathBuf],
+    cancel: &AtomicBool,
+    say: &mut dyn FnMut(Found),
+) -> Result<Found, Stop> {
+    let notes = Notes {
+        dir: p.notes.clone(),
+    };
+    let io = |e: std::io::Error| Stop::Archive(e.to_string());
+    fs::create_dir_all(&notes.dir).map_err(io)?;
+    let known = notes.known();
+    let new = notes.dir.join("list.new");
+    let mut out = BufWriter::new(fs::File::create(&new).map_err(io)?);
+    let mut found = Found::default();
+    let mut todo: Vec<PathBuf> = if only.is_empty() {
+        vec![PathBuf::new()]
+    } else {
+        only.iter()
+            .filter(|o| o.components().all(|c| matches!(c, Component::Normal(_))))
+            .cloned()
+            .collect()
+    };
+    while let Some(dir) = todo.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Asked);
+        }
+        let read = open_dir(&p.source, &dir).and_then(fs::read_dir);
+        let Ok(read) = read else {
+            if !alive(&p.source) {
+                return Err(Stop::SourceGone);
+            }
+            found.unread += 1;
+            continue;
+        };
+        // One folder in memory, so pairs stay beside each other.
+        let mut here: Vec<Item> = Vec::new();
+        for e in read {
+            let Ok(e) = e else {
+                found.unread += 1;
+                // A broken folder can repeat its error for ever.
+                break;
+            };
+            let name = e.file_name();
+            let text = name.to_string_lossy();
+            let Ok(t) = e.file_type() else { continue };
+            if system_name(&text) || !(t.is_dir() || t.is_file()) {
+                continue;
+            }
+            let path = dir.join(&name);
+            if t.is_dir() {
+                if path.components().count() <= DEPTH {
+                    todo.push(path);
+                }
+                continue;
+            }
+            let kind = Kind::of(&text);
+            if kind == Kind::Other {
+                continue;
+            }
+            let Ok(m) = e.metadata() else {
+                found.unread += 1;
+                continue;
+            };
+            if m.len() == 0 {
+                continue;
+            }
+            here.push(Item {
+                path,
+                size: m.len(),
+                date: m.mtime(),
+            });
+        }
+        here.sort_by(|a, b| a.path.cmp(&b.path));
+        for i in here {
+            if known.contains(&i.key()) {
+                found.known += 1;
+                continue;
+            }
+            match Kind::of(&i.path.to_string_lossy()) {
+                Kind::Photo => found.photos += 1,
+                Kind::Video => found.videos += 1,
+                _ => found.beside += 1,
+            }
+            found.bytes += i.size;
+            writeln!(out, "{}", i.line()).map_err(io)?;
+        }
+        say(found);
+    }
+    if !alive(&p.source) {
+        return Err(Stop::SourceGone);
+    }
+    out.flush().map_err(io)?;
+    out.get_ref().sync_all().map_err(io)?;
+    fs::rename(&new, notes.list()).map_err(io)?;
+    Ok(found)
+}
+
+/// Is the disk still there? An unplugged disk's root cannot be read.
+fn alive(root: &Path) -> bool {
+    fs::read_dir(root).is_ok_and(|mut r| r.next().is_none_or(|e| e.is_ok()))
+}
+
+/// Opens a folder of the disk one name at a time, never through a link.
+/// The answer is a path of the open folder itself.
+fn open_dir(root: &Path, rel: &Path) -> std::io::Result<PathBuf> {
+    const O_DIRECTORY: i32 = 0o200_000;
+    use std::os::fd::AsRawFd;
+    thread_local! {
+        static HELD: std::cell::RefCell<Vec<fs::File>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let open = |p: &Path| {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW | O_DIRECTORY)
+            .open(p)
+    };
+    let mut dir = open(root)?;
+    for c in rel.components() {
+        let at = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(c);
+        dir = open(&at)?;
+    }
+    let path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    // Held until the next folder is opened: the path lives as long.
+    HELD.with(|h| *h.borrow_mut() = vec![dir]);
+    Ok(path)
+}
+
+/// Opens a normal file of the disk, never through a link.
+fn open_file(root: &Path, rel: &Path) -> std::io::Result<fs::File> {
+    const O_NONBLOCK: i32 = 0o4_000;
+    let dir = open_dir(root, rel.parent().unwrap_or(Path::new("")))?;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(dir.join(rel.file_name().unwrap_or_default()))?;
+    if f.metadata()?.is_file() {
+        Ok(f)
+    } else {
+        Err(std::io::Error::other("not a normal file"))
+    }
+}
+
+/// Every file the archive's folders hold, by its SHA-256: one line each, in
+/// the index. In memory only 16 bytes a file, so millions fit.
+pub struct Catalog {
+    at: PathBuf,
+    /// The sum's first half and where its line starts, sorted.
+    old: Vec<(u64, u64)>,
+    /// Added since it was read.
+    new: HashMap<u64, u64>,
+    list: BufWriter<fs::File>,
+    end: u64,
+}
+
+impl Catalog {
+    pub fn open(at: &Path) -> std::io::Result<Self> {
+        if let Some(d) = at.parent() {
+            fs::create_dir_all(d)?;
+        }
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .open(at)?;
+        if f.metadata()?.len() > 0 {
+            f.write_all(b"\n")?;
+        }
+        let end = f.metadata()?.len();
+        let (mut old, mut pos) = (Vec::new(), 0u64);
+        let mut r = BufReader::new(fs::File::open(at)?);
+        let mut l = Vec::new();
+        loop {
+            l.clear();
+            let n = r.read_until(b'\n', &mut l)?;
+            if n == 0 {
+                break;
+            }
+            if let Some(k) = l.get(..16).and_then(half) {
+                old.push((k, pos));
+            }
+            pos += n as u64;
+        }
+        old.sort_unstable();
+        Ok(Self {
+            at: at.into(),
+            old,
+            new: HashMap::new(),
+            list: BufWriter::new(f),
+            end,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.old.len() + self.new.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Where the archive has this file, if it still is there.
+    fn find(&mut self, archive: &Path, sha: &str, size: u64) -> std::io::Result<Option<PathBuf>> {
+        let Some(k) = half(sha.as_bytes().get(..16).unwrap_or_default()) else {
+            return Ok(None);
+        };
+        self.list.flush()?;
+        let from = self.old.partition_point(|(x, _)| *x < k);
+        let places: Vec<u64> = self.old[from..]
+            .iter()
+            .take_while(|(x, _)| *x == k)
+            .map(|(_, at)| *at)
+            .chain(self.new.get(&k).copied())
+            .collect();
+        for at in places {
+            let mut f = fs::File::open(&self.at)?;
+            f.seek(SeekFrom::Start(at))?;
+            let mut l = String::new();
+            if BufReader::new(f).read_line(&mut l).is_err() {
+                continue;
+            }
+            let mut w = l.trim_end().split(' ');
+            if (w.next(), w.next().and_then(|s| s.parse().ok())) != (Some(sha), Some(size)) {
+                continue;
+            }
+            let Some(path) = w.next().and_then(unword) else {
+                continue;
+            };
+            // Deleted or moved by the person since: not in the archive.
+            if fs::symlink_metadata(archive.join(&path))
+                .is_ok_and(|m| m.is_file() && m.len() == size)
+            {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+
+    fn add(&mut self, sha: &str, size: u64, path: &Path) -> std::io::Result<()> {
+        let l = format!("{sha} {size} {}\n", word(path));
+        if let Some(k) = half(sha.as_bytes().get(..16).unwrap_or_default()) {
+            self.new.insert(k, self.end);
+        }
+        self.list.write_all(l.as_bytes())?;
+        self.end += l.len() as u64;
+        Ok(())
+    }
+
+    fn keep(&mut self) -> std::io::Result<()> {
+        self.list.flush()?;
+        self.list.get_ref().sync_data()
+    }
+}
+
+fn half(hex: &[u8]) -> Option<u64> {
+    (hex.len() == 16)
+        .then(|| std::str::from_utf8(hex).ok())
+        .flatten()
+        .and_then(|h| u64::from_str_radix(h, 16).ok())
+}
+
+/// Reads to the end, writes where given; SHA-256 and size.
+fn pass(
+    from: &mut fs::File,
+    mut to: Option<&mut fs::File>,
+    cancel: &AtomicBool,
+    moved: &mut dyn FnMut(u64),
+) -> Result<(String, u64), Copy> {
+    let mut e = sha256::HashEngine::default();
+    let mut buf = vec![0u8; BLOCK];
+    let mut all = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Copy::Stop(Stop::Asked));
+        }
+        let n = from.read(&mut buf).map_err(|_| Copy::Unread)?;
+        if n == 0 {
+            break;
+        }
+        e.input(&buf[..n]);
+        if let Some(t) = to.as_deref_mut() {
+            t.write_all(&buf[..n]).map_err(Copy::written)?;
+        }
+        all += n as u64;
+        moved(n as u64);
+    }
+    Ok((sha256::Hash::from_engine(e).to_string(), all))
+}
+
+/// Why one file was not copied.
+enum Copy {
+    /// This file cannot be read; the others may.
+    Unread,
+    Stop(Stop),
+}
+
+impl Copy {
+    fn written(e: std::io::Error) -> Self {
+        Self::Stop(match e.kind() {
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+                Stop::Full { more: 0 }
+            }
+            _ => Stop::Archive(e.to_string()),
+        })
+    }
+}
+
+/// The month folder as it is now: loose files, day folders.
+fn month_state(at: &Path) -> MonthState {
+    let mut s = MonthState::default();
+    for e in fs::read_dir(at).into_iter().flatten().flatten() {
+        match e.file_type() {
+            Ok(t) if t.is_dir() => s.has_day_folders = true,
+            Ok(t) if t.is_file() => s.loose_files += 1,
+            _ => {}
+        }
+    }
+    s
+}
+
+/// The part of a name that a pair shares (`IMG_1` of `IMG_1.CR2.xmp`).
+fn stem(name: &str) -> &str {
+    name.char_indices()
+        .skip(1)
+        .find(|&(_, c)| c == '.')
+        .map_or(name, |(i, _)| &name[..i])
+}
+
+/// `name` with number `n` before its extensions; 1 is the name itself.
+fn numbered(name: &str, n: u32) -> String {
+    let s = stem(name);
+    if n == 1 {
+        name.into()
+    } else {
+        format!("{s} ({n}){}", &name[s.len()..])
+    }
+}
+
+/// Makes a folder of the archive, with its owner, one level at a time.
+fn make_folder(p: &Places, rel: &Path) -> std::io::Result<()> {
+    let mut at = p.archive.clone();
+    for c in rel.components() {
+        at.push(c);
+        match fs::create_dir(&at) {
+            Ok(()) => {
+                if let Some(o) = p.owner {
+                    std::os::unix::fs::chown(&at, Some(o), Some(o))?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !fs::symlink_metadata(&at)?.is_dir() {
+                    return Err(std::io::Error::other("a folder's name is taken by a file"));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// The work of [`run`] that lasts longer than one batch.
+struct Work<'a> {
+    p: &'a Places,
+    cancel: &'a AtomicBool,
+    catalog: Catalog,
+    done: List,
+    at: At,
+    free: &'a dyn Fn() -> u64,
+}
+
+/// Import everything on the list [`scan`] wrote. `free`: bytes free in the
+/// archive now. `day`: a file's own date as a day in the server's time zone.
+pub fn run(
+    p: &Places,
+    source: &Source,
+    meta: &mut dyn Meta,
+    free: &dyn Fn() -> u64,
+    day: &dyn Fn(i64) -> Day,
+    cancel: &AtomicBool,
+    say: &mut dyn FnMut(At),
+) -> Result<At, (Stop, At)> {
+    let notes = Notes {
+        dir: p.notes.clone(),
+    };
+    let mut at = At::default();
+    let known = notes.known();
+    for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+        if !known.contains(&i.key()) {
+            at.all_files += 1;
+            at.all_bytes += i.size;
+        }
+    }
+    say(at);
+    let start = |e: std::io::Error| (Stop::Archive(e.to_string()), at);
+    // Only ours, and only unfinished copies.
+    let staging = p.archive.join(STAGING);
+    if fs::symlink_metadata(&staging).is_ok_and(|m| m.is_dir()) {
+        fs::remove_dir_all(&staging).map_err(start)?;
+    }
+    fs::create_dir(&staging).map_err(start)?;
+    let mut w = Work {
+        p,
+        cancel,
+        catalog: Catalog::open(&p.catalog).map_err(start)?,
+        done: List::open(&notes.done()).map_err(start)?,
+        at,
+        free,
+    };
+    let res = w.all(&notes, &known, source, meta, day, say);
+    let kept = w.catalog.keep().and_then(|()| w.done.keep());
+    let _ = fs::remove_dir_all(&staging);
+    match (res, kept) {
+        (Err(s), _) => Err((s, w.at)),
+        (Ok(()), Err(e)) => Err((Stop::Archive(e.to_string()), w.at)),
+        (Ok(()), Ok(())) => Ok(w.at),
+    }
+}
+
+impl Work<'_> {
+    fn all(
+        &mut self,
+        notes: &Notes,
+        known: &HashSet<u64>,
+        source: &Source,
+        meta: &mut dyn Meta,
+        day: &dyn Fn(i64) -> Day,
+        say: &mut dyn FnMut(At),
+    ) -> Result<(), Stop> {
+        let mut batch: Vec<Item> = Vec::new();
+        for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+            if known.contains(&i.key()) {
+                continue;
+            }
+            // A new batch between two files that are not a pair.
+            let name = |i: &Item| {
+                i.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            let pair = batch.last().is_some_and(|l| {
+                l.path.parent() == i.path.parent()
+                    && stem(&name(l)).eq_ignore_ascii_case(stem(&name(&i)))
+            });
+            if batch.len() >= BATCH && !pair {
+                self.batch(&batch, source, meta, day, say)?;
+                batch.clear();
+            }
+            batch.push(i);
+        }
+        if !batch.is_empty() {
+            self.batch(&batch, source, meta, day, say)?;
+        }
+        Ok(())
+    }
+
+    fn batch(
+        &mut self,
+        items: &[Item],
+        source: &Source,
+        meta: &mut dyn Meta,
+        day: &dyn Fn(i64) -> Day,
+        say: &mut dyn FnMut(At),
+    ) -> Result<(), Stop> {
+        // Room for the whole batch first: never a disk filled to the brim.
+        let need = items.iter().map(|i| i.size).sum::<u64>() + KEEP_FREE;
+        let free = (self.free)();
+        if free < need {
+            let rest = self.at.all_bytes.saturating_sub(self.at.bytes) + KEEP_FREE;
+            return Err(Stop::Full {
+                more: rest.saturating_sub(free),
+            });
+        }
+        let paths: Vec<PathBuf> = items.iter().map(|i| i.path.clone()).collect();
+        let mut facts = meta.read(&paths);
+        facts.resize(items.len(), Facts::default());
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Asked);
+        }
+        let files: Vec<FileFacts> = items
+            .iter()
+            .zip(facts)
+            .map(|(i, f)| FileFacts {
+                path: i.path.clone(),
+                taken: f.taken,
+                modified: day(i.date),
+                make: f.make,
+                model: f.model,
+            })
+            .collect();
+        let months: BTreeMap<PathBuf, MonthState> = layout::month_folders(source, &files)
+            .into_iter()
+            .map(|m| {
+                let s = month_state(&self.p.archive.join(&m));
+                (m, s)
+            })
+            .collect();
+        let plan = layout::plan(source, &files, &months);
+        // One number for a pair: the names it wants, in the folder it goes to.
+        let mut numbers: HashMap<(PathBuf, String), u32> = HashMap::new();
+        let mut wants: HashMap<(PathBuf, String), Vec<String>> = HashMap::new();
+        let pair = |folder: &Path, i: &Item| {
+            let parent = i.path.parent().unwrap_or(Path::new(""));
+            let name = i.path.file_name().unwrap_or_default().to_string_lossy();
+            (
+                // Two source folders may both have an IMG_1: two pairs.
+                folder.join(word(parent)),
+                stem(&name).to_lowercase(),
+            )
+        };
+        for (i, pl) in items.iter().zip(&plan.placements) {
+            wants.entry(pair(&pl.folder, i)).or_default().push(
+                i.path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        for (i, pl) in items.iter().zip(&plan.placements) {
+            let before = self.at.bytes;
+            let key = pair(&pl.folder, i);
+            let names = wants.get(&key).cloned().unwrap_or_default();
+            let number = numbers.get(&key).copied();
+            match self.one(i, &pl.folder, &names, number, say) {
+                Ok(Some(n)) => {
+                    numbers.insert(key, n);
+                    match Kind::of(&i.path.to_string_lossy()) {
+                        Kind::Photo => self.at.photos += 1,
+                        Kind::Video => self.at.videos += 1,
+                        _ => {}
+                    }
+                }
+                Ok(None) => self.at.same += 1,
+                Err(Copy::Unread) => {
+                    if !alive(&self.p.source) {
+                        return Err(Stop::SourceGone);
+                    }
+                    self.at.failed += 1;
+                }
+                Err(Copy::Stop(s)) => {
+                    self.at.bytes = before;
+                    return Err(s);
+                }
+            }
+            self.at.files += 1;
+            self.at.bytes = before + i.size;
+            say(self.at);
+        }
+        let io = |e: std::io::Error| Stop::Archive(e.to_string());
+        self.catalog.keep().map_err(io)?;
+        self.done.keep().map_err(io)
+    }
+
+    /// One file. `Some(number)`: copied, under that number. `None`: the
+    /// archive has it already.
+    fn one(
+        &mut self,
+        i: &Item,
+        folder: &Path,
+        names: &[String],
+        number: Option<u32>,
+        say: &mut dyn FnMut(At),
+    ) -> Result<Option<u32>, Copy> {
+        let mut src = open_file(&self.p.source, &i.path).map_err(|_| Copy::Unread)?;
+        let m = src.metadata().map_err(|_| Copy::Unread)?;
+        let tmp = self.p.archive.join(STAGING).join("copy");
+        let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
+        let mut at = self.at;
+        let (sha, size) = pass(&mut src, Some(&mut out), self.cancel, &mut |n| {
+            at.bytes += n;
+            say(at);
+        })?;
+        if size != m.len() {
+            return Err(Copy::Unread);
+        }
+        if self
+            .catalog
+            .find(&self.p.archive, &sha, size)
+            .map_err(Copy::written)?
+            .is_some()
+        {
+            self.done.add(&i.line()).map_err(Copy::written)?;
+            return Ok(None);
+        }
+        // Its own date: a photo without one inside has only this.
+        if let Ok(t) = m.modified() {
+            let _ = out.set_times(fs::FileTimes::new().set_modified(t));
+        }
+        if let Some(o) = self.p.owner {
+            std::os::unix::fs::fchown(&out, Some(o), Some(o)).map_err(Copy::written)?;
+        }
+        out.sync_all().map_err(Copy::written)?;
+        drop(out);
+        // The finished copy, read again through the archive.
+        let again = fs::File::open(&tmp).map_err(Copy::written);
+        let back = pass(&mut again?, None, self.cancel, &mut |_| {})?;
+        if back != (sha.clone(), size) {
+            return Err(Copy::Stop(Stop::Archive(
+                "a copy did not read back as it was written".into(),
+            )));
+        }
+        make_folder(self.p, folder).map_err(Copy::written)?;
+        let to = self.p.archive.join(folder);
+        let name = i.path.file_name().unwrap_or_default().to_string_lossy();
+        let taken = |n: u32, x: &str| fs::symlink_metadata(to.join(numbered(x, n))).is_ok();
+        // A power cut after the new name and before our notes: this very
+        // file is there under its name, so it is only noted.
+        let mine = to.join(numbered(&name, number.unwrap_or(1)));
+        if fs::symlink_metadata(&mine).is_ok_and(|m| m.is_file() && m.len() == size) {
+            let there = fs::File::open(&mine).map_err(Copy::written);
+            if pass(&mut there?, None, self.cancel, &mut |_| {})?.0 == sha {
+                self.catalog
+                    .add(
+                        &sha,
+                        size,
+                        &folder.join(numbered(&name, number.unwrap_or(1))),
+                    )
+                    .and_then(|()| self.done.add(&i.line()))
+                    .map_err(Copy::written)?;
+                return Ok(None);
+            }
+        }
+        let n = match number {
+            Some(n) if !taken(n, &name) => n,
+            _ => (1..)
+                .find(|n| !taken(*n, &name) && names.iter().all(|x| !taken(*n, x)))
+                .unwrap_or(1),
+        };
+        let new = numbered(&name, n);
+        fs::rename(&tmp, to.join(&new)).map_err(Copy::written)?;
+        fs::File::open(&to)
+            .and_then(|d| d.sync_all())
+            .map_err(Copy::written)?;
+        self.catalog
+            .add(&sha, size, &folder.join(&new))
+            .and_then(|()| self.done.add(&i.line()))
+            .map_err(Copy::written)?;
+        Ok(Some(n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Disk {
+        d: PathBuf,
+        p: Places,
+    }
+
+    impl Disk {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("alp-import-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            let p = Places {
+                source: d.join("card"),
+                archive: d.join("archive"),
+                notes: d.join("notes"),
+                catalog: d.join("catalog"),
+                owner: None,
+            };
+            fs::create_dir_all(&p.source).unwrap();
+            fs::create_dir_all(&p.archive).unwrap();
+            Self { d, p }
+        }
+        fn put(&self, rel: &str, body: &str) {
+            let at = self.p.source.join(rel);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, body).unwrap();
+        }
+        fn scan(&self) -> Found {
+            scan(&self.p, &[], &AtomicBool::new(false), &mut |_| {}).unwrap()
+        }
+        fn run(&self, free: u64) -> Result<At, (Stop, At)> {
+            run(
+                &self.p,
+                &Source::Import {
+                    from: "CARD".into(),
+                    by_cable_camera: false,
+                },
+                &mut Canon,
+                &|| free,
+                &|_| Day::new(2024, 1, 5).unwrap(),
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+        }
+        fn has(&self) -> Vec<String> {
+            fn all(root: &Path, rel: &Path, out: &mut Vec<String>) {
+                for e in fs::read_dir(root.join(rel)).unwrap().flatten() {
+                    let r = rel.join(e.file_name());
+                    if e.path().is_dir() {
+                        all(root, &r, out);
+                    } else {
+                        out.push(r.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            let mut v = Vec::new();
+            all(&self.p.archive, Path::new(""), &mut v);
+            v.sort();
+            v
+        }
+    }
+
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.d);
+        }
+    }
+
+    /// Every `.jpg` was taken with a Canon on 14 August 2023.
+    struct Canon;
+    impl Meta for Canon {
+        fn read(&mut self, files: &[PathBuf]) -> Vec<Facts> {
+            files
+                .iter()
+                .map(|f| {
+                    if f.to_string_lossy().ends_with(".jpg") {
+                        Facts {
+                            taken: Day::new(2023, 8, 14),
+                            make: Some("Canon".into()),
+                            model: Some("Canon EOS R6".into()),
+                        }
+                    } else {
+                        Facts::default()
+                    }
+                })
+                .collect()
+        }
+    }
+
+    const ROOM: u64 = KEEP_FREE + (1 << 20);
+    const AUG: &str = "Cameras/Canon EOS R6/2023/2023-08";
+
+    #[test]
+    fn a_card_goes_into_its_folders_once() {
+        let t = Disk::new("once");
+        t.put("DCIM/100/IMG_1.jpg", "one");
+        t.put("DCIM/100/IMG_1.CR2", "raw");
+        t.put("DCIM/100/clip.mp4", "film");
+        t.put("DCIM/100/notes.txt", "no photo");
+        t.put("DCIM/100/._IMG_1.jpg", "macOS");
+        t.put(".Trashes/IMG_0.jpg", "deleted");
+        let f = t.scan();
+        assert_eq!((f.photos, f.videos, f.known, f.bytes), (2, 1, 0, 10));
+        let at = t.run(ROOM).unwrap();
+        assert_eq!((at.photos, at.videos, at.same, at.failed), (2, 1, 0, 0));
+        assert_eq!((at.files, at.bytes), (at.all_files, at.all_bytes));
+        assert_eq!(
+            t.has(),
+            [
+                format!("{AUG}/IMG_1.CR2"),
+                format!("{AUG}/IMG_1.jpg"),
+                "Cameras/Unknown camera/2024/2024-01/clip.mp4".into(),
+            ]
+        );
+        // The card is as it was, and put in again it has nothing new.
+        assert!(t.p.source.join("DCIM/100/IMG_1.jpg").exists());
+        let f = t.scan();
+        assert_eq!((f.photos, f.videos, f.known), (0, 0, 3));
+        assert_eq!(t.run(ROOM).unwrap().files, 0);
+    }
+
+    #[test]
+    fn the_same_photo_is_kept_once_and_another_of_that_name_gets_a_number() {
+        let t = Disk::new("same");
+        t.put("a/IMG_1.jpg", "one");
+        t.put("b/IMG_1.jpg", "one");
+        t.put("c/IMG_1.jpg", "two");
+        t.put("c/IMG_1.CR2", "raw of two");
+        t.scan();
+        let at = t.run(ROOM).unwrap();
+        assert_eq!((at.photos, at.same), (3, 1));
+        assert_eq!(
+            t.has(),
+            [
+                format!("{AUG}/IMG_1 (2).CR2"),
+                format!("{AUG}/IMG_1 (2).jpg"),
+                format!("{AUG}/IMG_1.jpg"),
+            ]
+        );
+        let two = fs::read_to_string(t.p.archive.join(AUG).join("IMG_1 (2).jpg")).unwrap();
+        assert_eq!(two, "two");
+    }
+
+    #[test]
+    fn stops_before_the_disk_is_full_and_goes_on_later() {
+        let t = Disk::new("full");
+        t.put("IMG_1.jpg", "one");
+        t.scan();
+        let (stop, at) = t.run(KEEP_FREE + 2).unwrap_err();
+        assert_eq!((stop, at.files), (Stop::Full { more: 1 }, 0));
+        assert!(t.has().is_empty());
+        assert_eq!(t.run(ROOM).unwrap().photos, 1);
+    }
+
+    #[test]
+    fn a_power_cut_before_the_notes_makes_no_second_copy() {
+        let t = Disk::new("cut");
+        t.put("IMG_1.jpg", "one");
+        t.scan();
+        t.run(ROOM).unwrap();
+        fs::remove_file(&t.p.catalog).unwrap();
+        fs::remove_file(t.p.notes.join("done")).unwrap();
+        fs::create_dir(t.p.archive.join(STAGING)).unwrap();
+        fs::write(t.p.archive.join(STAGING).join("copy"), "ha").unwrap();
+        t.scan();
+        assert_eq!(t.run(ROOM).unwrap().same, 1);
+        assert_eq!(t.has(), [format!("{AUG}/IMG_1.jpg")]);
+    }
+
+    #[test]
+    fn deleted_from_the_archive_can_be_imported_from_another_card() {
+        let t = Disk::new("again");
+        t.put("IMG_1.jpg", "one");
+        t.scan();
+        t.run(ROOM).unwrap();
+        fs::remove_file(t.p.archive.join(AUG).join("IMG_1.jpg")).unwrap();
+        let mut other = t.p.clone();
+        other.notes = t.d.join("other");
+        scan(&other, &[], &AtomicBool::new(false), &mut |_| {}).unwrap();
+        fs::remove_dir_all(&t.p.notes).unwrap();
+        fs::rename(&other.notes, &t.p.notes).unwrap();
+        assert_eq!(t.run(ROOM).unwrap().photos, 1);
+    }
+
+    #[test]
+    fn links_and_an_unplugged_disk() {
+        let t = Disk::new("links");
+        t.put("IMG_1.jpg", "one");
+        fs::write(t.d.join("secret.jpg"), "secret").unwrap();
+        std::os::unix::fs::symlink(t.d.join("secret.jpg"), t.p.source.join("x.jpg")).unwrap();
+        std::os::unix::fs::symlink(&t.d, t.p.source.join("up")).unwrap();
+        assert_eq!(t.scan().photos, 1);
+        assert!(open_file(&t.p.source, Path::new("x.jpg")).is_err());
+        assert!(open_file(&t.p.source, Path::new("up/secret.jpg")).is_err());
+        fs::remove_dir_all(&t.p.source).unwrap();
+        let (stop, _) = t.run(ROOM).unwrap_err();
+        assert_eq!(stop, Stop::SourceGone);
+        assert!(t.has().is_empty());
+    }
+
+    #[test]
+    fn stopping_keeps_what_is_done() {
+        let t = Disk::new("stop");
+        t.put("a.jpg", "one");
+        t.put("b.jpg", "two");
+        t.scan();
+        let cancel = AtomicBool::new(false);
+        let res = run(
+            &t.p,
+            &Source::Inbox,
+            &mut Canon,
+            &|| ROOM,
+            &|_| Day::new(2024, 1, 5).unwrap(),
+            &cancel,
+            &mut |at| {
+                if at.files == 1 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        );
+        let (stop, at) = res.unwrap_err();
+        assert_eq!((stop, at.files), (Stop::Asked, 1));
+        assert_eq!(t.has().len(), 1);
+        assert_eq!(t.run(ROOM).unwrap().files, 1);
+        assert_eq!(t.has().len(), 2);
+    }
+
+    #[test]
+    fn words_hold_any_name_and_never_leave_the_folder() {
+        for n in ["a b%.jpg", "שלום/x.jpg", "line\nbreak.jpg"] {
+            assert_eq!(unword(&word(Path::new(n))), Some(PathBuf::from(n)));
+        }
+        assert_eq!(unword("../x.jpg"), None);
+        assert_eq!(unword("/etc/x.jpg"), None);
+        assert_eq!(unword("x%2"), None);
+        let i = Item {
+            path: "a b.jpg".into(),
+            size: 3,
+            date: -5,
+        };
+        assert_eq!(Item::parse(&i.line()), Some(i));
+        assert_eq!(Item::parse("3 5"), None);
+        assert_eq!(numbered("IMG_1.CR2.xmp", 2), "IMG_1 (2).CR2.xmp");
+        assert_eq!(numbered("IMG_1.CR2", 1), "IMG_1.CR2");
+    }
+}
