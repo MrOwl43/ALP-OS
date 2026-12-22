@@ -186,6 +186,11 @@ test-vm-installed-d:
 test-vm-installed-e:
     tests/vm/t-screen-04.sh {{image}} plain
 
+# installed-f: T-MIRROR-01, a disk of a two-disk archive drops out and comes
+# back (ADR 0063); three boots, on a runner of its own for the same reason.
+test-vm-installed-f:
+    tests/vm/t-mirror-01.sh {{image}}
+
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.
 test-vm-storage:
