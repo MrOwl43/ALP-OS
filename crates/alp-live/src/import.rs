@@ -372,6 +372,152 @@ pub fn scan(
     Ok(found)
 }
 
+/// Most folders the screen shows to choose from.
+pub const MOST_FOLDERS: usize = 200;
+
+/// A folder of the disk the person can leave out, with what is new in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folder {
+    /// Its names from the disk's root down (at most two); none for the
+    /// files that lie in the root itself.
+    pub at: PathBuf,
+    /// Not one folder but all that found no place among [`MOST_FOLDERS`].
+    pub others: bool,
+    pub photos: u64,
+    pub videos: u64,
+    pub bytes: u64,
+}
+
+/// The folders of the list [`scan`] wrote, as a person knows a card:
+/// `DCIM/100CANON`. A disk with very many is shown by its top folders.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folders {
+    depth: usize,
+    pub list: Vec<Folder>,
+}
+
+impl Folders {
+    pub fn read(p: &Places) -> Self {
+        let mut depth = 2;
+        let mut by: BTreeMap<PathBuf, Folder> = BTreeMap::new();
+        let notes = Notes {
+            dir: p.notes.clone(),
+        };
+        for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+            let mut at = top(&i.path, depth);
+            if depth == 2 && by.len() >= MOST_FOLDERS - 1 && !by.contains_key(&at) {
+                depth = 1;
+                for (k, f) in std::mem::take(&mut by) {
+                    by.entry(top(&k.join("x"), 1)).or_default().take(&f);
+                }
+                at = top(&i.path, depth);
+            }
+            // The last place is for all the others.
+            if by.len() >= MOST_FOLDERS - 1 && !by.contains_key(&at) {
+                at = PathBuf::from("/");
+            }
+            let one = match Kind::of(&i.path.to_string_lossy()) {
+                Kind::Photo => (1, 0),
+                Kind::Video => (0, 1),
+                _ => (0, 0),
+            };
+            by.entry(at).or_default().take(&Folder {
+                photos: one.0,
+                videos: one.1,
+                bytes: i.size,
+                ..Folder::default()
+            });
+        }
+        let mut list: Vec<Folder> = by
+            .into_iter()
+            .map(|(at, f)| Folder {
+                others: at.is_absolute(),
+                at: if at.is_absolute() { PathBuf::new() } else { at },
+                ..f
+            })
+            .collect();
+        list.sort_by_key(|f| f.others);
+        Self { depth, list }
+    }
+
+    /// Which of them a file is in.
+    fn of(&self, file: &Path) -> Option<usize> {
+        let at = top(file, self.depth);
+        self.list
+            .iter()
+            .position(|f| !f.others && f.at == at)
+            .or_else(|| self.list.iter().position(|f| f.others))
+    }
+
+    /// Keep only the folders `picked` on the list; the new sums.
+    pub fn pick(&self, p: &Places, picked: &[usize]) -> std::io::Result<Found> {
+        let notes = Notes {
+            dir: p.notes.clone(),
+        };
+        let new = notes.dir.join("list.new");
+        let mut out = BufWriter::new(fs::File::create(&new)?);
+        let mut found = Found::default();
+        for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+            if !self.of(&i.path).is_some_and(|n| picked.contains(&n)) {
+                continue;
+            }
+            match Kind::of(&i.path.to_string_lossy()) {
+                Kind::Photo => found.photos += 1,
+                Kind::Video => found.videos += 1,
+                _ => found.beside += 1,
+            }
+            found.bytes += i.size;
+            writeln!(out, "{}", i.line())?;
+        }
+        out.flush()?;
+        out.get_ref().sync_all()?;
+        fs::rename(&new, notes.list())?;
+        Ok(found)
+    }
+}
+
+impl Folder {
+    fn take(&mut self, more: &Folder) {
+        self.photos += more.photos;
+        self.videos += more.videos;
+        self.bytes += more.bytes;
+    }
+}
+
+/// The first `depth` folders a file is in.
+fn top(file: &Path, depth: usize) -> PathBuf {
+    file.parent()
+        .unwrap_or(Path::new(""))
+        .components()
+        .take(depth)
+        .collect()
+}
+
+/// Where the files are that an import added to the catalog since it was
+/// `from` bytes long, as the Files page shows it ([`layout::shown`]): the
+/// first folder, and how many there are (counted to 1000).
+pub fn added(catalog: &Path, from: u64) -> (Option<PathBuf>, usize) {
+    let mut at: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let Ok(mut f) = fs::File::open(catalog) else {
+        return (None, 0);
+    };
+    if f.seek(SeekFrom::Start(from)).is_err() {
+        return (None, 0);
+    }
+    for l in BufReader::new(f).lines().map_while(Result::ok) {
+        if let Some(d) = l
+            .split(' ')
+            .nth(3)
+            .and_then(unword)
+            .and_then(|p| layout::shown(p.parent()?))
+            && at.len() < 1000
+        {
+            at.insert(d);
+        }
+    }
+    (at.first().cloned(), at.len())
+}
+
 /// Is the disk still there? An unplugged disk's root cannot be read.
 fn alive(root: &Path) -> bool {
     fs::read_dir(root).is_ok_and(|mut r| r.next().is_none_or(|e| e.is_ok()))
@@ -417,8 +563,8 @@ fn open_file(root: &Path, rel: &Path) -> std::io::Result<fs::File> {
     }
 }
 
-/// Every file the archive's folders hold, by its SHA-256: one line each, in
-/// the index. In memory only 16 bytes a file, so millions fit.
+/// Every file the archive's folders hold, by its SHA-256: one line each
+/// (sum, size, day, path), in the index. In memory only 16 bytes a file, so millions fit.
 pub struct Catalog {
     at: PathBuf,
     /// The sum's first half and where its line starts, sorted.
@@ -499,7 +645,7 @@ impl Catalog {
             if (w.next(), w.next().and_then(|s| s.parse().ok())) != (Some(sha), Some(size)) {
                 continue;
             }
-            let Some(path) = w.next().and_then(unword) else {
+            let Some(path) = w.nth(1).and_then(unword) else {
                 continue;
             };
             // Deleted or moved by the person since: not in the archive.
@@ -512,8 +658,8 @@ impl Catalog {
         Ok(None)
     }
 
-    fn add(&mut self, sha: &str, size: u64, path: &Path) -> std::io::Result<()> {
-        let l = format!("{sha} {size} {}\n", word(path));
+    fn add(&mut self, sha: &str, size: u64, day: Day, path: &Path) -> std::io::Result<()> {
+        let l = format!("{sha} {size} {} {}\n", day.day_folder(), word(path));
         if let Some(k) = half(sha.as_bytes().get(..16).unwrap_or_default()) {
             self.new.insert(k, self.end);
         }
@@ -798,7 +944,7 @@ impl Work<'_> {
             let key = pair(&pl.folder, i);
             let names = wants.get(&key).cloned().unwrap_or_default();
             let number = numbers.get(&key).copied();
-            match self.one(i, &pl.folder, &names, number, say) {
+            match self.one(i, pl, &names, number, say) {
                 Ok(Some(n)) => {
                     numbers.insert(key, n);
                     match Kind::of(&i.path.to_string_lossy()) {
@@ -833,11 +979,12 @@ impl Work<'_> {
     fn one(
         &mut self,
         i: &Item,
-        folder: &Path,
+        pl: &layout::Placement,
         names: &[String],
         number: Option<u32>,
         say: &mut dyn FnMut(At),
     ) -> Result<Option<u32>, Copy> {
+        let folder = pl.folder.as_path();
         let mut src = open_file(&self.p.source, &i.path).map_err(|_| Copy::Unread)?;
         let m = src.metadata().map_err(|_| Copy::Unread)?;
         let tmp = self.p.archive.join(STAGING).join("copy");
@@ -890,6 +1037,7 @@ impl Work<'_> {
                     .add(
                         &sha,
                         size,
+                        pl.day,
                         &folder.join(numbered(&name, number.unwrap_or(1))),
                     )
                     .and_then(|()| self.done.add(&i.line()))
@@ -909,7 +1057,7 @@ impl Work<'_> {
             .and_then(|d| d.sync_all())
             .map_err(Copy::written)?;
         self.catalog
-            .add(&sha, size, &folder.join(&new))
+            .add(&sha, size, pl.day, &folder.join(&new))
             .and_then(|()| self.done.add(&i.line()))
             .map_err(Copy::written)?;
         Ok(Some(n))
@@ -1100,6 +1248,72 @@ mod tests {
         fs::remove_dir_all(&t.p.notes).unwrap();
         fs::rename(&other.notes, &t.p.notes).unwrap();
         assert_eq!(t.run(ROOM).unwrap().photos, 1);
+    }
+
+    #[test]
+    fn only_the_folders_ticked_are_imported() {
+        let t = Disk::new("ticks");
+        t.put("DCIM/100CANON/a.jpg", "one");
+        t.put("DCIM/100CANON/more/b.jpg", "two2");
+        t.put("DCIM/101CANON/c.mp4", "film");
+        t.put("top.jpg", "top");
+        t.scan();
+        let f = Folders::read(&t.p);
+        let seen: Vec<_> = f
+            .list
+            .iter()
+            .map(|f| (f.at.to_str().unwrap(), f.photos, f.videos, f.bytes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("", 1, 0, 3),
+                ("DCIM/100CANON", 2, 0, 7),
+                ("DCIM/101CANON", 0, 1, 4)
+            ]
+        );
+        let got = f.pick(&t.p, &[1]).unwrap();
+        assert_eq!((got.photos, got.videos, got.bytes), (2, 0, 7));
+        assert_eq!(t.run(ROOM).unwrap().photos, 2);
+        let (first, n) = added(&t.p.catalog, 0);
+        assert_eq!(
+            (first, n),
+            (Some("Imported/Canon EOS R6/2023/08".into()), 1)
+        );
+        // What was left out is found again.
+        let f = t.scan();
+        assert_eq!((f.photos, f.videos, f.known), (1, 1, 2));
+    }
+
+    #[test]
+    fn a_disk_with_very_many_folders_is_shown_by_its_top_ones() {
+        let t = Disk::new("many");
+        for n in 0..MOST_FOLDERS + 5 {
+            t.put(&format!("Pictures/{n}/a.jpg"), "one");
+        }
+        t.put("Old/x/b.jpg", "two");
+        t.scan();
+        let f = Folders::read(&t.p);
+        let seen: Vec<_> = f.list.iter().map(|f| (f.at.to_str(), f.photos)).collect();
+        assert_eq!(
+            seen,
+            [
+                (Some("Old"), 1),
+                (Some("Pictures"), MOST_FOLDERS as u64 + 5)
+            ]
+        );
+        assert_eq!(f.pick(&t.p, &[0]).unwrap().photos, 1);
+
+        let t = Disk::new("wide");
+        for n in 0..MOST_FOLDERS + 5 {
+            t.put(&format!("{n:03}/a.jpg"), "one");
+        }
+        t.scan();
+        let f = Folders::read(&t.p);
+        assert_eq!(f.list.len(), MOST_FOLDERS);
+        let last = f.list.last().unwrap();
+        assert_eq!((last.others, last.photos), (true, 6));
+        assert_eq!(f.pick(&t.p, &[MOST_FOLDERS - 1]).unwrap().photos, 6);
     }
 
     #[test]

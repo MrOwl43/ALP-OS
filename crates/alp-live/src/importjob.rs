@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::fail::Fail;
-use crate::import::{self, At, Facts, Found, Places, Stop};
+use crate::fail::{Fail, display_safe};
+use crate::import::{self, At, Facts, Folders, Found, Places, Stop};
 use crate::layout::{Day, Source};
 use crate::{archive, immich, index, media};
 
@@ -57,7 +57,12 @@ struct Job {
     /// The disk's notes are kept by this ([`media::known_as`]).
     same: String,
     found: Found,
+    /// What can be left out.
+    folders: Folders,
     at: At,
+    /// Where the new files are, as the Files page shows it: the first
+    /// folder and how many.
+    into: (Option<PathBuf>, usize),
     /// Why it stopped: a key, and words for the screen.
     why: Option<(&'static str, String)>,
     started: Option<Instant>,
@@ -182,9 +187,11 @@ pub fn look(media: &str, only: Vec<PathBuf>) -> Result<(), Fail> {
     std::thread::spawn(move || {
         let p = places(&m.root, &same);
         let res = import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f));
+        let folders = res.as_ref().map(|_| Folders::read(&p)).unwrap_or_default();
         update(|j| match &res {
             Ok(f) => {
                 j.found = *f;
+                j.folders = folders;
                 j.phase = Phase::Found;
             }
             Err(s) => {
@@ -200,19 +207,31 @@ fn busy() -> Fail {
     Fail::new("import.busy", "An import is running already.")
 }
 
-/// Import what [`look`] found.
-pub fn start() -> Result<(), Fail> {
+/// Import what [`look`] found: all of it, or only the folders `picked` (by
+/// their place in `state.import.folders`).
+pub fn start(picked: Option<&[usize]>) -> Result<(), Fail> {
     ready()?;
-    let (media, same, label) = {
+    let (media, same, label, folders) = {
         let mut g = job();
         let j = g
             .as_mut()
             .filter(|j| j.phase == Phase::Found)
             .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))?;
+        if picked.is_some_and(|p| p.is_empty() || p.iter().any(|n| *n >= j.folders.list.len())) {
+            return Err(Fail::new(
+                "import.nothing",
+                "Choose at least one folder to import.",
+            ));
+        }
         j.phase = Phase::Running;
         j.started = Some(Instant::now());
         CANCEL.store(false, Ordering::Relaxed);
-        (j.media.clone(), j.same.clone(), j.label.clone())
+        (
+            j.media.clone(),
+            j.same.clone(),
+            j.label.clone(),
+            j.folders.clone(),
+        )
     };
     // The same disk, still plugged in, or nothing.
     let m = match media::known_as(&media)
@@ -232,8 +251,19 @@ pub fn start() -> Result<(), Fail> {
             return Err(f);
         }
     };
+    let picked = picked.map(<[usize]>::to_vec);
     std::thread::spawn(move || {
         let p = places(&m.root, &same);
+        if let Some(n) = picked
+            && let Err(e) = folders.pick(&p, &n)
+        {
+            update(|j| {
+                j.phase = Phase::Stopped;
+                j.why = Some(why(&Stop::Archive(e.to_string())));
+            });
+            return;
+        }
+        let before = std::fs::metadata(&p.catalog).map_or(0, |m| m.len());
         let source = Source::Import {
             from: label,
             by_cable_camera: false,
@@ -266,6 +296,7 @@ pub fn start() -> Result<(), Fail> {
             at.failed,
             if res.is_ok() { "done" } else { "stopped" }
         );
+        let into = import::added(&p.catalog, before);
         if at.photos + at.videos > 0
             && let Err(e) = immich::show_imports()
         {
@@ -274,6 +305,7 @@ pub fn start() -> Result<(), Fail> {
         }
         update(|j| {
             j.at = at;
+            j.into = into;
             j.phase = if res.is_ok() {
                 Phase::Done
             } else {
@@ -478,6 +510,14 @@ pub fn json() -> Value {
         "photos": j.at.photos, "videos": j.at.videos,
         "same": j.at.same, "failed": j.at.failed,
         "seconds_left": left,
+        // Names from a disk anyone could have written: text only.
+        "folders": j.folders.list.iter().map(|f| json!({
+            "name": f.at.iter().map(|n| display_safe(&n.to_string_lossy(), 80)).collect::<Vec<_>>(),
+            "others": f.others, "photos": f.photos, "videos": f.videos, "bytes": f.bytes,
+        })).collect::<Vec<_>>(),
+        "into": {"first": j.into.0.as_ref().map(|p| p.iter()
+                    .map(|n| n.to_string_lossy()).collect::<Vec<_>>()),
+                 "count": j.into.1},
         "error": j.why.as_ref().map(|(k, m)| json!({"key": k, "message": m})),
     })
 }

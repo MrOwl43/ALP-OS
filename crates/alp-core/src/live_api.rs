@@ -2315,10 +2315,26 @@ impl Live {
         Ok(Response::json(202, &json!({})))
     }
 
-    /// `POST media/import/start`: copy what the last look found.
-    fn import_start(&self) -> Result<Response, Fail> {
+    /// `POST media/import/start {folders?}`: copy what the last look found,
+    /// all of it or only those of `state.import.folders` (by number).
+    fn import_start(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let picked = match b.get("folders") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_array()
+                    .and_then(|a| {
+                        a.iter()
+                            .map(|n| n.as_u64().and_then(|n| usize::try_from(n).ok()))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| {
+                        Fail::new("request.json", "\"folders\" must be a list of numbers.")
+                    })?,
+            ),
+        };
         self.import_may()?;
-        importjob::start()?;
+        importjob::start(picked.as_deref())?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -2736,7 +2752,7 @@ impl Live {
             "media/eject" if post => body(req).and_then(|b| live_media::eject(&b)),
             // Import (ADR 0051): look through a disk, then copy.
             "media/import/look" if post => self.import_look(req),
-            "media/import/start" if post => self.import_start(),
+            "media/import/start" if post => self.import_start(req),
             "media/import/stop" if post => {
                 importjob::ask_stop();
                 Ok(Response::json(200, &json!({})))
