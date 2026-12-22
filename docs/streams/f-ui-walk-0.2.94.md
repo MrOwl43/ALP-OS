@@ -19,6 +19,21 @@ All 9 steps reached the "All good" dashboard.
 | 5 | Final review ("Ready to set up") | The erase slider is below the fold. "Erase and set up" is visible but disabled, with no hint beside it. | Slider visible without scrolling, or a hint next to the button. |
 | 6 | Final review | It says "Step 7 of 9"; steps 8 and 9 come only after the erase. | Owner/UX decision on how the review page is counted. |
 
+## State in 0.3 (branch claude/0.3-m-sync, 2026-12-22)
+
+| # | State |
+|---|-------|
+| 1 | Setup: gone, Continue stays off until both checks are green. The same fault was still in Settings (change the password, encrypt later) and in the restore page's new password: fixed, the error goes when the person types again. |
+| 2 | Twice only by design: the recovery step uses the password typed on this screen (`setup.rs` `asks_password`). It asks a third time only once that password is gone from memory, as after a sign-out (idle 5 minutes, likely in a slow emulated run) or a restart. Not seen again, not run in a VM. |
+| 3 | Gone: one grey Back with an arrow at the same place on every setup page. Pages that confirm a delete say Cancel, as in demo 0.28. |
+| 4 | Gone: Back and Continue are in a fixed bottom bar. |
+| 5 | The slide shows only when the disk was not already confirmed on its card. Fixed for that case: the bottom bar says "Slide to the end to erase these disks." beside the button until it is done. |
+| 6 | Gone: setup pages show the four acts of demo 0.28, not "Step 7 of 9". |
+
+"Room left 42 GB" on an 85 GB disk is right: with one photos disk every photo is kept twice on it
+(Btrfs `dup`, ADR 0028, spec block 4), so half of the disk is room. The spec also asks the screens to
+say so and to offer a switch; no screen of 0.3 does either. Owner decision (demo 0.28 does not show it).
+
 ## To check (not confirmed as a bug)
 
 - Dashboard: "Room left 42 GB" on an 85 GB photos disk with 0 photos. Could be intended overhead or
