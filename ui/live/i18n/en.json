@@ -1950,6 +1950,7 @@
  "install.way.portable.3": "No gallery, no lock and no earlier versions.",
  "install.way.portable.4": "Nothing on the disk is deleted.",
  "install.way.portable.next": "Next, choose a disk for the folder.",
+ "install.way.two": "When running from the USB stick, ask about a second hard disk for the ALP-Archive",
  "disk.map.os": "ALP-OS",
  "disk.map.archive": "ALP-Archive",
  "disk.locked.title": "Hard disks you cannot use here",
