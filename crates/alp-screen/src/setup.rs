@@ -1871,7 +1871,7 @@ impl SetupUi {
                 self.pw_again.set(false);
                 true
             }
-            Err(()) => {
+            Err(setup::TickFirst) => {
                 self.pw_note.say("bad", &self.texts.t("pw.enc.tick_first"));
                 self.enc_understood.grab_focus();
                 false

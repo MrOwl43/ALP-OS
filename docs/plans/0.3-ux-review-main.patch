@@ -1,0 +1,352 @@
+diff --git a/crates/alp-screen/src/dialogs.rs b/crates/alp-screen/src/dialogs.rs
+index efad3d7..b88aac7 100644
+--- a/crates/alp-screen/src/dialogs.rs
++++ b/crates/alp-screen/src/dialogs.rs
+@@ -741,10 +741,6 @@ pub fn sub_window(
+ /// "Forgot your password?" for the lock screen: a quiet link that opens a
+ /// page of words (`alp_screen::forgot`). `state` gives alpd's last answer.
+ /// It asks for nothing and sends nothing.
+-#[expect(
+-    dead_code,
+-    reason = "main.rs adds it to the lock page: docs/plans/0.3-ux-review.md"
+-)]
+ pub fn forgot_link(texts: &Rc<Texts>, state: impl Fn() -> Value + 'static) -> gtk4::Button {
+     let link = gtk4::Button::builder()
+         .label(texts.t("forgot.link"))
+diff --git a/crates/alp-screen/src/home3.rs b/crates/alp-screen/src/home3.rs
+index b6b2f6d..f731b26 100644
+--- a/crates/alp-screen/src/home3.rs
++++ b/crates/alp-screen/src/home3.rs
+@@ -39,10 +39,6 @@ pub struct Home3 {
+ }
+ 
+ /// The parts of Home that main.rs owns.
+-#[expect(
+-    dead_code,
+-    reason = "main.rs calls layout: docs/plans/0.3-ux-review.md"
+-)]
+ pub struct Parts<'a> {
+     pub badge: &'a gtk4::Image,
+     pub title: &'a gtk4::Label,
+@@ -59,7 +55,6 @@ pub struct Parts<'a> {
+ 
+ /// The home page (UX review proposal 2): the status in one line on top, so
+ /// that the photos and the phones are in view on a 768-pixel-high screen.
+-#[expect(dead_code, reason = "main.rs calls it: docs/plans/0.3-ux-review.md")]
+ pub fn layout(p: &Parts, tiles: &Home3) -> gtk4::ScrolledWindow {
+     p.badge.set_pixel_size(style::px(24));
+     p.badge.add_css_class("small");
+diff --git a/crates/alp-screen/src/main.rs b/crates/alp-screen/src/main.rs
+index ab08075..40ee4c3 100644
+--- a/crates/alp-screen/src/main.rs
++++ b/crates/alp-screen/src/main.rs
+@@ -149,6 +149,8 @@ struct LockUi {
+     /// Where the orange "important change" banner goes (filled in build(),
+     /// once the dialog context exists).
+     alert_slot: gtk4::Box,
++    /// alpd's last answer, for "Forgot your password?".
++    state: Rc<RefCell<Value>>,
+ }
+ 
+ /// The lock screen's two tiles (demo 0.28, S14: Disks and Phones, from
+@@ -196,7 +198,6 @@ struct HomeUi {
+ struct SettingsUi {
+     about: Rc<pages::AboutUi>,
+     time: Rc<pages::TimeUi>,
+-    power: Rc<pages::PowerUi>,
+     phones: Rc<phones::PhonesUi>,
+     account: Rc<account::AccountUi>,
+     disk: Rc<disk::DiskUi>,
+@@ -364,6 +365,9 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+         .build();
+     bottom.append(&error.root);
+     bottom.append(&bar);
++    let state = Rc::new(RefCell::new(Value::Null));
++    let s = state.clone();
++    bottom.append(&dialogs::forgot_link(texts, move || s.borrow().clone()));
+ 
+     // The facts scroll when the screen is small; the sign-in stays in view.
+     let upper = gtk4::Box::builder()
+@@ -393,6 +397,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+         tiles,
+         activity: activity.root.clone().upcast(),
+         alert_slot,
++        state,
+     };
+     (page, ui)
+ }
+@@ -458,15 +463,6 @@ fn build(app: &adw::Application) {
+         ),
+     };
+     home.badge.add_css_class("ring");
+-    home.title.set_xalign(0.5);
+-    home.title.set_justify(gtk4::Justification::Center);
+-    home.line.set_xalign(0.5);
+-    home.line.set_justify(gtk4::Justification::Center);
+-    let lock_btn = style::button(
+-        "system-lock-screen-symbolic",
+-        &texts.t("home.lock"),
+-        &["pill", "glass-btn"],
+-    );
+     let settings_btn = style::button(
+         "alp-settings-symbolic",
+         &texts.t("home.settings"),
+@@ -505,12 +501,16 @@ fn build(app: &adw::Application) {
+     let lock_alert = lockalert::LockAlert::new(&ctx);
+     lock.alert_slot.append(lock_alert.widget());
+     let home_alert = lockalert::LockAlert::new(&ctx);
+-    let home_page = home_layout(
+-        &home,
+-        &[&home.photos_btn, &settings_btn, &lock_btn],
+-        home_alert.widget(),
+-        &reminders.root,
+-        &open_banner,
++    let home_page = home3::layout(
++        &home3::Parts {
++            badge: &home.badge,
++            title: &home.title,
++            line: &home.line,
++            buttons: &[&settings_btn],
++            alert: home_alert.widget(),
++            open_banner: &open_banner,
++            reminders: &reminders.root,
++        },
+         &tiles,
+     );
+     let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+@@ -959,7 +959,7 @@ fn build(app: &adw::Application) {
+     }
+     {
+         let (client, tx) = (client.clone(), tx.clone());
+-        lock_btn.connect_clicked(move |_| {
++        ui.bar.on_lock(move || {
+             let (client, tx) = (client.clone(), tx.clone());
+             std::thread::spawn(move || {
+                 let _ = client.post("live/console/lock", &json!({}));
+@@ -1447,7 +1447,6 @@ fn handle(ui: &Ui, m: Msg) {
+                 ui.pair.show_pending(&model::pairing::pending(&w));
+                 ui.set.about.update(&w);
+                 ui.set.time.update(&w);
+-                ui.set.power.update(&w);
+                 ui.reminders.show(&w);
+                 ui.set.phones.update(&w);
+                 ui.set.account.update(&w);
+@@ -1474,6 +1473,7 @@ fn handle(ui: &Ui, m: Msg) {
+                 // The 0.3 lock screen (demo 0.28): "All good" or "Needs a
+                 // look", then Disks and Phones.
+                 let view = alp_screen::lock_view::lock_view(&w, dialogs::now());
++                *ui.lock.state.borrow_mut() = w.clone();
+                 ui.lock.status.set_label(&view.status.title.text(&ui.texts));
+                 let t = model::home::Tiles::from_state(&w);
+                 ui.lock.tiles.show(&ui.texts, &view, t.archive_locked);
+@@ -1589,10 +1589,9 @@ fn tone_of_tab(id: &str) -> Tone {
+     match id {
+         "phones" | "display" => Tone::Violet,
+         "password" => Tone::Bad,
+-        "disk" | "disks" => Tone::Ok,
++        "disk" => Tone::Ok,
+         "network" | "about" | "notes" => Tone::Blue,
+         "time" => Tone::Teal,
+-        "power" => Tone::Warn,
+         _ => Tone::Grey,
+     }
+ }
+@@ -1626,8 +1625,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+     // Time & Language, Power and About (pages.rs).
+     let time = pages::TimeUi::new(ctx);
+     let time_page = time.page.clone();
+-    let power = pages::PowerUi::new(ctx);
+-    let power_page = power.page.clone();
+     let about = pages::AboutUi::new(ctx);
+     let about_page = about.page.clone();
+ 
+@@ -1703,9 +1700,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+     heading.set_margin_start(12);
+     heading.set_margin_top(style::px(24));
+     heading.set_margin_bottom(style::px(4));
+-    // The two tabs demo 0.28 added that have no page of their own yet
+-    // (`settings_tabs::Tab::page_today`): All disks opens Advanced > Disks
+-    // (behind the password), Sound says "Coming soon".
+     // Notifications and logs (0.3 S17): the list itself, drawn from
+     // `notes_view`; the activity log window is one button on it.
+     let notes_page = page(());
+@@ -1717,52 +1711,16 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+         g.add(&notes.root);
+         notes_page.add(&g);
+     }
+-    let all_disks_page = page(());
+-    {
+-        let row = icon_row(
+-            &texts.t("set3.tab.disks"),
+-            "drive-multidisk-symbolic",
+-            Tone::Ok,
+-        );
+-        row.set_subtitle(&crate::setup::text(
+-            texts,
+-            "disk.actions.d",
+-            "Check the disk's health, or make it safe to unplug.",
+-        ));
+-        let b = style::button(
+-            "go-next-symbolic",
+-            &crate::setup::text(texts, "disk.actions.go", "Open"),
+-            &[],
+-        );
+-        b.set_valign(gtk4::Align::Center);
+-        let a = adv.clone();
+-        b.connect_clicked(move |b| a.open_disks(b));
+-        row.add_suffix(&b);
+-        row.set_activatable_widget(Some(&b));
+-        let g = adw::PreferencesGroup::new();
+-        g.add(&row);
+-        all_disks_page.add(&g);
+-    }
+-    let sound_page = page(());
+-    {
+-        let g = adw::PreferencesGroup::builder()
+-            .description(texts.t("set3.soon"))
+-            .build();
+-        sound_page.add(&g);
+-    }
+     let page_of = |id: &str| -> Option<&adw::PreferencesPage> {
+         Some(match id {
+             "display" => &display_page,
+             "time" => &time_page,
+             "network" => &network_page,
+-            "sound" => &sound_page,
+-            "power" => &power_page,
+             "about" => &about_page,
+             "phones" => &phones_page,
+             "password" => &password_page,
+             "notes" => &notes_page,
+             "disk" => &disk_page,
+-            "disks" => &all_disks_page,
+             "advanced" => &advanced_page,
+             _ => return None,
+         })
+@@ -1770,7 +1728,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+     // Family Chain stays out of Settings until the feature is ready (owner
+     // 2026-12-12): its page is kept, with no row.
+     pages.add_named(&chain_page, Some("chain"));
+-    // The demo's twelve tabs in four groups (S15), a heading row per group.
++    // Nine tabs in three groups, a heading row per group.
+     let mut cat_rows: Vec<(String, gtk4::ListBoxRow)> = Vec::new();
+     let mut names: Vec<(String, String)> = Vec::new();
+     for group in alp_screen::settings_tabs::groups() {
+@@ -1903,7 +1861,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+         notes,
+         about,
+         time,
+-        power,
+         phones,
+         account,
+         disk,
+@@ -2087,63 +2044,3 @@ fn open_banner(texts: &Texts) -> gtk4::Box {
+     banner.append(&help.button);
+     banner
+ }
+-
+-/// The home page, right on the wallpaper as in the 0.2.6 console: the
+-/// status disc, headline and buttons centred on top, the glass tiles below,
+-/// using the whole screen.
+-fn home_layout(
+-    home: &HomeUi,
+-    buttons: &[&gtk4::Button],
+-    alert: &gtk4::Box,
+-    reminders: &gtk4::Box,
+-    open_banner: &gtk4::Box,
+-    tiles: &home3::Home3,
+-) -> gtk4::ScrolledWindow {
+-    let head = gtk4::Box::builder()
+-        .orientation(gtk4::Orientation::Vertical)
+-        .spacing(style::px(6))
+-        .halign(gtk4::Align::Center)
+-        .css_classes(["on-wallpaper"])
+-        .build();
+-    home.badge.set_halign(gtk4::Align::Center);
+-    home.badge.set_margin_bottom(style::px(8));
+-    head.append(&home.badge);
+-    head.append(&home.title);
+-    head.append(&home.line);
+-    // Status, the row of tiles, then the buttons (UX review 0.2.86, P1
+-    // daily 2: the 0.2.7 order).
+-    let actions = gtk4::Box::builder()
+-        .orientation(gtk4::Orientation::Horizontal)
+-        .spacing(style::px(12))
+-        .margin_top(style::px(14))
+-        .halign(gtk4::Align::Center)
+-        .build();
+-    for b in buttons {
+-        actions.append(*b);
+-    }
+-    let page = gtk4::Box::builder()
+-        .orientation(gtk4::Orientation::Vertical)
+-        .spacing(style::px(26))
+-        .margin_top(style::px(24))
+-        .margin_bottom(style::px(32))
+-        .margin_start(style::px(48))
+-        .margin_end(style::px(48))
+-        .build();
+-    page.append(&head);
+-    // The buttons right under the status, so Settings and Lock stay in
+-    // view on a 768-pixel-high screen above the 0.3 tiles.
+-    page.append(&actions);
+-    page.append(alert);
+-    page.append(reminders);
+-    page.append(open_banner);
+-    page.append(&tiles.tiles);
+-    page.append(&tiles.info);
+-    style::scroll(
+-        // sp: follows the screen scale by itself (see the lock page).
+-        &adw::Clamp::builder()
+-            .maximum_size(1200)
+-            .tightening_threshold(1000)
+-            .child(&page)
+-            .build(),
+-    )
+-}
+diff --git a/crates/alp-screen/src/pages.rs b/crates/alp-screen/src/pages.rs
+index 8d76c62..9ee3565 100644
+--- a/crates/alp-screen/src/pages.rs
++++ b/crates/alp-screen/src/pages.rs
+@@ -249,9 +249,6 @@ impl TimeUi {
+ /// Start again, shut down and the battery: a group on Settings > Screen
+ /// and power (it had a tab of its own before the UX review).
+ pub struct PowerUi {
+-    /// The tab it had; main.rs still names it (see
+-    /// docs/plans/0.3-ux-review.md, wiring).
+-    pub page: adw::PreferencesPage,
+     pub group: adw::PreferencesGroup,
+     battery: adw::ActionRow,
+     ctx: Ctx,
+@@ -327,7 +324,6 @@ impl PowerUi {
+             });
+         }
+         Rc::new(PowerUi {
+-            page: page(),
+             group: g,
+             battery,
+             ctx: ctx.clone(),
+diff --git a/crates/alp-screen/src/topbar.rs b/crates/alp-screen/src/topbar.rs
+index c1b1695..79cc14b 100644
+--- a/crates/alp-screen/src/topbar.rs
++++ b/crates/alp-screen/src/topbar.rs
+@@ -189,7 +189,6 @@ impl TopBar {
+     }
+ 
+     /// What the lock icon does; from then on it shows while signed in.
+-    #[expect(dead_code, reason = "main.rs wires it: docs/plans/0.3-ux-review.md")]
+     pub fn on_lock(&self, f: impl Fn() + 'static) {
+         self.lock_wired.set(true);
+         self.lock.connect_clicked(move |_| f());
+diff --git a/ui/live/i18n/en.json b/ui/live/i18n/en.json
+index 5d5de73..b67a3e5 100644
+--- a/ui/live/i18n/en.json
++++ b/ui/live/i18n/en.json
+@@ -1566,7 +1566,6 @@
+  "set3.tab.disk": "Disks",
+  "set3.tab.disks": "All disks",
+  "set3.tab.advanced": "Advanced",
+- "set3.soon": "Coming soon.",
+  "files3.title": "Files",
+  "files3.all": "All files",
+  "files3.photos": "Photos",

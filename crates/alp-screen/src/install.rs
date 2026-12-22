@@ -1336,9 +1336,9 @@ impl InstallUi {
                         .find(|(x, _)| *x == w)
                         .map(|(_, c)| c.clone()),
                 };
-                if let Some(c) = check {
-                    c.set_active(true);
-                }
+                // Not offered any more (after a restart): nothing is taken.
+                let Some(c) = check else { return };
+                c.set_active(true);
                 // The advice was taken: on with that way at once.
                 u.show_view(View::Place);
                 u.advance();
@@ -1508,6 +1508,7 @@ impl InstallUi {
         self.mode.set(Mode::Setup);
         self.start(View::Place);
         self.place_install.set_sensitive(false);
+        self.full_row.set_sensitive(false);
         self.stick_after_pw.set(true);
         self.stick_enc.set(Some(locked));
         // Nothing comes before this page now: Back would only reopen it.
@@ -1818,6 +1819,7 @@ impl InstallUi {
         // Pool: the stick is kept; elsewhere nothing is picked yet.
         self.place_install.set_active(false);
         self.place_install.set_sensitive(true);
+        self.full_row.set_sensitive(true);
         self.place_keep.set_active(false);
         for (_, c) in &self.place_ways {
             c.set_active(false);

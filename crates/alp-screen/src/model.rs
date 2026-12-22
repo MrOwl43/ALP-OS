@@ -656,17 +656,21 @@ pub mod setup {
         }
     }
 
+    /// Encryption is on, but "if I lose both" is not ticked yet.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TickFirst;
+
     /// The switch's answer on Continue: `Ok(None)` leaves the answer a
     /// restore brought. `Err`: on, but "if I lose both" is not ticked.
     pub fn encrypt_answer(
         s: EncryptSwitch,
         on: bool,
         understood: bool,
-    ) -> Result<Option<bool>, ()> {
+    ) -> Result<Option<bool>, TickFirst> {
         match s {
             EncryptSwitch::Hidden => Ok(None),
             EncryptSwitch::Cannot(_) => Ok(Some(false)),
-            EncryptSwitch::Free { .. } if on && !understood => Err(()),
+            EncryptSwitch::Free { .. } if on && !understood => Err(TickFirst),
             EncryptSwitch::Free { .. } => Ok(Some(on)),
         }
     }
@@ -2219,7 +2223,7 @@ mod tests {
         assert_eq!(free, Free { note: "" });
         // Off unless turned on, and on only with "if I lose both" ticked.
         assert_eq!(encrypt_answer(free, false, false), Ok(Some(false)));
-        assert_eq!(encrypt_answer(free, true, false), Err(()));
+        assert_eq!(encrypt_answer(free, true, false), Err(setup::TickFirst));
         assert_eq!(encrypt_answer(free, true, true), Ok(Some(true)));
         // A folder disk that encryption would erase says so.
         assert_eq!(
