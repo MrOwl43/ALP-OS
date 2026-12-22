@@ -1713,6 +1713,7 @@
  "work.import": "Importing from a disk",
  "work.export": "Copying files to a disk",
  "work.backup_disk": "Copying your archive to the backup disk",
+ "work.one_disk": "Going back to one hard disk",
  "work.prepare_disk": "Preparing a disk",
  "work.check_disk": "Checking a disk",
  "work.open_archive": "Opening your archive",

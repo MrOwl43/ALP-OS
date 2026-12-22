@@ -20,8 +20,10 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub use alp_storage::grow::CODE;
 use alp_storage::grow::{self, Balance, Facts, Step, Way};
 use alp_storage::pool::{self as store, System};
 use serde_json::{Value, json};
@@ -32,6 +34,7 @@ use crate::format;
 use crate::job::{End, Meter, Progress, Update};
 use crate::pool::{self, AddStep, Adding, Record, TOP_MNT, by_partuuid};
 use crate::poolcheck::{Load, systemctl};
+use crate::work::{self, Kind, Wait, Work};
 
 /// How often [`tick`] is called.
 pub const EVERY: Duration = Duration::from_secs(20);
@@ -146,12 +149,15 @@ struct Watch {
     /// Bytes on both disks over the time copying really worked.
     meter: Meter,
     worked: Duration,
-    /// For the state.
-    say: Say,
+    /// Its line on the live panel; `None` once it ended.
+    line: Option<Work>,
 }
 
+/// What the state says. In a place of its own: [`tick`] may have to wait
+/// for a disk, and the state never waits for `tick`.
 #[derive(Debug, Clone, Default)]
 struct Say {
+    part: String,
     state: &'static str,
     why: Option<&'static str>,
     done: u64,
@@ -160,12 +166,27 @@ struct Say {
     left: Option<u64>,
 }
 
+/// Held while something about the second disk is changed: by [`tick`],
+/// [`add`] and [`leave`].
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+static SAY: Mutex<Option<Say>> = Mutex::new(None);
+/// The person asked to try again ([`retry`]).
+static RETRY: AtomicBool = AtomicBool::new(false);
 
-fn watch() -> std::sync::MutexGuard<'static, Option<Watch>> {
-    WATCH
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn set_say(s: Option<Say>) {
+    *lock(&SAY) = s;
+}
+
+/// This adding is over, or another part of it begins.
+fn forget(watch: &mut Option<Watch>, end: fn(Work)) {
+    if let Some(w) = watch.take().and_then(|w| w.line) {
+        end(w);
+    }
+    set_say(None);
 }
 
 impl Watch {
@@ -182,9 +203,11 @@ impl Watch {
             errors: None,
             meter: Meter::new(Duration::from_secs(20 * 60)),
             worked: Duration::ZERO,
-            say: Say {
-                state: "paused",
-                ..Say::default()
+            line: match a.step {
+                AddStep::Copy => Some(work::begin(Kind::BackupDisk)),
+                AddStep::Leave => Some(work::begin(Kind::OneDisk)),
+                // The damage check has a line of its own.
+                AddStep::Check => None,
             },
         }
     }
@@ -236,6 +259,24 @@ fn fit(size: u64, first: u64, used: u64) -> Fit {
         room_after: size.min(first),
         room_now: first,
     }
+}
+
+/// What the archive needs of a second disk.
+#[derive(Debug, Clone, Copy)]
+pub struct Needs {
+    pub needed_bytes: u64,
+    pub used_bytes: u64,
+    /// Room of the disk it is on now.
+    pub room_bytes: u64,
+}
+
+pub fn needs() -> Result<Needs, String> {
+    let (first, used) = archive_now()?;
+    Ok(Needs {
+        needed_bytes: grow::needed(used),
+        used_bytes: used,
+        room_bytes: first,
+    })
 }
 
 /// Would the disk `disk_id` do? Reads only.
@@ -294,7 +335,7 @@ fn words_slot(rec: &Record, words: Option<&str>) -> Result<Option<u8>, String> {
 /// begins right after. `check` and `format::check` ran for the request; both
 /// run again here.
 pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Result<(), End> {
-    let stop = |step: &'static str, m: String| End::failed(grow::CODE, step, m);
+    let stop = |step: &'static str, m: String| End::failed(CODE, step, m);
     let checking = |m: String| stop("checking", m);
     say(&Update::step("checking", "Checking both disks…", 3));
     if let Some(why) = refusal_now() {
@@ -348,6 +389,7 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         "Adding the disk to your ALP-Archive…",
         80,
     ));
+    let mut watch = lock(&WATCH);
     // From here on every start knows about the new disk, whether btrfs
     // counts it yet or not.
     let new = joining(&rec, &part, disk_name_of(&part));
@@ -368,8 +410,9 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         // It may have joined: go on, the next look says.
         eprintln!("ALP-OS: disk.add: {e}");
     }
-    *watch() = None;
+    forget(&mut watch, Work::stopped);
     begin("both");
+    drop(watch);
     // Both disks' password slots, looked at once more.
     if rec.encrypted {
         pool::password_changed();
@@ -537,7 +580,8 @@ pub fn copy_cli(how: &str) -> Result<(), String> {
         _ => return Err("pool-copy both | one | resume".into()),
     };
     let out = store::Run::run(&mut System, "btrfs", &args, None);
-    if out.ok {
+    // "paused by user", "canceled by user": asked for, nothing went wrong.
+    if out.ok || out.stderr.contains("by user") {
         return Ok(());
     }
     let said = crate::fail::display_safe(out.stderr.trim(), 400);
@@ -546,8 +590,10 @@ pub fn copy_cli(how: &str) -> Result<(), String> {
 }
 
 /// Go back to one disk: the first one has everything. Takes effect when the
-/// archive is opened again, which [`tick`] does at once.
+/// archive is opened again ([`reopen`]); the caller does that next, and
+/// [`tick`] if it did not come to it.
 pub fn leave() -> Result<(), String> {
+    let mut watch = lock(&WATCH);
     let mut rec = pool::record().ok_or("no archive")?;
     let Some(a) = rec.adding.as_mut().filter(|a| a.step == AddStep::Copy) else {
         return Err("no disk is being added".into());
@@ -559,19 +605,14 @@ pub fn leave() -> Result<(), String> {
     rec.names = vec![rec.name(keep)];
     rec.members = vec![rec.members[keep].clone()];
     pool::save_record(&rec)?;
-    *watch() = None;
+    forget(&mut watch, Work::stopped);
     event(&rec, "stopped");
     Ok(())
 }
 
 /// "Try again" on the screen: forget what stood in the way.
 pub fn retry() {
-    if let Some(w) = watch().as_mut() {
-        w.trouble = None;
-        w.reopened = None;
-        w.held = None;
-        w.pace = Pace::default();
-    }
+    RETRY.store(true, Ordering::Relaxed);
 }
 
 /// The recheck after a copy that missed something has ended
@@ -579,8 +620,8 @@ pub fn retry() {
 pub(crate) fn checked() {
     if let Some(mut rec) = pool::record().filter(|r| at(r, AddStep::Check)) {
         rec.adding = None;
+        // [`tick`] sees it; this may run under the check's own lock.
         if pool::save_record(&rec).is_ok() {
-            *watch() = None;
             event(&rec, "done");
         }
     }
@@ -626,34 +667,41 @@ fn newest(list: &[grow::Device]) -> Option<&grow::Device> {
 /// disks (a job, an import, switching off). Returns true when the archive
 /// has to be opened again ([`reopen`]).
 pub fn tick(working: bool) -> bool {
-    let Some(rec) = pool::record() else {
-        *watch() = None;
+    let mut guard = lock(&WATCH);
+    let Some((rec, a)) = pool::record().and_then(|r| r.adding.clone().map(|a| (r, a))) else {
+        forget(&mut guard, Work::done);
         return false;
     };
-    let Some(a) = rec.adding.clone() else {
-        *watch() = None;
-        return false;
-    };
-    let mut guard = watch();
     if guard
         .as_ref()
         .is_none_or(|w| w.part != a.part || w.step != a.step)
     {
+        forget(&mut guard, Work::done);
         *guard = Some(Watch::new(&a));
     }
     let Some(w) = guard.as_mut() else {
         return false;
     };
+    if RETRY.swap(false, Ordering::Relaxed) {
+        (w.trouble, w.reopened, w.held) = (None, None, None);
+        w.pace = Pace::default();
+    }
     if a.step == AddStep::Check {
-        w.say = Say {
+        set_say(Some(Say {
+            part: a.part,
             state: "checking",
             percent: 100,
             ..Say::default()
-        };
+        }));
         return false;
     }
     if !archive::is_open() {
-        w.say.state = "closed";
+        if let Some(s) = lock(&SAY).as_mut() {
+            (s.state, s.why, s.left) = ("closed", None, None);
+        }
+        if let Some(l) = &w.line {
+            l.waits(Wait::Disk);
+        }
         return false;
     }
     let r = &mut System;
@@ -682,14 +730,18 @@ pub fn tick(working: bool) -> bool {
         .and_then(|d| d.path.as_deref())
         .filter(|_| way == Way::Both)
         .and_then(|p| grow::errors(TOP_MNT, p, r));
-    let first_errors = *w.errors.get_or_insert(errors.unwrap_or(0));
-    let new_errors = errors.is_some_and(|n| n > first_errors);
+    // Counted from the first look, and again after it was away.
+    let new_errors = !lost && matches!((errors, w.errors), (Some(n), Some(first)) if n > first);
+    if lost {
+        w.errors = None;
+    } else if w.errors.is_none() || new_errors {
+        w.errors = errors;
+    }
     let missed = a.missed || lost || errors.is_some_and(|n| n > 0);
     if missed && !a.missed && !note_missed(&rec) {
         return false;
     }
-    if new_errors && !lost {
-        w.errors = errors;
+    if new_errors {
         w.trouble = Some((Trouble::NewDisk, Instant::now()));
     }
 
@@ -745,7 +797,8 @@ pub fn tick(working: bool) -> bool {
         w.worked += since;
         w.meter.add(w.worked, moved(way, &kept));
     }
-    w.say = say(
+    let words = say(
+        &a,
         way,
         &kept,
         balance,
@@ -754,9 +807,14 @@ pub fn tick(working: bool) -> bool {
         w,
         working,
     );
+    if let Some(l) = &w.line {
+        report(l, &words);
+    }
+    set_say(Some(words));
 
     match step {
         Step::Wait => {}
+        Step::Join if w.trouble.is_some() => {}
         Step::Join => {
             if let Err(e) = join(&rec, &a) {
                 eprintln!("alpd: second disk: {e}");
@@ -784,7 +842,8 @@ pub fn tick(working: bool) -> bool {
             begin("resume");
         }
         Step::Pause => {
-            stop();
+            // Not waited for: the piece in hand is finished first.
+            systemctl(&["stop", "--no-block", UNITS]);
             w.started = false;
         }
         Step::Hold => {
@@ -805,8 +864,7 @@ pub fn tick(working: bool) -> bool {
                 w.trouble = Some((Trouble::Other, Instant::now()));
                 return false;
             }
-            drop(guard);
-            *watch() = None;
+            forget(&mut guard, Work::done);
             // Back on one disk: mounted as one again.
             return way == Way::One;
         }
@@ -822,7 +880,25 @@ fn moved(way: Way, k: &grow::Kept) -> u64 {
     }
 }
 
+/// The same on the live panel.
+fn report(line: &Work, s: &Say) {
+    line.goes_on();
+    if s.total > 0 {
+        line.bytes(s.done, s.total);
+    }
+    match (s.state, s.why) {
+        ("away", _) => line.waits(Wait::Disk),
+        ("reopening", _) | (_, Some("work")) => line.waits(Wait::OtherWork),
+        (_, Some("busy")) => line.waits(Wait::Quiet),
+        (_, Some("no_room")) => line.waits(Wait::Room),
+        (_, Some(_)) => line.paused(),
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn say(
+    a: &Adding,
     way: Way,
     kept: &grow::Kept,
     balance: Balance,
@@ -836,18 +912,22 @@ fn say(
         Way::Both => kept.percent(),
         Way::One => 100 - kept.percent().min(100),
     };
+    let moves =
+        balance == Balance::Running || matches!(step, Step::Start | Step::Resume | Step::Finish);
+    let trouble = w.trouble.map(|(t, _)| t.key());
+    let rests = (!moves).then_some(if working { "work" } else { "busy" });
     let (state, why) = if way == Way::One {
-        ("leaving", w.trouble.map(|(t, _)| t.key()))
+        ("leaving", trouble.or(rests))
     } else if step == Step::Reopen {
         ("reopening", None)
     } else if !here {
         ("away", None)
-    } else if let Some((t, _)) = w.trouble {
-        ("trouble", Some(t.key()))
-    } else if balance == Balance::Running || matches!(step, Step::Start | Step::Resume) {
+    } else if trouble.is_some() {
+        ("trouble", trouble)
+    } else if moves {
         ("copying", None)
     } else {
-        ("paused", Some(if working { "work" } else { "busy" }))
+        ("paused", rests)
     };
     // A guess from less than some minutes of work is worth nothing.
     let speed = (w.worked >= Duration::from_secs(180))
@@ -855,6 +935,7 @@ fn say(
         .flatten()
         .filter(|s| *s > 0);
     Say {
+        part: a.part.clone(),
         state,
         why,
         done,
@@ -945,16 +1026,13 @@ pub fn json(rec: Option<&Record>) -> Value {
     let Some((rec, a)) = rec.and_then(|r| Some((r, r.adding.as_ref()?))) else {
         return Value::Null;
     };
-    let s = watch()
-        .as_ref()
-        .filter(|w| w.part == a.part && w.step == a.step)
-        .map_or(
-            Say {
-                state: "starting",
-                ..Say::default()
-            },
-            |w| w.say.clone(),
-        );
+    let s = lock(&SAY)
+        .clone()
+        .filter(|s| s.part == a.part)
+        .unwrap_or(Say {
+            state: "starting",
+            ..Say::default()
+        });
     json!({
         "state": s.state,
         "why": s.why,
@@ -966,4 +1044,114 @@ pub fn json(rec: Option<&Record>) -> Value {
         "first": rec.name(0),
         "can_leave": a.step == AddStep::Copy,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    fn one_disk() -> Record {
+        Record {
+            fs_uuid: "f".into(),
+            data_profile: "single".into(),
+            members: vec!["aaaa".into()],
+            names: vec!["Old disk, 1 TB".into()],
+            encrypted: true,
+            adding: None,
+        }
+    }
+
+    fn part() -> Part {
+        Part {
+            partuuid: "BBBB".into(),
+            ..crate::archive::Part::default()
+        }
+    }
+
+    #[test]
+    fn a_disk_is_added_only_to_an_open_archive_on_one_disk() {
+        let one = one_disk();
+        assert_eq!(refusal(Some(&one), true, false), None);
+        assert_eq!(refusal(None, true, false), Some("folder"));
+        assert_eq!(refusal(Some(&one), false, false), Some("not_open"));
+        assert_eq!(refusal(Some(&one), true, true), Some("not_open"));
+        let adding = joining(&one, &part(), "New".into());
+        assert_eq!(refusal(Some(&adding), true, false), Some("adding"));
+        let two = Record {
+            members: vec!["aaaa".into(), "bbbb".into()],
+            ..one
+        };
+        assert_eq!(refusal(Some(&two), true, false), Some("two_disks"));
+    }
+
+    /// Until everything is on both disks, nothing may call it two copies;
+    /// a restart in between reads the same record.
+    #[test]
+    fn the_record_knows_the_new_disk_and_still_says_one_copy() {
+        let r = joining(&one_disk(), &part(), "New disk, 2 TB".into());
+        assert_eq!(r.members, ["aaaa", "bbbb"]);
+        assert_eq!(r.names, ["Old disk, 1 TB", "New disk, 2 TB"]);
+        assert_eq!(r.data_profile, "single");
+        assert_eq!(r.safety(), one_disk().safety());
+        let again = Record::from_toml(&r.to_toml()).unwrap();
+        assert_eq!(again, r);
+        let a = again.adding.unwrap();
+        assert_eq!(
+            (a.part.as_str(), a.step, a.missed),
+            ("bbbb", AddStep::Copy, false)
+        );
+    }
+
+    #[test]
+    fn a_smaller_disk_is_fine_when_everything_fits() {
+        let f = fit(500 * GIB, 1000 * GIB, 100 * GIB);
+        assert!(f.big_enough());
+        assert_eq!((f.room_now, f.room_after), (1000 * GIB, 500 * GIB));
+        assert!(!fit(500 * GIB, 1000 * GIB, 490 * GIB).big_enough());
+        // A bigger one gives no more room.
+        assert_eq!(fit(4000 * GIB, 1000 * GIB, 0).room_after, 1000 * GIB);
+    }
+
+    #[test]
+    fn copying_rests_for_people_but_not_for_ever() {
+        let mut p = Pace::default();
+        let start = Instant::now();
+        let at = |looks: u32| start + EVERY * looks;
+        assert!(p.look(true, at(0)));
+        assert!(p.look(true, at(1)));
+        assert!(!p.look(true, at(2)), "busy for a minute");
+        for n in 3..8 {
+            assert!(!p.look(false, at(n)));
+        }
+        assert!(p.look(false, at(8)), "quiet for two minutes");
+        // Always busy: it rests half an hour, then works half an hour.
+        let mut p = Pace::default();
+        let work = (0..=540).filter(|n| p.look(true, at(*n))).count();
+        assert!((250..320).contains(&work), "{work} of 540 looks");
+    }
+
+    #[test]
+    fn what_btrfs_said_becomes_a_reason() {
+        let t = Trouble::read;
+        assert_eq!(t("ERROR: No space left on device", false), Trouble::NoRoom);
+        assert_eq!(t("ERROR: Input/output error", false), Trouble::Damaged);
+        assert_eq!(t("ERROR: Input/output error", true), Trouble::NewDisk);
+        assert_eq!(t("", false), Trouble::Other);
+    }
+
+    #[test]
+    fn the_state_is_empty_without_a_second_disk_on_its_way() {
+        assert!(json(None).is_null());
+        assert!(json(Some(&one_disk())).is_null());
+        let r = joining(&one_disk(), &part(), "New".into());
+        let v = json(Some(&r));
+        assert_eq!(v["state"], "starting");
+        assert_eq!(
+            (v["disk"].as_str(), v["first"].as_str()),
+            (Some("New"), Some("Old disk, 1 TB"))
+        );
+        assert_eq!(v["can_leave"], true);
+    }
 }
