@@ -45,7 +45,7 @@ pub struct Kept {
     pub installed: Option<String>,
     /// The card's model file is in place (its SHA-256).
     pub model: Option<String>,
-    /// Starts with the driver since the last one that went well.
+    /// Starts with the driver since the last one that ended well.
     pub starts: u32,
     /// The version somebody signed in with at this computer's screen: its
     /// picture works.
@@ -180,8 +180,9 @@ pub enum Phase {
     /// The driver (or for AMD the model) can be installed.
     Offer,
     Installing,
-    /// A system update brought other kernel modules: ALP-OS fetches the
-    /// driver that goes with them by itself.
+    /// Parts are missing that somebody said yes to: a system update brought
+    /// other kernel modules, or the download of the model did not finish.
+    /// ALP-OS fetches them by itself.
     Refit,
     /// Installed; the next start uses it.
     Restart,
@@ -230,9 +231,6 @@ pub fn phase(card: Option<&Card>, kept: &Kept, now: &Now) -> Phase {
         if kept.set_aside.is_some() {
             return Phase::SetAside;
         }
-        if !now.driver_on {
-            return Phase::Restart;
-        }
     }
     if kept.model.as_deref() != Some(now.model.as_str()) {
         // Somebody said yes to this card before, only this computer's model
@@ -242,6 +240,9 @@ pub fn phase(card: Option<&Card>, kept: &Kept, now: &Now) -> Phase {
         } else {
             Phase::Offer
         };
+    }
+    if card.needs == Needs::NvidiaDriver && !now.driver_on {
+        return Phase::Restart;
     }
     if now.checking {
         return Phase::Check;
@@ -319,18 +320,21 @@ pub fn note(card: Option<&Card>, kept: &Kept, phase: Phase) -> bool {
     phase == Phase::Offer && card.is_some_and(|c| kept.not_now.as_deref() != Some(&c.pci_id))
 }
 
-/// The start went well: alpd has been up for a while, or somebody signed
-/// in at this computer's own screen (`seen`). A driver that shows the
-/// picture (`picture`) needs the second the first time, because no program
-/// can tell whether a screen is dark. `true`: there is something to save.
-pub fn went_well(kept: &mut Kept, picture: bool, seen: bool) -> bool {
+/// Somebody signed in at this computer's own screen, or said that the
+/// picture is right (`seen`), or the computer worked for a while or was
+/// switched off in the proper way (not `seen`). `loaded` is
+/// [`boot::loaded`]: without NVIDIA's driver at this start, nothing is
+/// known about it. A new driver needs the first once, because no program
+/// can tell whether a screen is dark. The second ends the count of starts:
+/// a computer that stops while the card works keeps counting, whoever
+/// signed in before. `true`: there is something to save.
+pub fn went_well(kept: &mut Kept, loaded: Option<bool>, seen: bool) -> bool {
+    let Some(picture) = loaded else { return false };
     let before = kept.clone();
-    let proven = kept.proven.is_some() && kept.proven == kept.installed;
-    if seen || proven || !picture {
-        kept.starts = 0;
-    }
-    if seen && picture {
+    if seen {
         kept.proven = kept.installed.clone();
+    } else if !picture || (kept.proven.is_some() && kept.proven == kept.installed) {
+        kept.starts = 0;
     }
     *kept != before
 }
@@ -517,20 +521,22 @@ pub(crate) mod tests {
     fn only_a_person_at_the_screen_proves_the_picture() {
         let mut k = installed();
         k.starts = 1;
+        // Installed, not restarted yet: a sign-in says nothing about it.
+        assert!(!went_well(&mut k, None, true));
+        assert_eq!(k.proven, None);
         // The driver shows the picture and nobody was seen: still open.
-        assert!(!went_well(&mut k, true, false));
+        assert!(!went_well(&mut k, Some(true), false));
         assert_eq!(k.starts, 1);
-        assert!(went_well(&mut k, true, true));
-        assert_eq!((k.starts, k.proven.as_deref()), (0, Some(NVIDIA_DRIVER)));
-        // From then on, being up is enough.
-        k.starts = 2;
-        assert!(went_well(&mut k, true, false));
+        // Seen; the count ends only with an hour or a proper end.
+        assert!(went_well(&mut k, Some(true), true));
+        assert_eq!((k.starts, k.proven.as_deref()), (1, Some(NVIDIA_DRIVER)));
+        assert!(went_well(&mut k, Some(true), false));
         assert_eq!(k.starts, 0);
-        assert!(!went_well(&mut k, true, false));
-        // Another card shows the picture: nothing to prove.
+        assert!(!went_well(&mut k, Some(true), false));
+        // Another card shows the picture: a proper end is enough.
         let mut k = installed();
         k.starts = 1;
-        assert!(went_well(&mut k, false, false));
+        assert!(went_well(&mut k, Some(false), false));
         assert_eq!((k.starts, k.proven.as_deref()), (0, None));
     }
 

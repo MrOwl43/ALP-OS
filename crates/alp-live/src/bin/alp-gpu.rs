@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `alp-gpu boot`: gives an NVIDIA card its kernel driver at every start
+//! `alp-gpu boot`: gives an NVIDIA card its kernel driver at every start;
+//! `alp-gpu stop`: notes that the computer was switched off properly
 //! (ADR 0060; `alp-gpu-boot.service`). A program of its own, so that the
 //! start needs nothing else of ALP-OS for a picture.
 
@@ -8,6 +9,9 @@ fn main() {
     if args == ["boot"] {
         std::process::exit(alp_live::gpu::boot::main());
     }
-    eprintln!("usage: alp-gpu boot");
+    if args == ["stop"] {
+        std::process::exit(alp_live::gpu::boot::stop());
+    }
+    eprintln!("usage: alp-gpu boot|stop");
     std::process::exit(2);
 }

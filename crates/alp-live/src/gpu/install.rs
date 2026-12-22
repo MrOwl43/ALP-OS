@@ -525,25 +525,20 @@ fn need_room(need: u64, free: Option<u64>) -> Result<(), Fail> {
     }
 }
 
-/// What [`install`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Installed {
-    /// The new list for [`check_files`], when the driver was installed.
-    pub list: Option<String>,
-}
-
 /// Installs what is missing for `card`. Everything is downloaded and
-/// checked before the old files go. Safe to call again after a stop.
+/// checked before the old files go. Safe to call again after a stop: what
+/// is complete is not downloaded twice. `keep_list` gets the new list for
+/// [`check_files`] before the driver counts as installed.
 pub fn install(
     card: &Card,
     model: &Model,
     p: &Places,
+    keep_list: &dyn Fn(&str) -> Result<(), Fail>,
     say: &mut dyn FnMut(Step),
-) -> Result<Installed, Fail> {
+) -> Result<(), Fail> {
     let mut kept = Kept::load(&p.dir);
     let work = p.work();
     fs::create_dir_all(&work).map_err(io)?;
-    let mut list = None;
     if card.needs == Needs::NvidiaDriver && kept.installed.as_deref() != Some(NVIDIA_DRIVER) {
         // An older driver does not go with this image's modules any more:
         // its room is needed for the new one.
@@ -563,7 +558,13 @@ pub fn install(
         // Room for the model; and the package would only fail again.
         let _ = fs::remove_dir_all(work.join("out"));
         let _ = fs::remove_file(&run);
-        list = Some(made?);
+        keep_list(&made?)?;
+        kept.installed = Some(NVIDIA_DRIVER.into());
+        kept.starts = 0;
+        kept.set_aside = None;
+        kept.proven = None;
+        kept.check = None;
+        kept.save(&p.dir).map_err(io)?;
     }
     let to = p.models().join(&model.dir).join(&model.file);
     if !is_right(&to, &model.source) {
@@ -585,18 +586,8 @@ pub fn install(
     }
     say(Step::Finish);
     let _ = fs::remove_dir_all(&work);
-    if card.needs == Needs::NvidiaDriver {
-        if list.is_some() {
-            kept.starts = 0;
-            kept.set_aside = None;
-            kept.proven = None;
-            kept.check = None;
-        }
-        kept.installed = Some(NVIDIA_DRIVER.into());
-    }
     kept.model = Some(model.source.sha256.clone());
-    kept.save(&p.dir).map_err(io)?;
-    Ok(Installed { list })
+    kept.save(&p.dir).map_err(io)
 }
 
 /// Removes everything [`install`] put in place. The kernel driver stays
@@ -833,8 +824,11 @@ mod tests {
         fs::write(p.models().join("m/half.onnx"), b"abc").unwrap();
         // AMD: the model is all it needs, and it is there.
         let mut steps = Vec::new();
-        let r = install(&card(Needs::Nothing), &model, &p, &mut |s| steps.push(s)).unwrap();
-        assert_eq!(r.list, None);
+        let no_list = |_: &str| panic!("no driver was installed");
+        install(&card(Needs::Nothing), &model, &p, &no_list, &mut |s| {
+            steps.push(s);
+        })
+        .unwrap();
         assert_eq!(steps, [Step::Finish]);
         let k = Kept::load(&p.dir);
         assert_eq!((k.installed, k.model.as_deref()), (None, Some(sum)));

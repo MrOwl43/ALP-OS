@@ -42,6 +42,11 @@ Licenses are taken from each package's Debian copyright file or GitHub's license
 | AuraFace recognition model | v1, recognition file only (Hugging Face fal/AuraFace-v1) | size + SHA-256 in `image/faces/models.lock` (not in the image yet) | Apache-2.0 (model card); training set unnamed ("commercial dataset"); the repository's InsightFace files are research-only and not used | recognises faces for People (ADR 0052) |
 | ONNX Runtime (libonnxruntime1.21) | 1.21.0+dfsg-1 (Debian trixie, VERIFY in the manifest) | snapshot | MIT | runs the face models (ADR 0052); not in the image yet |
 | ort, ort-sys (crates) | =2.0.0-rc.13 | `Cargo.toml` workspace + `Cargo.lock` | MIT OR Apache-2.0; libloading ISC (deny.toml) | opens ONNX Runtime at run time (alp-faces, ADR 0052) |
+| ONNX Runtime with WebGPU (`onnxruntime-webgpu`) | 1.27.0 | size + SHA-256 in `image/gpu/runtime.lock` | MIT; third-party notices in the image | runs smart search's picture model on a graphics card through Vulkan (ADR 0060) |
+| NVIDIA open GPU kernel modules | 580.196.11 | git commit in `image/gpu/driver.lock` | MIT and GPL-2.0 (COPYING in the image) | kernel driver for NVIDIA cards, built into the installed image (ADR 0060) |
+| NVIDIA driver package (**not in the image**) | 580.196.11 | SHA-256 in `image/gpu/driver.lock` | NVIDIA's licence for customer use; each computer downloads it after a person accepted | Vulkan libraries and firmware for NVIDIA cards (ADR 0060) |
+| mesa-vulkan-drivers, libvulkan1 | Debian trixie (VERIFY in the manifest) | snapshot | MIT; libvulkan1 Apache-2.0 (Debian copyright, VERIFY) | Vulkan for AMD cards, and the loader (ADR 0060) |
+| SigLIP2 picture models, 16-bit (**not in the image**) | onnx-community exports | size + SHA-256 in `crates/alp-ml/src/models.rs` | Apache-2.0 | smart search on a graphics card (ADR 0060) |
 | zune-jpeg, zune-core (crates) | =0.5.17, 0.5.5 | `Cargo.toml` workspace + `Cargo.lock` | MIT OR Apache-2.0 OR Zlib | decodes photo previews for face detection (ADR 0052) |
 | iroh-relay (program, tests only) | 1.4.1 | `cargo install --locked` in CI (T-REMOTE-01) | MIT OR Apache-2.0 | dev-mode relay for the remote-access test; not in the image |
 | musl-tools | 1.2.5-3build1 | `tests/ci/build-tools.lock` | MIT | musl-gcc for alp-tunnel's static build (ring's C parts) |

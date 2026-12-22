@@ -109,13 +109,16 @@ impl Did {
     }
 }
 
-/// NVIDIA's driver shows the picture since this start ([`BOOT_REPORT`]).
+/// NVIDIA's driver was loaded at this start ([`BOOT_REPORT`]), and whether
+/// it shows the picture. `None`: it was not.
 #[must_use]
-pub fn shows_the_picture() -> bool {
-    fs::read_to_string(BOOT_REPORT)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|v| v["screen"].as_bool() == Some(true))
+pub fn loaded() -> Option<bool> {
+    read_report(&fs::read_to_string(BOOT_REPORT).ok()?)
+}
+
+fn read_report(text: &str) -> Option<bool> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    (v["driver"].as_str() == Some("nvidia")).then(|| v["screen"].as_bool() == Some(true))
 }
 
 fn load_nvidia(m: &dyn Machine, slot: &str, screen: bool) -> Result<(), (&'static str, String)> {
@@ -310,12 +313,43 @@ pub fn main() -> i32 {
     i32::from(did.dark)
 }
 
+/// `alp-gpu stop`: the computer is switched off or restarts in the proper
+/// way, so this start did not hang.
+pub fn stop() -> i32 {
+    let dir = Path::new(DIR);
+    let mut kept = Kept::load(dir);
+    if super::went_well(&mut kept, loaded(), false) {
+        if let Err(e) = kept.save(dir) {
+            eprintln!("alp-gpu: {e}");
+            return 1;
+        }
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gpu::tests::card;
     use std::cell::RefCell;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_report_says_whether_nvidias_driver_is_there() {
+        for (loaded, want) in [
+            (Load::Nothing, None),
+            (Load::Nouveau, None),
+            (Load::Nvidia { screen: false }, Some(false)),
+            (Load::Nvidia { screen: true }, Some(true)),
+        ] {
+            let d = Did {
+                loaded,
+                trouble: None,
+                dark: false,
+            };
+            assert_eq!(read_report(&d.json().to_string()), want);
+        }
+    }
 
     #[derive(Default)]
     struct Pretend {

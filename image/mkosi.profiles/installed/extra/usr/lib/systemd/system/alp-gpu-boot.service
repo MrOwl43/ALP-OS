@@ -13,6 +13,8 @@ Before=alp-screen.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/alp-gpu boot
+# Switched off or restarted properly: this start did not hang.
+ExecStop=/usr/bin/alp-gpu stop
 ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || exec modprobe nouveau'
 TimeoutStartSec=60s
 TimeoutStopSec=10s

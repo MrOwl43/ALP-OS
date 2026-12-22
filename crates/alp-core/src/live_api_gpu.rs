@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use alp_hw::gpu::{self as hw, Card, Needs};
 use alp_live::fail::Fail;
-use alp_live::gpu::install::{self, Installed, Model, Places, Source, Step};
+use alp_live::gpu::install::{self, Model, Places, Source, Step};
 use alp_live::gpu::{self, Checked, FILE_LIST, Kept, Now, Phase, boot};
 use alp_live::work::{self, Kind, Wait, Work};
 use alp_live::{index, live};
@@ -38,8 +38,8 @@ use serde_json::{Value, json};
 use super::{Live, body, lock, password_field, systemctl, systemctl_ok};
 use crate::console::{Request, Response};
 
-/// Up for this long, a start went well.
-const WENT_WELL: Duration = Duration::from_secs(120);
+/// Up for this long, a start went well (`alp_live::gpu::went_well`).
+const WENT_WELL: Duration = Duration::from_secs(3600);
 /// How often the watch looks.
 const LOOK: Duration = Duration::from_secs(3);
 /// ALP-OS tries a driver for a new system version again after this long.
@@ -55,6 +55,13 @@ const UNIT_DIRS: [&str; 2] = [
     "/run/systemd/system/alp-ml-card-check.service.d",
 ];
 
+type Installer = fn(
+    &Card,
+    &Model,
+    &Places,
+    &dyn Fn(&str) -> Result<(), Fail>,
+    &mut dyn FnMut(Step),
+) -> Result<(), Fail>;
 type Changed = Box<dyn Fn() + Send + Sync>;
 
 /// The card part of [`Live`].
@@ -65,8 +72,7 @@ pub(super) struct Cards {
     /// The search model for this computer (replaced in unit tests).
     model: fn() -> Option<Model>,
     /// Installs (replaced in unit tests).
-    #[allow(clippy::type_complexity)]
-    install: fn(&Card, &Model, &Places, &mut dyn FnMut(Step)) -> Result<Installed, Fail>,
+    install: Installer,
     /// Tries the card (replaced in unit tests).
     check: fn(&Card) -> Check,
     status: PathBuf,
@@ -256,12 +262,12 @@ impl Cards {
         let step = *lock(&self.step);
         let (name, done, all) = match step {
             None => (None, None, None),
-            Some(Step::Driver(d, a)) => (Some("driver"), Some(d), a),
+            Some(Step::Driver(d, a)) => (Some("driver"), Some(d), a.or_else(|| about(d))),
             Some(Step::Unpack) => (Some("unpack"), None, None),
             Some(Step::Model(d, a)) => (Some("model"), Some(d), a),
             Some(Step::Finish) => (Some("finish"), None, None),
         };
-        let picture = boot::shows_the_picture();
+        let picture = boot::loaded() == Some(true);
         json!({
             "name": card.name,
             "needs_driver": card.needs == Needs::NvidiaDriver,
@@ -318,9 +324,9 @@ impl Live {
 
     /// Somebody signed in at this computer's screen: they see its picture.
     pub(super) fn card_seen(&self) {
-        let picture = boot::shows_the_picture();
+        let loaded = boot::loaded();
         if let Err(e) = self.cards.keep(|k| {
-            gpu::went_well(k, picture, true);
+            gpu::went_well(k, loaded, true);
         }) {
             // An install that runs clears the count itself.
             eprintln!("alpd: graphics card: sign-in not noted: {}", e.message);
@@ -337,12 +343,12 @@ impl Live {
             let mut well = false;
             loop {
                 if !well && up.elapsed() >= WENT_WELL {
-                    let picture = boot::shows_the_picture();
+                    let loaded = boot::loaded();
                     // Busy or not writable: again at the next look.
                     well = me
                         .cards
                         .keep(|k| {
-                            gpu::went_well(k, picture, false);
+                            gpu::went_well(k, loaded, false);
                         })
                         .is_ok();
                 }
@@ -486,33 +492,48 @@ impl Live {
             let mut say = |s: Step| {
                 *lock(&c.step) = Some(s);
                 match s {
+                    Step::Driver(d, None) if d > 0 => {
+                        if let Some(a) = about(d) {
+                            line.bytes(d, a);
+                        }
+                    }
                     Step::Driver(d, Some(a)) | Step::Model(d, Some(a)) => line.bytes(d, a),
                     _ => {}
                 }
             };
             // Nothing else changes what is kept meanwhile.
             let one = lock(&c.change);
+            // Kept before the driver counts as installed: a restart right
+            // after it must know that this card shows the picture.
+            let screen = hung_screen(&c.sys, &card.slot);
+            let mut k = Kept::load(&c.places.dir);
+            if screen && !k.screen {
+                k.screen = true;
+                if let Err(e) = k.save(&c.places.dir) {
+                    eprintln!("alpd: graphics card: {e}");
+                }
+            }
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (c.install)(&card, &model, &c.places, &mut say)
+                (c.install)(
+                    &card,
+                    &model,
+                    &c.places,
+                    &|l| write_list(&c.list, l),
+                    &mut say,
+                )
             }))
             .unwrap_or_else(|_| {
                 Err(Fail::new(
                     "card.failed",
                     "The driver could not be installed.",
                 ))
-            })
-            .and_then(|i| match i.list {
-                Some(l) => write_list(&c.list, &l),
-                None => Ok(()),
             });
             drop(one);
             match r {
                 Ok(()) => {
-                    let screen = hung_screen(&c.sys, &card.slot);
                     let _ = c.keep(|k| {
                         k.processor = false;
                         k.not_now = None;
-                        k.screen |= screen;
                     });
                     let _ = std::fs::remove_file(&c.status);
                     eprintln!(
@@ -606,6 +627,12 @@ impl Live {
     }
 }
 
+/// The size of NVIDIA's package is known only as "about": the share shown
+/// stays under 100 percent until it is really there.
+fn about(done: u64) -> Option<u64> {
+    Some(install::DRIVER_ABOUT.max(done + done / 100 + 1))
+}
+
 fn busy() -> Fail {
     Fail::new(
         "driver.busy",
@@ -683,23 +710,28 @@ mod tests {
         card: &Card,
         m: &Model,
         p: &Places,
+        keep_list: &dyn Fn(&str) -> Result<(), Fail>,
         say: &mut dyn FnMut(Step),
-    ) -> Result<Installed, Fail> {
+    ) -> Result<(), Fail> {
         say(Step::Driver(5, Some(10)));
         if card.pci_id == "10de:2584" {
             return Err(Fail::new("card.space", "Too little room."));
         }
+        // The line broke between the driver and the model.
+        let broken = card.pci_id == "10de:2582" && Kept::load(&p.dir).installed.is_none();
         fs::create_dir_all(p.driver().join("lib")).unwrap();
         fs::write(p.driver().join("icd.json"), "driver").unwrap();
         let sum = install::sha256_of(&p.driver().join("icd.json")).unwrap();
+        keep_list(&format!("{sum}  icd.json\n"))?;
         let mut k = Kept::load(&p.dir);
         k.installed = Some(hw::NVIDIA_DRIVER.into());
-        k.model = Some(m.source.sha256.clone());
+        k.model = (!broken).then(|| m.source.sha256.clone());
         k.starts = 0;
         k.save(&p.dir).unwrap();
-        Ok(Installed {
-            list: Some(format!("{sum}  icd.json\n")),
-        })
+        if broken {
+            return Err(Fail::new("card.download", "The download did not finish."));
+        }
+        Ok(())
     }
 
     fn works(_: &Card) -> Check {
@@ -920,6 +952,31 @@ mod tests {
         assert_eq!(b.phase(), "offer");
         assert_eq!(b.l.card_json()["error"]["key"], "card.space");
         b.installed();
+    }
+
+    /// The driver is there, the model is not: ALP-OS fetches the rest, and a
+    /// restart in between already knows that the card shows the picture.
+    #[test]
+    fn a_download_that_broke_in_the_middle_goes_on() {
+        let b = a_box("half", "0x2582", works);
+        let out = b.slot.join("drm/card0/card0-HDMI-A-1");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("status"), "connected\n").unwrap();
+        b.installed();
+        assert_eq!(b.phase(), "refit");
+        assert_eq!(b.l.card_json()["error"]["key"], "card.download");
+        assert_eq!(b.gate(), waits("card3.wait.refit"));
+        assert!(Kept::load(&b.dir.join("gpu")).screen);
+        b.installed();
+        assert_eq!(b.phase(), "restart");
+    }
+
+    #[test]
+    fn the_share_of_a_size_known_as_about_stays_under_100() {
+        for d in [0, 1, 312_000_000, 330_000_000, 400 << 20] {
+            let a = about(d).unwrap();
+            assert!(d < a && d * 100 / a < 100, "{d} of {a}");
+        }
     }
 
     #[test]
