@@ -94,6 +94,8 @@ pub struct Prefs {
     /// Dark look (the top bar's light/dark switch); on by default, as the
     /// demo (0.28) starts.
     pub ui_dark: bool,
+    /// Pictures stand still and pages are simply there.
+    pub less_motion: bool,
     /// One of [`ACCENTS`].
     pub accent: &'static str,
     /// Two of [`PAPERS`]; as the demo starts.
@@ -120,6 +122,7 @@ impl Default for Prefs {
             home_hide: Vec::new(),
             reboot: None,
             ui_dark: true,
+            less_motion: false,
             accent: ACCENTS[0],
             home_color: PAPERS[0],
             lock_color: PAPERS[1],
@@ -288,6 +291,7 @@ impl Prefs {
                 .get("ui_dark")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.ui_dark),
+            less_motion: v["less_motion"].as_bool().unwrap_or(d.less_motion),
             accent: one_of(&v["accent"], &ACCENTS).unwrap_or(d.accent),
             home_color: one_of(&v["home_color"], &PAPERS).unwrap_or(d.home_color),
             lock_color: one_of(&v["lock_color"], &PAPERS).unwrap_or(d.lock_color),
@@ -308,6 +312,7 @@ impl Prefs {
             "home_hide": self.home_hide,
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
             "ui_dark": self.ui_dark,
+            "less_motion": self.less_motion,
             "accent": self.accent,
             "home_color": self.home_color,
             "lock_color": self.lock_color,
@@ -364,6 +369,11 @@ impl Prefs {
                 }
                 "ui_dark" => {
                     next.ui_dark = v.as_bool().ok_or("\"ui_dark\" must be true or false.")?;
+                }
+                "less_motion" => {
+                    next.less_motion = v
+                        .as_bool()
+                        .ok_or("\"less_motion\" must be true or false.")?;
                 }
                 "accent" => {
                     next.accent =
@@ -530,6 +540,15 @@ mod tests {
     }
 
     #[test]
+    fn less_motion_is_off_by_default_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["less_motion"], false);
+        p.apply(&json!({"less_motion": true})).unwrap();
+        assert!(Prefs::parse(&p.file_json().to_string()).less_motion, "kept");
+        assert!(p.apply(&json!({"less_motion": 1})).is_err());
+    }
+
+    #[test]
     fn only_https_relays_with_plain_characters() {
         assert!(relay_ok("https://relay.example.org:8443"));
         assert!(!relay_ok("https://"));
@@ -568,7 +587,7 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
+                   "ui_dark": true, "less_motion": false, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
                    "work_panel": true})
         );
         // The lock screen's hidden items: only listed names, in one order.

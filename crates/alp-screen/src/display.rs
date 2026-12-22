@@ -54,6 +54,8 @@ pub fn apply_scale(w: &Value) {
     // No saved choice: the size alpd suggests for this screen.
     style::set_scale(p.scale.or(p.auto_scale).unwrap_or(1.0));
     style::set_dark(p.dark);
+    style::motion::set_less(w["prefs"]["less_motion"] == true);
+    style::motion::set_computer(w["system"]["battery"]["percent"].is_number());
     style::set_colours(Colours::from_state(w));
     wallpaper::update(w);
 }
@@ -67,6 +69,7 @@ impl DisplayUi {
             .title(ctx.t("disp.look"))
             .build();
         looks.add(&appearance::look_row(ctx, "disp.theme"));
+        looks.add(&appearance::motion_row(ctx));
         let own = looks::Looks::new(ctx);
         for r in own.rows() {
             looks.add(r);

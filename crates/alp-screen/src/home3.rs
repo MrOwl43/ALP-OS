@@ -55,9 +55,12 @@ impl Home3 {
         let info_row = flow(3);
         info.append(&heading);
         info.append(&info_row);
+        let tiles = flow(4);
+        style::motion::comes_in(&tiles);
+        style::motion::comes_in(&info_row);
         Rc::new(Home3 {
             texts: texts.clone(),
-            tiles: flow(4),
+            tiles,
             info,
             info_row,
             last: RefCell::new(None),
@@ -104,6 +107,7 @@ impl Home3 {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
             .css_classes(["glass", edge_of(t.tone)])
+            .accessible_role(gtk4::AccessibleRole::Group)
             .build();
         let inner = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -205,7 +209,7 @@ impl Home3 {
         }
         frame.append(&inner);
         let words = spoken.join(", ");
-        frame.set_tooltip_text(Some(&words));
+        style::say(&frame, &words);
         match t.go {
             // A tile with no buttons is one big button, as in 0.2.87.
             Some(g) if t.buttons.is_empty() => {
@@ -213,7 +217,7 @@ impl Home3 {
                     .child(&frame)
                     .css_classes(["tile-btn"])
                     .build();
-                b.update_property(&[gtk4::accessible::Property::Label(&words)]);
+                style::say(&b, &words);
                 let f = self.go(g);
                 b.connect_clicked(move |_| f());
                 b.upcast()

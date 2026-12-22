@@ -25,6 +25,7 @@
 //!   picked. A full install with another empty disk inside then asks
 //!   "Add a second hard disk?" (second copy by default, or all the space).
 
+mod scenario;
 mod second;
 mod way_tiles;
 
@@ -38,13 +39,19 @@ use alp_screen::disk_cards::{self, Page, StickPick, StickWay};
 use alp_screen::i18n::Texts;
 use alp_screen::model::install::{self, Disk, Job, Plan};
 use alp_screen::model::place::Erasable;
+use alp_screen::pictures::{
+    Picture,
+    Plan::{Installed, Shared, Stick},
+};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use scenario::Scenario;
 use serde_json::{Value, json};
 
 use crate::Msg;
 use crate::setup::milestones::Milestones;
+use crate::style::motion::{self, On, Stage};
 use crate::style::{self, Tone};
 
 pub enum InstallMsg {
@@ -125,6 +132,15 @@ enum View {
     Found,
     /// Then alp-installer's advice (S5).
     Best,
+    /// How it works with the disk just chosen (demo 0.28 `scen`).
+    Scenario,
+}
+
+/// What Continue does on [`View::Scenario`]: the answer given before it.
+#[derive(Clone)]
+enum After {
+    Stick(StickPick),
+    First,
 }
 
 /// How ALP-OS is set up (demo 0.27 "How do you want to set up ALP-OS and
@@ -275,6 +291,8 @@ pub struct InstallUi {
     /// The 0.3 cards (alpd sent the disk rules), drawn in `cards_group`.
     cards: Rc<crate::disk_page::DiskPage>,
     cards_group: adw::PreferencesGroup,
+    scenario: scenario::Page,
+    after_scenario: RefCell<Option<After>>,
     cards_on: std::cell::Cell<bool>,
     /// The system disk picked with "Delete Windows and install ALP-OS"
     /// (kept for the photos question after the password). Never cleared:
@@ -308,6 +326,7 @@ pub struct InstallUi {
     /// The advice alpd sent with the disk list (`best`), and its page.
     best: RefCell<Value>,
     best_group: adw::PreferencesGroup,
+    best_stage: Stage,
     /// "Disks we found" over the advice.
     found_group: adw::PreferencesGroup,
     found_rows: RefCell<Vec<adw::ActionRow>>,
@@ -577,6 +596,11 @@ impl InstallUi {
         keep_os_row.add_suffix(&keep_os);
         keep_os_row.set_activatable_widget(Some(&keep_os));
         best_group.add(&keep_os_row);
+        let best_stage = Stage::new(On::Page, 1.35);
+        best_stage.root.set_halign(gtk4::Align::Center);
+        best_stage.root.set_margin_top(style::px(16));
+        best_stage.root.set_margin_bottom(style::px(14));
+        best_group.add(&best_stage.root);
         // 2. The disk for ALPArchive.
         let system_group = adw::PreferencesGroup::builder()
             .description(text(
@@ -637,6 +661,8 @@ impl InstallUi {
         choose.add(&found_group);
         choose.add(&best_group);
         choose.add(&cards_group);
+        let scenario = scenario::Page::new(t);
+        choose.add(&scenario.group);
         choose.add(&second_head);
         choose.add(&second_group);
         let why_group = adw::PreferencesGroup::new();
@@ -647,6 +673,15 @@ impl InstallUi {
         choose.add(&reopen_group);
         choose.add(&data_group);
         choose.add(&note_group);
+        for g in [
+            &place_group,
+            &found_group,
+            &best_group,
+            &cards_group,
+            &second_group,
+        ] {
+            motion::comes_in(g);
+        }
         let choose_note = gtk4::Label::builder()
             .css_classes(["error"])
             .wrap(true)
@@ -819,6 +854,8 @@ impl InstallUi {
             holds_files: std::cell::Cell::new(false),
             cards,
             cards_group,
+            scenario,
+            after_scenario: RefCell::new(None),
             cards_on: std::cell::Cell::new(false),
             system_delete: RefCell::new(None),
             second_group,
@@ -842,6 +879,7 @@ impl InstallUi {
             best_row: best_row.clone(),
             best: RefCell::new(Value::Null),
             best_group,
+            best_stage,
             found_group,
             found_rows: RefCell::new(Vec::new()),
             best_rows: RefCell::new(Vec::new()),
@@ -897,6 +935,11 @@ impl InstallUi {
                     }
                     (View::Best, _) => {
                         u.show_view(View::Found);
+                        return;
+                    }
+                    // Back to the disks.
+                    (View::Scenario, _) => {
+                        u.show_view(View::Photos);
                         return;
                     }
                     (View::Found, _) => {
@@ -1006,6 +1049,10 @@ impl InstallUi {
                         return;
                     }
                     View::Best => return,
+                    View::Scenario => {
+                        u.advance_from_scenario();
+                        return;
+                    }
                     View::System | View::Photos => {}
                 }
                 u.next.set_sensitive(false);
@@ -1102,7 +1149,7 @@ impl InstallUi {
             // can make a mirror of two disks; the cards pick one).
             View::Photos if self.keep_running.get() => None,
             View::Photos => Some(Page::FullArchive),
-            View::Place | View::Second | View::Found | View::Best => None,
+            View::Place | View::Second | View::Found | View::Best | View::Scenario => None,
         }
     }
 
@@ -1314,6 +1361,7 @@ impl InstallUi {
                 })
                 .unwrap_or_else(|| n.to_string())
         };
+        self.best_picture(list.first());
         let mut rows = self.best_rows.borrow_mut();
         if list.is_empty() {
             let row = adw::ActionRow::builder()
@@ -1411,6 +1459,43 @@ impl InstallUi {
             self.best_group.add(&row);
             rows.push(row);
         }
+    }
+
+    /// The recommended way as the demo's moving picture.
+    fn best_picture(&self, first: Option<&Value>) {
+        let t = &self.texts;
+        let disks = self.disks.borrow();
+        let archive = first.and_then(|c| disks.iter().find(|d| c["archive"] == d.name.as_str()));
+        let way = first
+            .and_then(|c| c["way"].as_str())
+            .and_then(Way::from_best);
+        let inside = archive.is_some_and(|d| d.internal.unwrap_or(!d.usb));
+        let (plan, lines) = match way {
+            Some(Way::Full)
+                if archive.is_some_and(|d| {
+                    first.is_some_and(|c| {
+                        c["system"] == d.name.as_str() || c["deletes"] == d.name.as_str()
+                    })
+                }) =>
+            {
+                (Shared, ["b1", "b2", "same"])
+            }
+            Some(Way::Full) => (Installed { inside }, ["b1", "b2", "b3"]),
+            Some(Way::Internal) => (Stick { inside: true }, ["c1", "c2", "c3"]),
+            Some(Way::Live) => (Stick { inside: false }, ["a1", "a2", "a3"]),
+            _ => {
+                self.best_stage.root.set_visible(false);
+                return;
+            }
+        };
+        self.best_stage.root.set_visible(true);
+        self.best_stage.show(Picture::Best {
+            on: crate::style::motion::computer(),
+            plan,
+            kind: scenario::kind(archive),
+            names: ["disk.map.os", "disk.map.archive"].map(|k| t.t(k)),
+            lines: lines.map(|k| t.t(&format!("scene.best.{k}"))),
+        });
     }
 
     /// The way picked on the first page.
@@ -1689,9 +1774,51 @@ impl InstallUi {
             }
             return;
         }
-        if let Some(f) = self.on_stick_pick.borrow().as_ref() {
-            f(p);
+        // An archive inside this computer had its own word about the stick
+        // on the way here.
+        let next = !(p.internal && !p.reopen);
+        *self.after_scenario.borrow_mut() = Some(After::Stick(p));
+        if next {
+            self.show_view(View::Scenario);
+        } else {
+            self.advance_from_scenario();
         }
+    }
+
+    fn advance_from_scenario(self: &Rc<Self>) {
+        // Kept: Back from the next page comes here again.
+        let after = self.after_scenario.borrow().clone();
+        match after {
+            Some(After::Stick(p)) => {
+                let hook = self.on_stick_pick.take();
+                if let Some(f) = &hook {
+                    f(p);
+                }
+                *self.on_stick_pick.borrow_mut() = hook;
+            }
+            Some(After::First) => self.first_picked(true),
+            None => self.show_view(View::Photos),
+        }
+    }
+
+    /// The disks of the answer, as the picture shows them.
+    fn scenario_title(&self) -> String {
+        let after = self.after_scenario.borrow().clone();
+        let s = match after {
+            Some(After::Stick(p)) if p.reopen => Scenario::Restore { disk: p.disk.disk },
+            Some(After::Stick(p)) => Scenario::Live { disk: p.disk.disk },
+            _ => {
+                let ch = self.choice.borrow();
+                let system = ch.system.clone().unwrap_or_default();
+                let data: Vec<String> = ch.data.iter().chain(&ch.reopen).cloned().collect();
+                if data.is_empty() || data == [system.clone()] {
+                    Scenario::Shared { disk: system }
+                } else {
+                    Scenario::Apart { system, data }
+                }
+            }
+        };
+        self.scenario.show(&self.texts, &s, &self.disks.borrow())
     }
 
     /// The stick's way whose archive disk is picked on cards (0.3), when
@@ -1947,7 +2074,9 @@ impl InstallUi {
                 "Where should your photos be kept?",
             ),
             View::Second => text(t, "install.two.title", "Add a second hard disk?"),
+            View::Scenario => self.scenario_title(),
         });
+        self.scenario.group.set_visible(v == View::Scenario);
         self.title.set_visible(true);
         self.place_group.set_visible(v == View::Place);
         self.best_group.set_visible(v == View::Best);
@@ -1958,7 +2087,8 @@ impl InstallUi {
         self.reopen_group
             .set_visible(v == View::Photos && old && !self.keep_running.get());
         self.on_system.root.set_visible(false);
-        self.refresh.set_visible(v != View::Place);
+        self.refresh
+            .set_visible(!matches!(v, View::Place | View::Scenario));
         // The first start's page goes back to the password only before it
         // is sent; there is nothing before it afterwards.
         // The ways page after a restart (password saved earlier) has
@@ -2045,7 +2175,7 @@ impl InstallUi {
             // refuses without one).
             View::Photos => !self.keep_running.get() || !ch.data.is_empty(),
             // "Use one hard disk" or Continue: always an answer.
-            View::Second => true,
+            View::Second | View::Scenario => true,
         };
         // Step 1 with cards: a card's button is the answer (no Next, as in
         // the demo).
@@ -2561,7 +2691,7 @@ impl InstallUi {
         }
     }
 
-    fn show_plan(&self, p: &Plan) {
+    fn show_plan(self: &Rc<Self>, p: &Plan) {
         let t = &self.texts;
         *self.token.borrow_mut() = p.confirm_token.clone();
         // First start with nothing erased (this disk, or an old archive):
@@ -2680,7 +2810,8 @@ impl InstallUi {
             && self.cards_on.get()
             && install::plan_was_agreed(p, &self.disks.borrow(), &self.agreed.borrow())
         {
-            self.first_picked(true);
+            *self.after_scenario.borrow_mut() = Some(After::First);
+            self.show_view(View::Scenario);
             return;
         }
         // Keeping the stick installs nothing: the button says what it does.

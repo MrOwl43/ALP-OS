@@ -1136,12 +1136,10 @@ impl FilesUi {
         let b = gtk4::Box::builder().spacing(style::px(8)).build();
         b.append(&style::glyph(&format!("alp:{icon}"), tone, 18));
         b.append(&line(words, &[], 0));
-        let b = gtk4::Button::builder()
+        gtk4::Button::builder()
             .child(&b)
             .css_classes(["flat", "files-side"])
-            .build();
-        style::name(&b, words);
-        b
+            .build()
     }
 
     fn draw_crumbs(self: &Rc<Self>, q: &Query) {

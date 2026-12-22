@@ -10,6 +10,7 @@ use std::rc::Rc;
 use alp_screen::disk_cards::{Card, Cards, Chip, Page, Tone, cards};
 use alp_screen::i18n::Texts;
 use alp_screen::model::install::Disk;
+use alp_screen::pictures::Computer;
 use gtk4::prelude::*;
 use serde_json::Value;
 
@@ -88,12 +89,16 @@ fn path_map(t: &Texts, page: Page) -> gtk4::Box {
         .build();
     let on_os = page == Page::FullSystem;
     let full = matches!(page, Page::FullSystem | Page::FullArchive);
+    let pc = match style::motion::computer() {
+        Computer::Laptop => "alp:laptop",
+        Computer::Desktop => "alp:display",
+    };
     let lines = [
         (
             "1",
             if full { "alp:ssd" } else { "alp:usb" },
             t.t("disk.map.os"),
-            "alp:laptop",
+            pc,
             on_os,
         ),
         (
@@ -126,6 +131,13 @@ fn path_map(t: &Texts, page: Page) -> gtk4::Box {
         map.append(&l);
     }
     map
+}
+
+/// The map for the stick, once both of its parts are chosen.
+pub fn live_map(t: &Texts) -> gtk4::Box {
+    let m = path_map(t, Page::LiveArchive);
+    m.add_css_class("disk-page");
+    m
 }
 
 impl DiskPage {

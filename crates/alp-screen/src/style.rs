@@ -26,6 +26,8 @@ use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub mod motion;
+
 /// The demo's two appearances (Welcome and Settings > Display).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Look {
@@ -236,7 +238,25 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 13pt; border-radius: 7px; padding: 3px 12px; }
 .wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13pt; border-radius: 10px; padding: 8px 18px; }
 .hazard-inner label.wiz-why { color: #ffb3a8; }
-.wiz-scene { color: #ffffff; }
+.stage-words { font-size: 10.5pt; font-weight: 600; color: @a_txt; margin-top: 4px; }
+
+.scene-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 16px; padding: 20px 28px 22px 28px; }
+.scene-disk { background-color: @a_surf2; border-radius: 99px; padding: 5px 14px; font-size: 10.5pt; font-weight: 600; }
+.boot-stage { background-color: @a_bg; border: 1px solid @a_rule; border-radius: 16px; padding: 9px 14px 12px 14px; }
+.boot-stage.dark { background-color: #242424; border-color: #424242; }
+
+/* What comes in with a page (demo 0.28 `enterStep`). GTK leaves all of this
+   out for a person who asked for less motion. */
+@keyframes lift-in { from { opacity: 0.15; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+@keyframes arrive { 0% { transform: scale(0.88); opacity: 0.2; } 66% { transform: scale(1.035); } 100% { transform: none; opacity: 1; } }
+@keyframes dialog-in { from { opacity: 0.15; transform: translateY(7px) scale(0.988); } to { opacity: 1; transform: none; } }
+.comes-in .boxed-list > row, .comes-in > flowboxchild, .comes-in .fact-row { animation: lift-in 310ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.comes-in .boxed-list > row:nth-child(2), .comes-in > flowboxchild:nth-child(2), .comes-in .fact-row:nth-child(2) { animation-delay: 35ms; }
+.comes-in .boxed-list > row:nth-child(3), .comes-in > flowboxchild:nth-child(3), .comes-in .fact-row:nth-child(3) { animation-delay: 70ms; }
+.comes-in .boxed-list > row:nth-child(4), .comes-in > flowboxchild:nth-child(4), .comes-in .fact-row:nth-child(4) { animation-delay: 105ms; }
+.comes-in .boxed-list > row:nth-child(5), .comes-in > flowboxchild:nth-child(5), .comes-in .fact-row:nth-child(5) { animation-delay: 140ms; }
+.comes-in .boxed-list > row:nth-child(n+6), .comes-in > flowboxchild:nth-child(n+6), .comes-in .fact-row:nth-child(n+6) { animation-delay: 175ms; }
+.wiz-popup { animation: dialog-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .wiz-btn { min-height: 44px; font-weight: 700; }
 .hazard-inner label, .wiz-popup-inner label { color: #ffffff; }
 .hazard-inner .wiz-unsure label, .hazard-inner label.wiz-unsure { color: #b10c1b; }
@@ -1062,6 +1082,12 @@ impl From<alp_screen::model::bar::Tone> for Tone {
 pub fn name(w: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible>), text: &str) {
     w.update_property(&[gtk4::accessible::Property::Label(text)]);
     w.set_tooltip_text(Some(text));
+}
+
+/// Its spoken name only: for what shows these words itself, where a tooltip
+/// would say them twice and cover what is next to it.
+pub fn say(w: &impl IsA<gtk4::Accessible>, text: &str) {
+    w.update_property(&[gtk4::accessible::Property::Label(text)]);
 }
 
 /// Keyboard path for a slide (review U6): hold Enter or Space for two
