@@ -998,13 +998,30 @@ the archive's disk; allowed file systems only).
   numbers `folders` of `state.import.folders`, or the files `picked` (below). `POST media/import/stop` → 200:
   stop after the file being copied; a later look and start go on from there. `409 import.busy`,
   `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
-- `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
+- `state.import` (signed-in console only): `secret` (it goes into the Secret folder), `phase` `none`, `looking`, `found`, `running`, `done` or
   `stopped`; `media`, `label`; `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
   this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
   archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
   `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
   `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
   `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.
+- Secret folder (0.3, ADR 0057), all for the signed-in console on the screen's own socket:
+  - `state.secret` (else `null`): `phase` `none`, `locked`, `creating`, `opening`, `open`, `closing` (nobody can look, a copy is not
+    finished), `still_open` (could not be unmounted, tried again), `deleting`; `min_password`, `closes_in` (seconds). Only while `open`: `move {phase, files, all_files, bytes, all_bytes, failed,
+    seconds_left, returned, error}`; `returned`: moved photos the gallery has again. While it is not open, `state.import` and
+    `state.export` of the folder keep numbers only.
+  - `POST secret/create {password}`: the folder's own new password, the only way in (`422 secret.password_short`,
+    `secret.password_letters`, `secret.password_same`: it is the ALP-OS Password). `409 secret.exists`.
+  - `POST secret/unlock {password}`: `403 password.wrong` (counted with the sign-in's). `POST secret/password {password, new}`:
+    another password. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
+  - `POST secret/list`, `GET secret/view?at=…`, `POST secret/find`: as `files/list`, `files/view`, `files/export/find`. `POST secret/out {media, …}`
+    or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for
+    this session.
+  - `POST secret/move {key}` or `{path, search, kind, format, device}` (never without any) → 202: move files of the archive into it.
+    `POST secret/move/find`, asked the same: `{files, bytes}`, with what belongs to them. `POST secret/move/stop`, `POST secret/move/go-on`, `POST secret/returned/delete`.
+  - `POST secret/delete/confirm {password}` with the ALP-OS Password, not the folder's → `{confirm}`, for one
+    `POST secret/delete {confirm}`.
+  - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.
 - `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
   demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
   key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
@@ -1020,7 +1037,7 @@ the archive's disk; allowed file systems only).
   every file these find to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
   device, year, month and day. Nothing on the disk is changed; an export that stopped goes on when started again.
   `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
-- `state.export` (signed-in console only): `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
+- `state.export` (signed-in console only): `secret` (out of the Secret folder), `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
@@ -1034,7 +1051,8 @@ the archive's disk; allowed file systems only).
   `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
   `pictures: true` (photos and videos only), `dirs: true` (the menu of folders in `dirs`, at most 300), `groups`.
   `POST media/import/list {folder, format, search, offset, groups}` → the same for what the last look found (`folder`: a
-  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`.
+  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`; when that look was for the Secret folder, this,
+  `sum` and `start` answer `403 secret.locked` while the folder is not open.
 - **A choice** is `picked: {files: [id], groups: [filter], except: [[id, n]]}`: single files (at most 3000), everything a
   filter finds (at most 40 groups; a filter is what the list takes), and files taken out of the first `n` groups. `group` in
   a list is the last of the `groups` asked with that finds the file. `files/export/find {picked}` → `{files, bytes, chosen}`

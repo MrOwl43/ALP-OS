@@ -27,9 +27,7 @@ use alp_live::archive::Part;
 use alp_live::diskadd::{self, Fit, Secrets};
 use alp_live::fail::Fail;
 use alp_live::pool::{AddStep, Record};
-use alp_live::{
-    archive, disks, export, format, immich, immich_restore, importjob, index, job, pool,
-};
+use alp_live::{archive, disks, format, immich, immich_restore, index, job, pool};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -274,11 +272,7 @@ fn has_marks(disk: &str) -> bool {
 impl Live {
     /// Another job, or work that reads and writes the archive for long.
     fn disk_add_free(&self) -> Result<(), Fail> {
-        if self.archive_busy()
-            || immich_restore::working()
-            || importjob::working()
-            || export::working()
-        {
+        if self.archive_busy() || immich_restore::working() || Self::copying() {
             return Err(busy());
         }
         Ok(())
@@ -475,10 +469,7 @@ impl Live {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(diskadd::EVERY);
-                let working = me.archive_busy()
-                    || immich_restore::working()
-                    || importjob::working()
-                    || export::working();
+                let working = me.archive_busy() || immich_restore::working() || Self::copying();
                 // Not while a job begun since then needs the archive.
                 if diskadd::tick(working) && !me.archive_busy() {
                     diskadd::reopen();

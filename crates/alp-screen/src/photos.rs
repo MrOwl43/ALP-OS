@@ -31,6 +31,8 @@ pub struct PhotosUi {
     /// The running gallery window (at most one).
     child: RefCell<Option<WebChild>>,
     last: RefCell<Option<(String, Arc<Client>)>>,
+    /// Goes to the Secret folder (set by main.rs).
+    on_secret: RefCell<Option<Rc<dyn Fn()>>>,
     /// Goes to Home (set by main.rs).
     on_home: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -83,6 +85,7 @@ impl PhotosUi {
             texts: texts.clone(),
             child: RefCell::new(None),
             last: RefCell::new(None),
+            on_secret: RefCell::new(None),
             on_home: RefCell::new(None),
         });
         let u = Rc::downgrade(&ui);
@@ -110,6 +113,10 @@ impl PhotosUi {
         *self.on_restart.borrow_mut() = Some(Box::new(f));
     }
 
+    pub fn set_on_secret(&self, f: impl Fn() + 'static) {
+        *self.on_secret.borrow_mut() = Some(Rc::new(f));
+    }
+
     pub fn set_on_home(&self, f: impl Fn() + 'static) {
         *self.on_home.borrow_mut() = Some(Box::new(f));
     }
@@ -132,6 +139,12 @@ impl PhotosUi {
                 match how {
                     Ended::Home => {
                         if let Some(f) = u.on_home.borrow().as_ref() {
+                            f();
+                        }
+                    }
+                    Ended::Secret => {
+                        let f = u.on_secret.borrow().clone();
+                        if let Some(f) = f {
                             f();
                         }
                     }

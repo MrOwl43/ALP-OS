@@ -14,8 +14,9 @@
 //!
 //! **No words go in here, by design.** A line is a [`Kind`], a [`State`], a
 //! [`Wait`] and a percentage: no file, person, phone or disk name can get on
-//! the panel, whatever a caller does. The Secret folder has no kind and must
-//! not get one: nothing may tell that it exists or is open.
+//! the panel, whatever a caller does. The Secret folder has no kind of its
+//! own and must not get one: its work is "Moving files" and "Deleting files",
+//! and no text or word names it.
 //!
 //! Reporting never fails, never blocks on a disk and writes nothing, so a
 //! copy that runs for days may call it for every block.
@@ -67,6 +68,9 @@ kinds! {
     ImportLook = "import_look",
     Import = "import",
     Export = "export",
+    /// Files go from one place of the archive to another.
+    MoveFiles = "move_files",
+    DeleteFiles = "delete_files",
     /// The copy to a backup disk added in Settings.
     BackupDisk = "backup_disk",
     /// A backup disk that was being added leaves again.

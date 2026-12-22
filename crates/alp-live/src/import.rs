@@ -117,6 +117,11 @@ pub struct Places {
     pub catalog: PathBuf,
     /// Who owns the archive's files (`None` in tests).
     pub owner: Option<u32>,
+    /// Puts everything written on the archive's disk. gocryptfs keeps a
+    /// small file in every folder that names in it cannot be read without,
+    /// and never syncs it: only this makes a new folder safe
+    /// ([`crate::archive::settle`]).
+    pub settle: fn() -> std::io::Result<()>,
 }
 
 /// A path as one word: any name a disk can hold.
@@ -182,6 +187,39 @@ impl Item {
     fn key(&self) -> u64 {
         short(&self.line())
     }
+
+    /// Its line in the list of what is done: no name, so a file that leaves
+    /// the archive leaves none behind there.
+    fn done(&self) -> String {
+        format!("#{:016x}", self.key())
+    }
+}
+
+/// The key of a line of the list of what is done; lists from before
+/// 2026-12-22 have the names.
+fn done_key(l: &str) -> Option<u64> {
+    match l.strip_prefix('#') {
+        Some(k) => u64::from_str_radix(k, 16).ok(),
+        None => Item::parse(l).map(|i| i.key()),
+    }
+}
+
+/// Takes the names out of the notes about every disk that was imported
+/// (`all`: the folder of these). Nothing may be importing.
+pub(crate) fn forget_names(all: &Path) -> std::io::Result<()> {
+    for d in fs::read_dir(all).into_iter().flatten().flatten() {
+        let n = Notes { dir: d.path() };
+        for l in [n.list(), n.dir.join("list.new")] {
+            match fs::remove_file(l) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        rewrite(&n.done(), &|l| {
+            (!l.is_empty() && !l.starts_with('#')).then(|| Item::parse(l).map(|i| i.done()))
+        })?;
+    }
+    Ok(())
 }
 
 /// Lines of a list; one cut off by a power cut is no line.
@@ -262,10 +300,7 @@ impl Notes {
     }
 
     fn known(&self) -> HashSet<u64> {
-        lines(&self.done())
-            .filter_map(|l| Item::parse(&l))
-            .map(|i| i.key())
-            .collect()
+        lines(&self.done()).filter_map(|l| done_key(&l)).collect()
     }
 }
 
@@ -281,7 +316,11 @@ pub fn scan(
         dir: p.notes.clone(),
     };
     let io = |e: std::io::Error| Stop::Archive(e.to_string());
-    fs::create_dir_all(&notes.dir).map_err(io)?;
+    if !notes.dir.is_dir() {
+        fs::create_dir_all(&notes.dir)
+            .and_then(|()| (p.settle)())
+            .map_err(io)?;
+    }
     let known = notes.known();
     let new = notes.dir.join("list.new");
     let mut out = BufWriter::new(fs::File::create(&new).map_err(io)?);
@@ -697,14 +736,23 @@ fn alive(root: &Path) -> bool {
     fs::read_dir(root).is_ok_and(|mut r| r.next().is_none_or(|e| e.is_ok()))
 }
 
+thread_local! {
+    /// The folder [`open_dir`] opened last on this thread.
+    static HELD: std::cell::RefCell<Vec<fs::File>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Closes the folder that was opened last on this thread, so that its disk
+/// can be unmounted.
+pub(crate) fn let_go() {
+    // Never fails a thread that is ending already.
+    let _ = HELD.try_with(|h| h.borrow_mut().clear());
+}
+
 /// Opens a folder of the disk one name at a time, never through a link.
 /// The answer is a path of the open folder itself.
 fn open_dir(root: &Path, rel: &Path) -> std::io::Result<PathBuf> {
     const O_DIRECTORY: i32 = 0o200_000;
     use std::os::fd::AsRawFd;
-    thread_local! {
-        static HELD: std::cell::RefCell<Vec<fs::File>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
     let open = |p: &Path| {
         fs::OpenOptions::new()
             .read(true)
@@ -742,6 +790,16 @@ pub fn open_file(root: &Path, rel: &Path) -> std::io::Result<fs::File> {
     } else {
         Err(std::io::Error::other("not a normal file"))
     }
+}
+
+/// Deletes a file, never one that a link leads to.
+pub(crate) fn remove_file(root: &Path, rel: &Path) -> std::io::Result<()> {
+    let name = rel
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("not a file of this disk"))?;
+    let dir = open_dir(root, rel.parent().unwrap_or(Path::new("")))?;
+    fs::remove_file(dir.join(name))?;
+    fs::File::open(dir)?.sync_all()
 }
 
 /// Every file the archive's folders hold, by its SHA-256: one line each
@@ -816,7 +874,12 @@ impl Catalog {
     }
 
     /// Where the archive has this file, if it still is there.
-    fn find(&mut self, archive: &Path, sha: &str, size: u64) -> std::io::Result<Option<PathBuf>> {
+    pub(crate) fn find(
+        &mut self,
+        archive: &Path,
+        sha: &str,
+        size: u64,
+    ) -> std::io::Result<Option<PathBuf>> {
         let Some(k) = half(sha.as_bytes().get(..16).unwrap_or_default()) else {
             return Ok(None);
         };
@@ -862,9 +925,195 @@ impl Catalog {
         Ok(())
     }
 
-    fn keep(&mut self) -> std::io::Result<()> {
+    pub(crate) fn keep(&mut self) -> std::io::Result<()> {
         self.list.flush()?;
         self.list.get_ref().sync_data()
+    }
+
+    /// Write the list again without the files `gone` names. Nobody may have
+    /// it open for writing.
+    pub(crate) fn without(at: &Path, gone: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
+        without(at, &|l| {
+            l.split(' ')
+                .nth(3)
+                .and_then(unword)
+                .is_some_and(|p| gone(&p))
+        })
+    }
+}
+
+/// Write the list `at` again without the lines `gone` names, whole or not at
+/// all.
+pub(crate) fn without(at: &Path, gone: &dyn Fn(&str) -> bool) -> std::io::Result<()> {
+    rewrite(at, &|l| gone(l).then_some(None))
+}
+
+/// Write the list `at` again, whole or not at all. `new`: `None` keeps a
+/// line, `Some(None)` drops it, `Some(line)` replaces it.
+pub(crate) fn rewrite(
+    at: &Path,
+    new: &dyn Fn(&str) -> Option<Option<String>>,
+) -> std::io::Result<()> {
+    let change = new;
+    // Mostly there is nothing to change, and a list can be long.
+    let Ok(f) = fs::File::open(at) else {
+        return Ok(());
+    };
+    let mut r = BufReader::new(f);
+    let mut l = Vec::new();
+    loop {
+        l.clear();
+        if r.read_until(b'\n', &mut l)? == 0 {
+            return Ok(());
+        }
+        if std::str::from_utf8(&l).is_ok_and(|l| change(l.trim_end()).is_some()) {
+            break;
+        }
+    }
+    let mut new = at.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut out = BufWriter::new(fs::File::create(&new)?);
+    let mut r = BufReader::new(fs::File::open(at)?);
+    let mut l = Vec::new();
+    loop {
+        l.clear();
+        // A read error ends it: half a list must not replace the whole one.
+        if r.read_until(b'\n', &mut l)? == 0 {
+            break;
+        }
+        match std::str::from_utf8(&l)
+            .ok()
+            .and_then(|l| change(l.trim_end()))
+        {
+            None => out.write_all(&l)?,
+            Some(Some(l)) => writeln!(out, "{l}")?,
+            Some(None) => {}
+        }
+    }
+    out.flush()?;
+    out.get_ref().sync_all()?;
+    drop(out);
+    fs::rename(&new, at)?;
+    fs::File::open(at.parent().unwrap_or(Path::new("/")))?.sync_all()
+}
+
+/// One file taken in by [`take`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Taken {
+    /// Its place in the archive.
+    pub at: PathBuf,
+    pub size: u64,
+    pub sha256: String,
+    /// What the photo service knows a file by.
+    pub sha1: String,
+}
+
+/// Unfinished copies of [`take`], in the archive.
+pub(crate) const TAKING: &str = ".alp-move";
+
+/// Copy the open file `src` into the archive of `p` as `folder`/`name`, with
+/// its date. A file that is there already is not copied again. The caller
+/// reads the copies back from the disk before an original goes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take(
+    p: &Places,
+    catalog: &mut Catalog,
+    src: &mut fs::File,
+    folder: &Path,
+    name: &str,
+    day: Day,
+    cancel: &AtomicBool,
+    moved: &mut dyn FnMut(u64),
+) -> Result<Taken, Copy> {
+    use bitcoin_hashes::sha1;
+    let m = src.metadata().map_err(|_| Copy::Unread)?;
+    let staging = p.archive.join(TAKING);
+    match fs::create_dir(&staging) {
+        Ok(()) => (p.settle)().map_err(Copy::written)?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(Copy::written(e)),
+    }
+    let tmp = staging.join("copy");
+    let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
+    let (mut a, mut b) = (sha256::HashEngine::default(), sha1::HashEngine::default());
+    let mut buf = vec![0u8; BLOCK];
+    let mut size = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Copy::Stop(Stop::Asked));
+        }
+        let n = src.read(&mut buf).map_err(|_| Copy::Unread)?;
+        if n == 0 {
+            break;
+        }
+        a.input(&buf[..n]);
+        b.input(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(Copy::written)?;
+        size += n as u64;
+        moved(n as u64);
+    }
+    if size != m.len() {
+        return Err(Copy::Unread);
+    }
+    let sha256 = sha256::Hash::from_engine(a).to_string();
+    let sha1 = sha1::Hash::from_engine(b).to_string();
+    let done = |at: PathBuf| Taken {
+        at,
+        size,
+        sha256: sha256.clone(),
+        sha1: sha1.clone(),
+    };
+    if let Some(at) = catalog
+        .find(&p.archive, &sha256, size)
+        .map_err(Copy::written)?
+        && same_as(&p.archive, &at, size, &sha256, cancel)?
+    {
+        return Ok(done(at));
+    }
+    if let Ok(t) = m.modified() {
+        let _ = out.set_times(fs::FileTimes::new().set_modified(t));
+    }
+    if let Some(o) = p.owner {
+        std::os::unix::fs::fchown(&out, Some(o), Some(o)).map_err(Copy::written)?;
+    }
+    out.sync_all().map_err(Copy::written)?;
+    drop(out);
+    make_folder(p, folder, &staging).map_err(Copy::written)?;
+    let to = p.archive.join(folder);
+    let new = (1..)
+        .map(|n| numbered(name, n))
+        .find(|n| fs::symlink_metadata(to.join(n)).is_err())
+        .unwrap_or_else(|| name.into());
+    let at = folder.join(&new);
+    // On the list first: a power cut in between leaves a line without a
+    // file, which is looked for in vain, and never a file on no list.
+    catalog
+        .add(&sha256, size, day, &at)
+        .and_then(|()| catalog.keep())
+        .map_err(Copy::written)?;
+    fs::rename(&tmp, to.join(&new)).map_err(Copy::written)?;
+    fs::File::open(&to)
+        .and_then(|d| d.sync_all())
+        .map_err(Copy::written)?;
+    Ok(done(at))
+}
+
+/// Is the archive's file `at` still these bytes?
+pub(crate) fn same_as(
+    archive: &Path,
+    at: &Path,
+    size: u64,
+    sha256: &str,
+    cancel: &AtomicBool,
+) -> Result<bool, Copy> {
+    let Ok(mut f) = open_file(archive, at) else {
+        return Ok(false);
+    };
+    match pass(&mut f, None, cancel, &mut |_| {}) {
+        Ok(got) => Ok(got == (sha256.to_string(), size)),
+        Err(Copy::Unread) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -904,7 +1153,7 @@ fn pass(
 }
 
 /// Why one file was not copied.
-enum Copy {
+pub(crate) enum Copy {
     /// This file cannot be read; the others may.
     Unread,
     Stop(Stop),
@@ -952,26 +1201,68 @@ fn numbered(name: &str, n: u32) -> String {
     }
 }
 
-/// Makes a folder of the archive, with its owner, one level at a time.
-fn make_folder(p: &Places, rel: &Path) -> std::io::Result<()> {
-    let mut at = p.archive.clone();
-    for c in rel.components() {
-        at.push(c);
-        match fs::create_dir(&at) {
-            Ok(()) => {
-                if let Some(o) = p.owner {
-                    std::os::unix::fs::chown(&at, Some(o), Some(o))?;
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if !fs::symlink_metadata(&at)?.is_dir() {
-                    return Err(std::io::Error::other("a folder's name is taken by a file"));
-                }
-            }
-            Err(e) => return Err(e),
+/// Removes a folder of unfinished copies ([`STAGING`], [`TAKING`]). With
+/// gocryptfs a power cut can leave a new folder in it, or itself, that
+/// cannot be listed; those are empty, and an empty one can be removed all
+/// the same.
+pub(crate) fn clear_staging(at: &Path) -> std::io::Result<()> {
+    match fs::remove_dir(at) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {}
+    }
+    for e in fs::read_dir(at)?.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            fs::remove_dir(e.path()).or_else(|_| fs::remove_dir_all(e.path()))?;
+        } else {
+            fs::remove_file(e.path())?;
         }
     }
+    fs::remove_dir(at)
+}
+
+/// Makes a folder of the archive, with its owner, one level at a time. Each
+/// is made in `staging` and gets its name when it is safe on the disk: with
+/// gocryptfs a power cut could otherwise leave a folder nothing can be read
+/// from or put into.
+fn make_folder(p: &Places, rel: &Path, staging: &Path) -> std::io::Result<()> {
+    let mut at = p.archive.clone();
+    for c in rel.components() {
+        let above = at.clone();
+        at.push(c);
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() => continue,
+            Ok(_) => return Err(std::io::Error::other("a folder's name is taken by a file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let new = staging.join("folder");
+        let _ = fs::remove_dir(&new);
+        fs::create_dir(&new)?;
+        if let Some(o) = p.owner {
+            std::os::unix::fs::chown(&new, Some(o), Some(o))?;
+        }
+        (p.settle)()?;
+        fs::rename(&new, &at)?;
+        fs::File::open(&above)?.sync_all()?;
+    }
     Ok(())
+}
+
+/// Deletes the folders `rel` was in that are empty now, up to the top one.
+pub(crate) fn remove_empty(root: &Path, rel: &Path) {
+    for d in rel.ancestors().skip(1) {
+        if d.components().count() < 2 {
+            return;
+        }
+        let (Some(name), Some(up)) = (d.file_name(), d.parent()) else {
+            return;
+        };
+        // One that is not empty is not removed; a link is none.
+        if !open_dir(root, up).is_ok_and(|p| fs::remove_dir(p.join(name)).is_ok()) {
+            return;
+        }
+    }
 }
 
 /// The work of [`run`] that lasts longer than one batch.
@@ -1010,10 +1301,10 @@ pub fn run(
     let start = |e: std::io::Error| (Stop::Archive(e.to_string()), at);
     // Only ours, and only unfinished copies.
     let staging = p.archive.join(STAGING);
-    if fs::symlink_metadata(&staging).is_ok_and(|m| m.is_dir()) {
-        fs::remove_dir_all(&staging).map_err(start)?;
-    }
-    fs::create_dir(&staging).map_err(start)?;
+    clear_staging(&staging).map_err(start)?;
+    fs::create_dir(&staging)
+        .and_then(|()| (p.settle)())
+        .map_err(start)?;
     let mut w = Work {
         p,
         cancel,
@@ -1024,7 +1315,11 @@ pub fn run(
     };
     let res = w.all(&notes, &known, source, meta, day, say);
     let kept = w.catalog.keep().and_then(|()| w.done.keep());
-    let _ = fs::remove_dir_all(&staging);
+    let _ = clear_staging(&staging);
+    if res.is_ok() {
+        // The names on it are not needed any more.
+        let _ = fs::remove_file(notes.list());
+    }
     match (res, kept) {
         (Err(s), _) => Err((s, w.at)),
         (Ok(()), Err(e)) => Err((Stop::Archive(e.to_string()), w.at)),
@@ -1197,7 +1492,7 @@ impl Work<'_> {
             .map_err(Copy::written)?
             .is_some()
         {
-            self.done.add(&i.line()).map_err(Copy::written)?;
+            self.done.add(&i.done()).map_err(Copy::written)?;
             return Ok(None);
         }
         // Its own date: a photo without one inside has only this.
@@ -1217,7 +1512,7 @@ impl Work<'_> {
                 "a copy did not read back as it was written".into(),
             )));
         }
-        make_folder(self.p, folder).map_err(Copy::written)?;
+        make_folder(self.p, folder, &self.p.archive.join(STAGING)).map_err(Copy::written)?;
         let to = self.p.archive.join(folder);
         let name = i.path.file_name().unwrap_or_default().to_string_lossy();
         let taken = |n: u32, x: &str| fs::symlink_metadata(to.join(numbered(x, n))).is_ok();
@@ -1234,7 +1529,7 @@ impl Work<'_> {
                         pl.day,
                         &folder.join(numbered(&name, number.unwrap_or(1))),
                     )
-                    .and_then(|()| self.done.add(&i.line()))
+                    .and_then(|()| self.done.add(&i.done()))
                     .map_err(Copy::written)?;
                 return Ok(None);
             }
@@ -1252,7 +1547,7 @@ impl Work<'_> {
             .map_err(Copy::written)?;
         self.catalog
             .add(&sha, size, pl.day, &folder.join(&new))
-            .and_then(|()| self.done.add(&i.line()))
+            .and_then(|()| self.done.add(&i.done()))
             .map_err(Copy::written)?;
         Ok(Some(n))
     }
@@ -1277,6 +1572,7 @@ mod tests {
                 notes: d.join("notes"),
                 catalog: d.join("catalog"),
                 owner: None,
+                settle: || Ok(()),
             };
             fs::create_dir_all(&p.source).unwrap();
             fs::create_dir_all(&p.archive).unwrap();

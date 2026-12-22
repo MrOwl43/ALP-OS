@@ -381,7 +381,6 @@ pub const KEYS: &[&str] = &[
     "files3.from_devices",
     "files3.private",
     "files3.secret",
-    "files3.secret.later",
     "files3.icons",
     "files3.list",
     "files3.sort",
