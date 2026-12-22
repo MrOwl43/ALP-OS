@@ -17,6 +17,8 @@ use crate::account::AccountUi;
 use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
+#[path = "add_disk.rs"]
+mod add_disk;
 mod files_check;
 mod health;
 use files_check::FilesCheck;
@@ -37,6 +39,8 @@ pub struct DiskUi {
     space_group: adw::PreferencesGroup,
     /// One disk or two, and what happens when one breaks.
     safety: adw::ActionRow,
+    /// "Add a hard disk", and how far copying to it is.
+    second: Rc<add_disk::AddDisk>,
     /// "Rename archive" (demo 0.28); only while it is open.
     name_row: adw::ActionRow,
     name_group: adw::PreferencesGroup,
@@ -75,6 +79,8 @@ impl DiskUi {
         safety.set_visible(false);
         top.add(&safety);
         page.add(&top);
+        let second = add_disk::AddDisk::new(ctx);
+        page.add(&second.joining);
 
         // The space bar and its words, under the disk's row.
         let bar = gtk4::ProgressBar::new();
@@ -95,6 +101,7 @@ impl DiskUi {
         let space_group = adw::PreferencesGroup::new();
         space_group.add(&col);
         page.add(&space_group);
+        page.add(&second.offer);
         let health = health::DiskHealth::new(ctx);
         health.follow(&page);
         page.add(&health.group);
@@ -161,6 +168,7 @@ impl DiskUi {
             used,
             space_group,
             safety,
+            second,
             name_row,
             name_group,
             name: RefCell::new(None),
@@ -261,6 +269,7 @@ impl DiskUi {
 
     pub fn update(&self, w: &Value) {
         let t = &self.ctx;
+        self.second.update(w);
         self.check.update(w);
         // A disk that is not connected or has no room: said in words here too.
         let e = &w["archive"]["error"];

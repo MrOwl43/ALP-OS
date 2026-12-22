@@ -107,7 +107,7 @@ impl Notes {
 
 /// Processor time in ticks and network bytes since the start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Load {
+pub(crate) struct Load {
     programs: u64,
     all: u64,
     net: u64,
@@ -115,7 +115,7 @@ struct Load {
 
 impl Load {
     /// From `/proc/stat` and `/proc/net/dev`.
-    fn read(stat: &str, net: &str) -> Option<Self> {
+    pub(crate) fn read(stat: &str, net: &str) -> Option<Self> {
         let cpu: Vec<u64> = stat
             .lines()
             .find_map(|l| l.strip_prefix("cpu "))?
@@ -148,7 +148,7 @@ impl Load {
 
     /// Did programs or people keep the computer busy since `before`?
     /// Counters that went back (a network card unplugged) count as quiet.
-    fn busy_since(&self, before: &Self, secs: u64) -> bool {
+    pub(crate) fn busy_since(&self, before: &Self, secs: u64) -> bool {
         let all = self.all.saturating_sub(before.all).max(1);
         let programs = self.programs.saturating_sub(before.programs);
         programs * 100 / all >= CPU_BUSY
@@ -226,10 +226,32 @@ pub fn ask() -> Result<(), Fail> {
             "One of your photo disks is missing. Its copy has to be put right first; then the files can be checked.",
         ));
     }
+    // It would wait for days without a word (ADR 0058).
+    if pool::record().is_some_and(|r| waits_for_copy(&r)) {
+        return Err(Fail::new(
+            "check.copying",
+            "Your archive is being copied to or from a second hard disk. The files can be checked when that is done.",
+        ));
+    }
     STOPPED.store(false, Ordering::Relaxed);
     ASKED.store(true, Ordering::Relaxed);
     wake();
     Ok(())
+}
+
+/// A second disk joins or leaves: no check until that is done, also not one
+/// that was asked for. A check that must follow a copy is another matter.
+fn waits_for_copy(rec: &pool::Record) -> bool {
+    rec.adding
+        .as_ref()
+        .is_some_and(|a| a.step != pool::AddStep::Check)
+}
+
+/// Before a second disk joins: a check that runs keeps its place and goes on
+/// some day after the copy.
+pub(crate) fn give_way() {
+    ASKED.store(false, Ordering::Relaxed);
+    stop();
 }
 
 /// The person has enough of it: it goes on by itself some other day.
@@ -282,7 +304,7 @@ fn copy_place(from: &Path, to: &Path) {
     }
 }
 
-fn systemctl(args: &[&str]) -> bool {
+pub(crate) fn systemctl(args: &[&str]) -> bool {
     Command::new("systemctl")
         .args(args)
         .status()
@@ -312,6 +334,17 @@ fn look(working: bool, every_days: u32) {
     if !crate::archive::is_open() || pool::is_degraded() {
         return;
     }
+    // While files are copied to or from a second disk (ADR 0058) the check
+    // waits. A copy that missed something is checked right after it; when
+    // the person stops that check, a day later, as any other.
+    if waits_for_copy(&rec) {
+        ASKED.store(false, Ordering::Relaxed);
+        if let Some(w) = watch().as_mut() {
+            w.running = false;
+        }
+        return;
+    }
+    let recheck = rec.adding.is_some();
     let here = btrfs_note(&rec.fs_uuid);
     let mut guard = watch();
     let w = guard.get_or_insert_with(|| Watch {
@@ -361,7 +394,7 @@ fn look(working: bool, every_days: u32) {
             status,
             open: w.notes.open,
             last: w.notes.last,
-            missed: missed > w.notes.missed,
+            missed: recheck || missed > w.notes.missed,
             now: events::now(),
             every_days,
             idle: !held
@@ -410,7 +443,9 @@ fn look(working: bool, every_days: u32) {
             w.notes.lost = status.lost;
             w.notes.missed = missed;
             w.percent = None;
-            keep(&w.notes);
+            if keep(&w.notes) && recheck {
+                crate::diskadd::checked();
+            }
             let _ = fs::remove_file(PLACE);
             eprintln!(
                 "alpd: damage check: finished, {} repaired, {} without a good copy",
@@ -484,6 +519,32 @@ pub fn stop() {
     }
 }
 
+/// Forget a check that is half done: files were written since then that it
+/// would not read again (a copy to a second disk that missed something).
+/// Also when nothing was looked at since alpd started: the notes on the disk
+/// count then.
+pub(crate) fn start_over(pool: &str) -> Result<(), String> {
+    let mut guard = watch();
+    let on_disk = || Notes::read(&fs::read_to_string(NOTES).unwrap_or_default(), pool);
+    let notes = Notes {
+        open: false,
+        ..guard.as_ref().map_or_else(on_disk, |w| w.notes.clone())
+    };
+    if !keep(&notes) {
+        return Err("the damage check's notes were not written".into());
+    }
+    if let Some(w) = guard.as_mut() {
+        w.notes = notes;
+    }
+    let _ = fs::remove_file(PLACE);
+    Ok(())
+}
+
+/// The person stopped the check: it does not go on by itself for a day.
+pub(crate) fn is_held() -> bool {
+    open(&SHOWN).as_ref().is_some_and(|s| s.held)
+}
+
 /// For the state: `null` without a pool. Never a file name.
 pub fn json() -> Value {
     match open(&SHOWN).as_ref() {
@@ -504,6 +565,68 @@ pub fn json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The check after a copy that missed something begins without waiting
+    /// for the month's end, from the beginning; stopped by the person, it
+    /// waits like any other and is not forgotten.
+    #[test]
+    fn a_check_owed_after_a_copy_begins_but_a_stop_holds_it() {
+        let owed = |idle: bool| Facts {
+            status: scrub::Status {
+                phase: Phase::Stopped,
+                repaired: 0,
+                lost: 0,
+                done_bytes: 1,
+                total_bytes: 2,
+            },
+            open: false,
+            last: Some(1_000_000),
+            missed: true,
+            now: 1_000_060,
+            every_days: 30,
+            idle,
+            busy: false,
+        };
+        assert_eq!(
+            scrub::next(facts(owed(true), false, false, None)),
+            Step::Start
+        );
+        // Held: `idle` is never true for a day.
+        assert_eq!(
+            scrub::next(facts(owed(false), false, false, None)),
+            Step::Wait
+        );
+        // "Check now" does not wait.
+        assert_eq!(
+            scrub::next(facts(owed(false), true, false, None)),
+            Step::Start
+        );
+    }
+
+    #[test]
+    fn a_check_waits_only_while_a_disk_joins_or_leaves() {
+        use crate::pool::{AddStep, Adding, Record};
+        let at = |step| Record {
+            fs_uuid: "f".into(),
+            data_profile: "single".into(),
+            members: vec!["a".into()],
+            names: Vec::new(),
+            encrypted: false,
+            adding: step,
+        };
+        let add = |step| {
+            Some(Adding {
+                part: "b".into(),
+                name: "New".into(),
+                step,
+                missed: true,
+            })
+        };
+        assert!(waits_for_copy(&at(add(AddStep::Copy))));
+        assert!(waits_for_copy(&at(add(AddStep::Leave))));
+        assert!(!waits_for_copy(&at(add(AddStep::Check))));
+        assert!(!waits_for_copy(&at(None)));
+    }
 
     /// The buttons only leave word for the watch: no request looks at the
     /// disks or waits for a look.

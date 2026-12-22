@@ -123,8 +123,9 @@ fn key_shaped_literals_exist() {
                     });
                 let fam = part.split('.').next().unwrap_or("");
                 // Names that alpd sends (errors, job ids) are not texts.
-                const ALPD_NAMES: [&str; 16] = [
+                const ALPD_NAMES: [&str; 17] = [
                     "chain.recovery_code",
+                    "disk.add",
                     "disk.check",
                     "disk.format",
                     "recovery.commit_gone",

@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::importjob::Choice;
 use alp_live::{
-    admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
-    importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck, prefs, qr,
-    reboot_schedule, recovery, secret, secret_move, sysbackup, update, wifi, wifidriver,
+    admin, archive, chain, clock, diskadd, disks, display, events, export, format, immich,
+    immich_restore, importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck, prefs,
+    qr, reboot_schedule, recovery, secret, secret_move, sysbackup, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -3198,6 +3198,7 @@ impl Live {
 
     pub fn watch_space(self: &Arc<Self>) {
         self.watch_pool_check();
+        self.watch_disk_add();
         self.watch_secret();
         let me = Arc::clone(self);
         std::thread::spawn(move || {
@@ -3784,6 +3785,16 @@ impl Live {
                 self.need_open().and_then(|()| self.disks_format_estimate(req))
             }
             "disks/format" if post => self.need_open().and_then(|()| self.disks_format(req)),
+            // A second disk for the archive (ADR 0058, live_api_disk_add.rs).
+            "archive/disk/add" if get => self.need_open().and_then(|()| self.disk_add_look()),
+            "archive/disk/add/check" if post => {
+                self.need_open().and_then(|()| self.disk_add_check(req))
+            }
+            "archive/disk/add" if post => self.need_open().and_then(|()| self.disk_add(req)),
+            "archive/disk/add/retry" if post => self.need_open().and_then(|()| disk_add::retry()),
+            "archive/disk/add/leave" if post => {
+                self.need_open().and_then(|()| self.disk_add_leave(req))
+            }
             // Installing from the start stick (0.2.8): signed in, or first start
             // before a password (`need_install`); the
             // installer program checks the disks again before writing.
@@ -4091,6 +4102,10 @@ impl Live {
             | "sound/test"
             | "disks/check"
             | "disks/prepare"
+            | "archive/disk/add"
+            | "archive/disk/add/check"
+            | "archive/disk/add/retry"
+            | "archive/disk/add/leave"
             | "disks/format/estimate"
             | "disks/format"
             | "install/disks"
@@ -4780,7 +4795,8 @@ impl Live {
                    "job": job.as_ref().map(Job::json), "error": error, "recovery": "none",
                    "serious": index::is_open() && (self.serious)()})
         };
-        if Job::running(&job) {
+        // A second disk joins or leaves an archive that stays in use.
+        if Job::running(&job) && !job.as_ref().is_some_and(|j| disk_add::keeps_open(j.id)) {
             // Preparing a disk holds the shared job slot; no archive yet.
             // Nor while "Delete everything" runs (it deletes the archive
             // first, then erases the stick and waits for its restart).
@@ -4804,7 +4820,7 @@ impl Live {
                 "state": "open",
                 // What the family calls it (name.rs); `null`: no name yet.
                 "name": name::of_open(),
-                "place": place_json(place.as_ref(), &pool::disk_names()),
+                "place": place_json(place.as_ref(), &disk_add::holds_all(pool::record().as_ref())),
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
                 "disks": pool::disk_names(),
@@ -4817,7 +4833,9 @@ impl Live {
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
-                "error": disk_missing_fail(&missing, pool::is_degraded(), pool::look_only()).as_ref().map(fail_json),
+                "error": disk_add::missing_fail(pool::record().as_ref(), &missing, pool::is_degraded())
+                    .unwrap_or_else(|| disk_missing_fail(&missing, pool::is_degraded(), pool::look_only()))
+                    .as_ref().map(fail_json),
                 "missing_disks": missing,
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
@@ -4827,6 +4845,10 @@ impl Live {
                 // The damage check of the photo disks (`null` without a
                 // pool): "running", "paused" (goes on when idle) or "none".
                 "check": poolcheck::json(),
+                // A second disk that is joining (`null`: none), and why none
+                // can be added now (`null`: it can).
+                "adding": diskadd::json(pool::record().as_ref()),
+                "add_disk_refused": diskadd::refusal_now(),
                 // One disk or two, and whether damage can be repaired from
                 // a second copy (`null` without a pool: a folder on a disk).
                 // Nothing to say either while a disk of it is lost: that is
@@ -6016,6 +6038,8 @@ impl Live {
                             "disk.failed",
                             format!("ALPArchive could not prepare this disk ({message})."),
                         )
+                    } else if disk_add::keeps_open(j.id) {
+                        disk_add::failed(j.id, message)
                     } else if j.id == "disk.format" {
                         Fail::new(
                             "disk.format_failed",
@@ -7745,6 +7769,7 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             Some("ALP-BOOT-002"),
         ));
     }
+    v.extend(disk_add::alert_of(&st["archive"]["adding"]));
     if st["archive"]["check"]["lost"]
         .as_u64()
         .is_some_and(|n| n > 0)
@@ -8742,6 +8767,53 @@ mod tests {
         let f = l.state(true)["features"].clone();
         assert!(f.as_array().unwrap().contains(&json!("gallery_session")));
         assert_eq!(l.state(true)["immich"]["gallery_url"], Value::Null);
+    }
+
+    /// ADR 0058: nothing happens to a disk without a sign-in, the password
+    /// and a confirmation of this very disk.
+    #[test]
+    fn a_second_disk_needs_an_archive_the_password_and_the_confirm() {
+        let l = live("disk-add");
+        let (s, v) = call(&l, "GET", "archive/disk/add", "");
+        assert_eq!((s, v["can"].as_bool()), (200, Some(false)));
+        assert_eq!(v["why"]["key"], "disk_add.folder");
+        assert!(l.state(true)["archive"]["adding"].is_null());
+        let b = |pw: &str| {
+            json!({"disk_id": "sdb-7", "partuuids": ["u"], "confirm": "0".repeat(32),
+                   "password": pw, "erase": true, "os_erase": true})
+            .to_string()
+        };
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add", &b("no"))).1,
+            Some("password.wrong")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add", &b("right password"))).1,
+            Some("format.confirm_stale")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add/check", &b(""))).1,
+            Some("disk_add.folder")
+        );
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "archive/disk/add/leave",
+                r#"{"password": "right password"}"#
+            ))
+            .1,
+            Some("disk_add.none")
+        );
+        assert_eq!(call(&l, "GET", "archive/disk/add/leave", "").0, 405);
+        assert!(lock(&l.archive_job).is_none(), "no job was started");
+        let locked = Live::new(chain::Store::new(
+            std::env::temp_dir().join("alpd-add-locked"),
+        ));
+        assert_eq!(
+            key(&call(&locked, "GET", "archive/disk/add", "")).1,
+            Some("locked")
+        );
     }
 
     #[test]
@@ -11324,6 +11396,8 @@ mod live_api_random_hex_tests;
 #[path = "live_api_network.rs"]
 mod network;
 
+#[path = "live_api_disk_add.rs"]
+mod disk_add;
 #[path = "live_api_keyboard.rs"]
 mod keyboard;
 #[path = "live_api_sound.rs"]

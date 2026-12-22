@@ -73,6 +73,8 @@ kinds! {
     DeleteFiles = "delete_files",
     /// The copy to a backup disk added in Settings.
     BackupDisk = "backup_disk",
+    /// A backup disk that was being added leaves again.
+    OneDisk = "one_disk",
     /// A disk is formatted or prepared, or an archive made on it.
     PrepareDisk = "prepare_disk",
     CheckDisk = "check_disk",

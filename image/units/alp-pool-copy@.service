@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copies the archive to a second disk that was added in Settings (ADR 0058,
+# crates/alp-live/src/diskadd.rs), or goes back to one disk. alpd starts it:
+# @both and @one from the beginning, @resume where it stopped. Never enabled
+# by itself. Its own unit, so a restart of alpd leaves it alone. Bound to the
+# archive: closing it (and switching off) pauses the copy first. The place is
+# kept on the disks themselves, so a power cut costs nothing.
+[Unit]
+Description=ALP-OS: copy the archive to its second disk (%i)
+BindsTo=alp-live-archive.service
+After=alp-live-archive.service
+ConditionPathIsMountPoint=/run/alp/pool
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/alpctl live archive pool-copy %i
+# Waits until the piece in hand (1 GiB at most) is on both disks. The kernel
+# does the copying, so ending the process by force would not be faster.
+ExecStop=-/usr/bin/btrfs balance pause /run/alp/pool
+TimeoutStopSec=3min
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/alp
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+LimitCORE=0

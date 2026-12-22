@@ -216,6 +216,7 @@ full = {
     "name": "Photos", "id": TOKEN, "media": TOKEN, "pts": 0, "path": [PW], "search": PW, "relay": f"https://x.example/{TOKEN}",
     "encrypt": True, "disk": TOKEN, "disks": [TOKEN], "partuuid": TOKEN, "qr_text": "ALPARCHIVE-RECOVERY:" + "-".join(words),
     "address": PW, "mode": "manual", "gateway": PW, "dns": [PW], "zone": PW, "lines": [PW], "serial": TOKEN,
+    "disk_id": TOKEN, "partuuids": [TOKEN], "erase": True,
 }
 slow = {"wifi/connect"}
 last = ("console/", "reset/", "power/", "archive/", "password/", "unlock", "install/")
@@ -235,6 +236,10 @@ for r in sorted(routes, key=lambda r: (r.startswith(last), r)):
 ask("POST", "live/wifi/connect", {"ssid": PW, "security": "psk", "password": NEW})
 ask("POST", "live/archive/name", {"name": PW, "password": PW})
 ask("POST", "live/password/setup", {"password": PW, "archive_name": PW + "\n"})
+# A second disk: the words as one text, and a disk that is not there.
+sign_in()
+for w in (WORDS, NEW):
+    ask("POST", "live/archive/disk/add", {**full, "words": w, "passphrase": NEW})
 ask("GET", quote(PW))
 ask("POST", "live/console/signin", {"password": PW}, headers={"Host": TOKEN})
 ask("POST", "live/console/signin", {"password": PW}, headers={"Origin": "http://" + TOKEN})

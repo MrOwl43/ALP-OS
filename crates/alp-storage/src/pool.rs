@@ -98,6 +98,16 @@ fn probe_sure(r: &mut dyn Run, dev: &str, tag: &str, code: &'static str) -> Resu
     Err(err(code, &format!("blkid {dev}"), &out))
 }
 
+/// [`probe_sure`] for [`crate::grow`].
+pub(crate) fn holds(
+    r: &mut dyn Run,
+    dev: &str,
+    tag: &str,
+    code: &'static str,
+) -> Result<Option<String>> {
+    probe_sure(r, dev, tag, code)
+}
+
 /// Make member `dev` a LUKS2 container (unless it already is ours) and
 /// open it as `name`.
 fn unlock(
@@ -167,6 +177,21 @@ fn unlock(
         return Err(err(code, &format!("open {dev}"), &out));
     }
     Ok(())
+}
+
+/// Make the empty partition `dev` member `index` of an encrypted pool
+/// ([`crate::grow`]): the same container and key as [`create`] gives each
+/// member. Anything on it but a container of ours that a power cut left
+/// without a key is refused. Returns the opened device.
+pub(crate) fn make_member(
+    dev: &str,
+    index: usize,
+    key: &PoolKey,
+    r: &mut dyn Run,
+) -> Result<String> {
+    let name = mapper(index);
+    unlock(r, dev, &name, &key_bytes(key), true, CODE_CREATE)?;
+    Ok(format!("/dev/mapper/{name}"))
 }
 
 /// Create the pool of a checked first-boot plan on the member partitions
@@ -341,6 +366,11 @@ fn mount(
     if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
         return Ok(());
     }
+    // The kernel remembers disks that are no longer there. A one-disk pool on
+    // a disk that came back under another name would then be mounted as a
+    // copy with an id of its own, and no disk can be added to that. Only
+    // disks not in use are forgotten; the scan finds the real ones again.
+    r.run("btrfs", &owned(&["device", "scan", "--forget"]), None);
     let out = r.run("btrfs", &owned(&["device", "scan"]), None);
     if !out.ok {
         return Err(err(code, "btrfs device scan", &out));
@@ -352,7 +382,7 @@ fn mount(
     let opts = if degraded {
         "noatime,degraded,ro"
     } else {
-        "noatime"
+        RW_OPTS
     };
     let out = r.run(
         "mount",
@@ -364,6 +394,11 @@ fn mount(
     }
     Ok(())
 }
+
+/// Read-write. `skip_balance`: a conversion that a restart interrupted
+/// (ADR 0058) stays paused, and goes on when alpd says so, not while
+/// everything else starts. Without one it changes nothing.
+const RW_OPTS: &str = "noatime,skip_balance";
 
 /// How an opened pool is mounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,6 +496,104 @@ pub fn open_plain(
     })
 }
 
+/// Open a pool that a second disk is joining (ADR 0058). `first` holds
+/// everything; `new` is the joining partition when it is connected, whether
+/// btrfs counts it already or not (a power cut can end between the two).
+/// Anything wrong with the new disk never keeps the archive closed: it is
+/// then opened as a mirror with a disk missing is, read-only.
+pub fn open_joining(
+    first: &str,
+    new: Option<&str>,
+    key: Option<&PoolKey>,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<Opened> {
+    if let (Some(new), Some(key)) = (new, key)
+        && let Err(e) = unlock(r, new, &mapper(1), &key_bytes(key), false, CODE_OPEN)
+    {
+        eprintln!("ALP-OS: the new disk does not open: {e}");
+    }
+    // btrfs finds the new disk itself; it refuses to mount when it counts
+    // the disk and cannot find it.
+    let alone = [(first.to_string(), true)];
+    let whole = match key {
+        Some(key) => open(&alone, 0, key, mnt, r),
+        None => open_plain(&alone, 0, mnt, r),
+    };
+    let Err(why) = whole else {
+        return Ok(Opened::Full);
+    };
+    let gone = new.map_or_else(|| "the new disk".to_string(), str::to_string);
+    eprintln!("ALP-OS: opening without {gone}: {why}");
+    if let Some(new) = new {
+        close_mapping(r, 1)?;
+        r.run("btrfs", &owned(&["device", "scan", "--forget", new]), None);
+    }
+    let without = [(first.to_string(), true), (gone, false)];
+    match key {
+        Some(key) => open(&without, 1, key, mnt, r),
+        None => open_plain(&without, 1, mnt, r),
+    }
+}
+
+/// Open the pool without its second member, which is leaving it (ADR 0058):
+/// read-write on `first` alone. btrfs allows that only when `first` holds
+/// everything, so a refusal here has lost nothing. `left`: the leaving
+/// partition of an unencrypted pool when it is connected; the kernel
+/// forgets it first, or it would join by itself.
+pub fn open_without(
+    first: &str,
+    left: Option<&str>,
+    key: Option<&PoolKey>,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<()> {
+    let dev = match key {
+        Some(key) => {
+            unlock(r, first, &mapper(0), &key_bytes(key), false, CODE_OPEN)?;
+            format!("/dev/mapper/{}", mapper(0))
+        }
+        None => {
+            let ours = probe(r, first, "TYPE").as_deref() == Some("btrfs")
+                && probe(r, first, "LABEL").as_deref() == Some(LABEL);
+            if !ours {
+                return Err(HwError {
+                    code: CODE_OPEN,
+                    detail: format!("{first} is not an ALP-OS pool member"),
+                });
+            }
+            first.to_string()
+        }
+    };
+    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+        return Ok(());
+    }
+    if let Some(left) = left {
+        // Not known to the kernel is as good.
+        r.run("btrfs", &owned(&["device", "scan", "--forget", left]), None);
+    }
+    let out = r.run("mkdir", &owned(&["-p", mnt]), None);
+    if !out.ok {
+        return Err(err(CODE_OPEN, &format!("mkdir {mnt}"), &out));
+    }
+    let out = r.run(
+        "mount",
+        &owned(&[
+            "-t",
+            "btrfs",
+            "-o",
+            &format!("{RW_OPTS},degraded"),
+            &dev,
+            mnt,
+        ]),
+        None,
+    );
+    if !out.ok {
+        return Err(err(CODE_OPEN, "mount", &out));
+    }
+    Ok(())
+}
+
 /// Close the pool mounted at `mnt` with `members` containers: unmount,
 /// then close every mapping that exists. Stops at the first failure, so
 /// a container is never closed under a mounted filesystem.
@@ -472,18 +605,23 @@ pub fn close(members: usize, mnt: &str, r: &mut dyn Run) -> Result<()> {
         }
     }
     for i in 0..members {
-        let name = mapper(i);
-        if r.run(
-            "test",
-            &owned(&["-e", &format!("/dev/mapper/{name}")]),
-            None,
-        )
-        .ok
-        {
-            let out = r.run("cryptsetup", &owned(&["close", &name]), None);
-            if !out.ok {
-                return Err(err(CODE_OPEN, &format!("close {name}"), &out));
-            }
+        close_mapping(r, i)?;
+    }
+    Ok(())
+}
+
+/// Close the mapping of member `i` if it is open.
+fn close_mapping(r: &mut dyn Run, i: usize) -> Result<()> {
+    let name = mapper(i);
+    let there = r.run(
+        "test",
+        &owned(&["-e", &format!("/dev/mapper/{name}")]),
+        None,
+    );
+    if there.ok {
+        let out = r.run("cryptsetup", &owned(&["close", &name]), None);
+        if !out.ok {
+            return Err(err(CODE_OPEN, &format!("close {name}"), &out));
         }
     }
     Ok(())
@@ -1365,7 +1503,7 @@ mod tests {
         };
         let all = vec![(d[0].clone(), true), (d[1].clone(), true)];
         assert_eq!(open(&all, 1, &key(), MNT, &mut m2).unwrap(), Opened::Full);
-        assert!(m2.ran("mount")[0].contains(&"noatime".to_string()));
+        assert!(m2.ran("mount")[0].contains(&RW_OPTS.to_string()));
 
         let mut m3 = Mock {
             probes: m.probes.clone(),

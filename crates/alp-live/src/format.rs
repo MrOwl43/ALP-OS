@@ -66,21 +66,28 @@ pub fn clear_stale() {
 /// disk is made read-only again and the file removed.
 struct Allowance {
     disk: String,
+    /// Read-only again at the end: not a disk that is now the archive's.
+    lock: bool,
 }
 
 impl Allowance {
     fn take(disk: &str, disk_id: &str) -> Result<Self, String> {
         fs::create_dir_all("/run/alp").map_err(|e| e.to_string())?;
         fs::write(ALLOWED_FORMAT, disk_id).map_err(|e| e.to_string())?;
-        Ok(Self { disk: disk.into() })
+        Ok(Self {
+            disk: disk.into(),
+            lock: true,
+        })
     }
 }
 
 impl Drop for Allowance {
     fn drop(&mut self) {
-        let _ = Command::new("blockdev")
-            .args(["--setro", &format!("/dev/{}", self.disk)])
-            .output();
+        if self.lock {
+            let _ = Command::new("blockdev")
+                .args(["--setro", &format!("/dev/{}", self.disk)])
+                .output();
+        }
         let _ = fs::remove_file(ALLOWED_FORMAT);
     }
 }
@@ -433,6 +440,85 @@ pub fn erase_for_start_over(
         cancel,
         say,
     )
+}
+
+/// The disk layout of a photos disk (contract `disk-layout.md`).
+const MEMBER_LAYOUT: &str = "/usr/lib/alp/install-layout/data-disk";
+
+/// The disk a person chose as the archive's second one (ADR 0058): erased,
+/// with one empty `alp-data` partition over all of it, as the installer
+/// makes it. The same checks as a format: the disk `disk_id` with exactly
+/// the partitions `shown`, not the system's, not the archive's, nothing on
+/// it open; the disk is looked at once more right before it is written.
+/// Returns the new partition.
+pub fn make_member(disk_id: &str, shown: &[String], say: Progress) -> Result<Part, End> {
+    let refuse = |m: String| End::failed(CODE_NO_FORMAT, "checking", m);
+    let fail = |m: String| End::failed(CODE_FORMAT_FAILED, "erasing", m);
+    let disk = check(disk_id, shown).map_err(|r| {
+        refuse(match r {
+            PrepareRefusal::NotFound => "the disk is not plugged in any more".into(),
+            PrepareRefusal::Changed => "the disk's partitions changed".into(),
+            PrepareRefusal::Refused(m) => m,
+        })
+    })?;
+    let mut allowance = Allowance::take(&disk, disk_id).map_err(fail)?;
+    say(&Update::step("erasing", "Preparing the new disk…", 15));
+    let dev = format!("/dev/{disk}");
+    let never = AtomicBool::new(false);
+    let limit = Some(Duration::from_secs(5 * 60));
+    let run = |cmd: &str, args: &[&str]| {
+        crate::job::run(cmd, args, &never, limit, &mut || ()).map_err(|e| e.to_string())
+    };
+    // Not between a protect run's look at the allowance and its `--setro`.
+    let guard = archive::disk_guard();
+    same_disk(&disk, disk_id).map_err(fail)?;
+    run("blockdev", &["--setrw", &dev]).map_err(fail)?;
+    drop(guard);
+    same_disk(&disk, disk_id).map_err(fail)?;
+    eprintln!(
+        "{} disk.add: erasing {disk_id} (password checked, last warning confirmed)",
+        crate::job::LOG_PREFIX
+    );
+    let layout = format!("--definitions={MEMBER_LAYOUT}");
+    run(
+        "systemd-repart",
+        &[
+            "--dry-run=no",
+            "--no-pager",
+            "--empty=force",
+            "--seed=random",
+            &layout,
+            &dev,
+        ],
+    )
+    .map_err(fail)?;
+    run("udevadm", &["settle", "--timeout=30"]).map_err(fail)?;
+    same_disk(&disk, disk_id).map_err(fail)?;
+    let mut parts: Vec<Part> = archive::partitions()
+        .into_iter()
+        .filter(|p| p.disk == disk)
+        .collect();
+    let part = match (parts.pop(), parts.is_empty()) {
+        (Some(p), true)
+            if p.name != disk && p.part_label == "alp-data" && !p.partuuid.is_empty() =>
+        {
+            p
+        }
+        _ => return Err(fail(format!("{dev} does not have the one new partition"))),
+    };
+    let part_dev = format!("/dev/{}", part.name);
+    run("blockdev", &["--setrw", &part_dev]).map_err(fail)?;
+    // What stood at this place before is not looked at as something new.
+    run("wipefs", &["-a", &part_dev]).map_err(fail)?;
+    allowance.lock = false;
+    Ok(part)
+}
+
+/// The disk the person confirmed, still, and not the one ALP-OS runs from.
+fn same_disk(disk: &str, disk_id: &str) -> Result<(), String> {
+    (archive::disk_key(disk) == disk_id && !crate::disks::is_system(disk))
+        .then_some(())
+        .ok_or_else(|| "the disk was unplugged; nothing was erased on another disk".to_string())
 }
 
 /// What destroys a LUKS partition's keys before Start over formats its

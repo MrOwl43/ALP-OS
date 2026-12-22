@@ -32,7 +32,7 @@ understand why. It is better to bring people to connect two hard disks, one back
 - The monthly check finds a damaged file on one disk and cannot repair it. The alert says so and
   names two disks as the way that repairs.
 - A broken disk loses the archive, as it did before.
-- A second disk cannot be added to an archive later; no text promises it. It would take: preparing
+- A second disk can be added later since ADR 0058. When this was decided it could not be; it takes: preparing
   the new disk like the first (partition, LUKS2 with the same keys and recovery slots), `btrfs device
   add`, a balance to `raid1` for data and metadata (it reads and writes the whole archive: hours to
   days for terabytes, so it has to be paused for other work and go on after a restart, like the

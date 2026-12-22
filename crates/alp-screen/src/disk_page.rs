@@ -229,15 +229,21 @@ impl DiskPage {
             .hexpand(true)
             .valign(gtk4::Align::Center)
             .build();
-        words.append(&style::text(step, &["disk-step"], false));
-        words.append(&style::text(title, &["title-1"], false));
-        words.append(&style::text(lead, &["dim-label"], false));
+        // Settings' page for a second disk has its own words above.
+        let setup = page != Page::SecondDisk;
+        if setup {
+            words.append(&style::text(step, &["disk-step"], false));
+            words.append(&style::text(title, &["title-1"], false));
+            words.append(&style::text(lead, &["dim-label"], false));
+        }
         let head = gtk4::Box::builder().spacing(style::px(20)).build();
         head.append(&words);
-        if page != Page::Restore {
+        if setup && page != Page::Restore {
             head.append(&path_map(&self.texts, page));
         }
-        self.list.append(&head);
+        if setup {
+            self.list.append(&head);
+        }
         let Cards {
             old_archives,
             disks: usable,

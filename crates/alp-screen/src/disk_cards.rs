@@ -23,6 +23,8 @@ pub enum Page {
     /// ALP-OS Live Portable: a folder on a disk.
     Portable,
     Restore,
+    /// Settings: a second disk for the archive (ADR 0058).
+    SecondDisk,
 }
 
 impl Page {
@@ -33,6 +35,7 @@ impl Page {
             Page::LiveArchive => "live_archive",
             Page::Portable => "portable",
             Page::Restore => "restore",
+            Page::SecondDisk => "full_archive",
         }
     }
 }
