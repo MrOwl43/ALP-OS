@@ -8,6 +8,7 @@
 //! Implementation arrives with block 4.
 
 pub mod pool;
+pub mod scrub;
 pub mod seed_check;
 
 use alp_hw::{

@@ -254,33 +254,3 @@ fn chip_tone(c: Chip) -> Tone {
         Chip::CannotCheck => Tone::Grey,
     }
 }
-
-/// The 0.3 Files page (S16). The archive has no file list for the screen
-/// yet (alpd endpoint, plan T73), so the page shows its empty state and
-/// what Files is for; `files_view` fills it once that list exists.
-pub fn files_page(texts: &Texts, on_back: impl Fn() + 'static) -> gtk4::Widget {
-    let title = style::text(&texts.t("files3.title"), &["title-1"], true);
-    let icon = style::hero("folder-symbolic", Tone::Violet);
-    let empty = style::text(&texts.t("files3.nothing"), &["lead"], true);
-    let note = style::Note::new("", &texts.t("files3.note"));
-    let back = style::button("go-previous-symbolic", &texts.t("common.back"), &["pill"]);
-    back.set_halign(gtk4::Align::Center);
-    back.connect_clicked(move |_| on_back());
-    let page = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .build();
-    page.append(&style::window(
-        &style::panel(
-            &[
-                icon.upcast_ref(),
-                title.upcast_ref(),
-                empty.upcast_ref(),
-                note.root.upcast_ref(),
-                back.upcast_ref(),
-            ],
-            640,
-        ),
-        800,
-    ));
-    page.upcast()
-}

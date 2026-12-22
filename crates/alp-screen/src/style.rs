@@ -593,6 +593,25 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .term-head label { color: #f2f2f5; font-weight: 600; }
 .term-head button { color: #f2f2f5; min-height: 32px; }
 .term-body { padding: 6px; }
+
+/* Files (demo 0.28): the side list, its Secret folder, the tool row.
+   All of them are also "flat", which leaves out the grey of other buttons. */
+.alp button.files-side { min-height: 26px; padding: 3px 8px; border-radius: 8px;
+  color: @a_txt; font-weight: 400; }
+.alp button.files-side:hover { background-color: @a_surf2; }
+.alp button.files-side.on { background-color: @a_sel; font-weight: 700; }
+.alp button.files-side-title { font-size: 10pt; font-weight: 700; color: @a_sub; }
+.alp button.files-secret { border: 1.5px dashed @i_vio; color: @i_vio; font-weight: 600; margin-top: 2px; }
+.alp button.files-tool { min-height: 26px; padding: 4px 12px; background-color: @a_surf2; color: @a_txt; }
+.alp button.files-tool:hover { background-color: @a_hov; }
+.alp button.files-tool:checked { background-color: #3584e4; color: #ffffff; }
+.alp .files-tools dropdown > button { min-height: 26px; padding: 4px 10px; }
+.alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
+.files-tools entry { min-height: 34px; }
+.alp button.files-crumb { min-height: 24px; padding: 0 6px; }
+.files-grid, .files-list { background: transparent; }
+.files-grid > child { border-radius: 10px; }
+.alp .files-list > row { min-height: 0; padding: 7px 8px; }
 "#;
 
 /// Opens a done setup step again (main.rs), with the words for its

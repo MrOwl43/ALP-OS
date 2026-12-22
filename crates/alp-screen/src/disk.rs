@@ -11,7 +11,7 @@ use alp_screen::set::{Account, ArchiveDisk};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::account::AccountUi;
 use crate::dialogs::Ctx;
@@ -31,6 +31,11 @@ pub struct DiskUi {
     bar: gtk4::ProgressBar,
     used: gtk4::Label,
     space_group: adw::PreferencesGroup,
+    /// "Rename archive" (demo 0.28); only while it is open.
+    name_row: adw::ActionRow,
+    name_group: adw::PreferencesGroup,
+    /// The name shown, for the rename window.
+    name: RefCell<Option<String>>,
     enc_group: adw::PreferencesGroup,
     /// "Not encrypted" or "Encrypted" beside the disk's name.
     lock: gtk4::Label,
@@ -77,6 +82,15 @@ impl DiskUi {
         space_group.add(&col);
         page.add(&space_group);
 
+        // The archive's name, and the way to change it (demo 0.28).
+        let name_row = crate::icon_row(&ctx.t("name3.label"), "alp:person", Tone::Violet);
+        let rename = style::button("document-edit-symbolic", &ctx.t("name3.rename"), &[]);
+        rename.set_valign(gtk4::Align::Center);
+        name_row.add_suffix(&rename);
+        let name_group = adw::PreferencesGroup::new();
+        name_group.add(&name_row);
+        page.add(&name_group);
+
         // An open archive cannot be encrypted in place for now (owner,
         // 2026-12-12): an honest line, no button (UX gate 0.2.89 pass 7).
         // A later version copies it to a new encrypted disk.
@@ -118,7 +132,7 @@ impl DiskUi {
         act_group.add(&act_row);
         page.add(&act_group);
 
-        Rc::new(DiskUi {
+        let ui = Rc::new(DiskUi {
             ctx: ctx.clone(),
             page,
             place,
@@ -128,10 +142,101 @@ impl DiskUi {
             bar,
             used,
             space_group,
+            name_row,
+            name_group,
+            name: RefCell::new(None),
             enc_group,
             lock,
             last: RefCell::new(None),
-        })
+        });
+        let u = ui.clone();
+        rename.connect_clicked(move |b| u.rename(b));
+        ui
+    }
+
+    /// "Rename archive": the new name, then the ALP-OS Password.
+    fn rename(&self, from: &gtk4::Button) {
+        let ctx = &self.ctx;
+        let entry = gtk4::Entry::builder()
+            .max_length(crate::setup::NAME_MAX)
+            .hexpand(true)
+            .text(self.name.borrow().clone().unwrap_or_default())
+            .placeholder_text(ctx.t("name3.hint"))
+            .build();
+        let go = style::button(
+            "go-next-symbolic",
+            &ctx.t("common.continue"),
+            &["suggested-action"],
+        );
+        let cancel = gtk4::Button::builder()
+            .label(ctx.t("common.cancel"))
+            .css_classes(["flat"])
+            .build();
+        let buttons = gtk4::Box::builder()
+            .spacing(style::px(8))
+            .halign(gtk4::Align::End)
+            .build();
+        buttons.append(&cancel);
+        buttons.append(&go);
+        let col = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .margin_top(style::px(20))
+            .margin_bottom(style::px(20))
+            .margin_start(style::px(24))
+            .margin_end(style::px(24))
+            .build();
+        col.append(&style::text(&ctx.t("name3.rename"), &["title-3"], false));
+        col.append(&style::text(&ctx.t("name3.sub"), &[], false));
+        col.append(&style::field(&ctx.t("name3.label"), &entry));
+        col.append(&buttons);
+        let dialog = adw::Dialog::builder()
+            .title(ctx.t("name3.rename"))
+            .content_width(style::px(460))
+            .child(&col)
+            .build();
+        // Something else than now, and not empty.
+        let now = self.name.borrow().clone();
+        let new = move |e: &gtk4::Entry| {
+            let n = e.text().trim().to_string();
+            (!n.is_empty() && now.as_deref() != Some(n.as_str())).then_some(n)
+        };
+        go.set_sensitive(false);
+        {
+            let (go, new) = (go.clone(), new.clone());
+            entry.connect_changed(move |e| go.set_sensitive(new(e).is_some()));
+        }
+        {
+            let go = go.clone();
+            entry.connect_activate(move |_| style::press_main(&go));
+            let d = dialog.clone();
+            cancel.connect_clicked(move |_| {
+                d.close();
+            });
+        }
+        {
+            let (ctx, d, e, from) = (ctx.clone(), dialog.clone(), entry.clone(), from.clone());
+            go.connect_clicked(move |_| {
+                let Some(name) = new(&e) else { return };
+                d.close();
+                let c = ctx.clone();
+                crate::dialogs::ask_password(&ctx, &from, "name3.pw", move |pw| {
+                    let c2 = c.clone();
+                    c.post(
+                        "live/archive/name",
+                        json!({"name": name, "password": pw.as_str()}),
+                        move |r| {
+                            if let Err(e) = r {
+                                c2.fail(&e);
+                            }
+                            c2.refresh();
+                        },
+                    );
+                });
+            });
+        }
+        dialog.present(Some(from));
+        entry.grab_focus();
     }
 
     pub fn update(&self, w: &Value) {
@@ -157,6 +262,13 @@ impl DiskUi {
         if !level.is_empty() {
             self.bar.add_css_class(level);
         }
+        let name = alp_screen::about_view::archive_name(w);
+        self.name_group
+            .set_visible(d_open(w) && alp_screen::set::has(w, "archive_name"));
+        self.name_row.set_subtitle(&glib_escape(
+            &name.clone().unwrap_or_else(|| t.t("name3.none")),
+        ));
+        *self.name.borrow_mut() = name;
         let d = ArchiveDisk::from_state(w);
         let a = Account::from_state(w);
         if self.last.borrow().as_ref() == Some(&(d.clone(), a.clone())) {
@@ -211,6 +323,10 @@ impl DiskUi {
         }
         *self.last.borrow_mut() = Some((d, a));
     }
+}
+
+fn d_open(w: &Value) -> bool {
+    w["archive"]["state"].as_str() == Some("open")
 }
 
 fn glib_escape(s: &str) -> String {

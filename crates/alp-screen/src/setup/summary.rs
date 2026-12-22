@@ -20,6 +20,7 @@ pub enum Change {
     /// The archive's disk.
     Archive,
     Lock,
+    Name,
     Password,
 }
 

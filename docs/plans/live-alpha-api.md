@@ -976,8 +976,46 @@ the archive's disk; allowed file systems only).
 - `POST media/open {media}` → 200 `{}`: mounted read-only (`ro,nosuid,nodev,noexec,
   nosymfollow`, the partition read-only in the kernel).
 - `POST media/list {media, path, offset}` → 200 `{entries: [{name, dir, size_bytes}],
-  truncated, skipped}`; at most 10,000 entries per page; links and special files are
+  truncated, skipped}`; at most 500 entries per page; links and special files are
   never listed. Only on an open disk (`409 media.not_open`).
+- `POST media/import/look {media, folders?}` (feature `archive_import`, ADR 0051) → 202 `{}`:
+  look for photos and videos on an open or closed disk, all of it or in `folders` (each a list of
+  names). `POST media/import/start {folders?}` → 202: copy what was found, all of it or only the
+  numbers `folders` of `state.import.folders`. `POST media/import/stop` → 200:
+  stop after the file being copied; a later look and start go on from there. `409 import.busy`,
+  `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
+- `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
+  `stopped`; `media`, `label`; `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
+  this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
+  archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
+  `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
+  `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
+  `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.
+- `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
+  demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
+  key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
+  files. `path`: folders as the page shows them (`Photos`, `Videos`, `Documents`, `Other`, `Imported`:
+  device, year, month; `Files from devices`: device, day), empty for all. `kind`: `photo`, `video`,
+  `document`, `other`; `sort`: `name`, `date`, `kind`, `size`. With `search`, `format` or `device` the
+  files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
+  `reading`: the gallery is read for the first time and the list still grows (photos so far).
+- `GET files/view?gallery=<id>` or `?at=<JSON list, URL-encoded>` → a picture of a photo or video
+  (`image/jpeg`, `image/png`, `image/webp`), or the first 256 KiB of a text file. `422 media.type`: nothing to show.
+- `POST files/export/find {path, search, kind, format, device}` → 200 `{files, bytes, devices}`: what an export would copy.
+- `POST files/export/start {media, path, search, kind, format, device}` (feature `archive_export`) → 202 `{}`: copy
+  every file these find to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
+  device, year and month. Nothing on the disk is changed; an export that stopped goes on when started again.
+  `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
+- `state.export` (signed-in console only): `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
+  `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
+  (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
+  `export.archive`.
+- The archive's name (feature `archive_name`): 1 to 40 characters, kept inside the archive, so it goes with the disk
+  and an encrypted disk does not show it. `state.archive.name`: text or `null` (no name yet, or the console is signed
+  out); while the disk is away, the last name seen. `password/setup` and `install/start` take `archive_name` (text or
+  `null`) for the archive made next; an archive that has a name keeps its own. `POST archive/name {name, password}` →
+  200 `{name}`; `422 archive.name`, `409 archive.not_open`, `409 archive.busy`, `500 archive.name_failed`. The phone's
+  pairing code carries it as `n=`, cut when it would make the code too fine.
 - `GET media/file?media=<id>&path=<JSON list, URL-encoded>`: only on an open disk;
   `GET` only (no `HEAD`); only `.jpg .jpeg .png .gif .webp .bmp .mp4 .m4v .mov .webm`
   and, always as `text/plain; charset=utf-8`, `.txt .log .md .csv .json .xml .ini
@@ -1383,6 +1421,7 @@ the computer usually helps.").
   - the archive's `error`;
   - Immich paused (`space.full`);
   - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
+  - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.

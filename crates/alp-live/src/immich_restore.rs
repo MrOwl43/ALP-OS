@@ -47,10 +47,21 @@ use crate::immich::{self, SECRETS, UID};
 const COOKIE: &str = "immich_maintenance_token";
 /// Longest wait for the photo service to change mode (it restarts itself).
 const MODE_WAIT: Duration = Duration::from_secs(300);
-/// Longest wait for the restore itself.
-const RESTORE_WAIT: Duration = Duration::from_secs(45 * 60);
-/// A new backup is asked for at most this often.
+/// A restore runs as long as it needs (a gallery of terabytes takes hours);
+/// it is given up only after this long without any sign of work: no change
+/// in Immich's own answer and nothing written where the database lives.
+/// Long on purpose: building the search index says nothing for a while.
+const RESTORE_STALL: Duration = Duration::from_secs(2 * 60 * 60);
+/// Where Immich's database is; the restore writes here.
+const DATABASE: &str = "/var/lib/immich/postgres";
+/// A new backup is asked for at most this often; less often when the last
+/// one took long ([`gap_after`]).
 const BACKUP_EVERY: Duration = Duration::from_secs(10 * 60);
+/// The longest gap [`gap_after`] gives.
+const BACKUP_EVERY_MAX: Duration = Duration::from_secs(12 * 60 * 60);
+/// A backup asked for that has not arrived by then is counted as lost (the
+/// photo service was restarted, or the disk was full) and asked for again.
+const BACKUP_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 
 fn mark_path() -> PathBuf {
     Path::new(SECRETS).join("restore-pending")
@@ -93,7 +104,12 @@ fn copy_backup(from: &Path, to: &Path, name: &str) -> bool {
     }
     let tmp = to.join(format!(".{name}.alp-tmp"));
     let _ = fs::remove_file(&tmp);
-    let ok = fs::copy(from.join(name), &tmp).is_ok() && fs::rename(&tmp, to.join(name)).is_ok();
+    // On the disk before it gets its name: the older copies go right after,
+    // and a power cut must not leave half a backup as the only one.
+    let ok = fs::copy(from.join(name), &tmp).is_ok()
+        && fs::File::open(&tmp).and_then(|f| f.sync_all()).is_ok()
+        && fs::rename(&tmp, to.join(name)).is_ok()
+        && fs::File::open(to).and_then(|d| d.sync_all()).is_ok();
     if ok {
         // The photo service reads its backups as its own user. A disk
         // without owners (exFAT) refuses this and does not need it.
@@ -339,6 +355,57 @@ pub fn step_of(status: &Value) -> Step {
     }
 }
 
+/// Is the restore still at work? Fed with every look at it; see
+/// [`RESTORE_STALL`].
+#[derive(Debug)]
+pub struct Watch {
+    /// Immich's last answer, as far as it says anything about the work.
+    said: (Value, Value, Value),
+    /// Free bytes where the database is written, at the last sign of work.
+    free: Option<u64>,
+    since: Instant,
+}
+
+impl Watch {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            said: (Value::Null, Value::Null, Value::Null),
+            free: None,
+            since: now,
+        }
+    }
+
+    /// One look: `status` is Immich's answer (`None`: it gave none, it is
+    /// busy or restarting), `free` the free bytes beside the database.
+    /// `false`: nothing has moved for [`RESTORE_STALL`].
+    pub fn alive(&mut self, status: Option<&Value>, free: Option<u64>, now: Instant) -> bool {
+        // A few blocks come and go by themselves; a restore writes more.
+        const MOVED: u64 = 1 << 20;
+        let mut work = false;
+        if let Some(s) = status {
+            let said = (
+                s["action"].clone(),
+                s["task"].clone(),
+                s["progress"].clone(),
+            );
+            work |= said != self.said;
+            self.said = said;
+        }
+        match (self.free, free) {
+            (Some(a), Some(b)) if a.abs_diff(b) < MOVED => {}
+            (_, Some(b)) => {
+                work = true;
+                self.free = Some(b);
+            }
+            (_, None) => {}
+        }
+        if work {
+            self.since = now;
+        }
+        now.saturating_duration_since(self.since) < RESTORE_STALL
+    }
+}
+
 fn run() -> Result<String, Fail> {
     let name =
         marked_backup().ok_or_else(|| immich::failed("no backup of the gallery on the disk"))?;
@@ -397,18 +464,24 @@ fn run() -> Result<String, Fail> {
             r.status
         )));
     }
-    let mut last = Step::Running;
-    // No answer: it is restarting, or busy; ask again.
-    wait_for(RESTORE_WAIT, || {
-        last = status(auth).map_or(Step::Running, |s| step_of(&s));
-        last != Step::Running
-    });
+    // No answer: it is restarting, or busy; ask again. Never cut off while
+    // it works: ending a restore half way leaves an empty gallery.
+    let mut watch = Watch::new(Instant::now());
+    let last = loop {
+        let s = status(auth);
+        let step = s.as_ref().map_or(Step::Running, step_of);
+        let free = crate::index::usage(DATABASE).map(|(_, free)| free);
+        if step != Step::Running || !watch.alive(s.as_ref(), free, Instant::now()) {
+            break step;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    };
     if last != Step::Done {
         end(auth);
         return Err(immich::failed(if last == Step::Failed {
             "the photo service could not read the backup"
         } else {
-            "the restore took too long"
+            "the restore stopped moving"
         }));
     }
     if !wait_for(MODE_WAIT, immich::ping) {
@@ -568,78 +641,131 @@ pub fn backup_due(now: u64, kept: Option<u64>) -> bool {
     now > 0 && kept != Some(now)
 }
 
+/// How long to wait after a backup that took `took`: at least
+/// [`BACKUP_EVERY`], and ten times as long as it ran, so a large gallery's
+/// database is not copied again and again while photos come in.
+pub fn gap_after(took: Duration) -> Duration {
+    took.saturating_mul(10)
+        .clamp(BACKUP_EVERY, BACKUP_EVERY_MAX)
+}
+
 /// Ask Immich for a database backup now (its own job, as from its
-/// administration page). `true`: asked.
-fn ask_backup(auth: &str, n: u64) -> bool {
-    let ok = immich::call(
+/// administration page). `true`: asked. It counts as made only when its
+/// file is there ([`Ask::arrived`]): one that is cut off (the computer
+/// turned off, the disk full) must be asked for again.
+fn ask_backup(auth: &str) -> bool {
+    immich::call(
         "POST",
         "/jobs",
         auth,
         Some(&json!({"name": "backup-database"})),
     )
-    .is_ok_and(|r| (200..300).contains(&r.status));
-    if ok {
-        let _ = immich::write_secret(&count_path(), &format!("{n}\n"));
+    .is_ok_and(|r| (200..300).contains(&r.status))
+}
+
+/// A backup asked for whose file is not there yet.
+#[derive(Debug, Clone)]
+struct Ask {
+    at: Instant,
+    /// Photos and videos in the gallery when it was asked for.
+    n: u64,
+    /// The newest backup before it.
+    before: Option<String>,
+}
+
+impl Ask {
+    /// Immich writes to a `.tmp` name and renames it when it is whole, so
+    /// a newer name in the folder is a finished backup.
+    fn arrived(&self, newest: Option<&str>) -> bool {
+        newest > self.before.as_deref()
     }
-    ok
+
+    fn note_done(&self) {
+        let _ = immich::write_secret(&count_path(), &format!("{}\n", self.n));
+    }
 }
 
 struct Asked {
     checked: Option<Instant>,
-    asked: Option<Instant>,
+    waiting: Option<Ask>,
+    /// When the last one ended, and how long to leave it at that.
+    last: Option<(Instant, Duration)>,
     /// The count at the look before this one.
     seen: Option<u64>,
 }
 
 static ASKED: Mutex<Asked> = Mutex::new(Asked {
     checked: None,
-    asked: None,
+    waiting: None,
+    last: None,
     seen: None,
 });
 
+fn asked() -> std::sync::MutexGuard<'static, Asked> {
+    ASKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A restore runs or a database backup is on its way: work that is not
+/// done only because the computer is idle has the disks.
+pub fn working() -> bool {
+    pending() || RUNNING.load(Ordering::SeqCst) || asked().waiting.is_some()
+}
+
 /// Called by alpd every few seconds; looks once a minute. After photos or
 /// videos came in (or went) and the count stood still for a minute (not in
-/// the middle of a phone's backup), ask for a new backup, at most every
-/// [`BACKUP_EVERY`].
+/// the middle of a phone's backup), ask for a new backup, one at a time and
+/// not too often ([`gap_after`]).
 pub fn backup_tick() {
     {
-        let mut a = ASKED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut a = asked();
         if a.checked
             .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
         {
             return;
         }
         a.checked = Some(Instant::now());
-        if a.asked.is_some_and(|t| t.elapsed() < BACKUP_EVERY) {
-            return;
-        }
     }
     if pending() || !crate::index::is_open() || !crate::archive::is_open() {
         return;
     }
+    let newest = newest_backup(&backups_dir());
+    {
+        let mut a = asked();
+        if let Some(w) = a.waiting.clone() {
+            if w.arrived(newest.as_deref()) {
+                w.note_done();
+                a.last = Some((Instant::now(), gap_after(w.at.elapsed())));
+            } else if w.at.elapsed() < BACKUP_LIMIT {
+                return;
+            } else {
+                eprintln!("alpd: gallery: the database backup did not arrive; asking again");
+            }
+            a.waiting = None;
+        }
+        if a.last.is_some_and(|(t, gap)| t.elapsed() < gap) {
+            return;
+        }
+    }
     let Some(key) = kept_key() else { return };
     let auth = immich::api_key_header(&key);
     let Some(n) = count(&auth) else { return };
-    let still = {
-        let mut a = ASKED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        a.seen.replace(n) == Some(n)
-    };
-    if still && backup_due(n, kept_count()) && ask_backup(&auth, n) {
+    let still = asked().seen.replace(n) == Some(n);
+    if still && backup_due(n, kept_count()) && ask_backup(&auth) {
         eprintln!("alpd: gallery: backup of the gallery's database asked for");
-        ASKED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .asked = Some(Instant::now());
+        asked().waiting = Some(Ask {
+            at: Instant::now(),
+            n,
+            before: newest,
+        });
     }
 }
 
 /// Before the photo service is stopped for turning off: if the gallery
 /// changed since the last backup, ask for one and wait up to `wait` for
-/// its file. `true`: nothing to do, or the new backup is there.
+/// its file. `true`: nothing to do, or the new backup is there. A backup
+/// that needs longer is cut off and asked for again after the next start.
 pub fn backup_now(wait: Duration) -> bool {
     if pending() || !crate::index::is_open() || !crate::archive::is_open() {
         return true;
@@ -650,13 +776,26 @@ pub fn backup_now(wait: Duration) -> bool {
     if !backup_due(n, kept_count()) {
         return true;
     }
-    let before = newest_backup(&backups_dir());
-    if !ask_backup(&auth, n) {
-        return false;
-    }
+    // One that is already running for this same gallery is waited for.
+    let running = asked().waiting.clone().filter(|w| w.n == n);
+    let ask = match running {
+        Some(w) => w,
+        None => {
+            let before = newest_backup(&backups_dir());
+            if !ask_backup(&auth) {
+                return false;
+            }
+            Ask {
+                at: Instant::now(),
+                n,
+                before,
+            }
+        }
+    };
     let t = Instant::now();
     while t.elapsed() < wait {
-        if newest_backup(&backups_dir()) != before {
+        if ask.arrived(newest_backup(&backups_dir()).as_deref()) {
+            ask.note_done();
             return true;
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -783,6 +922,59 @@ mod tests {
             step_of(&json!({"active": true, "action": "restore_database", "task": "error"})),
             Step::Failed
         );
+    }
+
+    #[test]
+    fn a_restore_goes_on_while_anything_moves() {
+        let t0 = Instant::now();
+        let at = |mins: u64| t0 + Duration::from_secs(mins * 60);
+        let s = |p: u64| json!({"active": true, "action": "restore_database", "task": "restore", "progress": p});
+        let gb = 1u64 << 30;
+        let mut w = Watch::new(t0);
+        // Ten hours, far past any fixed limit: progress keeps it alive.
+        for h in 0..10 {
+            assert!(w.alive(Some(&s(h)), Some(100 * gb), at(h * 60)));
+        }
+        // The same answer for hours, but the database still grows.
+        for h in 10..20 {
+            assert!(w.alive(Some(&s(9)), Some((100 - h) * gb), at(h * 60)));
+        }
+        // No answer at all while it writes: busy, not stuck.
+        assert!(w.alive(None, Some(50 * gb), at(20 * 60)));
+        // Nothing moves (a few blocks do not count): given up after the
+        // stall time, not before.
+        assert!(w.alive(Some(&s(9)), Some(50 * gb + 4096), at(20 * 60 + 119)));
+        assert!(!w.alive(Some(&s(9)), Some(50 * gb + 4096), at(22 * 60)));
+        // Room unknown: Immich's answer alone decides.
+        let mut w = Watch::new(t0);
+        assert!(w.alive(Some(&s(1)), None, at(60)));
+        assert!(!w.alive(Some(&s(1)), None, at(181)));
+    }
+
+    #[test]
+    fn a_backup_counts_only_when_its_file_is_there() {
+        let old = "immich-db-backup-20261114T020000-v3.3.3-pg14.19.sql.gz";
+        let new = "immich-db-backup-20261115T101500-v3.3.3-pg14.19.sql.gz";
+        let ask = |before: Option<&str>| Ask {
+            at: Instant::now(),
+            n: 5,
+            before: before.map(str::to_string),
+        };
+        assert!(ask(Some(old)).arrived(Some(new)));
+        assert!(ask(None).arrived(Some(new)));
+        assert!(!ask(Some(old)).arrived(Some(old)));
+        assert!(!ask(Some(new)).arrived(Some(old)));
+        assert!(!ask(Some(old)).arrived(None));
+        assert!(!ask(None).arrived(None));
+    }
+
+    #[test]
+    fn a_long_backup_is_asked_for_less_often() {
+        let m = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!(gap_after(m(0)), m(10));
+        assert_eq!(gap_after(m(1)), m(10));
+        assert_eq!(gap_after(m(30)), m(300));
+        assert_eq!(gap_after(m(600)), m(720));
     }
 
     #[test]

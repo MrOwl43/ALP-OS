@@ -37,6 +37,8 @@ Volume=/var/lib/immich/data:/data
 Volume=/run/alp/immich/originals/upload:/data/upload
 Volume=/run/alp/immich/originals/library:/data/library
 Volume=/run/alp/immich/originals/backups:/data/backups
+# Imported photos (ADR 0051), as an external library: only alpd writes there.
+Volume=/run/alp/immich/cameras:/archive/Cameras:ro
 NoNewPrivileges=true
 DropCapability=NET_RAW
 

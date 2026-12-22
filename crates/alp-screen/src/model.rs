@@ -876,6 +876,9 @@ pub mod setup {
     /// itself).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum PwPage {
+        /// What the archive is called (demo 0.28 `name`), before the
+        /// password.
+        Name,
         /// Type the password (twice).
         Password,
         /// Where the photos are kept (the Where page, before-password form).
@@ -904,12 +907,15 @@ pub mod setup {
         pub place: bool,
         /// The disk question was answered (a disk, the whole disk, or Later).
         pub chosen: bool,
+        /// The new archive still has to be named. Never for an old one that
+        /// is opened again: it has its own name.
+        pub unnamed: bool,
         /// Encrypt or keep open was answered.
         pub encrypt: bool,
     }
 
     /// Setup order (demo 0.28): where the archive goes first, then encrypt
-    /// or keep open, then the ALP-OS Password.
+    /// or keep open, then its name and the ALP-OS Password.
     pub fn password_page(a: PwAnswers) -> PwPage {
         if a.saving {
             PwPage::Saving
@@ -917,6 +923,8 @@ pub mod setup {
             PwPage::Where
         } else if !a.encrypt {
             PwPage::Protect
+        } else if a.unnamed {
+            PwPage::Name
         } else if !a.held {
             PwPage::Password
         } else {
@@ -3276,6 +3284,21 @@ mod tests {
             ..stick
         };
         assert_eq!(password_page(placed), PwPage::Protect);
+        // A new archive is named before the password, after the lock
+        // question; a password typed before stays.
+        for held in [false, true] {
+            let a = PwAnswers {
+                unnamed: true,
+                encrypt: true,
+                held,
+                ..placed
+            };
+            assert_eq!(password_page(a), PwPage::Name);
+            assert_eq!(
+                password_page(PwAnswers { chosen: false, ..a }),
+                PwPage::Where
+            );
+        }
         let later = PwAnswers {
             encrypt: true,
             ..placed

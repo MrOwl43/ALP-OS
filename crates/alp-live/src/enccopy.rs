@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The copy that Encrypt later makes (ADR 0018 step 6): every file of the
+//! open archive into the encrypted one, then every copy read back and
+//! compared, before anything is switched or deleted.
+//!
+//! An archive holds hundreds of gigabytes at least, so both halves go on
+//! where they stopped (power cut, unplugged disk, a failure): what is done
+//! is listed in the index with the file's size, date and SHA-256. A file
+//! that changed since then is copied again. The photo service is stopped
+//! all the while; when an earlier run failed, it ran again on the open
+//! archive, so files may be new, changed or gone since.
+//!
+//! The open files are only read here, never changed or deleted.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use bitcoin_hashes::{Hash, HashEngine, sha256};
+
+const BLOCK: usize = 1 << 20;
+/// The list is made safe on the stick this often; what was copied after the
+/// last time is copied again after a power cut.
+const KEEP_FILES: u32 = 100;
+const KEEP_BYTES: u64 = 256 << 20;
+
+/// Which half runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    Copy,
+    Check,
+}
+
+/// How far it is. Files done before a restart count as done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct At {
+    pub half: Half,
+    pub files: usize,
+    pub all_files: usize,
+    pub bytes: u64,
+    pub all_bytes: u64,
+}
+
+pub struct Job<'a> {
+    /// The open archive and the encrypted view.
+    pub plain: &'a Path,
+    pub enc: &'a Path,
+    /// Every file and folder of `plain`, relative to it.
+    pub files: &'a [PathBuf],
+    pub dirs: &'a [PathBuf],
+    /// The two lists: copied, and read back.
+    pub copied: &'a Path,
+    pub checked: &'a Path,
+    /// The owner of what is written (`None` in tests).
+    pub owner: Option<u32>,
+}
+
+/// One file as it was when it was copied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    size: u64,
+    date: (i64, i64),
+    sha: String,
+}
+
+impl Seen {
+    fn same_file(&self, m: &fs::Metadata) -> bool {
+        self.size == m.len() && self.date == (m.mtime(), m.mtime_nsec())
+    }
+}
+
+/// A path as one word: any name a disk can hold, also with a line break or
+/// letters that are not text.
+fn word(p: &Path) -> String {
+    let mut out = String::new();
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_graphic() && b != b'%' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02x}"));
+        }
+    }
+    out
+}
+
+fn line(s: &Seen, name: &str) -> String {
+    format!("2 {} {} {}.{} {name}", s.sha, s.size, s.date.0, s.date.1)
+}
+
+/// A list from an earlier run. A line cut off by a power cut, or of an
+/// older version, says nothing.
+fn read_list(at: &Path) -> HashMap<String, Seen> {
+    let mut out = HashMap::new();
+    for l in fs::read_to_string(at).unwrap_or_default().lines() {
+        let w: Vec<&str> = l.split(' ').collect();
+        let ["2", sha, size, date, name] = w[..] else {
+            continue;
+        };
+        let Some((Ok(s), Ok(ns))) = date.split_once('.').map(|(a, b)| (a.parse(), b.parse()))
+        else {
+            continue;
+        };
+        if let (64, Ok(size)) = (sha.len(), size.parse()) {
+            out.insert(
+                name.to_string(),
+                Seen {
+                    size,
+                    date: (s, ns),
+                    sha: sha.to_string(),
+                },
+            );
+        }
+    }
+    out
+}
+
+struct List {
+    file: fs::File,
+    files: u32,
+    bytes: u64,
+}
+
+impl List {
+    fn open(at: &Path) -> Result<Self, String> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(at)
+            .map_err(|e| format!("{}: {e}", at.display()))?;
+        // After a line that a power cut left unfinished.
+        file.write_all(b"\n").map_err(|e| e.to_string())?;
+        Ok(Self {
+            file,
+            files: 0,
+            bytes: 0,
+        })
+    }
+
+    fn add(&mut self, s: &Seen, name: &str) -> Result<(), String> {
+        writeln!(self.file, "{}", line(s, name)).map_err(|e| e.to_string())?;
+        self.files += 1;
+        self.bytes += s.size;
+        if self.files >= KEEP_FILES || self.bytes >= KEEP_BYTES {
+            self.keep()?;
+        }
+        Ok(())
+    }
+
+    fn keep(&mut self) -> Result<(), String> {
+        (self.files, self.bytes) = (0, 0);
+        self.file.sync_data().map_err(|e| e.to_string())
+    }
+}
+
+/// Reads `from` to its end, writes it to `to` where given; the SHA-256 and
+/// the number of bytes.
+fn pass(from: &mut fs::File, mut to: Option<&mut fs::File>) -> std::io::Result<(String, u64)> {
+    let mut e = sha256::HashEngine::default();
+    let mut buf = vec![0u8; BLOCK];
+    let mut all = 0u64;
+    loop {
+        let n = from.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        e.input(&buf[..n]);
+        if let Some(t) = to.as_deref_mut() {
+            t.write_all(&buf[..n])?;
+        }
+        all += n as u64;
+    }
+    Ok((sha256::Hash::from_engine(e).to_string(), all))
+}
+
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+/// Copy one file: a temporary name, its own date, on the disk, then its real
+/// name.
+fn copy_one(j: &Job, f: &Path) -> std::io::Result<Seen> {
+    let mut src = fs::File::open(j.plain.join(f))?;
+    let m = src.metadata()?;
+    let to = j.enc.join(f);
+    let parent = to.parent().unwrap_or(j.enc);
+    let tmp = parent.join(".alp-copy");
+    let mut out = fs::File::create(&tmp)?;
+    let (sha, size) = pass(&mut src, Some(&mut out))?;
+    if size != m.len() {
+        return Err(std::io::Error::other("it changed while it was read"));
+    }
+    // A photo without a date inside has only this one.
+    out.set_times(fs::FileTimes::new().set_modified(m.modified()?))?;
+    if let Some(o) = j.owner {
+        std::os::unix::fs::fchown(&out, Some(o), Some(o))?;
+    }
+    out.sync_all()?;
+    drop(out);
+    fs::rename(&tmp, &to)?;
+    sync_dir(parent)?;
+    Ok(Seen {
+        size,
+        date: (m.mtime(), m.mtime_nsec()),
+        sha,
+    })
+}
+
+/// Files in the encrypted copy that the open archive does not have (deleted
+/// there after an earlier run, or a copy cut half way). `j.enc` is only the
+/// new copy, not in use yet.
+fn remove_strays(j: &Job, rel: &Path, known: &HashSet<&Path>) -> std::io::Result<()> {
+    for e in fs::read_dir(j.enc.join(rel))? {
+        let e = e?;
+        let r = rel.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            remove_strays(j, &r, known)?;
+        } else if !known.contains(r.as_path()) {
+            fs::remove_file(e.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy every file, then read every copy back and compare. `fresh` is
+/// called between the two: what was written must come from the disk, not
+/// from memory. `Ok`: the encrypted copy holds every file of the open
+/// archive, byte for byte.
+pub fn run(j: &Job, fresh: &mut dyn FnMut(), say: &mut dyn FnMut(At)) -> Result<(), String> {
+    let named = |f: &Path, e: std::io::Error| format!("{}: {e}", f.display());
+    for d in j.dirs {
+        let to = j.enc.join(d);
+        fs::create_dir_all(&to).map_err(|e| named(d, e))?;
+        if let Some(o) = j.owner {
+            std::os::unix::fs::chown(&to, Some(o), Some(o)).map_err(|e| named(d, e))?;
+        }
+    }
+    let known: HashSet<&Path> = j.files.iter().map(PathBuf::as_path).collect();
+    remove_strays(j, Path::new(""), &known).map_err(|e| e.to_string())?;
+
+    let mut sizes = Vec::with_capacity(j.files.len());
+    for f in j.files {
+        sizes.push(
+            fs::metadata(j.plain.join(f))
+                .map_err(|e| named(f, e))?
+                .len(),
+        );
+    }
+    let mut at = At {
+        half: Half::Copy,
+        files: 0,
+        all_files: j.files.len(),
+        bytes: 0,
+        all_bytes: sizes.iter().sum(),
+    };
+    say(at);
+    let mut copied = read_list(j.copied);
+    let mut list = List::open(j.copied)?;
+    for (f, size) in j.files.iter().zip(&sizes) {
+        let name = word(f);
+        let m = fs::metadata(j.plain.join(f)).map_err(|e| named(f, e))?;
+        let done = copied.get(&name).is_some_and(|s| s.same_file(&m))
+            && fs::metadata(j.enc.join(f)).is_ok_and(|c| c.is_file() && c.len() == m.len());
+        if !done {
+            let s = copy_one(j, f).map_err(|e| named(f, e))?;
+            list.add(&s, &name)?;
+            copied.insert(name, s);
+        }
+        at.files += 1;
+        at.bytes += size;
+        say(at);
+    }
+    list.keep()?;
+
+    fresh();
+    at = At {
+        half: Half::Check,
+        files: 0,
+        bytes: 0,
+        ..at
+    };
+    say(at);
+    let checked = read_list(j.checked);
+    let mut list = List::open(j.checked)?;
+    for (f, size) in j.files.iter().zip(&sizes) {
+        let name = word(f);
+        let want = copied
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("{}: it was not copied", f.display()))?;
+        if checked.get(&name) != Some(&want) {
+            let back = |f: &Path| -> std::io::Result<String> {
+                Ok(pass(&mut fs::File::open(j.enc.join(f))?, None)?.0)
+            };
+            let mut want = want;
+            if back(f).ok().as_ref() != Some(&want.sha) {
+                // Once more; a disk that does it twice cannot be trusted.
+                want = copy_one(j, f).map_err(|e| named(f, e))?;
+                if back(f).map_err(|e| named(f, e))? != want.sha {
+                    return Err(format!(
+                        "{} differs after copying; nothing was deleted",
+                        f.display()
+                    ));
+                }
+            }
+            list.add(&want, &name)?;
+        }
+        at.files += 1;
+        at.bytes += size;
+        say(at);
+    }
+    list.keep()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    struct Two(PathBuf);
+    impl Two {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("alp-enccopy-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(d.join("plain/a/b")).unwrap();
+            fs::create_dir_all(d.join("enc")).unwrap();
+            Self(d)
+        }
+        fn put(&self, rel: &str, body: &[u8]) {
+            fs::write(self.0.join("plain").join(rel), body).unwrap();
+        }
+        /// How many files were copied and how many read back is not said,
+        /// so the lists are counted.
+        fn run(&self, files: &[&str]) -> Result<(usize, usize), String> {
+            let d = &self.0;
+            let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            let dirs = [PathBuf::from("a"), PathBuf::from("a/b")];
+            let (copied, checked) = (d.join("copied"), d.join("checked"));
+            let count = |p: &Path| {
+                fs::read_to_string(p)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .count()
+            };
+            let before = (count(&copied), count(&checked));
+            run(
+                &Job {
+                    plain: &d.join("plain"),
+                    enc: &d.join("enc"),
+                    files: &files,
+                    dirs: &dirs,
+                    copied: &copied,
+                    checked: &checked,
+                    owner: None,
+                },
+                &mut || {},
+                &mut |_| {},
+            )?;
+            Ok((count(&copied) - before.0, count(&checked) - before.1))
+        }
+        fn enc(&self, rel: &str) -> Option<Vec<u8>> {
+            fs::read(self.0.join("enc").join(rel)).ok()
+        }
+    }
+    impl Drop for Two {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn copies_everything_with_its_date_and_goes_on_later() {
+        let t = Two::new("all");
+        t.put("a/1.jpg", b"one");
+        t.put("a/b/line\nbreak.jpg", b"two");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::File::options()
+            .append(true)
+            .open(t.0.join("plain/a/1.jpg"))
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let files = ["a/1.jpg", "a/b/line\nbreak.jpg"];
+        assert_eq!(t.run(&files), Ok((2, 2)));
+        assert_eq!(t.enc("a/1.jpg").unwrap(), b"one");
+        assert_eq!(t.enc("a/b/line\nbreak.jpg").unwrap(), b"two");
+        let m = fs::metadata(t.0.join("enc/a/1.jpg")).unwrap();
+        assert_eq!(m.modified().unwrap(), old);
+        // Again: nothing is copied or read twice.
+        assert_eq!(t.run(&files), Ok((0, 0)));
+    }
+
+    #[test]
+    fn what_changed_since_a_failed_run_is_copied_again() {
+        let t = Two::new("changed");
+        t.put("a/1.jpg", b"one");
+        t.put("a/gone.jpg", b"gone");
+        assert_eq!(t.run(&["a/1.jpg", "a/gone.jpg"]), Ok((2, 2)));
+        // The gallery ran on the open archive: same size, other content.
+        t.put("a/1.jpg", b"ONE");
+        fs::File::options()
+            .append(true)
+            .open(t.0.join("plain/a/1.jpg"))
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new().set_modified(SystemTime::now() + Duration::from_secs(9)),
+            )
+            .unwrap();
+        fs::remove_file(t.0.join("plain/a/gone.jpg")).unwrap();
+        fs::write(t.0.join("enc/a/.alp-copy"), b"half").unwrap();
+        assert_eq!(t.run(&["a/1.jpg"]), Ok((1, 1)));
+        assert_eq!(t.enc("a/1.jpg").unwrap(), b"ONE");
+        assert_eq!(t.enc("a/gone.jpg"), None);
+        assert_eq!(t.enc("a/.alp-copy"), None);
+    }
+
+    #[test]
+    fn a_copy_that_went_bad_is_found_and_made_again() {
+        let t = Two::new("bad");
+        t.put("a/1.jpg", b"one");
+        assert_eq!(t.run(&["a/1.jpg"]), Ok((1, 1)));
+        // Not read back yet, and the disk lost it: same size, other bytes.
+        fs::remove_file(t.0.join("checked")).unwrap();
+        fs::write(t.0.join("enc/a/1.jpg"), b"\0\0\0").unwrap();
+        assert_eq!(t.run(&["a/1.jpg"]), Ok((0, 1)));
+        assert_eq!(t.enc("a/1.jpg").unwrap(), b"one");
+    }
+
+    #[test]
+    fn half_a_line_says_nothing() {
+        let d = std::env::temp_dir().join(format!("alp-enclist-{}", std::process::id()));
+        let s = Seen {
+            size: 3,
+            date: (-5, 7),
+            sha: "a".repeat(64),
+        };
+        let whole = line(&s, "a/1.jpg");
+        fs::write(&d, format!("{whole}\na/old-version.jpg\n{}", &whole[..40])).unwrap();
+        let l = read_list(&d);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l["a/1.jpg"], s);
+        // The next line does not join the broken one.
+        List::open(&d).unwrap().add(&s, "b").unwrap();
+        assert_eq!(read_list(&d).len(), 2);
+        fs::remove_file(&d).unwrap();
+        assert_eq!(word(Path::new("a b%/é")), "a%20b%25/%c3%a9");
+    }
+}
