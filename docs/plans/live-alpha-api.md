@@ -1018,6 +1018,11 @@ the archive's disk; allowed file systems only).
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
+  kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
+  `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
+  `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
+  not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
 - The archive's name (feature `archive_name`): 1 to 40 characters, kept inside the archive, so it goes with the disk
   and an encrypted disk does not show it. `state.archive.name`: text or `null` (no name yet, or the console is signed
   out); while the disk is away, the last name seen. `password/setup` and `install/start` take `archive_name` (text or
@@ -1434,6 +1439,51 @@ sudo (which asks the ALP-OS Password again). Behind the console sign-in.
   (the screen's Ctrl+Alt+F2). No sign-in needed: that login asks admin's
   password itself. `500 console.tty2` when logind did not switch.
 
+### People in photos (feature `faces`, ADR 0052, 2026-12-22)
+
+Announced only where the image has `/usr/bin/alp-faces` (installed profile);
+without it every `faces/*` call answers `404 faces.missing` (ALP-APP-100).
+Signed-in console and an open index (`409 locked`) for every call. Off on
+every box until `faces/on`. alpd runs `alp-faces` with one argument each (no
+shell, empty environment but `PATH`, time limit, 1 MiB answer limit, at most
+two at once: else `409 faces.busy`), as the user `alp-faces` inside the
+timer's sandbox (`systemd-run --pipe --wait` with every sandbox line of
+`alp-faces-sync.service`); only `faces/on` runs it as root (it makes the face
+folder in the index and gives it to that user) and passes its answer on only after
+reading it as a JSON object; anything else is `500 faces.failed`
+(ALP-APP-101; never the program's error text). Code:
+`crates/alp-core/src/live_faces.rs`; the page: `crates/alp-screen/src/people_page.rs`.
+
+- `GET faces/review` → 200, the output of `alp-faces review`
+  (`{"enabled": false}` or `{"enabled": true, "people", "groups",
+  "more_groups", "questions", "photos_analysed", "answered"}`). alpd keeps
+  the photo ids of every `face.asset` in it for `faces/face`.
+- `GET faces/face?asset=<uuid>` → 200 `image/jpeg` (at most 4 MiB): the photo
+  service's preview with the family key, only for a photo named in the last
+  review (`404 faces.not_in_review` otherwise; forgotten when the console
+  locks or faces are turned off); `500 faces.picture` when the preview is
+  not a JPEG or too large; `403 request.forbidden` for a page of its own.
+- `POST faces/on {}` → 200 `{"enabled": true}`; starts the timer when the
+  photo service runs (alpd's 30 s tick starts it later otherwise, and only
+  while faces are on). `409 faces.busy` while turning off.
+- `POST faces/off {password}` → 202 `{"enabled": false}` at once (the
+  ALP-OS Password, checked first with the sign-in back-off: `400
+  request.json` without it, `403 password.wrong`, `429 password.wait`): alpd stops the timer
+  and any run, then `alp-faces off` in the background (removes every face and
+  person ALP-OS made in the photo service, then the face files); `review`
+  answers `{"enabled": false}` meanwhile. An `off` that could not finish is
+  tried again every 10 minutes while the photo service runs.
+- `POST faces/answer {key: number, answer: "yes"|"no"|"not-a-face"}`,
+  `POST faces/name-group {group: uuid, name}`, `POST faces/rename {person:
+  number, name}`, `POST faces/delete-person {person: number, forget_faces?:
+  bool, password}` (password as for `faces/off`) → 200, `alp-faces`' answer (`{"done": true}` or `{"queued": true}`).
+  Names: 1 to 60 characters after folding spaces, no control characters, no
+  direction marks; else `400 request.json`. `409 faces.busy` while turning off,
+`409 faces.off` when face recognition was never turned on.
+
+The screen asks the ALP-OS Password and the slide before `faces/off` and
+`faces/delete-person`, and sends the password with them.
+
 ## Other errors
 
 `404 request.not_found`, `405 request.method`, `400 request.json` (body is
@@ -1492,7 +1542,7 @@ the computer usually helps.").
 **Disks (features `disks`, `events`, `disk_check`, `disk_eject`, ADR 0022).** See `GET live/disks`, `GET live/events`, `disks/eject`, `disks/check` and the 2026-11-08 additions to `disks/format/estimate` and `disks/format` above.
 
 **Screen settings (T56; features `prefs` and `display_modes`).**
-- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 1|1.25|1.5|1.75|2|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, on by default). `null` means automatic. The lock screen sees it too (it needs the scale).
+- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 1|1.25|1.5|1.75|2|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, on by default; `work_panel`: the panel of running work on Home, ADR 0061). `null` means automatic. The lock screen sees it too (it needs the scale).
 - **`POST live/prefs {…}`** takes any subset of those keys and answers `{prefs}`. An unknown key or a value not in the list gets `422 prefs.invalid`, and then nothing changes. Kept on the stick in `/var/lib/alp/live/prefs.json` (written atomically, checked again when read); Start over removes it.
 - **`state.display`** is `{width_mm, height_mm, auto_scale}`. The size comes from the screen's EDID (base block only, after a header and checksum check; `null` when unknown). `auto_scale` is the listed step nearest to about 96 effective DPI, or 1. No EDID text (monitor name, serial) is ever sent.
 - **`GET live/display/modes`** → `{modes: [{id, width, height, refresh, native, current}]}` for the first screen. `refresh` is in Hz. `id` is the position in this list. `503 display.unavailable` when the screen cannot be asked (no kiosk running).
