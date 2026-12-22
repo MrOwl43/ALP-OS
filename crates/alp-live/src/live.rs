@@ -923,9 +923,15 @@ pub fn boot_log_text(now: &str) -> String {
 fn for_others(text: &str) -> String {
     let about = |l: &str| {
         let l = l.to_ascii_lowercase();
-        ["secret folder", "alp-secret", "gocryptfs-secret"]
-            .iter()
-            .any(|w| l.contains(w))
+        // Also where it is seen while it is open (`/run/alp/secret…`).
+        [
+            "secret folder",
+            "alp-secret",
+            "gocryptfs-secret",
+            "alp/secret",
+        ]
+        .iter()
+        .any(|w| l.contains(w))
     };
     text.split('\n')
         .filter(|l| !about(l))

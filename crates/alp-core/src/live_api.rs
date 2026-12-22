@@ -515,6 +515,16 @@ struct Tries {
 }
 
 impl Tries {
+    /// As after `failures` wrong ones in a row, with the wait of the last.
+    fn after(failures: u32) -> Self {
+        let mut t = Tries::default();
+        if failures > 0 {
+            t.failures = failures - 1;
+            t.failed();
+        }
+        t
+    }
+
     /// Seconds to wait before the next try is allowed.
     fn wait(&self) -> u64 {
         self.wait_until
@@ -530,6 +540,26 @@ impl Tries {
             self.wait_until = Some(Instant::now() + Duration::from_secs(secs));
         }
     }
+}
+
+/// The Secret folder answers on the screen's own socket only (ADR 0057):
+/// any program on this computer can connect to a TCP port.
+fn screen_only() -> Result<(), Fail> {
+    if crate::console::on_tcp() {
+        return Err(Fail::new("request.not_found", "Not found."));
+    }
+    Ok(())
+}
+
+/// Root's own terminal could read the open folder (ADR 0043): never both.
+fn no_maintenance() -> Result<(), Fail> {
+    if live_admin_shell::active() {
+        return Err(Fail::new(
+            "secret.maintenance",
+            "Close the maintenance terminal first. It could read the open Secret folder.",
+        ));
+    }
+    Ok(())
 }
 
 /// "Too many tries": wait `wait` seconds (every password check).
@@ -626,8 +656,8 @@ fn status_for(key: &str) -> u16 {
         "archive.refused" => 422,
         "secret.none" => 404,
         "secret.locked" => 403,
-        "secret.exists" | "secret.damaged" | "secret.busy" | "secret.nothing"
-        | "secret.move_busy" | "secret.move_waits" => 409,
+        "secret.exists" | "secret.damaged" | "secret.look_only" | "secret.maintenance"
+        | "secret.busy" | "secret.nothing" | "secret.move_busy" | "secret.move_waits" => 409,
         "secret.password_short" | "secret.password_letters" | "secret.password_same" => 422,
         "secret.failed" | "secret.not_made" | "secret.not_deleted" | "secret.not_removed" => 500,
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
@@ -1681,6 +1711,17 @@ impl Live {
         {
             eprintln!("alpd: admin shell: sudo password not refreshed: {e}");
         }
+        // The other way round it is the same: it closes for the terminal.
+        let _shut = secret::keep_shut();
+        if self.require_index
+            && let Err(e) = secret::shut()
+        {
+            eprintln!("alpd: admin shell: not opened: {e}");
+            return Err(Fail::new(
+                "secret.busy",
+                "The Secret folder is still in use. Wait until it is closed, then try again.",
+            ));
+        }
         let (a, b, c) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
         live_admin_shell::start(
             live_admin_shell::Console {
@@ -2702,6 +2743,7 @@ impl Live {
 
     /// Into the open Secret folder.
     fn secret_enter(&self) -> Result<secret::Hold, Fail> {
+        screen_only()?;
         self.need_open()?;
         secret::enter(self.console_session().as_deref(), false)
     }
@@ -2719,6 +2761,7 @@ impl Live {
     /// a signed-in console (both checked before this).
     fn secret_route(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
         let ok = || Response::json(200, &json!({}));
+        screen_only()?;
         self.need_open()?;
         // Encrypt later copies the whole archive for hours, Start over
         // deletes it: nobody opens or changes the folder then.
@@ -2734,6 +2777,12 @@ impl Live {
         );
         if !looks && self.archive_busy() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+        if matches!(
+            route,
+            "secret/move" | "secret/move/go-on" | "secret/remove" | "secret/returned/delete"
+        ) {
+            secret::may_change()?;
         }
         match route {
             "secret/create" => self.secret_create(req),
@@ -2794,6 +2843,7 @@ impl Live {
     /// is no other way in (owner, 2026-12-22).
     fn secret_create(&self, req: &Request) -> Result<Response, Fail> {
         let pw = password_field(req)?;
+        no_maintenance()?;
         self.import_may()?;
         if secret::exists() {
             return Err(Fail::new(
@@ -2804,6 +2854,7 @@ impl Live {
         let by = self.secret_session()?;
         self.secret_new_password(&pw)?;
         secret::create(&pw, by.clone())?;
+        self.secret_right();
         self.secret_still(&by)?;
         eprintln!("alpd: a Secret folder was made");
         Ok(Response::json(200, &json!({})))
@@ -2836,14 +2887,17 @@ impl Live {
     /// `POST secret/unlock {password}`.
     fn secret_unlock(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let pw = password_field(req)?;
+        no_maintenance()?;
         let by = self.secret_session()?;
-        self.secret_wait()?;
-        secret::open(&pw, by.clone()).inspect_err(|f| self.secret_tried(f))?;
-        *lock(&self.secret_tries) = Tries::default();
+        self.secret_try(|| secret::open(&pw, by.clone()))?;
+        self.secret_right();
         self.secret_still(&by)?;
         eprintln!("alpd: the Secret folder was opened");
         // What a move left undone, and photos that a phone sent again.
-        let quiet = || secret::enter(self.console_session().as_deref(), true);
+        let quiet = || {
+            secret::may_change()?;
+            secret::enter(self.console_session().as_deref(), true)
+        };
         if self.import_may().is_ok()
             && let Ok(way) = quiet()
             && let Err(f) = live_secret::go_on(way)
@@ -2858,16 +2912,39 @@ impl Live {
 
     /// The folder's own count of wrong tries: whoever knows the ALP-OS
     /// Password, which takes the other one back, is who it has to resist.
-    fn secret_tried(&self, f: &Fail) {
-        if f.key == "password.wrong" {
-            lock(&self.secret_tries).failed();
+    /// It outlives a restart, and a try counts before it is known to be
+    /// wrong: pulling the plug at the right moment takes none back.
+    fn secret_try(&self, f: impl FnOnce() -> Result<(), Fail>) -> Result<(), Fail> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = lock(&ONE);
+        {
+            let mut t = lock(&self.secret_tries);
+            if t.failures == 0 && self.require_index {
+                *t = Tries::after(secret::kept_tries());
+            }
+            match t.wait() {
+                0 => {}
+                wait => return Err(wait_fail(wait)),
+            }
+            if self.require_index {
+                secret::keep_tries(t.failures.saturating_add(1));
+            }
         }
+        f().inspect_err(|f| {
+            let mut t = lock(&self.secret_tries);
+            if f.key == "password.wrong" {
+                t.failed();
+            } else if self.require_index {
+                secret::keep_tries(t.failures);
+            }
+        })
     }
 
-    fn secret_wait(&self) -> Result<(), Fail> {
-        match lock(&self.secret_tries).wait() {
-            0 => Ok(()),
-            wait => Err(wait_fail(wait)),
+    /// The folder's password was typed: the count starts again.
+    fn secret_right(&self) {
+        *lock(&self.secret_tries) = Tries::default();
+        if self.require_index {
+            secret::keep_tries(0);
         }
     }
 
@@ -2901,12 +2978,12 @@ impl Live {
                 .to_string(),
         );
         secret::check_new(&new)?;
-        self.secret_wait()?;
         // The old one first: else the word about the new one would tell
         // anybody whether a guess is the ALP-OS Password.
-        secret::check(&pw).inspect_err(|f| self.secret_tried(f))?;
+        self.secret_try(|| secret::check(&pw))?;
+        self.secret_right();
         self.secret_new_password(&new)?;
-        secret::change(&pw, &new).inspect_err(|f| self.secret_tried(f))?;
+        secret::change(&pw, &new)?;
         eprintln!("alpd: the Secret folder has a new password");
         Ok(Response::json(200, &json!({})))
     }
@@ -3064,6 +3141,7 @@ impl Live {
             .collect::<Result<Vec<PathBuf>, Fail>>()?;
         self.import_may()?;
         let way = if b["into"] == "secret" {
+            secret::may_change()?;
             Some(self.secret_enter()?)
         } else {
             None
@@ -3094,6 +3172,9 @@ impl Live {
         };
         self.import_may()?;
         let way = self.import_way()?;
+        if way.is_some() {
+            secret::may_change()?;
+        }
         importjob::start(picked, way)?;
         Ok(Response::json(202, &json!({})))
     }
@@ -3934,7 +4015,7 @@ impl Live {
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
         v["export"] = if open { export::json() } else { Value::Null };
-        v["secret"] = if open {
+        v["secret"] = if open && !crate::console::on_tcp() {
             secret::json(self.console_session().as_deref())
         } else {
             Value::Null

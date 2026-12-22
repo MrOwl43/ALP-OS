@@ -1969,7 +1969,7 @@ pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
     .map_err(|e| change_failed(e.detail))
 }
 
-fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
     // A fresh state (the installed disk's, setup v3) has no live/ yet.
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

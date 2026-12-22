@@ -75,16 +75,31 @@ impl Folder {
 
     /// It has all that is needed to open it, and none of that is a link.
     fn whole(&self) -> bool {
-        let is = |p: &Path, dir: bool| {
-            fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
-        };
-        is(&self.at, true) && is(&self.data(), true) && is(&self.conf(), false)
+        self.has_files() && is_file(&self.conf())
+    }
+
+    fn has_files(&self) -> bool {
+        let dir = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        dir(&self.at) && dir(&self.data())
+    }
+
+    /// Nothing in it can be read any more, with whatever password.
+    fn damaged(&self) -> bool {
+        self.exists() && !(self.has_files() && (is_file(&self.conf()) || is_file(&self.spare())))
     }
 
     /// Is its key file one that [`Folder::make`] wrote? Whoever had the disk
     /// could have changed what gocryptfs does with new files, for example
     /// so that their names stay readable.
     fn ours(&self) -> bool {
+        Self::ours_at(&self.conf())
+    }
+
+    /// The flags are what gocryptfs 2.5.1 (the image's) writes; [`make`]
+    /// proves them for every new folder before it can hold a file.
+    ///
+    /// [`make`]: Folder::make
+    fn ours_at(conf: &Path) -> bool {
         const FLAGS: [&str; 6] = [
             "DirIV",
             "EMENames",
@@ -93,8 +108,9 @@ impl Folder {
             "LongNames",
             "Raw64",
         ];
-        let v: Value = fs::read(self.conf())
-            .ok()
+        let v: Value = is_file(conf)
+            .then(|| fs::read(conf).ok())
+            .flatten()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let mut flags: Vec<&str> = v["FeatureFlags"]
@@ -113,6 +129,44 @@ impl Folder {
 
     fn conf(&self) -> PathBuf {
         self.at.join("password.conf")
+    }
+
+    /// The same key file once more: a disk that cannot read those few bytes
+    /// would take every file with them.
+    fn spare(&self) -> PathBuf {
+        self.at.join("password.spare")
+    }
+
+    /// Another password's key file, until it is proven.
+    fn next(&self) -> PathBuf {
+        self.at.join("password.next")
+    }
+
+    /// The key file and its spare are the same again: a lost or changed one
+    /// is made from the other. What is replaced is kept beside them, in case
+    /// it was the right one after all.
+    fn mend(&self) -> Result<(), Error> {
+        let io = |e: std::io::Error| Error::Failed(format!("the Secret folder: {e}"));
+        let (conf, spare) = (self.conf(), self.spare());
+        let (from, to) = match (Self::ours_at(&conf), Self::ours_at(&spare)) {
+            (true, _) if fs::read(&conf).ok() == fs::read(&spare).ok() => return Ok(()),
+            (true, _) => (&conf, &spare),
+            (false, true) => {
+                if fs::symlink_metadata(&conf).is_ok() {
+                    fs::rename(&conf, self.at.join("password.odd")).map_err(io)?;
+                }
+                (&spare, &conf)
+            }
+            (false, false) => return Ok(()),
+        };
+        let new = self.at.join("password.copy");
+        let _ = fs::remove_file(&new);
+        fs::copy(from, &new).map_err(io)?;
+        fs::File::open(&new)
+            .and_then(|f| f.sync_all())
+            .and_then(|()| fs::rename(&new, to))
+            .map_err(io)?;
+        vault::sync_dir(&self.at).map_err(Error::Failed)
     }
 
     /// Make it, locked with `password`. It gets its name only when it is
@@ -137,6 +191,14 @@ impl Folder {
         vault::init_n(&new.data(), password, SCRYPTN)?;
         // Not beside the files it opens, and not under gocryptfs' own name.
         fs::rename(new.data().join("gocryptfs.conf"), new.conf()).map_err(io)?;
+        // Before it can hold a file: a key file that we would not know again
+        // is no folder.
+        if !new.whole() || !new.ours() {
+            return Err(Error::Failed(
+                "gocryptfs made a key file that ALP-OS does not know".into(),
+            ));
+        }
+        fs::copy(new.conf(), new.spare()).map_err(io)?;
         for f in fs::read_dir(&new.at).map_err(io)?.flatten() {
             fs::File::open(f.path())
                 .and_then(|f| f.sync_all())
@@ -153,6 +215,10 @@ impl Folder {
     /// Does `password` open it? A copy of the wrapper in memory is wrapped
     /// again and thrown away.
     fn opens(&self, password: &str) -> Result<bool, Error> {
+        self.opens_with(&self.conf(), password)
+    }
+
+    fn opens_with(&self, conf: &Path, password: &str) -> Result<bool, Error> {
         static ONE: AtomicU64 = AtomicU64::new(0);
         let dir = Path::new("/run/alp").join(format!(
             "secret-check-{}-{}",
@@ -165,13 +231,7 @@ impl Folder {
         private_dir(&dir).map_err(io)?;
         // The new wrapper is thrown away, but it exists for a moment: with
         // the password it already had, it tells nobody anything new.
-        let res = vault::copy_rewrapped(
-            &self.conf(),
-            &dir.join("conf"),
-            &self.data(),
-            password,
-            password,
-        );
+        let res = vault::copy_rewrapped(conf, &dir.join("conf"), &self.data(), password, password);
         let _ = fs::remove_dir_all(&dir);
         match res {
             Ok(()) => Ok(true),
@@ -182,8 +242,30 @@ impl Folder {
 
     /// Its password is `new` from now on, instead of `old`.
     fn rewrap(&self, old: &str, new: &str) -> Result<(), Error> {
-        let at = self.conf();
-        vault::copy_rewrapped_n(&at, &at, &self.data(), old, new, Some(SCRYPTN))
+        let io = |e: std::io::Error| Error::Failed(format!("the Secret folder: {e}"));
+        let next = self.next();
+        vault::copy_rewrapped_n(&self.conf(), &next, &self.data(), old, new, Some(SCRYPTN))?;
+        // The old one goes only for one that is proven: with a key file that
+        // does not open, every file in the folder would be lost.
+        let proven = if Self::ours_at(&next) {
+            self.opens_with(&next, new)
+        } else {
+            Ok(false)
+        };
+        if !matches!(proven, Ok(true)) {
+            let _ = fs::remove_file(&next);
+            return Err(proven.err().unwrap_or_else(|| {
+                Error::Failed("the new password does not open the new key file".into())
+            }));
+        }
+        fs::rename(&next, self.conf()).map_err(io)?;
+        vault::sync_dir(&self.at).map_err(Error::Failed)?;
+        // Nothing the old password opens may stay, not even as a spare.
+        if self.mend().is_err() {
+            let _ = fs::remove_file(self.spare());
+        }
+        let _ = fs::remove_file(self.at.join("password.odd"));
+        Ok(())
     }
 
     /// Its name goes first, so that a power cut leaves nothing that is
@@ -195,6 +277,10 @@ impl Folder {
         fs::File::open(files)?.sync_all()?;
         burn_keys(&gone)
     }
+}
+
+fn is_file(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
 }
 
 /// Write over the files directly in `at` (the wrapped key) and delete them.
@@ -304,6 +390,34 @@ fn remove_all(at: &Path) -> std::io::Result<()> {
     }
 }
 
+// ------------------------------------------------------------ wrong tries
+
+/// How many wrong passwords in a row were typed for the folder. Kept, so
+/// that switching the computer off and on gives no new tries.
+const TRIES: &str = "alp/secret-tries";
+
+pub fn kept_tries() -> u32 {
+    fs::read_to_string(index::path(TRIES))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+pub fn keep_tries(n: u32) {
+    let at = index::path(TRIES);
+    let done = if n == 0 {
+        match fs::remove_file(&at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    } else {
+        index::write_atomic(&at, &n.to_string())
+    };
+    if let Err(e) = done {
+        eprintln!("alpd: secret folder: the count of wrong tries is not kept: {e}");
+    }
+}
+
 // ------------------------------------------------------------ open or not
 
 /// Who may look into it: the console session that typed the password, for
@@ -311,6 +425,25 @@ fn remove_all(at: &Path) -> std::io::Result<()> {
 struct Access {
     by: Option<String>,
     used: Instant,
+}
+
+/// Why it is open to look and to copy out only: nothing goes in, nothing is
+/// changed or deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookOnly {
+    /// The archive is read-only: one of its disks is missing.
+    Disk,
+    /// Its key file is not as we wrote it. The files are still the person's.
+    Key,
+}
+
+impl LookOnly {
+    fn name(self) -> &'static str {
+        match self {
+            LookOnly::Disk => "disk",
+            LookOnly::Key => "key",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -324,6 +457,8 @@ struct Now {
     stuck: bool,
     /// It must stay closed: see [`keep_shut`].
     shut: usize,
+    /// How it is mounted.
+    look_only: Option<LookOnly>,
 }
 
 static NOW: Mutex<Now> = Mutex::new(Now {
@@ -332,6 +467,7 @@ static NOW: Mutex<Now> = Mutex::new(Now {
     holds: 0,
     stuck: false,
     shut: 0,
+    look_only: None,
 });
 
 fn now() -> std::sync::MutexGuard<'static, Now> {
@@ -394,6 +530,14 @@ pub fn notes() -> PathBuf {
     Path::new(MNT).join(NOTES)
 }
 
+/// The notes of one copy out of a folder that cannot be written.
+pub(crate) fn notes_in_memory() -> PathBuf {
+    let at = PathBuf::from("/run/alp/secret-notes");
+    let _ = remove_all(&at);
+    let _ = private_dir(&at);
+    at
+}
+
 pub fn catalog() -> PathBuf {
     notes().join("files.catalog")
 }
@@ -402,11 +546,42 @@ fn folder() -> Folder {
     Folder::in_archive(Path::new(archive::FILES_MNT))
 }
 
+/// It can be changed.
 fn usable() -> Result<(), Fail> {
-    if !index::is_open() || !archive::is_open() || pool::is_degraded() {
+    readable()?;
+    if pool::is_degraded() {
+        return Err(not_open());
+    }
+    Ok(())
+}
+
+/// It can be looked into: also an archive with a disk missing, which is
+/// read-only. That is when a person most wants to copy files out.
+fn readable() -> Result<(), Fail> {
+    if !index::is_open() || !archive::is_open() {
+        return Err(not_open());
+    }
+    Ok(())
+}
+
+fn not_open() -> Fail {
+    Fail::new(
+        "archive.not_open",
+        "Your archive is not ready. Check that all its disks are plugged in.",
+    )
+}
+
+/// Open to look and to copy out only?
+pub fn look_only() -> bool {
+    now().look_only.is_some()
+}
+
+/// Nothing goes into it, or is changed in it, while it is open that way.
+pub fn may_change() -> Result<(), Fail> {
+    if look_only() {
         return Err(Fail::new(
-            "archive.not_open",
-            "Your archive is not ready. Check that all its disks are plugged in.",
+            "secret.look_only",
+            "The Secret folder is open to look and to copy out only.",
         ));
     }
     Ok(())
@@ -474,12 +649,14 @@ pub fn wrong() -> Fail {
 }
 
 /// Mount it and see that its own folders are there.
-fn mount(password: &str) -> Result<(), Error> {
+fn mount(password: &str, look_only: bool) -> Result<(), Error> {
     let f = folder();
-    // After Encrypt later the copy belongs to the archive's user. The names
-    // in it say nothing, but they are nobody's business either.
-    let _ = lchown(&f.at, Some(0), Some(0));
-    let _ = fs::set_permissions(&f.at, fs::Permissions::from_mode(0o700));
+    if !look_only {
+        // After Encrypt later the copy belongs to the archive's user. The
+        // names in it say nothing, but they are nobody's business either.
+        let _ = lchown(&f.at, Some(0), Some(0));
+        let _ = fs::set_permissions(&f.at, fs::Permissions::from_mode(0o700));
+    }
     let at = Path::new(MNT);
     if !mounted() {
         let _ = fs::create_dir_all(at.parent().unwrap_or(at));
@@ -494,7 +671,14 @@ fn mount(password: &str) -> Result<(), Error> {
             })
             .map_err(|e| Error::Failed(e.to_string()))?;
     }
-    vault::secret_mount(&f.conf(), &f.data(), at, password)?;
+    vault::secret_mount(&f.conf(), &f.data(), at, password, look_only)?;
+    if look_only {
+        return Ok(());
+    }
+    // Of a change of password that was cut off before it was one.
+    for n in ["password.next", "password.next.new", "password.copy"] {
+        let _ = fs::remove_file(f.at.join(n));
+    }
     // Unfinished copies of a move or an import that was cut off.
     for d in [crate::import::TAKING, crate::import::STAGING] {
         let _ = crate::import::clear_staging(&files().join(d));
@@ -516,23 +700,36 @@ fn mount(password: &str) -> Result<(), Error> {
     })
 }
 
-/// A folder that lost its key file, or has one that is not as we wrote it.
-fn sound(f: &Folder) -> Result<(), Fail> {
+/// How the folder may be opened: `None`, as always. One that lost its files
+/// or its key files cannot be, and stays as it is.
+fn sound(f: &Folder) -> Result<Option<LookOnly>, Fail> {
     if !f.exists() {
         return Err(none());
     }
-    if f.whole() && f.ours() {
-        return Ok(());
+    if !pool::is_degraded()
+        && let Err(e) = f.mend()
+    {
+        eprintln!("alpd: secret folder: its second key file: {e}");
     }
-    Err(Fail::new(
-        "secret.damaged",
-        "The Secret folder is damaged and cannot be opened: its key file is missing or was changed.",
-    ))
+    if !f.whole() {
+        return Err(Fail::new(
+            "secret.damaged",
+            "The Secret folder is damaged and cannot be opened: its key file is missing. Nothing was deleted.",
+        ));
+    }
+    Ok(if !f.ours() {
+        Some(LookOnly::Key)
+    } else if pool::is_degraded() {
+        Some(LookOnly::Disk)
+    } else {
+        None
+    })
 }
 
-fn let_in(by: Option<String>) {
+fn let_in(by: Option<String>, look_only: Option<LookOnly>) {
     let mut n = now();
     n.stuck = false;
+    n.look_only = look_only;
     n.access = Some(Access {
         by,
         used: Instant::now(),
@@ -575,31 +772,32 @@ pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
     let f = Folder::make(root, password, importjob::settle).map_err(not_made)?;
     // Opened with the password as the person typed it, before anything can
     // go in: a folder that does not open is no folder.
-    if let Err(e) = mount(password) {
+    if let Err(e) = mount(password, false) {
         let _ = f.forget(root);
         clear_beside();
         return Err(not_made(e));
     }
-    let_in(by);
+    let_in(by, None);
     Ok(())
 }
 
 /// Open it for `by`. `password.wrong` when that is not its password.
 pub fn open(password: &str, by: Option<String>) -> Result<(), Fail> {
-    usable()?;
+    readable()?;
     let _step = Step::begin("opening")?;
-    sound(&folder())?;
+    let mut only = sound(&folder())?;
     let ok = if mounted() {
+        only = only.or(now().look_only);
         // Still open for a copy that is not finished: the password is asked
         // all the same.
         folder()
             .opens(password)
             .and_then(|ok| ok.then_some(()).ok_or(Error::WrongPassword))
     } else {
-        mount(password)
+        mount(password, only.is_some())
     };
     ok.map_err(|e| say(&e, wrong()))?;
-    let_in(by);
+    let_in(by, only);
     Ok(())
 }
 
@@ -607,11 +805,21 @@ fn none() -> Fail {
     Fail::new("secret.none", "There is no Secret folder.")
 }
 
+fn changeable(f: &Folder) -> Result<(), Fail> {
+    match sound(f)? {
+        None => Ok(()),
+        Some(_) => Err(Fail::new(
+            "secret.look_only",
+            "The Secret folder can only be looked at and copied out now.",
+        )),
+    }
+}
+
 /// Is this the folder's password?
 pub fn check(password: &str) -> Result<(), Fail> {
     usable()?;
     let _step = Step::begin("checking")?;
-    sound(&folder())?;
+    changeable(&folder())?;
     match folder().opens(password) {
         Ok(true) => Ok(()),
         Ok(false) => Err(wrong()),
@@ -625,7 +833,7 @@ pub fn change(old: &str, new: &str) -> Result<(), Fail> {
     check_new(new)?;
     let _step = Step::begin("checking")?;
     let f = folder();
-    sound(&f)?;
+    changeable(&f)?;
     f.rewrap(old, new).map_err(|e| say(&e, wrong()))
 }
 
@@ -723,7 +931,12 @@ fn shut_but(mine: Option<&str>) -> Result<(), String> {
                 forget_jobs();
             }
             if r.is_ok() || late {
-                return r;
+                // The reason names where it is seen; this goes into errors
+                // and logs that others read.
+                return r.map_err(|e| {
+                    eprintln!("alpd: secret folder: still open: {e}");
+                    "the Secret folder is still in use".into()
+                });
             }
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -758,8 +971,27 @@ pub fn delete() -> Result<(), Fail> {
     Ok(())
 }
 
+/// Its lists are being written for a deleted file.
+static LISTS: Mutex<()> = Mutex::new(());
+
+/// Work that adds to the folder's lists waits here once it said that it
+/// began: a file that is being deleted is off them first.
+pub fn lists_free() {
+    drop(
+        LISTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+}
+
 /// Delete one file in the open folder, for good.
 pub fn remove(_hold: &Hold, at: &Path) -> Result<(), Fail> {
+    may_change()?;
+    // Asked with the lists taken: work that begins now waits for them, and
+    // work that began before is seen here.
+    let _lists = LISTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if secret_move::working() || (importjob::working() && importjob::for_secret()) {
         return Err(Fail::new(
             "secret.busy",
@@ -804,7 +1036,8 @@ pub fn json(by: Option<&str>) -> Value {
         (open, n.step, n.stuck, n.holds)
     };
     let is = mounted();
-    let there = folder().exists();
+    let f = folder();
+    let there = f.exists();
     let phase = match (step, open) {
         (Some(s), _) if s != "checking" => s,
         (_, Some(_)) if is => "open",
@@ -822,6 +1055,11 @@ pub fn json(by: Option<&str>) -> Value {
     });
     if phase == "open" {
         v["move"] = secret_move::json();
+        v["look_only"] = now().look_only.map(LookOnly::name).into();
+    }
+    // No password helps: the page says so instead of asking for one.
+    if phase == "locked" {
+        v["damaged"] = f.damaged().into();
     }
     v
 }
@@ -831,13 +1069,20 @@ mod tests {
     use super::*;
     use std::process::{Command, Stdio};
 
+    /// Tests with real folders need gocryptfs. A computer without it skips
+    /// them; where they are required (CI) that is a failure.
     fn there(cmd: &str) -> bool {
-        Command::new(cmd)
+        let is = Command::new(cmd)
             .arg("-version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok()
+            .is_ok();
+        assert!(
+            is || std::env::var_os("ALP_REQUIRE_GOCRYPTFS").is_none(),
+            "{cmd} is missing"
+        );
+        is
     }
 
     fn dir(name: &str) -> PathBuf {
@@ -884,7 +1129,8 @@ mod tests {
             .map(|e| e.file_name().into_string().unwrap())
             .collect();
         names.sort();
-        assert_eq!(names, ["data", "password.conf"]);
+        assert_eq!(names, ["data", "password.conf", "password.spare"]);
+        assert_eq!(fs::read(f.conf()).unwrap(), fs::read(f.spare()).unwrap());
         // Never a second one over the first.
         assert!(Folder::make(&d, PW, || Ok(())).is_err());
         let _ = fs::remove_dir_all(d);
@@ -897,16 +1143,41 @@ mod tests {
         }
         let d = dir("ours");
         let f = Folder::make(&d, PW, || Ok(())).unwrap();
-        assert!(f.whole() && f.ours() && sound(&f).is_ok());
+        assert!(f.whole() && f.ours());
+        assert_eq!(sound(&f), Ok(None));
         let conf = fs::read_to_string(f.conf()).unwrap();
-        let _ = fs::set_permissions(f.conf(), fs::Permissions::from_mode(0o600));
         // gocryptfs would open this one, and keep names readable.
-        fs::write(f.conf(), conf.replace("\"EMENames\"", "\"PlaintextNames\"")).unwrap();
-        assert_eq!(sound(&f).unwrap_err().key, "secret.damaged");
-        // Without it there is still something to delete, and never a second
-        // folder in its place.
+        let odd = conf.replace("\"EMENames\"", "\"PlaintextNames\"");
+        assert_ne!(odd, conf);
+        let put = |at: &Path, text: &str| {
+            let _ = fs::remove_file(at);
+            fs::write(at, text).unwrap();
+        };
+        // The second one takes its place, and the odd one is kept.
+        put(&f.conf(), &odd);
+        assert_eq!(sound(&f), Ok(None));
+        assert_eq!(fs::read_to_string(f.conf()).unwrap(), conf);
+        assert_eq!(fs::read_to_string(f.at.join("password.odd")).unwrap(), odd);
+        // So it does for one that is gone, or that is only half there.
         fs::remove_file(f.conf()).unwrap();
-        assert!(f.exists() && !f.whole());
+        assert!(!f.damaged());
+        assert_eq!(sound(&f), Ok(None));
+        put(&f.spare(), &conf[..40]);
+        assert_eq!(sound(&f), Ok(None));
+        assert_eq!(fs::read_to_string(f.spare()).unwrap(), conf);
+        assert!(f.opens(PW).unwrap());
+        // Both changed: its files can be copied out, but nothing goes in.
+        put(&f.conf(), &odd);
+        put(&f.spare(), &odd);
+        assert_eq!(sound(&f), Ok(Some(LookOnly::Key)));
+        assert_eq!(changeable(&f).unwrap_err().key, "secret.look_only");
+        assert!(!f.damaged());
+        // Without any it stays as it is. There is still something to delete,
+        // and never a second folder in its place.
+        fs::remove_file(f.conf()).unwrap();
+        fs::remove_file(f.spare()).unwrap();
+        assert_eq!(sound(&f).unwrap_err().key, "secret.damaged");
+        assert!(f.exists() && !f.whole() && f.damaged());
         assert!(Folder::make(&d, PW, || Ok(())).is_err());
         f.forget(&d).unwrap();
         assert!(!f.exists());
@@ -931,6 +1202,15 @@ mod tests {
         f.rewrap(PW, "new password").unwrap();
         assert!(!f.opens(PW).unwrap());
         assert!(f.opens("new password").unwrap());
+        // Not even a spare opens with the old one.
+        assert!(!f.opens_with(&f.spare(), PW).unwrap());
+        let mut names: Vec<_> = fs::read_dir(&f.at)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["data", "password.conf", "password.spare"]);
         let _ = fs::remove_dir_all(d);
     }
 
@@ -973,7 +1253,7 @@ mod tests {
         let f = Folder::make(&d, PW, || Ok(())).unwrap();
         let at = d.join("seen");
         private_dir(&at).unwrap();
-        let args = vault::secret_mount_args(&f.conf(), &f.data(), &at);
+        let args = vault::secret_mount_args(&f.conf(), &f.data(), &at, false);
         let from = args.iter().position(|a| a == "gocryptfs").unwrap();
         let run = |pw: &str| {
             let mut c = Command::new(&args[from])
@@ -991,6 +1271,7 @@ mod tests {
         assert_eq!(run("not the one"), Some(vault::EXIT_WRONG_PASSWORD));
         assert!(!vault::is_mounted(&at));
         if run(PW) != Some(0) {
+            assert!(std::env::var_os("ALP_REQUIRE_GOCRYPTFS").is_none());
             // No mounts allowed here.
             let _ = fs::remove_dir_all(d);
             return;

@@ -79,13 +79,27 @@ impl Response {
 /// Which listener a request came in on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
-    /// The screen's socket (or the development TCP port): the whole API.
+    /// The screen's socket: the whole API.
     Console,
+    /// The development TCP port: the same, but for the Secret folder. Any
+    /// program on this computer can connect to it ([`on_tcp`]).
+    Tcp,
     /// nginx's socket: only [`phone_allows`] routes.
     Phone,
 }
 
 const PREFIX: &str = "/api/v1/live/";
+
+thread_local! {
+    static ON_TCP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Did the request that this thread answers come over TCP? A connection has
+/// a thread of its own. The Secret folder is for the screen's socket only
+/// (ADR 0057).
+pub fn on_tcp() -> bool {
+    ON_TCP.get()
+}
 
 /// The only routes the phone socket serves: the two pairing calls and the
 /// gallery gate. Exact paths; anything else (a query string is already cut
@@ -110,7 +124,7 @@ impl Server {
             std::thread::spawn(move || {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
                 let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
-                me.connection(s, Surface::Console);
+                me.connection(s, Surface::Tcp);
             });
         }
     }
@@ -146,6 +160,7 @@ impl Server {
     pub fn handle_on(&self, req: &Request, surface: Surface) -> Response {
         // The phone socket answers 404 before anything else looks at the
         // request, so no handler, file or check is reachable from it.
+        ON_TCP.set(surface == Surface::Tcp);
         if surface == Surface::Phone && !phone_allows(&req.path) {
             return Response::error(404, "request.not_found", "Not found.");
         }

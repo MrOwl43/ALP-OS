@@ -412,8 +412,14 @@ const SECRET_LOG: &str = "/run/alp/gocryptfs-secret.log";
 /// password comes on stdin, never in the arguments or a file. Ordered like
 /// the archive's scope: at shutdown it ends only after the archive unit,
 /// which unmounts it first.
-pub fn secret_mount_args(config: &Path, cipherdir: &Path, mountpoint: &Path) -> Vec<String> {
-    vec![
+/// `look_only`: nothing in it can be changed.
+pub fn secret_mount_args(
+    config: &Path,
+    cipherdir: &Path,
+    mountpoint: &Path,
+    look_only: bool,
+) -> Vec<String> {
+    let mut args = vec![
         "--scope".into(),
         format!("--unit={SECRET_UNIT}"),
         "--quiet".into(),
@@ -427,10 +433,16 @@ pub fn secret_mount_args(config: &Path, cipherdir: &Path, mountpoint: &Path) -> 
         "alp-secret".into(),
         "-config".into(),
         config.to_string_lossy().into_owned(),
+    ];
+    if look_only {
+        args.push("-ro".into());
+    }
+    args.extend([
         "--".into(),
         cipherdir.to_string_lossy().into_owned(),
         mountpoint.to_string_lossy().into_owned(),
-    ]
+    ]);
+    args
 }
 
 pub fn secret_mount(
@@ -438,6 +450,7 @@ pub fn secret_mount(
     cipherdir: &Path,
     mountpoint: &Path,
     password: &str,
+    look_only: bool,
 ) -> Result<(), Error> {
     mount_at(
         &Place {
@@ -445,7 +458,7 @@ pub fn secret_mount(
             log: SECRET_LOG,
             at: mountpoint,
         },
-        &secret_mount_args(config, cipherdir, mountpoint),
+        &secret_mount_args(config, cipherdir, mountpoint, look_only),
         Some(password),
     )
 }

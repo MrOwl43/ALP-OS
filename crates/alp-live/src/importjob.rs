@@ -383,6 +383,9 @@ pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
             j.folders.clone(),
         )
     };
+    if secret.is_some() {
+        secret::lists_free();
+    }
     // A move that began at the same moment: both write the archive's lists.
     if let Err(f) = ready() {
         update(|j| j.phase = Phase::Found);

@@ -89,6 +89,9 @@ struct Pair {
     was: (u64, i64, i64),
     /// The original in the photo service, deleted by its id.
     id: Option<String>,
+    /// Where the photo service keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store: Option<PathBuf>,
     /// Its copy.
     copy: PathBuf,
     size: u64,
@@ -146,6 +149,12 @@ impl Lists {
     /// still has it may send it again.
     fn sums(&self) -> PathBuf {
         self.dir.join("moved.sums")
+    }
+    /// Files that the photo service was asked to delete, `<id> <place>`, and
+    /// its pictures of them, `<id>`: it says yes first and deletes them
+    /// afterwards, so a power cut can leave them ([`swept`]).
+    fn left(&self) -> PathBuf {
+        self.dir.join("moved.left")
     }
 
     /// Whole on the disk, or as before.
@@ -305,6 +314,9 @@ impl Work<'_> {
         let (mut done, at) = self.l.read::<(usize, At)>(&self.l.at()).unwrap_or_default();
         self.at = at;
         (self.say)(self.at);
+        if self.again {
+            Catalog::tidy(&self.to.catalog, &self.to.archive).map_err(io)?;
+        }
         // A lot whose originals were not all deleted when it ended.
         if let Some(lot) = self.l.read::<Lot>(&self.l.lot()) {
             if lot.upto > done {
@@ -316,21 +328,6 @@ impl Work<'_> {
         }
         if self.l.dropped().exists() {
             return Ok(());
-        }
-        if self.again {
-            // A power cut can leave lines whose files never got their names.
-            // A number a file, not its name: there can be a million.
-            let seen = std::cell::RefCell::new(HashSet::new());
-            let short = |p: &Path| {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::hash::DefaultHasher::new();
-                p.hash(&mut h);
-                h.finish()
-            };
-            Catalog::without(&self.to.catalog, &|p| {
-                !self.to.archive.join(p).is_file() || !seen.borrow_mut().insert(short(p))
-            })
-            .map_err(io)?;
         }
         let mut catalog = Catalog::open(&self.to.catalog).map_err(io)?;
         let mut lines = BufReader::new(fs::File::open(self.l.plan()).map_err(io)?)
@@ -445,6 +442,7 @@ impl Work<'_> {
         }
         let mut pairs = Vec::new();
         for (root, rel, name) in parts {
+            let store = i.at.is_none().then(|| rel.clone());
             let Ok(mut src) = open_file(&root, &rel) else {
                 return Ok(None);
             };
@@ -470,7 +468,12 @@ impl Work<'_> {
                 catalog,
                 &mut src,
                 &i.folder(day),
-                &clean_name(&name, "file"),
+                // One of the archive's keeps its name to the letter.
+                &if i.at.is_some() {
+                    name
+                } else {
+                    layout::clean_file(&name, "file")
+                },
                 day,
                 self.cancel,
                 &mut |n| {
@@ -497,6 +500,7 @@ impl Work<'_> {
                 was: (m.len(), m.mtime(), m.mtime_nsec()),
                 // The moving half goes with its photo.
                 id: i.id.clone(),
+                store,
                 copy,
                 size,
                 sha256,
@@ -588,6 +592,18 @@ impl Work<'_> {
             self.from
                 .hide(&HashSet::new(), &ids.iter().cloned().collect())
                 .map_err(io)?;
+            let mut left: String = ids.iter().map(|i| format!("{i}\n")).collect();
+            for p in &lot.pairs {
+                if let (Some(id), Some(at)) = (&p.id, &p.store)
+                    && ids.contains(id)
+                {
+                    left.push_str(&format!("{id} {}\n", import::word(at)));
+                }
+            }
+            {
+                let _one = left_free();
+                self.l.append(&self.l.left(), &left).map_err(io)?;
+            }
             self.from.delete(&ids).map_err(End::Gallery)?;
         }
         self.l
@@ -646,6 +662,101 @@ fn remove(root: &Path, at: &Path, was: (u64, i64, i64)) -> std::io::Result<bool>
     }
     import::remove_file(root, at)?;
     Ok(true)
+}
+
+/// A move adds to [`Lists::left`] while [`swept`] takes from it.
+fn left_free() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The photo service's files that are left of photos it deleted before now:
+/// they go, with its pictures of them (`pictures`: where it keeps those).
+/// `half`: what it still has. The list `left` keeps only what could not be
+/// asked or deleted. How many files were left.
+fn swept(
+    left: &Path,
+    store: &Path,
+    pictures: &Path,
+    half: &dyn Fn(&str) -> Result<Half, String>,
+    stop: &AtomicBool,
+) -> std::io::Result<usize> {
+    let Ok(f) = fs::File::open(left) else {
+        return Ok(0);
+    };
+    let (mut done, mut n) = (HashSet::new(), 0);
+    for l in BufReader::new(f).lines() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let l = l?;
+        let (id, at) = match l.split_once(' ') {
+            Some((id, at)) => (id, import::unword(at)),
+            None => (l.as_str(), None),
+        };
+        let there: Vec<(&Path, PathBuf)> = match at {
+            Some(at) => match open_file(store, &at) {
+                Ok(_) => vec![(store, at)],
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(_) => continue,
+            },
+            None => pictures_of(pictures, id)
+                .into_iter()
+                .map(|p| (pictures, p))
+                .collect(),
+        };
+        // Asked only about what is there: mostly nothing is.
+        if there.is_empty()
+            || half(id) == Ok(Half::Gone)
+                && there.iter().all(|(root, at)| {
+                    n += 1;
+                    import::remove_file(root, at).is_ok()
+                })
+        {
+            done.insert(l);
+        }
+    }
+    let _one = left_free();
+    if !done.is_empty() {
+        import::without(left, &|l| done.contains(l))?;
+    }
+    if fs::metadata(left).is_ok_and(|m| m.len() == 0) {
+        fs::remove_file(left)?;
+    }
+    Ok(n)
+}
+
+/// The small pictures and the lighter video the photo service made of one:
+/// `<kind>/<whose>/<ab>/<cd>/<id…>`.
+fn pictures_of(root: &Path, id: &str) -> Vec<PathBuf> {
+    let (Some(a), Some(b)) = (id.get(..2), id.get(2..4)) else {
+        return Vec::new();
+    };
+    let names = |at: PathBuf| -> Vec<std::ffi::OsString> {
+        fs::read_dir(at)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect()
+    };
+    let mut got = Vec::new();
+    for kind in ["thumbs", "encoded-video"] {
+        for whose in names(root.join(kind)) {
+            let at = Path::new(kind).join(whose).join(a).join(b);
+            for f in names(root.join(&at)) {
+                // An id and no longer one that begins with it.
+                if f.to_string_lossy()
+                    .strip_prefix(id)
+                    .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric()))
+                {
+                    got.push(at.join(f));
+                }
+            }
+        }
+    }
+    got
 }
 
 // ------------------------------------------------------------------ alpd
@@ -808,6 +919,7 @@ pub fn start(hold: Hold, mut each: Files, fresh: Fresh) -> Result<(), Fail> {
         ));
     }
     begin()?;
+    secret::lists_free();
     if let Err(f) = no_import() {
         *job() = None;
         return Err(f);
@@ -851,6 +963,7 @@ pub fn go_on(hold: Hold, fresh: Fresh) -> Result<bool, Fail> {
         return Ok(false);
     }
     begin()?;
+    secret::lists_free();
     if let Err(f) = no_import() {
         // The screen offers to go on.
         end(Some((f.key, f.message.clone())));
@@ -1009,11 +1122,31 @@ pub fn look_for_returned(hold: Hold) {
     CANCEL_LOOK.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let _hold = hold;
-        let sums = lists().sums();
-        if !sums.exists() {
+        let (sums, left) = (lists().sums(), lists().left());
+        if !sums.exists() && !left.exists() {
             return;
         }
         let line = crate::work::begin(crate::work::Kind::FileList);
+        let half = |id: &str| {
+            Ok(match immich::asset(id).map_err(|f| f.message)? {
+                None => Half::Gone,
+                Some(_) => Half::Alone,
+            })
+        };
+        match swept(
+            &left,
+            Path::new(immich::ORIGINALS),
+            Path::new(immich::PICTURES),
+            &half,
+            &CANCEL_LOOK,
+        ) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("alpd: secret folder: {n} files the photo service left are deleted"),
+            Err(e) => eprintln!(
+                "alpd: secret folder: what the photo service left: {}",
+                e.kind()
+            ),
+        }
         match returned(&sums, &places(), &mut |s| {
             immich::have(s).map_err(|f| f.message)
         }) {
@@ -1622,6 +1755,7 @@ mod tests {
                 at: None,
                 was: (0, 0, 0),
                 id: Some("c".into()),
+                store: None,
                 copy: "x".into(),
                 size: 0,
                 sha256: String::new(),
@@ -1722,6 +1856,70 @@ mod tests {
             n += usize::from(p.ends_with("A.JPG"));
         });
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn what_was_there_before_stays_on_the_list() {
+        let mut t = Test::new("before");
+        // Files of an earlier move, and then one line that the power cut
+        // left without its file.
+        let line =
+            |sum: char, at: &str| format!("{} 3 2024-01-05 {at}\n", sum.to_string().repeat(64));
+        let old = ["Other/one.jpg", "Other/two.jpg"];
+        fs::create_dir_all(t.to.archive.join("Other")).unwrap();
+        for o in old {
+            fs::write(t.to.archive.join(o), "old").unwrap();
+        }
+        let list: String = [
+            line('a', old[0]),
+            line('b', old[1]),
+            line('c', "Other/never.jpg"),
+            // The same file twice: the last line is the right one.
+            line('d', old[1]),
+        ]
+        .concat();
+        fs::write(&t.to.catalog, list).unwrap();
+        t.plan();
+        t.run().0.unwrap();
+        let text = fs::read_to_string(&t.to.catalog).unwrap();
+        let count = |w: &str| text.lines().filter(|l| l.contains(w)).count();
+        assert_eq!((count(old[0]), count(old[1])), (1, 1));
+        assert_eq!((count("never.jpg"), count(&"d".repeat(64))), (0, 1));
+    }
+
+    #[test]
+    fn what_the_photo_service_left_goes_too() {
+        let mut t = Test::new("left");
+        t.plan();
+        t.run().0.unwrap();
+        // The power went after it said yes: its files are there again.
+        let id = "abcd-1";
+        let small = t.d.join("pictures/thumbs/me/ab/cd/abcd-1_thumbnail.webp");
+        let other = t.d.join("pictures/thumbs/me/ab/cd/abcd-12_thumbnail.webp");
+        put(t.from.store.join("upload/c.heic"), "ccccc");
+        put(small.clone(), "small");
+        put(other.clone(), "small");
+        let text = fs::read_to_string(t.l.left()).unwrap();
+        assert!(text.contains("c upload/c.heic") && text.contains("c upload/half.mov"));
+        t.l.append(&t.l.left(), &format!("{id}\n")).unwrap();
+        let sweep = |has: Result<Half, String>| {
+            swept(
+                &t.l.left(),
+                &t.from.store,
+                &t.d.join("pictures"),
+                &|_| has.clone(),
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        // It does not answer, or has the photo: nothing is deleted.
+        assert_eq!(sweep(Err("no answer".into())), 0);
+        assert_eq!(sweep(Ok(Half::Alone)), 0);
+        assert!(t.from.store.join("upload/c.heic").exists() && small.exists());
+        assert_eq!(sweep(Ok(Half::Gone)), 2);
+        assert!(!t.from.store.join("upload/c.heic").exists() && !small.exists());
+        assert!(other.exists());
+        assert!(!t.l.left().exists(), "nothing is left to look for");
     }
 
     #[test]

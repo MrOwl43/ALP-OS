@@ -281,6 +281,11 @@ fn unit_active(unit: &str) -> bool {
     run_bounded("systemctl", &["is-active", "--quiet", unit], 5)
 }
 
+/// Is a session open, or starting?
+pub fn active() -> bool {
+    RUNNING.load(Ordering::SeqCst) || available() && any_active()
+}
+
 /// Any session unit active (or starting).
 fn any_active() -> bool {
     run_bounded("systemctl", &["is-active", "--quiet", UNITS], 5)

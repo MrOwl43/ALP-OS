@@ -930,6 +930,48 @@ impl Catalog {
         self.list.get_ref().sync_data()
     }
 
+    /// After a power cut: takes the lines off the list whose files never got
+    /// their names, and all but the last about one file. Nobody may have it
+    /// open for writing.
+    pub(crate) fn tidy(at: &Path, archive: &Path) -> std::io::Result<()> {
+        // Only a file that is known not to be there: with a disk that cannot
+        // be read now, all of them would leave the list.
+        let gone = |p: &Path| {
+            fs::symlink_metadata(archive.join(p))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
+        let Ok(f) = fs::File::open(at) else {
+            return Ok(());
+        };
+        let mut r = BufReader::new(f);
+        // A number a file, not its name: there can be a million.
+        let (mut seen, mut off) = (HashMap::new(), HashSet::new());
+        let (mut l, mut pos) = (Vec::new(), 0u64);
+        loop {
+            l.clear();
+            let n = r.read_until(b'\n', &mut l)?;
+            if n == 0 {
+                break;
+            }
+            if let Some(p) = std::str::from_utf8(&l)
+                .ok()
+                .and_then(|l| l.trim_end().split(' ').nth(3))
+                .and_then(unword)
+            {
+                if gone(&p) {
+                    off.insert(pos);
+                } else if let Some(before) = seen.insert(short(&word(&p)), pos) {
+                    off.insert(before);
+                }
+            }
+            pos += n as u64;
+        }
+        if off.is_empty() {
+            return Ok(());
+        }
+        write_again(at, &|pos, _| off.contains(&pos).then_some(None))
+    }
+
     /// Write the list again without the files `gone` names. Nobody may have
     /// it open for writing.
     pub(crate) fn without(at: &Path, gone: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
@@ -943,18 +985,18 @@ impl Catalog {
 }
 
 /// Write the list `at` again without the lines `gone` names, whole or not at
-/// all.
+/// all. `gone` is asked more than once about a line.
 pub(crate) fn without(at: &Path, gone: &dyn Fn(&str) -> bool) -> std::io::Result<()> {
     rewrite(at, &|l| gone(l).then_some(None))
 }
 
 /// Write the list `at` again, whole or not at all. `new`: `None` keeps a
-/// line, `Some(None)` drops it, `Some(line)` replaces it.
+/// line, `Some(None)` drops it, `Some(line)` replaces it. It is asked more
+/// than once about a line, so it must not remember what it was asked.
 pub(crate) fn rewrite(
     at: &Path,
     new: &dyn Fn(&str) -> Option<Option<String>>,
 ) -> std::io::Result<()> {
-    let change = new;
     // Mostly there is nothing to change, and a list can be long.
     let Ok(f) = fs::File::open(at) else {
         return Ok(());
@@ -966,30 +1008,41 @@ pub(crate) fn rewrite(
         if r.read_until(b'\n', &mut l)? == 0 {
             return Ok(());
         }
-        if std::str::from_utf8(&l).is_ok_and(|l| change(l.trim_end()).is_some()) {
+        if std::str::from_utf8(&l).is_ok_and(|l| new(l.trim_end()).is_some()) {
             break;
         }
     }
+    write_again(at, &|_, l| new(l))
+}
+
+/// [`rewrite`] without the look whether it is needed. `change` gets where a
+/// line begins, and the line.
+fn write_again(
+    at: &Path,
+    change: &dyn Fn(u64, &str) -> Option<Option<String>>,
+) -> std::io::Result<()> {
     let mut new = at.as_os_str().to_owned();
     new.push(".new");
     let new = PathBuf::from(new);
     let mut out = BufWriter::new(fs::File::create(&new)?);
     let mut r = BufReader::new(fs::File::open(at)?);
-    let mut l = Vec::new();
+    let (mut l, mut pos) = (Vec::new(), 0u64);
     loop {
         l.clear();
         // A read error ends it: half a list must not replace the whole one.
-        if r.read_until(b'\n', &mut l)? == 0 {
+        let n = r.read_until(b'\n', &mut l)?;
+        if n == 0 {
             break;
         }
         match std::str::from_utf8(&l)
             .ok()
-            .and_then(|l| change(l.trim_end()))
+            .and_then(|l| change(pos, l.trim_end()))
         {
             None => out.write_all(&l)?,
             Some(Some(l)) => writeln!(out, "{l}")?,
             Some(None) => {}
         }
+        pos += n as u64;
     }
     out.flush()?;
     out.get_ref().sync_all()?;
@@ -1064,12 +1117,16 @@ pub(crate) fn take(
         sha256: sha256.clone(),
         sha1: sha1.clone(),
     };
+    let mut again = None;
     if let Some(at) = catalog
         .find(&p.archive, &sha256, size)
         .map_err(Copy::written)?
         && same_as(&p.archive, &at, size, &sha256, cancel)?
     {
-        return Ok(done(at));
+        if !nameless(&p.archive, &at) {
+            return Ok(done(at));
+        }
+        again = Some(at);
     }
     if let Ok(t) = m.modified() {
         let _ = out.set_times(fs::FileTimes::new().set_modified(t));
@@ -1079,6 +1136,12 @@ pub(crate) fn take(
     }
     out.sync_all().map_err(Copy::written)?;
     drop(out);
+    if let Some(at) = again {
+        // The copy just made takes its place; it is on the list already.
+        remove_file(&p.archive, &at).map_err(Copy::written)?;
+        put(p, &tmp, &at).map_err(Copy::written)?;
+        return Ok(done(at));
+    }
     make_folder(p, folder, &staging).map_err(Copy::written)?;
     let to = p.archive.join(folder);
     let new = (1..)
@@ -1092,11 +1155,40 @@ pub(crate) fn take(
         .add(&sha256, size, day, &at)
         .and_then(|()| catalog.keep())
         .map_err(Copy::written)?;
-    fs::rename(&tmp, to.join(&new)).map_err(Copy::written)?;
-    fs::File::open(&to)
-        .and_then(|d| d.sync_all())
-        .map_err(Copy::written)?;
+    put(p, &tmp, &at).map_err(Copy::written)?;
     Ok(done(at))
+}
+
+/// Names longer than this, encrypted, are too long for a disk: gocryptfs
+/// keeps each in a small file of its own, which it never syncs.
+const LONG_NAME: usize = 170;
+
+fn is_long(at: &Path) -> bool {
+    at.file_name().is_some_and(|n| n.len() > LONG_NAME)
+}
+
+/// Is this file there, but under no name that a folder shows? A power cut
+/// can leave a long name's own file empty ([`LONG_NAME`]): ALP-OS finds the
+/// photo by its list all the same, another program does not.
+fn nameless(archive: &Path, at: &Path) -> bool {
+    is_long(at)
+        && open_dir(archive, at.parent().unwrap_or(Path::new("")))
+            .and_then(fs::read_dir)
+            .is_ok_and(|d| {
+                !d.flatten()
+                    .any(|e| Some(e.file_name().as_os_str()) == at.file_name())
+            })
+}
+
+/// The finished copy `tmp` gets its name `at`, safely.
+fn put(p: &Places, tmp: &Path, at: &Path) -> std::io::Result<()> {
+    let to = p.archive.join(at);
+    fs::rename(tmp, &to)?;
+    fs::File::open(to.parent().unwrap_or(&p.archive))?.sync_all()?;
+    if is_long(at) {
+        (p.settle)()?;
+    }
+    Ok(())
 }
 
 /// Is the archive's file `at` still these bytes?
@@ -1193,12 +1285,7 @@ fn stem(name: &str) -> &str {
 
 /// `name` with number `n` before its extensions; 1 is the name itself.
 fn numbered(name: &str, n: u32) -> String {
-    let s = stem(name);
-    if n == 1 {
-        name.into()
-    } else {
-        format!("{s} ({n}){}", &name[s.len()..])
-    }
+    layout::with_number(name, n, stem(name).len())
 }
 
 /// Removes a folder of unfinished copies ([`STAGING`], [`TAKING`]). With
@@ -1490,7 +1577,7 @@ impl Work<'_> {
             .catalog
             .find(&self.p.archive, &sha, size)
             .map_err(Copy::written)?
-            .is_some()
+            .is_some_and(|at| !nameless(&self.p.archive, &at))
         {
             self.done.add(&i.done()).map_err(Copy::written)?;
             return Ok(None);
@@ -1522,6 +1609,12 @@ impl Work<'_> {
         if fs::symlink_metadata(&mine).is_ok_and(|m| m.is_file() && m.len() == size) {
             let there = fs::File::open(&mine).map_err(Copy::written);
             if pass(&mut there?, None, self.cancel, &mut |_| {})?.0 == sha {
+                let at = folder.join(numbered(&name, number.unwrap_or(1)));
+                if nameless(&self.p.archive, &at) {
+                    remove_file(&self.p.archive, &at)
+                        .and_then(|()| put(self.p, &tmp, &at))
+                        .map_err(Copy::written)?;
+                }
                 self.catalog
                     .add(
                         &sha,
@@ -1541,10 +1634,7 @@ impl Work<'_> {
                 .unwrap_or(1),
         };
         let new = numbered(&name, n);
-        fs::rename(&tmp, to.join(&new)).map_err(Copy::written)?;
-        fs::File::open(&to)
-            .and_then(|d| d.sync_all())
-            .map_err(Copy::written)?;
+        put(self.p, &tmp, &folder.join(&new)).map_err(Copy::written)?;
         self.catalog
             .add(&sha, size, pl.day, &folder.join(&new))
             .and_then(|()| self.done.add(&i.done()))
