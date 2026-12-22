@@ -418,7 +418,6 @@ impl AddDisk {
             pw.connect_activate(move |_| style::press_main(&go));
         }
         let (me, look2, note2) = (self.clone(), look.clone(), note.clone());
-        let checked = Rc::new(RefCell::new(checked));
         go.connect_clicked(move |b| {
             let typed: Vec<Zeroizing<String>> = words
                 .iter()
@@ -442,45 +441,49 @@ impl AddDisk {
                 String::new()
             });
             let extra = Zeroizing::new(pp.text().to_string());
-            let body = pick.start_body(&checked.borrow(), &pass, &line, &extra);
             pw.set_text("");
             note2.set("");
             b.set_sensitive(false);
-            me.start(&pick, &checked, body, &note2, b);
+            me.start(&pick, pass, line, extra, &note2, b);
         });
         ctx.show_page(PAGE, &page);
     }
 
+    /// alpd looks at the disk once more (its confirmation is good for five
+    /// minutes, and twelve words take their time), then the start.
     fn start(
         self: &Rc<Self>,
         pick: &Pick,
-        checked: &Rc<RefCell<Checked>>,
-        body: Value,
+        pass: Zeroizing<String>,
+        words: Zeroizing<String>,
+        extra: Zeroizing<String>,
         note: &Rc<style::Note>,
         go: &gtk4::Button,
     ) {
-        let (me, title) = (self.clone(), pick.title.clone());
-        let (note, go, checked) = (note.clone(), go.clone(), checked.clone());
-        let again = pick.check_body();
-        self.ctx.post(PATH, body, move |r| {
-            let e = match r {
-                Ok(_) => return me.progress(&title),
-                Err(e) => e,
-            };
-            note.say("bad", &me.ctx.err_text(&e));
-            // The token is good for one try: a new one for the same disk.
-            // Changed since then: alpd refuses, and it is chosen again.
-            let me2 = me.clone();
-            me.ctx
-                .post("live/archive/disk/add/check", again, move |r| match r {
-                    Ok(v) => {
-                        *checked.borrow_mut() = Checked::read(&v);
-                        go.set_sensitive(true);
-                        style::reveal(&note.root);
-                    }
-                    Err(e) => note.say("bad", &me2.ctx.err_text(&e)),
-                });
-        });
+        let (me, pick) = (self.clone(), pick.clone());
+        let (note, go) = (note.clone(), go.clone());
+        let failed = {
+            let me = self.clone();
+            move |e: &alp_screen::api::ApiError| {
+                note.say("bad", &me.ctx.err_text(e));
+                go.set_sensitive(true);
+            }
+        };
+        self.ctx.post(
+            "live/archive/disk/add/check",
+            pick.check_body(),
+            move |r| match r {
+                Ok(v) => {
+                    let body = pick.start_body(&Checked::read(&v), &pass, &words, &extra);
+                    let me2 = me.clone();
+                    me.ctx.post(PATH, body, move |r| match r {
+                        Ok(_) => me2.progress(&pick.title),
+                        Err(e) => failed(&e),
+                    });
+                }
+                Err(e) => failed(&e),
+            },
+        );
     }
 
     fn progress(self: &Rc<Self>, disk: &str) {

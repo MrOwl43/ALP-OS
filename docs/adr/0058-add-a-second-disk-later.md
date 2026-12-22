@@ -1,0 +1,88 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# 0058: Add a second hard disk later, in Settings
+
+- **Status:** Accepted for 0.3 (owner 2026-12-22: "add a backup disk in the settings after that",
+  "put everything into 0.3"). Encrypted archives: unverified on real dm-crypt until
+  `docs/qa/0.3-add-disk-tests.md` 1 to 4 pass
+- **Date:** 2026-12-22
+- **Changes:** ADR 0055, consequence "a second disk cannot be added later"; closes T82 except
+  replacing a broken disk
+
+## Context
+
+An archive on one disk keeps one copy (ADR 0055) and the screens advise a second disk. Until now a
+second disk could be chosen only when the archive was made. Archives hold hundreds of gigabytes to
+terabytes, so a copy takes hours to days, on a computer that people use, turn off and unplug.
+
+## Decision
+
+1. **The archive grows; it is not copied to another place.** The new disk joins the archive's own
+   Btrfs file system (`btrfs device add`), then `btrfs balance` converts data and metadata to
+   `raid1`. The result is the same mirror that setup makes on two disks (ADR 0049).
+   Not chosen: a second file system kept in step by copying (files changed meanwhile, two states to
+   explain, nothing repairs itself), and making a new two-disk archive and moving everything (needs
+   a third place).
+2. **The first disk holds everything at any moment.** `device add` moves nothing. The conversion
+   writes a piece to both disks before it lets go of the old one, and while a conversion runs or is
+   paused, new files go to both. A conversion that ended with an error is forgotten by btrfs, and new
+   files could then go to the new disk alone, so ALP-OS always starts another one and pauses it.
+   So a power cut, a broken or an unplugged new disk never costs a file.
+3. **One full copy until it is done, and the screens say so.** The record keeps saying `single`; the
+   page names the disk that has the full copy. Only when nothing is kept once any more does the
+   record say `raid1`.
+4. **Which archives.** One disk, encrypted or not, open and with its disk connected. An older archive
+   that keeps every file twice on its one disk (`dup`) too: adding a disk is the person's own wish
+   for a second copy on a second disk, so there both kinds become `raid1`. ADR 0055 item 3 stands:
+   without that wish it is never converted. Not offered: two disks already, and an archive that is a
+   folder on a disk (ALP-OS Live).
+5. **Which disks.** What setup offers for an archive's disk (`alp-installer disks`), without USB
+   sticks, memory cards, the disk of ALP-OS and the archive's own. It must hold what is in the
+   archive now and 5% more. A smaller disk than the first is fine then: the archive has the room of
+   the smaller one, which is said before the start.
+6. **Erasing.** As in setup: a disk with files or an old archive goes through the warning, STOP and
+   LAST CHANCE pages. Nothing is erased there: it is erased when "Add hard disk" is pressed with the
+   password. alpd refuses a request that does not say that the pages were confirmed, whose disk was
+   plugged out and in, or whose partitions are not the ones shown, and looks at the disk again
+   right before it writes. Everything that can be checked is checked before (room, words, keys).
+7. **Keys.** The new disk is LUKS2 like the first: the pool key, the ALP-OS Password in its slot, and
+   the recovery words in the same slot as on the first disk. ALP-OS keeps no words, so an archive
+   with words asks for them; they are tried on the first disk before the new one is erased. Each slot
+   is tried on the new disk before it joins.
+8. **Order of writing.** Erase and lock the new disk; write the record (`adding`); `device add`;
+   convert. Cut before the record: nothing happened to the archive, start again. Cut between record
+   and `device add`: the next start opens the first disk, and the new one joins then.
+9. **Copying gives way.** A unit of its own (`alp-pool-copy@.service`, lowest priority) that alpd
+   starts and pauses: at once for imports, exports and jobs; after a minute of other use, until two
+   quiet minutes; never longer than half an hour in one piece, because until it is done there is one
+   copy. It goes on after a restart: btrfs keeps the place on the disks. The live panel (ADR 0061)
+   shows it.
+10. **The new disk goes away.**
+    - Pulled out while open: the archive works on, copying waits. Plugged in again: the archive is
+      closed and opened once (the gallery is away for a minute), copying goes on, and at the end the
+      damage check reads everything on both disks, because the disk missed writes.
+    - Missing at the start: opened read-only, like a mirror with a missing disk. Connect it, or go
+      back to one disk.
+    - It breaks: go back to one disk, then add another.
+11. **Going back to one disk** is possible until copying is done, with the password. The archive is
+    opened without the new disk and converted back to one copy of the data (metadata `dup`). The
+    other disk still holds parts of the files, encrypted if the archive is; the page says to format
+    it before it is given away. Later, taking a finished mirror apart is not offered.
+12. **Trouble** is named with what to do: no room to work in on the first disk (3 GB, at most a tenth
+    of the disk; half empty pieces are packed first), a file on the first disk that cannot be read,
+    the new disk refuses writes, anything else. It is tried again after an hour or when asked. Code
+    ALP-STO-128.
+
+## Consequences
+
+- An ALP-OS from before this decision opens such an archive as long as both disks are connected, and
+  ignores `adding`; it does not go on copying.
+- Restoring an archive (ADR 0041) on another computer while it is half copied needs both disks.
+- The gallery's database gets checksums once a second disk joins, as in a two-disk setup; the
+  gallery restarts for it.
+- A disk that shows up as a copy of the archive's own (a cloned disk) stops the start: ALP-OS says to
+  restart first.
+- Replacing a broken disk of a finished mirror is still open (T82).
+- Proven with `crates/alp-storage/tests/grow_loop.rs` on real btrfs and files of 3 GB as disks: join,
+  pause, restart, kill, unplug half way, back to one disk, join again, each file compared after every
+  step and from the second disk alone; and 14 power cuts at random moments. Not proven there:
+  dm-crypt (the machine's kernel has none), real disks and cables, and speed with terabytes.

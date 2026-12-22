@@ -8,8 +8,8 @@
 //! It can never reach a real disk: [`Guard`] looks at every command before it
 //! runs and stops the test when one names a device that is not a loop device
 //! backed by a file this test made ([`Lab::own`]). Everything is detached and
-//! deleted at the end, also after a failure. The encrypted kind needs a
-//! device mapper and is not tried here.
+//! deleted at the end, also after a failure. The encrypted test also needs
+//! dm-crypt, and a computer without an ALP-Archive of its own.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,12 @@ struct Lab {
     /// An outer btrfs, so that both files can be frozen at one moment.
     outer: PathBuf,
     mnt: String,
+    /// The mappings `alp-pool-…` are ours: none was there before.
+    crypt: bool,
+}
+
+fn mapping(i: usize) -> String {
+    format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX)
 }
 
 impl Lab {
@@ -52,6 +58,7 @@ impl Lab {
         let lab = Lab {
             outer: dir.join("outer"),
             mnt: dir.join("pool").to_string_lossy().into_owned(),
+            crypt: false,
             dir,
         };
         fs::create_dir(&lab.outer).unwrap();
@@ -112,6 +119,16 @@ impl Lab {
             Path::new(&file).starts_with(&self.dir),
             "{dev} is not one of this test's files: {file}"
         );
+    }
+
+    /// Stops the test unless the mapping `dev` lies on one of our files.
+    fn own_mapping(&self, dev: &str) {
+        let status = sh("cryptsetup", &["status", dev]);
+        let on = status
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("device:"))
+            .unwrap_or_default();
+        self.own(on.trim());
     }
 
     fn guard(&self) -> Guard<'_> {
@@ -183,6 +200,11 @@ impl Drop for Lab {
         for _ in 0..3 {
             run("umount", &[&self.mnt]);
         }
+        if self.crypt {
+            for i in 0..2 {
+                run("cryptsetup", &["close", &mapping(i)]);
+            }
+        }
         let ours = |all: bool| {
             let list = Command::new("losetup")
                 .args(["-nO", "NAME,BACK-FILE"])
@@ -220,11 +242,21 @@ impl Run for Guard<'_> {
     fn run(&mut self, program: &str, args: &[String], stdin: Option<&[u8]>) -> Out {
         let made_up = |a: &&String| !a.starts_with("/dev/loop-");
         for a in args.iter().filter(|a| a.contains("/dev/")).filter(made_up) {
-            self.lab.own(a);
+            match a.strip_prefix("/dev/mapper/") {
+                Some(_) => {
+                    assert!(self.lab.crypt && [mapping(0), mapping(1)].contains(a));
+                    // Not open yet, or closed: nothing there to touch.
+                    if Path::new(a).exists() {
+                        self.lab.own_mapping(a);
+                    }
+                }
+                None => self.lab.own(a),
+            }
         }
         let known = [
             "blkid",
             "btrfs",
+            "cryptsetup",
             "mkdir",
             "mkfs.btrfs",
             "mount",
@@ -496,4 +528,68 @@ fn a_power_cut_at_any_moment_loses_nothing() {
         );
     }
     eprintln!("{cuts} cuts, next steps seen: {seen:?}");
+}
+
+/// The encrypted kind: the new disk opens with the pool's key, the password
+/// and the words, joins, and holds everything alone.
+#[test]
+#[ignore = "needs root, btrfs, loop devices and dm-crypt; see the top of the file"]
+fn an_encrypted_pool_gets_its_second_disk() {
+    use alp_crypto::keys::PoolKey;
+    let mut lab = Lab::new("crypt");
+    assert!(
+        !Path::new(&mapping(0)).exists() && !Path::new(&mapping(1)).exists(),
+        "an ALP-Archive is open on this computer"
+    );
+    lab.crypt = true;
+    let lab = lab;
+    let (key, words) = (PoolKey::generate().unwrap(), "one two three four");
+    let a = lab.make_disk("a.img", 3 * GIB);
+    let b = lab.make_disk("b.img", 3 * GIB);
+    let r = &mut lab.guard();
+    pool::create(&plan(), std::slice::from_ref(&a), &key, &lab.mnt, r).unwrap();
+    pool::add_recovery(r, &a, &key, words, 2).unwrap();
+    for i in 0..12 {
+        lab.write(&format!("f{i}"), 60);
+    }
+    let sums = lab.sums();
+
+    let dev = grow::lock_member(&b, 1, &key, r).unwrap();
+    assert_eq!(dev, mapping(1));
+    pool::add_password(r, &b, &key, "a password", 3).unwrap();
+    pool::add_recovery(r, &b, &key, words, 2).unwrap();
+    assert!(pool::test_password(r, &b, "a password", 3).unwrap());
+    assert!(pool::test_recovery(r, &b, words, 2).unwrap());
+    assert!(!pool::test_recovery(r, &b, "other words", 2).unwrap());
+
+    // A power cut before btrfs knows the disk: opened, and joined then.
+    pool::close(2, &lab.mnt, r).unwrap();
+    let open = |new: Option<&str>| {
+        pool::open_joining(&a, new, Some(&key), &lab.mnt, &mut lab.guard()).unwrap()
+    };
+    assert_eq!(open(Some(&b)), Opened::Full);
+    assert_eq!(grow::next(facts(&lab, Way::Both)), Step::Join);
+    grow::add(&lab.mnt, &mapping(1), r).unwrap();
+    grow::hold(&lab.mnt, r).unwrap();
+
+    // Restarted half way, with the disk and without it.
+    pool::close(2, &lab.mnt, r).unwrap();
+    assert!(matches!(open(None), Opened::Degraded { .. }));
+    lab.check(&sums, "without the new disk");
+    pool::close(2, &lab.mnt, r).unwrap();
+    assert_eq!(open(Some(&b)), Opened::Full);
+    to_the_end(&lab, Way::Both);
+    lab.check(&sums, "on both disks");
+    pool::close(2, &lab.mnt, r).unwrap();
+
+    // The second disk alone.
+    let gone = [("/dev/loop-gone".to_string(), false), (b.clone(), true)];
+    pool::open(&gone, 1, &key, &lab.mnt, r).unwrap();
+    lab.check(&sums, "from the second disk alone");
+    pool::close(2, &lab.mnt, r).unwrap();
+    // Not encrypted by accident: no file system shows on the disk itself.
+    assert_eq!(
+        sh("blkid", &["-p", "-o", "value", "-s", "TYPE", &b]),
+        "crypto_LUKS"
+    );
 }
