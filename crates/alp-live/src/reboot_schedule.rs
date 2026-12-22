@@ -345,6 +345,7 @@ pub fn skip_reason(b: &Busy) -> Option<String> {
             "reset" => "Start over",
             "disk.format" | "disk.prepare" => "a disk format",
             "disk.check" => "a disk check",
+            "disk.rename" => "a new name for a disk",
             "archive.encrypt" => "encrypting the archive",
             _ => "work on the archive",
         };

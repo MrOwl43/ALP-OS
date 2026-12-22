@@ -747,7 +747,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.files-tool { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; background-color: @a_surf2; color: @a_txt; }
 .alp button.files-tool:hover { background-color: @a_hov; }
 .alp button.files-tool:checked { background-color: @a_acc; color: @a_acc_fg; }
-.alp .files-tools dropdown > button, .alp row .files-tools dropdown > button:not(.help-btn):not(.swatch):not(.flat) { min-height: 26px; padding: 5px 10px; font-weight: 400; font-size: 12pt; border-radius: 8px;
+.alp .files-tools dropdown > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn), .alp row .files-tools dropdown > button:not(.help-btn):not(.swatch):not(.flat) { min-height: 26px; padding: 5px 10px; font-weight: 400; font-size: 12pt; border-radius: 8px;
   background-color: @a_inp; border: 1px solid @a_line; }
 .alp .files-tools dropdown > button label { font-weight: 400; }
 .alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
@@ -763,6 +763,42 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .files-grid > child { background-color: @a_surf; border-radius: 12px; padding: 12px 6px; margin: 0 10px 10px 0; }
 .files-grid > child:hover { background-color: @a_surf2; }
 .files-grid > child label { font-size: 10.2pt; }
+/* The Disk manager (demo: .mgr) */
+.disk-list { background: none; }
+.alp .disk-list > row { background-color: @a_surf; border: 2px solid transparent; border-radius: 12px; padding: 10px 12px; margin-bottom: 6px; min-height: 36px; }
+.alp .disk-list > row:hover { background-color: @a_surf2; }
+.alp .disk-list > row:selected { background-color: @a_sel; border-color: #3584e4; color: @a_txt; }
+.disk-name { font-size: 12pt; font-weight: 700; }
+.disk-small { font-size: 10.2pt; color: @a_sub; }
+.disk-sub { font-size: 12pt; color: @a_sub; }
+.disk-pane-card { background-color: @a_surf; border-radius: 14px; }
+.disk-pane { padding: 16px; }
+.disk-used { background-color: @a_cb; border-radius: 12px; padding: 6px 12px; }
+.disk-used label { color: @a_cbt; font-size: 10.2pt; font-weight: 600; }
+.disk-bar { border-radius: 8px; font-size: 9pt; font-weight: 700; }
+.disk-bar label { font-size: 9pt; font-weight: 700; color: #000000; }
+.disk-bar .on-57e389 { background-color: #57e389; }
+.disk-bar .on-62a0ea { background-color: #62a0ea; }
+.disk-bar .on-c061cb { background-color: #c061cb; }
+.disk-bar .on-8ff0b3 { background-color: #8ff0b3; }
+.disk-bar .on-f5c211 { background-color: #f5c211; }
+.disk-bar .on-555555 { background-color: #555555; color: #ffffff; }
+.disk-table { padding: 6px 14px 12px 14px; }
+.disk-key, .disk-value { font-size: 10.8pt; }
+.disk-key { color: @a_sub; }
+/* Notifications and logs (demo: .notice25) */
+.title-notes { font-size: 18.6pt; font-weight: 700; letter-spacing: -0.6px; }
+.alp entry.notes-search { background-color: @a_surf; border-radius: 11px; min-height: 39px; padding: 0 14px; }
+.alp button.small-btn:not(.flat):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; }
+.count { font-size: 9pt; font-weight: 600; border-radius: 7px; min-width: 13px; padding: 1px 4px; background-color: rgba(128,128,128,0.15); }
+button:checked .count { background-color: rgba(255,255,255,0.21); }
+.notes-day { padding: 10px 4px; }
+.notes-day label { font-size: 11.2pt; font-weight: 700; color: @a_sub; }
+.notes-day label.count { font-size: 9.7pt; font-weight: 600; }
+.notes-list { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 0 16px; }
+.alp .notes-list > row { background: none; padding: 11px 0; min-height: 38px; }
+.alp .notes-list > row:not(:first-child) { border-top: 1px solid @a_line; }
+.note-small { font-size: 10.55pt; color: @a_sub; }
 /* A quiet line about the page (demo: .fnote) */
 .files-note { background-color: @a_hb; border-radius: 10px; padding: 8px 12px; }
 .alp .files-note label { font-size: 10.2pt; color: @a_sub; }

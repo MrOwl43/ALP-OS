@@ -88,6 +88,79 @@ pub fn kind_key(d: &crate::set::DiskItem) -> &'static str {
     }
 }
 
+/// One block of the bar in the Disk manager (demo 0.28 `PT`): its words, its
+/// share of the disk and its colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub words: String,
+    pub weight: u64,
+    pub color: &'static str,
+}
+
+const FREE: &str = "#555555";
+
+/// What is on the disk, in the demo's words and colours. Room is shown only
+/// where it is known; a disk with one part and no figure is that part.
+pub fn blocks(t: &Texts, d: &crate::set::DiskItem) -> Vec<Block> {
+    let block = |key: &str, weight: u64, color: &'static str| Block {
+        words: t.t(key),
+        weight,
+        color,
+    };
+    let used = |all: u64| d.facts.free.map(|f| (all.saturating_sub(f), f.min(all)));
+    let size = d.size_bytes.max(1);
+    let one = match d.role.as_str() {
+        "backup" => Some(("dm.archive", "#57e389")),
+        "system" => Some(("dm.system", "#62a0ea")),
+        _ => None,
+    };
+    if let Some((key, color)) = one {
+        return match used(size) {
+            Some((u, f)) => vec![block(key, u, color), block("dm.free", f, FREE)],
+            None => vec![block(key, size, color)],
+        };
+    }
+    if d.parts.is_empty() {
+        return vec![block("dm.empty", size, FREE)];
+    }
+    let kind = |p: &crate::set::Part| match p.fs.to_ascii_lowercase().as_str() {
+        "apfs" | "hfsplus" | "hfs" => ("dm.mac", "#c061cb"),
+        "vfat" if p.size_bytes < 2 << 30 && d.parts.len() > 1 => ("dm.start", "#8ff0b3"),
+        "" => ("dm.other", "#62a0ea"),
+        _ => ("dm.files", "#f5c211"),
+    };
+    let mut v: Vec<Block> = d
+        .parts
+        .iter()
+        .map(|p| {
+            let (key, color) = kind(p);
+            block(key, p.size_bytes, color)
+        })
+        .collect();
+    let parts: u64 = v.iter().map(|b| b.weight).sum();
+    if let ([only], Some((u, f))) = (&mut v[..], used(parts)) {
+        only.weight = u;
+        v.push(block("dm.free", f, FREE));
+    } else if size.saturating_sub(parts) > size / 100 {
+        v.push(block("dm.empty", size - parts, FREE));
+    }
+    v
+}
+
+/// What is on the disk in a word, for the table.
+pub fn contents(t: &Texts, d: &crate::set::DiskItem) -> String {
+    let mut v: Vec<String> = Vec::new();
+    for b in blocks(t, d) {
+        if b.color != FREE && !v.contains(&b.words) {
+            v.push(b.words);
+        }
+    }
+    if v.is_empty() {
+        return t.t("dm.empty");
+    }
+    v.join(", ")
+}
+
 /// One row of the table: its name and its value.
 pub type Row = (String, String);
 
@@ -147,6 +220,60 @@ mod tests {
             d[k] = v.clone();
         }
         crate::set::disks(&json!({ "disks": [d] })).remove(0)
+    }
+
+    #[test]
+    fn the_bar_shows_only_what_is_known() {
+        let t = texts();
+        let words = |d: &crate::set::DiskItem| -> Vec<String> {
+            blocks(&t, d).into_iter().map(|b| b.words).collect()
+        };
+        let d = disk(json!({"size_bytes": 1000, "free_bytes": 620}));
+        let b = blocks(&t, &d);
+        assert_eq!((b[0].words.as_str(), b[0].weight), ("ALP-Archive", 380));
+        assert_eq!((b[1].words.as_str(), b[1].weight), ("Free", 620));
+        assert_eq!(contents(&t, &d), "ALP-Archive");
+        // Not open: no figure, no "Free".
+        assert_eq!(words(&disk(json!({"size_bytes": 1000}))), ["ALP-Archive"]);
+        let other = |parts: Value, free: Value| {
+            disk(json!({"role": "other", "size_bytes": 1000, "parts": parts, "free_bytes": free}))
+        };
+        assert_eq!(words(&other(json!([]), json!(null))), ["Empty"]);
+        assert_eq!(contents(&t, &other(json!([]), json!(null))), "Empty");
+        let one = json!([{"fs": "exfat", "size_bytes": 1000}]);
+        assert_eq!(words(&other(one.clone(), json!(null))), ["Files"]);
+        assert_eq!(words(&other(one, json!(200))), ["Files", "Free"]);
+        let two = json!([{"fs": "vfat", "size_bytes": 100}, {"fs": "ntfs", "size_bytes": 600}]);
+        assert_eq!(
+            words(&other(two.clone(), json!(5))),
+            ["Start files", "Files", "Empty"]
+        );
+        assert_eq!(contents(&t, &other(two, json!(5))), "Start files, Files");
+    }
+
+    #[test]
+    fn rename_changes_the_largest_part_of_a_free_external_disk() {
+        let parts = json!([{"fs": "vfat", "size_bytes": 1, "partuuid": "a"},
+            {"fs": "exfat", "size_bytes": 9, "partuuid": "b"},
+            {"fs": "apfs", "size_bytes": 99, "partuuid": "c"}]);
+        let d = disk(json!({"role": "other", "parts": parts}));
+        assert_eq!(d.rename_part().unwrap().partuuid, "b");
+        for no in [
+            json!({"lock": "open"}),
+            json!({"kind": "internal", "lock": null}),
+        ] {
+            let mut j = json!({"role": "other", "parts": parts});
+            for (k, v) in no.as_object().unwrap() {
+                j[k] = v.clone();
+            }
+            assert_eq!(disk(j).rename_part(), None);
+        }
+        use crate::set::new_name_ok;
+        assert!(new_name_ok("Holiday 26", "exfat"));
+        assert!(!new_name_ok("twelve chars", "exfat") && new_name_ok("twelve chars", "ntfs"));
+        for bad in ["", " ", "-a", "a/b", "ä"] {
+            assert!(!new_name_ok(bad, "ext4"), "{bad}");
+        }
     }
 
     #[test]

@@ -637,6 +637,16 @@ impl DiskItem {
             && !matches!(self.lock.as_deref(), Some("stick" | "backup" | "open"))
     }
 
+    /// The partition whose name "Rename" changes: the largest one with a file
+    /// system ALP-OS can name, on an external disk that nothing uses.
+    pub fn rename_part(&self) -> Option<&Part> {
+        (self.kind == "external" && self.lock.is_none())
+            .then_some(&self.parts)?
+            .iter()
+            .filter(|p| !p.partuuid.is_empty() && name_longest(&p.fs).is_some())
+            .max_by_key(|p| p.size_bytes)
+    }
+
     /// The label to start with: the first partition's, if it is valid.
     pub fn start_label(&self) -> String {
         self.parts
@@ -651,6 +661,27 @@ impl DiskItem {
 pub fn label_ok(l: &str) -> bool {
     (1..=11).contains(&l.chars().count())
         && l.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+}
+
+/// The longest name a file system takes (`alp_live::disks::new_name`).
+pub fn name_longest(fs: &str) -> Option<i32> {
+    match fs {
+        "exfat" | "vfat" => Some(11),
+        "ext4" | "ext3" | "ext2" => Some(16),
+        "ntfs" => Some(32),
+        _ => None,
+    }
+}
+
+/// Letters, digits, space, `_` and `-`, not first: what a disk's new name
+/// may have.
+pub fn new_name_ok(name: &str, fs: &str) -> bool {
+    let t = name.trim();
+    !t.is_empty()
+        && !t.starts_with('-')
+        && name_longest(fs).is_some_and(|n| t.len() <= n as usize)
+        && t.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
 }
 

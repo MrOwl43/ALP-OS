@@ -551,12 +551,19 @@ pub fn check_verdict(fs: &str, code: Option<i32>) -> Option<bool> {
 /// only this partition, read-only, no capabilities, limits; its output
 /// comes back on a pipe and is never logged.
 pub fn sandbox_args(dev: &str, argv: &[String]) -> Vec<String> {
+    sandbox("alp-disk-check", dev, "r", 1800, argv)
+}
+
+/// The same box for one program on one partition: `access` is `r`, or `rw`
+/// for a new name; `seconds` is how long it may run.
+fn sandbox(unit: &str, dev: &str, access: &str, seconds: u32, argv: &[String]) -> Vec<String> {
+    let unit = format!("--unit={unit}");
     let mut a: Vec<String> = [
         "--wait",
         "--pipe",
         "--quiet",
         "--collect",
-        "--unit=alp-disk-check",
+        unit.as_str(),
         "-p",
         "PrivateNetwork=yes",
         "-p",
@@ -566,7 +573,8 @@ pub fn sandbox_args(dev: &str, argv: &[String]) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.push(format!("DeviceAllow={dev} r"));
+    a.push(format!("DeviceAllow={dev} {access}"));
+    let most = format!("RuntimeMaxSec={seconds}");
     for p in [
         "CapabilityBoundingSet=",
         "NoNewPrivileges=yes",
@@ -586,7 +594,7 @@ pub fn sandbox_args(dev: &str, argv: &[String]) -> Vec<String> {
         "PrivateIPC=yes",
         "MemoryMax=512M",
         "TasksMax=16",
-        "RuntimeMaxSec=1800",
+        most.as_str(),
     ] {
         a.push("-p".into());
         a.push(p.into());
@@ -673,6 +681,107 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
     }
     say(&Update::step("done", "The check is finished.", 100));
     Ok(lines.join(" "))
+}
+
+/// The longest name a file system takes here. None: ALP-OS does not rename
+/// this kind.
+fn longest_name(fs: &str) -> Option<usize> {
+    match fs {
+        "exfat" | "vfat" => Some(11),
+        "ext4" | "ext3" | "ext2" => Some(16),
+        "ntfs" => Some(32),
+        _ => None,
+    }
+}
+
+/// A new name for a disk with the file system `fs`: letters, digits, space,
+/// `-` and `_` (as for a format, [`crate::format::label_for`]), never empty.
+pub fn new_name(given: &str, fs: &str) -> Option<String> {
+    let t = given.trim();
+    let ok = !t.is_empty()
+        && t.len() <= longest_name(fs)?
+        && !t.starts_with('-')
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'));
+    ok.then(|| t.to_string())
+}
+
+/// The program that writes a file system's name, as argv.
+pub fn rename_command(fs: &str, dev: &str, name: &str) -> Option<Vec<String>> {
+    let cmd = match fs {
+        "exfat" => "exfatlabel",
+        "vfat" => "fatlabel",
+        "ext4" | "ext3" | "ext2" => "e2label",
+        "ntfs" => "ntfslabel",
+        _ => return None,
+    };
+    Some([cmd, dev, name].map(str::to_string).to_vec())
+}
+
+/// Why a disk was not renamed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameRefusal {
+    Disk(archive::PrepareRefusal),
+    /// The stick or a disk inside the computer.
+    Locked,
+    /// This file system has no name ALP-OS can write.
+    Kind,
+    /// Too long for the file system, or with other characters.
+    Name,
+    Failed,
+}
+
+/// `disks/rename` (demo 0.28, the Disk manager): the name of one partition
+/// of an external disk that nothing has open. The disk must hold exactly
+/// the partitions `shown`, and never the archive ([`crate::format::check`],
+/// the rule for a format). Only the name is written, in the sandbox of the
+/// disk check with this partition alone writable.
+pub fn rename(
+    disk_id: &str,
+    shown: &[String],
+    partuuid: &str,
+    name: &str,
+) -> Result<(), RenameRefusal> {
+    let disk = crate::format::check(disk_id, shown).map_err(RenameRefusal::Disk)?;
+    if !is_external(&disk) {
+        return Err(RenameRefusal::Locked);
+    }
+    let gone = || RenameRefusal::Disk(archive::PrepareRefusal::Changed);
+    let all = archive::partitions();
+    let mut mine = all
+        .iter()
+        .filter(|p| p.disk == disk && !partuuid.is_empty() && p.partuuid == partuuid);
+    let (Some(p), None) = (mine.next(), mine.next()) else {
+        return Err(gone());
+    };
+    if p.read_only {
+        return Err(RenameRefusal::Locked);
+    }
+    if longest_name(&p.fs_type).is_none() {
+        return Err(RenameRefusal::Kind);
+    }
+    let name = new_name(name, &p.fs_type).ok_or(RenameRefusal::Name)?;
+    let dev = format!("/dev/{}", p.name);
+    let argv = rename_command(&p.fs_type, &dev, &name).ok_or(RenameRefusal::Kind)?;
+    if archive::disk_key(&disk) != disk_id {
+        return Err(gone());
+    }
+    let args = sandbox("alp-disk-rename", &dev, "rw", 60, &argv);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = crate::job::run_code(
+        "systemd-run",
+        &args,
+        &AtomicBool::new(false),
+        Some(Duration::from_secs(70)),
+    );
+    // The new name is read again before the list is asked for.
+    let _ = std::process::Command::new("udevadm")
+        .args(["settle", "--timeout=5"])
+        .output();
+    match done {
+        Ok((Some(0), _)) => Ok(()),
+        _ => Err(RenameRefusal::Failed),
+    }
 }
 
 fn stop_check() {
@@ -1054,6 +1163,67 @@ mod tests {
         assert_eq!(
             lock_reason(Class::Stick, Locked, false, false),
             Some("stick")
+        );
+    }
+
+    #[test]
+    fn a_new_name_fits_its_file_system_and_is_plain() {
+        assert_eq!(
+            new_name(" Holiday 26 ", "exfat").as_deref(),
+            Some("Holiday 26")
+        );
+        assert_eq!(new_name("twelve chars", "exfat"), None);
+        assert_eq!(
+            new_name("twelve chars", "ext4").as_deref(),
+            Some("twelve chars")
+        );
+        assert_eq!(new_name(&"a".repeat(32), "ntfs").map(|n| n.len()), Some(32));
+        assert_eq!(new_name(&"a".repeat(33), "ntfs"), None);
+        for bad in ["", "  ", "-L", "a;b", "a/b", "a\nb", "Müll", "$(x)"] {
+            assert_eq!(new_name(bad, "exfat"), None, "{bad}");
+        }
+        // A kind ALP-OS does not rename: also not by its name rule.
+        for fs in ["", "apfs", "crypto_LUKS", "btrfs", "swap"] {
+            assert_eq!(new_name("Name", fs), None, "{fs}");
+            assert_eq!(rename_command(fs, "/dev/sdb1", "Name"), None, "{fs}");
+        }
+    }
+
+    #[test]
+    fn a_rename_writes_one_partition_in_the_sandbox() {
+        for (fs, cmd) in [
+            ("exfat", "exfatlabel"),
+            ("vfat", "fatlabel"),
+            ("ext4", "e2label"),
+            ("ntfs", "ntfslabel"),
+        ] {
+            let argv = rename_command(fs, "/dev/sdb1", "My disk").unwrap();
+            assert_eq!(argv, [cmd, "/dev/sdb1", "My disk"]);
+            let a = sandbox("alp-disk-rename", "/dev/sdb1", "rw", 60, &argv);
+            assert!(a.contains(&"DeviceAllow=/dev/sdb1 rw".to_string()));
+            assert_eq!(
+                a.iter().filter(|x| x.starts_with("DeviceAllow=")).count(),
+                1
+            );
+            for p in [
+                "DevicePolicy=closed",
+                "PrivateNetwork=yes",
+                "CapabilityBoundingSet=",
+                "NoNewPrivileges=yes",
+                "RuntimeMaxSec=60",
+            ] {
+                assert!(a.contains(&p.to_string()), "{p}");
+            }
+            // The name is one word of the command, after "--".
+            assert_eq!(a[a.len() - 4..], ["--", cmd, "/dev/sdb1", "My disk"]);
+        }
+    }
+
+    #[test]
+    fn a_disk_that_is_not_there_is_not_renamed() {
+        assert_eq!(
+            rename("nosuch-1", &[], "p1", "Name"),
+            Err(RenameRefusal::Disk(archive::PrepareRefusal::NotFound))
         );
     }
 

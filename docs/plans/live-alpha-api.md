@@ -852,6 +852,19 @@ Body `{"disk_id": "sdb-12"}`.
   - `500 disk.eject_failed`.
 - **Event:** `disk.eject done`.
 
+### `POST /api/v1/live/disks/rename` → 200 `{}` (feature `disk_rename`)
+
+Body `{"disk_id": "sdb-12", "partuuids": ["…"], "partuuid": "…", "name": "Holiday", "password": "…"}`: `partuuids` is every
+partition the person saw, `partuuid` the one to rename.
+- **What it does:** writes the name (label) of one partition of an external disk, in the sandbox of `disks/check` with only that
+  partition writable: `exfatlabel`, `fatlabel`, `e2label` or `ntfslabel`. No file on the disk is touched.
+- **The name:** letters A to Z, digits, space, `-` and `_`; at most 11 on exFAT and FAT32, 16 on ext4, 32 on NTFS. It is in no
+  log and no event.
+- **Never:** the archive's disk, the stick, a disk inside the computer, an open or changed disk (the checks of `disks/format`).
+- **Errors:** `403 password.wrong`, `403 disk.locked`, `404 disk.not_found`, `409 archive.busy`, `disk.changed`, `disk.refused`,
+  `422 disk.rename_name`, `422 disk.rename_kind`, `500 disk.rename_failed`.
+- **Event:** `disk.rename done` or `failed`.
+
 ### `POST /api/v1/live/disks/check` → 202 `{ "job": Job }` (feature `disk_check`, T58)
 
 Body `{"disk_id": "sdb-12"}`.

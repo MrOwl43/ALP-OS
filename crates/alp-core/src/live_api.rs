@@ -685,7 +685,8 @@ fn status_for(key: &str) -> u16 {
         "display.not_found" => 404,
         "display.unavailable" => 503,
         "display.failed" => 500,
-        "disk.eject_failed" => 500,
+        "disk.eject_failed" | "disk.rename_failed" => 500,
+        "disk.rename_kind" | "disk.rename_name" => 422,
         "console.locked" => 401,
         "recovery.failed" => 500,
         "password.wait" | "chain.wait" => 429,
@@ -3629,6 +3630,7 @@ impl Live {
             "network/speed" if post => self.speed_test(req),
             "sound" if post => self.sound_set(req),
             "sound/test" if post => self.sound_test(req),
+            "disks/rename" if post => self.need_open().and_then(|()| self.disks_rename(req)),
             "disks/check" if post => self.disks_check(req),
             "disks/prepare" if post => self.need_open().and_then(|()| self.disks_prepare(req)),
             "disks/format/estimate" if post => {
@@ -3940,6 +3942,7 @@ impl Live {
             | "sound"
             | "sound/test"
             | "disks/check"
+            | "disks/rename"
             | "disks/prepare"
             | "disks/format/estimate"
             | "disks/format"
@@ -5480,6 +5483,76 @@ impl Live {
             result: "done",
             code: None,
         });
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// `POST disks/rename` (demo 0.28): the name of one partition of an
+    /// external disk that is not open. Asks for the ALP-OS Password, and
+    /// holds the job slot while it writes. The name is never logged.
+    fn disks_rename(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let (disk_id, shown) = disk_and_parts(&b)?;
+        let part = text_field(&b, "partuuid")?;
+        let name = text_field(&b, "name")?;
+        self.external_disk(&disk_id)?;
+        let pw = zeroize::Zeroizing::new(
+            field(&b, "password")?
+                .as_str()
+                .ok_or_else(|| Fail::new("request.json", "\"password\" must be text."))?
+                .to_string(),
+        );
+        self.check_password(&pw)?;
+        let bad_name = || {
+            Fail::new(
+                "disk.rename_name",
+                "This name cannot be used on this disk. Use a shorter one, with letters A to Z, digits, spaces, - or _.",
+            )
+        };
+        // The longest any of them takes; the disk's own rule comes later.
+        disks::new_name(&name, "ntfs").ok_or_else(bad_name)?;
+        {
+            let mut j = lock(&self.archive_job);
+            if Job::running(&j) {
+                return Err(busy());
+            }
+            *j = Some(Job::start(
+                "disk.rename",
+                "writing",
+                "Writing the new name…",
+                None,
+            ));
+        }
+        let (model, size_bytes) = disk_facts(&disk_id);
+        let res = if self.require_index {
+            disks::rename(&disk_id, &shown, &part, &name)
+        } else {
+            Ok(())
+        };
+        // Only the slot was needed; the answer says how it went.
+        *lock(&self.archive_job) = None;
+        events::record(events::Event {
+            at: events::now(),
+            kind: "disk.rename",
+            disk: model,
+            size_bytes,
+            mode: None,
+            fs: None,
+            result: if res.is_ok() { "done" } else { "failed" },
+            code: None,
+        });
+        res.map_err(|why| match why {
+            disks::RenameRefusal::Disk(r) => format_refusal(r),
+            disks::RenameRefusal::Locked => disk_locked(),
+            disks::RenameRefusal::Kind => Fail::new(
+                "disk.rename_kind",
+                "This kind of disk cannot be renamed here.",
+            ),
+            disks::RenameRefusal::Name => bad_name(),
+            disks::RenameRefusal::Failed => Fail::new(
+                "disk.rename_failed",
+                "The disk could not be renamed. Your files on it were not touched. Unplug it, plug it in again and try once more.",
+            ),
+        })?;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -7119,6 +7192,7 @@ const FEATURES: &[&str] = &[
     "log_save",
     "disk_check",
     "disk_eject",
+    "disk_rename",
     "status_levels",
     "prefs",
     "idle_lock_pref",
@@ -10068,6 +10142,42 @@ mod tests {
             200
         );
         assert_eq!(status_for("disk.open"), 409);
+    }
+
+    #[test]
+    fn a_disk_is_renamed_only_with_the_password() {
+        let l = live("rename");
+        let ask = |pw: &str, name: &str| {
+            json!({"disk_id": "sdy-3", "partuuids": ["p1"], "partuuid": "p1",
+                   "name": name, "password": pw})
+            .to_string()
+        };
+        assert_eq!(
+            key(&call(&l, "POST", "disks/rename", "{}")),
+            (400, Some("request.json"))
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "disks/rename", &ask("wrong", "Holiday"))),
+            (403, Some("password.wrong"))
+        );
+        let pw = "right password";
+        for bad in ["", "-L", "a;b", &"x".repeat(33)] {
+            assert_eq!(
+                key(&call(&l, "POST", "disks/rename", &ask(pw, bad))),
+                (422, Some("disk.rename_name")),
+                "{bad}"
+            );
+        }
+        assert_eq!(call(&l, "POST", "disks/rename", &ask(pw, "Holiday")).0, 200);
+        assert_eq!(call(&l, "GET", "disks/rename", "").0, 405);
+        assert!(!free_route("disks/rename"));
+        // The slot is free again, and the name is in no event.
+        assert!(!Job::running(&lock(&l.archive_job)));
+        *lock(&l.archive_job) = Some(Job::start("disk.check", "checking", "x", None));
+        assert_eq!(
+            key(&call(&l, "POST", "disks/rename", &ask(pw, "Holiday"))),
+            (409, Some("archive.busy"))
+        );
     }
 
     #[test]

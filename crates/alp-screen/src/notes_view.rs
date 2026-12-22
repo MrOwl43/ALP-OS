@@ -43,14 +43,14 @@ impl Category {
         }
     }
 
-    /// Symbolic icon name for the button.
+    /// The drawing on the button.
     pub fn icon(self) -> &'static str {
         match self {
-            Category::All => "view-list-symbolic",
-            Category::Network => "network-wireless-symbolic",
-            Category::System => "computer-symbolic",
-            Category::Alerts => "dialog-warning-symbolic",
-            Category::Access => "system-lock-screen-symbolic",
+            Category::All => "alp:list",
+            Category::Network => "alp:wifi",
+            Category::System => "alp:chip",
+            Category::Alerts => "alp:warn",
+            Category::Access => "alp:lockC",
         }
     }
 }
@@ -116,16 +116,20 @@ impl Default for Query {
 pub enum Day {
     Today,
     Yesterday,
+    /// Days ago, 2 to 6: the number.
+    Ago(String),
     /// `YYYY-MM-DD`.
     Date(String),
 }
 
 impl Day {
-    /// The text: a key for Today and Yesterday, the date as it is.
+    /// The text: a key for Today and Yesterday, a key with its number
+    /// (`{n}`) for the last week, the date as it is.
     pub fn key_or_date(&self) -> (&'static str, Option<&str>) {
         match self {
             Day::Today => ("notes3.today", None),
             Day::Yesterday => ("notes3.yesterday", None),
+            Day::Ago(n) => ("notes3.days", Some(n.as_str())),
             Day::Date(d) => ("", Some(d.as_str())),
         }
     }
@@ -178,6 +182,8 @@ fn day_of(t: u64, now: u64, offset: i64) -> Day {
         Day::Today
     } else if d == today - 1 {
         Day::Yesterday
+    } else if d > today - 7 {
+        Day::Ago((today - d).to_string())
     } else {
         Day::Date(date_of(d))
     }
