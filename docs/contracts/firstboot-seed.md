@@ -132,3 +132,11 @@ key in the index); written only as `encrypted = false` for a pool made
 without encryption (protection `none` or `console`): Btrfs directly on the
 `alp-data` partitions, same label, profiles and subvolumes, no key and no
 recovery code. Any other value makes the record unreadable.
+Optional table `[adding]` (added 2026-12-22, ADR 0058; `format_version`
+stays 1) while a second disk joins or leaves: `part` (its partition UUID),
+`name`, `step` = `copy` (it is the last of `members`; `data_profile` still
+says how the first disk alone keeps everything), `check` (`data_profile` is
+`raid1`, everything is read once more) or `leave` (`members` is the first
+disk alone), and `missed` (bool: the new disk was away or refused a write;
+absent reads as true). Absent table: nothing is under way. An older ALP-OS
+ignores it.

@@ -169,6 +169,10 @@ Windows in `.github/workflows/windows-vm.yml`
 In 0.3 (branch claude/0.3-m-sync): the walk's points are for the 0.3 screens, and the findings'
 state is in that file. Open: what held the pool at Start over is fixed in three places, not proven in a VM (`docs/streams/start-over-pool-hold.md`).
 
+Add a hard disk in Settings (2026-12-22, ADR 0058, branch claude/0.3-add-backup-disk): an archive on one disk gets a second
+one that keeps a full copy, in the background, over restarts and power cuts. Proven on real btrfs with files as disks; the
+encrypted way and real disks are in `docs/qa/0.3-add-disk-tests.md`.
+
 One disk keeps one copy (2026-12-22, ADR 0055, branch claude/0.3-one-copy): a new archive on one disk has the whole disk as room,
 setup recommends a second disk, Backup Disk and the damage alert say what one disk means. Not run in a VM yet (`t-inst-04` expects it).
 
