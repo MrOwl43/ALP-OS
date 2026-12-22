@@ -6,6 +6,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use alp_screen::diskfacts;
 use alp_screen::model::home::size;
 use alp_screen::set::{self, DiskItem};
 use gtk4::prelude::*;
@@ -75,18 +76,23 @@ impl AllDisks {
         for d in disks {
             let row = crate::icon_row(
                 &gtk4::glib::markup_escape_text(&d.title()),
-                if d.kind == "internal" {
+                if diskfacts::kind_key(d) == "disks.kind.internal" {
                     "drive-harddisk-symbolic"
                 } else {
                     "drive-removable-media-symbolic"
                 },
                 Tone::Blue,
             );
-            let kind = match d.kind.as_str() {
-                k @ ("stick" | "internal") => format!("disks.kind.{k}"),
-                _ => "disks.kind.external".to_string(),
-            };
-            row.set_subtitle(&format!("{} · {}", self.ctx.t(&kind), size(d.size_bytes)));
+            let mut line = format!(
+                "{} · {}",
+                self.ctx.t(diskfacts::kind_key(d)),
+                size(d.size_bytes)
+            );
+            // Only of a disk that is open: ALP-OS opens none just to look.
+            if let Some(room) = d.facts.room(&self.ctx.texts) {
+                line = format!("{line} · {room}");
+            }
+            row.set_subtitle(&line);
             let (key, tone) = holds(d);
             row.add_suffix(
                 &gtk4::Label::builder()

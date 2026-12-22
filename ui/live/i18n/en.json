@@ -2250,5 +2250,17 @@
  "check3.lost": "Last checked on {day}. Some files are damaged and have no good copy. Keep a second copy of your archive on another disk.",
  "disk3.reading": "Reading now · {speed}",
  "disk3.writing": "Writing now · {speed}",
- "check3.held": "You stopped the check at {pct}%. Check now goes on from there."
+ "check3.held": "You stopped the check at {pct}%. Check now goes on from there.",
+ "dh.title": "Disk health",
+ "dh.hours": "Power-on time",
+ "dh.hours.v": "{n} hours",
+ "dh.hour.v": "1 hour",
+ "dh.damaged": "Damaged areas",
+ "dh.link": "Connection",
+ "dh.slow": "This is a slow socket for a disk. A blue USB socket may be faster.",
+ "dh.free": "{size} free",
+ "dh.sleeps": "Asleep",
+ "dh.asleep": "The disk is asleep. These values are from when it was last awake.",
+ "dh.asleep.none": "The disk is asleep. Its health shows once it is awake.",
+ "dh.none": "This disk does not report its health. Many USB cases do not pass it on."
 }
