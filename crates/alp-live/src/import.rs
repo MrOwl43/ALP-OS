@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bitcoin_hashes::{Hash, HashEngine, sha256};
 
 use crate::layout::{self, Day, FileFacts, Kind, MonthState, Source};
+use crate::pick::{Picked, last_group, short};
 
 const BLOCK: usize = 1 << 20;
 /// Files read for metadata, and placed, in one go.
@@ -183,15 +184,8 @@ impl Item {
     }
 }
 
-fn short(text: &str) -> u64 {
-    let mut e = sha256::HashEngine::default();
-    e.input(text.as_bytes());
-    let hex = sha256::Hash::from_engine(e).to_string();
-    u64::from_str_radix(&hex[..16], 16).unwrap_or(0)
-}
-
 /// Lines of a list; one cut off by a power cut is no line.
-fn lines(at: &Path) -> impl Iterator<Item = String> {
+fn lines(at: &Path) -> impl Iterator<Item = String> + use<> {
     fs::File::open(at)
         .ok()
         .map(BufReader::new)
@@ -455,31 +449,204 @@ impl Folders {
             .or_else(|| self.list.iter().position(|f| f.others))
     }
 
+    /// Does `w` find this photo or video?
+    fn finds(&self, w: &Wish, i: &Item) -> bool {
+        let name = || i.path.to_string_lossy().to_lowercase();
+        w.format.as_ref().is_none_or(|x| {
+            i.path
+                .extension()
+                .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(x))
+        }) && w.folder.is_none_or(|n| self.of(&i.path) == Some(n))
+            && (w.words.is_empty() || {
+                let name = name();
+                w.words.iter().all(|x| name.contains(x.as_str()))
+            })
+    }
+
+    /// One page of the photos and videos on the list, in the disk's order.
+    /// Files beside photos are not shown: they go with their photo.
+    pub fn page(&self, p: &Places, w: &Wish, groups: &[Wish], offset: u64) -> Page {
+        let notes = Notes {
+            dir: p.notes.clone(),
+        };
+        let mut page = Page::default();
+        let mut formats = std::collections::BTreeSet::new();
+        for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+            if !matches!(
+                Kind::of(&i.path.to_string_lossy()),
+                Kind::Photo | Kind::Video
+            ) {
+                continue;
+            }
+            if let Some(e) = i.path.extension()
+                && formats.len() < 200
+            {
+                formats.insert(e.to_string_lossy().to_lowercase());
+            }
+            if !self.finds(w, &i) {
+                continue;
+            }
+            if page.all >= offset && page.rows.len() < PAGE {
+                page.rows.push(Row {
+                    id: i.key(),
+                    group: last_group(groups, |g| self.finds(g, &i)),
+                    path: i.path,
+                    size: i.size,
+                    date: i.date,
+                });
+            }
+            page.all += 1;
+            page.bytes += i.size;
+        }
+        page.formats = formats.into_iter().collect();
+        page
+    }
+
+    /// The list without what was not chosen, folder by folder: a file
+    /// beside a photo goes when its photo goes. `say` gets every line kept.
+    fn chosen(
+        &self,
+        p: &Places,
+        picked: &Picked<Wish>,
+        say: &mut dyn FnMut(&Item) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let notes = Notes {
+            dir: p.notes.clone(),
+        };
+        let pair = |i: &Item| {
+            let name = i.path.file_name().unwrap_or_default().to_string_lossy();
+            stem(&name).to_lowercase()
+        };
+        // The files beside, until the folder's end, and the names chosen.
+        let mut dir: Option<PathBuf> = None;
+        let mut beside: Vec<Item> = Vec::new();
+        let mut names: HashSet<String> = HashSet::new();
+        let mut all = lines(&notes.list()).filter_map(|l| Item::parse(&l));
+        loop {
+            let next = all.next();
+            let at = next
+                .as_ref()
+                .and_then(|i| i.path.parent())
+                .map(Path::to_path_buf);
+            if next.is_none() || at != dir {
+                for b in beside.drain(..) {
+                    if names.contains(&pair(&b)) {
+                        say(&b)?;
+                    }
+                }
+                names.clear();
+                dir = at;
+            }
+            let Some(i) = next else { return Ok(()) };
+            if !matches!(
+                Kind::of(&i.path.to_string_lossy()),
+                Kind::Photo | Kind::Video
+            ) {
+                beside.push(i);
+            } else if picked.has(i.key(), |g| self.finds(g, &i)) {
+                names.insert(pair(&i));
+                say(&i)?;
+            }
+        }
+    }
+
+    /// How many files that is, and how much.
+    pub fn sum(&self, p: &Places, picked: &Picked<Wish>) -> (u64, u64) {
+        let (mut n, mut bytes) = (0, 0);
+        let _ = self.chosen(p, picked, &mut |i| {
+            // As the page counts: photos and videos.
+            if matches!(
+                Kind::of(&i.path.to_string_lossy()),
+                Kind::Photo | Kind::Video
+            ) {
+                n += 1;
+                bytes += i.size;
+            }
+            Ok(())
+        });
+        (n, bytes)
+    }
+
     /// Keep only the folders `picked` on the list; the new sums.
     pub fn pick(&self, p: &Places, picked: &[usize]) -> std::io::Result<Found> {
+        self.keep(p, &mut |say| {
+            let notes = Notes {
+                dir: p.notes.clone(),
+            };
+            for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+                if self.of(&i.path).is_some_and(|n| picked.contains(&n)) {
+                    say(&i)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Keep only the files `picked` on the list; the new sums.
+    pub fn pick_files(&self, p: &Places, picked: &Picked<Wish>) -> std::io::Result<Found> {
+        self.keep(p, &mut |say| self.chosen(p, picked, say))
+    }
+
+    /// Writes the list anew with what `each` gives.
+    fn keep(&self, p: &Places, each: Keep) -> std::io::Result<Found> {
         let notes = Notes {
             dir: p.notes.clone(),
         };
         let new = notes.dir.join("list.new");
         let mut out = BufWriter::new(fs::File::create(&new)?);
         let mut found = Found::default();
-        for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
-            if !self.of(&i.path).is_some_and(|n| picked.contains(&n)) {
-                continue;
-            }
+        each(&mut |i| {
             match Kind::of(&i.path.to_string_lossy()) {
                 Kind::Photo => found.photos += 1,
                 Kind::Video => found.videos += 1,
                 _ => found.beside += 1,
             }
             found.bytes += i.size;
-            writeln!(out, "{}", i.line())?;
-        }
+            writeln!(out, "{}", i.line())
+        })?;
         out.flush()?;
         out.get_ref().sync_all()?;
         fs::rename(&new, notes.list())?;
         Ok(found)
     }
+}
+
+/// Gives every file to keep to what it is called with.
+type Keep<'a> =
+    &'a mut dyn FnMut(&mut dyn FnMut(&Item) -> std::io::Result<()>) -> std::io::Result<()>;
+
+/// Files of one page of the picker.
+pub const PAGE: usize = 200;
+
+/// What the picker's filters ask of a disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Wish {
+    /// By its place in [`Folders::list`].
+    pub folder: Option<usize>,
+    /// Letters after the last dot.
+    pub format: Option<String>,
+    /// Lower case; each is in the file's place or name.
+    pub words: Vec<String>,
+}
+
+/// A photo or video of the disk, for the picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: u64,
+    pub path: PathBuf,
+    pub size: u64,
+    /// Changed at (seconds since 1970).
+    pub date: i64,
+    /// The last group that finds it.
+    pub group: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Page {
+    pub rows: Vec<Row>,
+    pub all: u64,
+    pub bytes: u64,
+    pub formats: Vec<String>,
 }
 
 impl Folder {
@@ -1429,5 +1596,83 @@ mod tests {
         assert_eq!(Item::parse("3 5"), None);
         assert_eq!(numbered("IMG_1.CR2.xmp", 2), "IMG_1 (2).CR2.xmp");
         assert_eq!(numbered("IMG_1.CR2", 1), "IMG_1.CR2");
+    }
+
+    #[test]
+    fn single_files_of_a_card() {
+        let t = Disk::new("picker");
+        for (at, body) in [
+            ("DCIM/100CANON/IMG_1.CR2", "a"),
+            ("DCIM/100CANON/IMG_1.CR2.xmp", "b"),
+            ("DCIM/100CANON/IMG_2.JPG", "cc"),
+            ("DCIM/100CANON/IMG_2.aae", "d"),
+            ("DCIM/101CANON/IMG_1.jpg", "e"),
+            ("DCIM/101CANON/MOV_1.mp4", "ffff"),
+            ("notes.txt", "x"),
+        ] {
+            t.put(at, body);
+        }
+        t.scan();
+        let f = Folders::read(&t.p);
+        let one = f
+            .list
+            .iter()
+            .position(|x| x.at == Path::new("DCIM/100CANON"));
+        let page = |w: &Wish, g: &[Wish], from| f.page(&t.p, w, g, from);
+        let names = |p: &Page| -> Vec<String> {
+            let mut v: Vec<_> = p
+                .rows
+                .iter()
+                .map(|r| r.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let all = page(&Wish::default(), &[], 0);
+        // Files beside photos are not files to choose.
+        assert_eq!((all.all, all.rows.len()), (4, 4));
+        assert_eq!(all.formats, ["cr2", "jpg", "mp4"]);
+        assert_eq!(page(&Wish::default(), &[], 3).rows.len(), 1);
+        let jpg = Wish {
+            format: Some("jpg".into()),
+            ..Wish::default()
+        };
+        assert_eq!(names(&page(&jpg, &[], 0)), ["IMG_1.jpg", "IMG_2.JPG"]);
+        let here = Wish {
+            folder: one,
+            ..Wish::default()
+        };
+        let p = page(&here, std::slice::from_ref(&jpg), 0);
+        assert_eq!(names(&p), ["IMG_1.CR2", "IMG_2.JPG"]);
+        assert_eq!(p.rows.iter().filter(|r| r.group == Some(0)).count(), 1);
+        let words = Wish {
+            words: vec!["101".into(), "mov".into()],
+            ..Wish::default()
+        };
+        assert_eq!(names(&page(&words, &[], 0)), ["MOV_1.mp4"]);
+
+        // The raw photo by itself, and every JPEG but the one of 101CANON.
+        let id = |n: &str, d: &str| {
+            all.rows
+                .iter()
+                .find(|r| r.path == Path::new("DCIM").join(d).join(n))
+                .unwrap()
+                .id
+        };
+        let picked = Picked {
+            files: HashSet::from([id("IMG_1.CR2", "100CANON"), 12345]),
+            groups: vec![jpg],
+            except: HashMap::from([(id("IMG_1.jpg", "101CANON"), 1)]),
+        };
+        assert_eq!(f.sum(&t.p, &picked), (2, 3));
+        let got = f.pick_files(&t.p, &picked).unwrap();
+        assert_eq!((got.photos, got.videos, got.beside), (2, 0, 2));
+        t.run(u64::MAX).unwrap();
+        let has = t.has();
+        assert_eq!(has.len(), 4, "{has:?}");
+        assert!(!has.iter().any(|h| h.ends_with(".mp4")), "{has:?}");
+        // Nothing chosen is nothing.
+        t.scan();
+        assert_eq!(f.sum(&t.p, &Picked::default()), (0, 0));
     }
 }

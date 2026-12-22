@@ -12,7 +12,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use alp_storage::pool::System;
@@ -20,6 +21,7 @@ use alp_storage::scrub::{self, Facts, Phase, Step};
 use serde_json::{Value, json};
 
 use crate::events::{self, Event};
+use crate::fail::Fail;
 use crate::pool::{self, TOP_MNT};
 
 /// Where `btrfs` keeps the place of a check.
@@ -38,6 +40,8 @@ pub const EVERY: Duration = Duration::from_secs(60);
 const IDLE_LOOKS: u32 = 10;
 /// Busy this many looks in a row before it stops: one short burst does not.
 const BUSY_LOOKS: u32 = 2;
+/// After the person stopped a check it stays stopped for so long.
+const HELD: Duration = Duration::from_secs(24 * 3600);
 /// A start that did not work is not repeated at once.
 const START_AGAIN: Duration = Duration::from_secs(3600);
 /// More than this over the network is somebody uploading or watching.
@@ -162,9 +166,83 @@ struct Watch {
     percent: Option<u8>,
     running: bool,
     notes: Notes,
+    /// The person stopped it: it does not go on by itself for [`HELD`].
+    held: Option<Instant>,
 }
 
+/// What the state says of it, without waiting for `btrfs`.
+#[derive(Debug, Clone, Default)]
+struct Shown {
+    running: bool,
+    percent: Option<u8>,
+    notes: Notes,
+    held: bool,
+}
+
+static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+/// Wakes [`wait`]: the person pressed something.
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// The person stopped the check; [`tick`] takes note of it.
+static STOPPED: AtomicBool = AtomicBool::new(false);
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+/// The person asked for a check now ("Check all files for damage"): it does
+/// not wait for an idle computer or the month's end. A restart forgets it;
+/// the check then goes on as the monthly one does.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+fn open<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Until the next look: [`EVERY`], or at once when the person pressed
+/// something. Only the watch waits here and looks; a request never does.
+pub fn wait() {
+    let (_g, _) = WAKE
+        .1
+        .wait_timeout_while(open(&WAKE.0), EVERY, |woken| !*woken)
+        .map(|(mut g, t)| {
+            *g = false;
+            (g, t)
+        })
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+}
+
+fn wake() {
+    *open(&WAKE.0) = true;
+    WAKE.1.notify_all();
+}
+
+/// Ask for a check now. The watch begins it at once.
+pub fn ask() -> Result<(), Fail> {
+    if pool::record().is_none() || !crate::archive::is_open() {
+        return Err(Fail::new(
+            "archive.not_open",
+            "Your archive is not ready. Check that all its disks are plugged in.",
+        ));
+    }
+    if pool::is_degraded() {
+        return Err(Fail::new(
+            "check.degraded",
+            "One of your photo disks is missing. Its copy has to be put right first; then the files can be checked.",
+        ));
+    }
+    STOPPED.store(false, Ordering::Relaxed);
+    ASKED.store(true, Ordering::Relaxed);
+    wake();
+    Ok(())
+}
+
+/// The person has enough of it: it goes on by itself some other day.
+pub fn ask_stop() {
+    ASKED.store(false, Ordering::Relaxed);
+    STOPPED.store(true, Ordering::Relaxed);
+    stop();
+    if let Some(s) = open(&SHOWN).as_mut() {
+        s.running = false;
+        s.held = true;
+    }
+    wake();
+}
 
 fn watch() -> std::sync::MutexGuard<'static, Option<Watch>> {
     WATCH
@@ -211,9 +289,20 @@ fn systemctl(args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Called by alpd every [`EVERY`]. `working`: something of ours uses the
+/// Called by alpd's watch after every [`wait`]. `working`: something of ours uses the
 /// disks (a job, a restore, an encryption, switching off).
 pub fn tick(working: bool, every_days: u32) {
+    look(working, every_days);
+    let shown = watch().as_ref().map(|w| Shown {
+        running: w.running,
+        percent: w.percent,
+        notes: w.notes.clone(),
+        held: w.held.is_some_and(|t| t.elapsed() < HELD),
+    });
+    *open(&SHOWN) = shown;
+}
+
+fn look(working: bool, every_days: u32) {
     let Some(rec) = pool::record() else {
         *watch() = None;
         return;
@@ -242,30 +331,48 @@ pub fn tick(working: bool, every_days: u32) {
 
     let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let now = Load::read(&read("/proc/stat"), &read("/proc/net/dev"));
+    if STOPPED.swap(false, Ordering::Relaxed) {
+        w.held = Some(Instant::now());
+        w.idle = 0;
+    }
+    // Woken early: too short a time to say how busy the computer is, and
+    // no look of its own to count.
+    let early = w.before.is_some_and(|(_, at)| at.elapsed() < EVERY / 2);
     let busy = working
         || match (now, w.before) {
             (Some(n), Some((b, at))) => n.busy_since(&b, at.elapsed().as_secs()),
             // The first look has nothing to compare with.
             _ => true,
         };
-    w.before = now.map(|n| (n, Instant::now()));
-    (w.idle, w.busy) = if busy {
-        (0, w.busy.saturating_add(1))
-    } else {
-        (w.idle.saturating_add(1), 0)
-    };
+    if !early {
+        w.before = now.map(|n| (n, Instant::now()));
+        (w.idle, w.busy) = if busy {
+            (0, w.busy.saturating_add(1))
+        } else {
+            (w.idle.saturating_add(1), 0)
+        };
+    }
+    let held = w.held.is_some_and(|t| t.elapsed() < HELD);
 
     let missed = scrub::device_errors(TOP_MNT, &mut System).unwrap_or(w.notes.missed);
-    let step = scrub::next(Facts {
-        status,
-        open: w.notes.open,
-        last: w.notes.last,
-        missed: missed > w.notes.missed,
-        now: events::now(),
-        every_days,
-        idle: w.idle >= IDLE_LOOKS && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
-        busy: working || w.busy >= BUSY_LOOKS,
-    });
+    let asked = ASKED.load(Ordering::Relaxed);
+    let step = scrub::next(facts(
+        Facts {
+            status,
+            open: w.notes.open,
+            last: w.notes.last,
+            missed: missed > w.notes.missed,
+            now: events::now(),
+            every_days,
+            idle: !held
+                && w.idle >= IDLE_LOOKS
+                && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
+            busy: working || w.busy >= BUSY_LOOKS,
+        },
+        asked,
+        working,
+        w.started.map(|t| t.elapsed()),
+    ));
     w.running = status.phase == Phase::Running;
     w.percent = w.notes.open.then(|| status.percent());
     match step {
@@ -296,6 +403,7 @@ pub fn tick(working: bool, every_days: u32) {
             w.running = false;
         }
         Step::Note => {
+            ASKED.store(false, Ordering::Relaxed);
             w.notes.open = false;
             w.notes.last = Some(events::now());
             w.notes.repaired = status.repaired;
@@ -322,6 +430,23 @@ pub fn tick(working: bool, every_days: u32) {
     }
     if w.notes.open {
         copy_place(&here, Path::new(PLACE));
+    }
+}
+
+/// What counts when the person asked for the check: only our own work on the
+/// disks comes first, not a phone that uploads or a film being watched.
+fn facts(f: Facts, asked: bool, working: bool, since_start: Option<Duration>) -> Facts {
+    if !asked {
+        return f;
+    }
+    Facts {
+        // A new one, whenever the last one was.
+        last: if f.open { f.last } else { None },
+        every_days: f.every_days.max(1),
+        // One that does not begin is tried again, but not all the time.
+        idle: !working && since_start.is_none_or(|t| t >= 2 * EVERY),
+        busy: working,
+        ..f
     }
 }
 
@@ -361,10 +486,13 @@ pub fn stop() {
 
 /// For the state: `null` without a pool. Never a file name.
 pub fn json() -> Value {
-    match watch().as_ref() {
+    match open(&SHOWN).as_ref() {
         None => Value::Null,
         Some(w) => json!({
             "state": if w.running { "running" } else if w.notes.open { "paused" } else { "none" },
+            "asked": ASKED.load(Ordering::Relaxed),
+            // The person stopped it: not again by itself for a day.
+            "held": w.held,
             "percent": w.percent,
             "last": w.notes.last,
             "repaired": w.notes.repaired,
@@ -376,6 +504,57 @@ pub fn json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The buttons only leave word for the watch: no request looks at the
+    /// disks or waits for a look.
+    #[test]
+    fn a_press_wakes_the_watch_and_waits_for_nothing() {
+        let _look_goes_on = watch();
+        ASKED.store(true, Ordering::Relaxed);
+        *open(&SHOWN) = Some(Shown {
+            running: true,
+            ..Shown::default()
+        });
+        let t = Instant::now();
+        let watcher = std::thread::spawn(wait);
+        ask_stop();
+        watcher.join().unwrap();
+        assert!(t.elapsed() < EVERY / 2);
+        assert!(!ASKED.load(Ordering::Relaxed) && STOPPED.swap(false, Ordering::Relaxed));
+        let v = json();
+        assert_eq!((&v["state"], &v["held"]), (&json!("none"), &json!(true)));
+        *open(&SHOWN) = None;
+        // No pool here: a check cannot be asked for.
+        assert_eq!(ask().unwrap_err().key, "archive.not_open");
+    }
+
+    #[test]
+    fn a_check_the_person_asked_for_does_not_wait() {
+        let done = scrub::parse(
+            "UUID:             0b0c\nStatus:           finished\nTotal to scrub:   8\nError summary:    no errors found\n",
+        )
+        .unwrap();
+        let f = |open, busy| Facts {
+            status: done,
+            open,
+            last: Some(1000),
+            missed: false,
+            now: 2000,
+            every_days: 30,
+            idle: false,
+            busy,
+        };
+        let step = |f: Facts, asked, working, since| scrub::next(facts(f, asked, working, since));
+        // Yesterday's check is no reason to wait, nor is a phone.
+        assert_eq!(step(f(false, true), true, false, None), Step::Start);
+        assert_eq!(step(f(false, true), false, false, None), Step::Wait);
+        // An export is.
+        assert_eq!(step(f(false, true), true, true, None), Step::Wait);
+        // Just begun: not begun again.
+        assert_eq!(step(f(false, false), true, false, Some(EVERY)), Step::Wait);
+        // Its end is noted, not started over.
+        assert_eq!(step(f(true, false), true, false, None), Step::Note);
+    }
 
     #[test]
     fn notes_come_back_only_for_the_same_pool() {

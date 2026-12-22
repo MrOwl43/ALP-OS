@@ -31,6 +31,10 @@ pub const SCREEN_OFF_DEFAULT: u32 = 300;
 /// never a URL (review, T56).
 pub const BACKGROUNDS: [&str; 1] = ["blue"];
 
+/// Does Home show the panel of running work when nobody chose (ADR 0061)?
+/// On in 0.3; the owner turns it off later, and this is the one place.
+pub const WORK_PANEL_DEFAULT: bool = true;
+
 /// A screen mode: pixels and refresh rate in millihertz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
@@ -102,6 +106,9 @@ pub struct Prefs {
     /// the system picks). Set only through `POST sound`.
     pub volume: u8,
     pub sound_output: Option<String>,
+    /// The panel of running work on Home; None: nobody chose, so it goes
+    /// by [`WORK_PANEL_DEFAULT`], also when a later version changes that.
+    pub work_panel: Option<bool>,
 }
 
 impl Default for Prefs {
@@ -125,6 +132,7 @@ impl Default for Prefs {
             keyboard: crate::keyboard::Settings::default(),
             volume: crate::sound::VOLUME,
             sound_output: None,
+            work_panel: None,
         }
     }
 }
@@ -311,6 +319,7 @@ impl Prefs {
                 .and_then(Value::as_str)
                 .filter(|s| s.len() <= 500)
                 .map(str::to_string),
+            work_panel: v.get("work_panel").and_then(Value::as_bool),
         }
     }
 
@@ -328,6 +337,7 @@ impl Prefs {
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
             "ui_dark": self.ui_dark,
             "screen_off_seconds": self.screen_off_seconds,
+            "work_panel": self.work_panel.unwrap_or(WORK_PANEL_DEFAULT),
         })
     }
 
@@ -339,6 +349,8 @@ impl Prefs {
                 "refresh_mhz": m.refresh_mhz, "screen": screen}),
             None => Value::Null,
         };
+        // Only a real choice is kept.
+        v["work_panel"] = self.work_panel.into();
         v["remote_access"] = self.remote_access.into();
         v["brightness"] = self.brightness.into();
         v["keyboard"] = self.keyboard.json();
@@ -386,6 +398,10 @@ impl Prefs {
                 }
                 "ui_dark" => {
                     next.ui_dark = v.as_bool().ok_or("\"ui_dark\" must be true or false.")?;
+                }
+                "work_panel" => {
+                    next.work_panel =
+                        Some(v.as_bool().ok_or("\"work_panel\" must be true or false.")?);
                 }
                 "home_hide" => {
                     next.home_hide = names_of(v, &HOME_NOTES)
@@ -452,6 +468,21 @@ mod tests {
         assert!(p.json().get("remote_relay").is_none());
         let bad = Prefs::parse(r#"{"remote_access": true, "remote_relay": "http://x.example/"}"#);
         assert!(bad.remote_access && bad.remote_relay.is_empty());
+    }
+
+    #[test]
+    fn only_a_choice_about_the_work_panel_is_kept() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["work_panel"], json!(WORK_PANEL_DEFAULT));
+        assert_eq!(p.file_json()["work_panel"], Value::Null);
+        assert!(p.apply(&json!({"work_panel": "no"})).is_err());
+        p.apply(&json!({"work_panel": false})).unwrap();
+        assert_eq!(p.json()["work_panel"], json!(false));
+        let q = Prefs::parse(&p.file_json().to_string());
+        assert_eq!(q.work_panel, Some(false));
+        // Another setting saved meanwhile does not make a choice.
+        let q = Prefs::parse(&Prefs::default().file_json().to_string());
+        assert_eq!(q.work_panel, None);
     }
 
     #[test]
@@ -589,7 +620,7 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true, "screen_off_seconds": 300})
+                   "ui_dark": true, "screen_off_seconds": 300, "work_panel": true})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

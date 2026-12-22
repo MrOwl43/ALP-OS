@@ -66,7 +66,9 @@ _stage:
         install -D -m 0755 target/x86_64-unknown-linux-musl/release/alp-installer target/alp-installed-tree/usr/bin/alp-installer && \
         mkdir -p target/alp-installed-tree/usr/lib/alp && cp -r --no-preserve=mode,ownership image/install-layout target/alp-installed-tree/usr/lib/alp/install-layout && \
         tools/build-screen.sh target/alp-screen && \
-        install -D -m 0755 target/alp-screen/alp-screen target/alp-installed-tree/usr/lib/alp/alp-screen; fi
+        install -D -m 0755 target/alp-screen/alp-screen target/alp-installed-tree/usr/lib/alp/alp-screen && \
+        {{just_executable()}} _stage-faces && \
+        {{just_executable()}} _stage-ml; fi
     rm -rf target/alp-image-tree
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpctl target/alp-image-tree/usr/bin/alpctl
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpd target/alp-image-tree/usr/bin/alpd
@@ -98,6 +100,34 @@ _stage:
     # image/immich/import.postinst reads them inside the mkosi build.
     rm -rf image/immich-images
     if [ "$ALP_IMMICH_IMPORT" != 0 ]; then image/immich/fetch.sh {{out}}/immich-images && { cp -al {{out}}/immich-images image/immich-images 2>/dev/null || { rm -rf image/immich-images && cp -r {{out}}/immich-images image/immich-images; }; }; fi
+
+# Face recognition (ADR 0052; installed profile only, the native screen is
+# its only page): alp-faces (built by tools/build-screen.sh for glibc), the
+# two models checked against image/faces/models.lock (downloaded once into
+# out/faces-models, a cache), its user and its units. Off on every box until
+# the person turns it on; the timer has no [Install], alpd starts it.
+_stage-faces:
+    install -D -m 0755 target/alp-screen/alp-faces target/alp-installed-tree/usr/bin/alp-faces
+    image/faces/fetch.sh {{out}}/faces-models
+    install -d -m 0755 target/alp-installed-tree/usr/lib/alp/faces
+    grep -v '^\s*#' image/faces/models.lock | while read -r f _; do if [ -n "$f" ]; then install -m 0644 "{{out}}/faces-models/$f" target/alp-installed-tree/usr/lib/alp/faces/; fi; done
+    install -D -m 0644 image/faces/alp-faces.sysusers.conf target/alp-installed-tree/usr/lib/sysusers.d/alp-faces.conf
+    install -D -m 0644 image/faces/alp-faces-sync.service target/alp-installed-tree/usr/lib/systemd/system/alp-faces-sync.service
+    install -D -m 0644 image/faces/alp-faces-sync.timer target/alp-installed-tree/usr/lib/systemd/system/alp-faces-sync.timer
+
+# Smart search (ADR 0056; installed profile only): alp-ml (built by
+# tools/build-screen.sh for glibc), both models checked against
+# image/ml/models.lock (cached in out/ml-models), its user and its unit (no
+# [Install]: alpd starts it). The two models' tokenizer.json are the same
+# file (pinned to one SHA-256): the medium one is a link to the small one's.
+_stage-ml:
+    install -D -m 0755 target/alp-screen/alp-ml target/alp-installed-tree/usr/bin/alp-ml
+    image/ml/fetch.sh {{out}}/ml-models all
+    rm -rf target/alp-installed-tree/usr/lib/alp/ml && install -d -m 0755 target/alp-installed-tree/usr/lib/alp/ml
+    grep -v '^\s*#' image/ml/models.lock | while read -r _ f _; do if [ -n "$f" ]; then install -D -m 0644 "{{out}}/ml-models/$f" "target/alp-installed-tree/usr/lib/alp/ml/$f"; fi; done
+    cd target/alp-installed-tree/usr/lib/alp/ml && if cmp -s siglip2-base-224/tokenizer.json siglip2-large-256/tokenizer.json; then ln -sf ../siglip2-base-224/tokenizer.json siglip2-large-256/tokenizer.json; fi
+    install -D -m 0644 image/ml/alp-ml.sysusers.conf target/alp-installed-tree/usr/lib/sysusers.d/alp-ml.conf
+    install -D -m 0644 image/ml/alp-ml.service target/alp-installed-tree/usr/lib/systemd/system/alp-ml.service
 
 # VM scenarios (docs/qa/live-alpha-test-plan.md): T-CORE (boot, verity, budget),
 # T-BOOT-03 tampered root, T-LIVE-01 hardware report and read-only disks,

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
+use alp_live::importjob::Choice;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
     importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
@@ -18,9 +19,11 @@ use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
 use crate::live_admin_shell;
+use crate::live_faces;
 use crate::live_files;
 use crate::live_install;
 use crate::live_media;
+use crate::live_ml;
 use crate::live_target;
 use crate::live_terminal;
 use crate::live_tunnel;
@@ -657,6 +660,13 @@ fn status_for(key: &str) -> u16 {
         "media.too_large" => 413,
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
+        "request.method" => 405,
+        "request.not_found" => 404,
+        "faces.missing" | "faces.not_in_review" => 404,
+        "faces.busy" | "faces.off" => 409,
+        "ml.busy" | "ml.unavailable" => 409,
+        "ml.missing" => 404,
+        "faces.picture" | "faces.failed" => 500,
         "phone.reset_gone" => 410,
         "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
         "admin_shell.running" | "admin_shell.no_password" => 409,
@@ -1191,6 +1201,13 @@ impl Live {
             c.last = Some(Instant::now());
         }
         ok
+    }
+
+    /// The hardware rating (ADR 0050), once the check at start is done.
+    fn rating(&self) -> Option<u8> {
+        lock(&self.hardware)["rating"]["score"]
+            .as_u64()
+            .and_then(|s| u8::try_from(s).ok())
     }
 
     /// `GET gallery/gate`: nginx asks this before it passes a gallery
@@ -2518,6 +2535,27 @@ impl Live {
                 immich_restore::backup_tick();
             }
         });
+        let me = Arc::clone(self);
+        work_list::watch(move || index::is_open() && lock(&me.immich).state["state"] == "ready");
+        // People in photos: the timer follows the person's switch and the
+        // photo service (ADR 0052); never started otherwise.
+        if self.require_index {
+            std::thread::spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    live_faces::Faces::live().tick();
+                }
+            });
+            // Smart search: on by default once where the box can run it,
+            // and the model server follows the switch and the photo service.
+            let me = Arc::clone(self);
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    live_ml::Ml::live().tick(me.rating(), live_ml::memory(), live_ml::available());
+                }
+            });
+        }
     }
 
     /// Background (owner report 0.2.89: the archive's disk looked locked
@@ -2627,19 +2665,22 @@ impl Live {
             return;
         }
         let me = Arc::clone(self);
-        let days = live::pool_check_days();
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(poolcheck::EVERY);
-                poolcheck::tick(
-                    me.archive_busy()
-                        || immich_restore::working()
-                        || importjob::working()
-                        || export::working(),
-                    days,
-                );
+                poolcheck::wait();
+                me.pool_check_look();
             }
         });
+    }
+
+    fn pool_check_look(&self) {
+        poolcheck::tick(
+            self.archive_busy()
+                || immich_restore::working()
+                || importjob::working()
+                || export::working(),
+            live::pool_check_days(),
+        );
     }
 
     pub fn watch_space(self: &Arc<Self>) {
@@ -2756,13 +2797,15 @@ impl Live {
         Ok(Response::json(202, &json!({})))
     }
 
-    /// `POST media/import/start {folders?}`: copy what the last look found,
-    /// all of it or only those of `state.import.folders` (by number).
+    /// `POST media/import/start {folders?}` or `{picked}`: copy what the last
+    /// look found, all of it, or only those of `state.import.folders` (by
+    /// number), or the files chosen one by one.
     fn import_start(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let picked = match b.get("folders") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(
+            _ if !b["picked"].is_null() => Choice::Files(live_files::import_picked(&b["picked"])?),
+            None | Some(Value::Null) => Choice::All,
+            Some(v) => Choice::Folders(
                 v.as_array()
                     .and_then(|a| {
                         a.iter()
@@ -2775,7 +2818,7 @@ impl Live {
             ),
         };
         self.import_may()?;
-        importjob::start(picked.as_deref())?;
+        importjob::start(picked)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -3033,6 +3076,8 @@ impl Live {
                 live_terminal::stop();
                 live_admin_shell::stop("screen locked");
                 live_user_shell::stop();
+                // The face pictures the page may ask for end with it too.
+                live_faces::Faces::live().forget_review();
                 // Words shown on the screen are wiped there; the code
                 // they belong to must not be confirmed by someone else.
                 let _ = self.recovery_cancel();
@@ -3113,12 +3158,30 @@ impl Live {
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
             "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
             "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
+            // "Check all files for damage" (demo 0.28 Backup Disk).
+            "archive/check" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                // The watch begins it at once; nothing is looked at here.
+                .and_then(|_| poolcheck::ask())
+                .map(|()| Response::json(202, &json!({}))),
+            "archive/check/stop" if post => self.need_open().map(|()| {
+                poolcheck::ask_stop();
+                Response::json(200, &json!({}))
+            }),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
             "archive/test-old" if post => self
                 .need_stick_setup()
                 .and_then(|()| self.archive_test_old(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
+            // "Save log to USB": the screen's messages as a text file.
+            "log/save" if post => body(req).and_then(|b| {
+                let zone = lock(&self.prefs).time_zone.clone();
+                // Every error that has a status of its own.
+                let known = |k: &str| status_for(k) != 400;
+                live_media::log_save(&b, &known, zone.as_deref())
+            }),
             "disks/eject" if post => self.disks_eject(req),
             "prefs" if post => self.prefs_set(req),
             "clock/sync" if post => body(req).and_then(|_| {
@@ -3257,6 +3320,15 @@ impl Live {
             // Import (ADR 0051): look through a disk, then copy.
             "media/import/look" if post => self.import_look(req),
             "media/import/start" if post => self.import_start(req),
+            // The picker: single files of what the look found.
+            "media/import/list" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::import_list(&b)),
+            "media/import/sum" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::import_sum(&b)),
             "media/import/stop" if post => {
                 importjob::ask_stop();
                 Ok(Response::json(200, &json!({})))
@@ -3276,6 +3348,28 @@ impl Live {
             // Connection check (0.2.5 field report): what a phone meets on
             // each address, live, for the screen and for support.
             "phone/connection" if get => Ok(Response::json(200, &connection_check())),
+            // People in photos (ADR 0052; docs/plans/0.3-faces-screens.md):
+            // signed in (not in `free`), with the index open.
+            // Smart search (ADR 0056; docs/plans/0.3-smart-search.md):
+            // signed in (not in `free`), with the index open.
+            p if p.starts_with("ml/") => self.need_open().and_then(|()| {
+                live_ml::Ml::live().handle(
+                    &p["ml/".len()..],
+                    req,
+                    self.rating(),
+                    live_ml::memory(),
+                    live_ml::available(),
+                )
+            }),
+            p if p.starts_with("faces/") => self
+                .need_open()
+                .and_then(|()| {
+                    // Turning off and removing a person: the password and
+                    // its back-off, as for deleting photos.
+                    live_faces::Faces::live().handle(&p["faces/".len()..], req, |pw| {
+                        self.check_password(pw)
+                    })
+                }),
             "pair/v1/request" if post => body(req).and_then(|b| {
                 let (id, code) = lock(&self.pairing).request(&b)?;
                 Ok(Response::json(200, &json!({"id": id, "code": code})))
@@ -3397,10 +3491,13 @@ impl Live {
             | "archive/create"
             | "archive/create-pool"
             | "archive/name"
+            | "archive/check"
+            | "archive/check/stop"
             | "archive/reopen-pool"
             | "archive/test-old"
             | "disks"
             | "events"
+            | "log/save"
             | "disks/eject"
             | "prefs"
             | "clock/sync"
@@ -3440,6 +3537,8 @@ impl Live {
             | "files/export/stop"
             | "media/import/look"
             | "media/import/start"
+            | "media/import/list"
+            | "media/import/sum"
             | "media/import/stop"
             | "archive/cancel"
             | "password/check"
@@ -3518,6 +3617,13 @@ impl Live {
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
         v["export"] = if open { export::json() } else { Value::Null };
+        // What runs in the background (ADR 0061): nothing of it is told to
+        // a locked screen.
+        v["work"] = if open {
+            self.work_json(&v["immich"])
+        } else {
+            Value::Null
+        };
         v
     }
 
@@ -4097,6 +4203,12 @@ impl Live {
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
                 "disks": pool::disk_names(),
+                // The same as the kernel calls them (graphs of what they
+                // read and write).
+                "devices": match place.as_ref() {
+                    Some(p) => pool::disk_of_part(&p.name).into_iter().collect(),
+                    None => pool::devices(),
+                },
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
@@ -4295,6 +4407,7 @@ impl Live {
         } else {
             None
         };
+        work_list::photos(fam.as_ref().map(|f| f.photos));
         let devices: Vec<Value> = fam.as_ref().map_or(vec![], |f| {
             f.devices
                 .iter()
@@ -6542,6 +6655,7 @@ const FEATURES: &[&str] = &[
     "recovery_commit",
     "disks",
     "events",
+    "log_save",
     "disk_check",
     "disk_eject",
     "status_levels",
@@ -6551,7 +6665,9 @@ const FEATURES: &[&str] = &[
     "archive_import",
     "archive_files",
     "archive_export",
+    "pick_files",
     "archive_name",
+    "archive_check",
     "clock",
     "gallery_session",
     "clock_sync",
@@ -6592,6 +6708,14 @@ fn features() -> Vec<&'static str> {
     }
     if live_tunnel::available() {
         f.push("tunnel");
+    }
+    // People in photos (ADR 0052): only where the image carries alp-faces.
+    if live_faces::available() {
+        f.push("faces");
+    }
+    // Smart search (ADR 0056): only where the image carries alp-ml.
+    if live_ml::available() {
+        f.push("smart_search");
     }
     f
 }
@@ -7244,6 +7368,7 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
             }
         }
     }
+    v["archive"]["devices"] = json!([]);
     if let Some(disks) = v["archive"]["disks"].as_array_mut() {
         for d in disks {
             if let Some(s) = d.as_str().map(mask) {
@@ -9399,6 +9524,35 @@ mod tests {
     }
 
     #[test]
+    fn the_running_work_is_listed_for_a_signed_in_screen_only() {
+        let l = live("work");
+        let mut j = Job::start("disk.format", "erasing", "Erasing FAMILY DISK…", Some(30));
+        *lock(&l.archive_job) = Some(j.clone());
+        let line = |v: &Value| {
+            v["work"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["kind"] == "prepare_disk")
+                .cloned()
+        };
+        let v = l.state(true);
+        let w = line(&v).unwrap();
+        assert_eq!(
+            (&w["state"], &w["percent"]),
+            (&json!("running"), &json!(30))
+        );
+        // The job's own answer is as before; its words are not in the list.
+        assert_eq!(v["archive"]["job"]["message"], "Erasing FAMILY DISK…");
+        assert!(!v["work"].to_string().contains("FAMILY"));
+        j.state = "done";
+        *lock(&l.archive_job) = Some(j);
+        assert_eq!(line(&l.state(true)).unwrap()["state"], "done");
+        // Locked: not even that something runs.
+        assert_eq!(l.state(false).get("work"), Some(&Value::Null));
+    }
+
+    #[test]
     fn disk_check_runs_as_a_job_and_is_logged() {
         let l = Arc::new(Live {
             check: |id, _, say| {
@@ -10037,6 +10191,36 @@ mod tests {
         let _ = std::fs::remove_file(&l.prefs_file);
     }
 
+    /// People in photos (ADR 0052): announced only where the image has
+    /// alp-faces; without it every call says so; never a free route.
+    #[test]
+    fn faces_need_the_program_and_a_signed_in_console() {
+        let l = live("faces");
+        let f = l.state(true)["features"].clone();
+        let has = f.as_array().unwrap().contains(&json!("faces"));
+        assert_eq!(has, std::path::Path::new(live_faces::BIN).is_file());
+        if !has {
+            assert_eq!(
+                key(&call(&l, "GET", "faces/review", "")),
+                (404, Some("faces.missing"))
+            );
+            assert_eq!(
+                key(&call(&l, "POST", "faces/on", "{}")),
+                (404, Some("faces.missing"))
+            );
+        }
+        assert_eq!(
+            key(&call(&l, "POST", "faces/sync", "{}")),
+            (404, Some("request.not_found"))
+        );
+        assert_eq!(key(&call(&l, "POST", "faces/review", "{}")).0, 405);
+        // The gate: every faces/ call needs the signed-in console.
+        let src = include_str!("live_api.rs");
+        let free = &src[src.find("let free = matches!(").unwrap()..];
+        let free = &free[..free.find(");").unwrap()];
+        assert!(!free.contains("faces"));
+    }
+
     /// `clock/base`: the answer about the hardware clock moves the clock
     /// through `clock_set` and is kept; never once the network set it.
     #[test]
@@ -10356,6 +10540,8 @@ mod speakers;
 
 #[path = "live_api_screen.rs"]
 mod screen;
+#[path = "live_api_work.rs"]
+mod work_list;
 
 #[cfg(test)]
 #[path = "live_api_status_table.rs"]

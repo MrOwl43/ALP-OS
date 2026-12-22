@@ -8,6 +8,7 @@ version = "0.0.0"
 dependencies = [
  "alp-hw",
  "alp-live",
+ "alp-ml",
  "alp-network",
  "serde",
  "serde_json",
@@ -67,6 +68,17 @@ dependencies = [
  "serde_json",
  "toml",
  "zeroize",
+]
+
+[[package]]
+name = "alp-ml"
+version = "0.0.0"
+dependencies = [
+ "alp-faces",
+ "bitcoin_hashes",
+ "ort",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

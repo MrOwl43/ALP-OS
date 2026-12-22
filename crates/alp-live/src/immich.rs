@@ -1634,6 +1634,11 @@ pub fn prepare() -> Result<(), String> {
     if restore {
         crate::immich_restore::mark_if_backup();
     }
+    // The photo service's settings (smart search, ADR 0056): the server
+    // reads this copy; alpd rewrites it when smart search is turned on or
+    // off. A missing one is the image's own (machine learning off), so the
+    // server always finds a file.
+    ensure_settings(Path::new(SETTINGS_SHIPPED), Path::new(SETTINGS))?;
     // Database password: random once, kept in the index; the file the
     // units read is in RAM, readable only by the immich user.
     let pw = db_password()?;
@@ -1666,6 +1671,101 @@ pub fn prepare() -> Result<(), String> {
         Err(e) => eprintln!("ALP-OS Live: certificate not made: {e}"),
     }
     Ok(())
+}
+
+/// The image's settings for the photo service (machine learning off).
+pub const SETTINGS_SHIPPED: &str = "/usr/share/alp/immich/immich.json";
+/// The copy the server reads (`immich-server.container`), written by
+/// [`prepare`] when missing and by alpd's smart search switch.
+pub const SETTINGS: &str = "/run/alp/immich/immich.json";
+
+/// [`SETTINGS`] from [`SETTINGS_SHIPPED`] when it is not there yet (0644:
+/// it holds no secret; the server reads it as uid 50000).
+fn ensure_settings(shipped: &Path, at: &Path) -> Result<(), String> {
+    if at.is_file() {
+        return Ok(());
+    }
+    let io = |e: std::io::Error| format!("{}: {e}", at.display());
+    let text = fs::read(shipped).map_err(|e| format!("{}: {e}", shipped.display()))?;
+    let tmp = at.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(&tmp)
+        .map_err(io)?;
+    f.write_all(&text).map_err(io)?;
+    f.sync_all().map_err(io)?;
+    fs::rename(&tmp, at).map_err(io)
+}
+
+/// Restart the photo service's server (its user manager), so it reads new
+/// settings. The database and the cache keep running. `true` when asked.
+pub fn restart_server() -> bool {
+    let uid = UID.to_string();
+    Command::new("timeout")
+        .args([
+            "15",
+            "setpriv",
+            "--reuid",
+            &uid,
+            "--regid",
+            &uid,
+            "--clear-groups",
+            "--",
+        ])
+        .args(["env", &format!("XDG_RUNTIME_DIR=/run/user/{uid}")])
+        .args([
+            "systemctl",
+            "--user",
+            "restart",
+            "--no-block",
+            "immich-server.service",
+        ])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Start the photo service's smart search run (ADR 0056): `all` for every
+/// photo (after a model change), else only photos not done yet. With
+/// alpd's own key: the family key has no job rights (review H2). Same call
+/// as the restore's thumbnail run (`PUT /jobs/<queue>`, job.controller.ts,
+/// v3.3.3).
+pub fn start_smart_search(all: bool) -> Result<(), Fail> {
+    let k = kept_admin_key().ok_or_else(|| failed("the gallery is not set up yet"))?;
+    let r = call(
+        "PUT",
+        "/jobs/smartSearch",
+        &api_key_header(&k),
+        Some(&json!({"command": "start", "force": all})),
+    )?;
+    if (200..300).contains(&r.status) {
+        Ok(())
+    } else {
+        Err(failed(format!(
+            "the photo service did not start smart search (answer {})",
+            r.status
+        )))
+    }
+}
+
+/// Is the photo service's smart search run busy? `None` when it does not
+/// say (not set up, not answering, or an answer of another shape).
+pub fn smart_search_busy() -> Option<bool> {
+    let k = kept_admin_key()?;
+    let r = call("GET", "/jobs", &api_key_header(&k), None).ok()?;
+    r.json()
+        .filter(|_| r.status == 200)
+        .and_then(|v| queue_busy(&v, "smartSearch"))
+}
+
+/// `GET /jobs`: `{<queue>: {"jobCounts": {"active": n, "waiting": n, ...}}}`
+/// (pure). VERIFY the shape against v3.3.3 on a box.
+pub fn queue_busy(jobs: &Value, queue: &str) -> Option<bool> {
+    let c = &jobs[queue]["jobCounts"];
+    let n = |k: &str| c[k].as_u64();
+    Some(n("active")? + n("waiting")? + n("delayed").unwrap_or(0) > 0)
 }
 
 /// After `user@50000.service` stopped: undo the binds, forget the
@@ -1783,6 +1883,18 @@ pub fn show_imports() -> Result<(), Fail> {
             r.status
         )))
     }
+}
+
+/// The photo service's queues and how much waits in each (`GET /queues`,
+/// v3.3.3: `[{name, isPaused, statistics}]`), for the live panel. Numbers
+/// only, never which photos. `None`: no answer.
+pub fn queues() -> Option<Value> {
+    let k = kept_admin_key()?;
+    call("GET", "/queues", &api_key_header(&k), None)
+        .ok()
+        .filter(|r| r.status == 200)?
+        .json()
+        .filter(Value::is_array)
 }
 
 /// Our library of the family's account in Immich's list (pure).
@@ -2254,6 +2366,34 @@ mod tests {
             ]
         );
         assert_eq!(super::unescape_mount("a\\134b\\0"), "a\\b\\0");
+    }
+
+    #[test]
+    fn settings_are_copied_once_and_kept() {
+        use serde_json::json;
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("alp-immich-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (shipped, at) = (d.join("shipped.json"), d.join("immich.json"));
+        fs::write(&shipped, "{\"a\": 1}").unwrap();
+        super::ensure_settings(&shipped, &at).unwrap();
+        assert_eq!(fs::read_to_string(&at).unwrap(), "{\"a\": 1}");
+        assert_eq!(
+            fs::metadata(&at).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        // alpd's own copy (smart search on) is never replaced.
+        fs::write(&at, "{\"ml\": true}").unwrap();
+        super::ensure_settings(&shipped, &at).unwrap();
+        assert_eq!(fs::read_to_string(&at).unwrap(), "{\"ml\": true}");
+        let _ = fs::remove_dir_all(&d);
+        let jobs = json!({"smartSearch": {"jobCounts": {"active": 0, "waiting": 3}}});
+        assert_eq!(super::queue_busy(&jobs, "smartSearch"), Some(true));
+        let idle = json!({"smartSearch": {"jobCounts": {"active": 0, "waiting": 0}}});
+        assert_eq!(super::queue_busy(&idle, "smartSearch"), Some(false));
+        assert_eq!(super::queue_busy(&json!({}), "smartSearch"), None);
     }
 
     #[test]

@@ -713,6 +713,11 @@ pub fn working() -> bool {
     pending() || RUNNING.load(Ordering::SeqCst) || asked().waiting.is_some()
 }
 
+/// A backup of the gallery's database was asked for and is not there yet.
+pub fn backing_up() -> bool {
+    asked().waiting.is_some()
+}
+
 /// Called by alpd every few seconds; looks once a minute. After photos or
 /// videos came in (or went) and the count stood still for a minute (not in
 /// the middle of a phone's backup), ask for a new backup, one at a time and
