@@ -62,7 +62,7 @@ impl Colours {
         let mut css = format!(
             "@define-color a_acc {accent}; @define-color a_acc_fg {};\n\
              @define-color a_home {}; @define-color a_lock {};\n",
-            on(accent),
+            ON_ACCENT,
             paper(self.home, dark),
             paper(self.lock, dark)
         );
@@ -160,16 +160,9 @@ pub fn paper(n: usize, dark: bool) -> &'static str {
     if dark { p.2 } else { p.1 }
 }
 
-/// The text on a button of this colour: white as in the demo, but dark on
-/// the bright ones, where white could not be read.
-pub fn on(colour: &str) -> &'static str {
-    const WHITE: &str = "#ffffff";
-    if contrast(colour, WHITE) >= 3.0 {
-        WHITE
-    } else {
-        "#10181c"
-    }
-}
+/// The text on a button of the accent colour: white on every one of them, as
+/// in the demo.
+pub const ON_ACCENT: &str = "#ffffff";
 
 fn light(colour: &str) -> f64 {
     let part = |n: usize| {
@@ -276,10 +269,20 @@ mod tests {
     }
 
     #[test]
-    fn words_can_be_read_on_every_colour() {
-        for (name, c) in ACCENTS {
-            assert!(contrast(c, on(c)) >= 3.0, "{name}");
+    fn a_coloured_button_has_white_words() {
+        for accent in 0..ACCENTS.len() {
+            let c = Colours {
+                accent,
+                ..Colours::DEFAULT
+            };
+            for dark in [true, false] {
+                assert!(c.css(dark).contains("a_acc_fg #ffffff;"));
+            }
         }
+    }
+
+    #[test]
+    fn words_can_be_read_on_every_paper() {
         // The page's own text on Home and the lock screen.
         for (name, day, night) in PAPERS {
             assert!(contrast(day, "#1d1d1f") >= 7.0, "{name}");

@@ -386,7 +386,15 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: @a_surf2; color: @a_txt; }
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: @a_hov; }
 .alp button.suggested-action, .alp row button.suggested-action { background-color: @a_acc; color: @a_acc_fg; box-shadow: none; font-weight: 600; }
+/* The one chosen of a row of buttons (demo: the same blue as a main button). */
+.alp button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { background-color: @a_acc; }
+.alp button.pill:not(.flat):checked label, .alp button.pill:not(.flat):checked image { color: @a_acc_fg; }
 .alp button.suggested-action:hover, .alp row button.suggested-action:hover { background-color: #4a93ec; }
+/* A coloured button has white words, on whatever bar, card or page it is. */
+.alp button.suggested-action.suggested-action label, .alp button.suggested-action.suggested-action image { color: @a_acc_fg; }
+.alp button.destructive-action.destructive-action label, .alp button.destructive-action.destructive-action image { color: #ffffff; }
+.alp button.suggested-action.suggested-action:disabled label, .alp button.suggested-action.suggested-action:disabled image { color: alpha(@a_acc_fg, 0.75); }
+.alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.75); }
 .alp button.suggested-action:disabled { background-color: alpha(@a_acc, 0.4); color: alpha(@a_acc_fg, 0.75); opacity: 1; }
 .alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
 .alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
@@ -1971,6 +1979,52 @@ mod tests {
             scale_css("c { letter-spacing: -0.2px; }", 1.5),
             "c { letter-spacing: -0.3px; }"
         );
+    }
+
+    /// `css` with every `open ... close` left out.
+    fn without(css: &str, open: &str, close: &str) -> String {
+        let mut parts = css.split(open);
+        let mut out = parts.next().unwrap_or("").to_string();
+        for p in parts {
+            out.push_str(p.split_once(close).map_or("", |x| x.1));
+        }
+        out
+    }
+
+    /// A coloured main button has white words everywhere: no rule gives it
+    /// another colour, and one rule keeps the text colour of the bar, card
+    /// or page it stands on out of it.
+    #[test]
+    fn a_coloured_button_never_has_dark_words() {
+        let css = without(&format!("{}{}", super::CSS, super::LIGHT_HOME), "/*", "*/");
+        let mut seen = 0;
+        for rule in css.split('}') {
+            let Some((names, body)) = rule.rsplit_once('{') else {
+                continue;
+            };
+            let own = without(names, ":not(", ")");
+            if !own.contains(".suggested-action") && !own.contains(".destructive-action") {
+                continue;
+            }
+            for v in body
+                .split(';')
+                .filter_map(|d| d.trim().strip_prefix("color:"))
+            {
+                let v = v.trim();
+                seen += 1;
+                assert!(
+                    ["@a_acc_fg", "#ffffff"]
+                        .iter()
+                        .any(|w| v == *w || v == format!("alpha({w}, 0.75)")),
+                    "{} has the text colour {v}",
+                    names.trim()
+                );
+            }
+        }
+        assert!(seen >= 6, "the rules were not found: {seen}");
+        for kind in ["suggested-action", "destructive-action"] {
+            assert!(css.contains(&format!(".alp button.{kind}.{kind} label,")));
+        }
     }
 
     #[test]
