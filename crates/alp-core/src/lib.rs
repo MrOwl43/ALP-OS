@@ -18,5 +18,6 @@ pub mod live_target;
 pub mod live_terminal;
 pub mod live_tunnel;
 pub mod live_user_shell;
+pub mod live_wall;
 pub mod sockets;
 pub mod state;

@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The colours a person can choose in Settings > Display (demo 0.28): the
+//! one of buttons and switches, and those of Home and of the lock screen.
+//!
+//! alpd keeps names, never colour codes; what each looks like in dark and
+//! in light stands here. Pure, no GTK.
+
+use serde_json::Value;
+
+/// Buttons and switches (`S.acc`): the name and the colour.
+pub const ACCENTS: [(&str, &str); 6] = [
+    ("blue", "#3584e4"),
+    ("green", "#2ec27e"),
+    ("violet", "#c061cb"),
+    ("pink", "#e66a9b"),
+    ("teal", "#33d1c9"),
+    ("grey", "#8f8f98"),
+];
+
+/// Home and the lock screen (`wallpapers23`): the name, light, dark.
+pub const PAPERS: [(&str, &str, &str); 5] = [
+    ("sky", "#d7eafa", "#17334c"),
+    ("lavender", "#e5ddf8", "#332851"),
+    ("mint", "#d7f0e6", "#173b35"),
+    ("rose", "#f8dfe9", "#452639"),
+    ("slate", "#e2e7ef", "#263343"),
+];
+
+/// What is chosen: places in the lists above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colours {
+    pub accent: usize,
+    pub home: usize,
+    pub lock: usize,
+}
+
+impl Colours {
+    /// As the demo starts.
+    pub const DEFAULT: Colours = Colours {
+        accent: 0,
+        home: 0,
+        lock: 1,
+    };
+
+    /// From alpd's state.
+    pub fn from_state(w: &Value) -> Self {
+        let p = &w["prefs"];
+        let paper = |k: &str| PAPERS.iter().position(|x| Some(x.0) == p[k].as_str());
+        Colours {
+            accent: ACCENTS
+                .iter()
+                .position(|x| Some(x.0) == p["accent"].as_str())
+                .unwrap_or(Self::DEFAULT.accent),
+            home: paper("home_color").unwrap_or(Self::DEFAULT.home),
+            lock: paper("lock_color").unwrap_or(Self::DEFAULT.lock),
+        }
+    }
+
+    /// The named colours of the style sheet.
+    pub fn css(self, dark: bool) -> String {
+        let accent = ACCENTS[self.accent.min(ACCENTS.len() - 1)].1;
+        let mut css = format!(
+            "@define-color a_acc {accent}; @define-color a_acc_fg {};\n\
+             @define-color a_home {}; @define-color a_lock {};\n",
+            on(accent),
+            paper(self.home, dark),
+            paper(self.lock, dark)
+        );
+        // The round buttons to choose from ([`swatch`]).
+        let mut one = |class: String, colour: &str| {
+            css.push_str(&format!(
+                ".alp button.swatch.{class}:not(.flat):not(.suggested-action)\
+                 :not(.destructive-action):not(.glass-btn) \
+                 {{ background-color: {colour}; background-image: none; }}\n"
+            ));
+        };
+        for (n, a) in ACCENTS.iter().enumerate() {
+            one(swatch(Kind::Accent, n), a.1);
+        }
+        for n in 0..PAPERS.len() {
+            one(swatch(Kind::Home, n), paper(n, dark));
+        }
+        css
+    }
+
+    pub fn of(self, k: Kind) -> usize {
+        match k {
+            Kind::Accent => self.accent,
+            Kind::Home => self.home,
+            Kind::Lock => self.lock,
+        }
+    }
+
+    pub fn with(mut self, k: Kind, n: usize) -> Self {
+        *match k {
+            Kind::Accent => &mut self.accent,
+            Kind::Home => &mut self.home,
+            Kind::Lock => &mut self.lock,
+        } = n;
+        self
+    }
+}
+
+/// The three colours to choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Accent,
+    Home,
+    Lock,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Accent, Kind::Home, Kind::Lock];
+
+    /// The key of alpd's `prefs`.
+    pub fn pref(self) -> &'static str {
+        match self {
+            Kind::Accent => "accent",
+            Kind::Home => "home_color",
+            Kind::Lock => "lock_color",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Kind::Accent => "look.accent",
+            Kind::Home => "look.home",
+            Kind::Lock => "look.lock",
+        }
+    }
+
+    /// The names alpd knows, in the order they are shown.
+    pub fn names(self) -> Vec<&'static str> {
+        match self {
+            Kind::Accent => ACCENTS.iter().map(|a| a.0).collect(),
+            Kind::Home | Kind::Lock => PAPERS.iter().map(|p| p.0).collect(),
+        }
+    }
+
+    /// The text key of a colour's name.
+    pub fn name_key(self, name: &str) -> String {
+        match self {
+            Kind::Accent => format!("look.accent.{name}"),
+            Kind::Home | Kind::Lock => format!("look.paper.{name}"),
+        }
+    }
+}
+
+/// The style class of a round button to choose a colour.
+pub fn swatch(k: Kind, n: usize) -> String {
+    match k {
+        Kind::Accent => format!("sw-acc-{n}"),
+        Kind::Home | Kind::Lock => format!("sw-paper-{n}"),
+    }
+}
+
+/// The colour of a paper in dark or light.
+pub fn paper(n: usize, dark: bool) -> &'static str {
+    let p = PAPERS[n.min(PAPERS.len() - 1)];
+    if dark { p.2 } else { p.1 }
+}
+
+/// The text on a button of this colour: white as in the demo, but dark on
+/// the bright ones, where white could not be read.
+pub fn on(colour: &str) -> &'static str {
+    const WHITE: &str = "#ffffff";
+    if contrast(colour, WHITE) >= 3.0 {
+        WHITE
+    } else {
+        "#10181c"
+    }
+}
+
+fn light(colour: &str) -> f64 {
+    let part = |n: usize| {
+        let v = colour
+            .get(n..n + 2)
+            .and_then(|h| u8::from_str_radix(h, 16).ok())
+            .unwrap_or(0);
+        let c = f64::from(v) / 255.0;
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5)
+}
+
+/// The contrast of two colours (`#rrggbb`), 1 to 21.
+pub fn contrast(a: &str, b: &str) -> f64 {
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The person's own photos behind Home (`state.home_photos`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Behind {
+    #[default]
+    Colour,
+    Photo {
+        change: u64,
+    },
+    /// One after the other.
+    Folder {
+        change: u64,
+        photos: u64,
+    },
+}
+
+impl Behind {
+    pub fn from_state(w: &Value) -> Self {
+        let h = &w["home_photos"];
+        let change = h["change"].as_u64().unwrap_or(0);
+        match (h["kind"].as_str(), h["photos"].as_u64()) {
+            (Some("photo"), _) => Behind::Photo { change },
+            (Some("folder"), Some(photos)) if photos > 0 => Behind::Folder { change, photos },
+            _ => Behind::Colour,
+        }
+    }
+
+    pub fn photos(self) -> u64 {
+        match self {
+            Behind::Colour => 0,
+            Behind::Photo { .. } => 1,
+            Behind::Folder { photos, .. } => photos,
+        }
+    }
+}
+
+/// Every text key of the page (checked against en.json).
+pub const KEYS: &[&str] = &[
+    "look.accent",
+    "look.accent.d",
+    "look.home",
+    "look.lock",
+    "look.behind",
+    "look.behind.colour",
+    "look.behind.one",
+    "look.behind.many",
+    "look.behind.photo",
+    "look.behind.folder",
+    "look.behind.use",
+    "look.folder.title",
+    "look.folder.d",
+    "look.folder.search",
+    "look.folder.none",
+    "look.accent.blue",
+    "look.accent.green",
+    "look.accent.violet",
+    "look.accent.pink",
+    "look.accent.teal",
+    "look.accent.grey",
+    "look.paper.sky",
+    "look.paper.lavender",
+    "look.paper.mint",
+    "look.paper.rose",
+    "look.paper.slate",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn names_from_alpd_become_colours() {
+        assert_eq!(Colours::from_state(&json!({})), Colours::DEFAULT);
+        let c = Colours::from_state(
+            &json!({"prefs": {"accent": "teal", "home_color": "mint", "lock_color": "x"}}),
+        );
+        assert_eq!((c.accent, c.home, c.lock), (4, 2, 1));
+        assert!(c.css(true).contains("a_home #173b35"));
+        assert!(c.css(false).contains("a_home #d7f0e6"));
+        assert!(c.css(false).contains("a_lock #e5ddf8"));
+    }
+
+    #[test]
+    fn words_can_be_read_on_every_colour() {
+        for (name, c) in ACCENTS {
+            assert!(contrast(c, on(c)) >= 3.0, "{name}");
+        }
+        // The page's own text on Home and the lock screen.
+        for (name, day, night) in PAPERS {
+            assert!(contrast(day, "#1d1d1f") >= 7.0, "{name}");
+            assert!(contrast(day, "#4a4a52") >= 4.5, "{name}");
+            assert!(contrast(night, "#ffffff") >= 7.0, "{name}");
+            assert!(contrast(night, "#c4c6cc") >= 4.5, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_folder_counts_its_photos() {
+        let b = |v| Behind::from_state(&json!({ "home_photos": v }));
+        assert_eq!(b(json!(null)), Behind::Colour);
+        assert_eq!(
+            b(json!({"kind": "photo", "photos": 1, "change": 3})).photos(),
+            1
+        );
+        assert_eq!(
+            b(json!({"kind": "folder", "photos": 40, "change": 3})).photos(),
+            40
+        );
+        assert_eq!(b(json!({"kind": "folder", "photos": 0})), Behind::Colour);
+    }
+}
