@@ -235,7 +235,7 @@ pub fn hide() {
         eprintln!("alp-live: the Terminal user's services did not stop: {e}");
     }
     for _ in 0..5 {
-        let left = kill_leftovers();
+        let left = crate::leftovers::kill(&is_users);
         if left > 0 {
             eprintln!("alp-live: killed {left} leftover processes of the Terminal user");
             std::thread::sleep(Duration::from_millis(500));
@@ -257,41 +257,6 @@ pub fn hide() {
 /// Is this uid the user's or one of its containers'?
 fn is_users(uid: u32) -> bool {
     uid == UID || SUB_IDS.contains(&uid)
-}
-
-/// Any of the real, effective, saved and file-system uids of a process
-/// (`Uid:` in /proc/PID/status) is the user's or a container's.
-fn status_is_users(status: &str) -> bool {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))
-        .is_some_and(|ids| {
-            ids.split_whitespace()
-                .filter_map(|u| u.parse().ok())
-                .any(is_users)
-        })
-}
-
-/// Kills (SIGKILL) every process of the user and its containers, wherever
-/// it runs; returns how many there were.
-fn kill_leftovers() -> usize {
-    let Ok(dir) = fs::read_dir("/proc") else {
-        return 0;
-    };
-    let pids: Vec<String> = dir
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        .filter(|p| {
-            fs::read_to_string(format!("/proc/{p}/status")).is_ok_and(|s| status_is_users(&s))
-        })
-        .collect();
-    if !pids.is_empty() {
-        let mut args = vec!["-KILL", "--"];
-        args.extend(pids.iter().map(String::as_str));
-        let _ = run("kill", &args);
-    }
-    pids.len()
 }
 
 #[cfg(test)]
@@ -343,17 +308,12 @@ mod tests {
 
     #[test]
     fn leftovers_are_the_users_and_its_containers_processes() {
-        let status =
-            |ids: &str| format!("Name:\tbash\nUmask:\t0077\nUid:\t{ids}\nGid:\t0\t0\t0\t0\n");
-        assert!(status_is_users(&status("58415\t58415\t58415\t58415")));
-        assert!(status_is_users(&status("200000\t200000\t200000\t200000")));
-        assert!(status_is_users(&status("265535\t265535\t265535\t265535")));
-        // A set-uid program started by the user still counts.
-        assert!(status_is_users(&status("58415\t0\t0\t0")));
-        assert!(!status_is_users(&status("0\t0\t0\t0")));
-        assert!(!status_is_users(&status("58414\t58414\t58414\t58414")));
-        assert!(!status_is_users(&status("265536\t265536\t265536\t265536")));
-        assert!(!status_is_users(&status("199999\t199999\t199999\t199999")));
-        assert!(!status_is_users("Name:\tx\n"));
+        use crate::leftovers::uid_line_is as is;
+        for own in ["58415", "200000", "265535"] {
+            assert!(is(&format!("{own}\t0\t0\t0"), &is_users), "{own}");
+        }
+        for other in ["0", "58414", "50000", "199999", "265536"] {
+            assert!(!is(&format!("{other}\t0\t0\t0"), &is_users), "{other}");
+        }
     }
 }

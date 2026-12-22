@@ -14,18 +14,34 @@ that leads there: `/var/lib/alp-store`, `/var/lib/immich` and the two folders un
 (`userhome.rs` is ruled out: a home left behind would hold `/run/alp/pool` itself, and its `umount`
 would fail with "target is busy" before any `cryptsetup close`.) Who holds the file is not known.
 
-## Leads, by reading (none proven)
+## What was found (branch claude/0.3-bug-fixes)
 
-1. alpd's `podman exec` in `immich_restore.rs` `reset_admin_password` runs in alpd's own group, not in
-   `user@50000.service`, for up to 180 s. Stopping the photo service does not end it, and it keeps the
-   image store open.
-2. A oneshot unit stopped while it is still starting skips `ExecStop=` (systemd.service(5)).
-   `alp-immich-images.service` stops `user@50000.service` only there, so a stop in those seconds leaves
-   the manager running on mounts that `ExecStopPost=` then detaches. Moving the two lines to
-   `ExecStopPost=` needs a VM run first.
-3. alpd started the photo service again ("was not running; starting it") while Start over or encrypting
-   was closing the disks, when the screen read the state at that moment. Fixed (`start_photos_if_idle`):
-   a job in the slot keeps it down. Reading alone does not show that this was the holder.
+Three ways the photo service kept the disks open after its units were "stopped". The first two were
+shown with a user-level systemd in a sandbox, the third by reading:
 
-T-SCREEN-04 now prints the units' states, these start and stop lines, and every process with a file on
-a detached mount. The next failed run should name the holder. Do not force, kill or erase around it.
+1. **A stop while the unit is still starting skips `ExecStop=`** (systemd.service(5)).
+   `alp-immich-images.service` stopped `user@50000.service` only there. Start over a few seconds after
+   the archive opened (T-SCREEN-04 C resets about that soon) left the manager running and unpacking onto
+   the disks. Now also in `ExecStopPost=`.
+2. **A second start during a skipped start is merged into it.** After sign-in alpd started the images
+   unit and right after it the archive, which wants the same unit. The first start was still checking its
+   `ExecCondition=` (no pool yet), so both ended as skipped. The photo service then ran, bound the image
+   store itself, and nothing undid that bind. alpd no longer makes the first start when there is a pool.
+3. **alpd's `podman exec`** (a new password for the photo service's owner) runs in alpd's own group, for
+   up to 180 s, so no unit stop ends it.
+
+All three are now covered in one place, whatever the units say: `immich::let_go`, called by the pool's
+close. It stops the manager, ends what is left of the photo service's user ids, and unmounts each bind
+the plain way. A bind that stays busy is an error with its name, never detached. Tried with memory file
+systems and a process of a container's user id that held a file: before, "target is busy"; after, the
+bind goes and the stand-in pool closes.
+
+**Not proven:** that one of these was the holder in the two failed CI runs. Their logs show no process
+and no mount, and only a VM run can tell.
+
+## The VM test that decides it
+
+T-SCREEN-04 part C, 20 times, with the reset sent as soon as
+`systemctl show -p ActiveState --value alp-immich-images.service` says `activating` after the sign-in
+(at the latest 10 s after the archive opened). Before the fix some runs end in "could not be closed";
+after it none may. If one does, its `S4-HOLD` lines name the holder. Do not force, kill or erase around it.

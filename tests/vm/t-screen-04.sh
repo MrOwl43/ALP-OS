@@ -418,6 +418,9 @@ if grep -q 'still in use' <<<"\$rj"; then
           [[ -n \$m && \$ids != *" \$m "* ]] || continue
           echo "detached-hold \$p \$(tr '\\0' ' ' <"/proc/\$p/cmdline" 2>/dev/null | head -c 80) -> \$t"
       done
+      # No holder at all: the kernel may still be writing the file system out.
+      ls -d /sys/fs/btrfs/*-*; grep -E '^(Dirty|Writeback):' /proc/meminfo
+      ps -eo pid,uid,stat,wchan:24,comm | awk '\$3 ~ /^[DZ]/ || \$2 == 50000 || (\$2 > 50000 && \$2 < 54097)' | head -n 12 | sed 's/^/proc /'
       for h in /sys/class/block/dm-*/holders/*; do [ -e "\$h" ] && echo "holder \$h"; done
       dmsetup info -c 2>&1
       grep -E 'alp-pool|/run/alp/pool|alp-index|alp-user' /proc/self/mountinfo
@@ -425,7 +428,7 @@ if grep -q 'still in use' <<<"\$rj"; then
           grep -qE 'alp-pool|/run/alp/pool' "\$p/mountinfo" 2>/dev/null && echo "ns-holds \$(basename "\$p") \$(tr '\\0' ' ' <"\$p/cmdline" | head -c 120)"
           ls -l "\$p/fd" 2>/dev/null | grep -E 'alp-pool|dm-' | sed "s|^|fd \$(basename "\$p") |"
       done
-    } 2>&1 | head -n 75 | sed 's/^/S4-HOLD /'
+    } 2>&1 | head -n 95 | sed 's/^/S4-HOLD /'
 fi
 for d in "\$d1" "\$d2"; do
     echo "S4-AFTER-PARTS \$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part"' | wc -l)"

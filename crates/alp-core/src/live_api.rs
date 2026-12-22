@@ -696,7 +696,16 @@ fn index_opened_at_start() {
 /// still asks for the backup disk (or the archive opens on a later boot).
 /// Only the unpack; the photo service waits for the archive (ADR 0015
 /// addendum 2026-12-14).
+///
+/// Not with a pool: the images live on it, so the unit would skip this start
+/// (its `ExecCondition=`), and the archive's own start of it a moment later
+/// would be merged into the skipped one. The photo service then ran without
+/// the unit that undoes its binds, and the photo disks did not close. With a
+/// pool the unit comes with the archive.
 fn start_unpack() {
+    if pool::record().is_some() {
+        return;
+    }
     systemctl(&["start", "--no-block", immich::IMAGES_UNIT]);
 }
 

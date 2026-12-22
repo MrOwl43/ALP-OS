@@ -39,6 +39,11 @@ ExecStart=-/usr/sbin/runuser -u immich -- /usr/bin/env XDG_RUNTIME_DIR=/run/user
 # alp-immich.service (After= this unit) has stopped the pod by now.
 ExecStop=-/usr/bin/loginctl disable-linger immich
 ExecStop=/usr/bin/systemctl stop user@50000.service
+# Again here: a stop while this unit is still starting (Start over or power
+# off right after the archive opened) skips ExecStop=, and the manager then
+# kept unpacking onto the photo disks while they had to close.
+ExecStopPost=-/usr/bin/loginctl disable-linger immich
+ExecStopPost=-/usr/bin/systemctl stop user@50000.service
 ExecStopPost=/usr/bin/alpctl live immich cleanup-store
 TimeoutStartSec=180
 TimeoutStopSec=90

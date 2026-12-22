@@ -1329,6 +1329,8 @@ pub fn close() -> Result<(), String> {
     crate::userhome::hide();
     // A damage check holds the pool: it ends first and keeps its place.
     crate::poolcheck::stop();
+    // The photo service's processes and binds, whatever its units say.
+    crate::immich::let_go()?;
     for at in [crate::immich::DATA, FILES_MNT] {
         if is_mounted(at) {
             run("umount", &[at])?;

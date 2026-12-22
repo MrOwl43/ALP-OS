@@ -1250,6 +1250,10 @@ pub fn db_env(password: &str) -> String {
     format!("DB_PASSWORD={password}\nPOSTGRES_PASSWORD={password}\n")
 }
 
+/// open(2) flags (x86-64).
+const O_DIRECTORY: i32 = 0o200_000;
+const O_NOFOLLOW: i32 = 0o400_000;
+
 /// A folder with this mode, owned by `uid:gid` when it is new (or always,
 /// with `force_owner`). Existing folders keep the owner a container gave
 /// them (Postgres and valkey change their own data folder's owner).
@@ -1265,19 +1269,26 @@ fn ensure_dir(path: &Path, mode: u32, uid: u32, gid: u32, force_owner: bool) -> 
         fs::create_dir_all(path).map_err(io)?;
     }
     if new || force_owner {
-        let m = fs::metadata(path).map_err(io)?;
+        // Opened as a folder that is no link, and changed through that: the
+        // photo service's user could put a link in its place meanwhile.
+        let dir = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+            .open(path)
+            .map_err(io)?;
+        let m = dir.metadata().map_err(io)?;
         if (m.uid(), m.gid()) != (uid, gid) {
             // exFAT and NTFS have no per-file owners: the archive disk is
             // mounted with uid=50000 (ADR 0014), so a refused chown there
             // is fine as long as the folder already shows that owner.
-            if let Err(e) = std::os::unix::fs::chown(path, Some(uid), Some(gid))
+            if let Err(e) = std::os::unix::fs::fchown(&dir, Some(uid), Some(gid))
                 && m.uid() != uid
             {
                 return Err(io(e));
             }
         }
-        if fs::metadata(path).map_err(io)?.mode() & 0o7777 != mode {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        if dir.metadata().map_err(io)?.mode() & 0o7777 != mode {
+            let _ = dir.set_permissions(fs::Permissions::from_mode(mode));
         }
     }
     Ok(())
@@ -1318,8 +1329,17 @@ fn unbind(dst: &str) -> Result<(), String> {
     if ok(&[dst]) {
         return Ok(());
     }
-    // Something still holds a file (Immich was killed a moment ago):
-    // detach the bind; the archive's own close reports a real hold.
+    // Something still holds a file: a process killed a moment ago lets go
+    // within seconds.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(300));
+        if ok(&[dst]) {
+            return Ok(());
+        }
+    }
+    // Last resort: detach the bind. It is in no list any more but keeps the
+    // disk open until its holder ends; the pool's close ends the photo
+    // service's processes first ([`let_go`]).
     if ok(&["--lazy", dst]) {
         eprintln!("ALP-OS Live: {dst} was busy; detached");
         return Ok(());
@@ -1554,6 +1574,66 @@ pub fn cleanup() -> Result<(), String> {
     let b = unbind(HOME);
     let c = unbind(IMPORTS_BIND);
     a.and(b).and(c)
+}
+
+/// Container ids of the photo service's user (/etc/subuid).
+const SUB_IDS: std::ops::RangeInclusive<u32> = 50_001..=54_096;
+/// The photo service's user manager.
+pub const MANAGER: &str = "user@50000.service";
+
+/// Is this uid the photo service's or one of its containers'?
+fn is_ours(uid: u32) -> bool {
+    uid == UID || SUB_IDS.contains(&uid)
+}
+
+/// Before the pool closes: the photo service lets go of it, whatever state
+/// its units are in. Stopping them is not enough: a unit stopped while it is
+/// still starting skips its `ExecStop=`, so the user's manager stays; a unit
+/// whose start was skipped undoes nothing; and a command alpd runs in the
+/// server's container is not part of the manager at all. Each of these kept
+/// the photo disks open ("could not be closed", CI 2026-12-22). A bind that is
+/// still in use after that is an error with its name, never detached: a
+/// detached one keeps the disks open and nothing shows it.
+pub fn let_go() -> Result<(), String> {
+    let quiet = |cmd: &str, args: &[&str]| {
+        let _ = Command::new(cmd).args(args).output();
+    };
+    // Without this systemd starts the manager again.
+    quiet("loginctl", &["disable-linger", "immich"]);
+    quiet("systemctl", &["stop", MANAGER]);
+    let binds = [ORIGINALS_BIND, IMPORTS_BIND, HOME, STORE];
+    let mut last = Ok(());
+    for _ in 0..5 {
+        let left = crate::leftovers::kill(&is_ours);
+        if left > 0 {
+            eprintln!("alp-live: ended {left} leftover processes of the photo service");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        last = binds.iter().try_for_each(|at| {
+            if !is_mount_point(at) {
+                return Ok(());
+            }
+            let o = Command::new("umount")
+                .arg(at)
+                .output()
+                .map_err(|e| format!("umount: {e}"))?;
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "umount: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        });
+        if last.is_ok() && left == 0 {
+            return Ok(());
+        }
+        if last.is_err() {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    last
 }
 
 /// Show what was imported in the gallery: the family's external library over
@@ -2091,6 +2171,68 @@ mod tests {
         assert_eq!(super::fingerprint("AB:CD"), None);
         assert_eq!(super::fingerprint(""), None);
         assert_eq!(super::fingerprint(&vec!["zz"; 32].join(":")), None);
+    }
+
+    #[test]
+    fn the_photo_services_ids_are_those_of_the_image() {
+        use super::{MANAGER, SUB_IDS, UID, is_ours};
+        assert_eq!(MANAGER, format!("user@{UID}.service"));
+        let (start, count) = (SUB_IDS.start(), SUB_IDS.end() - SUB_IDS.start() + 1);
+        for f in [
+            include_str!("../../../image/extra/etc/subuid"),
+            include_str!("../../../image/extra/etc/subgid"),
+        ] {
+            assert!(f.lines().any(|l| l == format!("immich:{start}:{count}")));
+        }
+        assert!(is_ours(50_000) && is_ours(50_001) && is_ours(54_096));
+        // Root, the Terminal's user and the image's other users never.
+        for other in [0, 1000, 49_999, 54_097, 58_415, 200_000] {
+            assert!(!is_ours(other), "{other}");
+        }
+    }
+
+    /// systemd.service(5): a oneshot unit stopped while it is still starting
+    /// skips `ExecStop=`; only `ExecStopPost=` runs. The user's manager must
+    /// go in both cases, before the store is unbound.
+    #[test]
+    fn a_stop_in_the_middle_of_the_start_ends_the_manager_too() {
+        let unit = include_str!("../../../image/units/alp-immich-images.service");
+        let post: Vec<&str> = unit
+            .lines()
+            .filter_map(|l| l.strip_prefix("ExecStopPost="))
+            .collect();
+        assert_eq!(
+            post,
+            [
+                "-/usr/bin/loginctl disable-linger immich",
+                "-/usr/bin/systemctl stop user@50000.service",
+                "/usr/bin/alpctl live immich cleanup-store",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_never_gets_an_owner_or_a_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let d = std::env::temp_dir().join(format!("alp-ensure-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        std::fs::set_permissions(d.join("real"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(d.join("real"), d.join("link")).unwrap();
+        let mode = |p: &str| std::fs::metadata(d.join(p)).unwrap().permissions().mode() & 0o7777;
+        let (uid, gid) = {
+            use std::os::unix::fs::MetadataExt;
+            let m = std::fs::metadata(&d).unwrap();
+            (m.uid(), m.gid())
+        };
+        assert!(super::ensure_dir(&d.join("link"), 0o700, uid, gid, true).is_err());
+        assert_eq!(mode("real"), 0o755);
+        super::ensure_dir(&d.join("real"), 0o700, uid, gid, true).unwrap();
+        assert_eq!(mode("real"), 0o700);
+        // New folders, also in a folder that is missing.
+        super::ensure_dir(&d.join("a/b"), 0o750, uid, gid, false).unwrap();
+        assert_eq!(mode("a/b"), 0o750);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

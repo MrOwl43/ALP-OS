@@ -167,7 +167,7 @@ Windows in `.github/workflows/windows-vm.yml`
 (`docs/streams/local-vm.md`). Screen findings on 0.2.94: `docs/streams/f-ui-walk-0.2.94.md`
 (not yet in TASKS.md). Open: scenarios that need Linux disk tools still run on CI only.
 In 0.3 (branch claude/0.3-m-sync): the walk's points are for the 0.3 screens, and the findings'
-state is in that file. Open: what holds the pool at Start over (`docs/streams/start-over-pool-hold.md`).
+state is in that file. Open: what held the pool at Start over is fixed in three places, not proven in a VM (`docs/streams/start-over-pool-hold.md`).
 
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 
