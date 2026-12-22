@@ -2,10 +2,10 @@
 
 //! Every combination of the five [`PwAnswers`] flags against
 //! [`password_page`] (batch K89 task K1, local model; checked against the
-//! code of 2026-12-21, which added the "Ready to set up" summary page).
+//! code of 2026-12-22, where the encrypt switch moved to the password page).
 //!
-//! Order: Saving > Where (place && !chosen) > Password (!held) >
-//! Summary (encrypt answered) > Protect.
+//! Order: Saving > Where (place && !chosen) > Summary (password held and
+//! encrypt answered) > Password.
 
 use alp_screen::model::setup::{PwAnswers, PwPage, password_page};
 
@@ -14,12 +14,10 @@ fn expected(a: PwAnswers) -> PwPage {
         PwPage::Saving
     } else if a.place && !a.chosen {
         PwPage::Where
-    } else if !a.held {
-        PwPage::Password
-    } else if a.encrypt {
+    } else if a.held && a.encrypt {
         PwPage::Summary
     } else {
-        PwPage::Protect
+        PwPage::Password
     }
 }
 
@@ -41,7 +39,7 @@ fn every_answer_combination_opens_the_right_page() {
         }
     }
     // The table reaches every page the setup can show.
-    assert_eq!(seen.len(), 5, "pages reached: {seen:?}");
+    assert_eq!(seen.len(), 4, "pages reached: {seen:?}");
 }
 
 #[test]

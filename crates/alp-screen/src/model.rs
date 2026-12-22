@@ -616,74 +616,65 @@ pub mod setup {
         pw == PwChoice::Set
     }
 
-    /// The protect page (flow diagram 1, owner 2026-12-12; UX gate pass 1:
-    /// one question per view). It opens on "stays unlocked"; the
-    /// locked-padlock button starts the encrypt path: explanation, then
-    /// the slide, then the ALP-OS Password typed again, and only then the
-    /// the recovery words.
+    /// The "Encrypt the photos too" switch on the password page (UX review
+    /// 2026-12-22, proposal 5; it replaces the protect page). Off is the
+    /// default, and only the person turns it on.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ProtectView {
-        /// Open padlock: keep the archive unlocked (the default), slide.
-        Unlocked,
-        /// Locked padlock: what encryption does, one sentence and a "?".
-        Explain,
-        /// Locked padlock: the red warning and the slide.
-        Slide,
-        /// The ALP-OS Password typed again.
-        Password,
+    pub enum EncryptSwitch {
+        /// A restore: the old archive keeps its own protection.
+        Hidden,
+        /// Off and greyed, with the reason (a text key).
+        Cannot(&'static str),
+        /// Free to choose; the note says what turning it on does to the
+        /// disk (empty: nothing more than preparing it).
+        Free { note: &'static str },
     }
 
-    /// The view the protect page opens on, every time.
-    pub fn protect_start() -> ProtectView {
-        ProtectView::Unlocked
-    }
-
-    /// The view after Continue on the encrypt path (`None`: the answer is
-    /// given, the page is done).
-    pub fn protect_next(view: ProtectView) -> Option<ProtectView> {
-        use ProtectView::*;
-        match view {
-            Explain => Some(Slide),
-            Slide => Some(Password),
-            Unlocked | Password => None,
-        }
-    }
-
-    /// The view Back goes to (`None`: leave the page).
-    pub fn protect_back(view: ProtectView) -> Option<ProtectView> {
-        use ProtectView::*;
-        match view {
-            Unlocked => None,
-            Explain => Some(Unlocked),
-            Slide => Some(Explain),
-            Password => Some(Slide),
-        }
-    }
-
-    /// The slide shows on these views only.
-    pub fn protect_has_slide(view: ProtectView) -> bool {
-        matches!(view, ProtectView::Unlocked | ProtectView::Slide)
-    }
-
-    /// Continue on the protect page: a slide view needs the slide at its
-    /// end, the password view a typed password (checked on press).
-    pub fn protect_can_go(view: ProtectView, slid: bool, typed: bool) -> bool {
-        match view {
-            ProtectView::Unlocked | ProtectView::Slide => slid,
-            ProtectView::Explain => true,
-            ProtectView::Password => typed,
-        }
-    }
-
-    /// Why Continue cannot be pressed yet (a text key), shown beside it.
-    pub fn protect_why(view: ProtectView, slid: bool, typed: bool) -> Option<&'static str> {
-        if protect_can_go(view, slid, typed) {
-            None
-        } else if view == ProtectView::Password {
-            Some("protect.why.pw")
+    /// `restore`: an old archive picked on a stick card. `reopen`: one
+    /// opened again by an installed system. `whole`: the photos go on a
+    /// disk that is erased and prepared. `folder`: only encryption would
+    /// erase it ([`EncryptSwitch::Free`] then says so).
+    pub fn encrypt_switch(
+        pw: PwChoice,
+        restore: bool,
+        reopen: bool,
+        whole: bool,
+        folder: bool,
+    ) -> EncryptSwitch {
+        if restore {
+            EncryptSwitch::Hidden
+        } else if reopen {
+            EncryptSwitch::Cannot("pw.enc.reopen")
+        } else if pw == PwChoice::NoPassword {
+            EncryptSwitch::Cannot("pw.enc.needs_pw")
+        } else if !whole {
+            EncryptSwitch::Cannot("pw.enc.needs_whole")
         } else {
-            Some("protect.why.slide")
+            EncryptSwitch::Free {
+                note: if folder { "pw.enc.erases" } else { "" },
+            }
         }
+    }
+
+    /// The switch's answer on Continue: `Ok(None)` leaves the answer a
+    /// restore brought. `Err`: on, but "if I lose both" is not ticked.
+    pub fn encrypt_answer(
+        s: EncryptSwitch,
+        on: bool,
+        understood: bool,
+    ) -> Result<Option<bool>, ()> {
+        match s {
+            EncryptSwitch::Hidden => Ok(None),
+            EncryptSwitch::Cannot(_) => Ok(Some(false)),
+            EncryptSwitch::Free { .. } if on && !understood => Err(()),
+            EncryptSwitch::Free { .. } => Ok(Some(on)),
+        }
+    }
+
+    /// An "encrypt" answer another choice made impossible (no whole disk
+    /// any more): asked again on the password page, never dropped silently.
+    pub fn encrypt_still_fits(s: EncryptSwitch, answer: Option<bool>) -> bool {
+        answer != Some(true) || !matches!(s, EncryptSwitch::Cannot(_))
     }
 
     /// The whole disk on the stick (a pool, also a mirror of two) is always
@@ -916,12 +907,10 @@ pub mod setup {
     /// itself).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum PwPage {
-        /// Type the password (twice).
+        /// Type the password (twice), and encrypt the photos or not.
         Password,
         /// Where the photos are kept (the Where page, before-password form).
         Where,
-        /// Encrypt the photos, or keep them open.
-        Protect,
         /// "Ready to set up" (UX strategy 0.2.89, owner 2026-12-12): every
         /// answer in plain words; the only page that sends them, so nothing
         /// is written or erased before it.
@@ -944,23 +933,22 @@ pub mod setup {
         pub place: bool,
         /// The disk question was answered (a disk, the whole disk, or Later).
         pub chosen: bool,
-        /// Encrypt or keep open was answered.
+        /// Encrypt or keep open was answered (and the password page is not
+        /// open again).
         pub encrypt: bool,
     }
 
     /// Setup order (0.2.89 spec 4.1, owner 2026-12-12): where the archive
-    /// goes first, then the ALP-OS Password, then encrypt or keep open.
+    /// goes first, then the ALP-OS Password with the encrypt switch.
     pub fn password_page(a: PwAnswers) -> PwPage {
         if a.saving {
             PwPage::Saving
         } else if a.place && !a.chosen {
             PwPage::Where
-        } else if !a.held {
-            PwPage::Password
-        } else if a.encrypt {
+        } else if a.held && a.encrypt {
             PwPage::Summary
         } else {
-            PwPage::Protect
+            PwPage::Password
         }
     }
 
@@ -2222,37 +2210,51 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn protect_page_opens_unlocked_and_words_need_slide_and_password() {
+    fn encryption_is_only_the_persons_own_choice() {
         use super::setup::{
-            ProtectView::*, protect_back, protect_can_go, protect_has_slide, protect_next,
-            protect_start, protect_why,
+            EncryptSwitch::*, PwChoice, encrypt_answer, encrypt_still_fits, encrypt_switch,
         };
-        assert_eq!(protect_start(), Unlocked);
-        // Unlocked: the slide alone confirms.
-        assert!(!protect_can_go(Unlocked, false, false));
-        assert!(protect_can_go(Unlocked, true, false));
-        assert_eq!(protect_next(Unlocked), None);
-        // Encrypt path: explanation, slide, password, in that order only.
-        assert_eq!(protect_next(Explain), Some(Slide));
-        assert_eq!(protect_next(Slide), Some(Password));
-        assert_eq!(protect_next(Password), None);
-        assert!(protect_can_go(Explain, false, false));
-        assert!(!protect_can_go(Slide, false, true));
-        assert!(protect_can_go(Slide, true, false));
-        assert!(!protect_can_go(Password, true, false));
-        assert!(protect_can_go(Password, false, true));
-        // Back walks the same path back to the unlocked view, then leaves.
-        assert_eq!(protect_back(Password), Some(Slide));
-        assert_eq!(protect_back(Slide), Some(Explain));
-        assert_eq!(protect_back(Explain), Some(Unlocked));
-        assert_eq!(protect_back(Unlocked), None);
-        // One question per view: the slide only where it is the question.
-        assert!(protect_has_slide(Unlocked) && protect_has_slide(Slide));
-        assert!(!protect_has_slide(Explain) && !protect_has_slide(Password));
-        // A disabled Continue says why.
-        assert_eq!(protect_why(Slide, false, false), Some("protect.why.slide"));
-        assert_eq!(protect_why(Password, true, false), Some("protect.why.pw"));
-        assert_eq!(protect_why(Explain, false, false), None);
+        let set = PwChoice::Set;
+        let free = encrypt_switch(set, false, false, true, false);
+        assert_eq!(free, Free { note: "" });
+        // Off unless turned on, and on only with "if I lose both" ticked.
+        assert_eq!(encrypt_answer(free, false, false), Ok(Some(false)));
+        assert_eq!(encrypt_answer(free, true, false), Err(()));
+        assert_eq!(encrypt_answer(free, true, true), Ok(Some(true)));
+        // A folder disk that encryption would erase says so.
+        assert_eq!(
+            encrypt_switch(set, false, false, true, true),
+            Free {
+                note: "pw.enc.erases"
+            }
+        );
+        // Not possible: greyed with the reason, and never "yes" by mistake.
+        for s in [
+            encrypt_switch(set, false, false, false, false),
+            encrypt_switch(set, false, true, true, false),
+            encrypt_switch(PwChoice::NoPassword, false, false, true, false),
+        ] {
+            assert!(matches!(s, Cannot(_)), "{s:?}");
+            assert_eq!(encrypt_answer(s, true, true), Ok(Some(false)));
+            // Chosen before for another disk: asked again.
+            assert!(!encrypt_still_fits(s, Some(true)));
+            assert!(encrypt_still_fits(s, Some(false)));
+        }
+        // A restore keeps the old archive's own answer, whatever shows.
+        let r = encrypt_switch(set, true, false, false, false);
+        assert_eq!(r, Hidden);
+        assert_eq!(encrypt_answer(r, true, true), Ok(None));
+        assert!(encrypt_still_fits(r, Some(true)));
+        let en: Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        for k in [
+            "pw.enc.reopen",
+            "pw.enc.needs_pw",
+            "pw.enc.needs_whole",
+            "pw.enc.erases",
+        ] {
+            assert!(en[k].is_string(), "missing text {k}");
+        }
     }
 
     #[test]
@@ -3267,7 +3269,7 @@ mod tests {
         };
         // Nothing answered yet: where the archive goes, first.
         assert_eq!(password_page(stick), PwPage::Where);
-        // A place chosen: the password form, then encrypt or keep open.
+        // A place chosen: the password form, with the encrypt switch.
         let placed = PwAnswers {
             chosen: true,
             ..stick
@@ -3277,7 +3279,7 @@ mod tests {
             held: true,
             ..placed
         };
-        assert_eq!(password_page(later), PwPage::Protect);
+        assert_eq!(password_page(later), PwPage::Password);
         // A password typed before the place (Back to the place page) does
         // not skip the place question.
         let typed = PwAnswers {
@@ -3300,7 +3302,7 @@ mod tests {
             held: true,
             ..PwAnswers::default()
         };
-        assert_eq!(password_page(installed), PwPage::Protect);
+        assert_eq!(password_page(installed), PwPage::Password);
         // Everything answered: the summary, never a send by itself.
         let answered = PwAnswers {
             held: true,

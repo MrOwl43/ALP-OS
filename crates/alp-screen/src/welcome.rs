@@ -413,7 +413,7 @@ impl StartUi {
         znav.append(&gtk4::Box::builder().hexpand(true).build());
         znav.append(&zone_go);
         // "Step 3 of 9 · Time zone" in the setup, hidden from Settings.
-        let zone_steps = style::steps(crate::setup::ZONE_STEP, 9, "");
+        let zone_steps = style::steps(crate::setup::ZONE_STEP, 8, "");
         // Cancel and Confirm stay in view (a 720 px screen cut them off).
         let zone_page = style::panel_pinned(
             &[
@@ -680,7 +680,7 @@ impl StartUi {
         }
         // Count only the steps this person will see (no place step on an
         // installed system; encryption is not chosen yet).
-        let of = crate::setup::steps_total(crate::setup::place_shown(w), false);
+        let of = crate::setup::steps_total(crate::setup::place_shown(w), true);
         for (n, name, key) in [
             (1, WELCOME, "step.1"),
             (2, NETWORK, "step.2"),

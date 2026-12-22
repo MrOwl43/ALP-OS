@@ -295,6 +295,8 @@ label.pill-chip.tone-grey { background-color: #6e7380; }
 .row-title { font-size: 12pt; }
 .row-sub { font-size: 10.5pt; color: #5c5c66; }
 
+.alp checkbutton check { margin-right: 8px; }
+
 /* Keyboard focus */
 .alp *:focus:focus-visible { outline: 3px solid alpha(@ACCENT@, 0.75); outline-offset: 2px; }
 .alp text:focus:focus-visible { outline: none; }
@@ -1285,40 +1287,6 @@ pub fn field(label: &str, entry: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible
     b
 }
 
-/// A large Cancel for a page that shows a slide to confirm (owner
-/// 2026-12-12: such a page can always be cancelled, with a big button at
-/// the bottom). `on` false gives the button back its Back look.
-pub fn cancel_role(b: &gtk4::Button, on: bool, t: &alp_screen::i18n::Texts) {
-    if on {
-        set_button_icon_text(b, "window-close-symbolic", &t.t("common.cancel"));
-        b.add_css_class("cancel-big");
-    } else {
-        set_button_icon_text(b, "go-previous-symbolic", &t.t("common.back"));
-        b.remove_css_class("cancel-big");
-    }
-}
-
-/// Whether Enter in a field may press a page's main button: only when the
-/// button is there, enabled, and not one of the buttons the design guards
-/// with a slide or hold (erase, format, start over, power off). Those keep
-/// their slide.
-pub fn enter_may_press(visible: bool, sensitive: bool, guarded: bool) -> bool {
-    visible && sensitive && !guarded
-}
-
-/// Marks a button as guarded: Enter in a field never presses it.
-pub fn mark_guarded(b: &gtk4::Button) {
-    b.add_css_class("guarded");
-}
-
-/// Enter in a field presses the page's main button (the one shared place for
-/// this); does nothing when the button is disabled or guarded.
-pub fn press_main(b: &gtk4::Button) {
-    if enter_may_press(b.is_visible(), b.is_sensitive(), b.has_css_class("guarded")) {
-        b.emit_clicked();
-    }
-}
-
 /// Enter in a field moves to the next field.
 pub fn focus_next(w: &impl IsA<gtk4::Widget>) {
     w.grab_focus();
@@ -1326,7 +1294,7 @@ pub fn focus_next(w: &impl IsA<gtk4::Widget>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{enter_may_press, scale_css};
+    use super::scale_css;
 
     #[test]
     fn pixel_sizes_follow_the_scale() {
@@ -1354,13 +1322,5 @@ mod tests {
         let s = scale_css(super::CSS, 2.0);
         assert!(s.contains("min-height: 68px"));
         assert!(!s.contains("34px"));
-    }
-
-    #[test]
-    fn enter_never_reaches_guarded_or_disabled_buttons() {
-        assert!(enter_may_press(true, true, false));
-        assert!(!enter_may_press(true, false, false));
-        assert!(!enter_may_press(false, true, false));
-        assert!(!enter_may_press(true, true, true));
     }
 }

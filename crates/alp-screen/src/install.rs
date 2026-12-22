@@ -1870,15 +1870,11 @@ impl InstallUi {
     /// Where page's pool list.
     fn sync_steps(&self) {
         let (n, of, key) = match self.mode.get() {
-            Mode::Setup => (
-                4,
-                crate::setup::steps_total(true, false),
-                "setup.name.place",
-            ),
-            Mode::FirstStart => (5, crate::setup::steps_total(false, false), "step.4"),
+            Mode::Setup => (4, crate::setup::steps_total(true, true), "setup.name.place"),
+            Mode::FirstStart => (5, crate::setup::steps_total(false, true), "step.4"),
             // The photos' place in setup v3: the step after "Where should
             // ALPArchive run?" (0.2.89 order, before the password).
-            Mode::SetupPhotos => (5, crate::setup::steps_total(true, false), "step.4"),
+            Mode::SetupPhotos => (5, crate::setup::steps_total(true, true), "step.4"),
             Mode::Settings | Mode::Pool => (0, 0, ""),
         };
         for name in ["install", "install-confirm"] {
