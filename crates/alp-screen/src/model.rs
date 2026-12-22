@@ -427,14 +427,15 @@ pub mod install {
     }
 
     /// The restore picked on a stick's card starts without asking again
-    /// only when the fresh plan erases nothing and opens exactly that old
-    /// archive disk again; anything else is refused (nothing is shown for
-    /// confirming: a restore never erases).
-    pub fn reopen_starts_unasked(p: &Plan, disk: &str) -> bool {
+    /// only when the fresh plan erases nothing and opens exactly the disks
+    /// of that old archive again (any order); anything else is refused
+    /// (nothing is shown for confirming: a restore never erases).
+    pub fn reopen_starts_unasked(p: &Plan, disks: &[String]) -> bool {
         p.erases.is_empty()
             && p.erase_ids.is_empty()
-            && p.reopen.len() == 1
-            && p.reopen[0] == disk
+            && !disks.is_empty()
+            && p.reopen.len() == disks.len()
+            && disks.iter().all(|d| p.reopen.contains(d))
             && !p.confirm_token.is_empty()
     }
 
@@ -2810,15 +2811,15 @@ mod tests {
     fn a_stick_restore_starts_only_when_it_erases_nothing() {
         use super::install::{plan, reopen_starts_unasked};
         let ok = plan(&json!({"erases": [], "reopen": ["sdd"], "confirm_token": "ab"}));
-        assert!(reopen_starts_unasked(&ok, "sdd"));
-        assert!(!reopen_starts_unasked(&ok, "sde"));
+        assert!(reopen_starts_unasked(&ok, &["sdd".to_string()]));
+        assert!(!reopen_starts_unasked(&ok, &["sde".to_string()]));
         let no_token = plan(&json!({"erases": [], "reopen": ["sdd"]}));
-        assert!(!reopen_starts_unasked(&no_token, "sdd"));
+        assert!(!reopen_starts_unasked(&no_token, &["sdd".to_string()]));
         let erases = plan(&json!({"erases": [{"disk": "sdd", "model": "X",
             "size": "2 TB", "contents": []}], "reopen": ["sdd"], "confirm_token": "ab"}));
-        assert!(!reopen_starts_unasked(&erases, "sdd"));
+        assert!(!reopen_starts_unasked(&erases, &["sdd".to_string()]));
         let two = plan(&json!({"erases": [], "reopen": ["sdd", "sde"], "confirm_token": "ab"}));
-        assert!(!reopen_starts_unasked(&two, "sdd"));
+        assert!(!reopen_starts_unasked(&two, &["sdd".to_string()]));
     }
 
     #[test]

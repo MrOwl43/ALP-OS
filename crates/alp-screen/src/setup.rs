@@ -2959,7 +2959,7 @@ impl SetupUi {
             )),
             // A stick card: any delete was confirmed in the wizard; here
             // it is only named (owner 2026-12-15: nothing after Ready).
-            Some(Pick::Card(c)) if c.reopen => Some((c.title.clone(), Some(restored()))),
+            Some(Pick::Card(c)) if c.reopen => Some((c.titles(), Some(restored()))),
             Some(Pick::Card(c)) => Some((
                 c.titles(),
                 Some(if c.disk.holds_files() || c.delete_os {
@@ -3382,6 +3382,28 @@ impl SetupUi {
         });
     }
 
+    /// Every disk of the old archive that the secret opened is kept with
+    /// the pick; `false` when one is missing (or the disks changed).
+    fn all_old_disks(&self, answer: &Value) -> bool {
+        let old = alp_screen::restore_view::old_disks(answer);
+        let mut chosen = self.chosen.borrow_mut();
+        let Some(Pick::Card(c)) = chosen.as_ref() else {
+            return true;
+        };
+        // An answer without disks: this disk alone, as before.
+        if old.missing > 0 {
+            return false;
+        }
+        if old.disks.is_empty() {
+            return true;
+        }
+        let Some(with) = c.clone().with_old(&old.disks) else {
+            return false;
+        };
+        *chosen = Some(Pick::Card(with));
+        true
+    }
+
     /// `archive/test-old` answered for the restore page.
     fn tested_old(
         &self,
@@ -3404,6 +3426,11 @@ impl SetupUi {
             self.stack.set_visible_child_name(PAGES[6]);
         };
         match r {
+            Ok(v) if opens(&v) && !self.all_old_disks(&v) => wrong(
+                "restore.missing",
+                "This archive is on more than one disk, and not all of them could be opened. Connect every disk of the archive and try again, or use the 12 recovery words.",
+                tab,
+            ),
             Ok(v) if opens(&v) => match tab {
                 // The old password opens it: it becomes this computer's
                 // password too; on to opening the archive.

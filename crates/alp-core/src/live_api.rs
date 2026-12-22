@@ -3269,8 +3269,16 @@ impl Live {
                 Response::json(200, &json!({}))
             }),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
+            // A secret is only tried before this system has a password;
+            // without one it only says which disks belong together.
             "archive/test-old" if post => self
                 .need_stick_setup()
+                .or_else(|e| match body(req) {
+                    Ok(b) if b.get("words").is_none() && b.get("password").is_none() => {
+                        self.need_open()
+                    }
+                    _ => Err(e),
+                })
                 .and_then(|()| self.archive_test_old(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
@@ -4807,7 +4815,10 @@ impl Live {
     /// archive on `disk`? Read only (`pool::test_old`, only disks that are
     /// an old ALP-Archive); one check at a time; a wrong answer counts
     /// like a wrong password, a right one resets the count.
-    /// `{"opens": bool}`.
+    /// `{disk}` alone: an old archive without encryption.
+    /// `{"opens": bool, "disks": [names], "missing": n}`: `disks` are all
+    /// the connected disks of that archive ([`pool::whole_old`]), `missing`
+    /// how many of its disks are not connected.
     fn archive_test_old(&self, req: &Request) -> Result<Response, Fail> {
         // One check at a time: guesses sent at once would all pass the
         // wait before the first failure counts (review of 75d3f3c, item 2).
@@ -4842,7 +4853,14 @@ impl Live {
                     "This is an old 64-letter key; this archive opens with its recovery words.",
                 ));
             };
-            pool::test_old(&disk, pool::OldSecret::Words(&secret))
+            old_disks(&disk, pool::OldSecret::Words(&secret))
+        } else if b.get("password").is_none() {
+            // No secret, so nothing to guess: no wait and no count.
+            return match pool::whole_old(&disk, None) {
+                Ok(Some(w)) => Ok(whole_json(&w)),
+                Ok(None) => Ok(Response::json(200, &json!({"opens": false}))),
+                Err(e) => Err(old_failed(e)),
+            };
         } else {
             let pw = zeroize::Zeroizing::new(
                 field(&b, "password")?
@@ -4851,19 +4869,18 @@ impl Live {
                     .to_string(),
             );
             self.password_wait()?;
-            pool::test_old(&disk, pool::OldSecret::Password(&pw))
+            old_disks(&disk, pool::OldSecret::Password(&pw))
         };
         match res {
-            Ok(true) => {
+            Ok(Some(w)) => {
                 *lock(&self.tries) = Tries::default();
-                Ok(Response::json(200, &json!({"opens": true})))
+                Ok(whole_json(&w))
             }
-            Ok(false) => {
+            Ok(None) => {
                 lock(&self.tries).failed();
                 Ok(Response::json(200, &json!({"opens": false})))
             }
-            Err(e) if e == pool::NO_PASSWORD_SLOT => Err(Fail::new("restore.no_password_slot", e)),
-            Err(e) => Err(Fail::new("archive.failed", e)),
+            Err(e) => Err(old_failed(e)),
         }
     }
 
@@ -7524,6 +7541,32 @@ fn clock_json() -> Value {
         "synced_at": clock::synced_at(),
         "base": clock::base().map(|local| if local { "local" } else { "utc" }),
     })
+}
+
+/// Does `secret` open the encrypted old archive on `disk`, and which
+/// disks is it on? Read only; the disks are looked for only once it opens.
+fn old_disks(disk: &str, secret: pool::OldSecret) -> Result<Option<pool::WholeOld>, String> {
+    if pool::test_old(disk, secret)? {
+        pool::whole_old(disk, Some(secret))
+    } else {
+        Ok(None)
+    }
+}
+
+fn whole_json(w: &pool::WholeOld) -> Response {
+    Response::json(
+        200,
+        &json!({"opens": true, "disks": w.disks, "missing": w.missing}),
+    )
+}
+
+fn old_failed(e: String) -> Fail {
+    let key = match e.as_str() {
+        pool::NO_PASSWORD_SLOT => "restore.no_password_slot",
+        pool::OLD_COPIES => "restore.copies",
+        _ => "archive.failed",
+    };
+    Fail::new(key, e)
 }
 
 /// Opens the old pool for the `archive.reopen` job, with its progress.

@@ -729,9 +729,7 @@ fn build(app: &adw::Application) {
             Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false, Some(false)),
             // 0.3 stick cards: the delete (if any) was confirmed in the
             // wizard; the plan is checked again before anything starts.
-            Some(where_page::Pick::Card(c)) if c.reopen => {
-                i.reopen_picked(&c.disk.disk, c.encrypted)
-            }
+            Some(where_page::Pick::Card(c)) if c.reopen => i.reopen_picked(&c),
             Some(where_page::Pick::Card(c)) => {
                 i.erase_card(&c.disks(), c.delete_os, Some(c.internal), c.all_space)
             }

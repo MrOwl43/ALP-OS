@@ -469,11 +469,6 @@ pub const OWN_DISKS_RISK: &str = "own_disks_risk";
 /// and the archive opens with the old password or the 12 words. Kept as a
 /// text key for older alpd answers.
 pub const RESTORE_ENCRYPTED: &str = "restore_encrypted";
-/// Greyed on the stick: more than one old archive disk (encrypted or not)
-/// is connected. The stick restores one disk; an archive on two disks (or a
-/// second archive plugged in) could not be told apart and would stop the
-/// setup half way.
-pub const RESTORE_SEVERAL: &str = "restore_several";
 
 /// Windows or macOS on the disk, as alpd's disk rules say on any page.
 fn holds_desktop_os(d: &Disk) -> bool {
@@ -500,14 +495,14 @@ pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
         .filter(|d| inside(d) && holds_desktop_os(d))
         .map(|d| d.name.as_str())
         .collect();
-    let old = disks.iter().filter(|d| d.reopenable).count();
     let mut list = disks.to_vec();
     for d in list.iter_mut() {
         if d.offers.is_null() || d.hidden(key) || d.locked_why(key).is_some() {
             continue;
         }
+        // An archive on two disks: either of its cards opens both.
         let why = if d.reopenable {
-            (old > 1).then_some(RESTORE_SEVERAL)
+            None
         } else {
             match way {
                 StickWay::Live if d.internal != Some(false) => Some(LIVE_INTERNAL),
@@ -590,9 +585,36 @@ pub struct StickPick {
     pub second: Option<(crate::model::place::Erasable, String)>,
     /// With a second one: the space of both, instead of a second copy.
     pub all_space: bool,
+    /// A restore: the other old archive disks of its kind that are
+    /// connected, and their cards' titles.
+    pub other_old: Vec<(String, String)>,
+    /// Those of them that hold the same archive ([`StickPick::with_old`]).
+    pub rest: Vec<(String, String)>,
 }
 
 impl StickPick {
+    /// This restore with every disk of its archive, as alpd found them
+    /// (`archive/test-old`); `None` when one of them was not on the cards
+    /// (the disks changed meanwhile).
+    pub fn with_old(mut self, names: &[String]) -> Option<StickPick> {
+        if !self.reopen || !names.contains(&self.disk.disk) {
+            return None;
+        }
+        self.rest = names
+            .iter()
+            .filter(|n| **n != self.disk.disk)
+            .map(|n| self.other_old.iter().find(|(o, _)| o == n).cloned())
+            .collect::<Option<_>>()?;
+        Some(self)
+    }
+
+    /// The disks that are opened again.
+    pub fn old_names(&self) -> Vec<String> {
+        std::iter::once(self.disk.disk.clone())
+            .chain(self.rest.iter().map(|(n, _)| n.clone()))
+            .collect()
+    }
+
     /// This pick with the disk `name` beside it, which must be one that the
     /// page offered ([`stick_second_disks`]).
     pub fn with_second(
@@ -623,10 +645,11 @@ impl StickPick {
 
     /// Their titles, for "Ready to set up".
     pub fn titles(&self) -> String {
-        match &self.second {
-            Some((_, two)) => format!("{}, {two}", self.title),
-            None => self.title.clone(),
-        }
+        std::iter::once(self.title.as_str())
+            .chain(self.second.iter().map(|(_, t)| t.as_str()))
+            .chain(self.rest.iter().map(|(_, t)| t.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -653,15 +676,27 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
     }
     let p = picked(way.page(), disk, action)?;
     let d = disks.iter().find(|d| d.name == disk)?;
+    let reopen = p.reopen.is_some();
+    let other_old = disks
+        .iter()
+        .filter(|o| reopen && o.reopenable && o.name != disk)
+        .filter(|o| o.old_encrypted == d.old_encrypted)
+        .filter_map(|o| {
+            let c = cards.old_archives.iter().find(|c| c.disk == o.name)?;
+            Some((o.name.clone(), c.title.clone()))
+        })
+        .collect();
     Some(StickPick {
         disk: erasable(d),
         title: card.title.clone(),
-        reopen: p.reopen.is_some(),
+        reopen,
         delete_os: p.delete_os.is_some(),
         internal: d.internal == Some(true),
-        encrypted: p.reopen.is_some() && d.old_encrypted,
+        encrypted: reopen && d.old_encrypted,
         second: None,
         all_space: false,
+        other_old,
+        rest: Vec::new(),
     })
 }
 
@@ -673,7 +708,7 @@ pub fn stick_plan_body(p: &StickPick) -> Value {
     let mut v = serde_json::json!({"system": null, "keep_running": true});
     if p.reopen {
         v["data"] = serde_json::json!([]);
-        v["reopen"] = serde_json::json!([disk]);
+        v["reopen"] = serde_json::json!(p.old_names());
     } else {
         v["data"] = serde_json::json!([disk]);
         if let Some((two, _)) = &p.second {
@@ -700,7 +735,8 @@ pub fn stick_plan_body(p: &StickPick) -> Value {
 /// the plan after the password must find them again unchanged.
 pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Option<StickPick> {
     if p.reopen {
-        return crate::model::install::reopen_starts_unasked(plan, &p.disk.disk).then(|| p.clone());
+        return crate::model::install::reopen_starts_unasked(plan, &p.old_names())
+            .then(|| p.clone());
     }
     if p.second.is_some() {
         // Both exactly as the cards showed them; the second one is empty.
@@ -1100,18 +1136,46 @@ mod tests {
     }
 
     #[test]
-    fn two_old_archive_disks_are_not_restored_from_the_stick() {
+    fn an_old_archive_on_two_disks_is_opened_with_both() {
+        use crate::model::install;
         for enc in [false, true] {
             let mut d = stick_home(enc);
-            let mut other = d[4].clone();
-            other.name = "sdf".into();
-            // One encrypted and one plain counts too.
-            other.old_encrypted = !enc;
-            d.push(other);
-            let c = stick_cards(&d, StickWay::Restore);
-            assert!(c.old_archives.is_empty());
-            assert_eq!(locked_why(&c, "sdd").as_deref(), Some(RESTORE_SEVERAL));
-            assert!(stick_pick(&d, StickWay::Restore, "sdd", &json!({"do": "restore"})).is_none());
+            for (name, encrypted) in [("sdf", enc), ("sdg", enc), ("sdh", !enc)] {
+                let mut other = d[4].clone();
+                other.name = name.into();
+                other.old_encrypted = encrypted;
+                d.push(other);
+            }
+            let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+            for one in ["sdd", "sdf"] {
+                let p = stick_pick(&d, StickWay::Restore, one, &json!({"do": "restore"})).unwrap();
+                assert_eq!(p.old_names(), names(&[one]));
+                // Its kind only: an encrypted archive has no plain disk.
+                assert_eq!(p.other_old.len(), 2);
+                let both = p.clone().with_old(&names(&["sdd", "sdf"])).unwrap();
+                assert_eq!(
+                    both.titles().matches(", ").count(),
+                    1 + 2 * p.title.matches(", ").count()
+                );
+                let body = stick_plan_body(&both);
+                assert_eq!(body["reopen"].as_array().unwrap().len(), 2);
+                assert_eq!(body["data"], json!([]));
+                let plan = |l: &[&str]| {
+                    install::plan(&json!({"erases": [], "reopen": l, "confirm_token": "ab"}))
+                };
+                assert!(stick_plan_check(&both, &plan(&["sdf", "sdd"])).is_some());
+                for other in [
+                    &["sdd"][..],
+                    &["sdd", "sdg"],
+                    &["sdd", "sdf", "sdg"],
+                    &["sdd", "sdd"],
+                ] {
+                    assert!(stick_plan_check(&both, &plan(other)).is_none());
+                }
+                // Not the picked disk, or one that no card shows.
+                assert!(p.clone().with_old(&names(&["sdg"])).is_none());
+                assert!(p.clone().with_old(&names(&["sdd", "sdf", "sdh"])).is_none());
+            }
         }
     }
 
