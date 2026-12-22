@@ -97,7 +97,13 @@ kinds! {
     GalleryRestore = "gallery_restore",
     /// Smart search looks at photos.
     SmartSearch = "smart_search",
+    /// Smart search is being turned on: the model server starts and the
+    /// photo service is restarted to use it (alpd, ADR 0056).
+    SmartSearchStart = "smart_search_start",
     Faces = "faces",
+    /// Face recognition was turned off: what it made in the gallery is
+    /// being removed (alpd, ADR 0052; can take long on a big gallery).
+    FacesOff = "faces_off",
     /// Dates, places and small pictures of new photos.
     GalleryPhotos = "gallery_photos",
     GalleryVideos = "gallery_videos",
