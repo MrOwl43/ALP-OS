@@ -6,6 +6,8 @@ pixels, so no OCR and no extra packages. Screenshots go to the output folder.
 
 Usage: tests/vm/t-local-screen.py <disk-image(.img or .img.xz)> [out-dir]
 Env:   ALP_UI_WAIT=<s>  longest wait for each screen (default 600); run-local.py env too.
+       ALP_VM_DIR=<dir> works in <dir>/t-local-screen and starts clean there; a VM kept in
+                        <dir> itself is never touched.
 """
 import os
 import struct
@@ -20,13 +22,15 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'lib'))
 import vmctl  # noqa: E402
 
-# Points on the 1280x800 screen.
-CORNER = (1275, 795)     # blue once the graphical desktop is shown
-CARD = (340, 420)        # white when a setup card is open
-FOOTER_LEFT = (380, 618)  # white on Welcome, the grey Back button on Network
-CONTINUE_EDGE = (790, 618)
-CONTINUE = (845, 618)
-BACK = (417, 618)
+# Points on the 1280x800 screen of ALP-OS 0.3 (dark at first, as in demo 0.28): the page
+# between a 52-pixel top bar and a bottom bar from y=724 that holds Back and Continue on
+# every setup page.
+PAGE = (1270, 300)           # the page's empty right edge
+BAR = (1275, 795)            # the bottom bar, right of its buttons
+BACK_FILL = (30, 745)        # empty bar on Welcome, the grey Back button on Network
+CONTINUE_FILL = (1055, 740)  # the blue Continue button, left of its word
+CONTINUE = (1150, 762)
+BACK = (77, 762)
 
 
 def pixels(path):
@@ -67,24 +71,26 @@ def pixels(path):
     return lambda x, y: tuple(rows[y][x * step:x * step + 3])
 
 
-def white(rgb):
-    return min(rgb) >= 252
+def near(rgb, value):
+    """A grey within 5 of value. The bars are 28, the page 36, Back 58; a console is 0."""
+    return all(abs(v - value) <= 5 for v in rgb)
 
 
-def grey(rgb):  # the Back button's fill
-    return all(220 <= v <= 248 for v in rgb)
-
-
-def blue(rgb):  # the Continue button's fill
+def blue(rgb):  # the Continue button's fill; dimmed while it cannot be pressed
     return rgb[2] >= 180 and rgb[0] <= 80
 
 
+def desktop(px):  # alp-screen is up: its page above its bottom bar
+    page, bar = px(*PAGE), px(*BAR)
+    return near(page, 36) and near(bar, 28) and page[0] > bar[0]
+
+
 def welcome(px):
-    return white(px(*CARD)) and white(px(*FOOTER_LEFT)) and blue(px(*CONTINUE_EDGE))
+    return desktop(px) and near(px(*BACK_FILL), 28) and blue(px(*CONTINUE_FILL))
 
 
 def network(px):
-    return white(px(*CARD)) and grey(px(*FOOTER_LEFT)) and blue(px(*CONTINUE_EDGE))
+    return desktop(px) and near(px(*BACK_FILL), 58) and blue(px(*CONTINUE_FILL))
 
 
 class Screen:
@@ -113,20 +119,20 @@ class Screen:
 
     def expect(self, name, check, retry=None):
         """Wait until check(pixels) holds twice in a row; nudge so the guest repaints."""
-        start, hits, retried, desktop = time.time(), 0, False, False
+        start, hits, retried, up = time.time(), 0, False, False
         png = self.out / f'{name}.png'
         while time.time() - start < self.wait_s:
             if self.vm.poll() is not None:
                 sys.exit(f'FAIL: the VM stopped (exit {self.vm.returncode})')
             # No input before the desktop is up: pointer events during boot left the
             # guest on its text console (seen 2026-12-22).
-            if desktop:
+            if up:
                 self.tick += 1
                 vmctl.pointer(self.q, 640, 796 - 2 * (self.tick % 2))
             time.sleep(3)
             vmctl.shot(self.q, str(png))
             px = pixels(png)
-            desktop = desktop or px(*CORNER)[2] > 80  # the blue background; a console is black
+            up = up or desktop(px)
             hits = hits + 1 if check(px) else 0
             if hits == 2:
                 print(f'ok:   {name} after {int(time.time() - start)}s', flush=True)
@@ -144,7 +150,10 @@ def main(argv):
     out = Path(argv[1] if len(argv) > 1 else 'out/qa/local-screen').resolve()
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='alpvm-') as tmp:
-        vm_dir = Path(os.environ.get('ALP_VM_DIR') or tmp).resolve()
+        # Its own folder, also inside ALP_VM_DIR: --reset below deletes the image's saved
+        # state, which must never be the VM someone keeps with run-local.py.
+        base = os.environ.get('ALP_VM_DIR')
+        vm_dir = (Path(base) / 't-local-screen' if base else Path(tmp)).resolve()
         name = image.stem if image.suffix == '.xz' else image.name
         env = dict(os.environ, ALP_HEADLESS='1', ALP_VM_DIR=str(vm_dir))
         env.setdefault('ALP_SSH_PORT', '3655')

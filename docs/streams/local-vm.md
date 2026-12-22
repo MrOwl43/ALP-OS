@@ -49,7 +49,7 @@ Tested: headless boot to the lock screen, `--reset`. Not tested: the window (`co
 (`<state>/qmp.sock`). `tests/lib/vmctl.py` uses it (no extra tools; plain Python):
 
 ```bash
-python3 tests/lib/vmctl.py click 845 618          # pixel coordinates of the 1280x800 screen
+python3 tests/lib/vmctl.py click 1150 762         # pixel coordinates of the 1280x800 screen
 python3 tests/lib/vmctl.py settle after.png       # wait until the screen is calm, then save it
 python3 tests/lib/vmctl.py key esc | key alt-left | type "text" | hold ret 4 | drag 377 537 915 537 | scroll down 8
 python3 tests/lib/vmctl.py shot now.png           # one screenshot, no waiting
@@ -75,7 +75,10 @@ No TPM on Windows. CI proves this path in software emulation: `.github/workflows
 ## Scripted screen test
 
 `tests/vm/t-local-screen.py <image>` boots headless, waits for Welcome, presses Continue and
-Back, and checks a few pixels (1280x800 layout: update the points when the card moves).
+Back, and checks a few pixels of the 0.3 screens (1280x800, dark; an image of 0.2.x fails).
+Update the points at the top of the file when the bottom bar or its colours change. It always
+starts clean, in a folder of its own (`<ALP_VM_DIR>/t-local-screen/` when that is set), so a VM
+you keep with `run-local.py` stays as it is.
 
 ## The CI runner on a Mac: `run-vm.sh`
 
