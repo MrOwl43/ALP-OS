@@ -19,6 +19,7 @@ Env:   ALP_RAM=<size>      guest memory (default 4G, the ALP-OS minimum)
 State is kept per image name in <ALP_VM_DIR>/<name>/. The image is never written (the
 system disk is an overlay). <state>/qmp.addr names the control socket for vmctl.py.
 """
+import gzip
 import lzma
 import os
 import platform
@@ -106,7 +107,11 @@ def main(argv):
         print(f'State deleted: {state}')
     state.mkdir(parents=True, exist_ok=True)
     if not (state / 'vars.fd').exists():
-        shutil.copyfile(vars_template, state / 'vars.fd')
+        if vars_template.is_file():
+            shutil.copyfile(vars_template, state / 'vars.fd')
+        else:  # some Windows QEMU packages leave it out: see firmware/README.md
+            with gzip.open(here / 'firmware' / 'edk2-i386-vars.fd.gz') as src:
+                (state / 'vars.fd').write_bytes(src.read())
 
     def create(name, *args):
         disk = state / name

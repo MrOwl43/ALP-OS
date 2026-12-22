@@ -12,6 +12,7 @@ on:
       - .github/workflows/windows-vm.yml
       - tests/vm/run-local.py
       - tests/vm/t-local-screen.py
+      - tests/vm/firmware/**
       - tests/lib/vmctl.py
   workflow_dispatch:
 
@@ -27,9 +28,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install QEMU (exact version)
         run: choco install qemu --version=2026.12.11 --no-progress -y
-      - name: Show the firmware files this QEMU ships
-        shell: bash
-        run: ls -l "/c/Program Files/qemu/share" | grep -iE 'edk2|ovmf|\.fd' || true
       - name: Download the newest test-build image
         shell: bash
         env:
