@@ -25,6 +25,7 @@ have_flock() { command -v flock >/dev/null 2>&1; }
 take_slot() {
     if have_flock; then flock -n 9; return; fi
     if mkdir "$1.d" 2>/dev/null; then
+        # shellcheck disable=SC2064  # expand now: $1 is gone when the trap runs
         trap "rmdir '$1.d' 2>/dev/null" EXIT
         return 0
     fi
