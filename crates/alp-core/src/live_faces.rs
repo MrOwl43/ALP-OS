@@ -9,7 +9,10 @@
 //!   folder says "enabled" and the photo service runs.
 //! - `alp-faces` gets one argument each, never a shell, a clean environment,
 //!   a time limit and an output limit; its JSON is passed on only after it
-//!   was read as JSON.
+//!   was read as JSON. It runs as the user `alp-faces` in the timer's own
+//!   sandbox (`systemd-run`, [`user_command`]); only `on` runs as root.
+//! - Turning off and removing a person need the ALP-OS Password, checked by
+//!   alpd with its back-off (as deleting photos).
 //! - Names, ids and answers are checked here again (the screen checked them
 //!   first, `alp-faces` checks them a third time).
 //! - `faces/face` only for photos named in the last `faces/review`, so the
@@ -81,6 +84,9 @@ pub fn available() -> bool {
 /// The screen's calls and the face pictures they may ask for.
 pub struct Faces {
     bin: PathBuf,
+    /// Run as the user `alp-faces` in the service's sandbox
+    /// ([`user_command`]); off only for the tests' stand-in program.
+    sandbox: bool,
     /// Photo ids named in the last review: the only ones `faces/face`
     /// serves.
     review: Mutex<HashSet<String>>,
@@ -108,10 +114,20 @@ impl Faces {
     pub fn new(bin: impl Into<PathBuf>) -> Self {
         Faces {
             bin: bin.into(),
+            sandbox: true,
             review: Mutex::new(HashSet::new()),
             off: Arc::new(AtomicBool::new(false)),
             runs: Arc::new(AtomicUsize::new(0)),
             last_off_try: Mutex::new(None),
+        }
+    }
+
+    /// Tests: a stand-in program, run directly.
+    #[cfg(test)]
+    fn direct(bin: impl Into<PathBuf>) -> Self {
+        Faces {
+            sandbox: false,
+            ..Faces::new(bin)
         }
     }
 
@@ -129,10 +145,20 @@ impl Faces {
     }
 
     /// `faces/<route>`, after sign-in and with the index open (live_api).
-    pub fn handle(&self, route: &str, req: &Request) -> Result<Response, Fail> {
+    /// `check_password`: alpd's own check with its back-off, asked for the
+    /// two calls that erase names ([`Call::needs_password`]).
+    pub fn handle(
+        &self,
+        route: &str,
+        req: &Request,
+        check_password: impl FnOnce(&str) -> Result<(), Fail>,
+    ) -> Result<Response, Fail> {
         let call = parse_call(route, req)?;
         if !self.available() {
             return Err(missing());
+        }
+        if call.needs_password() {
+            check_password(&password(req)?)?;
         }
         match call {
             Call::Review => self.review(),
@@ -143,6 +169,9 @@ impl Faces {
                 if self.off.load(Ordering::SeqCst) {
                     return Err(busy());
                 }
+                if self.folder_missing() {
+                    return Err(Fail::new("faces.off", "People in photos is off."));
+                }
                 let v = self.run(&args, ANSWER_SECS)?;
                 Ok(Response::json(200, &v))
             }
@@ -152,6 +181,12 @@ impl Faces {
     fn review(&self) -> Result<Response, Fail> {
         // Turning off erases everything: the page shows "off" at once.
         if self.off.load(Ordering::SeqCst) {
+            self.forget_review();
+            return Ok(Response::json(200, &json!({"enabled": false})));
+        }
+        // Never turned on: nothing to read (and nothing to bind into the
+        // sandbox).
+        if self.folder_missing() {
             self.forget_review();
             return Ok(Response::json(200, &json!({"enabled": false})));
         }
@@ -197,8 +232,11 @@ impl Faces {
         if self.off.load(Ordering::SeqCst) {
             return Err(busy());
         }
-        // `on` prints a sentence, not JSON.
-        self.run_text(&["on".into()], ON_SECS)?;
+        // `on` prints a sentence, not JSON. The one call run as root: it
+        // makes the face folder inside the index (root's) and gives it to
+        // the user `alp-faces`; it reads no photo and asks the photo
+        // service nothing.
+        self.run_bytes(&["on".into()], ON_SECS, As::Root)?;
         eprintln!("alpd: faces: turned on from the screen");
         if unit_active(immich::UNIT) {
             systemctl(&["start", "--no-block", TIMER]);
@@ -220,6 +258,7 @@ impl Faces {
     fn spawn_off(&self) {
         *lock(&self.last_off_try) = Some(Instant::now());
         let (bin, off, runs) = (self.bin.clone(), self.off.clone(), self.runs.clone());
+        let (sandbox, missing) = (self.sandbox, self.folder_missing());
         std::thread::spawn(move || {
             systemctl(&["stop", TIMER]);
             // A running sync stops at once (it saves every 25 photos and
@@ -232,12 +271,14 @@ impl Faces {
                 }
                 std::thread::sleep(Duration::from_millis(200));
             };
-            match run_capped(
-                &bin,
-                &["off".into()],
-                Duration::from_secs(OFF_SECS),
-                OUT_MAX,
-            ) {
+            let (cmd, args) = command(&bin, sandbox, &["off".into()], OFF_SECS, As::User);
+            let r = if missing {
+                // Never turned on (or already erased): nothing to do.
+                Ok(Vec::new())
+            } else {
+                run_capped(&cmd, &args, Duration::from_secs(OFF_SECS + 30), OUT_MAX)
+            };
+            match r {
                 Ok(_) => eprintln!("alpd: faces: turned off, face data erased"),
                 Err(e) => eprintln!(
                     "alpd: faces: {CODE_FAILED}: turning off did not finish ({e}); tried again later"
@@ -278,8 +319,13 @@ impl Faces {
     }
 
     /// Runs `alp-faces` and reads its answer as one JSON object.
+    /// `true` when the face folder was never made (the sandbox binds it).
+    fn folder_missing(&self) -> bool {
+        self.sandbox && !Path::new(DIR).is_dir()
+    }
+
     fn run(&self, args: &[String], secs: u64) -> Result<Value, Fail> {
-        let out = self.run_bytes(args, secs)?;
+        let out = self.run_bytes(args, secs, As::User)?;
         serde_json::from_slice::<Value>(&out)
             .ok()
             .filter(Value::is_object)
@@ -289,14 +335,14 @@ impl Faces {
             })
     }
 
-    fn run_text(&self, args: &[String], secs: u64) -> Result<(), Fail> {
-        self.run_bytes(args, secs).map(|_| ())
-    }
-
-    fn run_bytes(&self, args: &[String], secs: u64) -> Result<Vec<u8>, Fail> {
+    fn run_bytes(&self, args: &[String], secs: u64, who: As) -> Result<Vec<u8>, Fail> {
         let _slot = Slot::take(&self.runs).ok_or_else(busy)?;
         let what = args.first().map_or("", String::as_str);
-        run_capped(&self.bin, args, Duration::from_secs(secs), OUT_MAX).map_err(|e| {
+        let (cmd, cmd_args) = command(&self.bin, self.sandbox, args, secs, who);
+        // The sandbox's own limit stops the program; this one, a little
+        // later, stops a `systemd-run` that hangs.
+        let limit = Duration::from_secs(secs + if self.sandbox { 30 } else { 0 });
+        run_capped(&cmd, &cmd_args, limit, OUT_MAX).map_err(|e| {
             // Never the error text itself: it could hold what was typed.
             eprintln!("alpd: faces: {CODE_FAILED}: alp-faces {what}: {e}");
             failed()
@@ -311,6 +357,109 @@ impl Faces {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+impl Call {
+    /// Turning off and removing a person erase names: the ALP-OS Password
+    /// comes with the request and alpd checks it (as for deleting photos).
+    pub fn needs_password(&self) -> bool {
+        match self {
+            Call::Off => true,
+            Call::Answer(a) => a.first().is_some_and(|c| c == "delete-person"),
+            _ => false,
+        }
+    }
+}
+
+/// The `password` field (wiped from memory when dropped).
+fn password(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
+    let b: Value = serde_json::from_slice(&req.body)
+        .map_err(|_| Fail::new("request.json", "The request is not valid JSON."))?;
+    b["password"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .map(|p| zeroize::Zeroizing::new(p.to_string()))
+        .ok_or_else(|| Fail::new("request.json", "The request misses \"password\"."))
+}
+
+/// Who a run is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum As {
+    /// Only `on` (see [`Faces::turn_on`]).
+    Root,
+    /// Every other call: the user `alp-faces` in the timer's sandbox.
+    User,
+}
+
+/// The program and arguments to start: `bin` itself (as root, or the
+/// tests' stand-in), or `systemd-run` with the sandbox of [`user_command`].
+pub fn command(
+    bin: &Path,
+    sandbox: bool,
+    args: &[String],
+    secs: u64,
+    who: As,
+) -> (PathBuf, Vec<String>) {
+    if sandbox && who == As::User {
+        (
+            PathBuf::from("/usr/bin/systemd-run"),
+            user_command(bin, args, secs),
+        )
+    } else {
+        (bin.to_path_buf(), args.to_vec())
+    }
+}
+
+/// The timer's unit; its sandbox is used for the screen's runs too, so
+/// both stay the same.
+const SERVICE_FILE: &str = include_str!("../../../image/faces/alp-faces-sync.service");
+
+/// Lines of the service that are about the timer's run, not the sandbox:
+/// the screen's runs are short and someone waits for them.
+const NOT_SANDBOX: &[&str] = &[
+    "Type",
+    "ExecStart",
+    "TimeoutStartSec",
+    "Nice",
+    "IOSchedulingClass",
+    "CPUWeight",
+    "IOWeight",
+];
+
+/// `systemd-run` arguments that run `bin args` once as the user
+/// `alp-faces`, with every sandbox line of `alp-faces-sync.service`
+/// (user, folder binding, the family key as a credential, no network but
+/// localhost, system call filter...), at most `secs`, the output on the
+/// pipe and the exit code passed back. `review` gets no key (it reads only
+/// the face folder). One argument each, no shell.
+pub fn user_command(bin: &Path, args: &[String], secs: u64) -> Vec<String> {
+    let mut out: Vec<String> = ["--quiet", "--pipe", "--wait", "--collect"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let review = args.first().is_some_and(|a| a == "review");
+    let mut in_service = false;
+    for line in SERVICE_FILE.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_service = line == "[Service]";
+            continue;
+        }
+        if !in_service || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, _)) = line.split_once('=') else {
+            continue;
+        };
+        if NOT_SANDBOX.contains(&k) || (review && k == "LoadCredential") {
+            continue;
+        }
+        out.push(format!("--property={line}"));
+    }
+    out.push(format!("--property=RuntimeMaxSec={secs}"));
+    out.push("--".into());
+    out.push(bin.display().to_string());
+    out.extend(args.iter().cloned());
+    out
 }
 
 /// What the background tick does next.
@@ -614,6 +763,19 @@ mod tests {
         }
     }
 
+    impl Faces {
+        /// [`Faces::handle`] with a stand-in password check.
+        fn call(&self, route: &str, r: &Request) -> Result<Response, Fail> {
+            self.handle(route, r, |pw| {
+                if pw == "right" {
+                    Ok(())
+                } else {
+                    Err(Fail::new("password.wrong", "That is not the password."))
+                }
+            })
+        }
+    }
+
     fn post(route: &str, body: &str) -> Result<Call, Fail> {
         parse_call(route, &req("POST", "", body))
     }
@@ -642,7 +804,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (Faces::new(&bin), calls)
+        (Faces::direct(&bin), calls)
     }
 
     #[test]
@@ -768,10 +930,10 @@ mod tests {
                 G.to_uppercase()
             ),
         );
-        let ask = |id: &str| f.handle("face", &req("GET", &format!("asset={id}"), ""));
+        let ask = |id: &str| f.call("face", &req("GET", &format!("asset={id}"), ""));
         // Before any review: nothing.
         assert_eq!(ask(G).unwrap_err().key, "faces.not_in_review");
-        let r = f.handle("review", &req("GET", "", "")).unwrap();
+        let r = f.call("review", &req("GET", "", "")).unwrap();
         assert_eq!(r.status, 200);
         let v: Value = serde_json::from_slice(&r.body).unwrap();
         assert_eq!(v["people"][0]["id"], 1);
@@ -782,10 +944,7 @@ mod tests {
         // A browser page may not open it as a page of its own.
         let mut page = req("GET", &format!("asset={G}"), "");
         page.headers = vec![("sec-fetch-dest".into(), "document".into())];
-        assert_eq!(
-            f.handle("face", &page).unwrap_err().key,
-            "request.forbidden"
-        );
+        assert_eq!(f.call("face", &page).unwrap_err().key, "request.forbidden");
         // Locking the console forgets the review.
         f.forget_review();
         assert_eq!(ask(G).unwrap_err().key, "faces.not_in_review");
@@ -801,7 +960,7 @@ mod tests {
             ("POST", "off", "{}"),
             ("POST", "rename", r#"{"person": 1, "name": "Dana"}"#),
         ] {
-            let e = f.handle(route, &req(m, "", body)).unwrap_err();
+            let e = f.call(route, &req(m, "", body)).unwrap_err();
             assert_eq!(
                 (e.key, e.code),
                 ("faces.missing", Some(CODE_MISSING)),
@@ -815,7 +974,7 @@ mod tests {
     fn the_program_gets_one_argument_each_and_its_json_is_read() {
         let (f, calls) = fake("args", r#"echo '{"done": true}'"#);
         let r = f
-            .handle(
+            .call(
                 "rename",
                 &req(
                     "POST",
@@ -841,7 +1000,7 @@ mod tests {
         ] {
             let (f, _) = fake(name, script);
             let e = f
-                .handle("answer", &req("POST", "", r#"{"key": 1, "answer": "yes"}"#))
+                .call("answer", &req("POST", "", r#"{"key": 1, "answer": "yes"}"#))
                 .unwrap_err();
             assert_eq!(
                 (e.key, e.code),
@@ -868,7 +1027,7 @@ mod tests {
         // The environment is empty but PATH: no credentials and no other
         // face folder reach it from alpd's own environment.
         let (f, _) = fake("env", "env >\"$0.env\"; echo '{\"enabled\": false}'");
-        f.handle("review", &req("GET", "", "")).unwrap();
+        f.call("review", &req("GET", "", "")).unwrap();
         let env = std::fs::read_to_string(f.bin.with_extension("env")).unwrap();
         let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
         assert!(
@@ -883,24 +1042,38 @@ mod tests {
     #[test]
     fn turning_off_answers_at_once_and_runs_in_the_background() {
         let (f, calls) = fake("off", "sleep 1; echo 'face recognition is off'");
-        let r = f.handle("off", &req("POST", "", "{}")).unwrap();
+        // The password first: missing or wrong, nothing runs.
+        assert_eq!(
+            f.call("off", &req("POST", "", "{}")).unwrap_err().key,
+            "request.json"
+        );
+        assert_eq!(
+            f.call("off", &req("POST", "", r#"{"password": "wrong"}"#))
+                .unwrap_err()
+                .key,
+            "password.wrong"
+        );
+        assert!(!f.off.load(Ordering::SeqCst) && !calls.exists());
+        let r = f
+            .call("off", &req("POST", "", r#"{"password": "right"}"#))
+            .unwrap();
         assert_eq!(r.status, 202);
         assert_eq!(
             serde_json::from_slice::<Value>(&r.body).unwrap(),
             json!({"enabled": false})
         );
         // While it runs: the page reads "off", answers and on wait.
-        let r = f.handle("review", &req("GET", "", "")).unwrap();
+        let r = f.call("review", &req("GET", "", "")).unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&r.body).unwrap(),
             json!({"enabled": false})
         );
         assert_eq!(
-            f.handle("on", &req("POST", "", "{}")).unwrap_err().key,
+            f.call("on", &req("POST", "", "{}")).unwrap_err().key,
             "faces.busy"
         );
         assert_eq!(
-            f.handle("answer", &req("POST", "", r#"{"key": 1, "answer": "yes"}"#))
+            f.call("answer", &req("POST", "", r#"{"key": 1, "answer": "yes"}"#))
                 .unwrap_err()
                 .key,
             "faces.busy"
@@ -963,6 +1136,118 @@ mod tests {
         assert!(service.contains(&format!("ExecStart={BIN} sync")));
         assert!(timer.contains("PartOf=alp-immich.service"));
         assert_eq!(ENABLED, format!("{DIR}/enabled"));
+    }
+
+    #[test]
+    fn removing_a_person_needs_the_password_and_answers_do_not() {
+        let (f, calls) = fake("delpw", r#"echo '{"done": true}'"#);
+        let del = |b: &str| f.call("delete-person", &req("POST", "", b));
+        assert_eq!(del(r#"{"person": 2}"#).unwrap_err().key, "request.json");
+        assert_eq!(
+            del(r#"{"person": 2, "password": ""}"#).unwrap_err().key,
+            "request.json"
+        );
+        assert_eq!(
+            del(r#"{"person": 2, "password": 7}"#).unwrap_err().key,
+            "request.json"
+        );
+        assert_eq!(
+            del(r#"{"person": 2, "password": "wrong"}"#)
+                .unwrap_err()
+                .key,
+            "password.wrong"
+        );
+        assert!(!calls.exists(), "nothing ran before the password was right");
+        // A bad field is refused before the password is looked at.
+        let mut asked = false;
+        let e = f
+            .handle(
+                "delete-person",
+                &req("POST", "", r#"{"person": "x", "password": "right"}"#),
+                |_| {
+                    asked = true;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+        assert!(e.key == "request.json" && !asked);
+        del(r#"{"person": 2, "password": "right"}"#).unwrap();
+        // The password never reaches the program.
+        assert_eq!(
+            std::fs::read_to_string(&calls).unwrap().trim(),
+            "delete-person|2|"
+        );
+        // Rename, name and answers ask none.
+        f.call(
+            "rename",
+            &req("POST", "", r#"{"person": 2, "name": "Dana"}"#),
+        )
+        .unwrap();
+        assert!(!Call::Review.needs_password() && !Call::On.needs_password());
+    }
+
+    #[test]
+    fn screen_runs_use_the_timers_sandbox_as_the_face_user() {
+        let bin = Path::new(BIN);
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let c = user_command(bin, &a(&["rename", "3", "Dana; id"]), 120);
+        let has = |x: &str| c.iter().any(|y| y == x);
+        for p in [
+            "--pipe",
+            "--wait",
+            "--collect",
+            "--property=User=alp-faces",
+            "--property=Group=alp-faces",
+            "--property=BindPaths=/var/lib/alp-index/alp/faces:/var/lib/alp-faces",
+            "--property=Environment=ALP_FACES_DIR=/var/lib/alp-faces",
+            "--property=LoadCredential=family-key:/var/lib/alp-index/alp/immich/family-api-key",
+            "--property=ProtectSystem=strict",
+            "--property=NoNewPrivileges=yes",
+            "--property=CapabilityBoundingSet=",
+            "--property=IPAddressDeny=any",
+            "--property=IPAddressAllow=localhost",
+            "--property=MemoryDenyWriteExecute=yes",
+            "--property=SystemCallFilter=~@privileged @resources",
+            "--property=RuntimeMaxSec=120",
+        ] {
+            assert!(has(p), "{p}: {c:?}");
+        }
+        // Every sandbox line of the service is used: count them.
+        let lines = SERVICE_FILE
+            .split("[Service]")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && l.contains('='))
+            .filter(|l| !NOT_SANDBOX.contains(&l.split('=').next().unwrap()))
+            .count();
+        assert_eq!(
+            c.iter().filter(|x| x.starts_with("--property=")).count(),
+            lines + 1
+        );
+        assert!(
+            !c.iter()
+                .any(|x| x.contains("ExecStart") || x.contains("Nice="))
+        );
+        // The program and its arguments last, one each, after `--`.
+        let tail = &c[c.iter().position(|x| x == "--").unwrap()..];
+        assert_eq!(tail, ["--", BIN, "rename", "3", "Dana; id"]);
+        // The review reads only the face folder: no key.
+        let r = user_command(bin, &a(&["review"]), 30);
+        assert!(!r.iter().any(|x| x.contains("LoadCredential")));
+        // Only `on` runs as root; the rest through systemd-run.
+        assert_eq!(command(bin, true, &a(&["on"]), 30, As::Root).0, bin);
+        assert_eq!(
+            command(bin, true, &a(&["off"]), 30, As::User).0,
+            Path::new("/usr/bin/systemd-run")
+        );
+        let src = include_str!("live_faces.rs");
+        assert_eq!(
+            src.matches(concat!("As::", "Root)")).count(),
+            2,
+            "on, and this test"
+        );
     }
 
     #[test]

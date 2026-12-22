@@ -655,7 +655,7 @@ fn status_for(key: &str) -> u16 {
         "request.method" => 405,
         "request.not_found" => 404,
         "faces.missing" | "faces.not_in_review" => 404,
-        "faces.busy" => 409,
+        "faces.busy" | "faces.off" => 409,
         "faces.picture" | "faces.failed" => 500,
         "phone.reset_gone" => 410,
         "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
@@ -3294,7 +3294,13 @@ impl Live {
             // signed in (not in `free`), with the index open.
             p if p.starts_with("faces/") => self
                 .need_open()
-                .and_then(|()| live_faces::Faces::live().handle(&p["faces/".len()..], req)),
+                .and_then(|()| {
+                    // Turning off and removing a person: the password and
+                    // its back-off, as for deleting photos.
+                    live_faces::Faces::live().handle(&p["faces/".len()..], req, |pw| {
+                        self.check_password(pw)
+                    })
+                }),
             "pair/v1/request" if post => body(req).and_then(|b| {
                 let (id, code) = lock(&self.pairing).request(&b)?;
                 Ok(Response::json(200, &json!({"id": id, "code": code})))
