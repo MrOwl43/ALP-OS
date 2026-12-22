@@ -60,7 +60,8 @@ terabytes, so a copy takes hours to days, on a computer that people use, turn of
 10. **The new disk goes away.**
     - Pulled out while open: the archive works on, copying waits. Plugged in again: the archive is
       closed and opened once (the gallery is away for a minute), copying goes on, and at the end the
-      damage check reads everything on both disks, because the disk missed writes.
+      damage check reads everything on both disks, because the disk missed writes. Stopping that check
+      holds it back for a day like any other; the page says so until it was done.
     - Missing at the start: opened read-only, like a mirror with a missing disk. Connect it, or go
       back to one disk.
     - It breaks: go back to one disk, then add another.

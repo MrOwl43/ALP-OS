@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use alp_screen::files_view::{
-    self, FileItem, FileType, Layout, Place, Query, Shown, Sort, crumbs, folder_key,
+    self, FileItem, FileType, Layout, Place, Query, Shown, Sort, crumbs, folder_key, folder_mark,
 };
 use alp_screen::import_view::size;
 use gtk4::prelude::*;
@@ -33,8 +33,8 @@ const GROWS: Duration = Duration::from_secs(3);
 /// A row of the page.
 #[derive(Clone)]
 enum Row {
-    /// Its name, and the words shown for it.
-    Folder(String, String),
+    /// Its name, the words shown for it, and its small mark.
+    Folder(String, String, &'static str),
     File(FileItem),
 }
 
@@ -127,6 +127,45 @@ fn drawn(id: &'static str, px: i32, tone: Tone) -> gtk4::Image {
     i
 }
 
+/// A folder with the small mark of what it holds, as in the demo: a light
+/// folder with a dark mark on dark, the other way round on light.
+fn folder(mark: &'static str, px: i32) -> gtk4::Widget {
+    type Marks = HashMap<(&'static str, i32, bool), Option<gdk::Texture>>;
+    thread_local! {
+        static MARKS: RefCell<Marks> = RefCell::default();
+    }
+    let dark = style::look() == style::Look::Dark;
+    let (paper, ink) = if dark {
+        ("#ffffff", "#000000")
+    } else {
+        ("#000000", "#ffffff")
+    };
+    let icon = |id: &'static str, px: i32, ink: &str, paper: &str| {
+        let size = style::px(px);
+        let p = MARKS.with(|m| {
+            m.borrow_mut()
+                .entry((id, size, dark))
+                .or_insert_with(|| style::two_colour_icon(id, px, ink, paper))
+                .clone()
+        });
+        let i = gtk4::Image::builder()
+            .pixel_size(size)
+            .accessible_role(gtk4::AccessibleRole::Presentation)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .build();
+        i.set_paintable(p.as_ref());
+        i
+    };
+    let small = icon(mark, px * 46 / 100, ink, paper);
+    small.set_margin_top(style::px(px) * 22 / 100);
+    let o = gtk4::Overlay::new();
+    o.set_child(Some(&icon("folder", px, paper, ink)));
+    o.add_overlay(&small);
+    o.set_halign(gtk4::Align::Center);
+    o.upcast()
+}
+
 /// One line of text that never makes the page wider.
 fn line(words: &str, classes: &[&str], width: i32) -> gtk4::Label {
     gtk4::Label::builder()
@@ -212,7 +251,7 @@ impl FilesUi {
                     .build()
             };
             let get = transfer("imp", "files3.import");
-            let put = transfer("exp", "files3.export");
+            let put = transfer("up", "files3.export");
             let tools = gtk4::Box::builder()
                 .spacing(style::px(8))
                 .css_classes(["files-tools"])
@@ -238,17 +277,17 @@ impl FilesUi {
                 let t = ctx.texts.clone();
                 f.connect_bind(move |_, i| {
                     let Some(r) = row_of(i) else { return };
-                    let (id, color, name) = match &r {
-                        Row::Folder(_, words) => ("folder", Tone::Warn, words.clone()),
+                    let (icon, name) = match &r {
+                        Row::Folder(_, words, mark) => (folder(mark, 46), words.clone()),
                         Row::File(x) => {
                             let (id, color) = icon_of(x.kind);
-                            (id, color, x.name.clone())
+                            (drawn(id, 44, color).upcast(), x.name.clone())
                         }
                     };
                     let b = col(6);
                     b.set_margin_top(style::px(8));
                     b.set_margin_bottom(style::px(8));
-                    b.append(&drawn(id, 44, color));
+                    b.append(&icon);
                     let l = gtk4::Label::builder()
                         .label(&name)
                         .wrap(true)
@@ -269,6 +308,7 @@ impl FilesUi {
                     .min_columns(3)
                     .max_columns(5)
                     .single_click_activate(true)
+                    .tab_behavior(gtk4::ListTabBehavior::Item)
                     .css_classes(["files-grid"])
                     .build()
             };
@@ -278,10 +318,9 @@ impl FilesUi {
                 f.connect_bind(move |_, i| {
                     let Some(r) = row_of(i) else { return };
                     let b = gtk4::Box::builder().spacing(style::px(10)).build();
-                    let (id, color, name, kind, day, bytes) = match &r {
-                        Row::Folder(_, words) => (
-                            "folder",
-                            Tone::Warn,
+                    let (icon, name, kind, day, bytes) = match &r {
+                        Row::Folder(_, words, mark) => (
+                            folder(mark, 28),
                             words.clone(),
                             "files3.kind.folder",
                             String::new(),
@@ -291,8 +330,7 @@ impl FilesUi {
                             let (id, color) = icon_of(x.kind);
                             let bytes = (x.size_bytes > 0).then(|| size(x.size_bytes));
                             (
-                                id,
-                                color,
+                                drawn(id, 22, color).upcast(),
                                 x.name.clone(),
                                 x.kind.one_key(),
                                 x.day.clone(),
@@ -300,7 +338,7 @@ impl FilesUi {
                             )
                         }
                     };
-                    b.append(&drawn(id, 22, color));
+                    b.append(&icon);
                     let n = line(&name, &[], 120);
                     n.set_hexpand(true);
                     b.append(&n);
@@ -314,6 +352,7 @@ impl FilesUi {
                     .model(&gtk4::NoSelection::new(Some(rows.clone())))
                     .factory(&f)
                     .single_click_activate(true)
+                    .tab_behavior(gtk4::ListTabBehavior::Item)
                     .show_separators(true)
                     .css_classes(["files-list"])
                     .build()
@@ -597,8 +636,12 @@ impl FilesUi {
                 self.rows.remove_all();
                 for f in &s.folders {
                     let words = folder_key(&q, f).map_or_else(|| f.clone(), |k| t.t(k));
-                    self.rows
-                        .append(&glib::BoxedAnyObject::new(Row::Folder(f.clone(), words)));
+                    let mark = folder_mark(&q.path, f);
+                    self.rows.append(&glib::BoxedAnyObject::new(Row::Folder(
+                        f.clone(),
+                        words,
+                        mark,
+                    )));
                 }
             }
             let new: Vec<glib::BoxedAnyObject> = s.files[kept.min(s.files.len())..]
@@ -759,7 +802,7 @@ impl FilesUi {
             .and_downcast::<glib::BoxedAnyObject>()
             .map(|b| b.borrow::<Row>().clone());
         match r {
-            Some(Row::Folder(name, _)) => {
+            Some(Row::Folder(name, ..)) => {
                 self.query.borrow_mut().enter(&name);
                 self.load(true);
             }
@@ -867,7 +910,7 @@ impl FilesUi {
 /// A row as a screen reader says it.
 fn spoken(t: &alp_screen::i18n::Texts, r: &Row) -> String {
     match r {
-        Row::Folder(_, words) => format!("{words}, {}", t.t("files3.kind.folder")),
+        Row::Folder(_, words, _) => format!("{words}, {}", t.t("files3.kind.folder")),
         Row::File(f) => [f.name.clone(), t.t(f.kind.one_key()), f.day.clone()]
             .into_iter()
             .filter(|w| !w.is_empty())

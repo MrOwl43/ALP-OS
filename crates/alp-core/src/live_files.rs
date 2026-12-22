@@ -12,14 +12,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use alp_live::fail::Fail;
-use alp_live::filelist::{self, Ask, Key, Kind, Sort};
+use alp_live::fail::{Fail, display_safe};
+use alp_live::filelist::{self, Ask, Filter, Key, Kind, Sort};
 use alp_live::gallerylist::List;
-use alp_live::{archive, export, immich, import, index, layout, live};
+use alp_live::pick::{self, Picked};
+use alp_live::{archive, export, immich, import, importjob, index, layout, live};
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
-use crate::live_media::{TEXT_MAX, content_type, dest_ok, file_headers, path_names, query_param};
+use crate::live_media::{
+    TEXT_MAX, content_type, dest_ok, file_headers, path_names, query_param, small_picture,
+};
 
 /// The gallery is asked for changes at most this often.
 const FRESH: Duration = Duration::from_secs(30);
@@ -152,7 +155,158 @@ pub fn ask(b: &Value) -> Result<Ask, Fail> {
             .and_then(Value::as_u64)
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or(0),
+        flat: b["flat"] == true,
+        pictures: b["pictures"] == true,
+        dirs: b["dirs"] == true,
     })
+}
+
+/// The groups of a choice, each what a filter asks.
+fn groups<G>(v: &Value, read: &dyn Fn(&Value) -> Result<G, Fail>) -> Result<Vec<G>, Fail> {
+    let list = match v {
+        Value::Null => return Ok(Vec::new()),
+        v => v
+            .as_array()
+            .filter(|a| a.len() <= pick::MOST_GROUPS)
+            .ok_or_else(|| Fail::new("request.json", "\"groups\" must be a short list."))?,
+    };
+    list.iter().map(read).collect()
+}
+
+/// What was chosen one by one: `{files: [id], groups: [filter],
+/// except: [[id, groups before]]}`.
+fn picked<G>(v: &Value, read: &dyn Fn(&Value) -> Result<G, Fail>) -> Result<Picked<G>, Fail> {
+    let wrong = || Fail::new("request.json", "\"picked\" is not a choice of files.");
+    let list = |k: &str| match &v[k] {
+        Value::Null => Ok(&[][..]),
+        v => v
+            .as_array()
+            .filter(|a| a.len() <= pick::MOST)
+            .map(Vec::as_slice)
+            .ok_or_else(wrong),
+    };
+    let id = |v: &Value| v.as_str().and_then(pick::from_hex).ok_or_else(wrong);
+    if !v.is_object() {
+        return Err(wrong());
+    }
+    Ok(Picked {
+        files: list("files")?.iter().map(id).collect::<Result<_, _>>()?,
+        groups: groups(&v["groups"], read)?,
+        except: list("except")?
+            .iter()
+            .map(|e| {
+                let n = e[1].as_u64().and_then(|n| usize::try_from(n).ok());
+                Ok((id(&e[0])?, n.ok_or_else(wrong)?))
+            })
+            .collect::<Result<_, Fail>>()?,
+    })
+}
+
+fn filter(b: &Value) -> Result<Filter, Fail> {
+    ask(b).map(Filter::new)
+}
+
+/// What an export copies: what a search finds, or what was chosen one by
+/// one.
+enum Wanted {
+    Found(Ask),
+    Picked(Picked<Filter>),
+}
+
+impl Wanted {
+    fn read(b: &Value) -> Result<Self, Fail> {
+        match b.get("picked") {
+            None | Some(Value::Null) => ask(b).map(Self::Found),
+            Some(p) => picked(p, &filter).map(Self::Picked),
+        }
+    }
+
+    fn each(&self, say: &mut dyn FnMut(filelist::File)) {
+        match self {
+            Self::Found(a) => filelist::found(a, &mut |s| each(s), say),
+            Self::Picked(p) if p.is_empty() => {}
+            Self::Picked(p) => each(&mut |f| {
+                if p.has(f.id(), |g| g.finds(&f)) {
+                    say(f);
+                }
+            }),
+        }
+    }
+
+    /// How many files that is, and how much. A live photo is two files;
+    /// `shown`: as the page counts them.
+    fn sum(&self) -> (u64, u64, u64) {
+        let (mut n, mut bytes, mut shown) = (0, 0, 0);
+        self.each(&mut |f| {
+            n += 1 + u64::from(f.live.is_some());
+            shown += 1;
+            bytes += f.size;
+        });
+        (n, bytes, shown)
+    }
+}
+
+/// What the picker's filters ask of a disk (Import).
+fn wish(b: &Value) -> Result<import::Wish, Fail> {
+    Ok(import::Wish {
+        folder: match b.get("folder") {
+            None | Some(Value::Null) => None,
+            Some(n) => Some(
+                n.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| Fail::new("request.json", "\"folder\" must be a number."))?,
+            ),
+        },
+        format: text(b, "format")?.map(str::to_ascii_lowercase),
+        words: text(b, "search")?
+            .unwrap_or_default()
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
+    })
+}
+
+/// `POST media/import/list {folder, format, search, offset, groups}`: one
+/// page of the photos and videos the last look found, for the picker.
+pub fn import_list(b: &Value) -> Result<Response, Fail> {
+    let offset = b["offset"].as_u64().unwrap_or(0);
+    let p = importjob::list(&wish(b)?, &groups(&b["groups"], &wish)?, offset)?;
+    let zone = importjob::zone_seconds();
+    let files: Vec<Value> = p
+        .rows
+        .iter()
+        .map(|r| {
+            let names: Vec<_> = r.path.iter().map(|n| n.to_string_lossy()).collect();
+            let (name, dir) = names.split_last().map_or(("", &[][..]), |(n, d)| (&**n, d));
+            // Only names the screen can say back: others have no picture.
+            let at: Option<Vec<&str>> = r.path.iter().map(|n| n.to_str()).collect();
+            json!({"id": pick::hex(r.id), "name": display_safe(name, 200),
+                "folder": dir.iter().map(|n| display_safe(n, 80)).collect::<Vec<_>>(),
+                "kind": Kind::of(name).word(), "size_bytes": r.size,
+                "day": importjob::day_here(r.date, zone).day_folder(),
+                "group": r.group, "path": at})
+        })
+        .collect();
+    let next = offset + files.len() as u64;
+    Ok(Response::json(
+        200,
+        &json!({"files": files, "all": p.all, "bytes": p.bytes, "more": next < p.all,
+            "offset": offset, "next": next, "formats": p.formats}),
+    ))
+}
+
+/// `POST media/import/sum {picked}`: how many photos and videos that is.
+pub fn import_sum(b: &Value) -> Result<Response, Fail> {
+    let (files, bytes) = importjob::sum(&import_picked(&b["picked"])?)?;
+    Ok(Response::json(
+        200,
+        &json!({"files": files, "bytes": bytes}),
+    ))
+}
+
+pub fn import_picked(v: &Value) -> Result<Picked<import::Wish>, Fail> {
+    picked(v, &wish)
 }
 
 fn key(k: &Key) -> Value {
@@ -168,8 +322,24 @@ fn key(k: &Key) -> Value {
 /// `POST files/list {path, search, kind, format, device, sort, offset}`.
 pub fn list(b: &Value) -> Result<Response, Fail> {
     let a = ask(b)?;
+    let groups = groups(&b["groups"], &filter)?;
     refresh();
     let p = filelist::page(&a, &mut |say| each(say));
+    // The picker shows a small picture of each: which of the archive's own
+    // files does the gallery have one of?
+    let ids = if a.flat {
+        let at: Vec<&Path> = p
+            .files
+            .iter()
+            .filter_map(|f| match &f.key {
+                Key::Archive(at) => Some(at.as_path()),
+                Key::Gallery(_) => None,
+            })
+            .collect();
+        gallery().ids_of(&at)
+    } else {
+        Default::default()
+    };
     let root = Path::new(archive::FILES_MNT);
     let files: Vec<Value> = p
         .files
@@ -180,9 +350,20 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
             Key::Gallery(_) => true,
         })
         .map(|f| {
-            json!({"name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
+            let mut v = json!({"name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
                 "day": f.day.map(layout::Day::day_folder), "device": f.device,
-                "key": key(&f.key)})
+                "key": key(&f.key)});
+            if a.flat {
+                v["id"] = pick::hex(f.id()).into();
+                v["group"] = pick::last_group(&groups, |g| g.finds(f)).into();
+                v["folder"] = f.folder().into();
+                if let Key::Archive(at) = &f.key
+                    && let Some(id) = ids.get(at)
+                {
+                    v["small"] = json!({"gallery": id});
+                }
+            }
+            v
         })
         .collect();
     let now = reading().now;
@@ -192,30 +373,25 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
             "folders": p.folders.iter().map(|(n, c)| json!({"name": n, "files": c})).collect::<Vec<_>>(),
             "files": files, "all": p.all, "bytes": p.bytes, "more": p.more,
             "offset": a.offset, "next": a.offset + p.files.len(),
-            "formats": p.formats, "devices": p.devices,
+            "formats": p.formats, "devices": p.devices, "dirs": p.dirs,
             // The first reading of a gallery: the list is still growing.
             "reading": now.filter(|_| !gallery().complete()),
         }),
     ))
 }
 
-/// How many files these find, and how much that is.
-fn sum(a: &Ask) -> (u64, u64) {
-    let (mut n, mut bytes) = (0u64, 0u64);
-    filelist::found(a, &mut |say| each(say), &mut |f| {
-        // A live photo is two files.
-        n += 1 + u64::from(f.live.is_some());
-        bytes += f.size;
-    });
-    (n, bytes)
-}
-
-/// `POST files/export/find {path, search, kind, device}`: what an export
-/// would copy.
+/// `POST files/export/find {path, search, kind, device}` or `{picked}`: what
+/// an export would copy. `chosen`: as the page counts.
 pub fn export_find(b: &Value) -> Result<Response, Fail> {
-    let a = ask(b)?;
+    let w = Wanted::read(b)?;
     refresh();
-    let (files, bytes) = sum(&a);
+    let (files, bytes, chosen) = w.sum();
+    if matches!(w, Wanted::Picked(_)) {
+        return Ok(Response::json(
+            200,
+            &json!({"files": files, "bytes": bytes, "chosen": chosen}),
+        ));
+    }
     let mut devices = std::collections::BTreeSet::new();
     each(&mut |f| {
         if devices.len() < 200 && !devices.contains(&f.device) {
@@ -228,19 +404,20 @@ pub fn export_find(b: &Value) -> Result<Response, Fail> {
     ))
 }
 
-/// `POST files/export/start {media, path, search, kind, device}`: copy every file
-/// these find to the disk `media`.
+/// `POST files/export/start {media, path, search, kind, device}` or
+/// `{media, picked}`: copy every file these find to the disk `media`.
 pub fn export_start(b: &Value) -> Result<Response, Fail> {
     let media = text(b, "media")?
         .ok_or_else(|| Fail::new("request.json", "\"media\" is missing."))?
         .to_string();
-    let a = ask(b)?;
+    let w = Wanted::read(b)?;
+    let (files, bytes, _) = w.sum();
     export::start(
         &media,
-        sum(&a),
+        (files, bytes),
         Box::new(move |copy| {
             let mut go_on = true;
-            filelist::found(&a, &mut |say| each(say), &mut |f| {
+            w.each(&mut |f| {
                 go_on = go_on && copy(f);
             });
         }),
@@ -270,6 +447,7 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
             "This request is only allowed from the ALPArchive screen.",
         ));
     }
+    let small = query_param(&req.query, "small").is_some();
     if let Some(id) = query_param(&req.query, "gallery") {
         let (ct, body) = immich::asset_preview(&id)?;
         return Ok(send(ct, body));
@@ -284,7 +462,8 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
     }
     let name = at[at.len() - 1].clone();
     let at: PathBuf = at.iter().collect();
-    if matches!(Kind::of(&name), Kind::Photo | Kind::Video)
+    if !small
+        && matches!(Kind::of(&name), Kind::Photo | Kind::Video)
         && let Some(id) = gallery().id_of(&at)
         && let Ok((ct, body)) = immich::asset_preview(&id)
     {
@@ -299,6 +478,9 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
         Fail::new("media.unreadable", "This file could not be read.")
     };
     let f = import::open_file(Path::new(archive::FILES_MNT), &at).map_err(unreadable)?;
+    if small {
+        return small_picture(f, ct);
+    }
     let most = if ct.starts_with("text/") {
         TEXT_MAX
     } else if f.metadata().map_err(unreadable)?.len() <= PICTURE_MAX {
@@ -363,5 +545,34 @@ mod tests {
                 view(q)
             );
         }
+    }
+
+    #[test]
+    fn a_choice_of_files_is_checked() {
+        let ok = json!({"files": ["00000000000000ff"], "groups": [{"kind": "photo", "path": ["Photos"]}],
+            "except": [["0000000000000001", 1]]});
+        let p = picked(&ok, &filter).unwrap();
+        assert!(p.files.contains(&255) && p.except[&1] == 1 && p.groups.len() == 1);
+        assert!(picked(&json!({}), &filter).unwrap().is_empty());
+        for bad in [
+            json!([]),
+            json!({"files": ["../../etc/passwd"]}),
+            json!({"files": [255]}),
+            json!({"files": vec!["00000000000000ff"; pick::MOST + 1]}),
+            json!({"groups": [{"path": ["..", "x"]}]}),
+            json!({"groups": vec![json!({}); pick::MOST_GROUPS + 1]}),
+            json!({"except": [["00000000000000ff"]]}),
+        ] {
+            assert!(picked(&bad, &filter).is_err(), "{bad}");
+        }
+        assert!(wish(&json!({"folder": "1"})).is_err());
+        assert_eq!(
+            wish(&json!({"folder": 2, "format": "JPG", "search": " A  b "})).unwrap(),
+            import::Wish {
+                folder: Some(2),
+                format: Some("jpg".into()),
+                words: vec!["a".into(), "b".into()],
+            }
+        );
     }
 }

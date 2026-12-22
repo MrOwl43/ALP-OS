@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the Files page shows (demo 0.28 `files`): the archive's files as
-//! folders by kind, device, year and month, sorted, filtered and searched.
+//! folders by kind, device, year, month and day, sorted, filtered and searched.
 //!
 //! The folders are a view, not the disk's own (ADR 0051 keeps those): a
 //! photo is found under Photos, under Imported when it was imported, and
@@ -14,8 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::gallerylist::List;
-use crate::import::Catalog;
+use crate::import::{Catalog, word};
 use crate::layout::{self, Day};
+use crate::pick::short;
 
 pub const DEVICES: &str = "Files from devices";
 /// Files of a camera or phone that says nothing about itself.
@@ -27,6 +28,8 @@ pub const PAGE: usize = 200;
 pub const DEEPEST: usize = 20_000;
 /// Formats and devices named at most.
 const MOST_NAMES: usize = 200;
+/// Folders in the picker's menu at most.
+const MOST_DIRS: usize = 300;
 
 /// The page's four kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,6 +96,13 @@ pub fn extension(name: &str) -> String {
     }
 }
 
+/// The folders of a day, here and on a disk an export writes: `2026`, `12`,
+/// `2026-12-10`. The day stands with its whole date, as in the archive's own
+/// day folders (ADR 0051), so it can be read by itself.
+pub fn dated(d: Day) -> Vec<String> {
+    vec![d.year_folder(), format!("{:02}", d.month()), d.day_folder()]
+}
+
 /// Where a file is.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
@@ -117,26 +127,33 @@ pub struct File {
 }
 
 impl File {
+    /// Its number in the picker ([`crate::pick`]).
+    pub fn id(&self) -> u64 {
+        match &self.key {
+            Key::Archive(at) => short(&format!("a {}", word(at))),
+            Key::Gallery(id) => short(&format!("g {id}")),
+        }
+    }
+
+    /// Its folder on the page, from its kind down.
+    pub fn folder(&self) -> Vec<String> {
+        let mut at = vec![self.kind.folder().to_string()];
+        at.extend(self.under(self.kind.folder()).unwrap_or_default());
+        at
+    }
+
     /// Its folder below the page's folder `top`, or `None` when it is not
     /// in there.
     fn under(&self, top: &str) -> Option<Vec<String>> {
         let there = match top {
-            DEVICES => {
-                return Some(vec![
-                    self.device.clone(),
-                    self.day.map_or(NO_DATE.into(), Day::day_folder),
-                ]);
-            }
+            DEVICES => true,
             layout::IMPORTED => matches!(self.key, Key::Archive(_)),
             top => self.kind.folder() == top,
         };
-        there.then(|| match self.day {
-            Some(d) => vec![
-                self.device.clone(),
-                d.year_folder(),
-                format!("{:02}", d.month()),
-            ],
-            None => vec![self.device.clone(), NO_DATE.into()],
+        there.then(|| {
+            let mut at = vec![self.device.clone()];
+            at.extend(self.day.map_or_else(|| vec![NO_DATE.into()], dated));
+            at
         })
     }
 
@@ -216,12 +233,21 @@ pub struct Ask {
     pub device: Option<String>,
     pub sort: Sort,
     pub offset: usize,
+    /// Every file in the folder and below, without folders (the picker).
+    pub flat: bool,
+    /// Photos and videos only (the picker's Gallery).
+    pub pictures: bool,
+    /// Also name the folders there are ([`Page::dirs`]).
+    pub dirs: bool,
 }
 
 impl Ask {
     /// Files are listed without folders: a search, or all of one format.
     fn flat(&self) -> bool {
-        !self.search.trim().is_empty() || self.format.is_some() || self.device.is_some()
+        self.flat
+            || !self.search.trim().is_empty()
+            || self.format.is_some()
+            || self.device.is_some()
     }
 
     fn words(&self) -> Vec<String> {
@@ -235,12 +261,60 @@ impl Ask {
     /// Is the file wanted, whatever its folder?
     fn wants(&self, f: &File, words: &[String]) -> bool {
         self.kind.is_none_or(|k| k == f.kind)
+            && (!self.pictures || matches!(f.kind, Kind::Photo | Kind::Video))
             && self
                 .format
                 .as_ref()
                 .is_none_or(|x| extension(&f.name) == *x)
             && self.device.as_ref().is_none_or(|d| *d == f.device)
             && f.matches(words)
+    }
+}
+
+/// An [`Ask`] kept to look at many files (a group of the picker).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filter {
+    ask: Ask,
+    words: Vec<String>,
+}
+
+impl Filter {
+    pub fn new(ask: Ask) -> Self {
+        Self {
+            words: ask.words(),
+            ask,
+        }
+    }
+
+    pub fn finds(&self, f: &File) -> bool {
+        self.ask.wants(f, &self.words) && f.below(&self.ask.path).is_some()
+    }
+}
+
+/// The folders of the picker's menu: by kind, device, year and month (a
+/// whole month at once: days would make the menu long), with fewer levels
+/// when that would be too many.
+const MENU_DEPTH: usize = 4;
+struct Dirs {
+    depth: usize,
+    list: BTreeSet<Vec<String>>,
+}
+
+impl Dirs {
+    fn add(&mut self, f: &File) {
+        let mut at = f.folder();
+        at.truncate(self.depth);
+        self.list.insert(at);
+        while self.list.len() > MOST_DIRS && self.depth > 1 {
+            self.depth -= 1;
+            self.list = std::mem::take(&mut self.list)
+                .into_iter()
+                .map(|mut d| {
+                    d.truncate(self.depth);
+                    d
+                })
+                .collect();
+        }
     }
 }
 
@@ -257,6 +331,8 @@ pub struct Page {
     /// For the menus: every format and device of the archive.
     pub formats: Vec<String>,
     pub devices: Vec<String>,
+    /// Folders of the picker's menu, when asked for.
+    pub dirs: Vec<Vec<String>>,
 }
 
 /// Gives every file to what it is called with.
@@ -316,7 +392,17 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     let mut formats = BTreeSet::new();
     let mut devices = BTreeSet::new();
     let mut best: Vec<File> = Vec::new();
+    let mut dirs = Dirs {
+        depth: MENU_DEPTH,
+        list: BTreeSet::new(),
+    };
     each(&mut |f: File| {
+        if ask.dirs
+            && ask.device.as_ref().is_none_or(|d| *d == f.device)
+            && (!ask.pictures || matches!(f.kind, Kind::Photo | Kind::Video))
+        {
+            dirs.add(&f);
+        }
         if formats.len() < MOST_NAMES {
             let x = extension(&f.name);
             if !x.is_empty() && !formats.contains(&x) {
@@ -368,6 +454,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     p.folders.sort_by_key(|(n, _)| n.to_lowercase());
     p.formats = formats.into_iter().collect();
     p.devices = devices.into_iter().collect();
+    p.dirs = dirs.list.into_iter().collect();
     p
 }
 
@@ -447,14 +534,26 @@ mod tests {
         assert_eq!(get(&ask("Photos/Pixel")).0, ["2026 2"]);
         assert_eq!(get(&ask("Photos/Pixel/2026")).0, ["12 2"]);
         assert_eq!(
-            get(&ask("Photos/Pixel/2026/12")),
-            (none.clone(), vec!["img_1.jpg".into(), "IMG_2.jpg".into()])
+            get(&ask("Photos/Pixel/2026/12")).0,
+            ["2026-12-10 1", "2026-12-11 1"]
+        );
+        assert_eq!(
+            get(&ask("Photos/Pixel/2026/12/2026-12-11")),
+            (none.clone(), vec!["img_1.jpg".into()])
         );
         assert_eq!(get(&ask("Photos/Unknown device/No date")).1, ["old.jpg"]);
-        assert_eq!(get(&ask("Imported/Canon EOS/2026/12")).1, ["R6.CR3"]);
         assert_eq!(
-            get(&ask("Files from devices/Pixel")).0,
-            ["2026-11-01 1", "2026-12-10 1", "2026-12-11 1"]
+            get(&ask("Imported/Canon EOS/2026/12/2026-12-10")).1,
+            ["R6.CR3"]
+        );
+        assert_eq!(get(&ask("Files from devices/Pixel")).0, ["2026 3"]);
+        assert_eq!(
+            get(&ask("Files from devices/Pixel/2026")).0,
+            ["11 1", "12 2"]
+        );
+        assert_eq!(
+            get(&ask("Files from devices/Pixel/2026/11/2026-11-01")).1,
+            ["VID.mp4"]
         );
         assert_eq!(get(&ask("Secrets")), (none.clone(), none));
     }
@@ -490,6 +589,23 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_month_at_once() {
+        // A search or a format shows the files of every day below the open
+        // folder, without the day folders; so does the picker.
+        let month = |f: &dyn Fn(&mut Ask)| {
+            let mut a = ask("Photos/Pixel/2026/12");
+            f(&mut a);
+            get(&a)
+        };
+        let both = (vec![], vec!["img_1.jpg".to_string(), "IMG_2.jpg".into()]);
+        assert_eq!(month(&|a| a.format = Some("jpg".into())), both);
+        assert_eq!(month(&|a| a.search = "photo".into()), both);
+        assert_eq!(month(&|a| a.flat = true), both);
+        // The type alone keeps the folders, as in the demo.
+        assert_eq!(month(&|a| a.kind = Some(Kind::Photo)).0.len(), 2);
+    }
+
+    #[test]
     fn an_export_takes_a_folder_with_all_below() {
         let got = |a: &Ask| {
             let mut n = Vec::new();
@@ -512,7 +628,7 @@ mod tests {
                 say(f(&format!("{n:04}.jpg"), false, 1, "2026-12-01", "P"));
             }
         };
-        let mut a = ask("Photos/P/2026/12");
+        let mut a = ask("Photos/P/2026/12/2026-12-01");
         let p = page(&a, &mut |s| many(s));
         assert_eq!(
             (p.all, p.bytes, p.files.len(), p.more),
@@ -536,5 +652,54 @@ mod tests {
         ] {
             assert_eq!(extension(n), x, "{n}");
         }
+    }
+
+    #[test]
+    fn the_picker_sees_files_without_folders() {
+        let p = |f: &dyn Fn(&mut Ask)| {
+            let mut a = ask("");
+            a.flat = true;
+            f(&mut a);
+            page(&a, &mut |say| files().into_iter().for_each(say))
+        };
+        let all = p(&|a| a.dirs = true);
+        assert_eq!((all.all, all.files.len(), all.folders.len()), (6, 6, 0));
+        assert!(
+            all.dirs
+                .contains(&["Photos", "Pixel", "2026", "12"].map(String::from).to_vec())
+        );
+        let g = p(&|a| {
+            a.pictures = true;
+            a.dirs = true;
+            a.device = Some("Pixel".into());
+        });
+        assert_eq!((g.all, g.dirs.len()), (3, 2));
+        assert_eq!(
+            p(&|a| a.path = vec!["Photos".into(), "Pixel".into()]).all,
+            2
+        );
+        // The numbers of different files differ, also with one name.
+        let ids: BTreeSet<u64> = files().iter().map(File::id).collect();
+        assert_eq!(ids.len(), 6);
+        let filter = Filter::new(Ask {
+            pictures: true,
+            path: vec!["Photos".into()],
+            ..Ask::default()
+        });
+        assert_eq!(files().iter().filter(|f| filter.finds(f)).count(), 4);
+    }
+
+    #[test]
+    fn a_long_menu_of_folders_loses_its_months_first() {
+        let mut d = Dirs {
+            depth: MENU_DEPTH,
+            list: BTreeSet::new(),
+        };
+        for y in 1990..2026 {
+            for m in 1..13 {
+                d.add(&f("a.jpg", false, 1, &format!("{y}-{m:02}-01"), "Pixel"));
+            }
+        }
+        assert_eq!((d.depth, d.list.len()), (3, 36));
     }
 }

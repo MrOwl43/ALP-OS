@@ -199,6 +199,7 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
         ("paused", Some("work")) => ("add.run.title", "add.run.work", ""),
         ("paused", _) => ("add.run.title", "add.run.busy", ""),
         ("reopening", _) => ("add.run.title", "add.run.reopening", ""),
+        ("checking", Some("held")) => ("add.run.checking.t", "add.run.held", ""),
         ("checking", _) => ("add.run.checking.t", "add.run.checking", ""),
         ("closed", _) => ("add.run.title", "add.run.closed", ""),
         ("away", _) => ("add.run.away.t", "add.run.away", "warn"),
@@ -364,6 +365,7 @@ mod tests {
             ("leaving", Some("busy")),
             ("leaving", Some("no_room")),
             ("checking", None),
+            ("checking", Some("held")),
             ("something new", None),
         ];
         for (state, why) in states {

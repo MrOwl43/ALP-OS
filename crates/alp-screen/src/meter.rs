@@ -155,9 +155,66 @@ pub fn speed(bps: u64) -> String {
     }
 }
 
+/// The processor's counters in `/proc/stat`: busy and all, since start.
+pub fn cpu(stat: &str) -> (u64, u64) {
+    let v: Vec<u64> = stat
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("cpu "))
+        .unwrap_or_default()
+        .split_whitespace()
+        .take(8)
+        .map(|x| x.parse().unwrap_or(0))
+        .collect();
+    let all: u64 = v.iter().sum();
+    // Idle, and waiting for a disk.
+    let idle = v.get(3).unwrap_or(&0) + v.get(4).unwrap_or(&0);
+    (all - idle, all)
+}
+
+/// The share of the time the processor was busy, 0.0 to 1.0.
+pub fn cpu_share(a: (u64, u64), b: (u64, u64)) -> f64 {
+    let all = b.1.saturating_sub(a.1);
+    if all == 0 {
+        return 0.0;
+    }
+    (b.0.saturating_sub(a.0) as f64 / all as f64).clamp(0.0, 1.0)
+}
+
+/// What was read and written a second on the disks `names` together (all
+/// disks when `names` is empty).
+pub fn disk_speed(r: &Rate, names: &[String]) -> (u64, u64) {
+    r.disks
+        .iter()
+        .filter(|d| names.is_empty() || names.contains(&d.name))
+        .fold((0, 0), |(a, b), d| (a + d.read_bps, b + d.write_bps))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_processor_share() {
+        let a = cpu("cpu  100 0 100 700 100 0 0 0 5 5\ncpu0 1 1 1 1\n");
+        assert_eq!(a, (200, 1000));
+        let b = cpu("cpu  150 0 100 1650 100 0 0 0 0 0\n");
+        assert_eq!(cpu_share(a, b), 0.05);
+        assert_eq!(cpu_share(b, b), 0.0);
+        assert_eq!(cpu("nothing"), (0, 0));
+        let d = |name: &str, read_bps, write_bps| DiskRate {
+            name: name.into(),
+            read_bps,
+            write_bps,
+            busy: 0,
+        };
+        let r = Rate {
+            disks: vec![d("sda", 1, 2), d("sdb", 10, 20)],
+            ..Rate::default()
+        };
+        assert_eq!(disk_speed(&r, &["sdb".into()]), (10, 20));
+        assert_eq!(disk_speed(&r, &[]), (11, 22));
+    }
 
     const NET: &str = "Inter-|   Receive    |  Transmit
  face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
