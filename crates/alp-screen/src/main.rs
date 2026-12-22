@@ -729,6 +729,8 @@ fn build(app: &adw::Application) {
         *ui.inst.on_stick_pick.borrow_mut() = Some(Box::new(move |p| s.stick_picked(p)));
         let i = inst.clone();
         *ui.setup.back_to_cards.borrow_mut() = Some(Rc::new(move || i.back_to_stick_cards()));
+        let i = inst.clone();
+        *ui.setup.open_ways.borrow_mut() = Some(Rc::new(move || i.open_ways_after_password()));
         let s = ui.setup.clone();
         *ui.inst.on_first_pick.borrow_mut() =
             Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));

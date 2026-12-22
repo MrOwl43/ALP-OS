@@ -1301,13 +1301,19 @@ pub mod place {
     /// (whole disks, empty when that could not be read).
     pub fn rows(places: &[Place], disks: &[super::install::Disk]) -> Vec<Row> {
         let find = |name: &str| disks.iter().find(|d| d.name == name);
+        // The Live way never erases a disk inside the computer (owner
+        // 2026-12-17; the installer refuses it too): a folder on it is
+        // fine, the whole disk only in scenario C, on the cards.
+        let inside = |d: &super::install::Disk| d.internal == Some(true);
         let erasable = |name: &str| {
-            find(name).filter(|d| d.can_be_data).map(|d| Erasable {
-                disk: d.name.clone(),
-                contents: d.contents.clone(),
-                model: d.model.clone(),
-                size_bytes: d.size_bytes,
-            })
+            find(name)
+                .filter(|d| d.can_be_data && !inside(d))
+                .map(|d| Erasable {
+                    disk: d.name.clone(),
+                    contents: d.contents.clone(),
+                    model: d.model.clone(),
+                    size_bytes: d.size_bytes,
+                })
         };
         let mut out: Vec<Row> = Vec::new();
         let has_row = |out: &[Row], name: &str| out.iter().any(|r| r.disk == name);
@@ -1323,7 +1329,7 @@ pub mod place {
                 recommended: p.recommended,
             });
         }
-        for d in disks.iter().filter(|d| d.can_be_data) {
+        for d in disks.iter().filter(|d| d.can_be_data && !inside(d)) {
             if !has_row(&out, &d.name) {
                 out.push(Row {
                     kind: RowKind::Erase,
@@ -1340,8 +1346,27 @@ pub mod place {
         // The start stick is never offered, not even greyed.
         let stick =
             |d: &super::install::Disk| d.reason.as_ref().is_some_and(|(k, _)| k == "boot_stick");
-        for d in disks.iter().filter(|d| !d.can_be_data && !stick(d)) {
+        for d in disks
+            .iter()
+            .filter(|d| (!d.can_be_data || inside(d)) && !stick(d))
+        {
             if has_row(&out, &d.name) {
+                continue;
+            }
+            if d.can_be_data {
+                out.push(Row {
+                    kind: RowKind::Blocked,
+                    disk: d.name.clone(),
+                    place: None,
+                    info: Some(d.clone()),
+                    erasable: None,
+                    reason: Some((
+                        "live_internal".into(),
+                        "Not used when you run from the USB stick. To keep your ALP-Archive inside this computer, go back and choose that way.".into(),
+                    )),
+                    code: None,
+                    recommended: false,
+                });
                 continue;
             }
             // The disk list's reason, else the first one alpd gave for one
@@ -2694,6 +2719,31 @@ mod tests {
         assert!(alone[0].erasable.is_none());
         assert_eq!(alone[1].kind, RowKind::Blocked);
         assert_ne!(rows_signature(&r), rows_signature(&alone));
+        // A disk inside the computer is never erased on the Live way: a
+        // folder on it stays, the whole disk is greyed with the reason.
+        let places = list(&json!({"candidates": [
+            {"partuuid": "i", "disk": "sdi", "name": "sdi1", "fs": "ext4",
+             "size_bytes": 500_000_000_000u64, "free_bytes": 400_000_000_000u64,
+             "usable": true}]}));
+        let disks = super::install::disks(&json!({"disks": [
+            {"name": "sdi", "usable": true, "transport": "sata", "roles": ["data"],
+             "internal": true, "contents": ["ext4 (500 GB)"]},
+            {"name": "sdj", "usable": true, "transport": "sata", "roles": ["data"],
+             "internal": true, "contents": []},
+            {"name": "sdk", "usable": true, "transport": "usb", "roles": ["data"],
+             "internal": false, "contents": []}]}));
+        let r = rows(&places, &disks);
+        let kinds: Vec<_> = r.iter().map(|r| (r.disk.as_str(), r.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("sdi", RowKind::Folder),
+                ("sdk", RowKind::Erase),
+                ("sdj", RowKind::Blocked),
+            ]
+        );
+        assert!(r[0].erasable.is_none());
+        assert_eq!(r[2].reason.as_ref().unwrap().0, "live_internal");
     }
 
     /// Three disks for the second-copy tests: a USB disk with a folder

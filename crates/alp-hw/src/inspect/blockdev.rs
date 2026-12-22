@@ -413,7 +413,11 @@ fn disk(v: &Value) -> Disk {
         model,
         size_bytes: bytes(v, "size"),
         transport,
-        removable: flag(v, "rm") || flag(v, "hotplug"),
+        // A SATA or NVMe disk on a hot-plug port is still inside the
+        // computer (review of 967a375): only the removable flag makes it
+        // outside, so Live never treats it as an outside disk.
+        removable: flag(v, "rm")
+            || (flag(v, "hotplug") && !matches!(transport, Transport::Sata | Transport::Nvme)),
         rotational: flag(v, "rota"),
         read_only: flag(v, "ro"),
         table: text(v, "pttype"),
@@ -1261,6 +1265,21 @@ mod tests {
         // A boot disk name that is not in the list counts as not found.
         let l = run("boot-stick", Some("sdq"));
         assert_eq!(reason_of(&l, "sdc"), Reason::StartStickUnknown);
+    }
+
+    #[test]
+    fn a_hot_plug_sata_disk_stays_inside() {
+        let one = |tran: &str, rm: bool, hotplug: bool| {
+            let j = serde_json::json!({"blockdevices": [{
+                "name": "sdx", "path": "/dev/sdx", "type": "disk", "size": 1_000_000_000_000u64,
+                "tran": tran, "rm": rm, "hotplug": hotplug, "rota": true, "ro": false}]});
+            parse_lsblk(&j.to_string()).unwrap().remove(0)
+        };
+        assert!(one("sata", false, true).is_internal());
+        assert!(one("nvme", false, true).is_internal());
+        assert!(!one("sata", true, false).is_internal());
+        assert!(!one("usb", false, true).is_internal());
+        assert!(!one("", false, true).is_internal());
     }
 
     #[test]

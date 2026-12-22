@@ -1564,6 +1564,18 @@ impl InstallUi {
         self.start(View::Place);
     }
 
+    /// After a restart between the saved password and the archive's place
+    /// (the pick was only on this screen): "How do you want to set up
+    /// ALP-OS and Archive?" again, without installing on a disk (that needs
+    /// the password typed in this run); a card picked now is applied at
+    /// once (coordinator, 2026-12-22, the recommended way).
+    pub fn open_ways_after_password(self: &Rc<Self>) {
+        self.mode.set(Mode::Setup);
+        self.start(View::Place);
+        self.place_install.set_sensitive(false);
+        self.stick_after_pw.set(true);
+    }
+
     /// Opens the disk list for a protected pool from the Where page: the
     /// stick is kept, only archive disks are chosen (Back: the Where page).
     pub fn open_pool(self: &Rc<Self>) {
@@ -1825,6 +1837,7 @@ impl InstallUi {
         let pool = self.mode.get() == Mode::Pool;
         // Pool: the stick is kept; elsewhere nothing is picked yet.
         self.place_install.set_active(false);
+        self.place_install.set_sensitive(true);
         self.place_keep.set_active(false);
         for (_, c) in &self.place_ways {
             c.set_active(false);
