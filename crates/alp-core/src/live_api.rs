@@ -247,6 +247,9 @@ struct PendingRecovery {
     /// The positions (1 to 15) the user must type back, chosen here.
     ask: [usize; 3],
     tries: u8,
+    /// Typed back and the valid code now; only the old one is not removed
+    /// yet ([`recovery::OLD_LEFT`]). Never thrown away any more.
+    confirmed: bool,
 }
 
 /// The storage seam of the recovery code (`archive` in alpd).
@@ -529,7 +532,10 @@ fn status_for(key: &str) -> u16 {
         "index.busy" => 409,
         "power.scheduled_skipped" => 409,
         "recovery.not_ready" | "recovery.old_archive" | "recovery.not_encrypted" => 409,
-        "recovery.exists" | "recovery.no_pending" => 409,
+        "recovery.exists"
+        | "recovery.no_pending"
+        | "recovery.old_left"
+        | "recovery.disk_missing" => 409,
         "recovery.expired" | "recovery.commit_gone" => 410,
         "recovery.commit_wrong" => 422,
         "disk.not_found" => 404,
@@ -1585,6 +1591,7 @@ impl Live {
             words: zeroize::Zeroizing::new(code.words().to_vec()),
             ask,
             tries: 0,
+            confirmed: false,
         });
         let phrase = code.phrase();
         let qr_text = code.qr_text();
@@ -1721,7 +1728,7 @@ impl Live {
                 "No new recovery code is waiting. Your current code still works.",
             ));
         };
-        if p.made.elapsed() > RECOVERY_PENDING_FOR {
+        if p.made.elapsed() > RECOVERY_PENDING_FOR && !p.confirmed {
             *pending = None;
             (self.rec.cancel)();
             return Err(recovery_expired());
@@ -1734,7 +1741,7 @@ impl Live {
                 .unwrap_or_default();
             ct_eq(&w, &p.words[i - 1]) & ok
         });
-        if !right {
+        if !right && !p.confirmed {
             p.tries += 1;
             if p.tries >= RECOVERY_COMMIT_TRIES {
                 *pending = None;
@@ -1749,23 +1756,34 @@ impl Live {
                 "These words do not match the new code. Please check them against what you wrote down.",
             ));
         }
-        (self.rec.commit)().map_err(|e| recovery_fail(&e))?;
-        *pending = None;
+        let done = (self.rec.commit)();
+        if let Err(e) = &done
+            && e != recovery::OLD_LEFT
+        {
+            return Err(recovery_fail(e));
+        }
+        let again = std::mem::replace(&mut p.confirmed, true);
         *lock(&self.recovery) = None;
-        // The date only, never the words (the (i) log reads the journal).
-        eprintln!("alpd: recovery code replaced");
-        // In the event log too, so the owner sees when the words changed
-        // (security review 2026-12-05, recovery-words replace).
-        events::record(events::Event {
-            at: events::now(),
-            kind: "recovery.replace",
-            disk: String::new(),
-            size_bytes: 0,
-            mode: None,
-            fs: None,
-            result: "done",
-            code: None,
-        });
+        if !again {
+            // The date only, never the words (the (i) log reads the journal).
+            eprintln!("alpd: recovery code replaced");
+            // In the event log too, so the owner sees when the words changed
+            // (security review 2026-12-05, recovery-words replace).
+            events::record(events::Event {
+                at: events::now(),
+                kind: "recovery.replace",
+                disk: String::new(),
+                size_bytes: 0,
+                mode: None,
+                fs: None,
+                result: "done",
+                code: None,
+            });
+        }
+        // The old code is not removed yet: kept waiting, so that asking
+        // again finishes it.
+        done.map_err(|e| recovery_fail(&e))?;
+        *pending = None;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -1783,8 +1801,8 @@ impl Live {
         let mut p = lock(&self.pending_recovery);
         if p.as_ref()
             .is_some_and(|p| p.made.elapsed() > RECOVERY_PENDING_FOR)
+            && !p.take().is_some_and(|p| p.confirmed)
         {
-            *p = None;
             (self.rec.cancel)();
             self.recovery_expired.store(true, Ordering::SeqCst);
         }
@@ -5330,6 +5348,15 @@ fn recovery_fail(e: &str) -> Fail {
             "recovery.no_pending",
             "No new recovery code is waiting. Your current code still works.",
         )
+    } else if e == recovery::OLD_LEFT {
+        Fail::new("recovery.old_left", e)
+    } else if let Some(names) = e.strip_prefix(recovery::DISK_MISSING) {
+        Fail::new(
+            "recovery.disk_missing",
+            format!(
+                "A disk of your archive is not connected: {names}. Connect it, then try again. Nothing was changed, so recovery words you already had still work."
+            ),
+        )
     } else if e == recovery::NOT_READY {
         Fail::new(
             "recovery.not_ready",
@@ -7114,6 +7141,80 @@ mod tests {
         },
     };
 
+    /// Confirmed, but the old code could not be removed (a disk went away):
+    /// the answer says to keep the new words, nothing calls them thrown
+    /// away afterwards, and asking again finishes it.
+    #[test]
+    fn confirmed_words_are_the_ones_to_keep() {
+        static LEFT: AtomicU8 = AtomicU8::new(1);
+        static CANCELS: AtomicU8 = AtomicU8::new(0);
+        let l = Arc::new(Live {
+            rec: RecoveryStore {
+                has: || true,
+                bind: |_| Ok(()),
+                commit: || match LEFT.load(Ordering::SeqCst) {
+                    0 => Ok(()),
+                    _ => Err(recovery::OLD_LEFT.into()),
+                },
+                cancel: || {
+                    CANCELS.fetch_add(1, Ordering::SeqCst);
+                },
+            },
+            ..Arc::try_unwrap(live("roldleft")).ok().unwrap()
+        });
+        let new = || {
+            let (s, c) = call(
+                &l,
+                "POST",
+                "recovery/create",
+                r#"{"password": "right password", "replace": true}"#,
+            );
+            assert_eq!(s, 200);
+            let m: serde_json::Map<String, Value> = c["check"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| {
+                    let i = n.as_u64().unwrap() as usize;
+                    (i.to_string(), c["words"][i - 1].clone())
+                })
+                .collect();
+            json!({"words": m}).to_string()
+        };
+        let late = || {
+            if let Some(p) = lock(&l.pending_recovery).as_mut() {
+                p.made = Instant::now()
+                    .checked_sub(RECOVERY_PENDING_FOR + Duration::from_secs(1))
+                    .unwrap();
+            }
+        };
+        let right = new();
+        let (s, e) = call(&l, "POST", "recovery/commit", &right);
+        assert_eq!((s, &e["error"]["key"]), (409, &json!("recovery.old_left")));
+        assert!(
+            e["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("keep the new ones")
+        );
+        // Late, and asked again with the disk back: finished, not expired.
+        late();
+        LEFT.store(0, Ordering::SeqCst);
+        assert_eq!(call(&l, "POST", "recovery/commit", &right).0, 200);
+        // Left alone until its time is over: forgotten without a word.
+        LEFT.store(1, Ordering::SeqCst);
+        let right = new();
+        assert_eq!(call(&l, "POST", "recovery/commit", &right).0, 409);
+        late();
+        l.expire_pending_recovery();
+        assert!(lock(&l.pending_recovery).is_none());
+        assert_eq!(CANCELS.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            key(&call(&l, "POST", "recovery/commit", &right)).1,
+            Some("recovery.no_pending")
+        );
+    }
+
     #[test]
     fn recovery_create_needs_the_password_and_two_steps() {
         let l = Arc::new(Live {
@@ -7615,6 +7716,9 @@ mod tests {
     #[test]
     fn storage_seam_errors_map_to_api_keys() {
         assert_eq!(recovery_fail(recovery::NOT_OPEN).key, "archive.not_open");
+        let gone = recovery_fail(&format!("{}WDC X", recovery::DISK_MISSING));
+        assert_eq!(gone.key, "recovery.disk_missing");
+        assert!(gone.message.contains("WDC X"), "{}", gone.message);
         let old = recovery_fail(recovery::OLD_ARCHIVE);
         assert_eq!(
             (status_for(old.key), old.key, old.message.as_str()),

@@ -1370,7 +1370,9 @@ the computer usually helps.").
   "<word>"}}` checks those words and renames the pending file to
   `recovery.conf` (422 `recovery.commit_wrong`; after 5 tries 410
   `recovery.commit_gone`; 410 `recovery.expired`; 409
-  `recovery.no_pending`). `POST recovery/cancel` forgets it. Cancel,
+  `recovery.no_pending`; 409 `recovery.disk_missing`, nothing changed; 409
+  `recovery.old_left`: the new code is the valid one, the old one is not
+  removed yet, commit again finishes it). `POST recovery/cancel` forgets it. Cancel,
   timeout, console lock and an alpd restart keep the old code; a stale
   pending file is deleted when the archive opens. Unencrypted archives
   answer 409 `recovery.not_encrypted` (create and check). A committed

@@ -879,13 +879,23 @@ fn other_slot(n: u8) -> u8 {
     }
 }
 
+/// The slot [`recovery_settle`] removes: a new code not confirmed, or the
+/// old one once the new one is. It never counts as a code that works.
+fn going_slot(step: RecoveryStep) -> u8 {
+    match step {
+        RecoveryStep::Pending(n) => n,
+        RecoveryStep::Commit(n) => other_slot(n),
+    }
+}
+
 /// Every member's device; refused while one is missing, so a code always
 /// opens every disk.
 fn all_members(rec: &Record) -> Result<Vec<String>, String> {
     let missing = rec.missing(&|u| by_partuuid(u).is_some());
     if !missing.is_empty() {
         return Err(format!(
-            "connect every disk of the archive first (missing: {})",
+            "{}{}",
+            crate::recovery::DISK_MISSING,
             missing.join(", ")
         ));
     }
@@ -902,12 +912,8 @@ pub fn recovery_settle() -> Result<(), String> {
         return Ok(());
     };
     let devs = all_members(&rec)?;
-    let drop_slot = match step {
-        RecoveryStep::Pending(n) => n,
-        RecoveryStep::Commit(n) => other_slot(n),
-    };
     for d in &devs {
-        pool::remove_recovery(&mut System, d, drop_slot).map_err(|e| e.to_string())?;
+        pool::remove_recovery(&mut System, d, going_slot(step)).map_err(|e| e.to_string())?;
     }
     set_recovery_state(None)
 }
@@ -923,21 +929,18 @@ pub fn recovery_has() -> bool {
     committed_recovery(&dev)
 }
 
-/// A committed recovery slot on `dev` (a slot still pending is not one).
+/// A committed recovery slot on `dev` (a [`going_slot`] is not one).
 /// A disk whose slots cannot be read has none that can be counted on.
 fn committed_recovery(dev: &str) -> bool {
-    let pending = match recovery_state() {
-        Some(RecoveryStep::Pending(n)) => Some(n),
-        _ => None,
-    };
-    pool::keyslots(&mut System, dev).is_ok_and(|slots| has_committed(&slots, pending))
+    let going = recovery_state().map(going_slot);
+    pool::keyslots(&mut System, dev).is_ok_and(|slots| has_committed(&slots, going))
 }
 
 /// Pure part of [`committed_recovery`].
-fn has_committed(slots: &[u8], pending: Option<u8>) -> bool {
+fn has_committed(slots: &[u8], going: Option<u8>) -> bool {
     pool::RECOVERY_SLOTS
         .iter()
-        .any(|s| slots.contains(s) && Some(*s) != pending)
+        .any(|s| slots.contains(s) && Some(*s) != going)
 }
 
 /// Could the pool be opened again after a Start over that keeps it (owner
@@ -952,29 +955,22 @@ pub fn opens_after_keep() -> KeepCheck {
     if !rec.encrypted {
         return KeepCheck::Opens;
     }
-    let pending = match recovery_state() {
-        Some(RecoveryStep::Pending(n)) => Some(n),
-        _ => None,
-    };
+    let going = recovery_state().map(going_slot);
     let slots = rec
         .members
         .iter()
         .find_map(|u| by_partuuid(u))
         .map(|dev| pool::keyslots(&mut System, &dev).map_err(drop));
-    keep_check(true, slots.as_ref().map(|r| r.as_deref()), pending)
+    keep_check(true, slots.as_ref().map(|r| r.as_deref()), going)
 }
 
 /// Pure part of [`opens_after_keep`]: `slots` of the first member
 /// connected (`None`: none connected; `Err`: not readable).
-fn keep_check(
-    encrypted: bool,
-    slots: Option<Result<&[u8], &()>>,
-    pending: Option<u8>,
-) -> KeepCheck {
+fn keep_check(encrypted: bool, slots: Option<Result<&[u8], &()>>, going: Option<u8>) -> KeepCheck {
     match (encrypted, slots) {
         (false, _) => KeepCheck::Opens,
         (true, None | Some(Err(_))) => KeepCheck::Unknown,
-        (true, Some(Ok(s))) if has_committed(s, pending) => KeepCheck::Opens,
+        (true, Some(Ok(s))) if has_committed(s, going) => KeepCheck::Opens,
         (true, Some(Ok(_))) => KeepCheck::Never,
     }
 }
@@ -1008,13 +1004,43 @@ pub fn recovery_bind(secret: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Second step: the new code stays, the old one is removed.
+/// Second step: the new code stays, the old one is removed. Asked again
+/// after [`crate::recovery::OLD_LEFT`], it removes the old one.
 pub fn recovery_commit() -> Result<(), String> {
-    let Some(RecoveryStep::Pending(n)) = recovery_state() else {
-        return Err(crate::recovery::NO_PENDING.into());
-    };
-    set_recovery_state(Some(RecoveryStep::Commit(n)))?;
-    recovery_settle()
+    commit_steps(
+        recovery_state(),
+        || all_members(&record().ok_or(crate::recovery::NOT_OPEN)?).map(drop),
+        |s| set_recovery_state(Some(s)),
+        recovery_settle,
+    )
+}
+
+/// The order of [`recovery_commit`]. Up to the durable "commit" a failure
+/// leaves the old code the valid one; from then on only the new one stays,
+/// so a failure must say that ([`crate::recovery::OLD_LEFT`]).
+fn commit_steps(
+    step: Option<RecoveryStep>,
+    ready: impl FnOnce() -> Result<(), String>,
+    mut set: impl FnMut(RecoveryStep) -> Result<(), String>,
+    settle: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match step {
+        None => return Err(crate::recovery::NO_PENDING.into()),
+        Some(RecoveryStep::Pending(n)) => {
+            ready()?;
+            if let Err(e) = set(RecoveryStep::Commit(n)) {
+                // Maybe in place but not durable: back to what the caller
+                // is told, the old code stays.
+                let _ = set(RecoveryStep::Pending(n));
+                return Err(e);
+            }
+        }
+        Some(RecoveryStep::Commit(_)) => {}
+    }
+    settle().map_err(|e| {
+        eprintln!("alp-live: the old recovery code is not removed yet: {e}");
+        crate::recovery::OLD_LEFT.into()
+    })
 }
 
 /// Forget a new code that was not confirmed; the current one stays.
@@ -1036,14 +1062,11 @@ pub fn recovery_check(secret: &str) -> Result<bool, String> {
         .iter()
         .find_map(|u| by_partuuid(u))
         .ok_or("no disk of the archive is connected")?;
-    let pending = match recovery_state() {
-        Some(RecoveryStep::Pending(n)) => Some(n),
-        _ => None,
-    };
+    let going = recovery_state().map(going_slot);
     let used = pool::keyslots(&mut System, &dev).map_err(|e| e.to_string())?;
     for s in pool::RECOVERY_SLOTS {
         if used.contains(&s)
-            && Some(s) != pending
+            && Some(s) != going
             && pool::test_recovery(&mut System, &dev, secret, s).map_err(|e| e.to_string())?
         {
             return Ok(true);
@@ -1867,6 +1890,57 @@ mod tests {
             "Evil? x (1 GB)"
         );
     }
+    #[test]
+    fn a_confirmed_code_is_never_called_the_old_one() {
+        use crate::recovery::{NO_PENDING, OLD_LEFT};
+        let run = |step, ready: Result<(), String>, set_fails: bool, settle| {
+            let mut sets = Vec::new();
+            let r = commit_steps(
+                step,
+                || ready,
+                |s| {
+                    sets.push(s);
+                    if set_fails && sets.len() == 1 {
+                        Err("disk full".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                || settle,
+            );
+            (r, sets)
+        };
+        let gone = || Err("a disk is missing".to_string());
+        let (p, c) = (RecoveryStep::Pending(2), RecoveryStep::Commit(2));
+        assert_eq!(run(Some(p), Ok(()), false, Ok(())), (Ok(()), vec![c]));
+        // A member is gone: nothing is written, the old code stays.
+        assert_eq!(run(Some(p), gone(), false, Ok(())), (gone(), vec![]));
+        // The state file could not be written: put back.
+        assert_eq!(
+            run(Some(p), Ok(()), true, Ok(())),
+            (Err("disk full".into()), vec![c, p])
+        );
+        // Committed, the old slot still there: the new words are the ones.
+        assert_eq!(
+            run(Some(p), Ok(()), false, gone()),
+            (Err(OLD_LEFT.into()), vec![c])
+        );
+        // Asked again: finished, and never "nothing is waiting".
+        assert_eq!(run(Some(c), gone(), false, Ok(())), (Ok(()), vec![]));
+        assert_eq!(
+            run(Some(c), gone(), false, gone()),
+            (Err(OLD_LEFT.into()), vec![])
+        );
+        assert_eq!(
+            run(None, Ok(()), false, Ok(())),
+            (Err(NO_PENDING.into()), vec![])
+        );
+        // The slot that goes next never counts as a code that works.
+        assert_eq!((going_slot(p), going_slot(c)), (2, 1));
+        assert!(!has_committed(&[0, 1], Some(going_slot(c))));
+        assert!(has_committed(&[0, 1, 2], Some(going_slot(c))));
+    }
+
     #[test]
     fn recovery_state_file() {
         assert_eq!(

@@ -177,6 +177,12 @@ pub const NOT_ENCRYPTED: &str =
     "This backup disk is not encrypted, so a recovery code has nothing to reopen.";
 /// [`commit`] without a pending code.
 pub const NO_PENDING: &str = "no new recovery code is waiting";
+/// [`bind`] or [`commit`] with a disk of the archive not connected (its
+/// name follows): nothing was changed.
+pub const DISK_MISSING: &str = "a disk of the archive is not connected: ";
+/// [`commit`] made the new code the valid one, but the old code's key slot
+/// is still there (removed by the next [`commit`] or full open).
+pub const OLD_LEFT: &str = "Your new recovery words are confirmed: keep the new ones. The old words could not be removed yet; ALPArchive removes them the next time the archive opens with every disk connected.";
 
 /// First step of a new code (T42): make `secret` (from
 /// [`Code::unlock_secret`]) open the open archive through a pending config
@@ -191,7 +197,7 @@ pub fn bind(secret: &str) -> Result<(), String> {
 }
 
 /// Second step: the pending code replaces the current one ([`NO_PENDING`]
-/// when there is none).
+/// when there is none; [`OLD_LEFT`]: it does, the old one goes later).
 pub fn commit() -> Result<(), String> {
     if crate::pool::record().is_some() {
         return crate::pool::recovery_commit();
