@@ -205,6 +205,43 @@ fn places(root: &Path, same: &str, secret: bool) -> Places {
     }
 }
 
+/// Files that an import left on no list when the power went, or alpd ended,
+/// get their lines, beside. `secret`: those in the open folder, with the
+/// caller's way into it.
+pub fn list_cut(secret: Option<Hold>) {
+    let p = places(Path::new("/nonexistent"), "any", secret.is_some());
+    let Some(all) = p.notes.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    if !import::was_cut(&all, &p.catalog) {
+        return;
+    }
+    std::thread::spawn(move || {
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        let word = secret::log_word(secret.as_ref());
+        let stop = if secret.is_some() {
+            secret_move::looking()
+        } else {
+            &NEVER
+        };
+        let line = crate::work::begin(crate::work::Kind::FileList);
+        let busy = || working() || secret_move::working();
+        match import::list_cut(&all, &p.archive, &p.catalog, &busy, stop) {
+            Ok(n) => {
+                if n > 0 {
+                    eprintln!("alpd: {word}{n} imported files were on no list yet");
+                }
+                line.done();
+            }
+            Err(e) => {
+                eprintln!("alpd: {word}imported files are on no list: {}", e.kind());
+                line.failed();
+            }
+        }
+        drop(secret);
+    });
+}
+
 /// [`archive::settle`] for [`Places`].
 pub(crate) fn settle() -> std::io::Result<()> {
     archive::settle().map_err(std::io::Error::other)
@@ -383,6 +420,9 @@ pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
             j.folders.clone(),
         )
     };
+    if secret.is_some() {
+        secret::lists_free();
+    }
     // A move that began at the same moment: both write the archive's lists.
     if let Err(f) = ready() {
         update(|j| j.phase = Phase::Found);

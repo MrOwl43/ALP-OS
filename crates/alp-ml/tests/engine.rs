@@ -48,6 +48,7 @@ fn runs_stand_in_models_through_onnx_runtime() {
         vision: pin(&models, "vision.onnx"),
         text: pin(&models, "text.onnx"),
         tokenizer: pin(&models, "tokenizer.json"),
+        card: pin(&models, "vision.onnx"),
     };
     let mut e = Onnx::new(models, 1, Duration::from_secs(0), vec![spec]);
 

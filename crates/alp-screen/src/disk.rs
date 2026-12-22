@@ -18,6 +18,7 @@ use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
 mod files_check;
+mod health;
 use files_check::FilesCheck;
 
 pub struct DiskUi {
@@ -94,6 +95,9 @@ impl DiskUi {
         let space_group = adw::PreferencesGroup::new();
         space_group.add(&col);
         page.add(&space_group);
+        let health = health::DiskHealth::new(ctx);
+        health.follow(&page);
+        page.add(&health.group);
 
         // The archive's name, and the way to change it (demo 0.28).
         let name_row = crate::icon_row(&ctx.t("name3.label"), "alp:person", Tone::Violet);

@@ -6,7 +6,11 @@
 //! background.
 
 pub mod appearance;
+pub mod brightness;
+pub mod keyboard;
 mod looks;
+pub mod screenoff;
+pub mod sound;
 pub mod wallpaper;
 
 use std::cell::{Cell, RefCell};
@@ -347,6 +351,8 @@ pub struct ScreenRows {
     last: RefCell<Option<DisplayPrefs>>,
     quiet: Cell<bool>,
     compact: bool,
+    /// Settings only, not Welcome.
+    bright: Option<Rc<brightness::Brightness>>,
     /// Told the scale at every change (the three sizes on Welcome).
     on_scale: RefCell<Option<ScaleHook>>,
     /// Welcome's "Screen settings" window, made when first opened.
@@ -388,9 +394,13 @@ impl ScreenRows {
         if compact {
             scale.set_subtitle("");
         }
+        let bright = (!compact).then(|| brightness::Brightness::new(ctx));
         if !compact {
             group.add(&scale);
             group.add(&res);
+        }
+        if let Some(b) = &bright {
+            group.add(&b.row);
         }
         let note = style::Note::new("bad", "");
         note.root.set_margin_top(style::px(8));
@@ -406,6 +416,7 @@ impl ScreenRows {
             last: RefCell::new(None),
             quiet: Cell::new(false),
             compact,
+            bright,
             on_scale: RefCell::new(None),
             window: RefCell::new(None),
         });
@@ -538,6 +549,13 @@ impl ScreenRows {
     }
 
     pub fn update(self: &Rc<Self>, w: &Value) {
+        // Here, because this also runs while the screen is locked.
+        screenoff::follow(w, self.ctx.local.get().saver);
+        keyboard::follow(w);
+        sound::ui(&self.ctx).update(w);
+        if let Some(b) = &self.bright {
+            b.update(w);
+        }
         let p = DisplayPrefs::from_state(w);
         if self.last.borrow().as_ref() == Some(&p) {
             return;

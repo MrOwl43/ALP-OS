@@ -74,7 +74,7 @@
 #   processes are hidden; the system is read-only; no user namespaces; the
 #   log page is readable (T6); only ttyd's port 8413 can be bound; a
 #   command line typed in the real shell is
-#   in the journal (T4) and TMOUT is 600 and read-only.
+#   not in the journal (T4) and TMOUT is 600 and read-only.
 # Guest, whole system: no abstract unix listener outside an empty
 #   allowlist (review R1: the sandbox does not hide them).
 #
@@ -417,7 +417,8 @@ journalctl -u alp-terminal.service -o cat | grep '^TP-PROBE \(ok\|FAIL\|note\):'
 journalctl -u alp-terminal.service -o cat | grep -q 'TP-PROBE END' || bad "the probe did not finish: \$(journalctl -u alp-terminal.service -o cat | tail -5)"
 after=\$(nft list chain inet alp output | grep -o 'packets [0-9]*' | head -1 | cut -d' ' -f2)
 [ "\$((after - before))" -ge "\$tries" ] && ok "the firewall rule refused them (\$before -> \$after packets)" || bad "firewall counter \$before -> \$after"
-journalctl -b -t alp-terminal -o cat | grep -q 'command: echo cmd-TP-PROBE-typed' && ok "a typed command line is in the journal (T4)" || bad "command not logged"
+# With every field of every line: _CMDLINE holds the arguments of whoever logs.
+journalctl -b -o export | grep -aq 'cmd-TP-PROBE-typed' && bad "what was typed is in the journal" || ok "nothing typed is in the journal (T4)"
 rm -rf /run/systemd/system/alp-terminal.service.d /run/alp/terminal.env
 systemctl daemon-reload
 systemctl reset-failed alp-terminal.service 2>/dev/null
@@ -576,16 +577,17 @@ grep -q 'ALP-OS maintenance terminal' /run/tt-pty-a/out && ok "the window shows 
 curl -s -m 30 "\${J[@]}" \$A/state | tr -d '\n ' | grep -q '"admin_shell":{"state":"running"}' && ok "state: admin shell running" || bad "admin shell state not running"
 [ "\$(alpd_ev started)" -ge 1 ] && ok "alpd recorded the start" || bad "no admin_shell started event from alpd"
 # sudo in the window with the ALP-OS Password (pam_access, PAM_TTY pts/N).
-inj "sudo true"
+inj "sudo env cmd-TT-typed=1 id"
 sleep 3
 inj "$pw"
 sleep 4
-journalctl -b -o cat _COMM=sudo | grep -qE 'TTY=pts/[0-9]+ ; .*COMMAND=/usr/bin/true' && ok "sudo works in the window" || bad "sudo in the window: \$(journalctl -b -o cat _COMM=sudo | tail -3)"
+grep -q 'uid=0(root)' /run/tt-pty-a/out && ok "sudo works in the window" || bad "sudo in the window: \$(tail -c 300 /run/tt-pty-a/out)"
+# Neither by sudo's own line nor by PAM's, with every field (ADR 0062).
+journalctl -b -o export | grep -aq 'cmd-TT-typed' && bad "a command line of sudo is in the journal" || ok "no command line of sudo is in the journal"
 # A refusal only: the audit's own sudo line names pam_access as a grantor
 # with res=success (CI run 49512123164).
 journalctl -b -o cat | grep -qE 'pam_access.*(denied|res=failed).*admin|pam_access.*admin.*(denied|res=failed)' && bad "pam_access refused admin: \$(journalctl -b -o cat | grep 'pam_access' | tail -2)"
-journalctl -b -t alp-admin-shell -o cat | grep -q 'command: sudo true' && ok "the command line is in the journal" || bad "sudo true not logged"
-journalctl -b -o cat | grep -qF "$pw" && bad "the password is in the journal" || ok "the password is not in the journal"
+journalctl -b -o export | grep -aqF "$pw" && bad "the password is in the journal" || ok "the password is not in the journal"
 [ "\$(code -X POST \$A/console/lock -d '{}')" = 200 ] && ok "console lock" || bad "console lock: \$(cat /run/tt-body)"
 ash_gone 15 && ok "the lock ended the admin shell" || bad "the admin shell went on after the lock"
 sleep 2
@@ -671,8 +673,8 @@ step "limited user: probe in the user's manager"
 urun --wait bash -c 'bash /run/tt-uprobe.sh mgr "\$1" >"\$HOME/probe-mgr.out" 2>&1' _ "\$lan" || bad "the probe did not run in the user's manager"
 grep -q '^UP END' /var/home/alp-user/probe-mgr.out 2>/dev/null || bad "the manager probe did not finish: \$(tail -c 400 /var/home/alp-user/probe-mgr.out 2>&1)"
 probe_results "user manager" /var/home/alp-user/probe-mgr.out mgr
-n=\$(journalctl -b _UID=58415 -o cat --no-pager | grep -cE 'podman-(restart|auto-update|clean-transient)\\.service: Failed' || true)
-[ "\$n" = 0 ] && ok "podman's user units did not fail in the user's manager" || bad "podman's user units failed \$n times: \$(journalctl -b _UID=58415 -o cat --no-pager | grep -E 'podman' | tail -n 3 | tr '\n' ';')"
+# Asked from its manager: nothing under it writes to the journal (ADR 0062).
+n=\$(urun --wait --pipe systemctl --user list-units --failed --plain --no-legend 'podman-*' 2>&1) && [ -z "\$n" ] && ok "podman's user units did not fail in the user's manager" || bad "podman's user units failed (or no answer): \$(echo "\$n" | tail -n 3 | tr '\n' ';')"
 step "limited user: pasta"
 # pasta, which publishes containers' ports, runs under the manager: it
 # cannot take 127.0.0.1:2283, and can take 20001 (the control).

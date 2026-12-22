@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use alp_screen::secret_view::{Form, Phase, SecretView, secret_view};
+use alp_screen::secret_view::{Form, Phase, SecretView, secret_view, traces_key};
 use gtk4::glib;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ pub struct SecretUi {
     coming: Cell<Option<Show>>,
     /// What was drawn last: a page with typed words is not drawn again for
     /// nothing.
-    drawn: Cell<Option<(Show, Phase, bool)>>,
+    drawn: Cell<Option<(Show, Phase, bool, bool)>>,
     /// A question of ours is not answered yet: the page waits for that, not
     /// for the state.
     busy: Cell<bool>,
@@ -195,7 +195,7 @@ impl SecretUi {
 
     fn draw(self: &Rc<Self>, again: bool) {
         let v = self.view.borrow().clone();
-        let now = (self.show.get(), v.phase, v.ready);
+        let now = (self.show.get(), v.phase, v.ready, v.damaged);
         if !again && self.drawn.get() == Some(now) {
             return;
         }
@@ -226,6 +226,8 @@ impl SecretUi {
                     say("secret.title", "secret.lead");
                     self.draw_make(&v);
                 }
+                // Nothing to type, and no hint to delete it: it can stay.
+                Phase::Locked if v.damaged => say("secret.damaged", "secret.damaged.sub"),
                 Phase::Locked => {
                     say("secret.locked", "secret.locked.sub");
                     self.draw_unlock();
@@ -313,11 +315,12 @@ impl SecretUi {
             .label(t.t("secret.understood"))
             .build();
         self.list.append(&tick);
-        let mut know = vec!["secret.know.seen"];
-        if !v.encrypted {
-            know.push("secret.know.traces");
-        }
-        know.extend(["secret.know.kinds", "secret.know.root"]);
+        let know = [
+            "secret.know.seen",
+            traces_key(v.encrypted),
+            "secret.know.kinds",
+            "secret.know.root",
+        ];
         self.list
             .append(&style::text(&t.t("secret.know"), &["title-3"], false));
         for k in know {

@@ -10,6 +10,10 @@
 //! - Reminders: a step that was skipped in setup stays on home with a
 //!   button that takes the person to the right place in Settings.
 
+/// The graphics card's rows, on Home and in Settings.
+#[path = "card_page.rs"]
+pub mod card_page;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -406,6 +410,8 @@ pub struct Reminders {
     shown: RefCell<Vec<&'static str>>,
     /// `prefs.home_hide` from the last state.
     hidden: RefCell<Vec<String>>,
+    /// What there is to say or ask about the graphics card (ADR 0060).
+    card: Rc<card_page::CardNote>,
 }
 
 impl Reminders {
@@ -418,8 +424,11 @@ impl Reminders {
             .orientation(gtk4::Orientation::Vertical)
             .halign(gtk4::Align::Center)
             .width_request(style::px(560))
+            .spacing(style::px(12))
             .visible(false)
             .build();
+        let card = card_page::CardNote::new(ctx);
+        root.append(&card.list);
         root.append(&list);
         Rc::new(Reminders {
             root,
@@ -427,12 +436,16 @@ impl Reminders {
             ctx: ctx.clone(),
             shown: RefCell::new(Vec::new()),
             hidden: RefCell::new(Vec::new()),
+            card,
         })
     }
 
     pub fn show(self: &Rc<Self>, w: &Value) {
         *self.hidden.borrow_mut() = set::home_hidden(w);
         let steps = set::reminders(w);
+        self.list.set_visible(!steps.is_empty());
+        self.root
+            .set_visible(self.card.show(&w["gpu"]) || !steps.is_empty());
         let keys: Vec<&'static str> = steps.iter().map(|(_, k)| *k).collect();
         if *self.shown.borrow() == keys {
             return;
@@ -441,7 +454,6 @@ impl Reminders {
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
         }
-        self.root.set_visible(!steps.is_empty());
         self.list
             .update_property(&[gtk4::accessible::Property::Label(&self.ctx.t("errs.needs"))]);
         let ctx = &self.ctx;

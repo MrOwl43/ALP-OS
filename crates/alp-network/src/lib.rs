@@ -401,21 +401,25 @@ Kind=!*
 
 [Network]
 DHCP=no
-Address={}/{}
 Gateway={}
 {}IPv6AcceptRA=yes
 LinkLocalAddressing=ipv6
 IgnoreCarrierLoss=3s
+
+[Address]
+Address={}/{}
+# Asks the network first: an address another device has is not taken.
+DuplicateAddressDetection=ipv4
 
 [DHCPv6]
 # As in the image's files (ADR 0031); used only when the router asks.
 DUIDType=link-layer
 ",
             m.port,
-            m.address,
-            m.prefix,
             m.gateway,
             dns_lines(&s.dns),
+            m.address,
+            m.prefix,
         );
         if !s.dns.is_empty() {
             f.push_str("UseDNS=no\n\n[IPv6AcceptRA]\nUseDNS=no\n");
@@ -747,7 +751,9 @@ mod tests {
         let m = &files[0].1;
         for line in [
             "\n[Match]\nMACAddress=52:54:00:12:34:56\nKind=!*\n",
-            "\nDHCP=no\nAddress=192.168.1.50/24\nGateway=192.168.1.1\nDNS=192.168.1.1\nIPv6AcceptRA=yes\n",
+            "\nDHCP=no\nGateway=192.168.1.1\nDNS=192.168.1.1\nIPv6AcceptRA=yes\n",
+            "\n[Address]\nAddress=192.168.1.50/24\n",
+            "\nDuplicateAddressDetection=ipv4\n",
             "\nLinkLocalAddressing=ipv6\n",
             "\n[DHCPv6]\n",
             "\nDUIDType=link-layer\nUseDNS=no\n",
@@ -780,7 +786,8 @@ mod tests {
                             "LinkLocalAddressing=",
                             "IgnoreCarrierLoss=",
                             "DUIDType=",
-                            "UseDNS="
+                            "UseDNS=",
+                            "DuplicateAddressDetection="
                         ]
                         .iter()
                         .any(|k| l.starts_with(k)),

@@ -1,13 +1,18 @@
-# Public test people for `alp-faces eval` (ADR 0052): <folder name> <Wikimedia Commons category>
-# Only files whose Commons licence is public domain or CC0 are downloaded.
-# Change the list freely; categories that do not exist are skipped.
-obama Barack_Obama_in_2010
-biden Joe_Biden_in_2010
-hclinton Hillary_Clinton_in_2010
-mobama Michelle_Obama_in_2010
-harris Kamala_Harris_in_2021
-pence Mike_Pence_in_2018
-pelosi Nancy_Pelosi_in_2019
-schumer Chuck_Schumer_in_2019
-koch Christina_Koch
-skelly Scott_Kelly_(astronaut)
+# Public test people for `alp-faces eval` (ADR 0052), one per line:
+#   <folder> <name as in Commons, with _> <category> [<category> ...]
+# Mostly US government and NASA photos (public domain). Only files whose
+# Commons licence is public domain or CC0 are downloaded. Sub-categories are
+# followed only when they carry the name and show nobody else. The script
+# fails when anyone gets no photos, so a wrong category shows at once.
+obama Barack_Obama Official_portraits_of_Barack_Obama Barack_Obama_in_2010 Barack_Obama_in_2011 Barack_Obama
+biden Joe_Biden Official_portraits_of_Joe_Biden Joe_Biden_in_2010 Joe_Biden_in_2021 Joe_Biden
+hclinton Hillary_Clinton Hillary_Clinton_in_2010 Hillary_Clinton_in_2011 Hillary_Rodham_Clinton
+mobama Michelle_Obama Michelle_Obama_in_2010 Michelle_Obama_in_2011 Michelle_Obama
+harris Kamala_Harris Kamala_Harris_in_2021 Kamala_Harris_in_2022 Kamala_Harris
+pence Mike_Pence Mike_Pence_in_2018 Mike_Pence_in_2019 Mike_Pence
+pelosi Nancy_Pelosi Nancy_Pelosi_in_2019 Nancy_Pelosi_in_2021 Nancy_Pelosi
+schumer Charles_Schumer Charles_Schumer
+koch Christina_Koch Christina_Koch
+skelly Scott_J._Kelly Scott_J._Kelly
+whitson Peggy_Whitson Peggy_Whitson
+williams Sunita_Williams Sunita_Williams

@@ -56,6 +56,20 @@ pub struct SecretView {
     /// The archive is open, so there can be a folder.
     pub ready: bool,
     pub encrypted: bool,
+    /// Its files or its key file are gone from the disk: no password helps.
+    pub damaged: bool,
+    /// Open to look and to copy out only; the line that says why.
+    pub look_only: Option<&'static str>,
+}
+
+/// The page of a new folder says this about photos that were in the archive
+/// before. In an encrypted archive only an open one gives the traces away.
+pub fn traces_key(encrypted: bool) -> &'static str {
+    if encrypted {
+        "secret.know.traces"
+    } else {
+        "secret.know.traces.plain"
+    }
 }
 
 pub fn secret_view(state: &Value) -> SecretView {
@@ -93,6 +107,12 @@ pub fn secret_view(state: &Value) -> SecretView {
         clearing: s["clearing"] == true,
         ready: state["archive"]["state"] == "open",
         encrypted: state["archive"]["encrypted"] == true,
+        damaged: s["damaged"] == true,
+        look_only: match s["look_only"].as_str() {
+            Some("disk") => Some("secret.look.disk"),
+            Some(_) => Some("secret.look.key"),
+            None => None,
+        },
     }
 }
 
@@ -170,6 +190,11 @@ pub const KEYS: &[&str] = &[
     "secret.know",
     "secret.know.seen",
     "secret.know.traces",
+    "secret.know.traces.plain",
+    "secret.look.disk",
+    "secret.look.key",
+    "secret.damaged",
+    "secret.damaged.sub",
     "secret.know.kinds",
     "secret.know.root",
     "secret.understood",
@@ -265,6 +290,13 @@ mod tests {
                 seconds_left: None
             })
         );
+        assert_eq!((v.look_only, v.damaged), (None, false));
+        let look = |why: &str| {
+            secret_view(&json!({"secret": {"phase": "open", "look_only": why}})).look_only
+        };
+        assert_eq!(look("disk"), Some("secret.look.disk"));
+        assert_eq!(look("key"), Some("secret.look.key"));
+        assert!(secret_view(&json!({"secret": {"phase": "locked", "damaged": true}})).damaged);
         // A screen that is not signed in is told nothing.
         assert_eq!(secret_view(&json!({"secret": null})).phase, Phase::None);
     }

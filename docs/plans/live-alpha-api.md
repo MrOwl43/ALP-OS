@@ -1002,9 +1002,14 @@ the archive's disk; allowed file systems only).
     finished), `still_open` (could not be unmounted, tried again), `deleting`; `min_password`, `closes_in` (seconds). Only while `open`: `move {phase, files, all_files, bytes, all_bytes, failed,
     seconds_left, returned, error}`; `returned`: moved photos the gallery has again. While it is not open, `state.import` and
     `state.export` of the folder keep numbers only.
+  - Over TCP these are `404 request.not_found`, and `state.secret` is `null`.
+  - `state.secret.damaged` (while `locked`): it cannot be opened with any password; it stays as it is. `state.secret.look_only` (while
+    `open`): `null`, `disk` (one of the archive's disks is missing) or `key` (its key file is not as ALP-OS wrote it): only looking and
+    `secret/out`; everything that changes it is `409 secret.look_only`.
+  - `409 secret.maintenance`: not while the maintenance terminal runs.
   - `POST secret/create {password}`: the folder's own new password, the only way in (`422 secret.password_short`,
     `secret.password_letters`, `secret.password_same`: it is the ALP-OS Password). `409 secret.exists`.
-  - `POST secret/unlock {password}`: `403 password.wrong` (counted with the sign-in's). `POST secret/password {password, new}`:
+  - `POST secret/unlock {password}`: `403 password.wrong` (counted by itself, also over a restart). `POST secret/password {password, new}`:
     another password. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
   - `POST secret/list`, `GET secret/view?at=…`, `POST secret/find`: as `files/list`, `files/view`, `files/export/find`. `POST secret/out {media, …}`
     or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for
@@ -1035,6 +1040,11 @@ the archive's disk; allowed file systems only).
   `export.archive`.
 - **Less motion.** `prefs.less_motion` (off by default; `POST prefs {less_motion: true}`): the screen's moving pictures stand
   still at the moment that says most, and pages change without moving. An older alpd leaves it out: then they move.
+- `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
+  kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
+  `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
+  `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
+  not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
 - **Colours (feature `colors`).** `prefs` has `accent` (`blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
   `lock_color` (`sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
 - **The person's own photo behind Home (feature `home_photos`).** `POST home/background {photo: <key of files/list>}`,
@@ -1064,11 +1074,6 @@ the archive's disk; allowed file systems only).
 - `GET files/view?…&small=1` and `GET media/file?…&small=1`: a small picture for a grid. From a disk, the one the camera
   put into the JPEG (`Content-Type: image/jpeg; turn=90` when it has to be turned), else the picture itself up to 3 MB,
   else `422 media.type`. The photo itself is not read.
-- `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
-  kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
-  `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
-  `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
-  not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
 - The archive's name (feature `archive_name`): 1 to 40 characters, kept inside the archive, so it goes with the disk
   and an encrypted disk does not show it. `state.archive.name`: text or `null` (no name yet, or the console is signed
   out); while the disk is away, the last name seen. `password/setup` and `install/start` take `archive_name` (text or
@@ -1614,6 +1619,12 @@ the computer usually helps.").
 - **`POST live/display/mode {id}`** → `{revert_in: 15}`. The screen switches. Unless `POST live/display/mode/keep {}` comes within 15 s, it switches back by itself (a black screen needs no answer). One change at a time: `409 display.busy`. An unknown `id`: `404 display.not_found`. The screen refusing: `500 display.failed`.
 - **`POST live/display/mode/revert {}`** → `{}`: go back at once (the Revert button). Nothing waiting: `409 display.no_pending`.
 - **`POST live/display/mode/keep {}`** → `{}`. The mode is kept, and set again each time the kiosk starts, but only on the same screen (a hash of its EDID identity). Nothing waiting: `409 display.no_pending`.
+- **`POST live/display/brightness {percent}`** (feature `screen_brightness`, ADR 0059) → `{brightness}`. 10 to 100, else `400 display.brightness`; kept for the next start. `state.display.brightness` is the brightness now in percent, or null where the screen has its own buttons (then `display.no_brightness`).
+- **`GET live/keyboard`** (feature `keyboard_layouts`, ADR 0059) → `{layouts, switch, pending, offered: [{id, name, short}], most}`. **`POST live/keyboard {layouts, switch}`** → `{try_seconds}`: null when layouts were only added (kept at once), else 120: the layouts from before come back unless **`POST live/keyboard/keep {password}`** follows (typed with the new layouts; no password field when the computer has none); **`POST live/keyboard/revert`** goes back at once. **`POST live/keyboard/next`** switches to the next layout, also while locked. Errors: `400 keyboard.layout | none | most | latin | switch`, `409 keyboard.busy | no_pending`, `keyboard.failed | no_keyboard | not_saved` when the computer could not do it. `state.keyboard` is `{layouts, switch, names: [{id, name, short}], pending}`, `pending` the seconds left or null.
+- **`POST live/sound {volume?, output?}`** (feature `sound`, ADR 0059): `volume` 0 to 100, `output` an id from `state.sound.outputs`; both are kept for the next start. **`POST live/sound/test {}`** plays two tones and answers at their end. Errors: `400 sound.volume | sound.output`, `sound.none` with nothing to play on, `sound.failed`. `state.sound` is `{volume, output, outputs: [{id, kind, detail}]}`, null while no sound system runs (no sound card) and on a locked screen; `kind` is `speaker | headphones | hdmi | usb | line | digital | other`, `detail` the monitor's or USB device's own name or "".
+- **`POST live/network/speed {}`** (feature `speed_test`, ADR 0059) starts the internet speed test, or does nothing while one runs. `state.speed_test` is `{running, mbps, at, error}` (`error.key` `speed.offline | speed.failed`), null on a locked screen; forgotten at a restart. **`POST live/network/settings/keep`** answers `400 network.no_address` when a fixed address did not come up.
+- **`GET live/disks`** also gives each disk `hours`, `damaged` (null: the disk does not say), `asleep` (the other values are from when it was awake), `link {kind: usb | sata | nvme | other, mbps}` and `free_bytes` (null unless ALP-OS has the disk open).
+- **`prefs.screen_off_seconds`** (feature `screen_off`): 300, 600, 1800 or 0 (never). The native screen acts on it.
 - `display_modes` is listed in `features` only when the image has `wlr-randr`.
 - **Lock after (feature `idle_lock_pref`).** `state.prefs.idle_lock_seconds` is 60, 300 (default), 900 or 1800, set through `POST live/prefs`. There is no "never" (Security, 2026-11-08); anything else gets `422 prefs.invalid`. alpd's own idle lock and `console.idle_lock_seconds` follow it.
 

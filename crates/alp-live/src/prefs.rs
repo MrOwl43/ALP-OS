@@ -22,6 +22,11 @@ pub const SCALES: [u16; 7] = [50, 75, 100, 125, 150, 175, 200];
 pub const IDLE_LOCKS: [u32; 4] = [60, 300, 900, 1800];
 pub const IDLE_LOCK_DEFAULT: u32 = 300;
 
+/// "Turn the screen off after" choices in seconds; 0: never (demo 0.28,
+/// Settings > Power; ADR 0059).
+pub const SCREEN_OFFS: [u32; 4] = [300, 600, 1800, 0];
+pub const SCREEN_OFF_DEFAULT: u32 = 300;
+
 /// The home screen backgrounds. Only names of images shipped in the image,
 /// never a URL (review, T56).
 pub const BACKGROUNDS: [&str; 1] = ["blue"];
@@ -96,6 +101,19 @@ pub struct Prefs {
     pub ui_dark: bool,
     /// Pictures stand still and pages are simply there.
     pub less_motion: bool,
+    /// Seconds without use before the screen turns off, from
+    /// [`SCREEN_OFFS`]; 0: never.
+    pub screen_off_seconds: u32,
+    /// The built-in screen's brightness the person chose, in percent; None:
+    /// as the computer starts. Set only through `POST display/brightness`.
+    pub brightness: Option<u8>,
+    /// The keyboard layouts and the keys that switch them. Set only through
+    /// `POST keyboard`, which asks before a layout goes.
+    pub keyboard: crate::keyboard::Settings,
+    /// The volume in percent and the output the person chose (its id; None:
+    /// the system picks). Set only through `POST sound`.
+    pub volume: u8,
+    pub sound_output: Option<String>,
     /// One of [`ACCENTS`].
     pub accent: &'static str,
     /// Two of [`PAPERS`]; as the demo starts.
@@ -123,6 +141,11 @@ impl Default for Prefs {
             reboot: None,
             ui_dark: true,
             less_motion: false,
+            screen_off_seconds: SCREEN_OFF_DEFAULT,
+            brightness: None,
+            keyboard: crate::keyboard::Settings::default(),
+            volume: crate::sound::VOLUME,
+            sound_output: None,
             accent: ACCENTS[0],
             home_color: PAPERS[0],
             lock_color: PAPERS[1],
@@ -213,6 +236,11 @@ fn idle_lock_of(v: &Value) -> Option<u32> {
     IDLE_LOCKS.contains(&n).then_some(n)
 }
 
+fn screen_off_of(v: &Value) -> Option<u32> {
+    let n = u32::try_from(v.as_u64()?).ok()?;
+    SCREEN_OFFS.contains(&n).then_some(n)
+}
+
 fn background_of(v: &Value) -> Option<&'static str> {
     one_of(v, &BACKGROUNDS)
 }
@@ -292,6 +320,28 @@ impl Prefs {
                 .and_then(Value::as_bool)
                 .unwrap_or(d.ui_dark),
             less_motion: v["less_motion"].as_bool().unwrap_or(d.less_motion),
+            screen_off_seconds: v
+                .get("screen_off_seconds")
+                .and_then(screen_off_of)
+                .unwrap_or(d.screen_off_seconds),
+            brightness: v
+                .get("brightness")
+                .and_then(Value::as_u64)
+                .and_then(crate::backlight::percent_ok),
+            keyboard: v
+                .get("keyboard")
+                .and_then(|k| crate::keyboard::Settings::from_json(k).ok())
+                .unwrap_or(d.keyboard),
+            volume: v
+                .get("volume")
+                .and_then(Value::as_u64)
+                .and_then(crate::sound::volume_ok)
+                .unwrap_or(d.volume),
+            sound_output: v
+                .get("sound_output")
+                .and_then(Value::as_str)
+                .filter(|s| s.len() <= 500)
+                .map(str::to_string),
             accent: one_of(&v["accent"], &ACCENTS).unwrap_or(d.accent),
             home_color: one_of(&v["home_color"], &PAPERS).unwrap_or(d.home_color),
             lock_color: one_of(&v["lock_color"], &PAPERS).unwrap_or(d.lock_color),
@@ -313,6 +363,7 @@ impl Prefs {
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
             "ui_dark": self.ui_dark,
             "less_motion": self.less_motion,
+            "screen_off_seconds": self.screen_off_seconds,
             "accent": self.accent,
             "home_color": self.home_color,
             "lock_color": self.lock_color,
@@ -331,6 +382,10 @@ impl Prefs {
         // Only a real choice is kept.
         v["work_panel"] = self.work_panel.into();
         v["remote_access"] = self.remote_access.into();
+        v["brightness"] = self.brightness.into();
+        v["keyboard"] = self.keyboard.json();
+        v["volume"] = self.volume.into();
+        v["sound_output"] = self.sound_output.clone().into();
         v["remote_relay"] = self.remote_relay.clone().into();
         v
     }
@@ -358,6 +413,10 @@ impl Prefs {
                 "idle_lock_seconds" => {
                     next.idle_lock_seconds = idle_lock_of(v)
                         .ok_or("\"idle_lock_seconds\" must be 60, 300, 900 or 1800.")?;
+                }
+                "screen_off_seconds" => {
+                    next.screen_off_seconds = screen_off_of(v)
+                        .ok_or("\"screen_off_seconds\" must be 300, 600, 1800 or 0 (never).")?;
                 }
                 "time_zone" => {
                     next.time_zone =
@@ -549,6 +608,64 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_off_time_and_brightness_are_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["screen_off_seconds"], 300);
+        for good in SCREEN_OFFS {
+            p.apply(&json!({ "screen_off_seconds": good })).unwrap();
+            assert_eq!(
+                Prefs::parse(&p.file_json().to_string()).screen_off_seconds,
+                good
+            );
+        }
+        for bad in [json!(1), json!(-5), json!("never"), json!(null)] {
+            assert!(p.apply(&json!({ "screen_off_seconds": bad })).is_err());
+        }
+        assert_eq!(p.screen_off_seconds, 0, "a wrong value changes nothing");
+        // The brightness has its own route: it moves the screen.
+        assert!(p.apply(&json!({"brightness": 50})).is_err());
+        p.brightness = Some(40);
+        assert_eq!(
+            Prefs::parse(&p.file_json().to_string()).brightness,
+            Some(40)
+        );
+        // A hand-edited file cannot make the screen black.
+        for bad in ["0", "3", "101", "\"x\"", "null"] {
+            let q = Prefs::parse(&format!(r#"{{"brightness": {bad}}}"#));
+            assert_eq!(q.brightness, None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_sound_is_kept_and_a_damaged_one_is_the_first_setting() {
+        let mut p = Prefs::default();
+        assert_eq!((p.volume, &p.sound_output), (60, &None));
+        p.volume = 0;
+        p.sound_output = Some("card|speaker".into());
+        let q = Prefs::parse(&p.file_json().to_string());
+        assert_eq!((q.volume, q.sound_output), (0, p.sound_output.clone()));
+        // The sound has its own route: it moves the speakers.
+        assert!(p.apply(&json!({"volume": 50})).is_err());
+        let q = Prefs::parse(r#"{"volume": 300, "sound_output": 7}"#);
+        assert_eq!((q.volume, q.sound_output), (60, None));
+    }
+
+    #[test]
+    fn the_keyboard_is_kept_and_a_damaged_one_is_english() {
+        let mut p = Prefs::default();
+        assert_eq!(p.keyboard.layouts, ["us"]);
+        p.keyboard.layouts = vec!["us", "il"];
+        assert_eq!(
+            Prefs::parse(&p.file_json().to_string()).keyboard,
+            p.keyboard
+        );
+        assert!(p.apply(&json!({"keyboard": {"layouts": ["de"]}})).is_err());
+        // A file that would leave no letters a to z.
+        let q = Prefs::parse(r#"{"keyboard": {"layouts": ["il"], "switch": "alt_shift"}}"#);
+        assert_eq!(q.keyboard.layouts, ["us"]);
+    }
+
+    #[test]
     fn only_https_relays_with_plain_characters() {
         assert!(relay_ok("https://relay.example.org:8443"));
         assert!(!relay_ok("https://"));
@@ -587,7 +704,7 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true, "less_motion": false, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
+                   "ui_dark": true, "less_motion": false, "screen_off_seconds": 300, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
                    "work_panel": true})
         );
         // The lock screen's hidden items: only listed names, in one order.

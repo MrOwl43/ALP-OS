@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use alp_live::fail::Fail;
+use alp_live::hide::hide;
 use alp_live::recovery::Code;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -193,10 +194,12 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
         let _ = i.write_all(stdin.as_bytes());
     }
     let stderr = child.stderr.take();
+    let secrets = Zeroizing::new(stdin.to_string());
     let err = std::thread::spawn(move || {
         let mut last = String::new();
         if let Some(e) = stderr {
             for l in alp_live::fail::program_lines(e) {
+                let l = hide(&l, secrets.as_bytes());
                 eprintln!("alpd: target: {l}");
                 if !l.trim().is_empty() {
                     last = l;

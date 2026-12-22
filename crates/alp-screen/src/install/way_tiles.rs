@@ -63,6 +63,9 @@ pub struct WayTiles {
     pub best: gtk4::Button,
     /// The answers, one group; [`Way::Full`] first.
     pub checks: Vec<(Way, gtk4::CheckButton)>,
+    /// "Use two hard disks", for running from the stick; shown when two
+    /// disks that can be used are there.
+    pub two: gtk4::CheckButton,
 }
 
 impl WayTiles {
@@ -160,7 +163,15 @@ impl WayTiles {
             .build();
         let inside = row_of(&MORE);
         inside.set_margin_top(style::px(10));
-        more.set_child(Some(&inside));
+        let two = gtk4::CheckButton::builder()
+            .label(t.t("install.way.two"))
+            .margin_start(style::px(4))
+            .visible(false)
+            .build();
+        let hidden = column(12);
+        hidden.append(&inside);
+        hidden.append(&two);
+        more.set_child(Some(&hidden));
         root.append(&more);
         root.append(&next.root);
         // A way under More options that is set from elsewhere (Find the
@@ -175,7 +186,12 @@ impl WayTiles {
                 });
             }
         }
-        WayTiles { root, best, checks }
+        WayTiles {
+            root,
+            best,
+            checks,
+            two,
+        }
     }
 }
 

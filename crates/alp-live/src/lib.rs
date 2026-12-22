@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod archive;
+pub mod backlight;
 pub mod chain;
 pub mod clock;
 pub mod disks;
@@ -15,6 +16,7 @@ pub mod fail;
 pub mod filelist;
 pub mod format;
 pub mod gallerylist;
+pub mod gpu;
 pub mod homephotos;
 pub mod http;
 pub mod immich;
@@ -23,6 +25,7 @@ pub mod import;
 pub mod importjob;
 pub mod index;
 pub mod job;
+pub mod keyboard;
 pub mod layout;
 pub mod leftovers;
 pub mod live;
@@ -39,6 +42,8 @@ pub mod reboot_schedule;
 pub mod recovery;
 pub mod secret;
 pub mod secret_move;
+pub mod sound;
+pub mod speedtest;
 pub mod target;
 pub mod tls;
 pub mod update;
@@ -49,3 +54,6 @@ pub mod wifidriver;
 pub mod wipe;
 pub mod wordcheck;
 pub mod work;
+
+/// No secret in a log (ADR 0062): for `alpd` and `alpctl` too.
+pub use alp_crypto::hide;

@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::fail::Fail;
 use crate::filelist::{File, Key};
 use crate::import::{open_file, word};
-use crate::layout::clean_name;
+use crate::layout::{clean_file, clean_name};
 use crate::secret::{self, Hold};
 use crate::{archive, immich, index, media};
 
@@ -98,7 +98,7 @@ impl Item {
         let one = |root: &str, at: PathBuf, name: &str, size| Item {
             root: root.into(),
             at,
-            name: clean_name(name, "file"),
+            name: clean_file(name, "file"),
             folder: folder.clone(),
             size,
         };
@@ -496,13 +496,8 @@ impl Work<'_> {
 
 /// `IMG_1.jpg`, `IMG_1 (2).jpg`, …
 fn numbered(name: &str, n: u32) -> String {
-    if n == 1 {
-        return name.into();
-    }
-    match name.rsplit_once('.').filter(|(s, _)| !s.is_empty()) {
-        Some((stem, ext)) => format!("{stem} ({n}).{ext}"),
-        None => format!("{name} ({n})"),
-    }
+    let at = name.rfind('.').filter(|at| *at > 0).unwrap_or(name.len());
+    crate::layout::with_number(name, n, at)
 }
 
 // ------------------------------------------------------------------ alpd
@@ -668,7 +663,12 @@ pub fn start(
         let root = w.root.clone();
         let at_text = root.to_string_lossy().into_owned();
         // The list names the files: the Secret folder's stays in it.
-        let (done, top) = if secret.is_some() {
+        let look = secret.is_some() && secret::look_only();
+        let (done, top) = if look {
+            // Nothing can be written in it: for this one time in memory,
+            // for root alone.
+            (secret::notes_in_memory(), secret::files())
+        } else if secret.is_some() {
             (secret::notes().join("export"), secret::files())
         } else {
             (index::path("alp/export"), archive::FILES_MNT.into())
@@ -694,6 +694,9 @@ pub fn start(
             &CANCEL,
             &mut |at| update(|j| j.at = at),
         );
+        if look && let Some(d) = done.parent() {
+            let _ = std::fs::remove_dir_all(d);
+        }
         let ended = w.finish();
         let (at, stopped) = match res {
             Ok(at) => (at, ended.err().map(Stop::Disk)),

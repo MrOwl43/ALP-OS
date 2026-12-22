@@ -1,3 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 admin ALL=(ALL:ALL) ALL
+# sudo logs and mails whole command lines, and a password can be in one
+# (ADR 0062). What PAM says from inside sudo would bring the command line
+# along as well: the units of the two places where admin can be keep it out
+# (alp-admin-shell@.service, getty@tty2.service.d). HISTFILE: a root shell
+# keeps no history either.
+Defaults !syslog, !mailerpath
+Defaults env_keep += "HISTFILE"
 Defaults:admin use_pty, timestamp_timeout=5

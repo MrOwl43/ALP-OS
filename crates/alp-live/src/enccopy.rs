@@ -237,6 +237,11 @@ fn remove_strays(j: &Job, rel: &Path, known: &HashSet<&Path>) -> std::io::Result
         let r = rel.join(e.file_name());
         if e.file_type()?.is_dir() {
             remove_strays(j, &r, known)?;
+            // A folder that was deleted between two runs goes too: the
+            // copy would otherwise hold what the archive doesn't.
+            if !known.contains(r.as_path()) {
+                fs::remove_dir(e.path())?;
+            }
         } else if !known.contains(r.as_path()) {
             fs::remove_file(e.path())?;
         }
@@ -258,7 +263,12 @@ pub fn run(j: &Job, fresh: &mut dyn FnMut(), say: &mut dyn FnMut(At)) -> Result<
         }
     }
     let tmp = free_name(j);
-    let known: HashSet<&Path> = j.files.iter().map(PathBuf::as_path).collect();
+    // Every file and folder, with the folders on the way to them.
+    let mut known: HashSet<&Path> = HashSet::new();
+    for p in j.files.iter().chain(j.dirs) {
+        let mut all = p.ancestors();
+        while all.next().is_some_and(|a| known.insert(a)) {}
+    }
     remove_strays(j, Path::new(""), &known).map_err(|e| e.to_string())?;
 
     let mut sizes = Vec::with_capacity(j.files.len());
@@ -432,7 +442,12 @@ mod tests {
             .unwrap();
         fs::remove_file(t.0.join("plain/a/gone.jpg")).unwrap();
         fs::write(t.0.join("enc/a/.alp-copy"), b"half").unwrap();
+        // A folder that the archive no longer has, with a file in it.
+        fs::create_dir_all(t.0.join("enc/secret/data")).unwrap();
+        fs::write(t.0.join("enc/secret/data/x"), b"x").unwrap();
         assert_eq!(t.run(&["a/1.jpg"]), Ok((1, 1)));
+        assert!(!t.0.join("enc/secret").exists());
+        assert!(t.0.join("enc/a/b").is_dir());
         assert_eq!(t.enc("a/1.jpg").unwrap(), b"ONE");
         assert_eq!(t.enc("a/gone.jpg"), None);
         assert_eq!(t.enc("a/.alp-copy"), None);
