@@ -385,11 +385,38 @@ impl DisksUi {
         let acts = gtk4::Box::builder().spacing(style::px(8)).build();
         let res = style::text("", &["dim-label"], false);
         res.set_visible(false);
+        if self.has("disk_check") && d.kind == "external" && d.lock.is_none() {
+            let b = style::button("preferences-system-symbolic", &ctx.t("disks.check"), &[]);
+            let (me, d2, r, v) = (self.clone(), d.clone(), res.clone(), view.clone());
+            b.connect_clicked(move |_| me.check(&v, &d2, &r));
+            acts.append(&b);
+        }
+        if self.has("disk_eject") && d.can_eject() {
+            let b = style::button("media-eject-symbolic", &ctx.t("disks.eject"), &[]);
+            let (me, d2, r) = (self.clone(), d.clone(), res.clone());
+            b.connect_clicked(move |_| me.eject(&d2, &r));
+            acts.append(&b);
+        }
+        acts.set_visible(acts.first_child().is_some());
+        pane.append(&acts);
+        pane.append(&res);
+
+        // Emptying the disk: last, and apart from what is done every day
+        // (UX review proposal 7).
+        let line = gtk4::Separator::new(gtk4::Orientation::Horizontal);
+        line.set_margin_top(style::px(12));
+        line.set_margin_bottom(style::px(4));
+        pane.append(&line);
         if d.can_format() {
-            let b = style::button("user-trash-symbolic", &ctx.t("fmt.go"), &[]);
+            let b = style::button(
+                "user-trash-symbolic",
+                &ctx.t("fmt.go"),
+                &["destructive-action"],
+            );
+            b.set_halign(gtk4::Align::Start);
             let (me, d2) = (self.clone(), d.clone());
             b.connect_clicked(move |_| me.format_start(&d2));
-            acts.append(&b);
+            pane.append(&b);
         } else {
             let hint = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
@@ -404,22 +431,8 @@ impl DisksUi {
                 &["caption", "dim-label"],
                 false,
             ));
-            acts.append(&hint);
+            pane.append(&hint);
         }
-        if self.has("disk_eject") && d.can_eject() {
-            let b = style::button("media-eject-symbolic", &ctx.t("disks.eject"), &[]);
-            let (me, d2, r) = (self.clone(), d.clone(), res.clone());
-            b.connect_clicked(move |_| me.eject(&d2, &r));
-            acts.append(&b);
-        }
-        if self.has("disk_check") && d.kind == "external" && d.lock.is_none() {
-            let b = style::button("preferences-system-symbolic", &ctx.t("disks.check"), &[]);
-            let (me, d2, r, v) = (self.clone(), d.clone(), res.clone(), view.clone());
-            b.connect_clicked(move |_| me.check(&v, &d2, &r));
-            acts.append(&b);
-        }
-        pane.append(&acts);
-        pane.append(&res);
     }
 
     fn eject(self: &Rc<Self>, d: &DiskItem, res: &gtk4::Label) {

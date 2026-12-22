@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings in 0.3 (plan 0.3 S15, demo 0.28 `SETTABS` and `SETGROUPS`):
-//! twelve tabs in four groups, System, ALP-OS, Disks and Advanced, with
-//! About open first. Pure model, no GTK: the Settings window builds its
-//! side list from [`groups`] instead of its own literal list.
+//! Settings in 0.3: nine tabs in three groups (UX review proposal 7,
+//! approved 2026-12-22; before it twelve in four, plan 0.3 S15). What a
+//! family looks for comes first: phones, disks, the password. Pure model,
+//! no GTK: the Settings window builds its side list from [`groups`].
 //!
-//! Tab ids are the page names the Settings window already uses
-//! (`phones`, `password`, `disk`, `network`, `display`, `time`, `power`,
-//! `about`, `advanced`), so the existing pages stay where they are. Three
-//! tabs are new in the demo: `sound`, `notes` (Notifications and logs, its
-//! own page since 0.3 S17) and `disks` (All disks, today Advanced > Disks); [`Tab::page_today`] says what shows them until they
-//! get their own page. The Family Chain page stays out of the list (owner
-//! 2026-12-12: hidden until the feature is ready).
+//! Tab ids are the page names the Settings window already uses. Three old
+//! tabs are part of another one now, and [`open`] still finds them:
+//! `disks` (all disks) is on Disks (`disk`), and `power` and `sound` are on
+//! Screen and power (`display`). There is no sound setting yet, so no tab
+//! names one: when it comes, its rows belong on `display` and the tab's
+//! text becomes "Screen, sound and power". The Family Chain page stays out
+//! of the list (owner 2026-12-12: hidden until the feature is ready).
 
 /// One tab in the side list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,20 +25,7 @@ pub struct Tab {
     pub needs_password: bool,
 }
 
-impl Tab {
-    /// What shows this tab today: its own Settings page, or, for a tab the
-    /// demo added, where its contents are now: `advanced/disks` (Advanced > Disks, behind the
-    /// password). `None`: nothing yet, the page says "Coming soon".
-    pub fn page_today(&self) -> Option<&'static str> {
-        match self.id {
-            "disks" => Some("advanced/disks"),
-            "sound" => None,
-            id => Some(id),
-        }
-    }
-}
-
-/// A heading and its tabs, in the order the demo shows them.
+/// A heading and its tabs, in the order the side list shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Group {
     /// Text key of the heading (`set3.group.<name>`).
@@ -55,21 +42,9 @@ const fn tab(id: &'static str, label_key: &'static str, icon: &'static str) -> T
     }
 }
 
-const SYSTEM: &[Tab] = &[
-    tab("display", "set3.tab.display", "display-brightness-symbolic"),
-    tab(
-        "time",
-        "set3.tab.time",
-        "preferences-desktop-locale-symbolic",
-    ),
-    tab("network", "set3.tab.network", "network-wireless-symbolic"),
-    tab("sound", "set3.tab.sound", "audio-volume-high-symbolic"),
-    tab("power", "set3.tab.power", "system-shutdown-symbolic"),
-];
-
-const ALP_OS: &[Tab] = &[
-    tab("about", "set3.tab.about", "help-about-symbolic"),
+const PHOTOS: &[Tab] = &[
     tab("phones", "set3.tab.phones", "phone-symbolic"),
+    tab("disk", "set3.tab.disk", "drive-harddisk-symbolic"),
     tab("password", "set3.tab.password", "dialog-password-symbolic"),
     tab(
         "notes",
@@ -78,9 +53,15 @@ const ALP_OS: &[Tab] = &[
     ),
 ];
 
-const DISKS: &[Tab] = &[
-    tab("disk", "set3.tab.disk", "drive-harddisk-symbolic"),
-    tab("disks", "set3.tab.disks", "drive-multidisk-symbolic"),
+const COMPUTER: &[Tab] = &[
+    tab("network", "set3.tab.network", "network-wireless-symbolic"),
+    tab("display", "set3.tab.display", "video-display-symbolic"),
+    tab(
+        "time",
+        "set3.tab.time",
+        "preferences-desktop-locale-symbolic",
+    ),
+    tab("about", "set3.tab.about", "help-about-symbolic"),
 ];
 
 const ADVANCED: &[Tab] = &[Tab {
@@ -94,16 +75,12 @@ const ADVANCED: &[Tab] = &[Tab {
 
 const GROUPS: &[Group] = &[
     Group {
-        label_key: "set3.group.system",
-        tabs: SYSTEM,
+        label_key: "set3.group.photos",
+        tabs: PHOTOS,
     },
     Group {
-        label_key: "set3.group.alpos",
-        tabs: ALP_OS,
-    },
-    Group {
-        label_key: "set3.group.disks",
-        tabs: DISKS,
+        label_key: "set3.group.computer",
+        tabs: COMPUTER,
     },
     Group {
         label_key: "set3.group.advanced",
@@ -138,7 +115,8 @@ pub fn open(id: &str) -> &'static Tab {
         "pass" | "recovery" => "password",
         "activity" | "msglog" | "logs" => "notes",
         "language" => "time",
-        "backup" => "disk",
+        "backup" | "disks" => "disk",
+        "power" | "sound" | "screen" => "display",
         other => other,
     };
     find(id)
@@ -152,7 +130,6 @@ pub fn keys() -> impl Iterator<Item = &'static str> {
         .iter()
         .map(|g| g.label_key)
         .chain(tabs().map(|t| t.label_key))
-        .chain(["set3.soon"])
 }
 
 #[cfg(test)]
@@ -161,7 +138,7 @@ mod tests {
     use crate::i18n::Texts;
 
     #[test]
-    fn twelve_tabs_in_four_groups_as_the_demo() {
+    fn nine_tabs_and_the_familys_own_first() {
         let ids: Vec<Vec<&str>> = groups()
             .iter()
             .map(|g| g.tabs.iter().map(|t| t.id).collect())
@@ -169,13 +146,12 @@ mod tests {
         assert_eq!(
             ids,
             [
-                vec!["display", "time", "network", "sound", "power"],
-                vec!["about", "phones", "password", "notes"],
-                vec!["disk", "disks"],
+                vec!["phones", "disk", "password", "notes"],
+                vec!["network", "display", "time", "about"],
                 vec!["advanced"],
             ]
         );
-        assert_eq!(tabs().count(), 12);
+        assert_eq!(tabs().count(), 9);
     }
 
     #[test]
@@ -204,11 +180,10 @@ mod tests {
     }
 
     #[test]
-    fn todays_pages_cover_the_new_tabs() {
-        assert_eq!(find("notes").unwrap().page_today(), Some("notes"));
-        assert_eq!(find("disks").unwrap().page_today(), Some("advanced/disks"));
-        assert_eq!(find("sound").unwrap().page_today(), None);
-        assert_eq!(find("about").unwrap().page_today(), Some("about"));
+    fn the_old_tabs_open_where_their_rows_are_now() {
+        assert_eq!(open("disks").id, "disk");
+        assert_eq!(open("power").id, "display");
+        assert_eq!(open("sound").id, "display");
     }
 
     #[test]

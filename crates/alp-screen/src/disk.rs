@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings > Disk (0.2.7): where the archive is kept, how full it is, how
+//! Settings > Disks (0.2.7; every disk since the UX review): where the archive is kept, how full it is, how
 //! healthy the disk is, and "encrypt later" while the archive is not
 //! encrypted. Without an archive the row offers "Set up".
 
@@ -90,14 +90,14 @@ impl DiskUi {
         // The disk's own actions (UX review 0.2.86, P1 daily 3): alpd's
         // `disks/check` and `disks/eject`, on the Disks page.
         let act_row = crate::icon_row(
-            &crate::setup::text(&ctx.texts, "disk.actions", "Check disk or safely remove"),
-            "drive-removable-media-symbolic",
+            &crate::setup::text(&ctx.texts, "disk.actions", "All disks"),
+            "drive-multidisk-symbolic",
             Tone::Blue,
         );
         act_row.set_subtitle(&crate::setup::text(
             &ctx.texts,
             "disk.actions.d",
-            "Check the disk's health, or make it safe to unplug.",
+            "Check a disk's health, make it safe to unplug, or empty it.",
         ));
         let disks_btn = style::button(
             "go-next-symbolic",
@@ -106,6 +106,7 @@ impl DiskUi {
         );
         disks_btn.set_valign(gtk4::Align::Center);
         act_row.add_suffix(&disks_btn);
+        act_row.set_activatable_widget(Some(&disks_btn));
         let act_group = adw::PreferencesGroup::new();
         act_group.add(&act_row);
         page.add(&act_group);

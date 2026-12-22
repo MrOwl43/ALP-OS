@@ -93,11 +93,11 @@ fn esc(s: &str) -> String {
 }
 
 impl AdvancedUi {
-    /// The Disks page (Check, Eject), also from Settings > Backup disk and
+    /// The Disks page (Check, Eject), also from Settings > Disks and
     /// the Home tile: behind the same password gate as Advanced.
     pub fn open_disks(self: &Rc<Self>, parent: &impl IsA<gtk4::Widget>) {
         let me = self.clone();
-        self.ask(parent, move || me.disks.open(None));
+        self.ask_for(parent, "confirm.disks", move || me.disks.open(None));
     }
 
     pub fn new(ctx: &Ctx) -> Rc<Self> {
@@ -107,7 +107,11 @@ impl AdvancedUi {
             let c = ctx.clone();
             move || c.back_to("advanced")
         };
-        let disks = DisksUi::new(ctx, back.clone());
+        // All disks opens from Settings > Disks only, and goes back there.
+        let disks = {
+            let c = ctx.clone();
+            DisksUi::new(ctx, move || c.back_to("disk"))
+        };
         let files = FilesUi::new(ctx, back);
 
         let row = |title: &str, sub: &str, icon: &str, tone: Tone| {
@@ -121,14 +125,6 @@ impl AdvancedUi {
             b
         };
         let tools = adw::PreferencesGroup::new();
-        let disks_row = row(
-            &ctx.t("set.disks"),
-            &ctx.t("set.disks.d"),
-            "drive-harddisk-symbolic",
-            Tone::Teal,
-        );
-        let disks_btn = open(ctx.t("set.open"));
-        disks_row.add_suffix(&disks_btn);
         let files_row = row(
             &ctx.t("set.files"),
             &ctx.t("set.files.d"),
@@ -147,24 +143,8 @@ impl AdvancedUi {
         term_row.add_suffix(&term_btn);
         files_row.set_visible(false);
         term_row.set_visible(false);
-        tools.add(&disks_row);
         tools.add(&files_row);
         tools.add(&term_row);
-        // The activity log (0.2.88 messages): every message, also the cleared ones.
-        let log_row = row(
-            &ctx.t("msg.log.title"),
-            &ctx.t("msg.log.d"),
-            "document-open-recent-symbolic",
-            Tone::Grey,
-        );
-        let log_btn = open(ctx.t("set.open"));
-        let tx = ctx.tx.clone();
-        log_btn.connect_clicked(move |_| {
-            let _ = tx.send(crate::Msg::OpenLog);
-        });
-        log_row.add_suffix(&log_btn);
-        log_row.set_activatable_widget(Some(&log_btn));
-        tools.add(&log_row);
         page.add(&tools);
 
         // Phones (owner 2026-12-12): the stock Immich app is allowed by
@@ -260,10 +240,6 @@ impl AdvancedUi {
         }
         {
             let m = me.clone();
-            disks_btn.connect_clicked(move |_| m.disks.open(None));
-        }
-        {
-            let m = me.clone();
             files_btn.connect_clicked(move |_| {
                 let w = m.state.borrow().clone();
                 m.files.open(&w);
@@ -323,13 +299,23 @@ impl AdvancedUi {
     /// Asks for the password (unless the gate is open); `then` runs when
     /// Advanced may be shown.
     pub fn ask(self: &Rc<Self>, parent: &impl IsA<gtk4::Widget>, then: impl Fn() + 'static) {
+        self.ask_for(parent, "confirm.advanced", then);
+    }
+
+    /// The same, saying what the password opens (`title`, a text key).
+    fn ask_for(
+        self: &Rc<Self>,
+        parent: &impl IsA<gtk4::Widget>,
+        title: &str,
+        then: impl Fn() + 'static,
+    ) {
         if self.is_open() {
             self.extend();
             then();
             return;
         }
         let me = self.clone();
-        dialogs::ask_password(&self.ctx, parent, "confirm.advanced", move |_pw| {
+        dialogs::ask_password(&self.ctx, parent, title, move |_pw| {
             me.extend();
             then();
         });

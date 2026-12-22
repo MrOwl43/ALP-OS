@@ -246,16 +246,22 @@ impl TimeUi {
 
 // --------------------------------------------------------------- Power
 
+/// Start again, shut down and the battery: a group on Settings > Screen
+/// and power (it had a tab of its own before the UX review).
 pub struct PowerUi {
+    /// The tab it had; main.rs still names it (see
+    /// docs/plans/0.3-ux-review.md, wiring).
     pub page: adw::PreferencesPage,
+    pub group: adw::PreferencesGroup,
     battery: adw::ActionRow,
     ctx: Ctx,
 }
 
 impl PowerUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
-        let page = page();
-        let g = adw::PreferencesGroup::new();
+        let g = adw::PreferencesGroup::builder()
+            .title(ctx.t("set3.tab.power"))
+            .build();
         // Titles say what happens, the buttons act; no title repeats its
         // button (UX review 0.2.86, P1 daily 3).
         let restart = row(
@@ -294,7 +300,6 @@ impl PowerUi {
         );
         battery.set_visible(false);
         g.add(&battery);
-        page.add(&g);
         {
             let c = ctx.clone();
             restart_btn.connect_clicked(move |b| {
@@ -322,7 +327,8 @@ impl PowerUi {
             });
         }
         Rc::new(PowerUi {
-            page,
+            page: page(),
+            group: g,
             battery,
             ctx: ctx.clone(),
         })

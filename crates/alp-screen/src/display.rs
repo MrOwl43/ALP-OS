@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings > Display (0.2.7): what the lock screen shows, the photo frame,
+//! Settings > Screen and power (0.2.7 Display; the two are one tab since the
+//! UX review): what the lock screen shows, the photo frame,
 //! lock after, natural scrolling, the screen (resolution with the 15 second
 //! "Keep this resolution?" question, and scale, chosen apart like the usual
 //! desktop Display settings; also opened from Welcome) and the home
@@ -32,6 +33,7 @@ pub struct DisplayUi {
     idle_plain: adw::ActionRow,
     natural: adw::SwitchRow,
     screen: Rc<ScreenRows>,
+    power: Rc<crate::pages::PowerUi>,
     last: RefCell<Option<(DisplayPrefs, LocalPrefs)>>,
     /// A control is being set from the state, not by the person.
     quiet: Cell<bool>,
@@ -141,6 +143,8 @@ impl DisplayUi {
         bg.add_suffix(&pick);
         g.add(&bg);
         page.add(&g);
+        let power = crate::pages::PowerUi::new(ctx);
+        page.add(&power.group);
 
         let ui = Rc::new(DisplayUi {
             ctx: ctx.clone(),
@@ -154,6 +158,7 @@ impl DisplayUi {
             idle_plain,
             natural,
             screen,
+            power,
             last: RefCell::new(None),
             quiet: Cell::new(false),
         });
@@ -268,6 +273,7 @@ impl DisplayUi {
     pub fn update(self: &Rc<Self>, w: &Value, local: LocalPrefs) {
         apply_scale(w);
         self.screen.update(w);
+        self.power.update(w);
         let p = DisplayPrefs::from_state(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), local)) {
             return;
