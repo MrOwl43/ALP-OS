@@ -855,7 +855,11 @@ impl SetupUi {
             .css_classes(["pill", "destructive-action"])
             .sensitive(false)
             .build();
-        let pw_none_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let pw_none_back = style::button(
+            "window-close-symbolic",
+            &t.t("common.cancel"),
+            &["pill", "cancel-big"],
+        );
         let pw_none_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
@@ -1057,7 +1061,7 @@ impl SetupUi {
             .label(text(
                 t,
                 "reopen.pp.on",
-                "My archive also has an extra passphrase (Strong protection)",
+                "My ALP-Archive also has an extra passphrase (Strong encryption)",
             ))
             .build();
         let pp = gtk4::PasswordEntry::builder()
@@ -1273,7 +1277,7 @@ impl SetupUi {
         let rec_why = why_line(
             t,
             "setup.noback.words",
-            "No way back from here: your archive is already made and locked, and these words are its spare key. Write them down before you go on.",
+            "No way back from here: your ALP-Archive is already made and encrypted, and these words are its spare key. Write them down before you go on.",
         );
         stack.add_named(
             &page(
@@ -1406,7 +1410,7 @@ impl SetupUi {
                 &[
                     style::hero("object-select-symbolic", Tone::Ok).upcast_ref(),
                     style::text(
-                        &text(t, "setup.installed.title", "ALPArchive is installed"),
+                        &text(t, "setup.installed.title", "ALP-OS is installed"),
                         &["title-1"],
                         true,
                     )
@@ -2215,11 +2219,11 @@ impl SetupUi {
         self.finish_sent.set(false);
         self.install_back.set(false);
         self.show_loading(
-            &text(&self.texts, "setup.installing", "Installing ALPArchive…"),
+            &text(&self.texts, "setup.installing", "Installing ALP-OS…"),
             &text(
                 &self.texts,
                 "setup.installing.sub",
-                "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
+                "ALP-OS is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
             ),
         );
         let mut body = d.choice.clone();
@@ -2343,11 +2347,11 @@ impl SetupUi {
         match prep {
             Prep::Installing { percent, message } => {
                 self.show_loading(
-                    &text(t, "setup.installing", "Installing ALPArchive…"),
+                    &text(t, "setup.installing", "Installing ALP-OS…"),
                     &text(
                         t,
                         "setup.installing.sub",
-                        "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
+                        "ALP-OS is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
                     ),
                 );
                 let starting = *percent == 0;

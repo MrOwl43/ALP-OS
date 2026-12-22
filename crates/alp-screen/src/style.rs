@@ -407,8 +407,9 @@ label.pill-chip.tone-grey { background-color: #6e7380; }
 .login-status { color: rgba(255,255,255,0.92); }
 .alp passwordentry.login-field { min-height: 44px; border-radius: 99px; background-color: rgba(255,255,255,0.92);
   border: 2px solid transparent; padding-left: 10px; }
-.login-forgot { color: #ffffff; min-height: 36px; padding: 2px 14px; text-decoration: underline; }
-.login-forgot:hover { background-color: rgba(255,255,255,0.14); }
+.alp button.login-forgot, .alp button.login-forgot label { color: #ffffff; text-decoration: underline; }
+.alp button.login-forgot { min-height: 36px; padding: 2px 14px; }
+.alp button.login-forgot:hover { background-color: rgba(255,255,255,0.14); }
 .login-go { min-width: 46px; min-height: 46px; border-radius: 99px; padding: 0; }
 
 /* Lists inside windows */

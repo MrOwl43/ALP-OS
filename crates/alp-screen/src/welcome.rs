@@ -244,13 +244,9 @@ impl StartUi {
             "preferences-desktop-locale-symbolic",
             Tone::Teal,
         );
-        // Not a control (UX gate 0.2.89 P1-5: it looked clickable): say
-        // plainly that there is nothing to choose yet, on one line.
-        lang_row.set_subtitle(&format!(
-            "{} · {}",
-            text(t, "welcome.language.english", "English"),
-            text(t, "welcome.language.only", "More languages later")
-        ));
+        // Not a control (UX gate 0.2.89 P1-5: it looked clickable): it only
+        // names the language, first on the page (UX review proposal 9).
+        lang_row.set_subtitle(&text(t, "welcome.language.english", "English"));
         lang_row.set_activatable(false);
         // Resolution and scale, before anything else is read (owner,
         // 0.2.86 test: the screen sometimes opens too small). Shown on the
@@ -274,9 +270,9 @@ impl StartUi {
         driver_btn.set_valign(gtk4::Align::Center);
         driver_row.add_suffix(&driver_btn);
         let facts = group_of(&[
+            lang_row.upcast_ref(),
             ready.upcast_ref(),
             driver_row.upcast_ref(),
-            lang_row.upcast_ref(),
         ]);
         let small = style::Note::new("bad", "");
         let welcome_go = button("go-next-symbolic", &t.t("common.continue"), true);
@@ -337,7 +333,7 @@ impl StartUi {
             &text(
                 t,
                 "net.later.settings",
-                "Without a network your phone cannot find ALPArchive. You can connect later in Settings, Network.",
+                "Without a network your phone cannot find ALP-OS. You can connect later in Settings, Network.",
             ),
         );
         let net_back = button("go-previous-symbolic", &t.t("common.back"), false);
@@ -1359,7 +1355,7 @@ impl WifiDlg {
                 &text(
                     t,
                     "net.wifi.remember.pc",
-                    "ALPArchive remembers the password, so next time it connects by itself.",
+                    "ALP-OS remembers the password, so next time it connects by itself.",
                 ),
                 &["dim-label"],
                 false,

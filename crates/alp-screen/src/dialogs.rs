@@ -665,8 +665,13 @@ pub fn done_page(
     label: Option<&str>,
     next: impl Fn() + 'static,
 ) {
+    // No forward arrow: this ends something (UX review proposal 9).
     let go = style::button(
-        "go-next-symbolic",
+        if label.is_some() {
+            "object-select-symbolic"
+        } else {
+            "go-previous-symbolic"
+        },
         &label.map_or_else(|| ctx.t("danger.done.back"), str::to_string),
         &["suggested-action", "pill"],
     );
@@ -766,6 +771,7 @@ fn forgot_page(t: &Texts, w: &Value) -> adw::Dialog {
     for (i, k) in f.steps.iter().enumerate() {
         let line = gtk4::Box::builder().spacing(style::px(10)).build();
         let n = style::text(&format!("{}.", i + 1), &["heading"], false);
+        n.set_wrap(false);
         n.set_valign(gtk4::Align::Start);
         n.set_hexpand(false);
         line.append(&n);

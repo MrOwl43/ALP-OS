@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Fixed vocabulary (spec 0.2.89 section 1): the old password name must not
-//! come back into any user-visible text. Owner decision 2026-12-14: one
-//! password, the "ALP-OS Password"; on the encryption pages it is called
-//! the "Archive Lock Password", always with a short note that it is the
-//! same as the ALP-OS Password.
+//! One word for each thing (UX review proposal 8, approved 2026-12-22):
+//! - one password, the "ALP-OS Password", on every page. Until then the
+//!   encryption pages called it the "Archive Lock Password" (2026-12-14).
+//! - "ALP-OS" is the system, "ALP-Archive" is the photos. "ALPArchive" is
+//!   only the real name of the folder on a photos disk.
+//! - "lock" is for the screen, "encrypt" is for the photos.
 
 use serde_json::Value;
 
 const EN: &str = include_str!("../../../ui/live/i18n/en.json");
-const LOCK: &str = "Archive Lock Password";
 const MAIN: &str = "ALP-OS Password";
 
 fn texts() -> Value {
@@ -55,65 +55,78 @@ fn the_management_password_is_the_alp_os_password() {
     }
 }
 
-/// The encryption, recovery and unlock pages (screen and web console).
-const ENCRYPTION: &[&str] = &[
-    "enc.row.d",
-    "set.enc.d",
-    "enc.1.a",
-    "enc.2.title",
-    "enc.2.sub.console",
-    "enc.done",
-    "protect.yes.sub",
-    "protect.lead",
-    "protect.enc.does",
-    "protect.enc.does1",
-    "protect.enc.pw.head",
-    "protect.needs_pw",
-    "protect.retype",
-    "protect.why.pw",
-    "where.pool.needs_pw",
-    "where.serious.pw",
-    "where.reopenpw.sub",
-    "where.reopenpw.label",
-    "rem.pwreopen.d",
-    "summary.encrypted",
-    "about.protection.password",
-    "recovery.intro.password",
-    "set.recovery.none",
-    "unlock.title",
-    "unlock.sub",
-    "unlock.label",
-];
-
 #[test]
-fn encryption_pages_say_archive_lock_password() {
-    let t = texts();
-    for k in ENCRYPTION {
-        let v = t[*k].as_str().unwrap_or_else(|| panic!("{k} missing"));
-        assert!(v.contains(LOCK), "{k} should say \"{LOCK}\": {v}");
+fn the_password_has_one_name() {
+    for (k, v) in texts().as_object().unwrap() {
+        let v = v.as_str().unwrap_or_default();
+        for old in ["Archive Lock Password", "ALP-Password", "ALP password"] {
+            assert!(!v.contains(old), "{k}: say \"{MAIN}\", not {old:?}: {v}");
+        }
     }
 }
 
-/// A title that names only the Archive Lock Password; the line under it
-/// carries the note.
-const TITLES: &[(&str, &str)] = &[
-    ("enc.2.title", "enc.2.sub"),
-    ("protect.enc.pw.head", "protect.enc.pw.lead"),
-    ("unlock.title", "unlock.sub"),
+#[test]
+fn alparchive_is_only_the_folder() {
+    for (k, v) in texts().as_object().unwrap() {
+        let v = v.as_str().unwrap_or_default();
+        if v.contains("ALPArchive") {
+            assert!(
+                v.contains("folder"),
+                "{k}: say ALP-OS (the system) or ALP-Archive (the photos): {v}"
+            );
+        }
+    }
+}
+
+/// Texts about the screen's lock, a disk's switch, or someone else's lock.
+const LOCK_IS_RIGHT: &[&str] = &[
+    "home.lock",
+    "home3.lock",
+    "set.activity.d",
+    "set.lockafter",
+    "set.lockshow",
+    "set.lockshow.d",
+    "saver.note",
+    "term.logged",
+    "term.ended.d",
+    "err.admin_shell.running",
+    "disks.lock.wp",
+    "install.reason.read_only",
+    "lock.hidden",
+    "lock.note",
+    "lock.note.hidden",
+    "lock3.hidden",
 ];
 
 #[test]
-fn archive_lock_password_always_says_it_is_the_alp_os_password() {
-    let t = texts();
-    for (k, v) in t.as_object().unwrap() {
-        let Some(v) = v.as_str() else { continue };
-        if !v.contains(LOCK) || v.contains(MAIN) {
-            continue;
+fn lock_is_for_the_screen_and_encrypt_for_the_photos() {
+    for (k, v) in texts().as_object().unwrap() {
+        let v = v.as_str().unwrap_or_default().to_lowercase();
+        let says = v.split(|c: char| !c.is_alphabetic()).any(|w| {
+            matches!(
+                w,
+                "lock" | "locks" | "locked" | "locking" | "unlock" | "unlocked"
+            )
+        });
+        assert!(
+            !says || LOCK_IS_RIGHT.contains(&k.as_str()),
+            "{k}: \"lock\" is for the screen; say encrypted, closed or open: {v}"
+        );
+    }
+}
+
+/// Notes for developers stay out of the texts.
+#[test]
+fn no_promises_of_later_versions() {
+    for (k, v) in texts().as_object().unwrap() {
+        let v = v.as_str().unwrap_or_default().to_lowercase();
+        for old in [
+            "more languages",
+            "more choices",
+            "in this alpha",
+            "this alpha",
+        ] {
+            assert!(!v.contains(old), "{k}: {v}");
         }
-        let Some((_, note)) = TITLES.iter().find(|(title, _)| title == k) else {
-            panic!("{k} names the {LOCK} without saying it is the {MAIN}: {v}");
-        };
-        let n = t[*note].as_str().unwrap_or_default();
-        assert!(n.contains(MAIN), "{note} (under {k}) should say \"{MAIN}\"");
     }
 }

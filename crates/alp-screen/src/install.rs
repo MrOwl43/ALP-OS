@@ -112,9 +112,9 @@ impl Choice {
 /// One question per page (UX review 0.2.86, P1 setup 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
-    /// "Where should ALPArchive run?": install, or keep the stick.
+    /// "Where should ALP-OS run?": install, or keep the stick.
     Place,
-    /// "Which disk should ALPArchive go on?"
+    /// "Which disk should ALP-OS go on?"
     System,
     /// "Where should your photos be kept?"
     Photos,
@@ -610,7 +610,7 @@ impl InstallUi {
             ),
             (
                 "install.way.portable.q",
-                "For moving files quickly. You get one neat folder, but no gallery, no lock and no earlier versions.",
+                "For moving files quickly. You get one neat folder, but no gallery, no encryption and no earlier versions.",
             ),
         );
         more.add_row(&internal_row);
@@ -677,7 +677,7 @@ impl InstallUi {
             .description(text(
                 t,
                 "install.data.sub2",
-                "Ticked disks are erased. With none ticked, your photos stay on the ALPArchive disk. Two or more disks keep a copy on each (mirroring).",
+                "Ticked disks are erased. With none ticked, your photos stay on the ALP-OS disk. Two or more disks keep a copy on each (mirroring).",
             ))
             .visible(false)
             .build();
@@ -736,7 +736,7 @@ impl InstallUi {
             (
                 "drive-harddisk-symbolic",
                 Tone::Teal,
-                &text(t, "install.place.title", "Where should ALPArchive run?"),
+                &text(t, "install.place.title", "Where should ALP-OS run?"),
             ),
             &choose,
             &[
@@ -833,7 +833,7 @@ impl InstallUi {
             .halign(gtk4::Align::Center)
             .build();
         let progress_title = style::text(
-            &text(t, "install.progress.title", "Installing ALPArchive"),
+            &text(t, "install.progress.title", "Installing ALP-OS"),
             &["title-1"],
             true,
         );
@@ -1812,7 +1812,7 @@ impl InstallUi {
         self.progress_title.set_label(&if first {
             text(t, "install.progress.first", "Preparing your disks")
         } else {
-            text(t, "install.progress.title", "Installing ALPArchive")
+            text(t, "install.progress.title", "Installing ALP-OS")
         });
         let pool = self.mode.get() == Mode::Pool;
         // Pool: the stick is kept; elsewhere nothing is picked yet.
@@ -1850,7 +1850,7 @@ impl InstallUi {
             View::System => text(
                 t,
                 "install.system.title2",
-                "Which disk should ALPArchive go on?",
+                "Which disk should ALP-OS go on?",
             ),
             View::Photos => text(
                 t,
@@ -2138,13 +2138,13 @@ impl InstallUi {
             let words = match kind {
                 "empty" => text(t, "disk.has.empty", "empty"),
                 "windows" => text(t, "disk.has.windows", "has Windows on it"),
-                "bitlocker" => text(t, "disk.has.bitlocker", "locked with BitLocker"),
+                "bitlocker" => text(t, "disk.has.bitlocker", "encrypted with BitLocker"),
                 "linux" => text(t, "disk.has.linux", "has Linux files on it"),
                 "mac" => text(t, "disk.has.mac", "has Mac files on it"),
                 "alp_install" => text(
                     t,
                     "disk.has.alp_install",
-                    "has an unfinished ALPArchive install",
+                    "has an unfinished ALP-OS install",
                 ),
                 _ => text(t, "disk.has.files", "has files on it"),
             };
@@ -2227,7 +2227,7 @@ impl InstallUi {
             self.choose_note.set_label(&text(
                 t,
                 "install.no_disks",
-                "No disks were found in this computer, and ALPArchive needs one for your photos. Plug in a USB disk, then press Refresh. If this computer has a disk inside, ALPArchive may not support it yet.",
+                "No disks were found in this computer, and ALP-OS needs one for your photos. Plug in a USB disk, then press Refresh. If this computer has a disk inside, ALP-OS may not support it yet.",
             ));
         }
 
@@ -2242,7 +2242,7 @@ impl InstallUi {
                     text(
                         t,
                         "install.reopen.row",
-                        "An ALPArchive archive from before: can be opened again"
+                        "An ALP-Archive from before: can be opened again"
                     )
                 ))
                 .build();
@@ -2403,7 +2403,7 @@ impl InstallUi {
                     &text(
                         &self.texts,
                         "install.first.this_disk",
-                        "No disk ticked: your photos are kept on the disk ALPArchive runs from.",
+                        "No disk ticked: your photos are kept on the disk ALP-OS runs from.",
                     ),
                 );
             } else {
@@ -2424,7 +2424,7 @@ impl InstallUi {
                     text(
                         &self.texts,
                         "install.keep.no_disk",
-                        "To keep running from this USB stick, ALPArchive needs a second disk for your photos. Plug in a USB disk, then press Refresh.",
+                        "To keep running from this USB stick, ALP-OS needs a second disk for your photos. Plug in a USB disk, then press Refresh.",
                     )
                 } else {
                     text(
@@ -2626,7 +2626,7 @@ impl InstallUi {
                 self.step.set_label(&text(
                     t,
                     "install.done",
-                    "ALPArchive is installed. Remove the USB stick, then restart.",
+                    "ALP-OS is installed. Remove the USB stick, then restart.",
                 ));
                 self.done
                     .set_label(&text(t, "power.restart.yes", "Restart now"));

@@ -534,8 +534,8 @@ impl AboutUi {
             Some(ver) => t.fill("about3.version", &[("v", ver)]),
             None => w["system"]["release"]
                 .as_str()
-                .unwrap_or("ALPArchive")
-                .replacen("ALP-OS", "ALPArchive", 1),
+                .unwrap_or("ALP-OS")
+                .to_string(),
         };
         self.version
             .set_subtitle(&gtk4::glib::markup_escape_text(&format!(

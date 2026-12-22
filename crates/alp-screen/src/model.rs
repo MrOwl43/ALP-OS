@@ -1050,7 +1050,7 @@ pub mod setup {
         Preparing,
         /// The archive is being made (`archive/create`, `create-pool`).
         Making { stoppable: bool },
-        /// "ALPArchive is installed": remove the stick, restart.
+        /// "ALP-OS is installed": remove the stick, restart.
         Installed,
         /// The recovery words, shown once.
         Words,
