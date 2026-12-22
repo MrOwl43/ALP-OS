@@ -112,8 +112,6 @@ struct Ui {
     tiles: Rc<home3::Home3>,
     /// The Files page, with Import.
     files3: Rc<files3::FilesUi>,
-    /// Open-padlock card: shown only while the archive is not encrypted.
-    open_banner: gtk4::Box,
     /// The Health page behind the Health tile.
     health: Rc<health::HealthUi>,
     inst: Rc<install::InstallUi>,
@@ -268,7 +266,8 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     // The middle: the status disc and words, then the facts.
     let badge = style::hero("object-select-symbolic", Tone::Ok);
     badge.add_css_class("ring");
-    let status = style::text("", &["title-1", "lock-status"], true);
+    let status = style::text("", &["title-2", "lock-status"], true);
+    status.set_wrap(false);
     let tiles = LockTiles {
         disks: Tile::new(
             &texts.t("home3.disks.title"),
@@ -286,7 +285,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     };
     // The two tiles in one calm row under the status, centred.
     let facts = gtk4::Box::builder()
-        .spacing(style::px(16))
+        .spacing(style::px(14))
         .homogeneous(true)
         .css_classes(["lock-facts"])
         .halign(gtk4::Align::Center)
@@ -294,7 +293,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         .margin_top(style::px(18))
         .build();
     for t in [&tiles.disks, &tiles.phones] {
-        t.frame.set_width_request(style::px(240));
+        t.frame.set_width_request(style::px(220));
         facts.append(&t.frame);
     }
     tiles.hidden.set_visible(false);
@@ -305,8 +304,13 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         .vexpand(true)
         .css_classes(["on-wallpaper"])
         .build();
-    middle.append(&badge);
-    middle.append(&status);
+    let state = gtk4::Box::builder()
+        .spacing(style::px(14))
+        .halign(gtk4::Align::Center)
+        .build();
+    state.append(&badge);
+    state.append(&status);
+    middle.append(&state);
     middle.append(&facts);
     middle.append(&tiles.hidden);
     // The live network and disk graphs: an advanced view, off unless
@@ -387,6 +391,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         .build();
     page.append(&style::scroll(&upper));
     page.append(&bottom);
+    page.add_css_class("lock-page");
     let ui = LockUi {
         clock,
         date,
@@ -454,8 +459,8 @@ fn build(app: &adw::Application) {
     // Home page.
     let home = HomeUi {
         badge: style::hero("object-select-symbolic", Tone::Ok),
-        title: style::text("", &["title-1"], false),
-        line: style::text("", &["lead"], false),
+        title: style::text("", &["title-2"], false),
+        line: style::text("", &["dim-label"], false),
         photos_btn: style::button(
             "image-x-generic-symbolic",
             &texts.t("home.gallery"),
@@ -463,14 +468,10 @@ fn build(app: &adw::Application) {
         ),
     };
     home.badge.add_css_class("ring");
-    home.title.set_xalign(0.5);
-    home.title.set_justify(gtk4::Justification::Center);
-    home.line.set_xalign(0.5);
-    home.line.set_justify(gtk4::Justification::Center);
     let lock_btn = style::button(
         "system-lock-screen-symbolic",
         &texts.t("home.lock"),
-        &["pill", "glass-btn"],
+        &["suggested-action", "pill"],
     );
     let settings_btn = style::button(
         "alp-settings-symbolic",
@@ -478,7 +479,6 @@ fn build(app: &adw::Application) {
         &["pill", "glass-btn"],
     );
     let tiles = home3::Home3::new(&texts);
-    let open_banner = open_banner(&texts);
 
     // Not homogeneous in height: the tallest page (Settings, Home) must
     // not set the minimum height of the window, or a setup page on a
@@ -512,10 +512,9 @@ fn build(app: &adw::Application) {
     let home_alert = lockalert::LockAlert::new(&ctx);
     let home_page = home_layout(
         &home,
-        &[&home.photos_btn, &settings_btn, &lock_btn],
+        &[&lock_btn],
         home_alert.widget(),
         &reminders.root,
-        &open_banner,
         &tiles,
     );
     let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
@@ -616,7 +615,6 @@ fn build(app: &adw::Application) {
             let s = stack.clone();
             move || s.set_visible_child_name("home")
         }),
-        open_banner,
         health,
         inst: inst.clone(),
         power,
@@ -683,6 +681,16 @@ fn build(app: &adw::Application) {
         let i = inst.clone();
         *ui.setup.show_install_photos.borrow_mut() = Some(Rc::new(move |d| i.open_setup_photos(d)));
         let i = inst.clone();
+        let u = ui.clone();
+        *ui.setup.open_early.borrow_mut() = Some(Rc::new(move |j| {
+            use setup::Jump;
+            match j {
+                Jump::Welcome => u.start.back_to_welcome(),
+                Jump::Network => u.start.back_to_network(),
+                Jump::Zone => u.start.back_to_zone(),
+                Jump::Place => u.inst.open_setup(),
+            }
+        }));
         *ui.setup.back_to_system.borrow_mut() = Some(Rc::new(move || i.back_to_system()));
         let w = where_.clone();
         *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
@@ -1452,12 +1460,12 @@ fn handle(ui: &Ui, m: Msg) {
                     ui.home.title.set_label(&view.banner.title.text(&ui.texts));
                     ui.home.line.set_label(&view.banner.sub.text(&ui.texts));
                 }
-                ui.home.badge.set_icon_name(Some(icon));
+                style::set_icon(&ui.home.badge, icon);
                 tone.apply(&ui.home.badge);
                 let t = model::home::Tiles::from_state(&w);
                 // Keyed on "files not encrypted", not on "no password" (UX
                 // gate 0.2.89 pass 6).
-                ui.open_banner.set_visible(t.show && t.open_files);
+
                 ui.tiles.show(&view, t.show);
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
@@ -1522,7 +1530,7 @@ fn handle(ui: &Ui, m: Msg) {
                 } else {
                     ("object-select-symbolic", Tone::Ok)
                 };
-                ui.lock.badge.set_icon_name(Some(icon));
+                style::set_icon(&ui.lock.badge, icon);
                 tone.apply(&ui.lock.badge);
                 ui.gallery.close();
                 ui.msgs.close();
@@ -1748,16 +1756,14 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     let notes_page = page(());
     let notes = notes_page::NotesPage::new(ctx);
     {
-        let g = adw::PreferencesGroup::builder()
-            .title(texts.t("notes3.title"))
-            .build();
+        let g = adw::PreferencesGroup::new();
         g.add(&notes.root);
         notes_page.add(&g);
     }
     let all_disks_page = page(());
     {
         let row = icon_row(
-            &texts.t("set3.tab.disks"),
+            &texts.t("disk.actions"),
             "drive-multidisk-symbolic",
             Tone::Ok,
         );
@@ -1776,6 +1782,12 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         b.connect_clicked(move |b| a.open_disks(b));
         row.add_suffix(&b);
         row.set_activatable_widget(Some(&b));
+        // Every disk connected (demo 0.28), then its own page.
+        let every = adw::PreferencesGroup::builder()
+            .title(texts.t("alldisks.title"))
+            .build();
+        every.add(&disks::all::AllDisks::new(ctx).root);
+        all_disks_page.add(&every);
         let g = adw::PreferencesGroup::new();
         g.add(&row);
         all_disks_page.add(&g);
@@ -1971,15 +1983,13 @@ fn show_net(ui: &SettingsUi, t: &Texts, w: &Value) {
     };
     ui.network.set_subtitle(&line);
     let addr = start::phone_address(w).filter(|_| !matches!(start::net(w), Net::None { .. }));
-    ui.net_address.set_subtitle(&glib::markup_escape_text(
-        addr.as_deref().unwrap_or_default(),
-    ));
+    ui.net_address
+        .set_subtitle(addr.as_deref().unwrap_or_default());
     ui.net_address.set_visible(addr.is_some());
     // The Wi-Fi name is in the line above when Wi-Fi is the way in.
     let wifi = start::wifi_name(w).filter(|_| matches!(start::net(w), Net::Cable));
-    ui.net_wifi.set_subtitle(&glib::markup_escape_text(
-        wifi.as_deref().unwrap_or_default(),
-    ));
+    ui.net_wifi
+        .set_subtitle(wifi.as_deref().unwrap_or_default());
     ui.net_wifi.set_visible(wifi.is_some());
 }
 
@@ -2010,10 +2020,10 @@ impl Tile {
                 gtk4::Orientation::Horizontal
             })
             .spacing(if big { 4 } else { 16 })
-            .margin_top(style::px(18))
-            .margin_bottom(style::px(18))
-            .margin_start(style::px(22))
-            .margin_end(style::px(22))
+            .margin_top(style::px(14))
+            .margin_bottom(style::px(14))
+            .margin_start(style::px(16))
+            .margin_end(style::px(16))
             .valign(gtk4::Align::Center)
             .vexpand(true)
             .build();
@@ -2024,8 +2034,8 @@ impl Tile {
             gtk4::Align::Start
         });
         chip.set_margin_bottom(if big { 12 } else { 0 });
-        let value = style::text("", &[if big { "big-number" } else { "title-3" }], false);
-        let note = style::text("", &["dim-label"], false);
+        let value = style::text("", &[if big { "big-number" } else { "tile-value" }], false);
+        let note = style::text("", &["dim-label", "caption"], false);
         // At most two lines under the name (UX gate 0.2.87): the value and
         // one short note, each on one line, cut with "…" (the full text is
         // in the tooltip and the spoken label).
@@ -2041,7 +2051,7 @@ impl Tile {
             .spacing(style::px(4))
             .hexpand(true)
             .build();
-        let name = style::text(key, &["caption-up"], false);
+        let name = style::text(key, &["title-3"], false);
         name.set_wrap(false);
         name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         words.append(&name);
@@ -2050,6 +2060,14 @@ impl Tile {
         inner.append(&chip);
         inner.append(&words);
         frame.append(&inner);
+        // Demo 0.28 (lock screen): no icon, the name first, the border in
+        // the tile's colour.
+        frame.add_css_class(if tone == Tone::Ok {
+            "edge-ok"
+        } else {
+            "edge-phones"
+        });
+        chip.set_visible(false);
         Tile {
             frame,
             chip,
@@ -2080,51 +2098,6 @@ impl Tile {
     }
 }
 
-/// The open-padlock card on Home: shown only while the archive is not
-/// encrypted (flow 0.2.89, approved 12-12).
-fn open_banner(texts: &Texts) -> gtk4::Box {
-    let banner = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(style::px(14))
-        .halign(gtk4::Align::Center)
-        // One white card like the reminders (UX gate 0.2.89 pass 7:
-        // the translucent pill was hard to read).
-        .css_classes(["reminders", "open-banner"])
-        .visible(false)
-        .build();
-    let lock_icon = gtk4::Image::from_icon_name("channel-insecure-symbolic");
-    lock_icon.set_pixel_size(style::px(28));
-    let words = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(style::px(2))
-        .build();
-    let b_title = style::text(&texts.t("home.unlocked.title"), &["heading"], false);
-    // One sentence; the good and the bad behind "?".
-    let b_text = style::text(
-        &crate::setup::text(
-            texts,
-            "home.open.short",
-            "Anyone who takes the disk can read the photos.",
-        ),
-        &["dim-label"],
-        false,
-    );
-    for l in [&b_title, &b_text] {
-        l.set_xalign(0.0);
-        l.set_wrap(true);
-        l.set_max_width_chars(70);
-    }
-    words.append(&b_title);
-    words.append(&b_text);
-    banner.append(&lock_icon);
-    banner.append(&words);
-    let more = texts.t("home.open.d");
-    let help = style::Help::new(&more, &more);
-    help.button.set_valign(gtk4::Align::Center);
-    banner.append(&help.button);
-    banner
-}
-
 /// The home page, right on the wallpaper as in the 0.2.6 console: the
 /// status disc, headline and buttons centred on top, the glass tiles below,
 /// using the whole screen.
@@ -2133,52 +2106,51 @@ fn home_layout(
     buttons: &[&gtk4::Button],
     alert: &gtk4::Box,
     reminders: &gtk4::Box,
-    open_banner: &gtk4::Box,
     tiles: &home3::Home3,
 ) -> gtk4::ScrolledWindow {
-    let head = gtk4::Box::builder()
+    // Demo 0.28: the status disc with the words beside it, four tiles, the
+    // system row, Lock at the end on the right.
+    let words = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(style::px(6))
-        .halign(gtk4::Align::Center)
-        .css_classes(["on-wallpaper"])
+        .valign(gtk4::Align::Center)
         .build();
-    home.badge.set_halign(gtk4::Align::Center);
-    home.badge.set_margin_bottom(style::px(8));
-    head.append(&home.badge);
-    head.append(&home.title);
-    head.append(&home.line);
-    // Status, the row of tiles, then the buttons (UX review 0.2.86, P1
-    // daily 2: the 0.2.7 order).
-    let actions = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(style::px(12))
-        .margin_top(style::px(14))
+    // Short words: on one line each while there is room.
+    home.line.set_max_width_chars(-1);
+    home.line.set_width_chars(24);
+    words.append(&home.title);
+    words.append(&home.line);
+    let head = gtk4::Box::builder()
+        .spacing(style::px(14))
         .halign(gtk4::Align::Center)
+        .css_classes(["home-state"])
+        .build();
+    head.append(&home.badge);
+    head.append(&words);
+    let actions = gtk4::Box::builder()
+        .spacing(style::px(12))
+        .halign(gtk4::Align::End)
         .build();
     for b in buttons {
         actions.append(*b);
     }
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(style::px(26))
-        .margin_top(style::px(24))
-        .margin_bottom(style::px(32))
-        .margin_start(style::px(48))
-        .margin_end(style::px(48))
+        .spacing(style::px(12))
+        .margin_top(style::px(18))
+        .margin_bottom(style::px(18))
+        .margin_start(style::px(20))
+        .margin_end(style::px(20))
         .build();
     page.append(&head);
-    // The buttons right under the status, so Settings and Lock stay in
-    // view on a 768-pixel-high screen above the 0.3 tiles.
-    page.append(&actions);
     page.append(alert);
     page.append(reminders);
-    page.append(open_banner);
     page.append(&tiles.tiles);
     page.append(&tiles.info);
+    page.append(&actions);
     style::scroll(
         // sp: follows the screen scale by itself (see the lock page).
         &adw::Clamp::builder()
-            .maximum_size(1200)
+            .maximum_size(1000)
             .tightening_threshold(1000)
             .child(&page)
             .build(),
