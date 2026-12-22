@@ -196,6 +196,52 @@ pub struct HomeView {
     pub system: SystemTile,
     /// System, Network, Disks.
     pub info: [Tile; 3],
+    /// One line for each phone (at most [`PHONES_SHOWN`]); empty when alpd
+    /// names none.
+    pub phones: Vec<PhoneRow>,
+    /// How many more phones there are.
+    pub more_phones: usize,
+    /// The computer, the network and the disks need no look: their figures
+    /// stay behind one line.
+    pub computer_ok: bool,
+}
+
+/// A phone on Home: its name and its last backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhoneRow {
+    pub name: String,
+    pub line: Line,
+    /// No backup for [`PHONE_QUIET_DAYS`] days, or never.
+    pub quiet: bool,
+}
+
+/// Phones named on Home; the rest are in Settings.
+pub const PHONES_SHOWN: usize = 4;
+/// A phone without a backup this long gets the amber dot.
+pub const PHONE_QUIET_DAYS: u64 = 7;
+
+fn phone_rows(w: &Value, now: u64) -> Vec<PhoneRow> {
+    w["phone"]["devices"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|d| {
+            let name = d["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())?;
+            let seen = d["last_seen"].as_str().and_then(utc_seconds);
+            Some(PhoneRow {
+                name: name.to_string(),
+                line: match seen {
+                    Some(t) => last_backup_line(t, now),
+                    None => Line::key("home3.last.never"),
+                },
+                quiet: seen.is_none_or(|t| now.saturating_sub(t) >= PHONE_QUIET_DAYS * 86_400),
+            })
+        })
+        .collect()
 }
 
 /// The key the phone banner's close button saves in `prefs.home_hide`
@@ -254,9 +300,14 @@ pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
             title: Line::key("home3.title.look"),
             sub,
         },
+        // Photos are the point of this computer: say so once there are any.
         None => Banner {
             attention: false,
-            title: Line::key("home3.title.ok"),
+            title: Line::key(if Tiles::from_state(w).photos > 0 {
+                "home3.title.photos"
+            } else {
+                "home3.title.ok"
+            }),
             sub: Line::key("home.sub.ok"),
         },
     }
@@ -529,7 +580,18 @@ pub fn home_view(w: &Value, now: u64, local: Local) -> HomeView {
         cpu_percent: local.cpu_percent.filter(|p| *p <= 100),
     };
     let hidden = crate::set::home_hidden(w);
+    let info = [
+        system_tile(&system),
+        network_tile(w, local.net_bytes_per_sec),
+        disks_tile(w, &tiles),
+    ];
+    let mut phones = phone_rows(w, now);
+    let more_phones = phones.len().saturating_sub(PHONES_SHOWN);
+    phones.truncate(PHONES_SHOWN);
     HomeView {
+        computer_ok: info.iter().all(|t| t.tone != "warn"),
+        phones,
+        more_phones,
         banner: banner(w, g),
         phone_banner: tiles.phones == 0
             && g != GalleryState::NoDisk
@@ -541,11 +603,7 @@ pub fn home_view(w: &Value, now: u64, local: Local) -> HomeView {
             phones_tile(w, &tiles, now),
             archive_tile(w, &tiles),
         ],
-        info: [
-            system_tile(&system),
-            network_tile(w, local.net_bytes_per_sec),
-            disks_tile(w, &tiles),
-        ],
+        info,
         system,
     }
 }
@@ -554,6 +612,12 @@ pub fn home_view(w: &Value, now: u64, local: Local) -> HomeView {
 /// tests).
 pub const KEYS: &[&str] = &[
     "home3.title.ok",
+    "home3.title.photos",
+    "home3.last.never",
+    "home3.more_phones",
+    "home3.room",
+    "home3.computer.ok",
+    "home3.computer.look",
     "home3.title.look",
     "home.sub.ok",
     "home.see.errors",
@@ -609,7 +673,6 @@ pub const KEYS: &[&str] = &[
     "home3.disks.title",
     "home3.disks.photos",
     "home.room.unknown",
-    "home3.info",
     "home3.lock",
 ];
 
@@ -653,7 +716,11 @@ mod tests {
         let t = texts();
         let h = home_view(&good(), NOW, Local::default());
         assert!(!h.banner.attention);
-        assert_eq!(h.banner.title.text(&t), "All good");
+        assert_eq!(h.banner.title.text(&t), "Your photos are safe at home");
+        assert!(h.computer_ok);
+        assert_eq!(h.phones[0].name, "Pixel");
+        assert_eq!(h.phones[0].line.text(&t), "Last backup 2 hours ago");
+        assert!(!h.phones[0].quiet && h.more_phones == 0);
         assert_eq!(h.gallery_state, GalleryState::Ready);
         assert!(!h.phone_banner);
         let [gallery, files, phones, archive] = &h.tiles;
@@ -683,6 +750,37 @@ mod tests {
             disks.lines[0].text(&t),
             "Toshiba Canvio (photos): 380 GB of 1 TB used · 38%"
         );
+    }
+
+    #[test]
+    fn every_phone_has_its_own_line() {
+        let mut w = good();
+        let d: Vec<Value> = (0..6)
+            .map(|i| match i {
+                0 => json!({"name": "Old", "last_seen": "2025-12-01T00:00:00Z"}),
+                1 => json!({"name": "New", "last_seen": null}),
+                2 => json!({"name": "  "}),
+                _ => json!({"name": format!("P{i}"), "last_seen": "2025-12-21T23:59:00Z"}),
+            })
+            .collect();
+        w["phone"]["devices"] = json!(d);
+        let h = home_view(&w, NOW, Local::default());
+        // A phone without a name is not a line.
+        assert_eq!(h.phones.len(), PHONES_SHOWN);
+        assert_eq!(h.more_phones, 1);
+        assert!(h.phones[0].quiet && h.phones[1].quiet && !h.phones[2].quiet);
+        assert_eq!(h.phones[1].line.key, "home3.last.never");
+        // The network away: the computer's line asks for a look.
+        w["network"] = json!({"address": null});
+        assert!(!home_view(&w, NOW, Local::default()).computer_ok);
+    }
+
+    #[test]
+    fn no_photos_yet_is_not_called_safe() {
+        let mut w = good();
+        w["phone"] = json!({"phones": 0, "photos": 0});
+        let h = home_view(&w, NOW, Local::default());
+        assert_eq!(h.banner.title.key, "home3.title.ok");
     }
 
     #[test]

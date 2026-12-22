@@ -1557,7 +1557,7 @@
  "home3.files.open": "Open Files",
  "home3.phones.title": "Phones",
  "home3.phones.none": "None yet",
- "home3.phones.add": "+ Add a phone",
+ "home3.phones.add": "Connect a phone",
  "home3.phones.one": "1 phone connected",
  "home3.phones.many": "{n} phones connected",
  "home3.last.now": "Last backup just now",
@@ -1588,7 +1588,6 @@
  "home3.network.ip": "IP address: {ip}",
  "home3.disks.title": "Disks",
  "home3.disks.photos": "{name} (photos): {used} of {size} used · {pct}%",
- "home3.info": "System information",
  "home3.lock": "Lock",
  "set3.group.system": "System",
  "set3.group.alpos": "ALP-OS",
@@ -1772,5 +1771,11 @@
  "install.two.room": "Room: about {size}",
  "install.two.disk1": "Disk 1",
  "install.two.disk2": "Disk 2",
- "install.two.which": "Second disk"
+ "install.two.which": "Second disk",
+ "home3.title.photos": "Your photos are safe at home",
+ "home3.last.never": "No backup yet",
+ "home3.more_phones": "and {n} more",
+ "home3.room": "Room for about {n} more photos ({size})",
+ "home3.computer.ok": "Computer and disks: good",
+ "home3.computer.look": "Computer and disks: needs a look"
 }

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The 0.3 Home tiles (plan 0.3 S13, demo 0.28 "home"), drawn from the
-//! pure model [`alp_screen::home_view`]: four tiles (Gallery or Backup
-//! Disk, Files, Phones, the ALP-Archive) and the "System information" row
-//! (System, Network, Disks). The banner at the top uses the page's own
+//! The 0.3 Home, photos first (UX review 2026-12-22, proposal 2), drawn
+//! from the pure model [`alp_screen::home_view`]: the photos with their
+//! gallery and files, one line for each phone, the room left, and one line
+//! for the computer that opens its figures (System, Network, Disks).
+//! There is no strip of recent photos: alpd has no route that gives the
+//! screen any (docs/plans/0.3-ux-review.md), and none are invented. The
+//! banner at the top uses the page's own
 //! status disc, headline and line (`main.rs`).
 //!
 //! The tiles are built again only when the model changes, so a state
@@ -11,7 +14,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use alp_screen::home_view::{Chip, Go, HomeView, Tile};
+use alp_screen::home_view::{Chip, Go, HomeView, Line, Tile};
 use alp_screen::i18n::Texts;
 use gtk4::prelude::*;
 
@@ -21,42 +24,79 @@ type GoHook = Rc<RefCell<Option<Box<dyn Fn(Go)>>>>;
 
 pub struct Home3 {
     texts: Rc<Texts>,
-    /// The four tiles.
-    pub tiles: gtk4::FlowBox,
-    /// "System information" and its three tiles.
+    /// Photos, phones and the room left.
+    pub tiles: gtk4::Box,
+    /// "Computer and disks: good", and its three tiles behind it.
     pub info: gtk4::Box,
+    photos: gtk4::Box,
+    phones: gtk4::Box,
+    room: gtk4::Box,
     info_row: gtk4::FlowBox,
+    info_btn: gtk4::ToggleButton,
     last: RefCell<Option<HomeView>>,
     on_go: GoHook,
 }
 
 impl Home3 {
     pub fn new(texts: &Rc<Texts>) -> Rc<Self> {
-        let flow = |most: u32| {
-            gtk4::FlowBox::builder()
-                .homogeneous(true)
-                .selection_mode(gtk4::SelectionMode::None)
-                .min_children_per_line(2)
-                .max_children_per_line(most)
-                .column_spacing(style::px(18) as u32)
-                .row_spacing(style::px(18) as u32)
-                .valign(gtk4::Align::Start)
+        let glass = |expand: bool| {
+            gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(10))
+                .css_classes(["glass", "home-card"])
+                .hexpand(expand)
                 .build()
         };
-        let info = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(10))
+        let photos = glass(true);
+        let phones = glass(false);
+        phones.set_width_request(style::px(380));
+        let row = gtk4::Box::builder().spacing(style::px(18)).build();
+        row.append(&photos);
+        row.append(&phones);
+        let room = gtk4::Box::builder()
+            .spacing(style::px(12))
             .css_classes(["on-wallpaper"])
             .build();
-        let heading = style::text(&texts.t("home3.info"), &["heading"], false);
-        let info_row = flow(3);
-        info.append(&heading);
+        let tiles = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(16))
+            .build();
+        tiles.append(&row);
+        tiles.append(&room);
+        let info_row = gtk4::FlowBox::builder()
+            .homogeneous(true)
+            .selection_mode(gtk4::SelectionMode::None)
+            .min_children_per_line(2)
+            .max_children_per_line(3)
+            .column_spacing(style::px(18) as u32)
+            .row_spacing(style::px(18) as u32)
+            .valign(gtk4::Align::Start)
+            .visible(false)
+            .build();
+        let info_btn = gtk4::ToggleButton::builder()
+            .css_classes(["pill", "glass-btn"])
+            .halign(gtk4::Align::Start)
+            .build();
+        {
+            let r = info_row.clone();
+            info_btn.connect_toggled(move |b| r.set_visible(b.is_active()));
+        }
+        let info = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .css_classes(["on-wallpaper"])
+            .build();
+        info.append(&info_btn);
         info.append(&info_row);
         Rc::new(Home3 {
             texts: texts.clone(),
-            tiles: flow(4),
+            tiles,
             info,
+            photos,
+            phones,
+            room,
             info_row,
+            info_btn,
             last: RefCell::new(None),
             on_go: Rc::new(RefCell::new(None)),
         })
@@ -75,13 +115,160 @@ impl Home3 {
             return;
         }
         *self.last.borrow_mut() = Some(v.clone());
-        for (flow, tiles) in [(&self.tiles, &v.tiles[..]), (&self.info_row, &v.info[..])] {
-            while let Some(c) = flow.first_child() {
-                flow.remove(&c);
+        for b in [&self.photos, &self.phones, &self.room] {
+            while let Some(c) = b.first_child() {
+                b.remove(&c);
             }
-            for t in tiles {
-                flow.append(&self.tile(t));
+        }
+        let [gallery, files, phones, archive] = &v.tiles;
+        self.show_photos(gallery, files, archive);
+        self.show_phones(v, phones);
+        self.show_room(archive);
+        // The computer: one line; its figures open by themselves only when
+        // one of them needs a look.
+        let t = &self.texts;
+        self.info_btn.set_label(&t.t(if v.computer_ok {
+            "home3.computer.ok"
+        } else {
+            "home3.computer.look"
+        }));
+        if !v.computer_ok {
+            self.info_btn.set_active(true);
+        }
+        while let Some(c) = self.info_row.first_child() {
+            self.info_row.remove(&c);
+        }
+        for t in &v.info {
+            self.info_row.append(&self.tile(t));
+        }
+    }
+
+    fn buttons(&self, list: &[(&'static str, Go, bool)]) -> gtk4::Box {
+        let row = gtk4::Box::builder().spacing(style::px(10)).build();
+        for (key, g, main) in list {
+            let classes: &[&str] = if *main {
+                &["suggested-action", "pill", "light-btn"]
+            } else {
+                &["pill", "glass-btn"]
+            };
+            let b = gtk4::Button::builder()
+                .label(self.texts.t(key))
+                .css_classes(classes.to_vec())
+                .build();
+            let f = self.go(*g);
+            b.connect_clicked(move |_| f());
+            row.append(&b);
+        }
+        row
+    }
+
+    /// The photos: how many are here, then the gallery and the files.
+    fn show_photos(&self, gallery: &Tile, files: &Tile, archive: &Tile) {
+        let tx = &self.texts;
+        let head = gtk4::Box::builder().spacing(style::px(14)).build();
+        head.append(&style::chip(icon_of(gallery), tone_of(gallery.tone), 28));
+        let words = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .valign(gtk4::Align::Center)
+            .hexpand(true)
+            .build();
+        let no_disk = gallery.title.key == "home3.backup.title";
+        let kept = archive.lines.first().filter(|_| !no_disk);
+        words.append(&style::text(
+            &kept.unwrap_or(&gallery.title).text(tx),
+            &["title-2"],
+            false,
+        ));
+        // "Ready" says nothing the button does not; anything else does.
+        for l in gallery
+            .lines
+            .iter()
+            .filter(|l| l.key != "home3.gallery.ready")
+        {
+            words.append(&style::text(&l.text(tx), &["dim-label"], false));
+        }
+        head.append(&words);
+        if gallery.spinner {
+            head.append(&gtk4::Spinner::builder().spinning(true).build());
+        }
+        self.photos.append(&head);
+        let mut list = gallery.buttons.clone();
+        if !no_disk {
+            list.extend(files.buttons.iter().map(|(k, g, _)| (*k, *g, false)));
+        }
+        let row = self.buttons(&list);
+        row.set_vexpand(true);
+        row.set_valign(gtk4::Align::End);
+        self.photos.append(&row);
+    }
+
+    /// One line for each phone; the first phone's button while there is none.
+    fn show_phones(&self, v: &HomeView, tile: &Tile) {
+        let tx = &self.texts;
+        let title = gtk4::Box::builder().spacing(style::px(12)).build();
+        title.append(&style::icon("phone-symbolic", 20));
+        title.append(&style::text(&tile.title.text(tx), &["heading"], false));
+        self.phones.append(&title);
+        if v.phones.is_empty() {
+            for l in &tile.lines {
+                self.phones
+                    .append(&style::text(&l.text(tx), &["dim-label"], false));
             }
+        }
+        for p in &v.phones {
+            let row = gtk4::Box::builder().spacing(style::px(10)).build();
+            let words = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .hexpand(true)
+                .build();
+            words.append(&style::text(&p.name, &["row-title"], false));
+            words.append(&style::text(&p.line.text(tx), &["dim-label"], false));
+            row.append(&words);
+            let i = style::icon(
+                if p.quiet {
+                    "dialog-warning-symbolic"
+                } else {
+                    "object-select-symbolic"
+                },
+                18,
+            );
+            i.set_valign(gtk4::Align::Center);
+            row.append(&i);
+            self.phones.append(&row);
+        }
+        if v.more_phones > 0 {
+            self.phones.append(&style::text(
+                &tx.fill("home3.more_phones", &[("n", &v.more_phones.to_string())]),
+                &["dim-label"],
+                false,
+            ));
+        }
+        let open = tile
+            .go
+            .filter(|_| tile.buttons.is_empty())
+            .map(|g| ("home3.phones.title", g, false));
+        let list: Vec<_> = tile.buttons.iter().copied().chain(open).collect();
+        let row = self.buttons(&list);
+        row.set_vexpand(true);
+        row.set_valign(gtk4::Align::End);
+        self.phones.append(&row);
+    }
+
+    /// The room left and what protects the photos, in one quiet line.
+    fn show_room(&self, archive: &Tile) {
+        let tx = &self.texts;
+        if let Some(l) = archive.lines.get(1) {
+            let words = home_room(l).text(tx);
+            self.room.append(&style::text(&words, &["heading"], false));
+        }
+        for c in archive.chips.iter().filter(|c| **c != Chip::Ok) {
+            self.room.append(
+                &gtk4::Label::builder()
+                    .label(tx.t(c.key()))
+                    .css_classes(["pill-chip", chip_tone(*c).class()])
+                    .valign(gtk4::Align::Center)
+                    .build(),
+            );
         }
     }
 
@@ -208,6 +395,15 @@ impl Home3 {
     }
 }
 
+/// "Room for about 144,000 more photos (620 GB)" from the archive tile's
+/// room figures.
+fn home_room(l: &Line) -> Line {
+    Line {
+        key: "home3.room",
+        ..l.clone()
+    }
+}
+
 fn icon_of(t: &Tile) -> &'static str {
     match t.title.key {
         "home3.gallery.title" => "image-x-generic-symbolic",
@@ -223,14 +419,14 @@ fn icon_of(t: &Tile) -> &'static str {
     }
 }
 
-/// The demo's tile colours on the screen's tones.
+/// A tile's colour.
 fn tone_of(tone: &str) -> Tone {
     match tone {
         "warn" => Tone::Warn,
-        "files" => Tone::Violet,
-        "phones" | "system" => Tone::Blue,
-        "network" => Tone::Teal,
-        _ => Tone::Ok,
+        // Colour means something: green is good, amber needs a look, the
+        // rest is neutral.
+        "ok" => Tone::Ok,
+        _ => Tone::Grey,
     }
 }
 

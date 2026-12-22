@@ -225,6 +225,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .glass label { color: #ffffff; }
 .glass .caption-up, .glass .dim-label { color: rgba(255,255,255,0.95); }
 .glass .warning { color: #ffd479; }
+.home-card { padding: 20px 22px; }
+.on-wallpaper label.pill-chip { color: #ffffff; }
 .glass.tile-photos { background-color: rgba(255,255,255,0.20); }
 /* 0.3 Home: small labels on a tile (OK, Encrypted, Disk disconnected) */
 .glass button.light-btn label { color: @ACCENT@; }
