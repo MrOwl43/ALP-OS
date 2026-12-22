@@ -557,6 +557,9 @@ pub fn sandbox_args(dev: &str, argv: &[String]) -> Vec<String> {
 /// The same box for one program on one partition: `access` is `r`, or `rw`
 /// for a new name; `seconds` is how long it may run.
 fn sandbox(unit: &str, dev: &str, access: &str, seconds: u32, argv: &[String]) -> Vec<String> {
+    // Without a description systemd puts the whole command in the journal,
+    // and with it a disk's new name.
+    let what = format!("--description={unit}");
     let unit = format!("--unit={unit}");
     let mut a: Vec<String> = [
         "--wait",
@@ -564,6 +567,7 @@ fn sandbox(unit: &str, dev: &str, access: &str, seconds: u32, argv: &[String]) -
         "--quiet",
         "--collect",
         unit.as_str(),
+        what.as_str(),
         "-p",
         "PrivateNetwork=yes",
         "-p",
@@ -766,6 +770,20 @@ pub fn rename(
     if archive::disk_key(&disk) != disk_id {
         return Err(gone());
     }
+    // A Windows that sleeps writes its old view back over the new name.
+    if let Some(f) = crate::media::windows_asleep(p) {
+        return Err(RenameRefusal::Disk(archive::PrepareRefusal::Refused(
+            f.message,
+        )));
+    }
+    let why = |e: String| {
+        eprintln!("ALP-OS Live: disk.rename: {disk_id}: {e}");
+        RenameRefusal::Failed
+    };
+    let hold = crate::writing::Hold::take(p).map_err(why)?;
+    if archive::disk_key(&disk) != disk_id {
+        return Err(gone());
+    }
     let args = sandbox("alp-disk-rename", &dev, "rw", 60, &argv);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = crate::job::run_code(
@@ -774,13 +792,16 @@ pub fn rename(
         &AtomicBool::new(false),
         Some(Duration::from_secs(70)),
     );
+    drop(hold);
     // The new name is read again before the list is asked for.
     let _ = std::process::Command::new("udevadm")
         .args(["settle", "--timeout=5"])
         .output();
     match done {
         Ok((Some(0), _)) => Ok(()),
-        _ => Err(RenameRefusal::Failed),
+        // Never what the program said: it can hold the name.
+        Ok((code, _)) => Err(why(format!("{} ended with {code:?}", argv[0]))),
+        Err(_) => Err(why(format!("{} did not end", argv[0]))),
     }
 }
 
@@ -1214,6 +1235,9 @@ mod tests {
             ] {
                 assert!(a.contains(&p.to_string()), "{p}");
             }
+            // The unit has a description of its own: without one systemd
+            // writes the whole command, and the name, into the journal.
+            assert!(a.contains(&"--description=alp-disk-rename".to_string()));
             // The name is one word of the command, after "--".
             assert_eq!(a[a.len() - 4..], ["--", cmd, "/dev/sdb1", "My disk"]);
         }

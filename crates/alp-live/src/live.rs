@@ -106,6 +106,8 @@ pub fn protect_disks() -> i32 {
         // the disk's own name then.
         let allowed =
             crate::archive::allowed_on(&allowed_text, &d.id.0, &crate::archive::disk_key(&d.id.0))
+                // A partition an export or a new name is written to now.
+                .or_else(|| crate::writing::allowed_on(&d.id.0, &crate::archive::disk_key(&d.id.0)))
                 .unwrap_or_default();
         let allowed = allowed.as_str();
         if !allowed.is_empty()

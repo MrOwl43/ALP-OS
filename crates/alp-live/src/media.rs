@@ -30,6 +30,7 @@ use std::process::Command;
 
 use crate::archive::{self, Part};
 use crate::fail::Fail;
+use crate::writing;
 
 /// Where external disks are mounted (one folder per random id, 0700).
 pub const ROOT: &str = "/run/alp/media";
@@ -611,7 +612,7 @@ pub fn windows_refusal(parts: &[(&Part, Option<Result<archive::Probe, String>>)]
 
 /// Looks at the Windows partitions of the disk `p` is on, read-only, right
 /// before an export writes to `p` ([`windows_refusal`]).
-fn windows_asleep(p: &Part) -> Option<Fail> {
+pub(crate) fn windows_asleep(p: &Part) -> Option<Fail> {
     let parts = archive::partitions();
     let looks: Vec<_> = parts
         .iter()
@@ -637,7 +638,8 @@ pub fn can_write(fs_type: &str) -> bool {
 #[derive(Debug)]
 pub struct Writable {
     id: String,
-    dev: String,
+    /// The disk's read-only flags, opened.
+    hold: Option<writing::Hold>,
     pub root: PathBuf,
     /// FAT32 holds no file of 4 GiB or more.
     pub fat32: bool,
@@ -645,7 +647,7 @@ pub struct Writable {
 }
 
 /// What was left mounted for writing by a run that ended early goes.
-fn let_go_of_old() {
+pub(crate) fn let_go_of_old() {
     for e in fs::read_dir(WRITE_ROOT).into_iter().flatten().flatten() {
         let at = e.path();
         if is_mounted(&at)
@@ -701,11 +703,11 @@ pub fn mount_rw(id: &str) -> Result<Writable, Fail> {
         .mode(0o700)
         .create(&at)
         .map_err(|e| failed(e.to_string()))?;
-    run("blockdev", &["--setrw", &dev]).map_err(failed)?;
+    let hold = writing::Hold::take(&p).map_err(failed)?;
     // From here on the drop puts everything back.
     let mut w = Writable {
         id: id.into(),
-        dev: dev.clone(),
+        hold: Some(hold),
         root: at.clone(),
         fat32: p.fs_type == "vfat",
         done: false,
@@ -759,8 +761,9 @@ impl Writable {
         let _ = fs::remove_dir(&self.root);
         // Not under a file system that is still open somewhere: it could
         // not finish writing, and the person's disk would be left damaged.
-        if res.is_ok() {
-            let _ = run("blockdev", &["--setro", &self.dev]);
+        match self.hold.take() {
+            Some(h) if res.is_err() => h.leave_open(),
+            h => drop(h),
         }
         *written() = None;
         res

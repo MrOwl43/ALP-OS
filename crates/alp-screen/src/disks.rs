@@ -1059,14 +1059,10 @@ fn block_bar(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
         .accessible_role(gtk4::AccessibleRole::Img)
         .build();
     let mut at = 0;
-    for (i, b) in blocks.iter().enumerate() {
+    let wide = alp_screen::diskfacts::columns(&blocks);
+    for (i, (b, wide)) in blocks.iter().zip(wide).enumerate() {
         let last = i + 1 == blocks.len();
         let share = b.weight as f64 / total;
-        let wide = if last {
-            100 - at
-        } else {
-            ((share * 100.0).round() as i32).clamp(1, 99 - at)
-        };
         let l = gtk4::Label::builder()
             .label(if share > 0.12 { &b.words } else { "" })
             .ellipsize(gtk4::pango::EllipsizeMode::End)
@@ -1077,7 +1073,7 @@ fn block_bar(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
         if !last {
             l.set_margin_end(style::px(2));
         }
-        area.attach(&l, at, 0, wide.max(1), 1);
+        area.attach(&l, at, 0, wide, 1);
         at += wide;
     }
     let spoken: Vec<String> = blocks

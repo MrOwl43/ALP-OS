@@ -66,7 +66,9 @@ pub fn clear_stale() {
 /// disk is made read-only again and the file removed.
 struct Allowance {
     disk: String,
-    /// Read-only again at the end: not a disk that is now the archive's.
+    /// Read-only again at the end, if it was before (a disk left locked
+    /// takes no export and no new archive until it is plugged in again).
+    /// Not a disk that is now the archive's.
     lock: bool,
 }
 
@@ -76,7 +78,8 @@ impl Allowance {
         fs::write(ALLOWED_FORMAT, disk_id).map_err(|e| e.to_string())?;
         Ok(Self {
             disk: disk.into(),
-            lock: true,
+            lock: fs::read_to_string(Path::new("/sys/block").join(disk).join("ro"))
+                .map_or(true, |s| s.trim() != "0"),
         })
     }
 }

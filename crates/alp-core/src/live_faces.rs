@@ -1283,18 +1283,21 @@ mod tests {
         );
         // Turning off: a line while it runs, "did not finish" when it fails.
         let (f, _) = fake("offpanel", "exit 1");
-        f.call("off", &req("POST", "", r#"{"password": "right"}"#))
-            .unwrap();
-        f.wait_off();
-        let lines = work::json(&[]);
-        assert!(
+        // The panel is one for all tests: another one that turns faces off at
+        // the same moment has the line then, so once more.
+        let mut lines = Value::Null;
+        let told = (0..20).any(|_| {
+            f.call("off", &req("POST", "", r#"{"password": "right"}"#))
+                .unwrap();
+            f.wait_off();
+            lines = work::json(&[]);
             lines
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|l| l["kind"] == "faces_off" && l["state"] == "failed"),
-            "{lines}"
-        );
+                .any(|l| l["kind"] == "faces_off" && l["state"] == "failed")
+        });
+        assert!(told, "{lines}");
         let texts = include_str!("../../../ui/live/i18n/en.json");
         assert!(texts.contains("\"work.faces_off\""));
     }
