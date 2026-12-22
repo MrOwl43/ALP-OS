@@ -61,6 +61,7 @@ pub fn parse(text: &str) -> Option<Status> {
         total_bytes: 0,
     };
     let mut known = false;
+    let (mut seconds, mut rate) = (None, None);
     for line in text.lines() {
         let line = line.trim();
         if line == "no stats available" {
@@ -91,10 +92,32 @@ pub fn parse(text: &str) -> Option<Status> {
             "Uncorrectable" => s.lost = number()?,
             "Bytes scrubbed" => s.done_bytes = number()?,
             "Total to scrub" => s.total_bytes = number()?,
+            "Duration" => seconds = clock(value),
+            "Rate" => {
+                rate = value
+                    .split_once('/')
+                    .and_then(|(n, _)| n.trim().parse::<u64>().ok());
+            }
             _ => {}
         }
     }
+    // btrfs says how far it got only while it runs. Its average speed is
+    // those bytes divided by the time, so a stopped check still tells.
+    if s.phase == Phase::Stopped && s.done_bytes == 0 {
+        s.done_bytes = seconds.unwrap_or(0u64).saturating_mul(rate.unwrap_or(0));
+    }
     known.then_some(s)
+}
+
+/// Seconds of a `h:mm:ss`.
+fn clock(value: &str) -> Option<u64> {
+    let mut all = 0u64;
+    for p in value.split(':') {
+        all = all
+            .checked_mul(60)?
+            .checked_add(p.trim().parse::<u64>().ok()?)?;
+    }
+    Some(all)
 }
 
 /// The check's state of the pool mounted at `mnt`; `None` when it cannot be
@@ -208,6 +231,13 @@ Rate:             55555555/s\nError summary:    csum=5\n  Corrected:      3\n\
             let s = parse(&RUNNING.replace("running", word)).unwrap();
             assert_eq!(s.phase, Phase::Stopped);
         }
+        // Stopped half way, btrfs prints no bytes: the speed and the time say.
+        let cut = RUNNING
+            .replace("running", "aborted")
+            .replace("Bytes scrubbed:   2000000000000  (25.00%)\n", "");
+        assert_eq!(parse(&cut).unwrap().percent(), 24);
+        assert_eq!(clock("1:02:03"), Some(3723));
+        assert_eq!(clock("soon"), None);
         // Unknown words or numbers: nothing is decided from them.
         assert_eq!(parse(""), None);
         assert_eq!(parse("ERROR: not a btrfs filesystem"), None);

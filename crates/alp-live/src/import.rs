@@ -546,6 +546,10 @@ fn open_dir(root: &Path, rel: &Path) -> std::io::Result<PathBuf> {
     };
     let mut dir = open(root)?;
     for c in rel.components() {
+        // A name, never a way out: "..", or a path from the top.
+        if !matches!(c, std::path::Component::Normal(_)) {
+            return Err(std::io::Error::other("not a folder of this disk"));
+        }
         let at = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(c);
         dir = open(&at)?;
     }
@@ -558,11 +562,14 @@ fn open_dir(root: &Path, rel: &Path) -> std::io::Result<PathBuf> {
 /// Opens a normal file of the disk, never through a link.
 pub fn open_file(root: &Path, rel: &Path) -> std::io::Result<fs::File> {
     const O_NONBLOCK: i32 = 0o4_000;
+    let name = rel
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("not a file of this disk"))?;
     let dir = open_dir(root, rel.parent().unwrap_or(Path::new("")))?;
     let f = fs::OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(dir.join(rel.file_name().unwrap_or_default()))?;
+        .open(dir.join(name))?;
     if f.metadata()?.is_file() {
         Ok(f)
     } else {
