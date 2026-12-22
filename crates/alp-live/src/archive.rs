@@ -2240,7 +2240,6 @@ pub fn encrypt_precheck() -> Result<(), String> {
 /// [`encrypt_cleanup`]. Resumable: verified files are listed in the index.
 /// The caller stopped Immich; the index is encrypted already.
 pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> {
-    use std::io::Write;
     let rec = record().ok_or("no archive set up yet")?;
     let dir = Path::new(HOST_MNT).join(DIR);
     let plain = dir.join(PLAIN);
