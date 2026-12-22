@@ -396,7 +396,6 @@ impl FilesUi {
             let done = gtk4::Button::builder()
                 .label(ctx.t("files3.done"))
                 .css_classes(["suggested-action", "pill"])
-                .halign(gtk4::Align::End)
                 .build();
             done.connect_clicked(move |_| on_back());
             let inside = col(12);
@@ -409,11 +408,11 @@ impl FilesUi {
                 s(&inside, style::px(18));
             }
             inside.append(&both);
-            inside.append(&done);
             let page = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
                 .build();
             page.append(&style::window(&inside, 1180));
+            page.append(&style::foot_bar(done.upcast_ref()));
             ctx.stack.add_named(&page, Some(PAGE));
 
             // What the tools do.

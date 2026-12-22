@@ -519,10 +519,7 @@ impl AboutUi {
                 .replacen("ALP-OS", "ALPArchive", 1),
         };
         self.version
-            .set_subtitle(&gtk4::glib::markup_escape_text(&format!(
-                "{version} · {}",
-                t.t(v.mode.key())
-            )));
+            .set_subtitle(&format!("{version} · {}", t.t(v.mode.key())));
         self.password.set_subtitle(&t.t(if v.password_set {
             "about3.pw.set"
         } else {
@@ -530,12 +527,9 @@ impl AboutUi {
         }));
         self.archive.set_visible(v.security.is_some());
         self.archive_name
-            .set_subtitle(&gtk4::glib::markup_escape_text(
-                &v.archive_name.unwrap_or_else(|| t.t("about3.name.none")),
-            ));
+            .set_subtitle(&v.archive_name.unwrap_or_else(|| t.t("about3.name.none")));
         if let Some(sec) = v.security {
-            self.security
-                .set_subtitle(&gtk4::glib::markup_escape_text(&t.t(sec.key)));
+            self.security.set_subtitle(&t.t(sec.key));
             self.security_chip.set_label(&t.t(sec.chip.key()));
             style::set_icon(
                 &self.security_icon,

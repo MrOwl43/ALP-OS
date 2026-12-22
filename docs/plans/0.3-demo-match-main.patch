@@ -1,5 +1,5 @@
 diff --git a/crates/alp-screen/src/main.rs b/crates/alp-screen/src/main.rs
-index 8009252..ebb5f96 100644
+index 370836dc..c8c021c7 100644
 --- a/crates/alp-screen/src/main.rs
 +++ b/crates/alp-screen/src/main.rs
 @@ -113,7 +113,6 @@ struct Ui {
@@ -134,7 +134,7 @@ index 8009252..ebb5f96 100644
          *ui.setup.back_to_system.borrow_mut() = Some(Rc::new(move || i.back_to_system()));
          let w = where_.clone();
          *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
-@@ -1420,12 +1429,12 @@ fn handle(ui: &Ui, m: Msg) {
+@@ -1452,12 +1461,12 @@ fn handle(ui: &Ui, m: Msg) {
                      ui.home.title.set_label(&view.banner.title.text(&ui.texts));
                      ui.home.line.set_label(&view.banner.sub.text(&ui.texts));
                  }
@@ -149,7 +149,7 @@ index 8009252..ebb5f96 100644
                  ui.tiles.show(&view, t.show);
                  let url = model::gallery::url(&w);
                  // Photos is always there; without a gallery yet it opens a
-@@ -1490,7 +1499,7 @@ fn handle(ui: &Ui, m: Msg) {
+@@ -1522,7 +1531,7 @@ fn handle(ui: &Ui, m: Msg) {
                  } else {
                      ("object-select-symbolic", Tone::Ok)
                  };
@@ -158,7 +158,7 @@ index 8009252..ebb5f96 100644
                  tone.apply(&ui.lock.badge);
                  ui.gallery.close();
                  ui.msgs.close();
-@@ -1716,16 +1725,14 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+@@ -1748,16 +1757,14 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
      let notes_page = page(());
      let notes = notes_page::NotesPage::new(ctx);
      {
@@ -177,7 +177,7 @@ index 8009252..ebb5f96 100644
              "drive-multidisk-symbolic",
              Tone::Ok,
          );
-@@ -1744,6 +1751,12 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+@@ -1776,6 +1783,12 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
          b.connect_clicked(move |b| a.open_disks(b));
          row.add_suffix(&b);
          row.set_activatable_widget(Some(&b));
@@ -190,7 +190,27 @@ index 8009252..ebb5f96 100644
          let g = adw::PreferencesGroup::new();
          g.add(&row);
          all_disks_page.add(&g);
-@@ -1978,10 +1991,10 @@ impl Tile {
+@@ -1971,15 +1984,13 @@ fn show_net(ui: &SettingsUi, t: &Texts, w: &Value) {
+     };
+     ui.network.set_subtitle(&line);
+     let addr = start::phone_address(w).filter(|_| !matches!(start::net(w), Net::None { .. }));
+-    ui.net_address.set_subtitle(&glib::markup_escape_text(
+-        addr.as_deref().unwrap_or_default(),
+-    ));
++    ui.net_address
++        .set_subtitle(addr.as_deref().unwrap_or_default());
+     ui.net_address.set_visible(addr.is_some());
+     // The Wi-Fi name is in the line above when Wi-Fi is the way in.
+     let wifi = start::wifi_name(w).filter(|_| matches!(start::net(w), Net::Cable));
+-    ui.net_wifi.set_subtitle(&glib::markup_escape_text(
+-        wifi.as_deref().unwrap_or_default(),
+-    ));
++    ui.net_wifi
++        .set_subtitle(wifi.as_deref().unwrap_or_default());
+     ui.net_wifi.set_visible(wifi.is_some());
+ }
+ 
+@@ -2010,10 +2021,10 @@ impl Tile {
                  gtk4::Orientation::Horizontal
              })
              .spacing(if big { 4 } else { 16 })
@@ -205,7 +225,7 @@ index 8009252..ebb5f96 100644
              .valign(gtk4::Align::Center)
              .vexpand(true)
              .build();
-@@ -1992,8 +2005,8 @@ impl Tile {
+@@ -2024,8 +2035,8 @@ impl Tile {
              gtk4::Align::Start
          });
          chip.set_margin_bottom(if big { 12 } else { 0 });
@@ -216,7 +236,7 @@ index 8009252..ebb5f96 100644
          // At most two lines under the name (UX gate 0.2.87): the value and
          // one short note, each on one line, cut with "…" (the full text is
          // in the tooltip and the spoken label).
-@@ -2009,7 +2022,7 @@ impl Tile {
+@@ -2041,7 +2052,7 @@ impl Tile {
              .spacing(style::px(4))
              .hexpand(true)
              .build();
@@ -225,7 +245,7 @@ index 8009252..ebb5f96 100644
          name.set_wrap(false);
          name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
          words.append(&name);
-@@ -2018,6 +2031,14 @@ impl Tile {
+@@ -2050,6 +2061,14 @@ impl Tile {
          inner.append(&chip);
          inner.append(&words);
          frame.append(&inner);
@@ -240,7 +260,7 @@ index 8009252..ebb5f96 100644
          Tile {
              frame,
              chip,
-@@ -2048,51 +2069,6 @@ impl Tile {
+@@ -2080,51 +2099,6 @@ impl Tile {
      }
  }
  
@@ -292,7 +312,7 @@ index 8009252..ebb5f96 100644
  /// The home page, right on the wallpaper as in the 0.2.6 console: the
  /// status disc, headline and buttons centred on top, the glass tiles below,
  /// using the whole screen.
-@@ -2101,52 +2077,51 @@ fn home_layout(
+@@ -2133,52 +2107,51 @@ fn home_layout(
      buttons: &[&gtk4::Button],
      alert: &gtk4::Box,
      reminders: &gtk4::Box,
