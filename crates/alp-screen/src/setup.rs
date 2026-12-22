@@ -1790,29 +1790,10 @@ impl SetupUi {
                     u.set_lock_view(prev);
                     return;
                 }
-                // One question back: the photos' place, else the step
-                // before.
+                // One question back: the photos' place as it was asked (the
+                // stick's cards, the install pages), else the step before.
                 u.encrypt.set(None);
-                // Setup v3, installing: the install pages' photos question.
-                if u.system.borrow().is_some() {
-                    u.chosen.borrow_mut().take();
-                    u.next_question();
-                    return;
-                }
-                if u.place.get() {
-                    u.chosen.borrow_mut().take();
-                    let hook = u.show_where_pre.borrow().clone();
-                    if let Some(f) = hook {
-                        f(u.no_pw.get());
-                    }
-                } else if u.choose.get() {
-                    u.chosen.borrow_mut().take();
-                    if let Some(f) = u.show_disks.borrow().as_ref() {
-                        f(true);
-                    }
-                } else {
-                    u.back_before_place();
-                }
+                u.back_to_place();
             });
             {
                 let u = ui.clone();
@@ -2980,7 +2961,7 @@ impl SetupUi {
             // it is only named (owner 2026-12-15: nothing after Ready).
             Some(Pick::Card(c)) if c.reopen => Some((c.title.clone(), Some(restored()))),
             Some(Pick::Card(c)) => Some((
-                c.title.clone(),
+                c.titles(),
                 Some(if c.disk.holds_files() || c.delete_os {
                     will()
                 } else {
@@ -3147,7 +3128,7 @@ impl SetupUi {
         let one = match &chosen {
             Some(Pick::Erase(e, _)) => e.len() == 1,
             Some(Pick::Disks(d)) => d.choice.get("reopen").is_none() && d.data_names.len() == 1,
-            Some(Pick::Card(c)) => !c.reopen,
+            Some(Pick::Card(c)) => !c.reopen && c.second.is_none(),
             _ => false,
         };
         if one {

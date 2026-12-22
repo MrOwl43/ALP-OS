@@ -1033,6 +1033,11 @@ the archive's disk; allowed file systems only).
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
+  kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
+  `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
+  `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
+  not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
 - **Colours (feature `colors`).** `prefs` has `accent` (`blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
   `lock_color` (`sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
 - **The person's own photo behind Home (feature `home_photos`).** `POST home/background {photo: <key of files/list>}`,
@@ -1062,11 +1067,6 @@ the archive's disk; allowed file systems only).
 - `GET files/view?…&small=1` and `GET media/file?…&small=1`: a small picture for a grid. From a disk, the one the camera
   put into the JPEG (`Content-Type: image/jpeg; turn=90` when it has to be turned), else the picture itself up to 3 MB,
   else `422 media.type`. The photo itself is not read.
-- `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
-  kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
-  `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
-  `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
-  not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
 - The archive's name (feature `archive_name`): 1 to 40 characters, kept inside the archive, so it goes with the disk
   and an encrypted disk does not show it. `state.archive.name`: text or `null` (no name yet, or the console is signed
   out); while the disk is away, the last name seen. `password/setup` and `install/start` take `archive_name` (text or
