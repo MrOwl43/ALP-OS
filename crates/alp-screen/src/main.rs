@@ -703,14 +703,14 @@ fn build(app: &adw::Application) {
             // Confirmed on the "Ready to set up" page: planned again and
             // erased at once (the install confirm page only when a disk
             // changed meanwhile). Two disks: the second copy (a mirror).
-            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false),
+            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false, None),
             // 0.3 stick cards: the delete (if any) was confirmed in the
             // wizard; the plan is checked again before anything starts.
             Some(where_page::Pick::Card(c)) if c.reopen => {
                 i.reopen_picked(&c.disk.disk, c.encrypted)
             }
             Some(where_page::Pick::Card(c)) => {
-                i.erase_picked(std::slice::from_ref(&c.disk), c.delete_os)
+                i.erase_picked(std::slice::from_ref(&c.disk), c.delete_os, Some(c.internal))
             }
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.

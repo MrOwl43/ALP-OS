@@ -66,6 +66,20 @@ struct Choice {
     /// Two archive disks as one big space instead of a second copy
     /// (owner 2026-12-21: the second copy is the default).
     all_space: bool,
+    /// Keeping the stick: a stick card says whether its disk is inside the
+    /// computer (scenario C) or not (Live); `None`: see `InstallUi::body`.
+    internal: Option<bool>,
+}
+
+/// Keeping the stick: are the new disks inside the computer? The setup's
+/// way when there is one, else the disks' own kind when they all agree
+/// (`None`: not known or mixed; alpd then refuses).
+fn keep_internal(from_way: Option<bool>, kinds: &[Option<bool>]) -> Option<bool> {
+    if from_way.is_some() {
+        return from_way;
+    }
+    let first = (*kinds.first()?)?;
+    kinds.iter().all(|k| *k == Some(first)).then_some(first)
 }
 
 impl Choice {
@@ -1090,7 +1104,7 @@ impl InstallUi {
                 }
                 u.next.set_sensitive(false);
                 u.choose_note.set_label("");
-                let body = u.choice.borrow().json();
+                let body = u.body();
                 u.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
             }
         }
@@ -1412,6 +1426,31 @@ impl InstallUi {
         self.way.get()
     }
 
+    /// The choice for alpd. Keeping the stick with new disks, it says
+    /// whether they are inside the computer: from the way picked in setup
+    /// (scenario C or Live; the installer refuses disks of the other kind),
+    /// elsewhere from the disks themselves (mixed: not said, so refused).
+    fn body(&self) -> Value {
+        let c = self.choice.borrow();
+        let mut v = c.json();
+        if c.system.is_none() && !c.first_start && !c.data.is_empty() {
+            let from_way = c.internal.or_else(|| {
+                matches!(self.mode.get(), Mode::Setup | Mode::Pool)
+                    .then(|| self.way.get() == Way::Internal)
+            });
+            let disks = self.disks.borrow();
+            let kinds: Vec<Option<bool>> = c
+                .data
+                .iter()
+                .map(|n| disks.iter().find(|d| &d.name == n).and_then(|d| d.internal))
+                .collect();
+            if let Some(i) = keep_internal(from_way, &kinds) {
+                v["internal"] = json!(i);
+            }
+        }
+        v
+    }
+
     /// A fresh answer for this question: the system disk of setup v3's
     /// photos page, and the Windows/macOS delete confirmed for it.
     fn fresh_choice(&self) -> Choice {
@@ -1487,7 +1526,7 @@ impl InstallUi {
                 }
                 b.set_sensitive(false);
                 u.confirm_note.set_label("");
-                let mut body = u.choice.borrow().json();
+                let mut body = u.body();
                 body["confirm_erase"] = json!(*u.shown.borrow());
                 body["confirm_token"] = json!(*u.token.borrow());
                 u.call(move |c| InstallMsg::Started(c.post("live/install/start", &body)));
@@ -1542,7 +1581,12 @@ impl InstallUi {
     /// meanwhile) shows the install confirm page instead, with the slide.
     /// `delete_os`: the one disk's Windows or macOS was confirmed deleted
     /// in the delete wizard of a stick card (alp-installer's `--delete-os`).
-    pub fn erase_picked(self: &Rc<Self>, disks: &[Erasable], delete_os: bool) {
+    pub fn erase_picked(
+        self: &Rc<Self>,
+        disks: &[Erasable],
+        delete_os: bool,
+        internal: Option<bool>,
+    ) {
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
@@ -1554,10 +1598,11 @@ impl InstallUi {
         *self.choice.borrow_mut() = Choice {
             data: disks.iter().map(|e| e.disk.clone()).collect(),
             delete_os,
+            internal,
             ..Choice::default()
         };
         *self.pending_erase.borrow_mut() = Some(disks.to_vec());
-        let body = self.choice.borrow().json();
+        let body = self.body();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
 
@@ -1575,7 +1620,7 @@ impl InstallUi {
         *self.pending_reopen.borrow_mut() = Some(disk.to_string());
         self.stick_kind.set(Some(true));
         self.stick_enc.set(Some(encrypted));
-        let body = self.choice.borrow().json();
+        let body = self.body();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
 
@@ -1586,7 +1631,7 @@ impl InstallUi {
             if p.reopen {
                 self.reopen_picked(&p.disk.disk, p.encrypted);
             } else {
-                self.erase_picked(std::slice::from_ref(&p.disk), p.delete_os);
+                self.erase_picked(std::slice::from_ref(&p.disk), p.delete_os, Some(p.internal));
             }
         } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
             f(p);
@@ -1661,7 +1706,7 @@ impl InstallUi {
         }
         *self.token.borrow_mut() = p.confirm_token.clone();
         *self.shown.borrow_mut() = disks.iter().map(|e| e.disk.clone()).collect();
-        let mut body = self.choice.borrow().json();
+        let mut body = self.body();
         body["confirm_erase"] = json!(*self.shown.borrow());
         body["confirm_token"] = json!(p.confirm_token);
         self.auto_start.set(true);
@@ -1703,7 +1748,7 @@ impl InstallUi {
     /// The first start's answer, confirmed on these pages.
     fn first_picked(&self) {
         let pick = DisksPick {
-            choice: self.choice.borrow().json(),
+            choice: self.body(),
             erase: self.shown.borrow().clone(),
             token: self.token.borrow().clone(),
             holds_files: self.holds_files.get(),
@@ -1960,7 +2005,7 @@ impl InstallUi {
                 if install::reopen_starts_unasked(&p, &disk) {
                     *self.token.borrow_mut() = p.confirm_token.clone();
                     self.shown.borrow_mut().clear();
-                    let mut body = self.choice.borrow().json();
+                    let mut body = self.body();
                     body["confirm_erase"] = json!([]);
                     body["confirm_token"] = json!(p.confirm_token);
                     self.auto_start.set(true);
@@ -2390,7 +2435,7 @@ impl InstallUi {
                 self.first_picked();
             } else {
                 let pick = DisksPick {
-                    choice: self.choice.borrow().json(),
+                    choice: self.body(),
                     erase: Vec::new(),
                     token: p.confirm_token.clone(),
                     holds_files: false,
@@ -2571,6 +2616,19 @@ impl InstallUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_the_stick_says_where_the_disks_are() {
+        // The setup's way wins (the installer checks the disks against it).
+        assert_eq!(keep_internal(Some(false), &[Some(true)]), Some(false));
+        assert_eq!(keep_internal(Some(true), &[Some(false)]), Some(true));
+        // Elsewhere: the disks, when they agree.
+        assert_eq!(keep_internal(None, &[Some(true), Some(true)]), Some(true));
+        assert_eq!(keep_internal(None, &[Some(false)]), Some(false));
+        assert_eq!(keep_internal(None, &[Some(true), Some(false)]), None);
+        assert_eq!(keep_internal(None, &[None]), None);
+        assert_eq!(keep_internal(None, &[]), None);
+    }
 
     #[test]
     fn choice_to_alpd() {

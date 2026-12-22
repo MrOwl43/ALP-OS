@@ -29,6 +29,39 @@ pub const CODE_CHANGED: &str = "ALP-INST-401";
 /// request in `docs/streams/d-installer.md`).
 pub const MIN_DATA_DISK_BYTES: u64 = 2_000_000_000;
 
+/// Keeping the stick (0.3 stick ways, owner 2026-12-17): the archive's new
+/// disks are all inside the computer (scenario C, "Keep ALP-Archive inside
+/// this computer", `internal == Some(true)`) or all outside it (Live,
+/// `Some(false)`), as the screen's way says; the installer checks it on
+/// its own fresh discovery, so no caller can erase an internal disk on the
+/// Live way. `None` with new disks is refused (the way must be said); old
+/// archives to open again are never erased and are not checked. A disk
+/// that is not found is left to [`plan`], which refuses it.
+pub fn keep_running_place(
+    discovery: &[Assessed],
+    data: &[String],
+    internal: Option<bool>,
+) -> std::result::Result<(), String> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    let Some(inside) = internal else {
+        return Err("say whether the archive goes inside this computer (--internal) or on an outside disk (--external)".into());
+    };
+    for name in data {
+        if let Some(a) = discovery.iter().find(|a| &a.disk.name == name)
+            && a.disk.is_internal() != inside
+        {
+            return Err(if inside {
+                format!("disk {name} is not inside this computer")
+            } else {
+                format!("disk {name} is inside this computer; ALP-OS Live never uses it")
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The two ways to start (ADR 0028 decision 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartPath {
@@ -547,6 +580,23 @@ mod tests {
     /// `sdb` internal 1 TB with NTFS files; `nvme0n1` Windows; `sdd` USB
     /// 20 TB blank; `sde` internal 20 TB blank.
     const HOME: &str = include_str!("../tests/fixtures/lsblk/home.json");
+
+    #[test]
+    fn keeping_the_stick_uses_only_disks_of_the_way() {
+        let d = disks(HOME, Some("sdc"));
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Live: the USB disk only; never an internal one.
+        assert!(keep_running_place(&d, &names(&["sdd"]), Some(false)).is_ok());
+        assert!(keep_running_place(&d, &names(&["sde"]), Some(false)).is_err());
+        assert!(keep_running_place(&d, &names(&["sdd", "sde"]), Some(false)).is_err());
+        // Scenario C: internal disks only.
+        assert!(keep_running_place(&d, &names(&["sde"]), Some(true)).is_ok());
+        assert!(keep_running_place(&d, &names(&["sdd"]), Some(true)).is_err());
+        // The way must be said once a disk is to be prepared.
+        assert!(keep_running_place(&d, &names(&["sdd"]), None).is_err());
+        // Nothing to prepare (a restore): nothing to check.
+        assert!(keep_running_place(&d, &[], None).is_ok());
+    }
 
     fn disks(json: &str, boot: Option<&str>) -> Vec<Assessed> {
         discover(

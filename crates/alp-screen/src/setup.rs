@@ -2465,6 +2465,7 @@ impl SetupUi {
         self.restore.pre.set(false);
         self.restore.auto.set(false);
         self.restore.kept_old.set(false);
+        self.restore.lost.set(false);
         self.restore.back.set_visible(false);
         if let Some(w) = self.restore.why.get() {
             w.set_visible(true);
@@ -3598,6 +3599,24 @@ impl SetupUi {
         }
     }
 
+    /// The restore's password could not be saved: its page again (the
+    /// restore page for the old password, else the rpw page) with `why`.
+    fn restore_pw_failed(&self, why: &str) {
+        self.restore.auto.set(false);
+        self.restore.lost.set(false);
+        self.sending.set(false);
+        self.setup_pw.borrow_mut().take();
+        if self.restore.tab.get() == alp_screen::restore_view::Tab::Password {
+            self.show_restore_form(true);
+            self.restore.back.set_visible(true);
+            self.words_note.say("bad", why);
+            self.stack.set_visible_child_name(PAGES[6]);
+        } else {
+            self.show_rpw();
+            self.restore.rpw_note.say("bad", why);
+        }
+    }
+
     /// The secret was right and the password for this computer is known:
     /// set this computer up with it (an encrypted index); once alpd asks
     /// for the old archive, it is opened at once (`show`, Step::Words).
@@ -3848,6 +3867,28 @@ impl SetupUi {
     pub fn show(&self, step: Option<&Step>) -> bool {
         let visible = self.stack.visible_child_name();
         let on_setup = visible.as_deref().is_some_and(|v| PAGES.contains(&v));
+        // The restore's password save got no answer: still asked for, it
+        // was not saved (type it again); moved on, it was, so the card is
+        // applied as after a saved password.
+        if self.restore.lost.get() && self.restore.auto.get() {
+            match step {
+                Some(Step::Password) => {
+                    let why = self.texts.err("api.unreachable", "");
+                    self.restore_pw_failed(&why);
+                    return true;
+                }
+                Some(_) => {
+                    self.restore.lost.set(false);
+                    self.pw_answered.set(Some(std::time::Instant::now()));
+                    let enc = self.encrypt.get() == Some(true);
+                    let pick = self.chosen.borrow_mut().take().map(|p| p.effective(enc));
+                    if let Some(f) = self.after_password.borrow().as_ref() {
+                        f(pick);
+                    }
+                }
+                None => {}
+            }
+        }
         // Before this computer has a password the restore page keeps the
         // words typed there, for the real opening.
         if !matches!(step, Some(Step::Words { .. })) && !self.restore.pre.get() {
@@ -4245,18 +4286,14 @@ impl SetupUi {
                     }
                     // Type it again; the answers given stay.
                     // The restore's password (checked or new): its page again.
-                    Err(e) if self.restore.auto.replace(false) => {
-                        self.sending.set(false);
-                        self.setup_pw.borrow_mut().take();
-                        if self.restore.tab.get() == alp_screen::restore_view::Tab::Password {
-                            self.show_restore_form(true);
-                            self.restore.back.set_visible(true);
-                            self.words_note.say("bad", &error_text(t, &e));
-                            self.stack.set_visible_child_name(PAGES[6]);
-                        } else {
-                            self.show_rpw();
-                            self.restore.rpw_note.say("bad", &error_text(t, &e));
-                        }
+                    // No answer: alpd may have saved it. The next state read
+                    // tells (still asking for the password, or moved on).
+                    Err(e) if self.restore.auto.get() && e.key == "api.unreachable" => {
+                        self.restore.lost.set(true);
+                        let _ = self.tx.send(Msg::Refresh);
+                    }
+                    Err(e) if self.restore.auto.get() => {
+                        self.restore_pw_failed(&error_text(t, &e));
                     }
                     Err(e) => {
                         self.sending.set(false);

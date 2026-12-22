@@ -2584,6 +2584,12 @@ fn recover_any(partuuid: &str, say: Progress, with: &mut RecoverWith) -> Result<
         match (crate::index::plain(), kind == Format::Plain) {
             (false, true) => return Err(PLAIN_ON_ENCRYPTED.into()),
             (true, false) => return Err(ENCRYPTED_ON_PLAIN.into()),
+            // The protection setting alone is not proof: an encrypted
+            // archive's key only goes into an index that is LUKS right now
+            // (fail-closed, same rule as pool::reopen_with, ADR 0041).
+            (false, false) if !crate::index::proven_encrypted() => {
+                return Err(ENCRYPTED_ON_PLAIN.into());
+            }
             _ => {}
         }
         with(&p, kind, say)

@@ -7,7 +7,9 @@
 //! - `GET install/disks`: every connected disk, greyed ones with a reason
 //!   (`alp-installer disks`).
 //! - `POST install/plan` `{"system": "sda" | null, "keep_running": bool,
-//!   "data": ["sdb", ...], "space": "copy" | "all", "delete_os": "nvme0n1"}`:
+//!   "internal": bool, "data": ["sdb", ...], "space": "copy" | "all",
+//!   "delete_os": "nvme0n1"}` (`internal`: keeping the stick with new
+//!   disks, scenario C `true` or Live `false`):
 //!   what would be erased, with what is on it now
 //!   (`alp-installer plan ...`). Writes nothing.
 //! - `POST install/start`: the same choice plus `"confirm_erase"`, the
@@ -164,7 +166,25 @@ fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
             ));
         }
     }
-    for d in names(&b["data"])? {
+    let data = names(&b["data"])?;
+    // Keeping the stick: the archive's new disks are inside the computer
+    // (scenario C) or outside it (Live), as the screen's way says; the
+    // installer checks the disks against it (never an internal disk on the
+    // Live way, whoever asks).
+    match (keep && !first, b.get("internal").and_then(Value::as_bool)) {
+        (true, Some(true)) => args.push("--internal".into()),
+        (true, Some(false)) => args.push("--external".into()),
+        (true, None) if !data.is_empty() => {
+            return Err(bad(
+                "Say whether the archive goes inside this computer or on an outside disk.",
+            ));
+        }
+        (false, Some(_)) => {
+            return Err(bad("\"internal\" is only for keeping the stick."));
+        }
+        _ => {}
+    }
+    for d in data {
         args.push("--data".into());
         args.push(d);
     }
@@ -537,8 +557,17 @@ mod tests {
         assert_eq!(a, ["plan", "--system", "nvme0n1", "--delete-os", "nvme0n1"]);
         assert!(choice_args("plan", &json!({"system": "sda", "delete_os": "../x"})).is_err());
 
-        let a = choice_args("plan", &json!({"keep_running": true, "data": ["sdb"]})).unwrap();
-        assert_eq!(a, ["plan", "--keep-running", "--data", "sdb"]);
+        let a = choice_args(
+            "plan",
+            &json!({"keep_running": true, "internal": false, "data": ["sdb"]}),
+        )
+        .unwrap();
+        assert_eq!(a, ["plan", "--keep-running", "--external", "--data", "sdb"]);
+        // The way must be said when a disk is prepared; not for a restore.
+        assert!(choice_args("plan", &json!({"keep_running": true, "data": ["sdb"]})).is_err());
+        let a = choice_args("plan", &json!({"keep_running": true, "reopen": ["sdb"]})).unwrap();
+        assert_eq!(a, ["plan", "--keep-running", "--reopen", "sdb"]);
+        assert!(choice_args("plan", &json!({"system": "sda", "internal": true})).is_err());
         let a = choice_args(
             "install",
             &json!({"system": "sda", "reopen": ["sdb", "sdc"]}),
@@ -551,8 +580,12 @@ mod tests {
             ]
         );
         assert!(choice_args("install", &json!({"system": "sda", "reopen": ["../x"]})).is_err());
-        let a = choice_args("install", &json!({"keep_running": true, "data": ["sdb"]})).unwrap();
-        assert_eq!(a, ["keep-running", "--data", "sdb"]);
+        let a = choice_args(
+            "install",
+            &json!({"keep_running": true, "internal": true, "data": ["sdb"]}),
+        )
+        .unwrap();
+        assert_eq!(a, ["keep-running", "--internal", "--data", "sdb"]);
         // First start of an installed system (ADR 0032): disks only.
         let a = choice_args("plan", &json!({"first_start": true, "data": ["sdb"]})).unwrap();
         assert_eq!(a, ["plan", "--first-start", "--data", "sdb"]);
