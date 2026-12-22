@@ -6,6 +6,10 @@
 # would hint where the work was done. Checks every commit made since
 # 2026-11-11 that HEAD reaches (the 14 commits of the day before, when the
 # repository was made public, are known and listed in docs/PROGRESS.md).
+# Older commits that broke these rules before they were enforced on every
+# branch are listed by full hash in tests/ci/known-old-commits.txt and are
+# skipped (owner decision 2026-12-22: no history rewrite). The list is
+# closed: never add a new commit to it.
 #
 # Usage: tests/ci/check-commit-messages.sh [revision]   (default HEAD)
 set -euo pipefail
@@ -14,8 +18,12 @@ if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
     echo "check-commit-messages: the checkout is shallow; fetch the full history first" >&2
     exit 2
 fi
+known=$(dirname "$0")/known-old-commits.txt
 bad=0
 while read -r hash; do
+    if grep -qx "$hash" "$known"; then
+        continue
+    fi
     # A merge made with the Merge button on GitHub: committed by GitHub
     # itself, with GitHub's own message (it names the branch). Its parents
     # are checked like every other commit.
