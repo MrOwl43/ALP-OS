@@ -387,11 +387,13 @@ echo "S4-CONFIRM-MISSING \$(grep -o '"missing": *\[[^]]*\]' <<<"\$r")"
 echo "S4-RESET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\",\\"erase_archive\\":true}")"
 rj=
 for _ in \$(seq 900); do
-    rj=\$(st | grep -o '"job": *{[^}]*"id": *"reset"[^}]*}' | head -1)
+    # A failed job's "error" is an object: the match steps over it.
+    rj=\$(st | grep -o '"job": *{[^{}]*\("error": *{[^}]*}[^{}]*\)\?"id": *"reset"[^}]*}' | head -1)
     grep -qE '"state": *"(done|failed)"|"step": *"restarting"' <<<"\$rj" && break
     sleep 1
 done
 echo "S4-RESET-JOB \$rj"
+journalctl -b -o cat --no-pager | grep -E 'alpd: .*(reset|closing the photo)' | tail -n 8 | sed 's/^/S4-RESET-LOG /'
 for d in "\$d1" "\$d2"; do
     echo "S4-AFTER-PARTS \$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part"' | wc -l)"
     p=\$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part" { print \$1 }' | head -1)
@@ -538,7 +540,8 @@ echo "S4-KEEP-ERASES \$(grep -o '"erases": *\[[^]]*\]' <<<"\$r")"
 echo "S4-KEEP-RESET \$(c -o /dev/null -w "%{http_code}" -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\"}")"
 rj=
 for _ in \$(seq 600); do
-    rj=\$(st | grep -o '"job": *{[^}]*"id": *"reset"[^}]*}' | head -1)
+    # A failed job's "error" is an object: the match steps over it.
+    rj=\$(st | grep -o '"job": *{[^{}]*\("error": *{[^}]*}[^{}]*\)\?"id": *"reset"[^}]*}' | head -1)
     grep -qE '"state": *"(done|failed)"|"step": *"restarting"' <<<"\$rj" && break
     sleep 1
 done
@@ -631,7 +634,8 @@ t=\$(grep -o '"confirm": *"[0-9a-f]*"' <<<"\$r" | grep -o '[0-9a-f]\{16,\}')
 echo "S4-E-RESET \$(c -o /dev/null -w "%{http_code}" -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\"}")"
 rj=
 for _ in \$(seq 600); do
-    rj=\$(st | grep -o '"job": *{[^}]*"id": *"reset"[^}]*}' | head -1)
+    # A failed job's "error" is an object: the match steps over it.
+    rj=\$(st | grep -o '"job": *{[^{}]*\("error": *{[^}]*}[^{}]*\)\?"id": *"reset"[^}]*}' | head -1)
     grep -qE '"state": *"(done|failed)"|"step": *"restarting"' <<<"\$rj" && break
     sleep 1
 done

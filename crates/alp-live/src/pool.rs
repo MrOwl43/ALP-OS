@@ -1223,6 +1223,9 @@ pub fn reset_words(erased: &[String], missing: &[String]) -> String {
     out
 }
 
+/// How often Start over tries to close the pool before it gives up.
+const CLOSE_TRIES: u32 = 5;
+
 /// Start over with a pool (owner report 0.2.93: it was refused). The pool
 /// is closed, then each member disk becomes one empty exFAT disk (a quick
 /// format: a new partition table and file system). An encrypted pool's key
@@ -1258,11 +1261,34 @@ pub fn start_over(
         "Closing your photo disks…",
         3,
     ));
-    close()
-        .map_err(|e| format!("the photo disks could not be closed ({e}); nothing was erased"))?;
-    if still_open(&rec) {
-        return Err("the photo disks are still in use; nothing was erased".into());
+    // The device-event daemon probes a pool disk or mapping again after any
+    // open or close (and after a header backup); a close that meets that
+    // moment fails with "busy" (CI 2026-12-22, T-SCREEN-04 C: the job ended
+    // at once, no disk touched). Nothing is erased yet, so try a few times.
+    let mut closed = Err(String::new());
+    for attempt in 0..CLOSE_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        let _ = run("udevadm", &["settle", "--timeout=30"]);
+        closed = close().and_then(|()| {
+            if still_open(&rec) {
+                Err("the photo disks are still in use".into())
+            } else {
+                Ok(())
+            }
+        });
+        if closed.is_ok() {
+            break;
+        }
+        eprintln!(
+            "{} reset: closing the photo disks failed (try {}): {}",
+            crate::job::LOG_PREFIX,
+            attempt + 1,
+            closed.as_ref().err().map_or("", String::as_str)
+        );
     }
+    closed.map_err(|e| format!("the photo disks could not be closed ({e}); nothing was erased"))?;
     let _ = run("udevadm", &["settle", "--timeout=30"]);
     let plan = reset_plan(
         &rec,

@@ -109,8 +109,9 @@ EOF
 # times since 2026-12-12, on main too: the first cage exits with status 0
 # within a second of its start; cause not known yet). Only read.
 firstrun=$(base64 -w0 <<'EOF'
-[ "$(systemctl show -p NRestarts --value alp-screen.service)" = 0 ] && exit 0
-journalctl -b -o short-monotonic --no-pager -u alp-screen.service | head -n 30 | sed 's/^/SCREEN-FIRST=/'
+[ "$(systemctl show -p NRestarts --value alp-screen.service)" = 0 ] && [ "$(systemctl is-active alp-screen.service)" = active ] && exit 0
+date +%s | sed 's/^/SCREEN-FIRST-AT=/'; cut -d' ' -f1 /proc/uptime | sed 's/^/SCREEN-FIRST-UPTIME=/'
+journalctl -b -o short-monotonic --no-pager -u alp-screen.service | head -n 60 | sed 's/^/SCREEN-FIRST=/'
 journalctl -b -o short-monotonic --no-pager _UID=988 | head -n 30 | sed 's/^/SCREEN-FIRST-USER=/'
 journalctl -b -o short-monotonic --no-pager | grep -iE 'tty1|seat0|session c[0-9]|vhangup|segfault|traps:|coredump|alp-live-screen|alp-kiosk' |
     head -n 40 | sed 's/^/SCREEN-AROUND=/'
@@ -148,6 +149,7 @@ probe="/bin/sleep 30
 -/usr/bin/sh -c 'journalctl -b _UID=988 -o cat --no-pager | tail -25 | sed s/^/SCREEN-USER-LOG=/'
 -/usr/bin/sh -c 'journalctl -b -u alp-screen.service -o cat --no-pager | grep -i -e exited -e Failed -e dumped -e signal | head -5 | sed s/^/SCREEN-EXIT=/'
 -/usr/bin/sh -c 'journalctl -b _UID=988 -o cat --no-pager | grep -i -e panick -e abort -e critical -e segfault -e error | head -15 | sed s/^/SCREEN-ERR=/'
+-/usr/bin/sh -c 'echo $firstrun | base64 -d | /bin/sh'
 -/usr/bin/sh -c 'ps -eo pid,user,args | grep -E \"cage|alp-screen\" | grep -v grep | sed s/^/SCREEN-PS=/'
 -/usr/bin/sh -c '{ ls -l /dev/dri; dmesg | grep -iE \"drm|bochs|fb0\" | tail -8; } | sed s/^/SCREEN-DRM=/'"
 
