@@ -397,8 +397,11 @@ journalctl -b -o cat --no-pager | grep -E 'alpd: .*reset|ALP-JOB reset|alp-live:
 # What holds the pool's mapping when the close is refused (seen 2026-12-22).
 if grep -q 'still in use' <<<"\$rj"; then
     # A folder detached with "umount --lazy" keeps the disks open but is in
-    # no mountinfo: name who detached it and who still holds it.
-    { journalctl -b -o cat --no-pager | grep -E 'was busy; detached|could not be detached|home is busy' | tail -n 5
+    # no mountinfo: name who detached it and who still holds it. The photo
+    # service's user manager must be down by now; alpd must not have started it.
+    { systemctl show -p Id -p ActiveState user@50000.service alp-immich.service alp-immich-images.service alp-live-archive.service | paste -sd' '
+      journalctl -b -o short-monotonic --no-pager | grep -E 'the photo service was not running|(Started|Stopped|Stopping|Starting) (user@50000|alp-immich|alp-live-archive)' | tail -n 12
+      journalctl -b -o cat --no-pager | grep -E 'was busy; detached|could not be detached|home is busy' | tail -n 5
       ids=" \$(cat /proc/[0-9]*/mountinfo 2>/dev/null | cut -d' ' -f1 | sort -u | tr '\\n' ' ')"
       # Open files are read from fdinfo (never reopened: a FIFO would block);
       # a current folder has no fdinfo, so that folder is opened.
@@ -422,7 +425,7 @@ if grep -q 'still in use' <<<"\$rj"; then
           grep -qE 'alp-pool|/run/alp/pool' "\$p/mountinfo" 2>/dev/null && echo "ns-holds \$(basename "\$p") \$(tr '\\0' ' ' <"\$p/cmdline" | head -c 120)"
           ls -l "\$p/fd" 2>/dev/null | grep -E 'alp-pool|dm-' | sed "s|^|fd \$(basename "\$p") |"
       done
-    } 2>&1 | head -n 60 | sed 's/^/S4-HOLD /'
+    } 2>&1 | head -n 75 | sed 's/^/S4-HOLD /'
 fi
 for d in "\$d1" "\$d2"; do
     echo "S4-AFTER-PARTS \$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part"' | wc -l)"

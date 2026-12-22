@@ -2271,6 +2271,25 @@ impl Live {
                 .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
     }
 
+    /// May alpd start the photo service on its own now? Never while a job
+    /// owns the archive: Start over and encrypting stop the photo service
+    /// first, and one that came back a moment later would open the disks
+    /// again while they are being closed. `jobs`: the job slot, held by the
+    /// caller until the start is asked for (a job takes it to begin).
+    fn photos_may_start(&self, jobs: &Option<Job>) -> bool {
+        !Job::running(jobs) && lock(&self.power_job).is_none() && !index::encrypting()
+    }
+
+    /// Ask for the photo service unless [`Self::photos_may_start`] says no.
+    fn start_photos_if_idle(&self) -> bool {
+        let jobs = lock(&self.archive_job);
+        let may = self.photos_may_start(&jobs);
+        if may {
+            systemctl(&["start", "--no-block", immich::UNIT]);
+        }
+        may
+    }
+
     /// Background: the monthly damage check of the photo disks, only while
     /// nothing else works ([`poolcheck`]).
     fn watch_pool_check(self: &Arc<Self>) {
@@ -2312,8 +2331,7 @@ impl Live {
                     eprintln!("alpd: no room left; pausing Immich");
                     systemctl(&["stop", immich::UNIT]);
                     *paused = true;
-                } else if !full && *paused {
-                    systemctl(&["start", "--no-block", immich::UNIT]);
+                } else if !full && *paused && me.start_photos_if_idle() {
                     *paused = false;
                 }
             }
@@ -3855,11 +3873,10 @@ impl Live {
                 && c.kicked
                     .is_none_or(|k| k.elapsed() > Duration::from_secs(60))
                 && !*lock(&self.paused)
-                && lock(&self.power_job).is_none()
                 && immich::unit_inactive()
+                && self.start_photos_if_idle()
             {
                 eprintln!("alpd: the photo service was not running; starting it");
-                systemctl(&["start", "--no-block", immich::UNIT]);
                 c.kicked = Some(Instant::now());
             }
         } else {
@@ -9023,6 +9040,22 @@ mod tests {
         j.state = "failed";
         *lock(&l.archive_job) = Some(j);
         assert!(!l.resetting());
+    }
+
+    #[test]
+    fn the_photo_service_never_starts_by_itself_during_a_job() {
+        let l = live("photos-start-idle");
+        assert!(l.photos_may_start(&None));
+        // Start over and encrypting stopped it to close the disks: every
+        // job in the slot keeps it down until the job itself starts it.
+        for id in ["reset", "archive.encrypt", "archive.create"] {
+            let mut j = Job::start(id, "deleting", "…", Some(3));
+            assert!(!l.photos_may_start(&Some(j.clone())), "{id}");
+            j.state = "failed";
+            assert!(l.photos_may_start(&Some(j)), "{id} is over");
+        }
+        *lock(&l.power_job) = Some(Job::start("power.restart", "immich", "…", Some(10)));
+        assert!(!l.photos_may_start(&None));
     }
 
     #[test]
