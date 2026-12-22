@@ -1068,7 +1068,8 @@ sign-in (shared counter). Errors: `403 password.wrong`,
 (Changed 2026-11-03: a job, because an unprotected stick is now erased for
 real. Before, the answer was 200 `{ "archive": "…" }`.)
 
-Body `{ "password": "…" }`. "Delete everything and start over". Needs a
+Body `{ "password": "…", "confirm": "…", "erase_archive": false }`. "Start over" (before 2026-12-21
+"Delete everything and start over"; the archive is kept unless `erase_archive` is `true`, see below). Needs a
 signed-in console and the admin password (same back-off). The console is
 signed out at once. Job id `reset` in `archive.job`, steps: `deleting` 0,
 `erasing` 10 to 99 (with `done_bytes`, `total_bytes` and a message such as
@@ -1136,9 +1137,28 @@ start, and nothing restarted.)
   the password is checked, nothing deleted: "To start over, reinstall from
   the USB stick." Its photos pool (`pool.toml` and the disks) has no reset
   yet.
-- **A pool on the stick** (a whole disk kept from the stick, or a two-disk copy; owner report 0.2.93):
-  `reset/confirm` and `reset` need `"erase_disks": true` in the body (the client named the disks from
-  `archive.disks` and said every photo on them is deleted); without it `409 reset.pool`, nothing deleted. The job
+- **Keep or erase the archive** (owner decision 2026-12-21): Start over always resets ALP-OS and its settings
+  (the stick's index and old setup files, as above); the archive is erased only with `"erase_archive": true`
+  in `reset/confirm` and `reset` (the older name `"erase_disks": true` counts too, unless `erase_archive` is
+  given as `false`, which always wins). Absent or anything else
+  (an older client too): **kept**. Kept means: a pool is closed and forgotten (`pool.toml` and any seed go,
+  its disks are never written); an encrypted folder archive is closed and forgotten (its files, with
+  `recovery.conf` and `password.conf`, stay); an unprotected folder is forgotten too, its disk not touched
+  (review S1; with erase it goes as before: its photos stay, only its id file goes). The stick's index goes in both cases, and with it the pool key, so a kept encrypted archive
+  opens again only with what it carries itself. Keep is refused with `409 reset.keep_unopenable`, nothing
+  deleted, when alpd can tell that could never happen: an encrypted pool without committed recovery words on
+  a connected member, or an open encrypted folder without `recovery.conf`, `password.conf` (or the old
+  archive file's recovery token). Review B1: an encrypted archive that is recorded but cannot be looked at
+  (no member of the pool connected or its key slots unreadable; the folder's disk not mounted, or the old
+  archive file not open) is refused too, `409 reset.keep_unknown` ("Connect your photo disks first, or choose
+  to erase the archive"), since the stick may hold its only key. The token of `reset/confirm` is bound to the answer: a keep token never
+  runs an erase and an erase token never a keep (`400 reset.confirm`). `reset/confirm` echoes
+  `"erase_archive"`; `erases` and `missing` are empty when keeping. The job's message names the kept disks
+  ("… were kept as they are, with every photo on them; they open again only with the archive's 15 recovery
+  words"). Re-attaching a kept pool in the next setup on the stick is not built yet (owner decision open).
+- **A pool on the stick, erased** (a whole disk kept from the stick, or a two-disk copy; owner report 0.2.93):
+  with `"erase_archive": true` (the client named the disks from `archive.disks` and said every photo on them
+  is deleted). (Before 2026-12-21 a request without the flag was refused with `409 reset.pool`.) The job
   then closes the pool and quick-formats each connected member disk as one empty exFAT disk ("Photos"), refusing
   before anything is erased when a member is not as ALP-OS made it (another partition on its disk, a copied
   disk, the system's disk). `pool.toml` goes only after the disks; a run cut short is run again (an erased disk

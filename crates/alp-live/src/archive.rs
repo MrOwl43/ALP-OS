@@ -72,6 +72,10 @@ pub const FIRST_SETUP_FORGETS: &[&str] = &[
     // the next start is automatic (DHCP) again.
     "live/network.json",
     "live/network.tmp",
+    // A planned restart's one-time ticket (ADR 0053) and its temporary
+    // file: they name the old index, whose key slots are gone.
+    "live/restart-unlock",
+    "live/.restart-unlock.tmp",
 ];
 
 /// Forget the first setup in `state_dir` (see [`FIRST_SETUP_FORGETS`]).
@@ -3224,12 +3228,27 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
 /// the archive made with this stick. When the disk is not here, not safe to
 /// write, or holds another archive, nothing is deleted on it. Returns what
 /// happened, in plain words. Immich must be stopped first.
-pub fn reset() -> Result<String, String> {
+///
+/// `erase`: the person chose to erase the archive too (owner decision
+/// 2026-12-21: Start over keeps the photos unless asked). Without it the
+/// archive is only forgotten: closed, its record removed, nothing on the
+/// backup disk written (it opens again with its recovery words or its
+/// password file, `archive/recover`). An unprotected folder is the same
+/// either way (its photos are the user's normal files).
+pub fn reset(erase: bool) -> Result<String, String> {
     state_ready()?;
     let Some(rec) = record() else {
         return Ok("no archive was set up".into());
     };
-    let res = delete_archive(&rec);
+    // Kept (review S1): the disk is left alone, an unprotected folder's
+    // id file too (its photos are the user's normal files either way).
+    let res = if erase {
+        delete_archive(&rec)
+    } else if rec.format == Format::Plain {
+        Ok(KEPT_PLAIN.to_string())
+    } else {
+        Ok(KEPT_FOLDER.to_string())
+    };
     let closed = close();
     let what = res?;
     closed?;
@@ -3273,6 +3292,59 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
         Ok("the archive was deleted".into())
     } else {
         Ok("no archive was found on the backup disk".into())
+    }
+}
+
+/// What a Start over that keeps an unprotected folder archive says.
+const KEPT_PLAIN: &str = "the archive on the backup disk was kept as it is; its photos are in the folder ALPArchive/files";
+
+/// What a Start over that keeps an encrypted folder archive says.
+const KEPT_FOLDER: &str = "the archive on the backup disk was kept as it is; it opens again with its recovery words, or with the ALP-OS Password used until now";
+
+/// Could an archive be opened again after a Start over that keeps it (the
+/// stick's index, and the key it held, go)? Owner decision 2026-12-21;
+/// review B1: "cannot tell" is never "yes".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepCheck {
+    /// No such archive is recorded: nothing to keep.
+    NoArchive,
+    /// It carries its own way back in (recovery words, a password file),
+    /// or needs none (not encrypted).
+    Opens,
+    /// It is encrypted and nothing but this stick's key opens it.
+    Never,
+    /// It is encrypted and could not be looked at (its disk is not
+    /// connected, or not readable now).
+    Unknown,
+}
+
+/// [`KeepCheck`] of Live's folder archive. An unprotected folder needs no
+/// key. An encrypted one needs `recovery.conf` or `password.conf` beside it
+/// (gocryptfs), read whenever its disk is mounted (also when the archive
+/// did not open), or the old archive file's recovery token (only while it
+/// is open).
+pub fn opens_after_keep() -> KeepCheck {
+    let Some(rec) = record() else {
+        return KeepCheck::NoArchive;
+    };
+    let dir = Path::new(HOST_MNT).join(DIR);
+    match rec.format {
+        Format::Plain => KeepCheck::Opens,
+        Format::Gocryptfs if is_mounted(HOST_MNT) => {
+            if dir.join(RECOVERY_CONF).is_file() || dir.join(PASSWORD_CONF).is_file() {
+                KeepCheck::Opens
+            } else {
+                KeepCheck::Never
+            }
+        }
+        Format::Luks if is_open() => {
+            if has_recovery() {
+                KeepCheck::Opens
+            } else {
+                KeepCheck::Never
+            }
+        }
+        Format::Gocryptfs | Format::Luks => KeepCheck::Unknown,
     }
 }
 

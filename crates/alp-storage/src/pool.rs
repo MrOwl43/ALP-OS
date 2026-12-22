@@ -30,6 +30,8 @@ pub const CODE_OPEN: &str = "ALP-STO-005";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Out {
     pub ok: bool,
+    /// The exit code (None: no code, e.g. it did not start or a mock).
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -910,6 +912,7 @@ impl Run for System {
             Err(e) => {
                 return Out {
                     ok: false,
+                    code: None,
                     stdout: String::new(),
                     stderr: format!("{program}: {e}"),
                 };
@@ -921,11 +924,13 @@ impl Run for System {
         match child.wait_with_output() {
             Ok(o) => Out {
                 ok: o.status.success(),
+                code: o.status.code(),
                 stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
             },
             Err(e) => Out {
                 ok: false,
+                code: None,
                 stdout: String::new(),
                 stderr: format!("{program}: {e}"),
             },
@@ -975,6 +980,7 @@ mod tests {
     fn ok(stdout: &str) -> Out {
         Out {
             ok: true,
+            code: None,
             stdout: stdout.into(),
             stderr: String::new(),
         }
@@ -982,6 +988,7 @@ mod tests {
     fn no() -> Out {
         Out {
             ok: false,
+            code: None,
             stdout: String::new(),
             stderr: "failed".into(),
         }
@@ -1004,6 +1011,7 @@ mod tests {
                     Some(v) => ok(v),
                     None => Out {
                         ok: false,
+                        code: None,
                         stdout: String::new(),
                         stderr: String::new(),
                     },
@@ -1045,6 +1053,7 @@ mod tests {
                     if slot0 && self.dump.get(&dev).is_some_and(|d| !d.contains("  0: ")) {
                         return Out {
                             ok: false,
+                            code: None,
                             stdout: String::new(),
                             stderr: "No usable keyslot is available.".into(),
                         };
@@ -1057,6 +1066,7 @@ mod tests {
                     if wrong {
                         Out {
                             ok: false,
+                            code: None,
                             stdout: String::new(),
                             stderr: "No key available with this passphrase.".into(),
                         }
@@ -1252,6 +1262,7 @@ mod tests {
                 if p == "blkid" && a.last().map(String::as_str) == Some("/dev/vdc1") {
                     return Out {
                         ok: false,
+                        code: None,
                         stdout: String::new(),
                         stderr: "ambivalent result".into(),
                     };
@@ -1280,6 +1291,7 @@ mod tests {
                     let _ = self.0.run(p, a, i);
                     return Out {
                         ok: true,
+                        code: None,
                         stdout: String::new(),
                         stderr: String::new(),
                     };

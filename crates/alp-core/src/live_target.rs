@@ -93,6 +93,13 @@ pub fn state_json() -> Value {
     }
 }
 
+/// An install session exists (from the install until its restart): a
+/// planned restart then starts another disk, so it is never armed to open
+/// this stick's index, and a scheduled restart waits (ADR 0053).
+pub fn active() -> bool {
+    session().is_some()
+}
+
 /// The session was closed (`setup.place` `installed`: restart now).
 pub fn done() -> bool {
     session().as_ref().is_some_and(|s| s.phase == Phase::Done)

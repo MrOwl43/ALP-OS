@@ -1,5 +1,91 @@
 # Stream B notes: storage and keys
 
+## Plan: Start over keeps the archive unless asked (owner decision 2026-12-21, branch M/f094-reset)
+
+Owner: Start over always resets ALP-OS and its settings; the person is asked whether to also erase the
+archive (default: keep the photos).
+
+Files: `crates/alp-live/src/{pool,archive}.rs`, `crates/alp-core/src/live_api.rs`,
+`crates/alp-screen/src/{advanced,set}.rs`, `ui/live/{app,api}.js`, `ui/live/i18n/en.json`,
+`docs/plans/live-alpha-api.md`, T-SCREEN-04. Not touched: archive open path, Advanced page rows, timers
+(another worker). No new dependencies.
+
+1. API: `reset/confirm` and `reset` take `"erase_archive": true` (older name `erase_disks: true` too).
+   Absent or false: keep. Keep: the pool is closed and forgotten (`pool.toml`, seed), its disks are
+   not written; an encrypted folder archive is forgotten, its files stay; a plain folder as today.
+   The stick's index and old setup files are erased as today; setup comes back after the restart.
+   Erase: today's path unchanged (plan binding, key slots destroyed, exFAT). The confirm token is
+   bound to the choice (a keep token cannot erase, an erase token is bound to the disk plan).
+2. Key rule: keep destroys the index and so the pool key. Keep is refused (`reset.keep_unopenable`,
+   nothing deleted) when ALP-OS can tell the kept archive could never be opened again: an encrypted
+   pool without committed recovery words, an encrypted folder without recovery words or a password
+   file. Not known (disks not connected): allowed, as erase then leaves those disks too.
+3. Re-attach after keep: find out what exists; if Live has no path, stop and report (no big feature).
+4. Screen and web console: a plain question page ("Keep my photos" default / "Erase the archive too")
+   when there is something to erase (a pool, or an encrypted folder); the warnings say what stays and
+   what is needed to open it again.
+
+Tests: unit tests (both answers, token binding, keep guard, pool forget order); T-SCREEN-04 C: encrypted
+erase as today plus the keep guard; new part D keeps the plain mirror (one extra boot).
+
+Status (2026-12-21): 1, 2 and 4 done; cargo fmt/clippy/tests (workspace and alp-screen), check-i18n,
+shellcheck 0.11.0 pass locally. NOT run: T-SCREEN-04 C/D (CI, needs an image), tests/ui/smoke.mjs (no
+Playwright here). Item 3 finding: a kept pool cannot be opened again from the stick's setup today (the
+screen hides "Open this archive" when keeping the stick; only an install to another system disk offers
+it); an encrypted folder opens again through `archive/recover` (web console's Where page only, not the
+screen). Owner decision open (see the report). Not changed: Start over stays refused on an installed
+system (`reset.installed`, owner option A of 2026-12-15).
+
+## Plan: open the archive by itself after a planned restart (branch M/f094-unlock, ADR 0053)
+
+Owner decision 2026-12-21: option E now (one-time unlock for ALP-OS's own restarts), D (TPM tied to a
+signed boot) later; plus a scheduled restart. Design: ADR 0053 (amends ADR 0038; spec block 5 note).
+Not touched: the reset code (`reset`, `reset_everything`, pool.rs/set.rs reset paths: another worker).
+No new dependencies.
+
+Files:
+- `crates/alp-crypto/src/keys.rs`: `UnlockKey` (32 random bytes from /dev/urandom, used as 64 hex
+  characters on cryptsetup's stdin; wiped on drop, never printed).
+- `crates/alp-storage/src/restart_unlock.rs` (new): the lifecycle on the `Run` trait (mockable): the
+  restart slot 30 (`add_auth`, `auth_ready`), the one-time slot 31 and its ticket (`arm`, `take`,
+  `disarm`). Ticket: `/var/lib/alp/live/restart-unlock` (0600), key + LUKS UUID + boot id + time.
+- `crates/alp-live/src/index.rs`: wiring (paths, boot id, clock, mapper, mount); key in
+  `keys/restart.key` inside the index.
+- `crates/alp-live/src/reboot_schedule.rs` (new) + `prefs.rs`: the schedule (off, daily, weekly,
+  monthly 1-28, one date; HH:MM in the screen's time zone), `OnCalendar=` text, transient timer via
+  `systemd-run` (no image unit).
+- `crates/alp-core/src/live_api.rs`: make slot 30 after a typed password; arm in `shut_down(restart)`;
+  take at start (`auto_unlock`); `power/off {"scheduled":true}` skip rules; prefs apply the timer.
+  `live_install.rs`/`live_target.rs`: small "running"/"active" helpers.
+- `crates/alpctl/src/main.rs`: `alpctl live power scheduled` (the timer's command).
+- `crates/alp-screen/src/advanced.rs` + `ui/live/i18n/en.json`: plain "Scheduled restart" group with
+  the i pop-up.
+- Tests: unit tests (lifecycle with mock cryptsetup and a scratch folder; schedule rules); VM:
+  T-SCREEN-04 gains a planned restart (A3: opens by itself) and an unplanned one (C: asks again).
+
+VERIFY (done 2026-12-21, Debian trixie container, cryptsetup 2.7.5 on a file): luksAddKey with the
+existing key and the new key on one stdin (`--keyfile-size`, `--force-password`), `--key-slot` (existing)
++ `--new-key-slot`, slots 30/31 (32 refused: "between 0 and 31"), pbkdf2 1000 iterations recorded,
+`--test-passphrase --key-slot=31`, `luksKillSlot --batch-mode` with empty stdin, the slot gone after
+("No usable keyslot"). trixie's systemd, `systemd-analyze calendar`: `*-*-* 03:00:00`, `Mon *-*-* ...`,
+`*-*-15 ...`, `2027-01-02 ...`, a time zone suffix (`Asia/Jerusalem`, `Etc/GMT-2`); a past or impossible date says "Next elapse: never". `systemd-run --on-calendar=` and `--timer-property=` exist.
+
+Status (2026-12-21): built on M/f094-unlock. Local checks pass (cargo fmt, clippy -D warnings and tests for
+the workspace and alp-screen with the gui feature; shellcheck 0.11.0 on t-screen-04.sh). Not run: T-SCREEN-04
+(CI only; split on the merge into combined-0.2.95: installed-d runs the encrypted half A, A2, A3, C, installed-e the unencrypted half B, B2, D). The Start over reset forgets the one-time ticket (FIRST_SETUP_FORGETS). Open: a crypto review (ADR 0053 last bullet); the scheduled
+restart's timer was not run on a real systemd (only `systemd-analyze calendar`); a power cut during arming is
+covered by unit tests only.
+
+Crypto review fixes (2026-12-22, same branch): (1) start-up opening holds `index::OPENING`, password openings
+wait for it; `index::unlock` always checks the password (`unlock_steps`); mapping closed if the mount fails.
+(2) only a signed-in console or root (`/run/alp/root.token`, header `X-Alp-Root`) arms; SO_PEERCRED not used
+(`unsafe_code = forbid`, `UnixStream::peer_cred` unstable). (3) `restart_unlock::ensure_auth`: slot 30 checked
+before the kept key changes; another key there is killed with the password first. (4) `RESET_RESTART` =
+password after Start over. (5) secret buffers sized once. (6) serious encryption removes slot 30, the key and
+the ticket. `opens()` reads exit code 2 (empty slot: no cryptsetup call; verified rc 1 empty, 2 wrong, 4 no
+device). `luksKillSlot` with a wrong password refuses (rc 2, verified). `reboot_schedule::apply` stops both
+units and retries systemd-run (not run on a real systemd).
+
 ## Plan: 0.2.93 laptop report, disk issues (branch M/f093-disks)
 
 Files: `crates/alp-live/src/{pool,disks,media}.rs`, `crates/alp-core/src/live_api.rs`,

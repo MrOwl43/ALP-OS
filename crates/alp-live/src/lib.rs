@@ -23,6 +23,7 @@ pub mod pairing;
 pub mod pool;
 pub mod prefs;
 pub mod qr;
+pub mod reboot_schedule;
 pub mod recovery;
 pub mod target;
 pub mod tls;

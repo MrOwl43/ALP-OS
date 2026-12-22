@@ -14,7 +14,7 @@ pub mod ledger;
 pub mod recovery;
 pub mod seal;
 
-pub use keys::{Identity, Passphrase, PoolKey, Secret};
+pub use keys::{Identity, Passphrase, PoolKey, Secret, UnlockKey};
 pub use seal::{
     KeySealBackend, PassphraseOrKeyfileSeal, SealBackendKind, SealCapability, SealedBlob, Tpm2Seal,
 };

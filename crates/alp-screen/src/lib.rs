@@ -32,6 +32,7 @@ pub mod password_rules;
 pub mod phones_tile;
 pub mod privacy;
 pub mod resetplan;
+pub mod restartplan;
 pub mod restore_view;
 pub mod secretfolder;
 pub mod set;

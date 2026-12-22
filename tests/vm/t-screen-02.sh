@@ -283,6 +283,11 @@ for _ in $(seq 120); do
     sleep 1
 done
 echo "SCR2 BACK screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service)" >/dev/console
+# Why the screen did not come back (seen 2026-12-22): its journal, the seat.
+{ journalctl -b -o short-monotonic --no-pager -u alp-screen.service -u alp-live-screen.service | tail -n 40
+  loginctl list-sessions --no-legend; systemctl show -p ActiveState,SubState,Result,NRestarts alp-screen.service
+  journalctl -b -o short-monotonic --no-pager | grep -iE 'tty1|seat0|vhangup|session c[0-9]+ ' | tail -n 20
+} 2>&1 | sed 's/^/SCR2 BACK-DIAG /' >/dev/console
 # 5. Ctrl+Alt+F2 typed by the host on the screen: the maintenance login on
 # tty2 (ADR 0047); then Ctrl+Alt+F1 back to the same screen process.
 vt() { cat /sys/class/tty/tty0/active; }

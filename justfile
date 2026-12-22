@@ -174,10 +174,17 @@ test-vm-installed-c:
     tests/vm/t-inst-06.sh {{image}}
 
 # The first setup's second copy (owner 0.2.93): T-SCREEN-04, a two-disk
-# mirror kept on the stick, encrypted and not, each restarted (four boots), on
-# a runner of its own (installed-c is near the hour).
+# mirror kept on the stick, on two runners of their own (installed-c is near
+# the hour). installed-d: the encrypted half (A, A2, A3, C: restarted, a
+# planned restart that opens the archive by itself (ADR 0053), Start over
+# that erases; four boots).
 test-vm-installed-d:
-    tests/vm/t-screen-04.sh {{image}}
+    tests/vm/t-screen-04.sh {{image}} enc
+
+# installed-e: T-SCREEN-04's unencrypted half (B, B2, D: restarted, Start
+# over that keeps the archive; three boots).
+test-vm-installed-e:
+    tests/vm/t-screen-04.sh {{image}} plain
 
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.
