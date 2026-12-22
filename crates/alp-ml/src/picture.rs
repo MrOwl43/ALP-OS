@@ -8,7 +8,7 @@
 //! and plain bilinear shrinking from there to 224 would skip most pixels,
 //! so the picture is first shrunk by averaging whole blocks to between one
 //! and two times the target, then resized bilinearly. VERIFY the result
-//! against the reference processor (Gary's test, step 3); small
+//! against the reference processor (the test task, step 3); small
 //! differences are expected and matter little for search.
 
 use alp_faces::image::resize;

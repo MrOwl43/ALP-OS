@@ -33,7 +33,7 @@ IOWeight=idle
 # 6) takes roughly 1 GB with both sides loaded, the medium one (7 to 10)
 # roughly 2 GB. These limits fit the medium one, which alp-ml only picks
 # with 7.5 GB or more (ADR 0056 memory floor). VERIFY both figures on a box
-# (Gary's test, step 5).
+# (the test task, step 5).
 MemoryHigh=2500M
 MemoryMax=3G
 TasksMax=32

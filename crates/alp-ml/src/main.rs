@@ -15,7 +15,7 @@
 //! `--memory-bytes`) cannot hold it (ADR 0056). Without `--rating`, the
 //! small model is used.
 //! `tokens`, `embed-text` and `embed-image` are for checking the models
-//! against the reference (Gary's test task).
+//! against the reference (the test task).
 
 use alp_ml::models::{self, Spec};
 use alp_ml::protocol::Engine;
