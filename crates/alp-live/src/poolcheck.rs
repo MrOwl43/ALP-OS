@@ -103,7 +103,7 @@ impl Notes {
 
 /// Processor time in ticks and network bytes since the start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Load {
+pub(crate) struct Load {
     programs: u64,
     all: u64,
     net: u64,
@@ -111,7 +111,7 @@ struct Load {
 
 impl Load {
     /// From `/proc/stat` and `/proc/net/dev`.
-    fn read(stat: &str, net: &str) -> Option<Self> {
+    pub(crate) fn read(stat: &str, net: &str) -> Option<Self> {
         let cpu: Vec<u64> = stat
             .lines()
             .find_map(|l| l.strip_prefix("cpu "))?
@@ -144,7 +144,7 @@ impl Load {
 
     /// Did programs or people keep the computer busy since `before`?
     /// Counters that went back (a network card unplugged) count as quiet.
-    fn busy_since(&self, before: &Self, secs: u64) -> bool {
+    pub(crate) fn busy_since(&self, before: &Self, secs: u64) -> bool {
         let all = self.all.saturating_sub(before.all).max(1);
         let programs = self.programs.saturating_sub(before.programs);
         programs * 100 / all >= CPU_BUSY
@@ -204,7 +204,7 @@ fn copy_place(from: &Path, to: &Path) {
     }
 }
 
-fn systemctl(args: &[&str]) -> bool {
+pub(crate) fn systemctl(args: &[&str]) -> bool {
     Command::new("systemctl")
         .args(args)
         .status()
@@ -223,6 +223,13 @@ pub fn tick(working: bool, every_days: u32) {
     if !crate::archive::is_open() || pool::is_degraded() {
         return;
     }
+    // While files are copied to or from a second disk (ADR 0058) the check
+    // waits. A copy that missed something is checked at once.
+    let recheck = match &rec.adding {
+        Some(a) if a.step == pool::AddStep::Check => true,
+        Some(_) => return,
+        None => false,
+    };
     let here = btrfs_note(&rec.fs_uuid);
     let mut guard = watch();
     let w = guard.get_or_insert_with(|| Watch {
@@ -260,7 +267,7 @@ pub fn tick(working: bool, every_days: u32) {
         status,
         open: w.notes.open,
         last: w.notes.last,
-        missed: missed > w.notes.missed,
+        missed: recheck || missed > w.notes.missed,
         now: events::now(),
         every_days,
         idle: w.idle >= IDLE_LOOKS && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
@@ -302,7 +309,9 @@ pub fn tick(working: bool, every_days: u32) {
             w.notes.lost = status.lost;
             w.notes.missed = missed;
             w.percent = None;
-            keep(&w.notes);
+            if keep(&w.notes) && recheck {
+                crate::diskadd::checked();
+            }
             let _ = fs::remove_file(PLACE);
             eprintln!(
                 "alpd: damage check: finished, {} repaired, {} without a good copy",
@@ -357,6 +366,16 @@ pub fn stop() {
     {
         copy_place(&btrfs_note(&rec.fs_uuid), Path::new(PLACE));
     }
+}
+
+/// Forget a check that is half done: files were written since then that it
+/// would not read again (a copy to a second disk that missed something).
+pub(crate) fn start_over() {
+    if let Some(w) = watch().as_mut() {
+        w.notes.open = false;
+        keep(&w.notes);
+    }
+    let _ = fs::remove_file(PLACE);
 }
 
 /// For the state: `null` without a pool. Never a file name.
