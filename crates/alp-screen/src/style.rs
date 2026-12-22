@@ -303,6 +303,11 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .glass.edge-network { border-color: #33d1c9; }
 .glass.edge-warn { border-color: #f5c211; }
 /* "System information": small capitals over a thin line */
+/* What runs now, under Home (ADR 0061): a low tile */
+.glass.work-panel { padding: 8px 8px 8px 16px; }
+.glass.work-panel .caption { font-size: 10.5pt; }
+.alp .work-panel button.work-btn { min-height: 28px; padding: 0 12px; color: @a_txt; }
+.alp .work-panel levelbar block.filled { background-color: #3584e4; }
 .sect { font-size: 9.6pt; letter-spacing: 1px; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
 /* A small coloured label at the end of a row (About: Not encrypted) and on a tile */
 label.pill-chip, .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 9.8pt; font-weight: 600;

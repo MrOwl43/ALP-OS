@@ -2516,6 +2516,8 @@ impl Live {
                 immich_restore::backup_tick();
             }
         });
+        let me = Arc::clone(self);
+        work_list::watch(move || index::is_open() && lock(&me.immich).state["state"] == "ready");
         // People in photos: the timer follows the person's switch and the
         // photo service (ADR 0052); never started otherwise.
         if self.require_index {
@@ -3570,6 +3572,13 @@ impl Live {
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
         v["export"] = if open { export::json() } else { Value::Null };
+        // What runs in the background (ADR 0061): nothing of it is told to
+        // a locked screen.
+        v["work"] = if open {
+            self.work_json(&v["immich"])
+        } else {
+            Value::Null
+        };
         v
     }
 
@@ -4348,6 +4357,7 @@ impl Live {
         } else {
             None
         };
+        work_list::photos(fam.as_ref().map(|f| f.photos));
         let devices: Vec<Value> = fam.as_ref().map_or(vec![], |f| {
             f.devices
                 .iter()
@@ -9420,6 +9430,35 @@ mod tests {
     }
 
     #[test]
+    fn the_running_work_is_listed_for_a_signed_in_screen_only() {
+        let l = live("work");
+        let mut j = Job::start("disk.format", "erasing", "Erasing FAMILY DISK…", Some(30));
+        *lock(&l.archive_job) = Some(j.clone());
+        let line = |v: &Value| {
+            v["work"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["kind"] == "prepare_disk")
+                .cloned()
+        };
+        let v = l.state(true);
+        let w = line(&v).unwrap();
+        assert_eq!(
+            (&w["state"], &w["percent"]),
+            (&json!("running"), &json!(30))
+        );
+        // The job's own answer is as before; its words are not in the list.
+        assert_eq!(v["archive"]["job"]["message"], "Erasing FAMILY DISK…");
+        assert!(!v["work"].to_string().contains("FAMILY"));
+        j.state = "done";
+        *lock(&l.archive_job) = Some(j);
+        assert_eq!(line(&l.state(true)).unwrap()["state"], "done");
+        // Locked: not even that something runs.
+        assert_eq!(l.state(false).get("work"), Some(&Value::Null));
+    }
+
+    #[test]
     fn disk_check_runs_as_a_job_and_is_logged() {
         let l = Arc::new(Live {
             check: |id, _, say| {
@@ -10399,6 +10438,9 @@ mod live_api_random_hex_tests;
 
 #[path = "live_api_network.rs"]
 mod network;
+
+#[path = "live_api_work.rs"]
+mod work_list;
 
 #[cfg(test)]
 #[path = "live_api_status_table.rs"]
