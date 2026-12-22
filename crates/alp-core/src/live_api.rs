@@ -487,6 +487,8 @@ pub struct Live {
     panel: screen::Panel,
     /// Keyboard layouts and a change being tried (ADR 0059).
     keyboard: keyboard::Keyboard,
+    /// The volume and where the sound plays (ADR 0059).
+    speakers: speakers::Speakers,
 }
 
 /// A screen mode change waiting for `display/mode/keep`.
@@ -1071,6 +1073,7 @@ impl Live {
             net: network::Net::new(),
             panel: screen::Panel::new(),
             keyboard: keyboard::Keyboard::new(),
+            speakers: speakers::Speakers::new(),
         })
     }
 
@@ -3171,6 +3174,8 @@ impl Live {
             "keyboard/keep" if post => self.keyboard_keep(req),
             "keyboard/revert" if post => self.keyboard_revert(req),
             "keyboard/next" if post => self.keyboard_next(req),
+            "sound" if post => self.sound_set(req),
+            "sound/test" if post => self.sound_test(req),
             "disks/check" if post => self.disks_check(req),
             "disks/prepare" if post => self.need_open().and_then(|()| self.disks_prepare(req)),
             "disks/format/estimate" if post => {
@@ -3411,6 +3416,8 @@ impl Live {
             | "keyboard/keep"
             | "keyboard/revert"
             | "keyboard/next"
+            | "sound"
+            | "sound/test"
             | "disks/check"
             | "disks/prepare"
             | "disks/format/estimate"
@@ -3504,6 +3511,10 @@ impl Live {
         }
         // External disks for Files (stage F): only for a signed-in console.
         v["media"] = if open { live_media::state() } else { json!([]) };
+        if !open {
+            // It names the monitor.
+            v["sound"] = Value::Null;
+        }
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
         v["export"] = if open { export::json() } else { Value::Null };
@@ -3872,6 +3883,7 @@ impl Live {
     pub fn watch_display(self: &Arc<Self>) {
         self.restore_brightness();
         self.restore_keyboard();
+        self.watch_sound();
         if !display::modes_supported() {
             return;
         }
@@ -4015,6 +4027,7 @@ impl Live {
             "install": live_install::state_json(),
             "display": display::state_json(),
             "keyboard": self.keyboard_state(),
+            "sound": self.sound_state(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
@@ -6562,6 +6575,9 @@ fn features() -> Vec<&'static str> {
     if std::path::Path::new("/usr/share/X11/xkb/rules/alp").exists() {
         f.push("keyboard_layouts");
     }
+    if alp_live::sound::supported() {
+        f.push("sound");
+    }
     if display::off_supported() {
         f.push("screen_off");
     }
@@ -7422,6 +7438,7 @@ mod tests {
             revert_after: Duration::from_millis(300),
             net: network::Net::for_test(name, network::test_ports),
             keyboard: keyboard::Keyboard::for_test(name),
+            speakers: speakers::Speakers::new(),
             ..Arc::try_unwrap(l).ok().unwrap()
         })
     }
@@ -10334,6 +10351,8 @@ mod network;
 
 #[path = "live_api_keyboard.rs"]
 mod keyboard;
+#[path = "live_api_sound.rs"]
+mod speakers;
 
 #[path = "live_api_screen.rs"]
 mod screen;

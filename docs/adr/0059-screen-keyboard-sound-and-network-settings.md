@@ -67,3 +67,36 @@ In the same virtual machine, with the real alp-screen (GTK 4.22) and the xkb fil
 and Russian were set without a restart of the screen, a password-like text typed right in each, and the top bar's name
 followed both Alt + Shift and the button. The rest of the API ran only in unit tests and against a stand-in for alpd.
 Not checked: Debian's cage and GTK 4.18, a real keyboard, a Bluetooth keyboard.
+
+## 4. Sound
+
+- Settings > Sound, as in the demo: the volume (60 percent at first) and where the sound plays. Below them a button that
+  plays two short tones, because a volume that cannot be heard cannot be judged. The keyboard's volume keys work on every
+  page.
+- The list shows only what is connected now: an empty headphone socket and an HDMI port without a monitor are not in it.
+  With nothing at all, the page says "No speakers found" and what to connect.
+- **PipeWire** for the whole computer, not per user: one screen, one person, and the sound must also work for the
+  gallery's web process. Plain ALSA was smaller but has no headphone detection for newer laptops and one program at a time
+  on some cards.
+- Three services as the user `alp-sound` (only group: audio): `alp-sound` (PipeWire), `alp-sound-policy` (WirePlumber,
+  profile `alp`) and `alp-sound-pulse`. `sound.target` starts them, so a computer without a sound card runs none. About
+  16 MB of memory together.
+- **No recording.** The profile has no Bluetooth and no cameras, and microphones are not even opened.
+- The screen's user reaches one socket, `/run/alp-sound/native`, and may only play: loading modules (which could open
+  network ports or write files) is off. PipeWire's own sockets are readable by `alp-sound` alone. The services have no
+  network and do not see the archive's folders.
+- alpd keeps the volume and the output in `prefs.json`, follows PipeWire (`pw-dump --monitor`) and sets them again at the
+  start, on another output and when the kept output is back. What is plugged in new plays at once.
+- alpd's tools run as `alp-sound`, never as root. A request names an output by the id alpd listed a moment ago; the tools
+  get only the numbers from that list.
+- The packages of the user-level PipeWire bring units that would start a second one in the screen's session: masked in
+  `/etc/systemd/user/`.
+
+### Checked
+
+In the same virtual machine (PipeWire 1.6.2, WirePlumber 0.5.13), with these units and settings files and alpd's own
+code for the sound system (not alpd itself): the services started by `sound.target`; a USB speaker plugged in while it
+ran was found and played; the choice between two outputs and the volume took effect; a 440 Hz tone from a page inside
+WebKitGTK's sandbox arrived at the virtual speaker at the volume set. A program of the screen's user was refused a
+module; another user was refused the socket; no microphone was listed. Not checked: Debian's PipeWire 1.4 and
+WirePlumber 0.5.8, a real sound card, HDMI sound, headphone detection, laptops that need the SOF firmware.

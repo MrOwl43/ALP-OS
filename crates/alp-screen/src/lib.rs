@@ -45,6 +45,7 @@ pub mod settings_privacy;
 pub mod settings_tabs;
 pub mod setupflow;
 pub mod slide_alt;
+pub mod sound;
 pub mod start;
 pub mod termwindow;
 pub mod topbar_layout;

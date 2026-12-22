@@ -98,6 +98,10 @@ pub struct Prefs {
     /// The keyboard layouts and the keys that switch them. Set only through
     /// `POST keyboard`, which asks before a layout goes.
     pub keyboard: crate::keyboard::Settings,
+    /// The volume in percent and the output the person chose (its id; None:
+    /// the system picks). Set only through `POST sound`.
+    pub volume: u8,
+    pub sound_output: Option<String>,
 }
 
 impl Default for Prefs {
@@ -119,6 +123,8 @@ impl Default for Prefs {
             screen_off_seconds: SCREEN_OFF_DEFAULT,
             brightness: None,
             keyboard: crate::keyboard::Settings::default(),
+            volume: crate::sound::VOLUME,
+            sound_output: None,
         }
     }
 }
@@ -295,6 +301,16 @@ impl Prefs {
                 .get("keyboard")
                 .and_then(|k| crate::keyboard::Settings::from_json(k).ok())
                 .unwrap_or(d.keyboard),
+            volume: v
+                .get("volume")
+                .and_then(Value::as_u64)
+                .and_then(crate::sound::volume_ok)
+                .unwrap_or(d.volume),
+            sound_output: v
+                .get("sound_output")
+                .and_then(Value::as_str)
+                .filter(|s| s.len() <= 500)
+                .map(str::to_string),
         }
     }
 
@@ -326,6 +342,8 @@ impl Prefs {
         v["remote_access"] = self.remote_access.into();
         v["brightness"] = self.brightness.into();
         v["keyboard"] = self.keyboard.json();
+        v["volume"] = self.volume.into();
+        v["sound_output"] = self.sound_output.clone().into();
         v["remote_relay"] = self.remote_relay.clone().into();
         v
     }
@@ -501,6 +519,20 @@ mod tests {
             let q = Prefs::parse(&format!(r#"{{"brightness": {bad}}}"#));
             assert_eq!(q.brightness, None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_sound_is_kept_and_a_damaged_one_is_the_first_setting() {
+        let mut p = Prefs::default();
+        assert_eq!((p.volume, &p.sound_output), (60, &None));
+        p.volume = 0;
+        p.sound_output = Some("card|speaker".into());
+        let q = Prefs::parse(&p.file_json().to_string());
+        assert_eq!((q.volume, q.sound_output), (0, p.sound_output.clone()));
+        // The sound has its own route: it moves the speakers.
+        assert!(p.apply(&json!({"volume": 50})).is_err());
+        let q = Prefs::parse(r#"{"volume": 300, "sound_output": 7}"#);
+        assert_eq!((q.volume, q.sound_output), (60, None));
     }
 
     #[test]

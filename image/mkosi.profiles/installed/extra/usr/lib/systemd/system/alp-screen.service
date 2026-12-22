@@ -37,6 +37,9 @@ Environment=HOME=/run/alp-kiosk XDG_SESSION_TYPE=wayland WLR_RENDERER_ALLOW_SOFT
 # from the xkb rules file "alp", which alpd writes to /run/alp/xkb/rules/;
 # without it, the image's own (/usr/share/X11/xkb/rules/alp, English).
 Environment=XKB_CONFIG_EXTRA_PATH=/run/alp/xkb XKB_DEFAULT_RULES=alp
+# Sound (ADR 0059): alp-sound-pulse.service's socket. WebKit's sandbox lets
+# its web process reach the socket named here.
+Environment=PULSE_SERVER=unix:/run/alp-sound/native
 # Only ExecStartPre= and ExecStart= may be commands of this unit before it
 # stops (and ExecStopPost=, after cage is gone): systemd resets the TTY
 # above for every command it runs (exec-invoke.c v257,
