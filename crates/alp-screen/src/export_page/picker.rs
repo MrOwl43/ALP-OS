@@ -104,6 +104,8 @@ pub struct Picker {
     looks: gtk4::Stack,
     deep: gtk4::Label,
     selected: gtk4::Label,
+    all_button: gtk4::Button,
+    aside: gtk4::Box,
     side_looks: gtk4::Stack,
     side_list: gtk4::ListView,
     note: style::Note,
@@ -516,6 +518,8 @@ impl Picker {
                 looks,
                 deep,
                 selected,
+                all_button: all,
+                aside,
                 side_looks,
                 side_list,
                 note,
@@ -530,16 +534,29 @@ impl Picker {
     /// Opens the page with nothing chosen.
     pub fn open(self: &Rc<Self>, s: Start) {
         let t = &self.ctx;
-        self.title.set_label(&t.t(if s.mode == Mode::Gallery {
-            "picker.gallery"
-        } else {
-            "picker.finder"
+        self.title.set_label(&t.t(match s.mode {
+            Mode::Gallery => "picker.gallery",
+            Mode::Photo => "picker.photo",
+            Mode::Finder | Mode::Import => "picker.finder",
         }));
+        style::name(
+            &self.grid,
+            &t.t(if s.mode == Mode::Photo {
+                "picker.photo"
+            } else {
+                "picker.hint"
+            }),
+        );
+        // One photo needs no list of what is chosen.
+        self.aside.set_visible(s.mode != Mode::Photo);
+        self.all_button.set_visible(s.mode != Mode::Photo);
         let name = s.source.clone();
         self.source
             .set_label(&name.unwrap_or_else(|| t.t("picker.archive")));
-        self.to_box.set_visible(s.mode != Mode::Import);
-        self.device.set_visible(s.mode == Mode::Gallery);
+        self.to_box
+            .set_visible(matches!(s.mode, Mode::Finder | Mode::Gallery));
+        self.device
+            .set_visible(matches!(s.mode, Mode::Gallery | Mode::Photo));
         self.filling.set(true);
         self.search.set_text("");
         *self.folders.borrow_mut() = s.folders.clone();
@@ -767,7 +784,7 @@ impl Picker {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(5))
             .css_classes(["pick-cell"])
-            .width_request(style::px(138))
+            .width_request(style::px(152))
             .build();
         let over = gtk4::Overlay::builder()
             .css_classes(["pick-picture"])
@@ -911,8 +928,12 @@ impl Picker {
         let Some(x) = boxed::<Item>(self.rows.item(n)) else {
             return;
         };
-        let r = self.chosen.borrow_mut().toggle(&x);
-        self.told(r);
+        if self.mode() == Mode::Photo {
+            self.chosen.borrow_mut().only(&x);
+        } else {
+            let r = self.chosen.borrow_mut().toggle(&x);
+            self.told(r);
+        }
         self.changed();
     }
 
@@ -1053,7 +1074,7 @@ impl Picker {
             Some(n) => go_words(t, mode, n),
             None => t.t("export3.finding"),
         });
-        let to = mode == Mode::Import || self.disk().is_some();
+        let to = matches!(mode, Mode::Import | Mode::Photo) || self.disk().is_some();
         self.go
             .set_sensitive(to && !self.going.get() && n.is_some_and(|n| n > 0));
     }
@@ -1066,6 +1087,10 @@ impl Picker {
         let picked = self.chosen.borrow().picked();
         let (path, ask) = match self.mode() {
             Mode::Import => ("live/media/import/start", json!({"picked": picked})),
+            Mode::Photo => {
+                let key = self.chosen.borrow().files.first().map(|x| x.key.clone());
+                ("live/home/background", json!({ "photo": key }))
+            }
             _ => (
                 "live/files/export/start",
                 json!({"picked": picked, "media": self.disk()}),
@@ -1155,7 +1180,7 @@ fn drag(me: &std::rc::Weak<Picker>, over: &gtk4::Overlay) {
             let finger = g
                 .current_event_device()
                 .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen);
-            if finger || x >= f64::from(me.grid.width()) {
+            if finger || me.mode() == Mode::Photo || x >= f64::from(me.grid.width()) {
                 return;
             }
             let up = me.scroll.vadjustment().value();

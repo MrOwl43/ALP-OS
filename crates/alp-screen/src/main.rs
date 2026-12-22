@@ -558,7 +558,9 @@ fn build(app: &adw::Application) {
     let home_scroll = style::scroll(&home_page);
     home_scroll.add_css_class("home-scroll");
     // The panel of running work stands under it (ADR 0061).
-    stack.add_named(&work_panel::under(&home_scroll, &texts), Some("home"));
+    // The person's own photo goes behind both.
+    let home_all = work_panel::under(&home_scroll, &texts);
+    stack.add_named(&display::wallpaper::behind(&ctx, &home_all), Some("home"));
     stack.add_named(&settings_page, Some("settings"));
     let gallery = photos::PhotosUi::new(&texts);
     stack.add_named(&gallery.page, Some("gallery"));
@@ -733,7 +735,7 @@ fn build(app: &adw::Application) {
                 i.reopen_picked(&c.disk.disk, c.encrypted)
             }
             Some(where_page::Pick::Card(c)) => {
-                i.erase_card(std::slice::from_ref(&c.disk), c.delete_os, Some(c.internal))
+                i.erase_card(&c.disks(), c.delete_os, Some(c.internal), c.all_space)
             }
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.
