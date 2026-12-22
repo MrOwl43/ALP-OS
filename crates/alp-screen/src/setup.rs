@@ -490,7 +490,10 @@ pub(crate) fn page_at(
         .build();
     // No icon (page one, which must fit 1366 x 768): no hero tile.
     if !icon.is_empty() {
-        head.append(&style::hero(icon, tone));
+        head.append(&match icon {
+            "alp:lockO" | "alp:lockC" => style::hero_large(icon, tone),
+            _ => style::hero(icon, tone),
+        });
     }
     head.append(&style::text(title, &["title-1"], true));
     if !lead.is_empty() {
@@ -1550,14 +1553,17 @@ impl SetupUi {
         );
         // A round picture on the pages that say something is done, and the
         // large words of the last two.
-        for (name, large) in [(PAGES[4], true), (PAGES[12], true), (PAGES[9], false)] {
+        for (name, whole) in [(PAGES[4], 110), (PAGES[12], 120), (PAGES[9], 100)] {
             let Some(p) = stack.child_by_name(name) else {
                 continue;
             };
-            if let Some(i) = style::find_class(&p, "hero-badge") {
+            if let Some(i) = style::find_class(&p, "hero-badge").and_downcast::<gtk4::Image>() {
                 i.add_css_class("round");
+                style::hero_resize(&i, whole * 3 / 5, whole);
             }
-            if large && let Some(l) = style::find_class(&p, "title-1") {
+            if whole > 100
+                && let Some(l) = style::find_class(&p, "title-1")
+            {
                 l.add_css_class("welcome-big");
             }
         }

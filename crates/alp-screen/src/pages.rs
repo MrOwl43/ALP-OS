@@ -3,6 +3,8 @@
 //! updates, the computer's parts, credits). Every row says what it does in
 //! words from the texts file, and every button shows its result.
 
+pub mod shell;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;

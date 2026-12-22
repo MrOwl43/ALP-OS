@@ -43,6 +43,31 @@ pub fn checks(w: &Value) -> (Vec<Check>, bool) {
     (list, hw["pending"].as_bool().unwrap_or(false))
 }
 
+/// The line under "Computer" on Welcome (demo 0.28): its model, memory and
+/// rating, as far as they are known; "Details" before that.
+pub fn computer_line(w: &Value, t: &crate::i18n::Texts) -> String {
+    let hw = &w["hardware"];
+    let mut parts = Vec::new();
+    if let Some(m) = hw["machine"].as_str().map(str::trim)
+        && !m.is_empty()
+    {
+        parts.push(m.to_string());
+    }
+    if let Some(b) = hw["specs"]["memory_bytes"].as_u64().filter(|b| *b > 0) {
+        // What was sold as 16 GB reports a little less.
+        let gb = (b as f64 / 1_073_741_824.0).ceil() as u64;
+        parts.push(t.fill("welcome.memory", &[("n", &gb.to_string())]));
+    }
+    if let Some(r) = rating(w) {
+        parts.push(t.fill("welcome.rating", &[("n", &r.score.to_string())]));
+    }
+    if parts.is_empty() {
+        t.t("welcome.details")
+    } else {
+        parts.join(" · ")
+    }
+}
+
 /// A check that gets a row of its own on Welcome (UX review 0.2.86, P1
 /// setup 4): a failure, or a warning a person can act on. No security
 /// chip or Secure Boot off is normal for many home computers: it stays in
@@ -524,6 +549,23 @@ mod tests {
 mod rating_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_computer_line_says_what_is_known() {
+        let t = crate::i18n::Texts::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/live/i18n"),
+            "en",
+        );
+        let w = json!({"hardware": {"machine": "Lenovo ThinkPad",
+            "specs": {"memory_bytes": 16_500_000_000_u64},
+            "rating": {"score": 7, "label": "rating.excellent",
+                "search": "rating.search.medium", "not_recommended": false}}});
+        assert_eq!(
+            computer_line(&w, &t),
+            "Lenovo ThinkPad · 16 GB memory · rating 7 / 10"
+        );
+        assert_eq!(computer_line(&json!({}), &t), "Details");
+    }
 
     #[test]
     fn the_rating_is_read_and_checked() {

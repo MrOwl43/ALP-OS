@@ -23,20 +23,31 @@ struct Glyph {
     img: gtk4::Image,
     id: Cell<&'static str>,
     size: i32,
+    /// Its colour, when it is not the bar's text colour (Power).
+    own: Option<fn() -> &'static str>,
 }
 
 impl Glyph {
     fn new(id: &'static str, size: i32) -> Self {
-        let img = style::demo_icon(id, size, ink());
+        Self::coloured(id, size, None)
+    }
+
+    fn coloured(id: &'static str, size: i32, own: Option<fn() -> &'static str>) -> Self {
+        let img = style::demo_icon(id, size, own.map_or_else(ink, |f| f()));
+        // Its own size, not the button's height.
+        img.set_halign(gtk4::Align::Center);
+        img.set_valign(gtk4::Align::Center);
         Glyph {
             img,
             id: Cell::new(id),
             size,
+            own,
         }
     }
 
     fn paint(&self) {
-        style::paint_demo_icon(&self.img, self.id.get(), self.size, ink());
+        let ink = self.own.map_or_else(ink, |f| f());
+        style::paint_demo_icon(&self.img, self.id.get(), self.size, ink);
     }
 
     fn set(&self, id: &'static str) {
@@ -47,9 +58,17 @@ impl Glyph {
     }
 }
 
+/// The mark of a battery that charges.
+const BOLT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>"##;
+
 /// The bar's text colour (`.topbar` in style.rs).
 fn ink() -> &'static str {
     if style::dark() { "#ffffff" } else { "#1d1d1f" }
+}
+
+/// Power stands out from the other buttons (demo: `.pwr`).
+fn coral() -> &'static str {
+    if style::dark() { "#ff7b63" } else { "#c4351c" }
 }
 
 pub struct TopBar {
@@ -79,6 +98,7 @@ pub struct TopBar {
     ip: gtk4::Label,
     battery_text: gtk4::Label,
     bolt: gtk4::Image,
+    right: gtk4::Box,
     dot: gtk4::Box,
     power_g: Glyph,
     logo_g: Glyph,
@@ -100,14 +120,14 @@ fn flat(child: &impl IsA<gtk4::Widget>) -> gtk4::Button {
 
 impl TopBar {
     pub fn new(texts: &Texts) -> Self {
-        let power_g = Glyph::new("power", 22);
+        let power_g = Glyph::coloured("power", 22, Some(coral));
         let power = flat(&power_g.img);
         style::name(&power, &texts.t("tray.power"));
         power.set_visible(false);
 
         let logo_g = Glyph::new("alp", 30);
         let title = gtk4::Label::builder()
-            .label(texts.t("app.name"))
+            .label(texts.t("bar.name"))
             .css_classes(["brand"])
             .build();
         let tag = gtk4::Label::builder()
@@ -184,7 +204,8 @@ impl TopBar {
         let net_btn = flat(&net);
         let bat_g = Glyph::new("bat", 22);
         let battery_text = gtk4::Label::builder().css_classes(["bat-text"]).build();
-        let bolt = style::icon("battery-level-100-charged-symbolic", 14);
+        let bolt = gtk4::Image::new();
+        style::paint_drawing(&bolt, BOLT, 14, ink());
         bolt.set_visible(false);
         let bat = gtk4::Box::builder().spacing(style::px(4)).build();
         bat.append(&bat_g.img);
@@ -206,6 +227,7 @@ impl TopBar {
         ] {
             end.append(w);
         }
+        let right = end.clone();
         let root = gtk4::CenterBox::builder()
             .css_classes(["topbar"])
             .start_widget(&start)
@@ -232,6 +254,7 @@ impl TopBar {
             ip,
             battery_text,
             bolt,
+            right,
             dot,
             power_g,
             logo_g,
@@ -274,6 +297,7 @@ impl TopBar {
             }),
         );
         if self.painted_dark.replace(dark) != dark {
+            style::paint_drawing(&self.bolt, BOLT, 14, ink());
             for g in [
                 &self.power_g,
                 &self.logo_g,
@@ -300,11 +324,13 @@ impl TopBar {
         // that have no Back of their own.
         self.logo.set_visible(l.logo);
         let everyday = signed_in && matches!(page, "settings" | "gallery");
-        self.home.set_visible(everyday);
+        // Settings leads home with its own Done.
+        self.home
+            .set_visible(everyday && !(page == "settings" && crate::pages::shell::has_done()));
         let name = match page {
-            "settings" => t.t("bar.settings"),
+            "settings" if !crate::pages::shell::has_done() => t.t("bar.settings"),
             "gallery" => t.t("bar.gallery"),
-            _ => t.t("app.name"),
+            _ => t.t("bar.name"),
         };
         self.title.set_label(&name);
         self.tag.set_label(b.version.as_deref().unwrap_or_default());
@@ -367,16 +393,15 @@ impl TopBar {
         let online = !matches!(b.net, Net::Off | Net::Waiting);
         (if online { Tone::Ok } else { Tone::Warn }).apply(&self.net_btn);
         let spoken = match &b.ip {
+            // The address itself is on Home and in Settings (demo: the bar
+            // shows the icon only); here it is spoken and in the tip.
             Some(ip) if online => {
-                self.ip.set_label(ip);
+                self.ip.set_visible(false);
                 format!("{label} · {}", t.fill("tray.ip", &[("ip", ip)]))
             }
             _ => {
-                self.ip.set_label(&if online {
-                    String::new()
-                } else {
-                    t.t("tray.net.none")
-                });
+                self.ip.set_label(&t.t("tray.net.none"));
+                self.ip.set_visible(!online);
                 label
             }
         };
@@ -405,6 +430,11 @@ impl TopBar {
             }
             _ => self.battery_btn.set_visible(false),
         }
+
+        // The setup shows the battery before the light/dark switch, the app
+        // pages after it (demo).
+        let after = setup.then(|| self.battery_btn.upcast_ref::<gtk4::Widget>());
+        self.right.reorder_child_after(&self.theme, after);
 
         // Notifications: only on app pages; they lead into Settings, so
         // only when signed in.

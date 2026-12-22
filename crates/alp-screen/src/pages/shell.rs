@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The frame of Settings as in demo 0.28 (`.set`): the list of tabs, 240
+//! wide, the open page, 700 wide, and the bottom bar with Done. The pages
+//! themselves come from their own files; `main.rs` fills the list.
+
+use std::cell::Cell;
+
+use alp_screen::i18n::Texts;
+use gtk4::prelude::*;
+use libadwaita as adw;
+
+use crate::style::{self, Tone};
+
+const SIDE: i32 = 240;
+const PANE: i32 = 700;
+const GAP: i32 = 16;
+
+thread_local! {
+    /// Set once the frame with Done stands: the top bar then needs no way
+    /// home of its own on Settings.
+    static HAS_DONE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether Settings has its Done button.
+pub fn has_done() -> bool {
+    HAS_DONE.get()
+}
+
+/// The icon of a tab and its colour (demo: `SETTABS` and `COL`).
+pub fn tab_icon(id: &str) -> gtk4::Image {
+    let (icon, tone) = match id {
+        "display" => ("alp:sun", Tone::Blue),
+        "time" => ("alp:globe", Tone::Blue),
+        "network" => ("alp:wifi", Tone::Ok),
+        "sound" => ("alp:vol", Tone::Teal),
+        "power" => ("alp:power", Tone::Blue),
+        "phones" => ("alp:phone", Tone::Blue),
+        "password" => ("alp:pwd", Tone::Warn),
+        "notes" => ("alp:bell", Tone::Blue),
+        "disk" | "disks" => ("alp:disk", Tone::Blue),
+        "advanced" => ("alp:gear", Tone::Blue),
+        _ => ("alp:info", Tone::Blue),
+    };
+    let i = style::glyph(icon, tone, 20);
+    i.add_css_class("chip");
+    i
+}
+
+/// Puts the frame together. `head` is what stands over every page (its
+/// name, the message line); `done` leads back to Home.
+pub fn frame(
+    texts: &Texts,
+    side: &gtk4::ScrolledWindow,
+    head: &[&gtk4::Widget],
+    pages: &gtk4::Stack,
+    done: impl Fn() + 'static,
+) -> gtk4::Box {
+    side.set_width_request(style::px(SIDE));
+    side.set_margin_start(0);
+    let pane = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(8))
+        .hexpand(true)
+        .css_classes(["settings-pane"])
+        .build();
+    for w in head {
+        w.set_margin_start(0);
+        w.set_margin_end(0);
+        w.set_margin_top(0);
+        w.set_margin_bottom(0);
+        pane.append(*w);
+    }
+    let mut c = pages.first_child();
+    while let Some(w) = c {
+        c = w.next_sibling();
+        if let Some(p) = w.downcast_ref::<adw::PreferencesPage>() {
+            style::widen(p, PANE);
+        }
+    }
+    pane.append(pages);
+    let both = gtk4::Box::builder()
+        .spacing(style::px(GAP))
+        .vexpand(true)
+        .build();
+    both.append(side);
+    both.append(&pane);
+
+    let go = style::button(
+        "go-next-symbolic",
+        &texts.t("common.done"),
+        &["suggested-action", "pill"],
+    );
+    go.connect_clicked(move |_| done());
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    let window = style::window(&both, SIDE + GAP + PANE + 4);
+    window.set_margin_top(style::px(18));
+    window.set_margin_bottom(style::px(12));
+    page.append(&window);
+    page.append(&style::foot_bar(go.upcast_ref()));
+    HAS_DONE.set(true);
+    page
+}

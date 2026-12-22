@@ -126,6 +126,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .alp row:disabled .title, .alp row:disabled .subtitle { color: @a_sub; }
 .alp .title-1 { font-size: 21pt; font-weight: 700; }
 .alp .title-2 { font-size: 17pt; font-weight: 700; }
+.alp .title-set { font-size: 18pt; font-weight: 700; }
 .alp .title-3 { font-size: 14pt; font-weight: 600; }
 /* ALL SET UP, WELCOME HOME! */
 .alp .title-big { font-size: 26.4pt; font-weight: 700; }
@@ -164,11 +165,12 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .topbar .tone-ok { color: @a_txt; }
 .topbar .tone-warn { color: @a_cat; }
 .topbar .tone-bad { color: @a_crt; }
-.topbar .act-name { font-size: 10pt; color: @a_sub; }
-.act-bar { min-width: 34px; min-height: 5px; border-radius: 3px; background-color: @a_line; }
+.topbar .act-name { font-size: 10.5pt; font-weight: 600; color: @a_sub; }
+.topbar .stat { font-size: 12.6pt; font-weight: 600; }
+.act-bar { min-width: 34px; min-height: 5px; border-radius: 3px; background-color: @a_surf2; }
 .act-bar.done { background-color: #3584e4; }
 .act-bar.now { min-width: 44px; background-color: @a_txt; }
-.topbar .bat-text { font-size: 10pt; }
+.topbar .bat-text { font-size: 9.6pt; font-weight: 400; }
 .topbar .kbd-text { font-size: 10pt; font-weight: 700; }
 
 /* Bottom bar (demo 0.28): 76 px, the top bar's colour; Back on the left,
@@ -179,10 +181,12 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .footbar button.suggested-action label { color: @a_acc_fg; }
 .footbar button.destructive-action label { color: #ffffff; }
 .footbar .error { color: @a_crt; }
-.footbar .dim-label { color: @a_txt; font-weight: 600; }
-.alp .footbar button.pill { min-height: 46px; }
-.alp .footbar button.suggested-action { min-width: 166px; }
-.alp .footbar button.back-btn { min-width: 120px; }
+.footbar .dim-label { color: @a_sub; font-size: 11pt; font-weight: normal; }
+.footbar .dim-label.strong { color: @a_txt; font-weight: 600; }
+/* 46 px and 166 px with the padding, as the demo counts them. */
+.alp .footbar button.pill { padding: 5px 24px; min-height: 36px; }
+.alp .footbar button.suggested-action { min-width: 118px; }
+.alp .footbar button.pill:not(.suggested-action):not(.destructive-action) { min-width: 72px; }
 
 /* Settings > Display: the colours to choose from */
 .alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 30px; min-height: 30px; padding: 0; border-radius: 99px;
@@ -201,7 +205,10 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .tone-grey { color: @a_sub; }
 
 /* The icon before a row or a tile's name: the demo's colour on a tint of itself */
-.chip { border-radius: 11px; padding: 9px; }
+.chip { border-radius: 11px; padding: 8px; }
+.pg-welcome .chip { border-radius: 13px; padding: 10px; }
+.pg-welcome .boxed-list > row { min-height: 62px; }
+.alp .pg-welcome .title-1 { font-size: 24pt; }
 .chip.tone-ok { background-color: alpha(#57e389, 0.15); color: @i_ok; }
 .chip.tone-warn { background-color: alpha(#f5c211, 0.15); color: @i_warn; }
 .chip.tone-bad { background-color: alpha(#ff7b63, 0.15); color: @i_bad; }
@@ -213,6 +220,10 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 
 /* The icon at the top of a page: a 92 px tile */
 .hero-badge { border-radius: 24px; padding: 18px; background-color: @a_hero; }
+.hero-badge.small { padding: 24px; }
+.hero-badge.w100 { padding: 20px; }
+.hero-badge.w110 { padding: 22px; }
+.hero-badge.w120 { padding: 24px; }
 .hero-badge.tone-ok { background-color: @h_gr; color: @i_ok; }
 .hero-badge.tone-warn { background-color: @h_or; color: @i_or; }
 .hero-badge.tone-bad { background-color: @a_cr; color: @i_bad; }
@@ -220,13 +231,15 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .hero-badge.tone-violet { background-color: @h_pu; color: @i_vio; }
 .hero-badge.tone-teal { background-color: alpha(#33d1c9, 0.18); color: @i_tea; }
 .hero-badge.tone-lime { background-color: @h_lm; color: @i_lime; }
+.hero-badge.plain { background-color: @a_hero; }
 /* Welcome: the computer itself, without a tile */
 .hero-badge.tone-grey { background: none; padding: 0; color: @i_blue; }
 /* Home and lock screen: the status on a white disc */
-.hero-badge.ring { border-radius: 999px; padding: 6px; background-color: #ffffff; }
+.hero-badge.ring { border-radius: 999px; padding: 11px; background-color: #ffffff; }
 .hero-badge.ring.tone-ok { background-color: #ffffff; color: #1c7c3c; }
 .hero-badge.ring.tone-warn { background-color: #ffffff; color: #b36b00; }
 .hero-badge.ring.tone-bad { background-color: #ffffff; color: #c4000f; }
+.home-state .hero-badge.ring { background: none; }
 
 /* Pages stand on the background itself: no floating window */
 .alp .card, .panel, .window-card { background-color: transparent; color: @a_txt; border: none; box-shadow: none; }
@@ -350,15 +363,20 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .glass.work-panel .caption { font-size: 10.5pt; }
 .alp .work-panel button.work-btn { min-height: 28px; padding: 0 12px; color: @a_txt; }
 .alp .work-panel levelbar block.filled { background-color: #3584e4; }
-.sect { font-size: 9.6pt; letter-spacing: 1px; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
+.sect { font-size: 9.6pt; letter-spacing: 1px; text-transform: uppercase; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
+/* The same line over a group of rows in Settings */
+.settings-pane preferencespage > scrolledwindow > viewport > clamp > box { margin: 0 4px 12px 0; border-spacing: 16px; }
+.settings-pane preferencesgroup > box > box.header { border-top: 1px solid @a_line; padding-top: 10px; margin-bottom: 2px; }
+.settings-pane preferencesgroup > box > box.header .heading { font-size: 9.6pt; font-weight: 400; letter-spacing: 1px; text-transform: uppercase; color: @a_mut; }
 /* A small coloured label at the end of a row (About: Not encrypted) and on a tile */
-label.pill-chip, .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 9.8pt; font-weight: 600;
+label.pill-chip, box.pill-chip, .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 9.8pt; font-weight: 600;
   background-color: @a_surf2; color: @a_sub; }
-label.pill-chip.tone-ok, .glass label.home-chip.tone-ok { background-color: @a_cg; color: @a_cgt; }
-label.pill-chip.tone-blue, .glass label.home-chip.tone-blue { background-color: @a_cb; color: @a_cbt; }
-label.pill-chip.tone-warn, .glass label.home-chip.tone-warn { background-color: @a_ca; color: @a_cat; }
-label.pill-chip.tone-bad, .glass label.home-chip.tone-bad { background-color: @a_cr; color: @a_crt; }
-label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: #bbdb4d; color: #233300; }
+label.pill-chip.tone-ok, box.pill-chip.tone-ok, .glass label.home-chip.tone-ok { background-color: @a_cg; color: @a_cgt; }
+label.pill-chip.tone-blue, box.pill-chip.tone-blue, .glass label.home-chip.tone-blue { background-color: @a_cb; color: @a_cbt; }
+label.pill-chip.tone-warn, box.pill-chip.tone-warn, .glass label.home-chip.tone-warn { background-color: @a_ca; color: @a_cat; }
+label.pill-chip.tone-bad, box.pill-chip.tone-bad, .glass label.home-chip.tone-bad { background-color: @a_cr; color: @a_crt; }
+label.pill-chip.tone-lime, box.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: #bbdb4d; color: #233300; }
+box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 /* Home tiles are buttons (0.2.87): no frame of their own, the tile
    brightens on hover, a ring on keyboard focus */
 .alp button.tile-btn { background: none; border: none; box-shadow: none; padding: 0;
@@ -393,12 +411,13 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 /* A coloured button has white words, on whatever bar, card or page it is. */
 .alp button.suggested-action.suggested-action label, .alp button.suggested-action.suggested-action image { color: @a_acc_fg; }
 .alp button.destructive-action.destructive-action label, .alp button.destructive-action.destructive-action image { color: #ffffff; }
-.alp button.suggested-action.suggested-action:disabled label, .alp button.suggested-action.suggested-action:disabled image { color: alpha(@a_acc_fg, 0.75); }
-.alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.75); }
-.alp button.suggested-action:disabled { background-color: alpha(@a_acc, 0.4); color: alpha(@a_acc_fg, 0.75); opacity: 1; }
+.alp button.suggested-action.suggested-action:disabled label, .alp button.suggested-action.suggested-action:disabled image { color: alpha(@a_acc_fg, 0.6); }
+.alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.6); }
+/* The demo fades the whole button, and only once (libadwaita fades it too). */
+.alp button.suggested-action:disabled { background-color: alpha(@a_acc, 0.42); color: alpha(@a_acc_fg, 0.6); opacity: 1; filter: none; }
 .alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
 .alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
-.alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.4); color: alpha(#ffffff, 0.75); opacity: 1; }
+.alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.42); color: alpha(#ffffff, 0.6); opacity: 1; filter: none; }
 .alp button.flat { color: @a_cbt; }
 .alp .topbar button.flat { color: @a_txt; }
 /* A quiet link ("Set up later", "Later"): plain weight, no frame */
@@ -413,10 +432,15 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .alp button.glass-btn { background-color: @a_surf2; color: @a_txt; border: none; box-shadow: none; }
 .alp button.glass-btn:hover { background-color: @a_hov; }
 
+.alp row button:not(.help-btn):not(.swatch):not(.flat) { min-height: 24px; padding: 5px 12px; font-size: 10.2pt; }
+
 /* Fields */
 .alp entry, .alp passwordentry { min-height: 42px; font-size: 12pt; background-color: @a_inp;
   color: @a_txt; border-radius: 10px; border: 1px solid @a_line; box-shadow: none; }
 .alp dropdown > button, .alp row dropdown > button { background-color: @a_inp; border: 1px solid @a_line; }
+/* A choice at the end of a row: the same box as a field (demo: select) */
+.alp row.combo > box.header > box.suffixes, .select-look { background-color: @a_inp; border: 1px solid @a_line; border-radius: 8px; padding: 5px 10px; min-width: 148px; min-height: 26px; }
+.select-look label { color: @a_txt; }
 .field-label { font-size: 10.5pt; color: @a_sub; }
 /* A row built by hand looks like a libadwaita row */
 .row-title { font-size: 12pt; font-weight: 600; }
@@ -442,17 +466,17 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 /* Settings: the list of pages on the left */
 .cat-side { background: transparent; border: none; }
 .cat-side viewport, .cat-list { background: transparent; }
-.cat-list { padding: 4px 10px 4px 0; }
-.alp .cat-list row { min-height: 38px; border-radius: 10px; padding: 0 10px; margin-bottom: 0; background: none; }
-.cat-list row label { font-size: 11.5pt; }
+.cat-list { padding: 0; }
+.alp .cat-list row { min-height: 34px; border-radius: 10px; padding: 0 10px; margin-bottom: 0; background: none; }
+.cat-list row label { font-size: 11pt; }
 .cat-list row:hover { background-color: @a_surf; }
 .cat-list row:selected { background-color: @a_surf2; }
 .cat-list row:selected label { color: @a_txt; }
-.cat-list .chip { border-radius: 8px; padding: 4px; background: none; }
+.alp .cat-list .chip { border-radius: 0; padding: 0; background: none; }
 /* Group headings in the Settings list (System, ALP-OS, Disks, Advanced) */
 .alp .cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 6px; }
 .cat-list row.cat-head:hover { background: none; }
-.cat-list row.cat-head label { font-size: 8.7pt; font-weight: 700; letter-spacing: 1px; color: @a_mut; }
+.cat-list row.cat-head label { font-size: 8.7pt; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: @a_mut; }
 
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) {
   min-width: 24px; min-height: 24px; padding: 0; border-radius: 99px;
@@ -1171,7 +1195,8 @@ pub fn icon(name: &str, size: i32) -> gtk4::Image {
 /// An icon on a tinted rounded square (tiles, rows): the demo's drawing
 /// where it has one.
 pub fn chip(name: &str, tone: Tone, px: i32) -> gtk4::Image {
-    let i = drawn_or_theme(name, px, tone);
+    // A row's icon is 22 px in a 38 px square (demo: `.row .ico`).
+    let i = drawn_or_theme(name, if px == 20 { 22 } else { px }, tone);
     i.add_css_class("chip");
     i.set_halign(gtk4::Align::Start);
     i.set_valign(gtk4::Align::Center);
@@ -1195,6 +1220,9 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
     // so are the solid tiles of the setup choice.
     let (color, dark) = match tone {
         _ if i.has_css_class("on-colour") => ("#ffffff", true),
+        _ if i.has_css_class("in-words") && LOOK.get() == Look::Dark => ("#ffffff", true),
+        _ if i.has_css_class("in-words") => ("#1d1d1f", false),
+        _ if i.has_css_class("on-lime") => ("#233300", false),
         _ if i.has_css_class("on-yellow") => ("#06201f", false),
         Tone::Warn if i.has_css_class("ring") => ("#b36b00", false),
         Tone::Bad if i.has_css_class("ring") => ("#c4000f", false),
@@ -1259,11 +1287,19 @@ pub fn two_colour_icon(id: &str, size: i32, ink: &str, paper: &str) -> Option<gt
 /// such as after the light/dark switch).
 pub fn paint_demo_icon(i: &gtk4::Image, id: &str, size: i32, color: &str) {
     if let Some(svg) = alp_screen::icons::svg(id, dark()) {
+        paint_drawing(i, svg, size, color);
+    }
+}
+
+/// Draws `svg` into `i` in one colour.
+pub fn paint_drawing(i: &gtk4::Image, svg: &str, size: i32, color: &str) {
+    i.set_pixel_size(px(size));
+    {
         let drawn = alp_screen::icons::tinted(svg, color, (px(size) * 3).max(1) as u32);
         let bytes = glib::Bytes::from_owned(drawn.into_bytes());
         match gtk4::gdk::Texture::from_bytes(&bytes) {
             Ok(t) => i.set_paintable(Some(&t)),
-            Err(e) => eprintln!("alp-screen: icon {id}: {e}"),
+            Err(e) => eprintln!("alp-screen: a drawing: {e}"),
         }
     }
 }
@@ -1323,15 +1359,84 @@ fn drawn_or_theme(name: &str, size: i32, tone: Tone) -> gtk4::Image {
 /// the demo's icons in the tone's colour; a theme icon's name gives the
 /// demo's drawing for it, or the theme icon.
 pub fn hero(name: &str, tone: Tone) -> gtk4::Image {
-    let i = drawn_or_theme(name, if tone == Tone::Grey { 84 } else { 56 }, tone);
+    let i = drawn_or_theme(name, if tone == Tone::Grey { 84 } else { 44 }, tone);
+    i.add_css_class("hero-badge");
+    if tone != Tone::Grey {
+        i.add_css_class("small");
+    }
+    i.set_halign(gtk4::Align::Center);
+    i
+}
+
+/// The same tile with the larger drawing of the two lock pages.
+pub fn hero_large(name: &str, tone: Tone) -> gtk4::Image {
+    let i = drawn_or_theme(name, 56, tone);
     i.add_css_class("hero-badge");
     i.set_halign(gtk4::Align::Center);
     i
 }
 
+/// The status on a disc: Home and the lock screen (52 px).
+pub fn hero_ring(name: &str, tone: Tone) -> gtk4::Image {
+    let i = drawn_or_theme(name, 30, tone);
+    for c in ["hero-badge", "ring"] {
+        i.add_css_class(c);
+    }
+    i.set_halign(gtk4::Align::Center);
+    i.set_valign(gtk4::Align::Center);
+    i
+}
+
+/// Another size for a [`hero`]: the drawing `size` px, the whole tile
+/// `whole` px (100, 110 or 120).
+pub fn hero_resize(i: &gtk4::Image, size: i32, whole: i32) {
+    i.remove_css_class("small");
+    i.add_css_class(&format!("w{whole}"));
+    i.set_pixel_size(px(size));
+    ICONS.with(|v| {
+        for (w, s) in v.borrow_mut().iter_mut() {
+            if w.upgrade().as_ref() == Some(i) {
+                *s = size;
+            }
+        }
+    });
+    let id = DRAWN.with(|v| {
+        let mut v = v.borrow_mut();
+        let d = v
+            .iter_mut()
+            .find(|d| d.image.upgrade().as_ref() == Some(i))?;
+        d.size = size;
+        Some(d.id)
+    });
+    if let Some(id) = id {
+        paint(i, id, size);
+    }
+}
+
 /// A button with an icon before its words; the arrow of a main button
 /// ("Continue") comes after them, as in the demo.
 pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
+    if icon_name.starts_with("alp:") {
+        // One of the demo's drawings before the words, in their colour.
+        let i = drawn_or_theme(icon_name, 16, Tone::Blue);
+        let coloured = classes
+            .iter()
+            .any(|c| matches!(*c, "suggested-action" | "destructive-action"));
+        i.add_css_class(if coloured { "on-colour" } else { "in-words" });
+        i.set_valign(gtk4::Align::Center);
+        let row = gtk4::Box::builder()
+            .spacing(px(7))
+            .halign(gtk4::Align::Center)
+            .build();
+        row.append(&i);
+        row.append(&gtk4::Label::new(Some(text)));
+        let b = gtk4::Button::builder()
+            .child(&row)
+            .css_classes(classes.to_vec())
+            .build();
+        b.update_property(&[gtk4::accessible::Property::Label(text)]);
+        return b;
+    }
     let content = adw::ButtonContent::builder()
         .icon_name(icon_name)
         .label(text)
@@ -1357,6 +1462,47 @@ fn arrow_last(content: &adw::ButtonContent, icon_name: &str) {
     if let Some(b) = content.first_child() {
         b.set_direction(if forward { turned } else { normal });
     }
+}
+
+/// A choice with one answer today, drawn like the demo's select box.
+pub fn select_look(text: &str) -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .css_classes(["select-look"])
+        .valign(gtk4::Align::Center)
+        .build();
+    b.append(
+        &gtk4::Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .hexpand(true)
+            .build(),
+    );
+    b.append(&icon("pan-down-symbolic", 16));
+    b.set_hexpand(false);
+    b
+}
+
+/// A small coloured label with one of the demo's drawings before its words.
+pub struct Pill {
+    pub root: gtk4::Box,
+    pub label: gtk4::Label,
+}
+
+pub fn pill(icon: &str, words: &str, tone: Tone) -> Pill {
+    let root = gtk4::Box::builder()
+        .spacing(px(5))
+        .css_classes(["pill-chip", tone.class()])
+        .valign(gtk4::Align::Center)
+        .halign(gtk4::Align::Center)
+        .build();
+    let i = drawn_or_theme(icon, 14, tone);
+    if tone == Tone::Lime {
+        i.add_css_class("on-lime");
+    }
+    root.append(&i);
+    let label = gtk4::Label::new(Some(words));
+    root.append(&label);
+    Pill { root, label }
 }
 
 /// Changes the words of a [`button`].
@@ -1833,9 +1979,52 @@ pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
         bar.append(&gtk4::Box::builder().hexpand(true).build());
     } else {
         footer.set_hexpand(true);
+        if let Some(row) = footer.downcast_ref::<gtk4::Box>() {
+            why_in_the_middle(row);
+        }
     }
     bar.append(footer);
     bar
+}
+
+/// A row of Back, a "why" line and the main button: the line stands in the
+/// middle of the stretch between them (demo 0.28 `.foot .why`), and the
+/// stretch stays when the line hides.
+fn why_in_the_middle(row: &gtk4::Box) {
+    let mut lines = Vec::new();
+    let mut gap = None;
+    let mut before = None;
+    let mut c = row.first_child();
+    while let Some(w) = c {
+        c = w.next_sibling();
+        if w.is::<gtk4::Label>() && w.has_css_class("dim-label") {
+            if gap.is_none() && lines.is_empty() {
+                before = w.prev_sibling();
+            }
+            lines.push(w);
+        } else if w.is::<gtk4::Box>() && w.is_hexpand_set() && w.first_child().is_none() {
+            gap = Some(w);
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let gap = gap.unwrap_or_else(|| {
+        let g = gtk4::Box::builder().hexpand(true).build();
+        row.insert_child_after(&g, before.as_ref());
+        g.upcast()
+    });
+    let Some(gap) = gap.downcast_ref::<gtk4::Box>() else {
+        return;
+    };
+    gap.set_orientation(gtk4::Orientation::Vertical);
+    gap.set_valign(gtk4::Align::Center);
+    for w in lines {
+        row.remove(&w);
+        w.set_hexpand(true);
+        w.set_halign(gtk4::Align::Center);
+        gap.append(&w);
+    }
 }
 
 /// Lets a page scroll when the screen is small (1366 x 768 laptops,

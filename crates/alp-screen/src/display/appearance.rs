@@ -123,7 +123,7 @@ pub fn size_row(ctx: &Ctx, screen: &Rc<ScreenRows>) -> adw::ActionRow {
         }
     };
     screen.on_scale(show);
-    let more = style::button("alp-settings-symbolic", &ctx.t("disp.more"), &[]);
+    let more = style::button("alp:gear", &ctx.t("disp.more"), &[]);
     more.set_valign(gtk4::Align::Center);
     {
         let (s, c) = (screen.clone(), ctx.clone());

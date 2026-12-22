@@ -234,13 +234,14 @@ pub struct StartUi {
     /// "This computer is ready", with the checks inside (Details).
     ready: adw::ExpanderRow,
     ready_chip: gtk4::Image,
+    rated: style::Pill,
     /// Resolution and scale on Welcome.
     screen: RefCell<Option<Rc<crate::display::ScreenRows>>>,
     screen_slot: gtk4::Box,
     facts: gtk4::ListBox,
     net_row: adw::ActionRow,
     /// "Ready" at the end of the Network row.
-    net_ok: gtk4::Label,
+    net_ok: gtk4::Box,
     /// "No network cable?": a phone on a USB cable instead.
     no_cable: gtk4::Button,
     phone_net: RefCell<Option<Rc<phone_net::PhoneNetUi>>>,
@@ -271,7 +272,11 @@ pub struct StartUi {
     /// A cable is in: "Use Wi-Fi instead" opens the list (UX P1-5).
     use_wifi: gtk4::Button,
     want_wifi: Cell<bool>,
-    later: style::Note,
+    net_on: adw::ActionRow,
+    net_on_list: gtk4::ListBox,
+    /// "Continue without internet" and its "?".
+    net_skip: gtk4::Button,
+    net_skip_q: gtk4::Button,
     net_go: gtk4::Button,
     net_back: gtk4::Button,
     // Time zone.
@@ -311,11 +316,15 @@ impl StartUi {
         // what is wrong.
         let hw_list = group_of(&[]);
         let ready = adw::ExpanderRow::builder()
-            .title(text(t, "welcome.ready", "This computer is ready"))
+            .title(t.t("welcome.computer"))
             .subtitle(text(t, "welcome.details", "Details"))
             .build();
-        let ready_chip = style::chip("object-select-symbolic", Tone::Ok, 20);
+        let ready_chip = style::chip("alp:pc", Tone::Blue, 20);
         ready.add_prefix(&ready_chip);
+        // "Excellent" at the end of the row (demo), once it is known.
+        let rated = style::pill("alp:check", "", Tone::Ok);
+        rated.root.set_visible(false);
+        ready.add_suffix(&rated.root);
         // The language (spec block 7: a picker, English by default). Only
         // English ships in v1, so the row shows it without a choice.
         let lang_row = row(
@@ -323,13 +332,14 @@ impl StartUi {
             "preferences-desktop-locale-symbolic",
             Tone::Blue,
         );
-        // Not a control (UX gate 0.2.89 P1-5: it looked clickable): say
-        // plainly that there is nothing to choose yet, on one line.
-        lang_row.set_subtitle(&format!(
-            "{} · {}",
-            text(t, "welcome.language.english", "English"),
-            text(t, "welcome.language.only", "More languages later")
-        ));
+        // One language today: the box stands as in the demo and the line
+        // under the title says that more will come.
+        lang_row.set_subtitle(&text(t, "welcome.language.only", "More languages later"));
+        lang_row.add_suffix(&style::select_look(&text(
+            t,
+            "welcome.language.english",
+            "English",
+        )));
         lang_row.set_activatable(false);
         // Resolution and scale, before anything else is read (owner,
         // 0.2.86 test: the screen sometimes opens too small). Shown on the
@@ -342,11 +352,7 @@ impl StartUi {
             .build();
         let net_icon = style::chip("network-wired-symbolic", Tone::Blue, 20);
         net_row.add_prefix(&net_icon);
-        let net_ok = gtk4::Label::builder()
-            .label(t.t("welcome.net.ready"))
-            .css_classes(["pill-chip", "tone-ok"])
-            .valign(gtk4::Align::Center)
-            .build();
+        let net_ok = style::pill("alp:check", &t.t("welcome.net.ready"), Tone::Ok).root;
         net_row.add_suffix(&net_ok);
         let no_cable = button("phone-symbolic", &t.t("phonenet.open"), false);
         no_cable.set_valign(gtk4::Align::Center);
@@ -401,6 +407,9 @@ impl StartUi {
             ),
             Some(WELCOME),
         );
+        if let Some(p) = stack.child_by_name(WELCOME) {
+            p.add_css_class("pg-welcome");
+        }
 
         // Network.
         let net_note = style::Note::new("", "");
@@ -423,14 +432,6 @@ impl StartUi {
         wifi_box.append(&wifi_list);
         wifi_box.append(&look);
         wifi_box.append(&wifi_note.root);
-        let later = style::Note::new(
-            "",
-            &text(
-                t,
-                "net.later.settings",
-                "Without a network your phone cannot find ALPArchive. You can connect later in Settings, Network.",
-            ),
-        );
         let net_back = button("go-previous-symbolic", &t.t("common.back"), false);
         let net_go = button("go-next-symbolic", &t.t("common.continue"), true);
         let nav = gtk4::Box::builder()
@@ -439,19 +440,30 @@ impl StartUi {
             .build();
         nav.append(&net_back);
         nav.append(&gtk4::Box::builder().hexpand(true).build());
+        // Without a network: say what that means, and go on with a button
+        // of its own (demo 0.28).
+        let net_skip = button("", &t.t("net.skip"), false);
+        let net_skip_q = style::Help::new(&t.t("net.skip.d"), &t.t("net.skip")).button;
+        nav.append(&net_skip_q);
+        nav.append(&net_skip);
         nav.append(&net_go);
+        // Connected: one row that says so.
+        let net_on = row("", "network-wired-symbolic", Tone::Ok);
+        net_on.add_suffix(&style::pill("alp:check", &t.t("net.online"), Tone::Ok).root);
+        let net_on_list = group_of(&[net_on.upcast_ref()]);
+        net_on_list.set_visible(false);
         stack.add_named(
             &page_at(
                 t,
                 2,
-                ("network-wireless-symbolic", Tone::Blue),
+                ("network-wireless-symbolic", Tone::Ok),
                 &t.t("net.title"),
                 &t.t("net.sub"),
                 &[
                     net_note.root.upcast_ref(),
+                    net_on_list.upcast_ref(),
                     use_wifi.upcast_ref(),
                     wifi_box.upcast_ref(),
-                    later.root.upcast_ref(),
                     nav.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
@@ -523,11 +535,8 @@ impl StartUi {
                 "preferences-desktop-locale-symbolic",
                 Tone::Blue,
             );
-            r.set_subtitle(&format!(
-                "{} · {}",
-                t.t("welcome.language.english"),
-                t.t("welcome.language.only")
-            ));
+            r.set_subtitle(&t.t("welcome.language.only"));
+            r.add_suffix(&style::select_look(&t.t("welcome.language.english")));
             r.set_activatable(false);
             r
         }
@@ -560,6 +569,7 @@ impl StartUi {
         znav.append(&gtk4::Box::builder().hexpand(true).build());
         znav.append(&zone_go);
         let zone_hero = style::hero("preferences-desktop-locale-symbolic", Tone::Blue);
+        zone_hero.add_css_class("plain");
         // "Step 3 of 9 · Time zone" in the setup, hidden from Settings.
         let zone_steps = style::steps(crate::setup::ZONE_STEP, 9, "");
         // Cancel and Confirm stay in view (a 720 px screen cut them off).
@@ -610,6 +620,7 @@ impl StartUi {
             net_icon,
             ready: ready.clone(),
             ready_chip,
+            rated,
             small,
             welcome_go: welcome_go.clone(),
             net_note,
@@ -624,7 +635,10 @@ impl StartUi {
             attempt: RefCell::new(None),
             use_wifi: use_wifi.clone(),
             want_wifi: Cell::new(false),
-            later,
+            net_on,
+            net_on_list,
+            net_skip: net_skip.clone(),
+            net_skip_q,
             net_go: net_go.clone(),
             net_back: net_back.clone(),
             zones,
@@ -683,6 +697,11 @@ impl StartUi {
                 }
             });
             let u = ui.clone();
+            net_skip.connect_clicked(move |_| {
+                u.net_done.set(true);
+                let _ = u.tx.send(Msg::Refresh);
+            });
+            let u = ui.clone();
             net_back.connect_clicked(move |_| {
                 if u.from_settings.get() {
                     u.stack.set_visible_child_name("settings");
@@ -739,6 +758,7 @@ impl StartUi {
     pub fn test_press(&self, page: &str, next: bool) -> bool {
         let b = match (page, next) {
             (WELCOME, true) => &self.welcome_go,
+            (NETWORK, true) if self.net_skip.is_visible() => &self.net_skip,
             (NETWORK, true) => &self.net_go,
             (NETWORK, false) => &self.net_back,
             (ZONE, true) => &self.zone_go,
@@ -954,20 +974,21 @@ impl StartUi {
                 .set_visible(rows.iter().any(|(_, inside)| !inside));
             // Ready unless a check failed; the details are there either way.
             let bad = checks.iter().any(|c| c.status == "bad");
-            self.ready.set_title(&if bad || pending {
-                text(t, "welcome.details.title", "About this computer")
+            (if bad || pending {
+                Tone::Grey
             } else {
-                text(t, "welcome.ready", "This computer is ready")
-            });
-            style::set_icon(
-                &self.ready_chip,
-                if bad || pending {
-                    "computer-symbolic"
-                } else {
-                    "object-select-symbolic"
-                },
-            );
-            (if bad || pending { Tone::Grey } else { Tone::Ok }).apply(&self.ready_chip);
+                Tone::Blue
+            })
+            .apply(&self.ready_chip);
+            // The word of the rating at the end; a poor one has a row of
+            // its own above.
+            match rating.as_ref().filter(|r| r.score > 3) {
+                Some(r) => {
+                    self.rated.label.set_label(&t.t(&r.label));
+                    self.rated.root.set_visible(!bad && !pending);
+                }
+                None => self.rated.root.set_visible(false),
+            }
             *self.hw_key.borrow_mut() = key;
         }
         // Too little memory (under 4 GB): nothing goes on.
@@ -1034,7 +1055,7 @@ impl StartUi {
                     "Wi-Fi not working? Connect a network cable: ALP-OS can then install Wi-Fi drivers and more.",
                 )
             } else {
-                text(t, "welcome.details", "Details")
+                start::computer_line(&w, t)
             }));
     }
 
@@ -1054,7 +1075,15 @@ impl StartUi {
             } => ("warn", t.t("net.nowifi")),
             Net::None { .. } => ("", String::new()),
         };
-        self.net_note.say(kind, &line);
+        let on = kind == "ok";
+        self.net_note.say(kind, if on { "" } else { &line });
+        self.net_on.set_title(&glib::markup_escape_text(&line));
+        self.net_on.set_subtitle(&if net == Net::Cable {
+            t.t("net.sub")
+        } else {
+            String::new()
+        });
+        self.net_on_list.set_visible(on);
         let wifi_present = w["network"]["wifi_present"].as_bool().unwrap_or(false);
         // Cable first: the Wi-Fi list only when asked for (UX P1-5).
         let cable = net == Net::Cable;
@@ -1062,9 +1091,10 @@ impl StartUi {
         self.wifi_box.set_visible(list);
         self.use_wifi.set_visible(wifi_present && cable && !list);
         let online = matches!(net, Net::Cable | Net::Wifi(_));
-        self.later
-            .root
-            .set_visible(!online && !self.from_settings.get());
+        let skip = !online && !self.from_settings.get();
+        self.net_skip.set_visible(skip);
+        self.net_skip_q.set_visible(skip);
+        self.net_go.set_sensitive(!skip);
         let ours = self
             .attempt
             .borrow()
