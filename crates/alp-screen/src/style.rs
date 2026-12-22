@@ -242,6 +242,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 
 .scene-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 16px; padding: 20px 28px 22px 28px; }
 .scene-disk { background-color: @a_surf2; border-radius: 99px; padding: 5px 14px; font-size: 10.5pt; font-weight: 600; }
+.step-no { min-width: 26px; min-height: 26px; border-radius: 99px; background-color: @a_cb; color: @a_cbt; font-weight: 700; }
 .boot-stage { background-color: @a_bg; border: 1px solid @a_rule; border-radius: 16px; padding: 9px 14px 12px 14px; }
 .boot-stage.dark { background-color: #242424; border-color: #424242; }
 
