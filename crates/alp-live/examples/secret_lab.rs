@@ -210,6 +210,11 @@ fn step(what: &str, args: &[String]) -> Result<(), String> {
                 Ok(())
             }
         }
+        "list-cut" => {
+            alp_live::importjob::list_cut(Some(inside()?));
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(())
+        }
         "password" => secret::change(&pw, &new).map_err(text),
         "delete" => {
             secret::delete().map_err(text)?;

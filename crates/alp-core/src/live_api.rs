@@ -559,10 +559,10 @@ fn screen_only() -> Result<(), Fail> {
 
 /// Root's own terminal could read the open folder (ADR 0043): never both.
 fn no_maintenance() -> Result<(), Fail> {
-    if live_admin_shell::active() {
+    if live_admin_shell::active() || live_admin_shell::at_a_console() {
         return Err(Fail::new(
             "secret.maintenance",
-            "Close the maintenance terminal first. It could read the open Secret folder.",
+            "Close the maintenance terminal, or sign out of the maintenance login, first. It could read the open Secret folder.",
         ));
     }
     Ok(())
@@ -2732,8 +2732,12 @@ impl Live {
                 let open = archive::is_open();
                 if open && !was_open {
                     std::thread::spawn(secret::tidy);
+                    importjob::list_cut(None);
                 }
                 was_open = open;
+                if secret::is_mounted() && live_admin_shell::at_a_console() {
+                    secret::lock(true);
+                }
                 secret::tick(&|by| me.console_session().as_deref() == by);
             }
         });
@@ -2898,7 +2902,11 @@ impl Live {
         let pw = password_field(req)?;
         no_maintenance()?;
         let by = self.secret_session()?;
-        self.secret_try(|| secret::open(&pw, by.clone()))?;
+        self.secret_try(|| {
+            // Asked again: a wrong try before this one can take a while.
+            no_maintenance()?;
+            secret::open(&pw, by.clone())
+        })?;
         self.secret_right();
         self.secret_still(&by)?;
         eprintln!("alpd: the Secret folder was opened");
@@ -2912,6 +2920,9 @@ impl Live {
             && let Err(f) = live_secret::go_on(way)
         {
             eprintln!("alpd: secret folder: the move does not go on: {}", f.key);
+        }
+        if let Ok(way) = quiet() {
+            importjob::list_cut(Some(way));
         }
         if let Ok(way) = quiet() {
             secret_move::look_for_returned(way);

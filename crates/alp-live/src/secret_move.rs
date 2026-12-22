@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -89,9 +89,10 @@ struct Pair {
     was: (u64, i64, i64),
     /// The original in the photo service, deleted by its id.
     id: Option<String>,
-    /// Where the photo service keeps it.
+    /// The photo service's own id of this file (a moving half has one), and
+    /// where it keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    store: Option<PathBuf>,
+    store: Option<(String, PathBuf)>,
     /// Its copy.
     copy: PathBuf,
     size: u64,
@@ -329,6 +330,15 @@ impl Work<'_> {
         if self.l.dropped().exists() {
             return Ok(());
         }
+        let imports = self.to.notes.join("import");
+        import::list_cut(
+            &imports,
+            &self.to.archive,
+            &self.to.catalog,
+            &|| false,
+            self.close,
+        )
+        .map_err(io)?;
         let mut catalog = Catalog::open(&self.to.catalog).map_err(io)?;
         let mut lines = BufReader::new(fs::File::open(self.l.plan()).map_err(io)?)
             .lines()
@@ -418,7 +428,7 @@ impl Work<'_> {
             (None, Some(s)) => (store.to_path_buf(), s.clone()),
             (None, None) => return Ok(None),
         };
-        let mut parts = vec![(root, rel, i.name.clone())];
+        let mut parts = vec![(root, rel, i.name.clone(), i.id.clone())];
         // Asked now: a phone can add the moving half later, and deleting the
         // photo deletes that too.
         let live = match &i.id {
@@ -438,11 +448,21 @@ impl Work<'_> {
             let ext = crate::filelist::extension(&name);
             let stem = i.name.rsplit_once('.').map_or(i.name.as_str(), |(s, _)| s);
             let ext = if ext.is_empty() { "mov" } else { &ext };
-            parts.push((store.to_path_buf(), at, format!("{stem}.{ext}")));
+            let name = format!("{stem}.{ext}");
+            parts.push((store.to_path_buf(), at, name, live.clone()));
         }
         let mut pairs = Vec::new();
-        for (root, rel, name) in parts {
-            let store = i.at.is_none().then(|| rel.clone());
+        let mut number = None;
+        let names: Vec<String> = parts
+            .iter()
+            // One of the archive's keeps its name to the letter.
+            .map(|(_, _, name, _)| match i.at {
+                Some(_) => name.clone(),
+                None => layout::clean_file(name, "file"),
+            })
+            .collect();
+        for ((root, rel, _, id), name) in parts.into_iter().zip(&names) {
+            let store = id.map(|id| (id, rel.clone()));
             let Ok(mut src) = open_file(&root, &rel) else {
                 return Ok(None);
             };
@@ -463,17 +483,16 @@ impl Work<'_> {
                 .unwrap_or_else(|| importjob::day_of(m.mtime()));
             let mut at = self.at;
             let say = &mut *self.say;
+            let folder = i.folder(day);
+            // The two files of a live photo get one number.
+            let n = *number
+                .get_or_insert_with(|| import::free_number(&self.to.archive, &folder, &names));
             let took = import::take(
                 self.to,
                 catalog,
                 &mut src,
-                &i.folder(day),
-                // One of the archive's keeps its name to the letter.
-                &if i.at.is_some() {
-                    name
-                } else {
-                    layout::clean_file(&name, "file")
-                },
+                &folder,
+                &import::numbered(name, n),
                 day,
                 self.cancel,
                 &mut |n| {
@@ -594,10 +613,13 @@ impl Work<'_> {
                 .map_err(io)?;
             let mut left: String = ids.iter().map(|i| format!("{i}\n")).collect();
             for p in &lot.pairs {
-                if let (Some(id), Some(at)) = (&p.id, &p.store)
+                if let (Some(id), Some((own, at))) = (&p.id, &p.store)
                     && ids.contains(id)
                 {
-                    left.push_str(&format!("{id} {}\n", import::word(at)));
+                    left.push_str(&format!("{own} {}\n", import::word(at)));
+                    if own != id {
+                        left.push_str(&format!("{own}\n"));
+                    }
                 }
             }
             {
@@ -616,22 +638,34 @@ impl Work<'_> {
 
     /// The archive's own lists lose the names of what was moved so far.
     fn forget_names(&mut self) -> Result<(), End> {
-        let (mut paths, mut ids) = (HashSet::new(), HashSet::new());
-        if let Ok(f) = fs::File::open(self.l.names()) {
-            for l in BufReader::new(f).lines() {
+        /// So many names are in memory at once; a move can have millions.
+        const MOST: usize = 200_000;
+        let Ok(f) = fs::File::open(self.l.names()) else {
+            return Ok(());
+        };
+        let mut lines = BufReader::new(f).lines();
+        loop {
+            let (mut paths, mut ids) = (HashSet::new(), HashSet::new());
+            let mut last = true;
+            for l in lines.by_ref() {
                 let l = l.map_err(io)?;
                 if let Some(p) = l.strip_prefix("at ").and_then(import::unword) {
                     paths.insert(p);
                 } else if let Some(i) = l.strip_prefix("id ") {
                     ids.insert(i.to_string());
                 }
+                if paths.len() + ids.len() >= MOST {
+                    last = false;
+                    break;
+                }
+            }
+            if !paths.is_empty() || !ids.is_empty() {
+                self.from.forget(&paths, &ids).map_err(io)?;
+            }
+            if last {
+                return self.l.remove(&self.l.names()).map_err(io);
             }
         }
-        if !paths.is_empty() || !ids.is_empty() {
-            self.from.forget(&paths, &ids).map_err(io)?;
-            self.l.remove(&self.l.names()).map_err(io)?;
-        }
-        Ok(())
     }
 }
 
@@ -685,21 +719,41 @@ fn swept(
     let Ok(f) = fs::File::open(left) else {
         return Ok(0);
     };
-    let (mut done, mut n) = (HashSet::new(), 0);
-    for l in BufReader::new(f).lines() {
-        if stop.load(Ordering::Relaxed) {
+    // Both are mounted only while the photo service runs: where nothing can
+    // be seen, nothing is known to be gone.
+    if !pictures.join("thumbs").is_dir() || !store.join("upload").is_dir() {
+        return Ok(0);
+    }
+    let (mut rest, mut read, mut n) = (String::new(), 0u64, 0);
+    let mut r = BufReader::new(f);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let len = r.read_line(&mut line)?;
+        if len == 0 || stop.load(Ordering::Relaxed) {
             break;
         }
-        let l = l?;
+        read += len as u64;
+        let l = line.trim_end();
+        if l.is_empty() {
+            continue;
+        }
+        let mut keep = || {
+            rest.push_str(l);
+            rest.push('\n');
+        };
         let (id, at) = match l.split_once(' ') {
             Some((id, at)) => (id, import::unword(at)),
-            None => (l.as_str(), None),
+            None => (l, None),
         };
         let there: Vec<(&Path, PathBuf)> = match at {
             Some(at) => match open_file(store, &at) {
                 Ok(_) => vec![(store, at)],
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                Err(_) => continue,
+                Err(_) => {
+                    keep();
+                    continue;
+                }
             },
             None => pictures_of(pictures, id)
                 .into_iter()
@@ -707,22 +761,31 @@ fn swept(
                 .collect(),
         };
         // Asked only about what is there: mostly nothing is.
-        if there.is_empty()
+        let gone = there.is_empty()
             || half(id) == Ok(Half::Gone)
                 && there.iter().all(|(root, at)| {
                     n += 1;
                     import::remove_file(root, at).is_ok()
-                })
-        {
-            done.insert(l);
+                });
+        if !gone {
+            keep();
         }
     }
+    // A move can have added lines meanwhile: they stay, behind those that
+    // could not be done.
     let _one = left_free();
-    if !done.is_empty() {
-        import::without(left, &|l| done.contains(l))?;
-    }
-    if fs::metadata(left).is_ok_and(|m| m.len() == 0) {
+    let mut f = fs::File::open(left)?;
+    f.seek(SeekFrom::Start(read))?;
+    let new = left.with_extension("new");
+    let mut out = fs::File::create(&new)?;
+    out.write_all(rest.as_bytes())?;
+    let more = std::io::copy(&mut f, &mut out)?;
+    out.sync_all()?;
+    if rest.is_empty() && more == 0 {
+        fs::remove_file(&new)?;
         fs::remove_file(left)?;
+    } else {
+        fs::rename(&new, left)?;
     }
     Ok(n)
 }
@@ -812,7 +875,12 @@ impl From for Real {
 
     fn forget(&mut self, at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()> {
         if !at.is_empty() {
-            Catalog::without(&index::path("alp/files.catalog"), &|p| at.contains(p))?;
+            let root = Path::new(archive::FILES_MNT);
+            let _one = import::listing();
+            // Another file can have the place by now.
+            Catalog::without(&index::path("alp/files.catalog"), &|p| {
+                at.contains(p) && is_gone(root, p)
+            })?;
             importjob::forget_names()?;
             export::forget_names()?;
         }
@@ -868,6 +936,21 @@ fn back() -> std::sync::MutexGuard<'static, Vec<Back>> {
 
 pub fn working() -> bool {
     job().as_ref().is_some_and(|j| j.phase == Phase::Running)
+}
+
+/// Nobody waits for the look for photos that came back any more.
+pub(crate) fn stop_look() {
+    CANCEL_LOOK.store(true, Ordering::Relaxed);
+}
+
+/// Set when [`stop_look`] was called.
+pub(crate) fn looking() -> &'static AtomicBool {
+    &CANCEL_LOOK
+}
+
+/// The folder was opened: what looks may go on until [`stop_look`].
+pub(crate) fn may_look() {
+    CANCEL_LOOK.store(false, Ordering::Relaxed);
 }
 
 /// It ends at a safe point and goes on at the next opening.
@@ -1119,7 +1202,6 @@ fn why(e: &End) -> (&'static str, String) {
 /// Ask the gallery for moved photos that a phone sent again. In the
 /// background, with the folder open.
 pub fn look_for_returned(hold: Hold) {
-    CANCEL_LOOK.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let _hold = hold;
         let (sums, left) = (lists().sums(), lists().left());
@@ -1233,7 +1315,6 @@ pub fn delete_returned(hold: Hold) {
 /// would go with it.
 fn delete_those() -> Result<usize, Fail> {
     let all = std::mem::take(&mut *back());
-    CANCEL_LOOK.store(false, Ordering::Relaxed);
     let res = safe_to_delete(&all, &lists().sums(), &places(), &CANCEL_LOOK, &mut |id| {
         immich::asset(id).ok().flatten()
     })
@@ -1894,13 +1975,14 @@ mod tests {
         t.run().0.unwrap();
         // The power went after it said yes: its files are there again.
         let id = "abcd-1";
+        // A half that another photo still uses is asked about by its own id.
         let small = t.d.join("pictures/thumbs/me/ab/cd/abcd-1_thumbnail.webp");
         let other = t.d.join("pictures/thumbs/me/ab/cd/abcd-12_thumbnail.webp");
         put(t.from.store.join("upload/c.heic"), "ccccc");
         put(small.clone(), "small");
         put(other.clone(), "small");
         let text = fs::read_to_string(t.l.left()).unwrap();
-        assert!(text.contains("c upload/c.heic") && text.contains("c upload/half.mov"));
+        assert!(text.contains("c upload/c.heic") && text.contains("half upload/half.mov"));
         t.l.append(&t.l.left(), &format!("{id}\n")).unwrap();
         let sweep = |has: Result<Half, String>| {
             swept(
@@ -1912,6 +1994,19 @@ mod tests {
             )
             .unwrap()
         };
+        // The photo service does not run: its folders are not even there.
+        assert_eq!(
+            swept(
+                &t.l.left(),
+                &t.from.store,
+                &t.d.join("nothing"),
+                &|_| Ok(Half::Gone),
+                &AtomicBool::new(false)
+            )
+            .unwrap(),
+            0
+        );
+        assert!(t.l.left().exists());
         // It does not answer, or has the photo: nothing is deleted.
         assert_eq!(sweep(Err("no answer".into())), 0);
         assert_eq!(sweep(Ok(Half::Alone)), 0);
@@ -1920,6 +2015,34 @@ mod tests {
         assert!(!t.from.store.join("upload/c.heic").exists() && !small.exists());
         assert!(other.exists());
         assert!(!t.l.left().exists(), "nothing is left to look for");
+    }
+
+    #[test]
+    fn the_halves_of_a_live_photo_keep_one_number() {
+        let mut t = Test::new("halves");
+        t.plan();
+        let device = fs::read_to_string(t.l.plan()).unwrap();
+        let i: Item = device
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Item>(l).ok())
+            .find(|i| i.id.as_deref() == Some("c"))
+            .unwrap();
+        // Another photo has its name already.
+        let day = Day::parse(i.day.as_deref().unwrap_or("1971-01-01")).unwrap();
+        put(t.to.archive.join(i.folder(day)).join(&i.name), "other");
+        t.run().0.unwrap();
+        let text = fs::read_to_string(&t.to.catalog).unwrap();
+        let stem = i.name.rsplit_once('.').unwrap().0;
+        let of = |x: &str| {
+            text.lines()
+                .filter(|l| l.contains(&format!("{stem}%20(2).{x}")))
+                .count()
+        };
+        assert_eq!(
+            (of("HEIC") + of("heic"), of("mov") + of("MOV")),
+            (1, 1),
+            "{text}"
+        );
     }
 
     #[test]

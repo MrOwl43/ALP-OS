@@ -26,6 +26,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bitcoin_hashes::{Hash, HashEngine, sha256};
@@ -231,10 +232,9 @@ fn lines(at: &Path) -> impl Iterator<Item = String> + use<> {
         .flat_map(|r| r.lines().map_while(Result::ok))
 }
 
-/// Adds lines to a list and makes them safe now and then.
+/// Adds lines to a list; they are safe after [`List::keep`].
 struct List {
     file: BufWriter<fs::File>,
-    since: u32,
 }
 
 impl List {
@@ -246,22 +246,14 @@ impl List {
         }
         Ok(Self {
             file: BufWriter::new(f),
-            since: 0,
         })
     }
 
     fn add(&mut self, line: &str) -> std::io::Result<()> {
-        writeln!(self.file, "{line}")?;
-        self.since += 1;
-        if self.since >= 100 {
-            self.keep()
-        } else {
-            Ok(())
-        }
+        writeln!(self.file, "{line}")
     }
 
     fn keep(&mut self) -> std::io::Result<()> {
-        self.since = 0;
         self.file.flush()?;
         self.file.get_ref().sync_data()
     }
@@ -298,10 +290,108 @@ impl Notes {
     fn done(&self) -> PathBuf {
         self.dir.join("done")
     }
+    /// The archive's folders that files go into now, a line each: until
+    /// they are on the catalog ([`list_cut`]).
+    fn open(&self) -> PathBuf {
+        self.dir.join("into")
+    }
 
     fn known(&self) -> HashSet<u64> {
         lines(&self.done()).filter_map(|l| done_key(&l)).collect()
     }
+}
+
+/// One at a time: the catalog is written in [`list_cut`].
+static LISTING: Mutex<()> = Mutex::new(());
+
+/// Nobody puts files on the catalog in [`list_cut`] while this is kept.
+pub(crate) fn listing() -> std::sync::MutexGuard<'static, ()> {
+    LISTING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// [`listing`] when nobody else has it.
+pub(crate) fn not_listing() -> Option<std::sync::MutexGuard<'static, ()>> {
+    match LISTING.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(g)) => Some(g.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Was an import from any disk (`all`: the folder of the notes about them)
+/// cut off while files got their names?
+pub(crate) fn was_cut(all: &Path) -> bool {
+    cut(all).next().is_some()
+}
+
+fn cut(all: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    fs::read_dir(all)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|d| Notes { dir: d.path() }.open())
+        .filter(|p| p.is_file())
+}
+
+/// An import that the power, or alpd's end, cut off can leave files in the
+/// archive that are on no list: nobody would ever see them. They are looked
+/// for in the folders it was at, and get their lines. Quick when there was
+/// none. Nobody else may be writing the catalog: `busy` is asked once
+/// nobody else can begin. How many there were.
+pub(crate) fn list_cut(
+    all: &Path,
+    archive: &Path,
+    catalog: &Path,
+    busy: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+) -> std::io::Result<usize> {
+    let _one = listing();
+    if busy() {
+        return Ok(0);
+    }
+    let mut n = 0;
+    for note in cut(all).collect::<Vec<_>>() {
+        let folders: HashSet<PathBuf> = lines(&note).filter_map(|l| unword(&l)).collect();
+        // What is on the list of those folders, by number: one can hold very
+        // many.
+        let mut there: HashSet<u64> = HashSet::new();
+        Catalog::each(catalog, &mut |_, _, p| {
+            if p.parent().is_some_and(|d| folders.contains(d)) {
+                there.insert(short(&word(&p)));
+            }
+        });
+        let mut list = Catalog::open(catalog)?;
+        for f in &folders {
+            let names = match open_dir(archive, f).and_then(fs::read_dir) {
+                Ok(d) => d,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            for e in names {
+                let e = e?;
+                let at = f.join(e.file_name());
+                if !e.file_type()?.is_file()
+                    || Kind::of(&at.to_string_lossy()) == Kind::Other
+                    || there.contains(&short(&word(&at)))
+                {
+                    continue;
+                }
+                let mut file = open_file(archive, &at)?;
+                let day = crate::importjob::day_of(file.metadata()?.mtime());
+                match pass(&mut file, None, stop, &mut |_| {}) {
+                    Ok((sha, size)) => list.add(&sha, size, day, &at)?,
+                    Err(Copy::Stop(_)) => return Ok(n),
+                    Err(Copy::Unread) => continue,
+                }
+                n += 1;
+            }
+        }
+        list.keep()?;
+        fs::remove_file(&note)?;
+    }
+    Ok(n)
 }
 
 /// Look through the disk (or the folders `only`) and write the list of what
@@ -1283,8 +1373,20 @@ fn stem(name: &str) -> &str {
         .map_or(name, |(i, _)| &name[..i])
 }
 
+/// The first number that is free in `folder` for all of `names`.
+pub(crate) fn free_number(archive: &Path, folder: &Path, names: &[String]) -> u32 {
+    let to = archive.join(folder);
+    (1..)
+        .find(|n| {
+            names
+                .iter()
+                .all(|x| fs::symlink_metadata(to.join(numbered(x, *n))).is_err())
+        })
+        .unwrap_or(1)
+}
+
 /// `name` with number `n` before its extensions; 1 is the name itself.
-fn numbered(name: &str, n: u32) -> String {
+pub(crate) fn numbered(name: &str, n: u32) -> String {
     layout::with_number(name, n, stem(name).len())
 }
 
@@ -1386,6 +1488,9 @@ pub fn run(
     }
     say(at);
     let start = |e: std::io::Error| (Stop::Archive(e.to_string()), at);
+    if let Some(all) = p.notes.parent() {
+        list_cut(all, &p.archive, &p.catalog, &|| false, cancel).map_err(start)?;
+    }
     // Only ours, and only unfinished copies.
     let staging = p.archive.join(STAGING);
     clear_staging(&staging).map_err(start)?;
@@ -1401,7 +1506,7 @@ pub fn run(
         free,
     };
     let res = w.all(&notes, &known, source, meta, day, say);
-    let kept = w.catalog.keep().and_then(|()| w.done.keep());
+    let kept = w.keep(&notes);
     let _ = clear_staging(&staging);
     if res.is_ok() {
         // The names on it are not needed any more.
@@ -1425,6 +1530,7 @@ impl Work<'_> {
         say: &mut dyn FnMut(At),
     ) -> Result<(), Stop> {
         let mut batch: Vec<Item> = Vec::new();
+        let open = notes.open();
         for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
             if known.contains(&i.key()) {
                 continue;
@@ -1441,19 +1547,32 @@ impl Work<'_> {
                     && stem(&name(l)).eq_ignore_ascii_case(stem(&name(&i)))
             });
             if batch.len() >= BATCH && !pair {
-                self.batch(&batch, source, meta, day, say)?;
+                self.batch(&open, &batch, source, meta, day, say)?;
+                self.keep(notes).map_err(|e| Stop::Archive(e.to_string()))?;
                 batch.clear();
             }
             batch.push(i);
         }
         if !batch.is_empty() {
-            self.batch(&batch, source, meta, day, say)?;
+            self.batch(&open, &batch, source, meta, day, say)?;
         }
         Ok(())
     }
 
+    /// The catalog first: a file that is noted as done is looked for on no
+    /// disk any more, so it has to be on the archive's list by then.
+    fn keep(&mut self, notes: &Notes) -> std::io::Result<()> {
+        self.catalog.keep()?;
+        self.done.keep()?;
+        match fs::remove_file(notes.open()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     fn batch(
         &mut self,
+        open: &Path,
         items: &[Item],
         source: &Source,
         meta: &mut dyn Meta,
@@ -1494,6 +1613,13 @@ impl Work<'_> {
             })
             .collect();
         let plan = layout::plan(source, &files, &months);
+        let folders: std::collections::BTreeSet<String> =
+            plan.placements.iter().map(|p| word(&p.folder)).collect();
+        let list: String = folders.iter().map(|f| format!("{f}\n")).collect();
+        fs::write(open, list)
+            .and_then(|()| fs::File::open(open)?.sync_all())
+            .and_then(|()| fs::File::open(open.parent().unwrap_or(open))?.sync_all())
+            .map_err(|e| Stop::Archive(e.to_string()))?;
         // One number for a pair: the names it wants, in the folder it goes to.
         let mut numbers: HashMap<(PathBuf, String), u32> = HashMap::new();
         let mut wants: HashMap<(PathBuf, String), Vec<String>> = HashMap::new();
@@ -1545,9 +1671,7 @@ impl Work<'_> {
             self.at.bytes = before + i.size;
             say(self.at);
         }
-        let io = |e: std::io::Error| Stop::Archive(e.to_string());
-        self.catalog.keep().map_err(io)?;
-        self.done.keep().map_err(io)
+        Ok(())
     }
 
     /// One file. `Some(number)`: copied, under that number. `None`: the
@@ -1824,6 +1948,52 @@ mod tests {
         assert_eq!((stop, at.files), (Stop::Meta, 0));
         assert!(t.has().is_empty());
         assert_eq!(t.run(ROOM).unwrap().photos, 1);
+    }
+
+    #[test]
+    fn files_on_no_list_after_a_power_cut_get_on_it() {
+        let t = Disk::new("listing");
+        t.put("IMG_1.jpg", "one");
+        t.put("IMG_2.jpg", "two");
+        t.scan();
+        t.run(ROOM).unwrap();
+        let open = t.p.notes.join("into");
+        assert!(!open.exists(), "nothing is open once it ended");
+        // The list lost what was not on the disk yet; what was open stayed.
+        let text = fs::read_to_string(&t.p.catalog).unwrap();
+        let one: String = text.lines().take(1).map(|l| format!("{l}\n")).collect();
+        fs::write(&t.p.catalog, &one).unwrap();
+        fs::write(&open, format!("{}\n", word(Path::new(AUG)))).unwrap();
+        let cut = |busy: bool| {
+            let all = t.p.notes.parent().unwrap();
+            let no = AtomicBool::new(false);
+            list_cut(all, &t.p.archive, &t.p.catalog, &|| busy, &no).unwrap()
+        };
+        assert!(was_cut(t.p.notes.parent().unwrap()));
+        assert_eq!(cut(true), 0, "not while another one writes the list");
+        assert_eq!((cut(false), cut(false)), (1, 0));
+        let mut names = Vec::new();
+        Catalog::each(&t.p.catalog, &mut |size, _, p| {
+            assert_eq!(size, 3);
+            names.push(p.display().to_string());
+        });
+        names.sort();
+        assert_eq!(names, t.has());
+        // The very same sums as before.
+        let mut now: Vec<String> = fs::read_to_string(&t.p.catalog)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.split(' ').next().map(str::to_string))
+            .filter(|l| !l.is_empty())
+            .collect();
+        now.sort();
+        let mut was: Vec<String> = text
+            .lines()
+            .filter_map(|l| l.split(' ').next().map(str::to_string))
+            .collect();
+        was.sort();
+        assert_eq!(now, was);
+        assert!(!open.exists());
     }
 
     #[test]
