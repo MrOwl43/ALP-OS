@@ -2587,6 +2587,12 @@ fn recover_any(partuuid: &str, say: Progress, with: &mut RecoverWith) -> Result<
             // The protection setting alone is not proof: an encrypted
             // archive's key only goes into an index that is LUKS right now
             // (fail-closed, same rule as pool::reopen_with, ADR 0041).
+            (false, false) if crate::index::encrypting() => {
+                return Err(
+                    "this computer's settings are still being encrypted; try again in a few minutes"
+                        .into(),
+                );
+            }
             (false, false) if !crate::index::proven_encrypted() => {
                 return Err(ENCRYPTED_ON_PLAIN.into());
             }

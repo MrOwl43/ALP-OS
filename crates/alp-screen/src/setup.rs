@@ -3871,13 +3871,16 @@ impl SetupUi {
         // was not saved (type it again); moved on, it was, so the card is
         // applied as after a saved password.
         if self.restore.lost.get() && self.restore.auto.get() {
-            match step {
-                Some(Step::Password) => {
+            use alp_screen::restore_view::{Lost, lost_answer};
+            match lost_answer(step) {
+                Lost::Retype => {
                     let why = self.texts.err("api.unreachable", "");
                     self.restore_pw_failed(&why);
                     return true;
                 }
-                Some(_) => {
+                // Signed out: the sign-in page (main.rs); the pick stays.
+                Lost::Wait => return false,
+                Lost::Apply => {
                     self.restore.lost.set(false);
                     self.pw_answered.set(Some(std::time::Instant::now()));
                     let enc = self.encrypt.get() == Some(true);
@@ -3886,7 +3889,6 @@ impl SetupUi {
                         f(pick);
                     }
                 }
-                None => {}
             }
         }
         // Before this computer has a password the restore page keeps the

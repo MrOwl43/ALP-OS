@@ -127,6 +127,28 @@ pub fn test_body(disk: &str, tab: Tab, words: &str, passphrase: &str, password: 
     b
 }
 
+/// The restore's `password/setup` got no answer; what the next state read
+/// means (review of 967a375, item 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// Still asked for the password: it was not saved. Type it again.
+    Retype,
+    /// alpd moved on: it was saved. Apply the picked card.
+    Apply,
+    /// Signed out (the answer carried the session, so it is gone too):
+    /// keep the pick and wait for the sign-in, then apply.
+    Wait,
+}
+
+pub fn lost_answer(step: Option<&crate::model::setup::Step>) -> Lost {
+    use crate::model::setup::Step;
+    match step {
+        Some(Step::Password) => Lost::Retype,
+        Some(_) => Lost::Apply,
+        None => Lost::Wait,
+    }
+}
+
 /// Did `archive/test-old` say the secret opens the archive?
 pub fn opens(answer: &Value) -> bool {
     answer.get("opens").and_then(Value::as_bool) == Some(true)
@@ -219,6 +241,14 @@ mod tests {
         assert_eq!(password_line(Tab::Words, false).0, "restored.pw.new");
         assert_eq!(password_line(Tab::Words, true).0, "restored.pw.old");
         assert_eq!(password_line(Tab::Password, false).0, "restored.pw.old");
+    }
+
+    #[test]
+    fn a_lost_password_answer_is_decided_by_the_state() {
+        use crate::model::setup::Step;
+        assert_eq!(lost_answer(Some(&Step::Password)), Lost::Retype);
+        assert_eq!(lost_answer(Some(&Step::Disks)), Lost::Apply);
+        assert_eq!(lost_answer(None), Lost::Wait);
     }
 
     #[test]

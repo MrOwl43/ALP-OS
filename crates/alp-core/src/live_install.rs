@@ -171,7 +171,12 @@ fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
     // (scenario C) or outside it (Live), as the screen's way says; the
     // installer checks the disks against it (never an internal disk on the
     // Live way, whoever asks).
-    match (keep && !first, b.get("internal").and_then(Value::as_bool)) {
+    let internal = match b.get("internal") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(i)) => Some(*i),
+        Some(_) => return Err(bad("\"internal\" is true or false.")),
+    };
+    match (keep && !first, internal) {
         (true, Some(true)) => args.push("--internal".into()),
         (true, Some(false)) => args.push("--external".into()),
         (true, None) if !data.is_empty() => {
@@ -568,6 +573,14 @@ mod tests {
         let a = choice_args("plan", &json!({"keep_running": true, "reopen": ["sdb"]})).unwrap();
         assert_eq!(a, ["plan", "--keep-running", "--reopen", "sdb"]);
         assert!(choice_args("plan", &json!({"system": "sda", "internal": true})).is_err());
+        assert!(choice_args("plan", &json!({"system": "sda", "internal": "true"})).is_err());
+        assert!(
+            choice_args(
+                "plan",
+                &json!({"keep_running": true, "internal": "false", "data": ["sdb"]})
+            )
+            .is_err()
+        );
         let a = choice_args(
             "install",
             &json!({"system": "sda", "reopen": ["sdb", "sdc"]}),

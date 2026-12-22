@@ -703,7 +703,9 @@ fn build(app: &adw::Application) {
             // Confirmed on the "Ready to set up" page: planned again and
             // erased at once (the install confirm page only when a disk
             // changed meanwhile). Two disks: the second copy (a mirror).
-            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false, None),
+            // The old Where list is the Live way: never an internal disk
+            // (the installer refuses one; owner 2026-12-17).
+            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false, Some(false)),
             // 0.3 stick cards: the delete (if any) was confirmed in the
             // wizard; the plan is checked again before anything starts.
             Some(where_page::Pick::Card(c)) if c.reopen => {

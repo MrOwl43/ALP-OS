@@ -18,6 +18,7 @@ fn transport(t: Transport) -> &'static str {
         Transport::Nvme => "nvme",
         Transport::Usb => "usb",
         Transport::Mmc => "mmc",
+        Transport::Emmc => "emmc",
         Transport::Virtio => "virtio",
         Transport::Other => "other",
     }

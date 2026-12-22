@@ -1435,8 +1435,7 @@ impl InstallUi {
         let mut v = c.json();
         if c.system.is_none() && !c.first_start && !c.data.is_empty() {
             let from_way = c.internal.or_else(|| {
-                matches!(self.mode.get(), Mode::Setup | Mode::Pool)
-                    .then(|| self.way.get() == Way::Internal)
+                (self.mode.get() == Mode::Setup).then(|| self.way.get() == Way::Internal)
             });
             let disks = self.disks.borrow();
             let kinds: Vec<Option<bool>> = c

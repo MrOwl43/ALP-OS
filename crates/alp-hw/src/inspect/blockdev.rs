@@ -137,8 +137,13 @@ pub enum Transport {
     Sata,
     Nvme,
     Usb,
-    /// SD card in a built-in reader, or built-in eMMC memory.
+    /// SD card in a built-in reader (or an MMC device that is not known
+    /// to be built in).
     Mmc,
+    /// Built-in eMMC memory, soldered on the board (cheap laptops and mini
+    /// PCs keep Windows there): an internal disk. Told from an SD card by
+    /// its hardware boot areas (`mmcblkNboot0`), which only eMMC has.
+    Emmc,
     Virtio,
     Other,
 }
@@ -436,10 +441,23 @@ pub fn parse_lsblk(json: &str) -> Result<Vec<Disk>> {
         .get("blockdevices")
         .and_then(Value::as_array)
         .ok_or_else(|| fail("lsblk JSON has no blockdevices array".into()))?;
+    let names: Vec<String> = list.iter().map(|d| text(d, "name")).collect();
     Ok(list
         .iter()
         .filter(|d| text(d, "type") == "disk" && !not_a_disk(&text(d, "name")))
-        .map(disk)
+        .map(|v| {
+            let mut d = disk(v);
+            // Review of 967a375: eMMC is inside the computer, so Live never
+            // erases it.
+            if d.transport == Transport::Mmc && names.contains(&format!("{}boot0", d.name)) {
+                d.transport = Transport::Emmc;
+                d.removable = false;
+                if d.model == "Memory card" {
+                    d.model = "Built-in memory".into();
+                }
+            }
+            d
+        })
         .collect())
 }
 
@@ -1251,11 +1269,18 @@ mod tests {
         let names: Vec<_> = l.iter().map(|a| a.disk.name.as_str()).collect();
         // eMMC boot areas are not disks.
         assert_eq!(names, vec!["mmcblk0", "sdb", "sdc", "mmcblk1"]);
-        let card = &l[0].disk;
+        // mmcblk0 has hardware boot areas: built-in eMMC, inside the
+        // computer (Live never erases it); mmcblk1 has none: a card.
+        let emmc = &l[0].disk;
+        assert_eq!(emmc.transport, Transport::Emmc);
+        assert_eq!(emmc.model, "Built-in memory");
+        assert!(emmc.is_internal());
+        let card = &l[3].disk;
         assert_eq!(card.transport, Transport::Mmc);
-        assert_eq!(card.model, "Memory card");
+        assert!(!card.is_internal());
         let (roles, contents) = usable(&l, "mmcblk0");
-        assert_eq!(roles, vec![Role::Data]);
+        // Built in, so ALP-OS can be installed there too.
+        assert_eq!(roles, vec![Role::System, Role::Data]);
         assert_eq!(
             contents,
             Contents::Files(vec!["vfat \"CAMERA\" (64 GB)".into()])
