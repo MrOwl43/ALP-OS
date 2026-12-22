@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use alp_screen::model::home::{room_photos, size};
+use alp_screen::model::home::size;
 use alp_screen::set::{Account, ArchiveDisk};
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -34,17 +34,17 @@ pub struct DiskUi {
     pub disks_btn: gtk4::Button,
     bar: gtk4::ProgressBar,
     used: gtk4::Label,
-    space_group: adw::PreferencesGroup,
+    space_box: gtk4::Box,
     /// One disk or two, and what happens when one breaks.
     safety: adw::ActionRow,
+    safety_group: adw::PreferencesGroup,
     /// "Rename archive" (demo 0.28); only while it is open.
-    name_row: adw::ActionRow,
-    name_group: adw::PreferencesGroup,
+    rename: gtk4::Button,
     /// The name shown, for the rename window.
     name: RefCell<Option<String>>,
     enc_group: adw::PreferencesGroup,
     /// "Not encrypted" or "Encrypted" beside the disk's name.
-    lock: gtk4::Label,
+    locks: style::LockPill,
     last: RefCell<Option<(ArchiveDisk, Account)>>,
     /// "Check all files for damage", and the disks' speed.
     check: Rc<FilesCheck>,
@@ -55,100 +55,88 @@ impl DiskUi {
         let page = adw::PreferencesPage::new();
         page.set_vexpand(true);
 
-        let place = crate::icon_row(&ctx.t("set.disk"), "drive-harddisk-symbolic", Tone::Ok);
+        // One card for the whole disk, as in demo 0.28: what it is, how full,
+        // what it does now, what it says about itself, and its buttons.
+        let place = crate::icon_row(&ctx.t("set.disk"), "drive-harddisk-symbolic", Tone::Blue);
         let resume = style::button("go-next-symbolic", &ctx.t("home.rem.do"), &[]);
         resume.set_valign(gtk4::Align::Center);
         style::name(&resume, &ctx.t("rem.where"));
         place.add_suffix(&resume);
-        let lock = gtk4::Label::builder()
-            .css_classes(["pill-chip"])
-            .valign(gtk4::Align::Center)
-            .visible(false)
+        let locks = style::LockPill::new(&ctx.texts);
+        place.add_suffix(&locks.root);
+        let head = gtk4::ListBox::builder()
+            .css_classes(["boxed-list"])
+            .selection_mode(gtk4::SelectionMode::None)
             .build();
-        place.add_suffix(&lock);
-        let top = adw::PreferencesGroup::new();
-        let problem = style::Note::new("bad", "");
-        top.add(&problem.root);
-        top.add(&place);
-        let safety = crate::icon_row("", "alp:hdd", Tone::Grey);
-        safety.set_subtitle_lines(0);
-        safety.set_visible(false);
-        top.add(&safety);
-        page.add(&top);
+        head.append(&place);
+        let card = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(8))
+            .css_classes(["one-card"])
+            .build();
+        card.append(&head);
 
-        // The space bar and its words, under the disk's row.
+        // The space: its words, then the bar.
         let bar = gtk4::ProgressBar::new();
         bar.set_accessible_role(gtk4::AccessibleRole::Img);
         let used = style::text("", &["dim-label"], false);
-        let col = gtk4::Box::builder()
+        used.set_max_width_chars(-1);
+        let words = gtk4::Box::builder().spacing(style::px(12)).build();
+        let space_word = style::text(&ctx.t("disk3.space"), &["heading"], false);
+        space_word.set_hexpand(true);
+        words.append(&space_word);
+        words.append(&used);
+        let space_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
-            .margin_top(style::px(4))
-            .margin_bottom(style::px(8))
-            .margin_start(style::px(4))
-            .margin_end(style::px(4))
             .build();
-        col.append(&bar);
-        col.append(&used);
+        space_box.append(&words);
+        space_box.append(&bar);
         let check = FilesCheck::new(ctx);
-        col.append(&check.speeds);
-        let space_group = adw::PreferencesGroup::new();
-        space_group.add(&col);
-        page.add(&space_group);
+        space_box.append(&check.speeds);
+        card.append(&space_box);
+
         let health = health::DiskHealth::new(ctx);
         health.follow(&page);
-        page.add(&health.group);
+        card.append(&health.root);
+        card.append(&check.line);
 
-        // The archive's name, and the way to change it (demo 0.28).
-        let name_row = crate::icon_row(&ctx.t("name3.label"), "alp:person", Tone::Violet);
-        let rename = style::button("document-edit-symbolic", &ctx.t("name3.rename"), &[]);
-        rename.set_valign(gtk4::Align::Center);
-        name_row.add_suffix(&rename);
-        let name_group = adw::PreferencesGroup::new();
-        name_group.add(&name_row);
-        page.add(&name_group);
+        // "Check disk now" opens the Disks page on it (alpd's
+        // `disks/check` and `disks/eject`; behind the password).
+        let disks_btn = style::button("alp:check", &ctx.t("disk3.check"), &["pill"]);
+        let rename = style::button("alp:person", &ctx.t("name3.rename"), &["pill"]);
+        rename.set_visible(false);
+        let acts = gtk4::Box::builder().build();
+        style::wrap(&acts, 6);
+        for b in [&disks_btn, &check.go, &check.stop, &rename] {
+            acts.append(b);
+        }
+        card.append(&acts);
+
+        let top = adw::PreferencesGroup::new();
+        let problem = style::Note::new("bad", "");
+        problem.root.set_margin_bottom(style::px(8));
+        top.add(&problem.root);
+        top.add(&card);
+        page.add(&top);
+
+        // One disk or two, and what a broken one would cost (ours: the demo
+        // has no word about it).
+        let safety = crate::icon_row("", "alp:hdd", Tone::Grey);
+        safety.set_subtitle_lines(0);
+        let safety_group = adw::PreferencesGroup::builder().visible(false).build();
+        safety_group.add(&safety);
+        page.add(&safety_group);
 
         // An open archive cannot be encrypted in place for now (owner,
         // 2026-12-12): an honest line, no button (UX gate 0.2.89 pass 7).
         // A later version copies it to a new encrypted disk.
-        let enc_row = crate::icon_row(
-            &crate::setup::text(&ctx.texts, "enc.later.title", "Not encrypted"),
-            "channel-insecure-symbolic",
-            Tone::Grey,
-        );
-        enc_row.set_subtitle(&crate::setup::text(
-            &ctx.texts,
-            "enc.later.d",
-            "Encrypting an archive that already has photos comes in a later version.",
-        ));
+        let enc_row = crate::icon_row(&ctx.t("enc.later.title"), "alp:lockO", Tone::Lime);
+        enc_row.set_subtitle(&ctx.t("enc.later.d"));
         let enc_group = adw::PreferencesGroup::new();
         enc_group.add(&enc_row);
         page.add(&enc_group);
         let _ = &account;
-
-        // The disk's own actions (UX review 0.2.86, P1 daily 3): alpd's
-        // `disks/check` and `disks/eject`, on the Disks page.
-        let act_row = crate::icon_row(
-            &crate::setup::text(&ctx.texts, "disk.actions", "Check disk or safely remove"),
-            "drive-removable-media-symbolic",
-            Tone::Blue,
-        );
-        act_row.set_subtitle(&crate::setup::text(
-            &ctx.texts,
-            "disk.actions.d",
-            "Check the disk's health, or make it safe to unplug.",
-        ));
-        let disks_btn = style::button(
-            "go-next-symbolic",
-            &crate::setup::text(&ctx.texts, "disk.actions.go", "Open"),
-            &[],
-        );
-        disks_btn.set_valign(gtk4::Align::Center);
-        act_row.add_suffix(&disks_btn);
-        let act_group = adw::PreferencesGroup::new();
-        act_group.add(&act_row);
-        page.add(&act_group);
-        page.add(&check.group);
 
         let ui = Rc::new(DiskUi {
             ctx: ctx.clone(),
@@ -159,13 +147,13 @@ impl DiskUi {
             disks_btn,
             bar,
             used,
-            space_group,
+            space_box,
             safety,
-            name_row,
-            name_group,
+            safety_group,
+            rename: rename.clone(),
             name: RefCell::new(None),
             enc_group,
-            lock,
+            locks,
             last: RefCell::new(None),
             check,
         });
@@ -284,19 +272,18 @@ impl DiskUi {
             self.bar.add_css_class(level);
         }
         let name = alp_screen::about_view::archive_name(w);
-        self.name_group
+        self.rename
             .set_visible(d_open(w) && alp_screen::set::has(w, "archive_name"));
-        self.name_row.set_subtitle(&glib_escape(
-            &name.clone().unwrap_or_else(|| t.t("name3.none")),
-        ));
+        self.disks_btn.set_visible(d_open(w));
+        let renamed = *self.name.borrow() != name;
         *self.name.borrow_mut() = name;
         let d = ArchiveDisk::from_state(w);
         let a = Account::from_state(w);
-        if self.last.borrow().as_ref() == Some(&(d.clone(), a.clone())) {
+        if !renamed && self.last.borrow().as_ref() == Some(&(d.clone(), a.clone())) {
             return;
         }
         let safe = d.safety_keys().filter(|_| d.state == "open");
-        self.safety.set_visible(safe.is_some());
+        self.safety_group.set_visible(safe.is_some());
         if let Some((title, line)) = safe {
             self.safety.set_title(&t.t(title));
             self.safety.set_subtitle(&t.t(line));
@@ -308,25 +295,24 @@ impl DiskUi {
                     .t_or(&format!("about.arch.{}", d.state), "about.arch.none"),
             );
             self.resume.set_visible(d.can_resume());
-            self.space_group.set_visible(false);
-            self.lock.set_visible(false);
+            self.space_box.set_visible(false);
+            self.locks.show(None);
             self.enc_group.set_visible(false);
         } else {
             let place = d.place.clone().unwrap_or_else(|| t.t("set.disk"));
-            self.place.set_title(&glib_escape(&place));
-            self.place.set_subtitle(&format!(
-                "{} · {}",
-                t.t("set.disk.home"),
-                t.t(&format!("health.{}", d.health))
-            ));
-            let enc = a.encrypted();
-            self.lock.set_label(&t.t(if enc {
-                "summary.encrypted"
-            } else {
-                "summary.open"
-            }));
-            (if enc { Tone::Blue } else { Tone::Lime }).apply(&self.lock);
-            self.lock.set_visible(true);
+            self.place
+                .set_title(&glib_escape(&format!("{place} · {}", size(d.size))));
+            // The health has its own line on the card; a worse one is said
+            // here too, where nobody can miss it.
+            let mut line = match self.name.borrow().as_deref() {
+                Some(n) => t.fill("disk3.home", &[("name", n)]),
+                None => t.t("set.disk.home"),
+            };
+            if d.health != "ok" {
+                line = format!("{line} · {}", t.t(&format!("health.{}", d.health)));
+            }
+            self.place.set_subtitle(&glib_escape(&line));
+            self.locks.show(Some(a.encrypted()));
             self.resume.set_visible(false);
             let pct = d.percent();
             let line = t.fill(
@@ -341,11 +327,8 @@ impl DiskUi {
             self.bar.set_fraction(f64::from(pct.min(100)) / 100.0);
             self.bar
                 .update_property(&[gtk4::accessible::Property::Label(&line)]);
-            self.used.set_label(&format!(
-                "{line} · {}",
-                t.fill("where.room", &[("photos", &room_photos(d.free))])
-            ));
-            self.space_group.set_visible(true);
+            self.used.set_label(&line);
+            self.space_box.set_visible(true);
             self.enc_group.set_visible(a.can_encrypt_later());
         }
         *self.last.borrow_mut() = Some((d, a));

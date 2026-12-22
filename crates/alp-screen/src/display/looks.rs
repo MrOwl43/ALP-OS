@@ -45,7 +45,7 @@ impl Looks {
         let mut swatches = Vec::new();
         for k in Kind::ALL {
             let title = ctx.t(k.title());
-            let row = crate::icon_row(&title, "alp:sparkle", Tone::Blue);
+            let row = crate::icon_row(&title, "alp:sparkle", Tone::Violet);
             if k == Kind::Accent {
                 row.set_subtitle(&ctx.t("look.accent.d"));
             }
@@ -53,7 +53,11 @@ impl Looks {
             let mut buttons: Vec<gtk4::ToggleButton> = Vec::new();
             for (n, name) in k.names().into_iter().enumerate() {
                 let b = gtk4::ToggleButton::builder()
-                    .css_classes(["swatch", &swatch(k, n)])
+                    .css_classes(if k == Kind::Accent {
+                        vec!["swatch".to_string(), swatch(k, n)]
+                    } else {
+                        vec!["swatch".to_string(), "paper".to_string(), swatch(k, n)]
+                    })
                     .valign(gtk4::Align::Center)
                     .build();
                 if let Some(first) = buttons.first() {
@@ -69,7 +73,7 @@ impl Looks {
             rows.push(row.upcast());
             swatches.push((k, buttons));
         }
-        let behind_row = crate::icon_row(&ctx.t("look.behind"), "alp:pics", Tone::Violet);
+        let behind_row = crate::icon_row(&ctx.t("look.behind"), "alp:pics", Tone::Blue);
         let button = |key: &str| {
             gtk4::Button::builder()
                 .label(ctx.t(key))

@@ -459,6 +459,6 @@ impl TopBar {
         self.keyboard.set_visible(has(Item::Keyboard));
         self.theme.set_visible(has(Item::Theme));
         self.settings
-            .set_visible(signed_in && has(Item::Settings) && page != "settings");
+            .set_visible(signed_in && has(Item::Settings));
     }
 }

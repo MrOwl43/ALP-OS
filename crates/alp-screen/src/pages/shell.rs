@@ -26,6 +26,15 @@ pub fn has_done() -> bool {
     HAS_DONE.get()
 }
 
+/// What stands over a tab's page: its name, or the demo's own words for it.
+pub fn heading(texts: &Texts, id: &str, name: &str) -> String {
+    match id {
+        "time" => texts.t("set3.head.time"),
+        "disks" => texts.t("alldisks.title"),
+        _ => name.to_string(),
+    }
+}
+
 /// The icon of a tab and its colour (demo: `SETTABS` and `COL`).
 pub fn tab_icon(id: &str) -> gtk4::Image {
     let (icon, tone) = match id {
@@ -77,6 +86,7 @@ pub fn frame(
             style::widen(p, PANE);
         }
     }
+    pages.set_vexpand(true);
     pane.append(pages);
     let both = gtk4::Box::builder()
         .spacing(style::px(GAP))

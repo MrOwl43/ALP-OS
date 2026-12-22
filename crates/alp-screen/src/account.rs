@@ -31,6 +31,7 @@ pub struct AccountUi {
     rec_replace: gtk4::Button,
     rec_make: gtk4::Button,
     enc_row: adw::ActionRow,
+    enc_chip: gtk4::Label,
     enc_btn: gtk4::Button,
     last: RefCell<Option<(Account, bool, bool, String)>>,
     /// The state's newest account facts, for the flows.
@@ -130,7 +131,7 @@ impl AccountUi {
             b
         };
 
-        let pw_row = crate::icon_row(&ctx.t("set.pw"), "dialog-password-symbolic", Tone::Bad);
+        let pw_row = crate::icon_row(&ctx.t("set.pw"), "dialog-password-symbolic", Tone::Warn);
         pw_row.set_subtitle(&ctx.t("set.pw.d"));
         let pw_btn = suffix(&ctx.t("set.pw.change"), "go-next-symbolic");
         pw_row.add_suffix(&pw_btn);
@@ -149,8 +150,13 @@ impl AccountUi {
         rec_row.add_suffix(&rec_make);
         group.add(&rec_row);
 
-        let enc_row = crate::icon_row(&ctx.t("set.enc"), "system-lock-screen-symbolic", Tone::Teal);
+        let enc_row = crate::icon_row(&ctx.t("set.enc"), "alp:lockO", Tone::Lime);
         let enc_btn = suffix(&ctx.t("enc.row.go"), "go-next-symbolic");
+        let enc_chip = gtk4::Label::builder()
+            .css_classes(["pill-chip"])
+            .valign(gtk4::Align::Center)
+            .build();
+        enc_row.add_suffix(&enc_chip);
         enc_row.add_suffix(&enc_btn);
         group.add(&enc_row);
         // Offered here and on the Files page, never in setup (ADR 0037).
@@ -197,6 +203,7 @@ impl AccountUi {
             rec_replace: rec_replace.clone(),
             rec_make: rec_make.clone(),
             enc_row,
+            enc_chip,
             enc_btn: enc_btn.clone(),
             last: RefCell::new(None),
             now: RefCell::new(Account::default()),
@@ -264,7 +271,19 @@ impl AccountUi {
         } else {
             t.t("set.recovery.none")
         });
-        self.enc_row.set_subtitle(&t.t(&a.protection_key()));
+        // Demo 0.28: what it means, with the state on a chip.
+        let locked = a.encrypted();
+        self.enc_row.set_subtitle(&if locked {
+            t.t(&a.protection_key())
+        } else {
+            t.t("set.enc.open")
+        });
+        self.enc_chip.set_label(&t.t(if locked {
+            "summary.encrypted"
+        } else {
+            "summary.open"
+        }));
+        (if locked { Tone::Blue } else { Tone::Lime }).apply(&self.enc_chip);
         self.enc_btn.set_visible(a.can_encrypt_later());
         *self.last.borrow_mut() = Some(key);
     }

@@ -189,9 +189,10 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .alp .footbar button.pill:not(.suggested-action):not(.destructive-action) { min-width: 72px; }
 
 /* Settings > Display: the colours to choose from */
-.alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 30px; min-height: 30px; padding: 0; border-radius: 99px;
-  border: 2px solid @a_line; box-shadow: none; outline-offset: 2px; }
-.alp button.swatch:checked { outline: 2px solid @a_txt; border-color: @a_bg; }
+.alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 28px; min-height: 28px; padding: 0; border-radius: 99px; border: none; box-shadow: none; outline-offset: 2px; }
+.alp button.swatch.paper:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 24px; min-height: 24px; border: 2px solid @a_line; }
+.alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):checked { box-shadow: inset 0 0 0 3px @a_txt; }
+.alp button.swatch.paper:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):checked { box-shadow: none; outline: 2px solid @a_acc; }
 .alp button.swatch:focus-visible { outline: 3px solid @a_cbt; }
 .wall-veil { background-color: @a_veil; }
 
@@ -366,6 +367,28 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .sect { font-size: 9.6pt; letter-spacing: 1px; text-transform: uppercase; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
 /* The same line over a group of rows in Settings */
 .settings-pane preferencespage > scrolledwindow > viewport > clamp > box { margin: 0 4px 12px 0; border-spacing: 16px; }
+.alp .settings-pane .boxed-list > row { border: none; min-height: 58px; }
+.alp .settings-pane .boxed-list > row.card-title { min-height: 72px; }
+.alp .settings-pane .boxed-list > row.activatable:hover { background-color: @a_surf2; }
+/* A card with a large first line (demo: About): one surface, lines between */
+.alp .title-card .boxed-list { background-color: @a_surf; border: 1px solid @a_line; border-radius: 16px; padding: 0 17px; }
+.alp .title-card .boxed-list > row { background: none; border: none; border-top: 1px solid @a_line; border-radius: 0; margin: 0; }
+.alp .title-card .boxed-list > row:first-child { border-top: none; }
+.alp .title-card .boxed-list > row > box.header { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
+.title-card .boxed-list > row.card-title label.title { font-size: 14pt; font-weight: 700; }
+.title-card .boxed-list > row.card-title label.subtitle { font-size: 10.8pt; }
+/* Backup Disk: everything about the disk on one card */
+.one-card { background-color: @a_surf; border-radius: 12px; padding: 12px 14px; }
+.alp .one-card .boxed-list > row { background: none; border: none; min-height: 0; margin: 0; }
+.one-card .boxed-list > row > box.header { margin: 0; padding: 0; min-height: 40px; }
+.one-card progressbar trough, .one-card progressbar progress { min-height: 10px; border-radius: 5px; }
+.alp .one-card progressbar:not(.warn):not(.bad) progress { background-color: #57e389; }
+.one-card .spark-card { background: none; }
+.alp .one-card button.pill { padding: 5px 16px; font-size: 11pt; }
+.fact-table label { font-size: 10.8pt; }
+.alp row button.restart:not(.flat):not(.suggested-action):not(.destructive-action):not(.help-btn) { background-color: #c35004; color: #ffffff; }
+.alp row button.restart:not(.flat):not(.suggested-action):not(.destructive-action):not(.help-btn):hover { background-color: #d55f12; }
+.alp button.restart label { color: #ffffff; }
 .settings-pane preferencesgroup > box > box.header { border-top: 1px solid @a_line; padding-top: 10px; margin-bottom: 2px; }
 .settings-pane preferencesgroup > box > box.header .heading { font-size: 9.6pt; font-weight: 400; letter-spacing: 1px; text-transform: uppercase; color: @a_mut; }
 /* A small coloured label at the end of a row (About: Not encrypted) and on a tile */
@@ -376,6 +399,7 @@ label.pill-chip.tone-blue, box.pill-chip.tone-blue, .glass label.home-chip.tone-
 label.pill-chip.tone-warn, box.pill-chip.tone-warn, .glass label.home-chip.tone-warn { background-color: @a_ca; color: @a_cat; }
 label.pill-chip.tone-bad, box.pill-chip.tone-bad, .glass label.home-chip.tone-bad { background-color: @a_cr; color: @a_crt; }
 label.pill-chip.tone-lime, box.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: #bbdb4d; color: #233300; }
+box.pill-chip.archive-chip { background-color: #2165bf; color: #ffffff; }
 box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 /* Home tiles are buttons (0.2.87): no frame of their own, the tile
    brightens on hover, a ring on keyboard focus */
@@ -475,6 +499,7 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .alp .cat-list .chip { border-radius: 0; padding: 0; background: none; }
 /* Group headings in the Settings list (System, ALP-OS, Disks, Advanced) */
 .alp .cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 6px; }
+.alp .cat-list row.cat-head:first-child { padding-top: 0; }
 .cat-list row.cat-head:hover { background: none; }
 .cat-list row.cat-head label { font-size: 8.7pt; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: @a_mut; }
 
@@ -1253,7 +1278,12 @@ fn draw(id: &'static str, size: i32) -> gtk4::Image {
             size,
         });
     });
-    // Another tone, another colour (a check that turns into a warning).
+    follow_tone(&i);
+    i
+}
+
+/// Another tone, another colour (a check that turns into a warning).
+fn follow_tone(i: &gtk4::Image) {
     i.connect_css_classes_notify(|i| {
         if i.storage_type() == gtk4::ImageType::Paintable
             && let Some((id, size)) = drawn_as(i)
@@ -1261,7 +1291,6 @@ fn draw(id: &'static str, size: i32) -> gtk4::Image {
             paint(i, id, size);
         }
     });
-    i
 }
 
 /// One of the demo's icons in a colour of the caller's own (the top bar's
@@ -1331,6 +1360,26 @@ pub fn set_icon(i: &gtk4::Image, name: &str) {
     });
     match (id, size) {
         (Some(id), Some(size)) => paint(i, id, size),
+        // It began as an icon of the theme: from now on it is a drawing.
+        (Some(id), None) => {
+            let size = ICONS
+                .with(|v| {
+                    v.borrow()
+                        .iter()
+                        .find(|(w, _)| w.upgrade().as_ref() == Some(i))
+                        .map(|(_, s)| *s)
+                })
+                .unwrap_or(20);
+            DRAWN.with(|v| {
+                v.borrow_mut().push(Drawn {
+                    image: i.downgrade(),
+                    id,
+                    size,
+                });
+            });
+            follow_tone(i);
+            paint(i, id, size);
+        }
         _ => i.set_icon_name(Some(name)),
     }
 }
@@ -1416,6 +1465,19 @@ pub fn hero_resize(i: &gtk4::Image, size: i32, whole: i32) {
 /// A button with an icon before its words; the arrow of a main button
 /// ("Continue") comes after them, as in the demo.
 pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
+    // The arrow belongs to the page's main button; a button at the end of a
+    // row has its words only (demo).
+    if icon_name.is_empty()
+        || (icon_name == "go-next-symbolic"
+            && !classes
+                .iter()
+                .any(|c| matches!(*c, "suggested-action" | "pill")))
+    {
+        return gtk4::Button::builder()
+            .label(text)
+            .css_classes(classes.to_vec())
+            .build();
+    }
     if icon_name.starts_with("alp:") {
         // One of the demo's drawings before the words, in their colour.
         let i = drawn_or_theme(icon_name, 16, Tone::Blue);
@@ -1503,6 +1565,31 @@ pub fn pill(icon: &str, words: &str, tone: Tone) -> Pill {
     let label = gtk4::Label::new(Some(words));
     root.append(&label);
     Pill { root, label }
+}
+
+/// "Encrypted" (blue, closed lock) or "Not encrypted" (lime, open lock).
+pub struct LockPill {
+    pub root: gtk4::Box,
+    closed: gtk4::Box,
+    open: gtk4::Box,
+}
+
+impl LockPill {
+    pub fn new(t: &alp_screen::i18n::Texts) -> Self {
+        let root = gtk4::Box::builder().visible(false).build();
+        let closed = pill("alp:lockC", &t.t("summary.encrypted"), Tone::Blue).root;
+        let open = pill("alp:lockO", &t.t("summary.open"), Tone::Lime).root;
+        root.append(&closed);
+        root.append(&open);
+        LockPill { root, closed, open }
+    }
+
+    /// `None`: nothing to say.
+    pub fn show(&self, encrypted: Option<bool>) {
+        self.root.set_visible(encrypted.is_some());
+        self.closed.set_visible(encrypted == Some(true));
+        self.open.set_visible(encrypted == Some(false));
+    }
 }
 
 /// Changes the words of a [`button`].

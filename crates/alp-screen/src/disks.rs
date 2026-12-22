@@ -65,6 +65,15 @@ fn esc(s: &str) -> String {
     glib::markup_escape_text(s).to_string()
 }
 
+/// The demo's drawing for a kind of disk.
+fn kind_icon(d: &DiskItem) -> &'static str {
+    match alp_screen::diskfacts::kind_key(d) {
+        "disks.kind.internal" => "alp:disk",
+        "disks.kind.stick" => "alp:usb",
+        _ => "alp:exthdd",
+    }
+}
+
 fn role_color(role: &str) -> (f64, f64, f64) {
     match role {
         "backup" => (0.18, 0.62, 0.45),

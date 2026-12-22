@@ -52,6 +52,50 @@ pub fn look_row(ctx: &Ctx, title: &str) -> adw::ComboRow {
     row
 }
 
+/// Theme in Settings (demo 0.28): the look now, and one button to the other.
+pub fn theme_row(ctx: &Ctx) -> adw::ActionRow {
+    let row = crate::icon_row(&ctx.t("disp.theme"), "alp:sun", Tone::Blue);
+    let b = gtk4::Button::builder()
+        .valign(gtk4::Align::Center)
+        .build();
+    row.add_suffix(&b);
+    let show = {
+        let (r, b, c) = (row.downgrade(), b.downgrade(), ctx.clone());
+        move || {
+            let (Some(r), Some(b)) = (r.upgrade(), b.upgrade()) else {
+                return;
+            };
+            let dark = style::dark();
+            r.set_subtitle(&c.t(if dark {
+                "disp.look.dark"
+            } else {
+                "disp.look.light"
+            }));
+            b.set_label(&c.t(if dark {
+                "disp.theme.light"
+            } else {
+                "disp.theme.dark"
+            }));
+        }
+    };
+    show();
+    let c = ctx.clone();
+    b.connect_clicked(move |_| {
+        let dark = !style::dark();
+        if !style::set_dark(dark) {
+            return;
+        }
+        // Back if alpd cannot keep it, as with the top bar's switch.
+        c.post("live/prefs", json!({ "ui_dark": dark }), move |res| {
+            if res.is_err() {
+                style::set_dark(!dark);
+            }
+        });
+    });
+    adw::StyleManager::default().connect_color_scheme_notify(move |_| show());
+    row
+}
+
 /// "Less motion" (alpd's `less_motion`): this computer has no other place to
 /// ask for it.
 pub fn motion_row(ctx: &Ctx) -> adw::SwitchRow {

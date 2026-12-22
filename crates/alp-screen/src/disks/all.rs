@@ -76,12 +76,12 @@ impl AllDisks {
         for d in disks {
             let row = crate::icon_row(
                 &gtk4::glib::markup_escape_text(&d.title()),
-                if diskfacts::kind_key(d) == "disks.kind.internal" {
-                    "drive-harddisk-symbolic"
+                super::kind_icon(d),
+                if super::kind_icon(d) == "alp:usb" {
+                    Tone::Violet
                 } else {
-                    "drive-removable-media-symbolic"
+                    Tone::Blue
                 },
-                Tone::Blue,
             );
             let mut line = format!(
                 "{} · {}",
@@ -94,6 +94,17 @@ impl AllDisks {
             }
             row.set_subtitle(&line);
             let (key, tone) = holds(d);
+            if d.role == "backup" {
+                // The archive stands out from every other disk (demo).
+                let p = style::pill("alp:pics", &self.ctx.t(key), tone);
+                p.root.set_css_classes(&["pill-chip", "archive-chip"]);
+                if let Some(i) = p.root.first_child() {
+                    i.add_css_class("on-colour");
+                }
+                row.add_suffix(&p.root);
+                self.list.append(&row);
+                continue;
+            }
             row.add_suffix(
                 &gtk4::Label::builder()
                     .label(self.ctx.t(key))

@@ -72,12 +72,12 @@ impl DisplayUi {
         let looks = adw::PreferencesGroup::builder()
             .title(ctx.t("disp.look"))
             .build();
-        looks.add(&appearance::look_row(ctx, "disp.theme"));
-        looks.add(&appearance::motion_row(ctx));
+        looks.add(&appearance::theme_row(ctx));
         let own = looks::Looks::new(ctx);
         for r in own.rows() {
             looks.add(r);
         }
+        looks.add(&appearance::motion_row(ctx));
         page.add(&looks);
         let screen = ScreenRows::new(ctx);
         page.add(&screen.group);

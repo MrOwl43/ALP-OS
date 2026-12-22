@@ -11,34 +11,32 @@ use alp_screen::set::{self, DiskItem};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use libadwaita::prelude::*;
 
 use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
 pub struct DiskHealth {
     ctx: Ctx,
-    pub group: adw::PreferencesGroup,
+    pub root: gtk4::Box,
     tables: gtk4::Box,
     shown: RefCell<Vec<DiskItem>>,
     asked: Cell<bool>,
 }
 
 /// "Good", "Showing wear" or "Failing", with its colour.
-pub fn chip(ctx: &Ctx, health: Option<&str>) -> Option<gtk4::Label> {
+pub fn chip(ctx: &Ctx, health: Option<&str>) -> Option<gtk4::Box> {
     let (key, tone) = match health? {
         "healthy" => ("health.ok", Tone::Ok),
         "wear" => ("disks.health.wear", Tone::Warn),
         "failing" => ("disks.health.failing", Tone::Bad),
         _ => return None,
     };
-    let l = gtk4::Label::builder()
-        .label(ctx.t(key))
-        .css_classes(["pill-chip"])
-        .halign(gtk4::Align::Start)
-        .build();
-    tone.apply(&l);
-    Some(l)
+    let icon = if tone == Tone::Ok {
+        "alp:check"
+    } else {
+        "alp:warn"
+    };
+    Some(style::pill(icon, &ctx.t(key), tone).root)
 }
 
 impl DiskHealth {
@@ -47,14 +45,14 @@ impl DiskHealth {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(12))
             .build();
-        let group = adw::PreferencesGroup::builder()
-            .title(ctx.t("dh.title"))
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
             .visible(false)
             .build();
-        group.add(&tables);
+        root.append(&tables);
         let u = Rc::new(DiskHealth {
             ctx: ctx.clone(),
-            group,
+            root,
             tables,
             shown: RefCell::new(Vec::new()),
             asked: Cell::new(false),
@@ -64,7 +62,7 @@ impl DiskHealth {
             let Some(u) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if u.group.is_mapped() {
+            if u.root.is_mapped() {
                 u.load();
             }
             glib::ControlFlow::Continue
@@ -102,7 +100,7 @@ impl DiskHealth {
         if *self.shown.borrow() == disks {
             return;
         }
-        self.group.set_visible(!disks.is_empty());
+        self.root.set_visible(!disks.is_empty());
         while let Some(c) = self.tables.first_child() {
             self.tables.remove(&c);
         }
@@ -119,27 +117,17 @@ impl DiskHealth {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
             .build();
-        // The look of the page's other rows.
-        let list = gtk4::ListBox::builder()
-            .css_classes(["boxed-list"])
-            .selection_mode(gtk4::SelectionMode::None)
-            .build();
-        card.append(&list);
+        // On the page's one card: names on the left, values on the right.
         let inner = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
-            .margin_top(style::px(14))
-            .margin_bottom(style::px(14))
-            .margin_start(style::px(16))
-            .margin_end(style::px(16))
+            .margin_top(style::px(6))
+            .margin_bottom(style::px(6))
+            .margin_start(style::px(14))
+            .margin_end(style::px(14))
+            .css_classes(["fact-table"])
             .build();
-        list.append(
-            &gtk4::ListBoxRow::builder()
-                .child(&inner)
-                .activatable(false)
-                .focusable(false)
-                .build(),
-        );
+        card.append(&inner);
         if named {
             inner.append(&style::text(&d.title(), &["heading"], false));
         }
@@ -154,6 +142,7 @@ impl DiskHealth {
             n.set_width_request(style::px(170));
             grid.attach(&n, 0, y, 1, 1);
             value.set_hexpand(true);
+            value.set_halign(gtk4::Align::End);
             grid.attach(value, 1, y, 1, 1);
             y += 1;
         };
