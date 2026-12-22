@@ -19,6 +19,7 @@ pub mod home_status;
 pub mod home_view;
 pub mod i18n;
 pub mod icons;
+pub mod import_view;
 pub mod lock_view;
 pub mod lockminimal;
 pub mod meter;

@@ -985,9 +985,9 @@ the archive's disk; allowed file systems only).
   stop after the file being copied; a later look and start go on from there. `409 import.busy`,
   `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
 - `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
-  `stopped`; `media`, `label`; `found {photos, videos, bytes, known, unread}` (`known`: imported from
+  `stopped`; `media`, `label`; `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
   this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
-  archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, bytes}]` (at most 200;
+  archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
   `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
   `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
   `import.stopped`, `import.unplugged`, `import.full`, `import.failed`.

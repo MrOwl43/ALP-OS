@@ -385,6 +385,8 @@ pub struct Folder {
     pub others: bool,
     pub photos: u64,
     pub videos: u64,
+    /// Files beside photos (`.xmp`, `.aae`), which go with them.
+    pub beside: u64,
     pub bytes: u64,
 }
 
@@ -417,13 +419,14 @@ impl Folders {
                 at = PathBuf::from("/");
             }
             let one = match Kind::of(&i.path.to_string_lossy()) {
-                Kind::Photo => (1, 0),
-                Kind::Video => (0, 1),
-                _ => (0, 0),
+                Kind::Photo => (1, 0, 0),
+                Kind::Video => (0, 1, 0),
+                _ => (0, 0, 1),
             };
             by.entry(at).or_default().take(&Folder {
                 photos: one.0,
                 videos: one.1,
+                beside: one.2,
                 bytes: i.size,
                 ..Folder::default()
             });
@@ -480,6 +483,7 @@ impl Folder {
     fn take(&mut self, more: &Folder) {
         self.photos += more.photos;
         self.videos += more.videos;
+        self.beside += more.beside;
         self.bytes += more.bytes;
     }
 }

@@ -503,7 +503,7 @@ pub fn json() -> Value {
         "phase": j.phase.name(),
         "media": j.media,
         "label": j.label,
-        "found": {"photos": j.found.photos, "videos": j.found.videos, "bytes": j.found.bytes,
+        "found": {"photos": j.found.photos, "videos": j.found.videos, "beside": j.found.beside, "bytes": j.found.bytes,
                   "known": j.found.known, "unread": j.found.unread},
         "files": j.at.files, "all_files": j.at.all_files,
         "bytes": j.at.bytes, "all_bytes": j.at.all_bytes,
@@ -513,7 +513,8 @@ pub fn json() -> Value {
         // Names from a disk anyone could have written: text only.
         "folders": j.folders.list.iter().map(|f| json!({
             "name": f.at.iter().map(|n| display_safe(&n.to_string_lossy(), 80)).collect::<Vec<_>>(),
-            "others": f.others, "photos": f.photos, "videos": f.videos, "bytes": f.bytes,
+            "others": f.others, "photos": f.photos, "videos": f.videos, "beside": f.beside,
+            "bytes": f.bytes,
         })).collect::<Vec<_>>(),
         "into": {"first": j.into.0.as_ref().map(|p| p.iter()
                     .map(|n| n.to_string_lossy()).collect::<Vec<_>>()),
