@@ -215,7 +215,7 @@ uid=$(id -u alp-kiosk)
     journalctl -b _UID="$uid" -o cat --no-pager | grep -E 'alp-screen|web process|bwrap|dbus-proxy'
     journalctl -b _UID="$uid" -p warning -o cat --no-pager
 } | grep -v 'test press done' | tail -n 40 | sed 's/^/SCR2 LOG /'
-journalctl -b -u alp-screen.service -o cat --no-pager | grep -E 'alp-screen-(limits|cleanup)' | tail -n 6 | sed 's/^/SCR2 LIMITS /'
+journalctl -b -u alp-screen.service -u alp-screen-limits.service -o cat --no-pager | grep -E 'alp-screen-(limits|cleanup)' | tail -n 6 | sed 's/^/SCR2 LIMITS /'
 # Why the screen stopped or started again, when it did (a restart before
 # the presses failed CI run 46684613746 with no line saying why).
 journalctl -b -u alp-screen.service -o short-monotonic --no-pager \
