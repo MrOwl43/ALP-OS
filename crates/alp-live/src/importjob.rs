@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Import as alpd runs it: one at a time, over a disk of [`crate::media`],
+//! with [`crate::import`] doing the work. This file knows the mounts, the
+//! metadata program, the free room and the gallery.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::fail::Fail;
+use crate::import::{self, At, Facts, Found, Places, Stop};
+use crate::layout::{Day, Source};
+use crate::{archive, immich, index, media};
+
+/// Where the metadata program sees the disk.
+const SEEN: &str = "/run/alp-source";
+/// The longest it may take for one batch of files.
+const META_SECS: u32 = 300;
+
+/// Where an import is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Phase {
+    #[default]
+    None,
+    Looking,
+    /// Looked through; waits for the person's yes.
+    Found,
+    Running,
+    Done,
+    Stopped,
+}
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Looking => "looking",
+            Self::Found => "found",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Job {
+    phase: Phase,
+    media: String,
+    label: String,
+    /// The disk's notes are kept by this ([`media::known_as`]).
+    same: String,
+    found: Found,
+    at: At,
+    /// Why it stopped: a key, and words for the screen.
+    why: Option<(&'static str, String)>,
+    started: Option<Instant>,
+}
+
+static JOB: Mutex<Option<Job>> = Mutex::new(None);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
+    JOB.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn update(f: impl FnOnce(&mut Job)) {
+    if let Some(j) = job().as_mut() {
+        f(j);
+    }
+}
+
+/// An import reads the disk or writes the archive now.
+pub fn working() -> bool {
+    job()
+        .as_ref()
+        .is_some_and(|j| matches!(j.phase, Phase::Looking | Phase::Running))
+}
+
+/// The disk an import works with, so it is not ejected under it.
+pub fn uses(media: &str) -> bool {
+    working() && job().as_ref().is_some_and(|j| j.media == media)
+}
+
+/// Ask it to stop, without waiting.
+pub fn ask_stop() {
+    CANCEL.store(true, Ordering::Relaxed);
+}
+
+/// Ask it to stop and wait for it (switching off, closing the archive).
+/// `true`: nothing works any more. What is done stays; it goes on later.
+pub fn stop(wait: Duration) -> bool {
+    let t = Instant::now();
+    while working() {
+        ask_stop();
+        if t.elapsed() >= wait {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    true
+}
+
+/// Words for the screen, and a key, for each way to end early.
+fn why(s: &Stop) -> (&'static str, String) {
+    match s {
+        Stop::Asked => (
+            "import.stopped",
+            "Stopped. Everything copied so far is in your archive.".into(),
+        ),
+        Stop::SourceGone => (
+            "import.unplugged",
+            "The disk was unplugged. Plug it in again to go on; nothing is copied twice.".into(),
+        ),
+        Stop::Full { more } => (
+            "import.full",
+            format!(
+                "Your archive needs {} GB more free room for the rest.",
+                more.div_ceil(1_000_000_000).max(1)
+            ),
+        ),
+        Stop::Archive(e) => {
+            eprintln!("alpd: import: {e}");
+            (
+                "import.failed",
+                "The archive could not be written. Everything copied so far is in it.".into(),
+            )
+        }
+    }
+}
+
+fn ready() -> Result<(), Fail> {
+    if !index::is_open() || !archive::is_open() || crate::pool::is_degraded() {
+        return Err(Fail::new(
+            "archive.not_open",
+            "Your archive is not ready. Check that all its disks are plugged in.",
+        ));
+    }
+    Ok(())
+}
+
+fn places(root: &Path, same: &str) -> Places {
+    Places {
+        source: root.into(),
+        archive: archive::FILES_MNT.into(),
+        notes: index::path("alp/import").join(same),
+        catalog: index::path("alp/files.catalog"),
+        owner: Some(archive::ARCHIVE_UID),
+    }
+}
+
+/// Look through the disk `media` (all of it, or the folders `only`). The
+/// answer is in [`json()`], phase `found`.
+pub fn look(media: &str, only: Vec<PathBuf>) -> Result<(), Fail> {
+    ready()?;
+    let (label, same) = media::known_as(media)?;
+    let m = media::mount_ro(media)?;
+    {
+        let mut j = job();
+        if j.as_ref()
+            .is_some_and(|j| matches!(j.phase, Phase::Looking | Phase::Running))
+        {
+            return Err(busy());
+        }
+        *j = Some(Job {
+            phase: Phase::Looking,
+            media: media.into(),
+            label,
+            same: same.clone(),
+            started: Some(Instant::now()),
+            ..Job::default()
+        });
+        CANCEL.store(false, Ordering::Relaxed);
+    }
+    std::thread::spawn(move || {
+        let p = places(&m.root, &same);
+        let res = import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f));
+        update(|j| match &res {
+            Ok(f) => {
+                j.found = *f;
+                j.phase = Phase::Found;
+            }
+            Err(s) => {
+                j.phase = Phase::Stopped;
+                j.why = Some(why(s));
+            }
+        });
+    });
+    Ok(())
+}
+
+fn busy() -> Fail {
+    Fail::new("import.busy", "An import is running already.")
+}
+
+/// Import what [`look`] found.
+pub fn start() -> Result<(), Fail> {
+    ready()?;
+    let (media, same, label) = {
+        let mut g = job();
+        let j = g
+            .as_mut()
+            .filter(|j| j.phase == Phase::Found)
+            .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))?;
+        j.phase = Phase::Running;
+        j.started = Some(Instant::now());
+        CANCEL.store(false, Ordering::Relaxed);
+        (j.media.clone(), j.same.clone(), j.label.clone())
+    };
+    // The same disk, still plugged in, or nothing.
+    let m = match media::known_as(&media)
+        .and_then(|(_, now)| {
+            (now == same).then_some(()).ok_or_else(|| {
+                Fail::new("import.unplugged", "The disk is not plugged in any more.")
+            })
+        })
+        .and_then(|()| media::mount_ro(&media))
+    {
+        Ok(m) => m,
+        Err(f) => {
+            update(|j| {
+                j.phase = Phase::Stopped;
+                j.why = Some(why(&Stop::SourceGone));
+            });
+            return Err(f);
+        }
+    };
+    std::thread::spawn(move || {
+        let p = places(&m.root, &same);
+        let source = Source::Import {
+            from: label,
+            by_cable_camera: false,
+        };
+        let zone = zone_seconds();
+        let mut meta = Exif {
+            root: m.root.clone(),
+        };
+        let res = import::run(
+            &p,
+            &source,
+            &mut meta,
+            // Never so far that the photo service would be paused.
+            &|| {
+                index::usage(archive::FILES_MNT)
+                    .map_or(0, |(size, free)| free.saturating_sub(index::reserve(size)))
+            },
+            &|t| day_of(t + zone),
+            &CANCEL,
+            &mut |at| update(|j| j.at = at),
+        );
+        let at = match &res {
+            Ok(a) | Err((_, a)) => *a,
+        };
+        eprintln!(
+            "alpd: import: {} photos, {} videos, {} there already, {} not read, {}",
+            at.photos,
+            at.videos,
+            at.same,
+            at.failed,
+            if res.is_ok() { "done" } else { "stopped" }
+        );
+        if at.photos + at.videos > 0
+            && let Err(e) = immich::show_imports()
+        {
+            // The files are safe; the gallery finds them in its nightly look.
+            eprintln!("alpd: import: the gallery was not told: {}", e.message);
+        }
+        update(|j| {
+            j.at = at;
+            j.phase = if res.is_ok() {
+                Phase::Done
+            } else {
+                Phase::Stopped
+            };
+            j.why = res.err().map(|(s, _)| why(&s));
+        });
+    });
+    Ok(())
+}
+
+/// Seconds to add to UTC for the server's time zone now.
+fn zone_seconds() -> i64 {
+    Command::new("date")
+        .arg("+%z")
+        .output()
+        .ok()
+        .and_then(|o| crate::clock::parse_offset(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(0)
+}
+
+/// The calendar day of a time (seconds since 1970, already in the zone).
+/// Outside the years a camera can have: the first day the layout knows.
+fn day_of(secs: i64) -> Day {
+    // Days to a date (Howard Hinnant's civil_from_days).
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    match (u16::try_from(y), u8::try_from(m), u8::try_from(d)) {
+        (Ok(y), Ok(m), Ok(d)) => Day::new(y, m, d),
+        _ => None,
+    }
+    .or_else(|| Day::new(1971, 1, 1))
+    .expect("1 January 1971 is a day")
+}
+
+/// Dates and cameras from ExifTool, in a unit of its own: photos come from
+/// disks anyone could have written, so the program that reads them sees
+/// that disk read-only, none of the archive, has no network, no sockets and
+/// no rights (`/run/alp/media` itself is root's alone).
+struct Exif {
+    root: PathBuf,
+}
+
+const ASK: [&str; 19] = [
+    // No settings of anybody's; must come first.
+    "-config",
+    "/dev/null",
+    "-json",
+    "-fast",
+    "-m",
+    "-q",
+    "-q",
+    "-charset",
+    "filename=utf8",
+    "-api",
+    "LargeFileSupport=1",
+    "-api",
+    "QuickTimeUTC=1",
+    "-Make",
+    "-Model",
+    "-DateTimeOriginal",
+    "-CreateDate",
+    "-@",
+    "-",
+];
+
+/// One name a line: a name with a line break would be read as two, so it
+/// stays out (its photo goes by the file's own date). Every line starts
+/// with [`SEEN`], so none is read as an option.
+fn asked(files: &[PathBuf]) -> String {
+    files
+        .iter()
+        .filter_map(|f| f.to_str())
+        .filter(|f| !f.contains(['\n', '\r']))
+        .map(|f| format!("{SEEN}/{f}\n"))
+        .collect()
+}
+
+/// ExifTool's answer by file name below [`SEEN`].
+fn answers(out: &[u8]) -> HashMap<String, Facts> {
+    let v: Value = serde_json::from_slice(out).unwrap_or_default();
+    let text = |v: &Value| match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        // A model that is only digits.
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let name = f["SourceFile"].as_str()?.strip_prefix(SEEN)?;
+            let day = |k: &str| f[k].as_str().and_then(Day::parse);
+            Some((
+                name.trim_start_matches('/').to_string(),
+                Facts {
+                    taken: day("DateTimeOriginal").or_else(|| day("CreateDate")),
+                    make: text(&f["Make"]),
+                    model: text(&f["Model"]),
+                },
+            ))
+        })
+        .collect()
+}
+
+impl import::Meta for Exif {
+    fn read(&mut self, files: &[PathBuf]) -> Vec<Facts> {
+        let mut c = Command::new("systemd-run");
+        c.args(["--quiet", "--pipe", "--wait", "--collect"]);
+        for p in [
+            "DynamicUser=yes",
+            "PrivateNetwork=yes",
+            "RestrictAddressFamilies=none",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "PrivateTmp=yes",
+            "PrivateDevices=yes",
+            "ProtectProc=invisible",
+            "ProtectKernelTunables=yes",
+            "ProtectControlGroups=yes",
+            "RestrictNamespaces=yes",
+            "LockPersonality=yes",
+            "NoNewPrivileges=yes",
+            "CapabilityBoundingSet=",
+            "SystemCallArchitectures=native",
+            "SystemCallFilter=@system-service",
+            "InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/log",
+            "MemoryMax=1G",
+            "TasksMax=16",
+            "LimitCORE=0",
+        ] {
+            c.args(["-p", p]);
+        }
+        c.args(["-p", &format!("RuntimeMaxSec={META_SECS}")]);
+        c.args([
+            "-p",
+            &format!("BindReadOnlyPaths={}:{SEEN}", self.root.display()),
+        ]);
+        c.arg("exiftool").args(ASK);
+        let list = asked(files);
+        let out = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .and_then(|mut child| {
+                // Written from beside: a full pipe on both sides would hang.
+                let pipe = child.stdin.take();
+                let w = std::thread::spawn(move || {
+                    if let Some(mut p) = pipe {
+                        let _ = p.write_all(list.as_bytes());
+                    }
+                });
+                let o = child.wait_with_output();
+                let _ = w.join();
+                o
+            });
+        // A file it cannot read makes it end with an error, with an answer
+        // for the others all the same.
+        let mut by = match out {
+            Ok(o) => answers(&o.stdout),
+            Err(e) => {
+                eprintln!("alpd: import: dates and cameras not read: {e}");
+                HashMap::new()
+            }
+        };
+        files
+            .iter()
+            .map(|f| f.to_str().and_then(|f| by.remove(f)).unwrap_or_default())
+            .collect()
+    }
+}
+
+/// `state.import`: only for a signed-in console (it names the disk).
+pub fn json() -> Value {
+    let g = job();
+    let Some(j) = g.as_ref() else {
+        return json!({"phase": "none"});
+    };
+    let speed = j
+        .started
+        .filter(|_| j.phase == Phase::Running && j.at.bytes > 0)
+        .map(|t| j.at.bytes / t.elapsed().as_secs().max(1));
+    let left = speed
+        .filter(|s| *s > 0)
+        .map(|s| j.at.all_bytes.saturating_sub(j.at.bytes) / s);
+    json!({
+        "phase": j.phase.name(),
+        "media": j.media,
+        "label": j.label,
+        "found": {"photos": j.found.photos, "videos": j.found.videos, "bytes": j.found.bytes,
+                  "known": j.found.known, "unread": j.found.unread},
+        "files": j.at.files, "all_files": j.at.all_files,
+        "bytes": j.at.bytes, "all_bytes": j.at.all_bytes,
+        "photos": j.at.photos, "videos": j.at.videos,
+        "same": j.at.same, "failed": j.at.failed,
+        "seconds_left": left,
+        "error": j.why.as_ref().map(|(k, m)| json!({"key": k, "message": m})),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_from_seconds() {
+        let d = |s| {
+            let d = day_of(s);
+            (d.year(), d.month(), d.day())
+        };
+        assert_eq!(d(1_692_008_521), (2023, 8, 14));
+        assert_eq!(d(951_782_400), (2000, 2, 29));
+        assert_eq!(d(951_782_399), (2000, 2, 28));
+        assert_eq!(d(1_704_067_199), (2023, 12, 31));
+        assert_eq!(d(0), (1971, 1, 1));
+        assert_eq!(d(i64::MAX / 2), (1971, 1, 1));
+    }
+
+    #[test]
+    fn names_never_become_options() {
+        let files = ["-execute.jpg", "a\n-delete_original!.jpg", "DCIM/1.jpg"].map(PathBuf::from);
+        assert_eq!(
+            asked(&files),
+            format!("{SEEN}/-execute.jpg\n{SEEN}/DCIM/1.jpg\n")
+        );
+    }
+
+    #[test]
+    fn answers_by_name() {
+        let out = br#"[{"SourceFile":"/run/alp-source/DCIM/1.jpg","Make":"Canon","Model":6,
+            "DateTimeOriginal":"2023:08:14 10:22:01"},
+            {"SourceFile":"/run/alp-source/v.mp4","CreateDate":"2022:01:02 03:04:05"},
+            {"SourceFile":"/etc/shadow","Make":"x"},
+            {"SourceFile":"/run/alp-source/bad.jpg","DateTimeOriginal":"0000:00:00 00:00:00","Make":" "}]"#;
+        let a = answers(out);
+        assert_eq!(a.len(), 3);
+        assert_eq!(a["DCIM/1.jpg"].taken, Day::new(2023, 8, 14));
+        assert_eq!(a["DCIM/1.jpg"].model.as_deref(), Some("6"));
+        assert_eq!(a["v.mp4"].taken, Day::new(2022, 1, 2));
+        assert_eq!(a["bad.jpg"], Facts::default());
+        assert!(answers(b"no json").is_empty());
+    }
+}

@@ -14,6 +14,8 @@ pub mod format;
 pub mod http;
 pub mod immich;
 pub mod immich_restore;
+pub mod import;
+pub mod importjob;
 pub mod index;
 pub mod job;
 pub mod layout;

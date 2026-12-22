@@ -52,6 +52,11 @@ pub const RUN: &str = "/run/alp/immich";
 pub const ORIGINALS_BIND: &str = "/run/alp/immich/originals";
 /// The folders on the archive the server sees under `/data`.
 pub const ORIGINAL_DIRS: [&str; 3] = ["upload", "library", "backups"];
+/// The archive's imported photos (ADR 0051), bound here; the server sees
+/// them read-only at [`IMPORTS_SEEN`], as an external library.
+pub const IMPORTS_BIND: &str = "/run/alp/immich/cameras";
+const IMPORTS_SEEN: &str = "/archive/Cameras";
+const IMPORTS_NAME: &str = "ALPArchive imports";
 /// alpd's own Immich secrets in the index (root, 0700).
 pub const SECRETS: &str = "/var/lib/alp-index/alp/immich";
 pub const ADMIN_EMAIL: &str = "admin@alparchive.local";
@@ -1425,6 +1430,14 @@ pub fn prepare() -> Result<(), String> {
         return Err(format!("{ORIGINALS}: is a link, not a folder"));
     }
     bind(ORIGINALS, ORIGINALS_BIND)?;
+    // Imported photos: only alpd writes there; the server gets it read-only.
+    let imports = Path::new(ARCHIVE_FILES).join(crate::layout::CAMERAS);
+    ensure_dir(&imports, 0o700, UID, UID, true)?;
+    ensure_dir(Path::new(IMPORTS_BIND), 0o700, UID, UID, false)?;
+    if is_link(&imports) {
+        return Err(format!("{}: is a link, not a folder", imports.display()));
+    }
+    bind(&imports.to_string_lossy(), IMPORTS_BIND)?;
     if restore {
         crate::immich_restore::mark_if_backup();
     }
@@ -1469,7 +1482,85 @@ pub fn cleanup() -> Result<(), String> {
     let _ = fs::remove_file(Path::new(RUN).join("db.env"));
     let a = unbind(ORIGINALS_BIND);
     let b = unbind(HOME);
-    a.and(b)
+    let c = unbind(IMPORTS_BIND);
+    a.and(b).and(c)
+}
+
+/// Show what was imported in the gallery: the family's external library over
+/// the imported folders (made once), and a look through it now. It reads
+/// new files only.
+pub fn show_imports() -> Result<(), Fail> {
+    let Some(k) = kept_admin_key() else {
+        return Err(failed("the gallery is not set up yet"));
+    };
+    let auth = api_key_header(&k);
+    let owner = family_id(&k)?.ok_or_else(|| failed("the gallery is not set up yet"))?;
+    let list = call("GET", "/libraries", &auth, None)?;
+    let found = list
+        .json()
+        .and_then(|v| imports_library(&v, &owner))
+        .filter(|_| list.status == 200);
+    let id = match found {
+        Some(id) => id,
+        None => {
+            let r = call(
+                "POST",
+                "/libraries",
+                &auth,
+                Some(&json!({"ownerId": owner, "name": IMPORTS_NAME,
+                    "importPaths": [IMPORTS_SEEN], "exclusionPatterns": []})),
+            )?;
+            r.json()
+                .filter(|_| r.status == 201)
+                .and_then(|v| safe_id(&v["id"]))
+                .ok_or_else(|| {
+                    failed(format!(
+                        "the photo service made no library (answer {})",
+                        r.status
+                    ))
+                })?
+        }
+    };
+    let r = call("POST", &format!("/libraries/{id}/scan"), &auth, None)?;
+    if (200..300).contains(&r.status) {
+        Ok(())
+    } else {
+        Err(failed(format!(
+            "the photo service did not look for new photos (answer {})",
+            r.status
+        )))
+    }
+}
+
+/// Our library of the family's account in Immich's list (pure).
+fn imports_library(list: &Value, owner: &str) -> Option<String> {
+    list.as_array()?
+        .iter()
+        .find(|l| {
+            l["ownerId"] == owner
+                && l["importPaths"]
+                    .as_array()
+                    .is_some_and(|p| p.iter().any(|x| x == IMPORTS_SEEN))
+        })
+        .and_then(|l| safe_id(&l["id"]))
+}
+
+/// An id of the photo service that may go into a path.
+fn safe_id(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .map(str::to_string)
+}
+
+/// alpd's admin key as kept in the index; never makes one.
+fn kept_admin_key() -> Option<Zeroizing<String>> {
+    let k = Zeroizing::new(
+        fs::read_to_string(Path::new(SECRETS).join("admin-api-key"))
+            .ok()?
+            .trim()
+            .to_string(),
+    );
+    (!k.is_empty()).then_some(k)
 }
 
 /// After `alp-immich-images.service` stopped the manager: undo the store.
@@ -1939,6 +2030,22 @@ mod tests {
         assert!(super::ORIGINALS_BIND.starts_with(super::RUN));
         assert!(super::DATA.starts_with(crate::index::MNT));
         assert!(super::TLS_DIR.starts_with(crate::index::MNT));
+    }
+
+    #[test]
+    fn the_imports_library_is_ours_and_the_familys() {
+        use super::imports_library;
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let l = |owner: &str, path: &str, id: &str| serde_json::json!([{"id": id, "ownerId": owner, "importPaths": [path]}]);
+        let seen = super::IMPORTS_SEEN;
+        assert_eq!(
+            imports_library(&l("fam", seen, id), "fam").as_deref(),
+            Some(id)
+        );
+        assert_eq!(imports_library(&l("other", seen, id), "fam"), None);
+        assert_eq!(imports_library(&l("fam", "/other", id), "fam"), None);
+        assert_eq!(imports_library(&l("fam", seen, "../../users"), "fam"), None);
+        assert_eq!(imports_library(&serde_json::json!({}), "fam"), None);
     }
 
     #[test]

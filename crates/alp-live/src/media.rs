@@ -411,6 +411,19 @@ fn resolve(id: &str) -> Result<Part, Fail> {
     Ok(p)
 }
 
+/// The disk's name, and what stays the same when it is plugged in again
+/// (an id is new each time): Import keeps its notes by it.
+pub fn known_as(id: &str) -> Result<(String, String), Fail> {
+    let _g = locked();
+    let p = resolve(id)?;
+    let same: String = format!("{}-{}", p.partuuid, p.fs_uuid)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(128)
+        .collect();
+    Ok((p.label.clone(), same.to_ascii_lowercase()))
+}
+
 /// Mount `id` read-only (or return the existing mount).
 pub fn mount_ro(id: &str) -> Result<MountedMedia, Fail> {
     let _g = locked();

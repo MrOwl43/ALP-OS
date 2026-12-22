@@ -978,6 +978,16 @@ the archive's disk; allowed file systems only).
 - `POST media/list {media, path, offset}` → 200 `{entries: [{name, dir, size_bytes}],
   truncated, skipped}`; at most 10,000 entries per page; links and special files are
   never listed. Only on an open disk (`409 media.not_open`).
+- `POST media/import/look {media, folders?}` (feature `archive_import`, ADR 0051) → 202 `{}`:
+  look for photos and videos on an open or closed disk, all of it or in `folders` (each a list of
+  names). `POST media/import/start` → 202: copy what was found. `POST media/import/stop` → 200:
+  stop after the file being copied; a later look and start go on from there. `409 import.busy`,
+  `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
+- `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
+  `stopped`; `media`, `label`; `found {photos, videos, bytes, known, unread}` (`known`: imported from
+  this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
+  archive already), `failed` (not readable), `seconds_left`; `error {key, message}`:
+  `import.stopped`, `import.unplugged`, `import.full`, `import.failed`.
 - `GET media/file?media=<id>&path=<JSON list, URL-encoded>`: only on an open disk;
   `GET` only (no `HEAD`); only `.jpg .jpeg .png .gif .webp .bmp .mp4 .m4v .mov .webm`
   and, always as `text/plain; charset=utf-8`, `.txt .log .md .csv .json .xml .ini

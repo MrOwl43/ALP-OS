@@ -170,7 +170,14 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
 
 /// `POST media/eject {media}`.
 pub fn eject(b: &Value) -> Result<Response, Fail> {
-    media::eject(&media_id(b)?)?;
+    let id = media_id(b)?;
+    if alp_live::importjob::uses(&id) {
+        return Err(Fail::new(
+            "media.busy",
+            "Photos are being imported from this disk. Stop the import first, then eject it.",
+        ));
+    }
+    media::eject(&id)?;
     forget_state();
     Ok(Response::json(200, &json!({})))
 }

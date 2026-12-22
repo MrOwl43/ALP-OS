@@ -2,7 +2,7 @@
 //! `/api/v1/live/...` for ALP-OS Live (contract: docs/plans/live-alpha-api.md).
 //! The logic is in the `alp-live` crate, shared with `alpctl`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::{
-    admin, archive, chain, clock, disks, display, events, format, immich, immich_restore, index,
-    job, live, pairing, pool, prefs, qr, recovery, update, wifi, wifidriver,
+    admin, archive, chain, clock, disks, display, events, format, immich, immich_restore,
+    importjob, index, job, live, pairing, pool, prefs, qr, recovery, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -499,6 +499,9 @@ fn status_for(key: &str) -> u16 {
         | "setup.busy"
         | "archive.not_creating"
         | "archive.not_open"
+        | "import.busy"
+        | "import.nothing"
+        | "import.unplugged"
         | "update.busy"
         | "update.unsupported"
         | "update.none"
@@ -1795,7 +1798,7 @@ impl Live {
         } else {
             index::check_password(&pw)?;
         }
-        if Job::running(&lock(&self.archive_job)) {
+        if Job::running(&lock(&self.archive_job)) || importjob::working() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
         let job = self.start_encrypt(pw);
@@ -2262,6 +2265,49 @@ impl Live {
         Ok(())
     }
 
+    /// `POST media/import/look {media, folders?}`: what is on the disk (or in
+    /// these folders, each a list of names) that the archive lacks.
+    fn import_look(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let media = field(&b, "media")?
+            .as_str()
+            .ok_or_else(|| Fail::new("request.json", "\"media\" must be text."))?
+            .to_string();
+        let folders = b
+            .get("folders")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if folders.len() > 1000 {
+            return Err(Fail::new("request.json", "Give at most 1000 folders."));
+        }
+        let only = folders
+            .iter()
+            .map(|f| live_media::path_names(f).map(|n| n.iter().collect()))
+            .collect::<Result<Vec<PathBuf>, Fail>>()?;
+        self.import_may()?;
+        importjob::look(&media, only)?;
+        Ok(Response::json(202, &json!({})))
+    }
+
+    /// `POST media/import/start`: copy what the last look found.
+    fn import_start(&self) -> Result<Response, Fail> {
+        self.import_may()?;
+        importjob::start()?;
+        Ok(Response::json(202, &json!({})))
+    }
+
+    /// Nothing is added to an archive at risk, or while something else owns
+    /// it (an encryption, a repair, switching off).
+    fn import_may(&self) -> Result<(), Fail> {
+        self.need_open()?;
+        self.not_critical()?;
+        if self.archive_busy() {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+        Ok(())
+    }
+
     fn need_open(&self) -> Result<(), Fail> {
         if !self.require_index || index::is_open() {
             Ok(())
@@ -2663,6 +2709,13 @@ impl Live {
             // GET only: a HEAD answer would carry the body (review N2).
             "media/file" if req.method == "GET" => live_media::file(req),
             "media/eject" if post => body(req).and_then(|b| live_media::eject(&b)),
+            // Import (ADR 0051): look through a disk, then copy.
+            "media/import/look" if post => self.import_look(req),
+            "media/import/start" if post => self.import_start(),
+            "media/import/stop" if post => {
+                importjob::ask_stop();
+                Ok(Response::json(200, &json!({})))
+            }
             "password/check" if post => password_field(req)
                 .and_then(|pw| self.check_password(&pw))
                 .map(|()| Response::json(200, &json!({}))),
@@ -2825,6 +2878,9 @@ impl Live {
             | "media/list"
             | "media/file"
             | "media/eject"
+            | "media/import/look"
+            | "media/import/start"
+            | "media/import/stop"
             | "archive/cancel"
             | "password/check"
             | "reset"
@@ -2894,6 +2950,8 @@ impl Live {
         }
         // External disks for Files (stage F): only for a signed-in console.
         v["media"] = if open { live_media::state() } else { json!([]) };
+        // It names the disk, so only for a signed-in console too.
+        v["import"] = if open { importjob::json() } else { Value::Null };
         v
     }
 
@@ -4735,6 +4793,13 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
+                if !importjob::stop(IMPORT_STOP) {
+                    return Err(job::End::failed(
+                        archive::CODE_RESET,
+                        "deleting",
+                        "an import did not stop; nothing was deleted",
+                    ));
+                }
                 what = (me.wipe)(bound.as_deref(), say)
                     .map_err(|f| job::End::failed(archive::CODE_RESET, "erasing", f.message))?;
                 Ok(())
@@ -5181,6 +5246,10 @@ impl Live {
             }
         };
         let stop = |unit: &str, secs: u64| bounded("systemctl", &["stop", unit], secs);
+        // An import ends after the file it copies now; it goes on later.
+        if !importjob::stop(IMPORT_STOP) {
+            eprintln!("alpd: import: still copying at the end");
+        }
         // Photos came in since the last backup of the gallery's database:
         // one more, so that a new stick can bring the gallery back.
         step(self, "immich", "Stopping the photo service…", 10, &|| {
@@ -5715,6 +5784,9 @@ fn restart_after_reset(res: &Result<(), job::End>, real: bool) -> bool {
 /// backup disk) stays on the screen before the restart starts.
 const RESET_RESTART_PAUSE: Duration = Duration::from_secs(8);
 
+/// How long an import may take to stop (it looks after every megabyte).
+const IMPORT_STOP: Duration = Duration::from_secs(20);
+
 /// Held while `password/setup` runs (see there).
 static SETUP: Mutex<()> = Mutex::new(());
 
@@ -5738,6 +5810,7 @@ const FEATURES: &[&str] = &[
     "prefs",
     "idle_lock_pref",
     "media_files",
+    "archive_import",
     "clock",
     "gallery_session",
     "clock_sync",
