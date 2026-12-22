@@ -359,7 +359,7 @@ technician = "Job disk.check (crates/alp-live/src/disks.rs check_disk): the disk
 [ALP-STO-126]
 severity = "action"
 title = "The old archive could not be opened"
-action = "Check that every archive disk is connected and that you typed the 15 recovery words of this archive. Nothing on the disks was erased; you can try again."
+action = "Check that every archive disk is connected and that you typed the recovery words of this archive (12, or 15 on an older one). Nothing on the disks was erased; you can try again."
 technician = "Job archive.reopen (crates/alp-live/src/pool.rs reopen, plan 0.2.8-reopen-archive): the words did not open every member (cryptsetup open --test-passphrase), a member was missing, luksKillSlot/luksAddKey on slot 0 failed (the recovery slots stay, a retry finishes it), or btrfs filesystem show counted another number of devices. Secrets are never logged. Logs: journalctl -u alpd; cryptsetup luksDump on each alp-data partition."
 
 # ----------------------------------------------------------------- KEY

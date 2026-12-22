@@ -3293,8 +3293,18 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
                 .into(),
         );
     }
-    if remove_own_files(&Path::new(HOST_MNT).join(DIR))? {
-        Ok("the archive was deleted".into())
+    let dir = Path::new(HOST_MNT).join(DIR);
+    let open_copy = dir.join(PLAIN).is_dir() && dir.join(PLAIN_ID).is_file();
+    if remove_own_files(&dir)? {
+        // Encrypt later was not finished: the open copy is a folder of
+        // normal photos and stays, as any open archive does (ADR 0016), but
+        // never without saying so.
+        Ok(if open_copy {
+            "the encrypted archive was deleted; an open copy of the photos stays on the backup disk in ALPArchive/files"
+        } else {
+            "the archive was deleted"
+        }
+        .into())
     } else {
         Ok("no archive was found on the backup disk".into())
     }

@@ -1399,9 +1399,13 @@ pub fn prepare() -> Result<(), String> {
     // A new index on an archive that already holds a gallery: its backup is
     // put back once the photo service runs (ADR 0025).
     let restore = pg_new;
-    if pg_new {
+    if pg_new && !crate::pool::record().is_some_and(|r| r.members.len() > 1) {
         // No copy-on-write for the database on btrfs (fewer writes on the
         // stick; Postgres has its own checksums). Best effort.
+        // Never on a pool of two disks: without copy-on-write btrfs keeps no
+        // checksums, so after one disk dropped out for a while (a loose USB
+        // cable) it cannot tell its old database pages from the new ones
+        // and reads both.
         let _ = Command::new("chattr").arg("+C").arg(&pg).output();
     }
     ensure_dir(&data.join("valkey"), 0o700, UID, UID, false)?;
