@@ -504,7 +504,7 @@ fn check_csr(csr: &str) -> Result<(), Fail> {
         csr,
     )
     .map_err(|_| bad("unreadable"))?;
-    if !(text.contains("prime256v1") || text.contains("P-256")) {
+    if !p256_key_text(&text) {
         return Err(bad("only P-256 keys"));
     }
     Ok(())
@@ -740,8 +740,6 @@ fn write_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn register_append_entry(entry: &Value) -> Result<(), Fail> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let failed = |e: String| {
         Fail::new(
             "pair.failed",
@@ -755,15 +753,37 @@ fn register_append_entry(entry: &Value) -> Result<(), Fail> {
     let e = entry.to_string();
     let sig = sign_kid(&register_message(&prev, &e)).map_err(failed)?;
     let line = json!({"entry": entry, "sig": sig}).to_string();
+    append_line(&register_path(), &line).map_err(|e| failed(e.to_string()))
+}
+
+/// Add one whole line to `path`. A line cut off by a full disk or a power
+/// cut must not swallow the next one: a removed phone whose line was glued
+/// to such a rest would be let in again after a restart.
+fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     let mut f = fs::OpenOptions::new()
+        .read(true)
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(register_path())
-        .map_err(|e| failed(e.to_string()))?;
-    f.write_all(format!("{line}\n").as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| failed(e.to_string()))
+        .open(path)?;
+    let len = f.metadata()?.len();
+    let mut text = format!("{line}\n");
+    if len > 0 {
+        let mut last = [0u8; 1];
+        f.seek(SeekFrom::Start(len - 1))?;
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            text.insert(0, '\n');
+        }
+    }
+    let r = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+    if r.is_err() {
+        // Not said to be saved, so nothing of it stays.
+        let _ = f.set_len(len);
+    }
+    r
 }
 
 /// The devices now: later lines override earlier ones (a revocation is a
@@ -994,6 +1014,21 @@ mod tests {
         assert!(!p256_key_text(
             "Public-Key: (384 bit)\nASN1 OID: secp384r1\n"
         ));
+    }
+
+    #[test]
+    fn a_cut_off_line_never_swallows_the_next() {
+        let f = std::env::temp_dir().join(format!("alp-register-{}", std::process::id()));
+        let _ = fs::remove_file(&f);
+        append_line(&f, "one").unwrap();
+        append_line(&f, "two").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "one\ntwo\n");
+        fs::write(&f, "one\n{\"entry\": {\"se").unwrap();
+        append_line(&f, "three").unwrap();
+        let text = fs::read_to_string(&f).unwrap();
+        assert_eq!(text.lines().last(), Some("three"));
+        assert_eq!(text.lines().count(), 3);
+        fs::remove_file(&f).unwrap();
     }
 
     #[test]
