@@ -499,7 +499,7 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .alp button.suggested-action.suggested-action:disabled label, .alp button.suggested-action.suggested-action:disabled image { color: @a_dis_fg; }
 /* No arrow while there is nowhere to go (demo). */
 .alp button.suggested-action:disabled .goes-on image { -gtk-icon-size: 1px; opacity: 0; margin: 0 -3px; }
-.alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.6); }
+.alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.75); }
 /* The demo fades the whole button, and only once (libadwaita fades it too). */
 .alp button.suggested-action:disabled { background-color: @a_dis; color: @a_dis_fg; opacity: 1; filter: none; }
 .alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }

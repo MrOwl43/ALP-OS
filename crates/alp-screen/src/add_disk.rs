@@ -66,6 +66,17 @@ fn column(spacing: i32) -> gtk4::Box {
         .build()
 }
 
+/// Back at the left end of the bottom bar, the others at the right one.
+fn foot(back: &gtk4::Button, others: &[&gtk4::Button]) -> gtk4::Box {
+    let row = gtk4::Box::builder().spacing(style::px(12)).build();
+    row.append(back);
+    row.append(&gtk4::Box::builder().hexpand(true).build());
+    for b in others {
+        row.append(*b);
+    }
+    row
+}
+
 fn esc(s: &str) -> String {
     gtk4::glib::markup_escape_text(s).to_string()
 }
@@ -89,30 +100,33 @@ impl AddDisk {
         let joining = adw::PreferencesGroup::new();
         let run_row = crate::icon_row("", "alp:exthdd", Tone::Blue);
         run_row.set_title_lines(0);
-        joining.add(&run_row);
+        // One card, like the disk's own above it.
+        let head = gtk4::ListBox::builder()
+            .css_classes(["boxed-list"])
+            .selection_mode(gtk4::SelectionMode::None)
+            .build();
+        head.append(&run_row);
         let line = style::text("", &[], false);
         let bar = gtk4::ProgressBar::new();
         bar.set_accessible_role(gtk4::AccessibleRole::Img);
         let detail = style::text("", &["dim-label"], false);
         let leave = gtk4::Button::builder()
             .label(ctx.t("add.leave"))
-            .css_classes(["flat"])
+            .css_classes(["pill"])
             .build();
         let retry = style::button(
             "view-refresh-symbolic",
             &ctx.t("common.tryagain"),
-            &["suggested-action"],
+            &["suggested-action", "pill"],
         );
         let buttons = gtk4::Box::builder().spacing(style::px(8)).build();
         buttons.append(&retry);
         buttons.append(&leave);
         let col = column(8);
-        col.set_margin_top(style::px(10));
-        col.set_margin_bottom(style::px(8));
-        col.set_margin_start(style::px(4));
-        col.set_margin_end(style::px(4));
+        col.add_css_class("one-card");
         for w in [
-            line.upcast_ref::<gtk4::Widget>(),
+            head.upcast_ref::<gtk4::Widget>(),
+            line.upcast_ref(),
             bar.upcast_ref(),
             detail.upcast_ref(),
             buttons.upcast_ref(),
@@ -231,9 +245,8 @@ impl AddDisk {
         let b = style::button(
             "go-previous-symbolic",
             &self.ctx.t("common.back"),
-            &["flat"],
+            &["pill"],
         );
-        b.set_halign(gtk4::Align::Start);
         let c = self.ctx.clone();
         b.connect_clicked(move |_| c.back_to("disk"));
         b
@@ -249,12 +262,12 @@ impl AddDisk {
             .height_request(style::px(40))
             .halign(gtk4::Align::Center)
             .build();
-        let page = style::panel(
+        let page = style::panel_pinned(
             &[
-                self.back().upcast_ref(),
                 wait.upcast_ref(),
                 style::text(&ctx.t("add.looking"), &["lead"], true).upcast_ref(),
             ],
+            foot(&self.back(), &[]).upcast_ref(),
             560,
         );
         ctx.show_page(PAGE, &page);
@@ -300,15 +313,9 @@ impl AddDisk {
         };
         list.show_cards(cards, Page::SecondDisk);
         let refresh = style::button("view-refresh-symbolic", &ctx.t("add.refresh"), &["pill"]);
-        refresh.set_halign(gtk4::Align::Center);
         let me = self.clone();
         refresh.connect_clicked(move |_| me.open());
         let col = column(12);
-        col.set_margin_start(style::px(48));
-        col.set_margin_end(style::px(48));
-        col.set_margin_top(style::px(24));
-        col.set_margin_bottom(style::px(24));
-        col.append(&self.back());
         col.append(&style::text(&ctx.t("add.title"), &["title-1"], false));
         col.append(&style::text(
             &ctx.fill("add.lead", &[("first", &look.first)]),
@@ -321,9 +328,11 @@ impl AddDisk {
             col.append(&none.root);
         }
         col.append(&list.root);
-        col.append(&refresh);
+        // As wide as the disk pages of the setup, their buttons below.
+        let foot = foot(&self.back(), &[&refresh]);
+        let page = style::panel_pinned(&[col.upcast_ref()], foot.upcast_ref(), 1144);
         // STOP and LAST CHANCE cover the whole page.
-        let over = gtk4::Overlay::builder().child(&style::scroll(&col)).build();
+        let over = gtk4::Overlay::builder().child(&page).build();
         list.set_host(&over);
         ctx.show_page(PAGE, &over);
     }
@@ -353,11 +362,6 @@ impl AddDisk {
 
     /// STOP and LAST CHANCE for a disk that only alpd saw something on.
     fn delete_first(self: &Rc<Self>, look: &Rc<Look>, pick: Pick, w: Wizard) {
-        let shade = gtk4::Box::builder()
-            .css_classes(["wiz-shade"])
-            .hexpand(true)
-            .vexpand(true)
-            .build();
         let (me, look) = (self.clone(), look.clone());
         let page = DeletePage::new(w, self.ctx.texts.clone(), move |ok| {
             if ok {
@@ -366,9 +370,7 @@ impl AddDisk {
                 me.open();
             }
         });
-        page.root.set_hexpand(true);
-        shade.append(&page.root);
-        self.ctx.show_page(PAGE, &shade);
+        self.ctx.show_page(PAGE, &page.root);
     }
 
     /// What happens to the disk and the archive, the words and the password.
@@ -406,19 +408,14 @@ impl AddDisk {
             &ctx.t("add.go"),
             &["suggested-action", "pill"],
         );
-        go.set_halign(gtk4::Align::Center);
         let words_line = style::text(&ctx.t("add.words"), &["heading"], true);
         let (pp_box, pw_box) = (
             style::field(&ctx.t("where.reopen.pp"), &pp),
             style::field(&ctx.t("add.pw"), &pw),
         );
         let back = self.back();
-        let mut all: Vec<&gtk4::Widget> = vec![
-            back.upcast_ref(),
-            hero.upcast_ref(),
-            title.upcast_ref(),
-            know.upcast_ref(),
-        ];
+        let mut all: Vec<&gtk4::Widget> =
+            vec![hero.upcast_ref(), title.upcast_ref(), know.upcast_ref()];
         if look.words {
             all.push(words_line.upcast_ref());
             all.push(sheet.upcast_ref());
@@ -426,12 +423,9 @@ impl AddDisk {
                 all.push(pp_box.upcast_ref());
             }
         }
-        all.extend([
-            pw_box.upcast_ref::<gtk4::Widget>(),
-            go.upcast_ref(),
-            note.root.upcast_ref(),
-        ]);
-        let page = style::scroll(&style::panel(&all, 680));
+        all.extend([pw_box.upcast_ref::<gtk4::Widget>(), note.root.upcast_ref()]);
+        let foot = foot(&back, &[&go]);
+        let page = style::panel_pinned(&all, foot.upcast_ref(), 680);
         {
             let (words, pp, pw) = (words.clone(), pp.clone(), pw.clone());
             page.connect_unmap(move |_| {
@@ -537,24 +531,22 @@ impl AddDisk {
             &["pill"],
         );
         for b in [&done, &again] {
-            b.set_halign(gtk4::Align::Center);
             b.set_visible(false);
         }
         let c = ctx.clone();
         done.connect_clicked(move |_| c.back_to("disk"));
         let me = self.clone();
         again.connect_clicked(move |_| me.open());
-        let page = style::scroll(&style::panel(
+        let page = style::panel_pinned(
             &[
                 hero.upcast_ref(),
                 title.upcast_ref(),
                 bar.upcast_ref(),
                 line.upcast_ref(),
-                done.upcast_ref(),
-                again.upcast_ref(),
             ],
+            style::foot_row(&[again.upcast_ref(), done.upcast_ref()]).upcast_ref(),
             620,
-        ));
+        );
         ctx.show_page(PAGE, &page);
         *self.run.borrow_mut() = Some(Rc::new(Run {
             title,
