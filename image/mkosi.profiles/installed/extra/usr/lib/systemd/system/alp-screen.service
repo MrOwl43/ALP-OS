@@ -33,6 +33,10 @@ RuntimeDirectoryMode=0700
 # Software rendering when no GPU driver loads (old laptops): wlroots' own
 # fallback, and GTK's cairo renderer. VERIFY GSK_RENDERER=cairo on GTK 4.18.
 Environment=HOME=/run/alp-kiosk XDG_SESSION_TYPE=wayland WLR_RENDERER_ALLOW_SOFTWARE=1
+# The keyboard layouts chosen in Settings (ADR 0059): cage makes its keymap
+# from the xkb rules file "alp", which alpd writes to /run/alp/xkb/rules/;
+# without it, the image's own (/usr/share/X11/xkb/rules/alp, English).
+Environment=XKB_CONFIG_EXTRA_PATH=/run/alp/xkb XKB_DEFAULT_RULES=alp
 # Only ExecStartPre= and ExecStart= may be commands of this unit before it
 # stops (and ExecStopPost=, after cage is gone): systemd resets the TTY
 # above for every command it runs (exec-invoke.c v257,

@@ -39,3 +39,31 @@ In a virtual machine with cage 0.2.1, wlroots 0.19, swayidle 1.9 and wlr-randr 0
 the output's DPMS went to Off after the time, came back with a mouse movement and with a key, and kept a resolution that
 was not the monitor's first one. Not checked: the image's own versions (Debian trixie: cage 0.2.0, wlroots 0.18), real
 graphics chips, a laptop panel.
+
+## 3. Keyboard layouts
+
+- Settings > Time and language, as in the demo: up to three layouts, and the keys that switch between them. 13 layouts,
+  each one with a name, a short name for the top bar, and known to the image's xkb-data (`alp-live/src/keyboard.rs`).
+- cage reads the layout only when a keyboard appears. alpd writes the xkb rules file `alp` to `/run/alp/xkb/rules/` and
+  lets the keyboards go and come back (a udev "remove" and "add" event each); nothing on the screen closes. The cage unit
+  names the folder (`XKB_CONFIG_EXTRA_PATH`). Before alpd has written it, the image's own file with the same name gives
+  the English layout.
+- **Nobody is locked out.** Adding a layout after the ones in use is kept at once: everything that could be typed still
+  can. Removing or replacing one is tried for 120 seconds: it stays only when the person types the ALP-OS Password with
+  it. Otherwise, and after a restart, the layouts from before are back. With no password set, a press on Keep is enough.
+- One layout with the letters a to z must stay, for the recovery words, the disk's unlock phrase and Wi-Fi passwords
+  (`400 keyboard.latin`).
+- Which layout is in use shows in the top bar (also on the lock screen) and beside the password field of every password
+  question. A click is the next layout: alpd sends the switch keys through the keyboard's own event device. alp-screen
+  reads the layout from GTK (4.18 or later), so it is right after the keys too.
+- `POST keyboard/next` works on the lock screen without a sign-in, because that is where it is needed. It takes no
+  value and can only press the switch keys the owner chose. Everything else needs the signed-in console, as other
+  settings do.
+- The maintenance login on tty2 keeps the English layout.
+
+### Checked
+
+In the same virtual machine, with the real alp-screen (GTK 4.22) and the xkb file written by this code: English, Hebrew
+and Russian were set without a restart of the screen, a password-like text typed right in each, and the top bar's name
+followed both Alt + Shift and the button. The rest of the API ran only in unit tests and against a stand-in for alpd.
+Not checked: Debian's cage and GTK 4.18, a real keyboard, a Bluetooth keyboard.

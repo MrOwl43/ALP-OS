@@ -485,6 +485,8 @@ pub struct Live {
     net: network::Net,
     /// The built-in screen's brightness (ADR 0059).
     panel: screen::Panel,
+    /// Keyboard layouts and a change being tried (ADR 0059).
+    keyboard: keyboard::Keyboard,
 }
 
 /// A screen mode change waiting for `display/mode/keep`.
@@ -1068,6 +1070,7 @@ impl Live {
             revert_after: Duration::from_secs(15),
             net: network::Net::new(),
             panel: screen::Panel::new(),
+            keyboard: keyboard::Keyboard::new(),
         })
     }
 
@@ -3009,20 +3012,7 @@ impl Live {
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
         }
-        let free = matches!(
-            route,
-            "state"
-                | "unlock"
-                | "password/setup"
-                | "console/signin"
-                | "console/lock"
-                // The maintenance login's own password is asked on tty2.
-                | "console/tty2"
-                | "power/off"
-                // A phone that is pairing (ADR 0017): its token is the credential.
-                | "pair/v1/request"
-                | "pair/v1/status"
-        );
+        let free = free_route(route);
         if !free && !self.console_open(req, true) {
             return err(&Fail::new("console.locked", "Sign in first."));
         }
@@ -3176,6 +3166,11 @@ impl Live {
             "display/mode/keep" if post => self.display_keep(req),
             "display/mode/revert" if post => self.display_revert(req),
             "display/brightness" if post => self.brightness_set(req),
+            "keyboard" if get => self.keyboard_choices(),
+            "keyboard" if post => self.keyboard_set(req),
+            "keyboard/keep" if post => self.keyboard_keep(req),
+            "keyboard/revert" if post => self.keyboard_revert(req),
+            "keyboard/next" if post => self.keyboard_next(req),
             "disks/check" if post => self.disks_check(req),
             "disks/prepare" if post => self.need_open().and_then(|()| self.disks_prepare(req)),
             "disks/format/estimate" if post => {
@@ -3412,6 +3407,10 @@ impl Live {
             | "display/mode/keep"
             | "display/mode/revert"
             | "display/brightness"
+            | "keyboard"
+            | "keyboard/keep"
+            | "keyboard/revert"
+            | "keyboard/next"
             | "disks/check"
             | "disks/prepare"
             | "disks/format/estimate"
@@ -3872,6 +3871,7 @@ impl Live {
     /// starts, when the same screen is connected.
     pub fn watch_display(self: &Arc<Self>) {
         self.restore_brightness();
+        self.restore_keyboard();
         if !display::modes_supported() {
             return;
         }
@@ -4014,6 +4014,7 @@ impl Live {
             "update": self.update_json(),
             "install": live_install::state_json(),
             "display": display::state_json(),
+            "keyboard": self.keyboard_state(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
@@ -6501,6 +6502,26 @@ fn setup_busy() -> Fail {
     )
 }
 
+/// What a locked screen may ask for: the rest needs the console's sign-in.
+fn free_route(route: &str) -> bool {
+    matches!(
+        route,
+        "state"
+            | "unlock"
+            | "password/setup"
+            | "console/signin"
+            | "console/lock"
+            // The maintenance login's own password is asked on tty2.
+            | "console/tty2"
+            // The layout switch, where the password is typed (ADR 0059).
+            | "keyboard/next"
+            | "power/off"
+            // A phone that is pairing (ADR 0017): its token is the credential.
+            | "pair/v1/request"
+            | "pair/v1/status"
+    )
+}
+
 /// Server capabilities announced in the state (`features`).
 const FEATURES: &[&str] = &[
     "connection_check",
@@ -6537,6 +6558,9 @@ fn features() -> Vec<&'static str> {
     let mut f = FEATURES.to_vec();
     if display::modes_supported() {
         f.push("display_modes");
+    }
+    if std::path::Path::new("/usr/share/X11/xkb/rules/alp").exists() {
+        f.push("keyboard_layouts");
     }
     if display::off_supported() {
         f.push("screen_off");
@@ -7397,6 +7421,7 @@ mod tests {
             clock_set: fake_clock_set,
             revert_after: Duration::from_millis(300),
             net: network::Net::for_test(name, network::test_ports),
+            keyboard: keyboard::Keyboard::for_test(name),
             ..Arc::try_unwrap(l).ok().unwrap()
         })
     }
@@ -10306,6 +10331,9 @@ mod live_api_random_hex_tests;
 
 #[path = "live_api_network.rs"]
 mod network;
+
+#[path = "live_api_keyboard.rs"]
+mod keyboard;
 
 #[path = "live_api_screen.rs"]
 mod screen;

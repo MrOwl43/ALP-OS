@@ -74,6 +74,8 @@ pub struct TimeUi {
     sync: gtk4::Button,
     pub zone: adw::ActionRow,
     pub zone_btn: gtk4::Button,
+    /// The keyboard layouts (ADR 0059).
+    keyboard: Rc<crate::display::keyboard::KeyboardUi>,
     /// The line under the clock row's title: the time, then what the last
     /// "Sync now" said.
     extra: RefCell<String>,
@@ -115,6 +117,10 @@ impl TimeUi {
         g.add(&zone);
         g.add(&clock);
         page.add(&g);
+        let keyboard = crate::display::keyboard::KeyboardUi::new(ctx);
+        page.add(&keyboard.wait_group);
+        page.add(&keyboard.group);
+        page.add(&keyboard.switch_group);
 
         let ui = Rc::new(TimeUi {
             ctx: ctx.clone(),
@@ -123,6 +129,7 @@ impl TimeUi {
             sync,
             zone,
             zone_btn,
+            keyboard,
             extra: RefCell::new(String::new()),
             syncing: Cell::new(false),
             last: RefCell::new(None),
@@ -133,6 +140,7 @@ impl TimeUi {
     }
 
     pub fn update(&self, w: &Value) {
+        self.keyboard.update(w);
         self.sync.set_visible(set::has(w, "clock_sync"));
         self.clock
             .set_visible(set::has(w, "clock") || w["clock"].is_object());

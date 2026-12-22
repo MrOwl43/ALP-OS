@@ -23,6 +23,7 @@ pub mod import;
 pub mod importjob;
 pub mod index;
 pub mod job;
+pub mod keyboard;
 pub mod layout;
 pub mod leftovers;
 pub mod live;

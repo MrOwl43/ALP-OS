@@ -7,6 +7,7 @@
 
 pub mod appearance;
 pub mod brightness;
+pub mod keyboard;
 pub mod screenoff;
 
 use std::cell::{Cell, RefCell};
@@ -547,6 +548,7 @@ impl ScreenRows {
     pub fn update(self: &Rc<Self>, w: &Value) {
         // Here, because this also runs while the screen is locked.
         screenoff::follow(w, self.ctx.local.get().saver);
+        keyboard::follow(w);
         if let Some(b) = &self.bright {
             b.update(w);
         }

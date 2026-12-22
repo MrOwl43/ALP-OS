@@ -95,6 +95,9 @@ pub struct Prefs {
     /// The built-in screen's brightness the person chose, in percent; None:
     /// as the computer starts. Set only through `POST display/brightness`.
     pub brightness: Option<u8>,
+    /// The keyboard layouts and the keys that switch them. Set only through
+    /// `POST keyboard`, which asks before a layout goes.
+    pub keyboard: crate::keyboard::Settings,
 }
 
 impl Default for Prefs {
@@ -115,6 +118,7 @@ impl Default for Prefs {
             ui_dark: true,
             screen_off_seconds: SCREEN_OFF_DEFAULT,
             brightness: None,
+            keyboard: crate::keyboard::Settings::default(),
         }
     }
 }
@@ -287,6 +291,10 @@ impl Prefs {
                 .get("brightness")
                 .and_then(Value::as_u64)
                 .and_then(crate::backlight::percent_ok),
+            keyboard: v
+                .get("keyboard")
+                .and_then(|k| crate::keyboard::Settings::from_json(k).ok())
+                .unwrap_or(d.keyboard),
         }
     }
 
@@ -317,6 +325,7 @@ impl Prefs {
         };
         v["remote_access"] = self.remote_access.into();
         v["brightness"] = self.brightness.into();
+        v["keyboard"] = self.keyboard.json();
         v["remote_relay"] = self.remote_relay.clone().into();
         v
     }
@@ -492,6 +501,21 @@ mod tests {
             let q = Prefs::parse(&format!(r#"{{"brightness": {bad}}}"#));
             assert_eq!(q.brightness, None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_keyboard_is_kept_and_a_damaged_one_is_english() {
+        let mut p = Prefs::default();
+        assert_eq!(p.keyboard.layouts, ["us"]);
+        p.keyboard.layouts = vec!["us", "il"];
+        assert_eq!(
+            Prefs::parse(&p.file_json().to_string()).keyboard,
+            p.keyboard
+        );
+        assert!(p.apply(&json!({"keyboard": {"layouts": ["de"]}})).is_err());
+        // A file that would leave no letters a to z.
+        let q = Prefs::parse(r#"{"keyboard": {"layouts": ["il"], "switch": "alt_shift"}}"#);
+        assert_eq!(q.keyboard.layouts, ["us"]);
     }
 
     #[test]
