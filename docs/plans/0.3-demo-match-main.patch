@@ -1,16 +1,16 @@
 diff --git a/crates/alp-screen/src/main.rs b/crates/alp-screen/src/main.rs
-index ab08075..ea61adf 100644
+index 8009252..ebb5f96 100644
 --- a/crates/alp-screen/src/main.rs
 +++ b/crates/alp-screen/src/main.rs
-@@ -108,7 +108,6 @@ struct Ui {
-     /// The 0.3 Home tiles (`home_view`).
-     tiles: Rc<home3::Home3>,
+@@ -113,7 +113,6 @@ struct Ui {
+     /// The Files page, with Import.
+     files3: Rc<files3::FilesUi>,
      /// Open-padlock card: shown only while the archive is not encrypted.
 -    open_banner: gtk4::Box,
      /// The Health page behind the Health tile.
      health: Rc<health::HealthUi>,
      inst: Rc<install::InstallUi>,
-@@ -263,7 +262,8 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+@@ -268,7 +267,8 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
      // The middle: the status disc and words, then the facts.
      let badge = style::hero("object-select-symbolic", Tone::Ok);
      badge.add_css_class("ring");
@@ -20,7 +20,7 @@ index ab08075..ea61adf 100644
      let tiles = LockTiles {
          disks: Tile::new(
              &texts.t("home3.disks.title"),
-@@ -281,7 +281,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+@@ -286,7 +286,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
      };
      // The two tiles in one calm row under the status, centred.
      let facts = gtk4::Box::builder()
@@ -29,7 +29,7 @@ index ab08075..ea61adf 100644
          .homogeneous(true)
          .css_classes(["lock-facts"])
          .halign(gtk4::Align::Center)
-@@ -289,7 +289,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+@@ -294,7 +294,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
          .margin_top(style::px(18))
          .build();
      for t in [&tiles.disks, &tiles.phones] {
@@ -38,7 +38,7 @@ index ab08075..ea61adf 100644
          facts.append(&t.frame);
      }
      tiles.hidden.set_visible(false);
-@@ -300,8 +300,13 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+@@ -305,8 +305,13 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
          .vexpand(true)
          .css_classes(["on-wallpaper"])
          .build();
@@ -54,7 +54,7 @@ index ab08075..ea61adf 100644
      middle.append(&facts);
      middle.append(&tiles.hidden);
      // The live network and disk graphs: an advanced view, off unless
-@@ -382,6 +387,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+@@ -387,6 +392,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
          .build();
      page.append(&style::scroll(&upper));
      page.append(&bottom);
@@ -62,7 +62,7 @@ index ab08075..ea61adf 100644
      let ui = LockUi {
          clock,
          date,
-@@ -449,8 +455,8 @@ fn build(app: &adw::Application) {
+@@ -454,8 +460,8 @@ fn build(app: &adw::Application) {
      // Home page.
      let home = HomeUi {
          badge: style::hero("object-select-symbolic", Tone::Ok),
@@ -73,7 +73,7 @@ index ab08075..ea61adf 100644
          photos_btn: style::button(
              "image-x-generic-symbolic",
              &texts.t("home.gallery"),
-@@ -458,14 +464,10 @@ fn build(app: &adw::Application) {
+@@ -463,14 +469,10 @@ fn build(app: &adw::Application) {
          ),
      };
      home.badge.add_css_class("ring");
@@ -89,7 +89,7 @@ index ab08075..ea61adf 100644
      );
      let settings_btn = style::button(
          "alp-settings-symbolic",
-@@ -473,7 +475,6 @@ fn build(app: &adw::Application) {
+@@ -478,7 +480,6 @@ fn build(app: &adw::Application) {
          &["pill", "glass-btn"],
      );
      let tiles = home3::Home3::new(&texts);
@@ -97,7 +97,7 @@ index ab08075..ea61adf 100644
  
      // Not homogeneous in height: the tallest page (Settings, Home) must
      // not set the minimum height of the window, or a setup page on a
-@@ -507,10 +508,9 @@ fn build(app: &adw::Application) {
+@@ -512,10 +513,9 @@ fn build(app: &adw::Application) {
      let home_alert = lockalert::LockAlert::new(&ctx);
      let home_page = home_layout(
          &home,
@@ -109,15 +109,15 @@ index ab08075..ea61adf 100644
          &tiles,
      );
      let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
-@@ -607,7 +607,6 @@ fn build(app: &adw::Application) {
-         gallery_why: RefCell::new(String::new()),
-         gallery: gallery.clone(),
-         tiles,
+@@ -616,7 +616,6 @@ fn build(app: &adw::Application) {
+             let s = stack.clone();
+             move || s.set_visible_child_name("home")
+         }),
 -        open_banner,
          health,
          inst: inst.clone(),
          power,
-@@ -674,6 +673,16 @@ fn build(app: &adw::Application) {
+@@ -683,6 +682,16 @@ fn build(app: &adw::Application) {
          let i = inst.clone();
          *ui.setup.show_install_photos.borrow_mut() = Some(Rc::new(move |d| i.open_setup_photos(d)));
          let i = inst.clone();
@@ -134,7 +134,7 @@ index ab08075..ea61adf 100644
          *ui.setup.back_to_system.borrow_mut() = Some(Rc::new(move || i.back_to_system()));
          let w = where_.clone();
          *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
-@@ -1415,12 +1424,12 @@ fn handle(ui: &Ui, m: Msg) {
+@@ -1420,12 +1429,12 @@ fn handle(ui: &Ui, m: Msg) {
                      ui.home.title.set_label(&view.banner.title.text(&ui.texts));
                      ui.home.line.set_label(&view.banner.sub.text(&ui.texts));
                  }
@@ -149,7 +149,7 @@ index ab08075..ea61adf 100644
                  ui.tiles.show(&view, t.show);
                  let url = model::gallery::url(&w);
                  // Photos is always there; without a gallery yet it opens a
-@@ -1485,7 +1494,7 @@ fn handle(ui: &Ui, m: Msg) {
+@@ -1490,7 +1499,7 @@ fn handle(ui: &Ui, m: Msg) {
                  } else {
                      ("object-select-symbolic", Tone::Ok)
                  };
@@ -158,7 +158,7 @@ index ab08075..ea61adf 100644
                  tone.apply(&ui.lock.badge);
                  ui.gallery.close();
                  ui.msgs.close();
-@@ -1711,16 +1720,14 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+@@ -1716,16 +1725,14 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
      let notes_page = page(());
      let notes = notes_page::NotesPage::new(ctx);
      {
@@ -177,7 +177,7 @@ index ab08075..ea61adf 100644
              "drive-multidisk-symbolic",
              Tone::Ok,
          );
-@@ -1739,6 +1746,12 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+@@ -1744,6 +1751,12 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
          b.connect_clicked(move |b| a.open_disks(b));
          row.add_suffix(&b);
          row.set_activatable_widget(Some(&b));
@@ -190,7 +190,7 @@ index ab08075..ea61adf 100644
          let g = adw::PreferencesGroup::new();
          g.add(&row);
          all_disks_page.add(&g);
-@@ -1973,10 +1986,10 @@ impl Tile {
+@@ -1978,10 +1991,10 @@ impl Tile {
                  gtk4::Orientation::Horizontal
              })
              .spacing(if big { 4 } else { 16 })
@@ -205,7 +205,7 @@ index ab08075..ea61adf 100644
              .valign(gtk4::Align::Center)
              .vexpand(true)
              .build();
-@@ -1987,8 +2000,8 @@ impl Tile {
+@@ -1992,8 +2005,8 @@ impl Tile {
              gtk4::Align::Start
          });
          chip.set_margin_bottom(if big { 12 } else { 0 });
@@ -216,7 +216,7 @@ index ab08075..ea61adf 100644
          // At most two lines under the name (UX gate 0.2.87): the value and
          // one short note, each on one line, cut with "…" (the full text is
          // in the tooltip and the spoken label).
-@@ -2004,7 +2017,7 @@ impl Tile {
+@@ -2009,7 +2022,7 @@ impl Tile {
              .spacing(style::px(4))
              .hexpand(true)
              .build();
@@ -225,7 +225,7 @@ index ab08075..ea61adf 100644
          name.set_wrap(false);
          name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
          words.append(&name);
-@@ -2013,6 +2026,14 @@ impl Tile {
+@@ -2018,6 +2031,14 @@ impl Tile {
          inner.append(&chip);
          inner.append(&words);
          frame.append(&inner);
@@ -240,7 +240,7 @@ index ab08075..ea61adf 100644
          Tile {
              frame,
              chip,
-@@ -2043,51 +2064,6 @@ impl Tile {
+@@ -2048,51 +2069,6 @@ impl Tile {
      }
  }
  
@@ -292,7 +292,7 @@ index ab08075..ea61adf 100644
  /// The home page, right on the wallpaper as in the 0.2.6 console: the
  /// status disc, headline and buttons centred on top, the glass tiles below,
  /// using the whole screen.
-@@ -2096,52 +2072,51 @@ fn home_layout(
+@@ -2101,52 +2077,51 @@ fn home_layout(
      buttons: &[&gtk4::Button],
      alert: &gtk4::Box,
      reminders: &gtk4::Box,
