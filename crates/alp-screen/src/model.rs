@@ -949,6 +949,33 @@ pub mod setup {
     /// that still says `Password` (not saved yet) or `Where` (saved, the
     /// disk answer not applied yet) keeps the "please wait" page: the
     /// answers given stay, nothing is asked twice.
+    /// After a restart between the saved password and the archive's
+    /// place (the pick lived only on the screen): show the ways page again
+    /// ("How do you want to set up ALP-OS and Archive?"). Not when this run
+    /// sent the password (its own flow goes on), when the stick's cards
+    /// are in use, when making the place failed (the Where page says why),
+    /// when the place was skipped ("Later"), or while the ways, cards or
+    /// Where pages already show (the person is choosing there). An
+    /// ordinary password save whose answer was lost looks like a restart:
+    /// that pick was lost anyway, so choosing again is right.
+    pub fn ways_after_restart(
+        step: &Step,
+        sent_this_run: bool,
+        stick_cards: bool,
+        choosing: bool,
+    ) -> bool {
+        match step {
+            Step::Where {
+                failed: None,
+                skipped,
+                ..
+            } => {
+                !skipped.iter().any(|s| s == "where") && !sent_this_run && !stick_cards && !choosing
+            }
+            _ => false,
+        }
+    }
+
     pub fn saving_holds(step: &Step) -> bool {
         matches!(step, Step::Password | Step::Where { .. })
     }
@@ -1152,6 +1179,38 @@ pub mod security {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn the_ways_page_comes_back_only_after_a_restart() {
+            use crate::model::setup::{Step, ways_after_restart};
+            let w = |failed: Option<&str>, skipped: &[&str]| Step::Where {
+                failed: failed.map(str::to_string),
+                skipped: skipped.iter().map(|s| s.to_string()).collect(),
+                locked: false,
+            };
+            // A restart: nothing sent in this run, nothing showing.
+            assert!(ways_after_restart(&w(None, &[]), false, false, false));
+            assert!(ways_after_restart(
+                &w(None, &["recovery"]),
+                false,
+                false,
+                false
+            ));
+            // This run's own flow, the cards, or a page already chosen on.
+            assert!(!ways_after_restart(&w(None, &[]), true, false, false));
+            assert!(!ways_after_restart(&w(None, &[]), false, true, false));
+            assert!(!ways_after_restart(&w(None, &[]), false, false, true));
+            // A failed place (its reason shows) or "Later".
+            assert!(!ways_after_restart(&w(Some("x"), &[]), false, false, false));
+            assert!(!ways_after_restart(
+                &w(None, &["where"]),
+                false,
+                false,
+                false
+            ));
+            // Other steps never.
+            assert!(!ways_after_restart(&Step::Password, false, false, false));
+        }
+
         use super::*;
         use serde_json::json;
 

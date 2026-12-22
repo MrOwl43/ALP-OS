@@ -1056,6 +1056,7 @@ impl InstallUi {
                     // erase; the photos' disk is chosen after the password.
                     // 0.3: Live Archive, inside this computer and Restore
                     // pick their disk on cards here.
+                    View::Place if u.full_closed() && u.way.get() == Way::Full => return,
                     View::Place if u.stick_way().is_some() => {
                         u.show_view(View::Photos);
                         return;
@@ -1402,6 +1403,7 @@ impl InstallUi {
             let u = self.clone();
             choose.connect_clicked(move |_| {
                 let check = match way {
+                    Way::Full if u.full_closed() => None,
                     Way::Full => Some(u.place_install.clone()),
                     Way::Live => Some(u.place_keep.clone()),
                     w => u
@@ -1569,11 +1571,22 @@ impl InstallUi {
     /// ALP-OS and Archive?" again, without installing on a disk (that needs
     /// the password typed in this run); a card picked now is applied at
     /// once (coordinator, 2026-12-22, the recommended way).
-    pub fn open_ways_after_password(self: &Rc<Self>) {
+    /// `locked`: the saved setup is encrypted; only a restore of the same
+    /// kind is offered then (an encrypted old archive needs an encrypted
+    /// index, a plain one the plain index), like after a password saved in
+    /// this run.
+    pub fn open_ways_after_password(self: &Rc<Self>, locked: bool) {
         self.mode.set(Mode::Setup);
         self.start(View::Place);
         self.place_install.set_sensitive(false);
         self.stick_after_pw.set(true);
+        self.stick_enc.set(Some(locked));
+    }
+
+    /// Installing on a disk is not offered once the password was saved in
+    /// an earlier run (it needs the password typed in this one).
+    fn full_closed(&self) -> bool {
+        self.stick_after_pw.get() && self.mode.get() == Mode::Setup
     }
 
     /// Opens the disk list for a protected pool from the Where page: the

@@ -283,10 +283,9 @@ pub struct SetupUi {
     /// 0.3 stick cards: back to the way's disk cards, from the password
     /// page (main.rs).
     pub back_to_cards: RefCell<Option<Rc<dyn Fn()>>>,
-    /// Opens the ways page after a restart with the password saved.
-    pub open_ways: RefCell<Option<Rc<dyn Fn()>>>,
-    /// That page was opened once in this run.
-    ways_again: Cell<bool>,
+    /// Opens the ways page after a restart with the password saved
+    /// (`true`: the saved setup is encrypted).
+    pub open_ways: RefCell<Option<FlagHook>>,
     /// Shows the Where page in its before-password form (main.rs).
     pub show_where_pre: RefCell<Option<FlagHook>>,
     /// Installed system whose seed leaves the photos disks to be chosen
@@ -1739,7 +1738,6 @@ impl SetupUi {
             back_to_system: RefCell::new(None),
             back_to_cards: RefCell::new(None),
             open_ways: RefCell::new(None),
-            ways_again: Cell::new(false),
             show_where_pre: RefCell::new(None),
             choose: Cell::new(false),
             show_disks: RefCell::new(None),
@@ -3990,20 +3988,19 @@ impl SetupUi {
             // A restart after the password was saved, before the place
             // was made: the ways page again (the pick lived only on this
             // screen), once per run.
-            Step::Where {
-                failed: None,
-                skipped,
-                ..
-            } if !skipped.iter().any(|s| s == "where")
-                && self.pw_out.get().is_none()
-                && self.pw_answered.get().is_none()
-                && self.chosen.borrow().is_none()
-                && !self.stick_cards.get()
-                && !self.ways_again.replace(true) =>
+            Step::Where { locked, .. }
+                if setup::ways_after_restart(
+                    step,
+                    self.pw_out.get().is_some() || self.pw_answered.get().is_some(),
+                    self.stick_cards.get(),
+                    visible.as_deref().is_some_and(|v| {
+                        v == "install" || v.starts_with("install-") || v == crate::where_page::PAGE
+                    }),
+                ) =>
             {
                 let open = self.open_ways.borrow().clone();
                 if let Some(f) = open {
-                    f();
+                    f(*locked);
                     return true;
                 }
                 if let Some(f) = self.show_where.borrow().as_ref() {
