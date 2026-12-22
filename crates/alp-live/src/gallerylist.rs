@@ -36,26 +36,44 @@ pub struct Asset {
     pub device: String,
     /// An imported file: its place in the archive's folders.
     pub at: Option<PathBuf>,
+    /// Any other: its place in the photo service's own store, as
+    /// `upload/…` or `library/…`.
+    pub store: Option<PathBuf>,
+    /// The id of a live photo's moving half.
+    pub live: Option<String>,
+}
+
+/// An id of the photo service.
+fn id_of(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .map(str::to_string)
+}
+
+/// A path the photo service gave, below `top`; never out of it.
+fn below(v: &Value, top: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(v.as_str()?.strip_prefix(top)?);
+    p.components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+        .then_some(p)
+}
+
+/// Its place in the store from the service's own path (`/data/upload/…`).
+pub fn in_store(v: &Value) -> Option<PathBuf> {
+    below(v, "/data/").filter(|p| p.starts_with("upload") || p.starts_with("library"))
 }
 
 impl Asset {
     /// From the photo service's answer. `None` for what is not shown (in
     /// its trash, or the moving half of a live photo).
     fn read(v: &Value) -> Option<(String, Option<Self>)> {
-        let id = v["id"]
-            .as_str()
-            .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))?
-            .to_string();
+        let id = id_of(&v["id"])?;
         let shown = v["isTrashed"] != true
             && matches!(v["visibility"].as_str(), Some("timeline" | "archive"));
         if !shown {
             return Some((id, None));
         }
         let e = &v["exifInfo"];
-        let at = v["originalPath"]
-            .as_str()
-            .and_then(|p| p.strip_prefix(IMPORTS))
-            .map(PathBuf::from);
         Some((
             id.clone(),
             Some(Self {
@@ -65,7 +83,9 @@ impl Asset {
                 day: v["localDateTime"].as_str().and_then(Day::parse),
                 device: layout::camera_name(e["make"].as_str(), e["model"].as_str())
                     .unwrap_or_default(),
-                at,
+                at: below(&v["originalPath"], IMPORTS),
+                store: in_store(&v["originalPath"]),
+                live: id_of(&v["livePhotoVideoId"]),
             }),
         ))
     }
@@ -78,24 +98,30 @@ impl Asset {
             t => word(Path::new(t)),
         };
         format!(
-            "{} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {}",
             self.id,
             self.size,
             self.day.map_or("-".into(), Day::day_folder),
             one(&self.name.replace('/', " ")),
             one(&self.device),
             self.at.as_deref().map_or("-".into(), word),
+            self.store.as_deref().map_or("-".into(), word),
+            self.live.as_deref().unwrap_or("-"),
         )
     }
 
     fn parse(l: &str) -> Option<Self> {
         let w: Vec<&str> = l.split(' ').collect();
-        let [id, size, day, name, device, at] = w[..] else {
+        let [id, size, day, name, device, at, store, live] = w[..] else {
             return None;
         };
         let one = |t: &str| match t {
             "-" => Some(String::new()),
             t => unword(t).map(|p| p.to_string_lossy().into_owned()),
+        };
+        let path = |t: &str| match t {
+            "-" => Some(None),
+            t => unword(t).map(Some),
         };
         Some(Self {
             id: id.into(),
@@ -103,7 +129,9 @@ impl Asset {
             day: Day::parse(day),
             name: one(name)?,
             device: one(device)?,
-            at: if at == "-" { None } else { Some(unword(at)?) },
+            at: path(at)?,
+            store: path(store)?,
+            live: (live != "-").then(|| live.to_string()),
         })
     }
 }
@@ -350,7 +378,7 @@ mod tests {
         json!({"id": format!("00000000-0000-4000-8000-{n:012}"), "originalFileName": format!("IMG {n}.jpg"),
             "fileCreatedAt": format!("2026-12-10T00:00:{:02}.{:03}Z", time / 1000, time % 1000),
             "localDateTime": "2026-12-10T02:00:00.000Z",
-            "originalPath": if n == 3 { "/archive/Cameras/Canon EOS/2026/2026-12/IMG 3.jpg" } else { "/data/upload/x" },
+            "originalPath": if n == 3 { "/archive/Cameras/Canon EOS/2026/2026-12/IMG 3.jpg" } else { "/data/upload/a/x.jpg" },
             "isTrashed": false, "visibility": "timeline",
             "exifInfo": {"make": "Google", "model": "Pixel 9", "fileSizeInByte": 5}})
     }
@@ -456,6 +484,8 @@ mod tests {
             size: 0,
             day: None,
             at: Some("Cameras/a b/ש.jpg".into()),
+            store: None,
+            live: Some("00000000-0000-4000-8000-000000000002".into()),
             ..a.clone()
         };
         assert_eq!(a.device, "Google Pixel 9");
@@ -463,5 +493,17 @@ mod tests {
             assert_eq!(Asset::parse(&x.line()), Some(x));
         }
         assert_eq!(Asset::read(&json!({"id": "../x"})), None);
+        assert_eq!(
+            in_store(&json!("/data/upload/a/x.jpg")),
+            Some("upload/a/x.jpg".into())
+        );
+        for bad in [
+            "/data/upload/../../etc/shadow",
+            "/data/thumbs/x.jpg",
+            "/etc/shadow",
+            "/data//etc/shadow",
+        ] {
+            assert_eq!(in_store(&json!(bad)), None, "{bad}");
+        }
     }
 }

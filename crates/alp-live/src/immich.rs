@@ -1091,6 +1091,18 @@ pub fn asset_count() -> Option<u64> {
         .sum()
 }
 
+/// Name and place in the store of one photo or video, for Export.
+pub fn asset_file(id: &str) -> Option<(String, PathBuf)> {
+    let id = safe_id(&json!(id))?;
+    let k = family_key()?;
+    let r = call("GET", &format!("/assets/{id}"), &api_key_header(&k), None).ok()?;
+    let v = r.json().filter(|_| r.status == 200)?;
+    Some((
+        v["originalFileName"].as_str()?.to_string(),
+        crate::gallerylist::in_store(&v["originalPath"])?,
+    ))
+}
+
 /// A photo or a picture of a video, as large as a screen: what it is and
 /// its bytes. The photo service made it, so also of HEIC and RAW.
 pub fn asset_preview(id: &str) -> Result<(&'static str, Vec<u8>), Fail> {

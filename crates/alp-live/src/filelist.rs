@@ -110,6 +110,10 @@ pub struct File {
     pub size: u64,
     pub day: Option<Day>,
     pub device: String,
+    /// In the photo service's store (`gallerylist::Asset`), and the moving
+    /// half of a live photo.
+    pub store: Option<PathBuf>,
+    pub live: Option<String>,
 }
 
 impl File {
@@ -267,6 +271,8 @@ pub fn each(catalog: &Path, gallery: &List, say: &mut dyn FnMut(File)) {
             size,
             day,
             device,
+            store: None,
+            live: None,
         });
     });
     gallery.each(&mut |a| {
@@ -283,6 +289,8 @@ pub fn each(catalog: &Path, gallery: &List, say: &mut dyn FnMut(File)) {
                 } else {
                     a.device
                 },
+                store: a.store,
+                live: a.live,
             });
         }
     });
@@ -386,6 +394,8 @@ mod tests {
             size,
             day: Day::parse(day),
             device: device.into(),
+            store: None,
+            live: None,
         }
     }
 

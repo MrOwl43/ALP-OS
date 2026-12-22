@@ -392,8 +392,29 @@ pub fn orphans(folders: &[String], ids: &BTreeMap<String, String>) -> Vec<String
         .collect()
 }
 
+/// The disk an export writes to: nothing else touches it meanwhile, above
+/// all not [`mount_ro`], which makes it read-only.
+static WRITTEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn written() -> std::sync::MutexGuard<'static, Option<String>> {
+    WRITTEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn not_written(id: &str) -> Result<(), Fail> {
+    if written().as_deref() == Some(id) {
+        return Err(Fail::new(
+            "media.busy",
+            "Files are being copied to this disk. Wait until that is done, or stop it.",
+        ));
+    }
+    Ok(())
+}
+
 /// The partition behind `id`, checked again now (role, file system).
 fn resolve(id: &str) -> Result<Part, Fail> {
+    not_written(id)?;
     if !valid_id(id) {
         return Err(not_found());
     }
@@ -538,6 +559,7 @@ pub fn eject(id: &str) -> Result<(), Fail> {
     if !valid_id(id) {
         return Err(not_found());
     }
+    not_written(id)?;
     let at = mount_point(id);
     if is_mounted(&at) {
         run("umount", &[&at.to_string_lossy()]).map_err(|e| {
@@ -554,6 +576,155 @@ pub fn eject(id: &str) -> Result<(), Fail> {
         save_ids(&ids).map_err(|e| Fail::new("media.failed", e))?;
     }
     Ok(())
+}
+
+/// File systems an export may write: what cameras, Windows and Macs read.
+/// The others stay read-only for us.
+const WRITE_FS: [(&str, &str); 3] = [
+    // Names in any alphabet; the clock of files as it is.
+    ("vfat", "utf8=1,tz=UTC"),
+    ("exfat", "iocharset=utf8"),
+    ("ntfs", "iocharset=utf8"),
+];
+
+/// Where an export's disk is mounted for writing (one folder per id).
+const WRITE_ROOT: &str = "/run/alp/export";
+
+pub fn can_write(fs_type: &str) -> bool {
+    WRITE_FS.iter().any(|(t, _)| *t == fs_type)
+}
+
+/// A disk mounted for writing, until [`Writable::finish`] or the drop.
+#[derive(Debug)]
+pub struct Writable {
+    id: String,
+    dev: String,
+    pub root: PathBuf,
+    /// FAT32 holds no file of 4 GiB or more.
+    pub fat32: bool,
+    done: bool,
+}
+
+/// What was left mounted for writing by a run that ended early goes.
+fn let_go_of_old() {
+    for e in fs::read_dir(WRITE_ROOT).into_iter().flatten().flatten() {
+        let at = e.path();
+        if is_mounted(&at)
+            && let Err(e) = run("umount", &[&at.to_string_lossy()])
+        {
+            eprintln!("ALP-OS Live: media: an old export is still mounted: {e}");
+        }
+        let _ = fs::remove_dir(&at);
+    }
+}
+
+/// Mount `id` for an export: the same checks as [`mount_ro`], then writable
+/// and still without programs, devices or links. One at a time.
+pub fn mount_rw(id: &str) -> Result<Writable, Fail> {
+    let _g = locked();
+    let p = resolve(id)?;
+    let Some((_, options)) = WRITE_FS.iter().find(|(t, _)| *t == p.fs_type) else {
+        return Err(Fail::new(
+            "export.disk",
+            "ALP-OS cannot copy files to this kind of disk. Use one with exFAT, FAT32 or NTFS.",
+        ));
+    };
+    if written().is_some() {
+        return Err(Fail::new("export.busy", "An export is running already."));
+    }
+    let drv = driver(&p.fs_type).ok_or_else(|| refused("This kind of disk cannot be read."))?;
+    let failed = |e: String| {
+        eprintln!("ALP-OS Live: media: {id}: {e}");
+        Fail::new(
+            "export.disk",
+            "ALP-OS cannot write to this disk. If it has a lock switch, move it. If it comes from a Windows computer, use \"Safely remove\" there first.",
+        )
+    };
+    let ro = mount_point(id);
+    if is_mounted(&ro) {
+        run("umount", &[&ro.to_string_lossy()]).map_err(|e| {
+            eprintln!("ALP-OS Live: media: {id}: {e}");
+            Fail::new(
+                "media.busy",
+                "The disk is still in use. Close what is open on it and try again.",
+            )
+        })?;
+        let _ = fs::remove_dir(&ro);
+    }
+    let_go_of_old();
+    let dev = format!("/dev/{}", p.name);
+    let at = Path::new(WRITE_ROOT).join(id);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&at)
+        .map_err(|e| failed(e.to_string()))?;
+    run("blockdev", &["--setrw", &dev]).map_err(failed)?;
+    // From here on the drop puts everything back.
+    let mut w = Writable {
+        id: id.into(),
+        dev: dev.clone(),
+        root: at.clone(),
+        fat32: p.fs_type == "vfat",
+        done: false,
+    };
+    *written() = Some(id.into());
+    let res = run(
+        "mount",
+        &[
+            "-t",
+            drv,
+            "-o",
+            &format!("rw,nosuid,nodev,noexec,nosymfollow,{options}"),
+            &dev,
+            &at.to_string_lossy(),
+        ],
+    )
+    .and_then(|_| mounted_is(&p, &at));
+    if let Err(e) = res {
+        let _ = w.end();
+        return Err(failed(e));
+    }
+    Ok(w)
+}
+
+impl Writable {
+    fn end(&mut self) -> Result<(), String> {
+        if self.done {
+            return Ok(());
+        }
+        self.done = true;
+        let at = self.root.to_string_lossy().into_owned();
+        let res = if is_mounted(&self.root) {
+            run("umount", &[&at]).map(|_| ())
+        } else {
+            Ok(())
+        };
+        if res.is_err() {
+            // Unplugged, or still busy: nobody writes there any more.
+            let _ = run("umount", &["-l", &at]);
+        }
+        let _ = fs::remove_dir(&self.root);
+        let _ = run("blockdev", &["--setro", &self.dev]);
+        *written() = None;
+        res
+    }
+
+    /// Everything is on the disk, and it can be unplugged. An error: some
+    /// of it may not be.
+    pub fn finish(mut self) -> Result<(), String> {
+        self.end()
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
 }
 
 /// Split a path given by the screen into names, refusing anything that
