@@ -4089,7 +4089,7 @@ impl Live {
                 "state": "open",
                 // What the family calls it (name.rs); `null`: no name yet.
                 "name": name::of_open(),
-                "place": place_json(place.as_ref(), &pool::disk_names()),
+                "place": place_json(place.as_ref(), &disk_add::holds_all(pool::record().as_ref())),
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
                 "disks": pool::disk_names(),
@@ -7897,6 +7897,53 @@ mod tests {
         let f = l.state(true)["features"].clone();
         assert!(f.as_array().unwrap().contains(&json!("gallery_session")));
         assert_eq!(l.state(true)["immich"]["gallery_url"], Value::Null);
+    }
+
+    /// ADR 0058: nothing happens to a disk without a sign-in, the password
+    /// and a confirmation of this very disk.
+    #[test]
+    fn a_second_disk_needs_an_archive_the_password_and_the_confirm() {
+        let l = live("disk-add");
+        let (s, v) = call(&l, "GET", "archive/disk/add", "");
+        assert_eq!((s, v["can"].as_bool()), (200, Some(false)));
+        assert_eq!(v["why"]["key"], "disk_add.folder");
+        assert!(l.state(true)["archive"]["adding"].is_null());
+        let b = |pw: &str| {
+            json!({"disk_id": "sdb-7", "partuuids": ["u"], "confirm": "0".repeat(32),
+                   "password": pw, "erase": true, "os_erase": true})
+            .to_string()
+        };
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add", &b("no"))).1,
+            Some("password.wrong")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add", &b("right password"))).1,
+            Some("format.confirm_stale")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add/check", &b(""))).1,
+            Some("disk_add.folder")
+        );
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "archive/disk/add/leave",
+                r#"{"password": "right password"}"#
+            ))
+            .1,
+            Some("disk_add.none")
+        );
+        assert_eq!(call(&l, "GET", "archive/disk/add/leave", "").0, 405);
+        assert!(lock(&l.archive_job).is_none(), "no job was started");
+        let locked = Live::new(chain::Store::new(
+            std::env::temp_dir().join("alpd-add-locked"),
+        ));
+        assert_eq!(
+            key(&call(&locked, "GET", "archive/disk/add", "")).1,
+            Some("locked")
+        );
     }
 
     #[test]

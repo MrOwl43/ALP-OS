@@ -313,7 +313,9 @@ impl ArchiveDisk {
             size: a["size_bytes"].as_u64().unwrap_or(0),
             free: a["free_bytes"].as_u64().unwrap_or(0),
             health: t.health,
-            safety: s(&a["safety"]["disks"]),
+            // While a second disk is joining, its own lines say how many
+            // copies there are (`add_disk_view`).
+            safety: s(&a["safety"]["disks"]).filter(|_| a["adding"].is_null()),
         }
     }
 

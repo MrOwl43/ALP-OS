@@ -99,8 +99,12 @@ impl Checked {
     }
 
     /// What the person should know before the start, one line each.
-    pub fn lines(&self, t: &Texts, first: &str) -> Vec<String> {
-        let mut v = vec![t.t("add.know.copy"), t.t("add.know.time")];
+    pub fn lines(&self, t: &Texts, pick: &Pick, first: &str) -> Vec<String> {
+        let mut v = Vec::new();
+        if pick.erase {
+            v.push(t.fill("add.know.erase", &[("disk", &pick.title)]));
+        }
+        v.push(t.t("add.know.time"));
         v.push(t.fill("add.know.first", &[("disk", first)]));
         if self.room_after < self.room {
             v.push(t.fill(
@@ -218,8 +222,10 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
 pub fn sample() -> Value {
     let wiz = json!(["popup", "stop", "last_chance"]);
     let d = |name: &str, model: &str, kind: &str, size: &str, offer: Value| {
+        let has = offer["actions"][0]["loss"].is_string();
         json!({"name": name, "model": model, "kind": kind, "size": size, "size_bytes": 1,
-               "usable": true, "roles": ["data"], "contents": [], "internal": true,
+               "usable": true, "roles": ["data"], "contents": if has { json!(["ntfs \"Photos\""]) } else { json!([]) },
+               "internal": true,
                "disk_id": format!("{name}-7"), "partuuids": [format!("disk-{name}")],
                "offers": {"full_archive": offer}})
     };
@@ -293,13 +299,19 @@ mod tests {
     #[test]
     fn a_smaller_disk_is_told_before_the_start() {
         let t = texts();
-        let c = |after: u64| {
-            Checked::read(&json!({"room_bytes": 4_000_000_000_000_u64, "room_after_bytes": after}))
-                .lines(&t, "WD Red")
+        let look = Look::read(&sample());
+        let pick = |i: usize| {
+            let c = &look.cards().disks[i];
+            look.picked(&c.disk, &c.buttons[0].action).unwrap()
         };
-        assert_eq!(c(4_000_000_000_000).len(), 3);
-        let l = c(2_000_000_000_000);
-        assert!(l[3].contains("2 TB") && l[3].contains("4 TB"), "{}", l[3]);
+        let c = |i: usize, after: u64| {
+            Checked::read(&json!({"room_bytes": 4_000_000_000_000_u64, "room_after_bytes": after}))
+                .lines(&t, &pick(i), "WD Red")
+        };
+        assert_eq!(c(0, 4_000_000_000_000).len(), 2);
+        assert!(c(1, 4_000_000_000_000)[0].contains("WD Elements is deleted"));
+        let l = c(0, 2_000_000_000_000);
+        assert!(l[2].contains("2 TB") && l[2].contains("4 TB"), "{}", l[2]);
         assert!(l.iter().any(|s| s.contains("WD Red")));
     }
 

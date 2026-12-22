@@ -47,6 +47,19 @@ pub(super) fn keeps_open(job: &str) -> bool {
     job == ADD || job == LEAVE
 }
 
+/// The disks that hold the archive, by name: not the one still joining.
+pub(super) fn holds_all(rec: Option<&Record>) -> Vec<String> {
+    let Some(r) = rec else { return Vec::new() };
+    (0..r.members.len())
+        .filter(|i| {
+            r.adding
+                .as_ref()
+                .is_none_or(|a| a.step != AddStep::Copy || r.members[*i] != a.part)
+        })
+        .map(|i| r.name(i))
+        .collect()
+}
+
 /// Why no disk can be added ([`diskadd::refusal`]) in words.
 fn refused(why: &str) -> Fail {
     let (key, words) = match why {
@@ -597,6 +610,8 @@ mod tests {
     #[test]
     fn a_missing_new_disk_has_words_of_its_own() {
         let r = joining(AddStep::Copy);
+        assert_eq!(holds_all(Some(&r)), ["Old"]);
+        assert_eq!(holds_all(Some(&joining(AddStep::Check))), ["Old", "New"]);
         let new = ["New".to_string()];
         assert_eq!(missing_fail(Some(&r), &new, false), Some(None));
         let f = missing_fail(Some(&r), &new, true).flatten().unwrap();
