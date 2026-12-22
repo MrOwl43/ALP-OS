@@ -58,8 +58,23 @@ each seen many times, so the system can make up much of the gap around the model
    database, which already lives in the same encrypted index (ADR 0015 decision 5). Nothing
    leaves the box.
 6. **Deleting.** Deleting a person removes them and everything the family said about them;
-   their faces become unknown faces. Turning face recognition off deletes the knowledge file
-   and all face data in Immich (wiring: open item 4).
+   their faces become unknown faces (or, with "forget their faces", are removed from the
+   photos file). Turning face recognition off removes every person and face ALP-OS made in
+   Immich and erases the three face files (`alp-faces off`).
+7. **Immich link through its public API only** (decided 2026-12-22; Immich 3.3.3 sources
+   read at tag v3.3.3). Immich's machine learning stays off and nothing in Immich changes.
+   `alp-faces sync` lists the family account's photos (`POST /search/metadata`, newest
+   first), fetches each new or changed photo's preview (`GET /assets/{id}/thumbnail`), finds
+   and describes the faces itself, and writes the outcome as people (`POST /people`) and
+   faces drawn by hand (`POST /faces`: box and person, no embedding). Suggested groups are
+   unnamed Immich people. What the family does in the Immich app is read back as answers:
+   rename, delete a person, move a face (a confirmation, or the face becomes theirs),
+   remove a face ("not a face"), name a suggested group (confirms it). ALP only changes or
+   deletes people and faces it created (`immich.txt`). Immich's web gallery shows People
+   whenever people exist (explore page `hasPeople`), so its face recognition switch can stay
+   off. Rejected: ALP as Immich's machine-learning service (`/predict`): an internal
+   protocol, the container would need a path to the host's loopback, and Immich's own
+   clustering would replace the family layer.
 
 ## Evidence
 
@@ -102,10 +117,46 @@ each seen many times, so the system can make up much of the gap around the model
    built for the glibc target (the musl static build cannot open a shared library). JPEG
    previews are decoded with `zune-jpeg` 0.5.17. Tested only with stand-in models and the
    pip build of ONNX Runtime 1.21.1.
-4. **Immich wiring:** read faces and embeddings, write the family layer's names back
-   (people and faces API), delete a person's data, and "turn off" = remove all faces.
-   VERIFY the endpoints on 3.3.3.
+4. **Immich link** (built 2026-12-22, `immich.rs`): VERIFY on CI against Immich 3.3.3 the
+   paging fields of `GET /people` and `POST /search/metadata`, the reassign call
+   (`PUT /faces/{person}` with the face id), `DELETE /people/{id}` with an empty body, that a
+   preview is JPEG with `Accept: application/json`, that the family key's rights cover every
+   call, and that the phone app shows People made this way.
 5. **Screens** (demo first, i18n strings): the Settings > Photos switch, the People
    questions, delete a person. The 0.3 Settings screens belong to the UX work.
-6. **alpd wiring** (`main.rs`, owned by the main agent): load and save the knowledge file
-   with the index, run `family::organise` when idle.
+6. **Wiring** (owned by the main agent): build `alp-faces` for the glibc target; install it,
+   `image/faces/alp-faces-sync.{service,timer}` and the models; alpd starts the timer with
+   the photo service and runs `alp-faces on`, `off`, `status` and
+   `delete-person ID [--forget-faces]` for the screens.
+
+## Large archives (owner, 2026-12-22: hundreds of GB to terabytes)
+
+Built now: a photo is analysed once and again only when its checksum changes; progress is
+saved every 25 photos, so a restart or power cut loses at most that; each run works for up
+to 30 minutes, newest photos first, at idle CPU and disk priority with a memory cap; when the
+archive disk goes away the photo service stops, the run fails without losing state and the
+next run carries on.
+
+Done 2026-12-22 (branch claude/0.3-faces-scale):
+
+| What | Before | Now |
+|---|---|---|
+| Saving progress | the whole photos file rewritten every 25 photos | `photos.log`: each change appends a small record; rewritten once when over half is outdated; a record cut by a power cut is dropped |
+| Vectors in memory and on disk | 4 bytes a number (2 KB a face) | 1 byte a number (`family::quantise`, cosines change under 0.01): about 0.55 KB a face with its box |
+| Deciding who is who | over every face on every run | only when the run caught up with the archive, the family changed something, or once a day |
+| Reading the family's changes | every photo with ALP faces on every run | only people whose photo count changed (`/people/{id}/statistics`), everything once a day |
+| A run's length | 200 photos | 30 minutes (`--minutes`), newest photos first |
+| New groups | unbounded (archives full of strangers) | at most 1,000 per pass (`max_new_groups`); bursts compare at most 50 neighbours |
+| Face lookups when writing to Immich | one search over all faces per face | one map built per run |
+
+Still grows with the archive: memory of a run, about 0.55 KB a face plus about 0.2 KB a
+photo while the photos file is open (100,000 photos with 150,000 faces: about 100 MB;
+1,000,000 photos: about 1 GB, so only on the top hardware level); the full photo list read
+once per run (one call per 500 photos); the daily decision over all faces (faces x people x
+up to 8 reference faces). If real archives show these too large, the next steps are a
+"changed since" cursor for the list and an incremental decision that keeps each face's
+result and looks only at new faces and at faces near a family answer.
+
+Numbers to measure on real hardware: photos per hour per hardware level, memory of a run,
+length of a run with nothing new, calls to the photo service per run, size of the face
+files per 10,000 photos.
