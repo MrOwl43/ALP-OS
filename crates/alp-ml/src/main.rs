@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `alp-ml`: the smart search model server (ADR 0056).
+//!
+//! alp-ml serve [--listen ADDR] [--models DIR] [--runtime LIB] [--threads N]
+//!              [--idle-minutes N] [--rating N] [--memory-bytes N]
+//! alp-ml check [--models DIR] [--rating N]
+//! alp-ml tokens [--models DIR] TEXT
+//! alp-ml embed-text [--models DIR] [--runtime LIB] [--rating N] TEXT
+//! alp-ml embed-image [--models DIR] [--runtime LIB] [--rating N] PHOTO.jpg
+//! alp-ml immich-config [--rating N] [--url URL]  < immich.json > out.json
+//!
+//! `serve` only listens on a loopback address. `--rating` (the box's
+//! hardware rating, ADR 0050) picks the model: none below 4, small for 4
+//! to 6, medium for 7 and up, stepped down when the memory (MemTotal, or
+//! `--memory-bytes`) cannot hold it (ADR 0056). Without `--rating`, the
+//! small model is used.
+//! `tokens`, `embed-text` and `embed-image` are for checking the models
+//! against the reference (Gary's test task).
+
+use alp_ml::models::{self, Spec};
+use alp_ml::protocol::Engine;
+use alp_ml::{engine, http, immich_config, server, tokenizer};
+use std::net::{SocketAddr, TcpListener};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+struct Args {
+    command: String,
+    listen: SocketAddr,
+    models: PathBuf,
+    runtime: String,
+    threads: usize,
+    idle_minutes: u64,
+    rating: Option<u8>,
+    memory: Option<u64>,
+    url: String,
+    rest: Vec<String>,
+}
+
+fn parse() -> Result<Args, String> {
+    let mut it = std::env::args().skip(1);
+    let command = it
+        .next()
+        .ok_or("no command (serve, check, tokens, embed-text, embed-image, immich-config)")?;
+    let mut a = Args {
+        command,
+        listen: "127.0.0.1:3003"
+            .parse()
+            .map_err(|_| "bad default address")?,
+        models: PathBuf::from(models::MODEL_DIR),
+        runtime: alp_faces::onnx::DEFAULT_RUNTIME.to_string(),
+        threads: 2,
+        idle_minutes: 10,
+        rating: None,
+        memory: None,
+        url: immich_config::DEFAULT_URL.to_string(),
+        rest: Vec::new(),
+    };
+    while let Some(arg) = it.next() {
+        let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "--listen" => a.listen = val("--listen")?.parse().map_err(|_| "bad --listen")?,
+            "--models" => a.models = PathBuf::from(val("--models")?),
+            "--runtime" => a.runtime = val("--runtime")?,
+            "--threads" => a.threads = val("--threads")?.parse().map_err(|_| "bad --threads")?,
+            "--idle-minutes" => {
+                a.idle_minutes = val("--idle-minutes")?
+                    .parse()
+                    .map_err(|_| "bad --idle-minutes")?;
+            }
+            "--rating" => {
+                let r: u8 = val("--rating")?.parse().map_err(|_| "bad --rating")?;
+                if !(1..=10).contains(&r) {
+                    return Err("--rating is 1 to 10".into());
+                }
+                a.rating = Some(r);
+            }
+            "--memory-bytes" => {
+                a.memory = Some(
+                    val("--memory-bytes")?
+                        .parse()
+                        .map_err(|_| "bad --memory-bytes")?,
+                );
+            }
+            "--url" => a.url = val("--url")?,
+            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            _ => a.rest.push(arg),
+        }
+    }
+    Ok(a)
+}
+
+/// The model for the box, or None when the rating or the memory is too low.
+fn chosen(a: &Args) -> Result<Option<Spec>, String> {
+    let Some(r) = a.rating else {
+        return Ok(Some(models::SMALL));
+    };
+    let memory = match a.memory {
+        Some(m) => m,
+        None => std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .as_deref()
+            .and_then(models::mem_total)
+            .ok_or("cannot read MemTotal from /proc/meminfo; give --memory-bytes")?,
+    };
+    Ok(models::for_box(r, memory))
+}
+
+fn engine(a: &Args, spec: Spec) -> Result<engine::Onnx, String> {
+    alp_faces::onnx::init(&a.runtime).map_err(|e| format!("{} (runtime {})", e.0, a.runtime))?;
+    Ok(engine::Onnx::new(
+        a.models.clone(),
+        a.threads,
+        Duration::from_secs(a.idle_minutes.max(1) * 60),
+        vec![spec],
+    ))
+}
+
+fn one_arg(a: &Args, what: &str) -> Result<String, String> {
+    match a.rest.as_slice() {
+        [x] => Ok(x.clone()),
+        _ => Err(format!("give exactly one {what}")),
+    }
+}
+
+fn need_model(a: &Args) -> Result<Spec, String> {
+    chosen(a)?.ok_or_else(|| "smart search is off: rating below 4 or memory under 3.5 GB".into())
+}
+
+fn run(a: &Args) -> Result<(), String> {
+    match a.command.as_str() {
+        "serve" => {
+            if !a.listen.ip().is_loopback() {
+                return Err("alp-ml only listens on a loopback address".into());
+            }
+            let spec = need_model(a)?;
+            let e: server::Shared = Arc::new(Mutex::new(engine(a, spec)?));
+            let tidy = e.clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    let mut g = match tidy.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    g.unload_idle();
+                }
+            });
+            let l = TcpListener::bind(a.listen).map_err(|err| format!("{}: {err}", a.listen))?;
+            eprintln!("alp-ml: serving {} on {}", spec.immich_name, a.listen);
+            server::serve(&l, &e, http::LIMITS, server::MAX_CONNECTIONS)
+                .map_err(|err| err.to_string())
+        }
+        "check" => {
+            let spec = need_model(a)?;
+            for info in [spec.vision, spec.text, spec.tokenizer] {
+                let p = a.models.join(spec.dir).join(info.file);
+                alp_faces::onnx::read_checked(&p, &info).map_err(|e| e.0)?;
+                println!("ok {}", p.display());
+            }
+            Ok(())
+        }
+        "tokens" => {
+            let spec = need_model(a)?;
+            let text = one_arg(a, "text")?;
+            let p = a.models.join(spec.dir).join(spec.tokenizer.file);
+            let bytes = alp_faces::onnx::read_checked(&p, &spec.tokenizer).map_err(|e| e.0)?;
+            let tok = tokenizer::Tokenizer::from_json(&bytes).map_err(|e| e.to_string())?;
+            let ids = tok.encode(&text, &tokenizer::SIGLIP2);
+            println!(
+                "{}",
+                serde_json::to_string(&ids).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        "embed-text" | "embed-image" => {
+            let spec = need_model(a)?;
+            let arg = one_arg(
+                a,
+                if a.command == "embed-text" {
+                    "text"
+                } else {
+                    "photo"
+                },
+            )?;
+            let mut e = engine(a, spec)?;
+            let v = if a.command == "embed-text" {
+                e.text(spec.immich_name, &arg)
+            } else {
+                let bytes = std::fs::read(&arg).map_err(|err| format!("{arg}: {err}"))?;
+                e.image(spec.immich_name, &bytes).map(|(v, _, _)| v)
+            }
+            .map_err(|err| format!("{err:?}"))?;
+            println!(
+                "{}",
+                serde_json::to_string(&v).map_err(|err| err.to_string())?
+            );
+            Ok(())
+        }
+        "immich-config" => {
+            let mut input = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
+                .map_err(|e| e.to_string())?;
+            let mut cfg: serde_json::Value =
+                serde_json::from_str(&input).map_err(|e| e.to_string())?;
+            immich_config::apply(&mut cfg, chosen(a)?.as_ref(), &a.url)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?
+            );
+            Ok(())
+        }
+        other => Err(format!("unknown command {other}")),
+    }
+}
+
+fn main() -> ExitCode {
+    let result = parse().and_then(|a| run(&a));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("alp-ml: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
