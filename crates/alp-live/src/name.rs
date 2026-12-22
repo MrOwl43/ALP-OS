@@ -5,9 +5,11 @@
 //! The name lives inside the archive ([`FILE`]), so it goes with the disk
 //! and an encrypted archive never shows it to a stranger. Two small files on
 //! ALP-OS's own state stand beside it: the name chosen in setup, waiting for
-//! an archive to be made ([`WAITING`]), and the last name seen ([`SEEN`]),
-//! for the screens while the disk is away. An archive that has a name keeps
-//! it: a restore never takes the name typed for a new one.
+//! an archive to be made ([`WAITING`], gone once it is), and the last name
+//! seen ([`SEEN`]), for the screens while the disk is away. That state is not
+//! encrypted, so only an archive without encryption leaves its name there.
+//! An archive that has a name keeps it: a restore never takes the name typed
+//! for a new one.
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -124,7 +126,9 @@ impl Places {
 
     /// The archive just opened: its own name counts; without one it gets
     /// the name that waited.
-    fn settle(&self) -> Result<Option<String>, String> {
+    /// `open_to_all`: the archive is not encrypted, so its name may stay on
+    /// the state as well.
+    fn settle(&self, open_to_all: bool) -> Result<Option<String>, String> {
         let (inside, waiting, seen) = (
             self.files.join(FILE),
             self.state.join(WAITING),
@@ -143,6 +147,7 @@ impl Places {
         };
         remove(&waiting)?;
         match &name {
+            Some(_) if !open_to_all => remove(&seen)?,
             Some(n) if read(&seen).ok().flatten().as_ref() != Some(n) => write(&seen, n)?,
             Some(_) => {}
             None => remove(&seen)?,
@@ -151,8 +156,7 @@ impl Places {
     }
 
     fn rename(&self, name: &str) -> Result<(), String> {
-        write(&self.files.join(FILE), name)?;
-        write(&self.state.join(SEEN), name)
+        write(&self.files.join(FILE), name)
     }
 }
 
@@ -181,7 +185,9 @@ pub fn of_open() -> Option<String> {
     {
         return name.clone();
     }
-    let name = Places::here().settle().unwrap_or_else(|e| {
+    // No clear answer counts as encrypted.
+    let open_to_all = matches!(crate::index::files_encrypted(), Ok(false));
+    let name = Places::here().settle(open_to_all).unwrap_or_else(|e| {
         // A full or read-only disk: the screens still show the last name.
         eprintln!("alpd: the archive's name: {e}");
         last_seen()
@@ -262,10 +268,10 @@ mod tests {
     #[test]
     fn a_new_archive_gets_the_name_chosen_in_setup() {
         let p = places("new");
-        assert_eq!(p.settle().unwrap(), None);
+        assert_eq!(p.settle(true).unwrap(), None);
         p.choose(Some("Old try")).unwrap();
         p.choose(Some("Family")).unwrap();
-        assert_eq!(p.settle().unwrap().as_deref(), Some("Family"));
+        assert_eq!(p.settle(true).unwrap().as_deref(), Some("Family"));
         assert_eq!(
             read(&p.files.join(FILE)).unwrap().as_deref(),
             Some("Family")
@@ -276,7 +282,21 @@ mod tests {
         );
         assert!(!p.state.join(WAITING).exists());
         p.rename("Home").unwrap();
-        assert_eq!(p.settle().unwrap().as_deref(), Some("Home"));
+        assert_eq!(p.settle(true).unwrap().as_deref(), Some("Home"));
+    }
+
+    #[test]
+    fn an_encrypted_archive_leaves_no_name_outside() {
+        let p = places("encrypted");
+        p.choose(Some("Family")).unwrap();
+        // One that an earlier version left there goes as well.
+        write(&p.state.join(SEEN), "Family").unwrap();
+        assert_eq!(p.settle(false).unwrap().as_deref(), Some("Family"));
+        assert!(!p.state.join(WAITING).exists());
+        assert!(!p.state.join(SEEN).exists());
+        p.rename("Home").unwrap();
+        assert!(!p.state.join(SEEN).exists());
+        assert_eq!(p.settle(false).unwrap().as_deref(), Some("Home"));
     }
 
     #[test]
@@ -284,11 +304,11 @@ mod tests {
         let p = places("restored");
         write(&p.files.join(FILE), "Grandma").unwrap();
         p.choose(Some("Family")).unwrap();
-        assert_eq!(p.settle().unwrap().as_deref(), Some("Grandma"));
+        assert_eq!(p.settle(true).unwrap().as_deref(), Some("Grandma"));
         assert!(!p.state.join(WAITING).exists());
         // Another archive, made before names: not the last one's name.
         fs::remove_file(p.files.join(FILE)).unwrap();
-        assert_eq!(p.settle().unwrap(), None);
+        assert_eq!(p.settle(true).unwrap(), None);
         assert!(!p.state.join(SEEN).exists());
     }
 
@@ -305,13 +325,13 @@ mod tests {
         let secret = p.state.join("secret");
         fs::write(&secret, "secret").unwrap();
         std::os::unix::fs::symlink(&secret, p.files.join(FILE)).unwrap();
-        assert_eq!(p.settle().unwrap(), None);
+        assert_eq!(p.settle(true).unwrap(), None);
         p.rename("Family").unwrap();
         assert_eq!(fs::read_to_string(&secret).unwrap(), "secret");
         // Nor one that waits where the new file is written first.
         std::os::unix::fs::symlink(&secret, p.files.join("archive-name.tmp")).unwrap();
         p.rename("Home").unwrap();
         assert_eq!(fs::read_to_string(&secret).unwrap(), "secret");
-        assert_eq!(p.settle().unwrap().as_deref(), Some("Home"));
+        assert_eq!(p.settle(true).unwrap().as_deref(), Some("Home"));
     }
 }

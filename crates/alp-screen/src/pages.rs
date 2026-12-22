@@ -527,7 +527,7 @@ impl AboutUi {
         }));
         self.archive.set_visible(v.security.is_some());
         self.archive_name
-            .set_subtitle(&v.archive_name.unwrap_or_else(|| t.t("about3.name.none")));
+            .set_subtitle(&v.archive_name.unwrap_or_else(|| t.t(v.no_name)));
         if let Some(sec) = v.security {
             self.security.set_subtitle(&t.t(sec.key));
             self.security_chip.set_label(&t.t(sec.chip.key()));
