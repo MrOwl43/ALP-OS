@@ -17,7 +17,20 @@ photos, a third of them live photos. It starts one piece of work through the pro
 Then everything is opened again, every file's SHA-256 is compared, the work goes on to its end, and everything is compared again: no file missing, changed,
 torn, on no list, or there twice; the archive's other files untouched.
 
-@@TABLE@@
+The last round, on the code as it is now:
+
+| Work that was cut | Btrfs | ext4 | Lost, torn or doubled |
+|---|---|---|---|
+| Move from the archive and the gallery | 15 | 12 | 0 |
+| Import from another disk | 18 | 15 | 0 |
+| Copy out | 9 | 6 | 0 |
+| New password | 15 | 8 | 0; always the old or the new one opens it |
+| Making the folder | | 6 | 0; whole, or not there and made again |
+| Deleting the folder | 6 | | 0; gone, or gone after the next opening |
+| Disk full in the middle | 9 | | 0 |
+| Disk pulled out | | 6 | 0 |
+
+125 cuts in all, about two power cuts for every kill. Earlier rounds found the faults listed below.
 
 What it does not show: disks that say "written" when they are not, SSDs' own caches, and exFAT or NTFS (not in this lab's kernel).
 
@@ -70,7 +83,7 @@ index, the archive, `/run/alp` or the log.
 | Temporary files, arguments, environment | In the folder or in memory; the password goes through a pipe. |
 
 **What cannot be cleaned,** and the page says so: the gallery's database backups (14 days: names, places, faces); the face groups' file until it is
-written anew; old blocks of the disks (the lab finds old names in the freed blocks of the index, and the photos themselves in those of an
+written anew; old blocks of the disks (the lab finds old names and a few checksums in the freed blocks of the index, and the photos themselves in those of an
 archive without encryption); phones that still have the photo; a file copied out. In an encrypted archive all of that but the phones is behind the ALP-OS Password.
 
 ## 3. Locking
