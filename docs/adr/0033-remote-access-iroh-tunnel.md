@@ -189,8 +189,15 @@ lower-case hex characters, as iroh prints them.
     so a phone signed in before this change shows twice (its pairing,
     waiting for a sign-in, and an unpaired sign-in) until it signs out and
     in again; the pairing row says so. Signing out removes the old session,
-    so the phone is one row after that. A forced sign-in by the app after
-    the update is the alternative, left to the owner.
+    so the phone is one row after that. The app therefore
+    asks for one new sign-in after its update (owner decision 2026-12-22,
+    open to change): once, at an app start, only when the home answers and
+    names the current session without a tag, and the sign-in page says why.
+    It ends the session the way an expired one ends, so the pairing, the
+    backup setting and the chosen albums stay; the backup goes on and the
+    albums are linked again by name right after the sign-in. Any sign-in
+    with the new app settles it, also at a home too old to tag, where the
+    phone is not asked again: update the home before the app.
 18. **No re-pairing for a relay set later** (field report 0.2.89). Every
     phone paired with the remote-access app sends its tunnel id, whether
     remote access is on or not (the QR always carries `tid`: `alp-live-tls`
@@ -236,12 +243,15 @@ delay, 0.3% loss, 40 Mbit/s on the tunnel's traffic):
 | before, mobile, relay | 239 s (17.5 Mbit/s) | 8 of 24 refused | 4 of 20 refused |
 | after, mobile, relay | 236 s (17.8 Mbit/s) | all 25 ok | all ok |
 
-Not changed: QUIC's congestion control. On a lossy link the default
-(Cubic) uses a quarter of the bandwidth on the direct path (the relay's
-TCP hides the loss from QUIC, so the relay path is faster). The QUIC
-library's BBRv3 on the phone gave 15.6 Mbit/s direct (relay unchanged,
-17.0), but noq marks it experimental, so it stays off until the owner
-decides.
+On trial: QUIC's congestion control on the phone (owner decision
+2026-12-22: try it, decide after testing on a real phone). On a lossy link
+the default (Cubic) uses a quarter of the bandwidth on the direct path (the
+relay's TCP hides the loss from QUIC, so the relay path is faster). The QUIC
+library's BBRv3 on the phone gave 15.6 Mbit/s direct instead of 9.6 (relay
+unchanged, 17.0). noq marks it experimental, so the default comes back if
+uploads stall or fail with it. It covers uploads only: downloads are sent by
+the home, which keeps Cubic. To compare: the same large video away from
+home, with the test app before it and with this one.
 
 ### Key handling
 

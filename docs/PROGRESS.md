@@ -137,6 +137,9 @@ run needed). VERIFY on the laptop: the shortcut reaches the screen under cage; t
   phone has no tunnel id (§18); any relay change needs the password.
 - Not yet: image build, VM tests (T-REMOTE-*, T-SCREEN-*, T-PAIR-01), a real phone. Open: QUIC
   congestion control (Cubic) is slow on lossy links; BBRv3 is experimental upstream (owner).
+- Owner decisions 2026-12-22 (app branch M/bbr-one-sign-in, on M/gallery-starting): BBRv3 for
+  phone uploads on trial, decided after a test on a real phone; one forced sign-in after the
+  app update so each phone is one row. APKs build on the Mac (`scripts/build-apk-local.sh`).
 
 ## Local test VM, macOS and Windows (2026-12-22, branch M/vm-testing)
 
