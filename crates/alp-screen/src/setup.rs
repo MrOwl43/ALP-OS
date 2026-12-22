@@ -2654,7 +2654,10 @@ impl SetupUi {
                 if self.summary_slide.is_visible() {
                     self.summary_slide.grab_focus();
                 } else {
-                    self.summary_go.grab_focus();
+                    // Never on Continue: Enter held down (or pressed twice)
+                    // on the password page would start the setup, and with
+                    // it the deletes.
+                    self.summary_back.grab_focus();
                 }
             }
             PwPage::Saving => {
