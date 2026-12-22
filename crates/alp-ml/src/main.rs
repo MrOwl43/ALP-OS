@@ -3,25 +3,34 @@
 //!
 //! alp-ml serve [--listen ADDR] [--models DIR] [--runtime LIB] [--threads N]
 //!              [--idle-minutes N] [--rating N] [--memory-bytes N]
+//!              [--card-models DIR] [--card-status FILE] [--photo-prompt]
+//! alp-ml card-check --card-models DIR [--runtime LIB] [--models DIR]
+//!              [--threads N] [--rating N] [--memory-bytes N]
 //! alp-ml check [--models DIR] [--rating N]
 //! alp-ml tokens [--models DIR] TEXT
 //! alp-ml embed-text [--models DIR] [--runtime LIB] [--rating N] TEXT
 //! alp-ml embed-image [--models DIR] [--runtime LIB] [--rating N] PHOTO.jpg
 //! alp-ml immich-config [--rating N] [--url URL]  < immich.json > out.json
+//! alp-ml pixels SIDE PHOTO.jpg OUT        (the picture model's input, raw
+//!                                          little-endian f32, [3, SIDE, SIDE])
 //!
 //! `serve` only listens on a loopback address. `--rating` (the box's
 //! hardware rating, ADR 0050) picks the model: none below 4, small for 4
 //! to 6, medium for 7 and up, stepped down when the memory (MemTotal, or
 //! `--memory-bytes`) cannot hold it (ADR 0056). Without `--rating`, the
 //! small model is used.
+//! `--card-models` looks at photos on the graphics card (ADR 0060), with
+//! the runtime that can (`--runtime`); `card-check` runs the model once on
+//! the card and on the processor and prints what it found as JSON.
 //! `tokens`, `embed-text` and `embed-image` are for checking the models
 //! against the reference (Gary's test task).
 
+use alp_ml::card::{self, Status};
 use alp_ml::models::{self, Spec};
 use alp_ml::protocol::Engine;
-use alp_ml::{engine, http, immich_config, server, tokenizer};
+use alp_ml::{cardcheck, engine, http, immich_config, server, tokenizer};
 use std::net::{SocketAddr, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,17 +42,21 @@ struct Args {
     runtime: String,
     threads: usize,
     idle_minutes: u64,
+    /// Wrap short searches in "a photo of ..." (alp_ml::prompt).
+    photo_prompt: bool,
     rating: Option<u8>,
     memory: Option<u64>,
     url: String,
+    card_models: Option<PathBuf>,
+    card_status: Option<PathBuf>,
     rest: Vec<String>,
 }
 
 fn parse() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
-    let command = it
-        .next()
-        .ok_or("no command (serve, check, tokens, embed-text, embed-image, immich-config)")?;
+    let command = it.next().ok_or(
+        "no command (serve, check, card-check, tokens, embed-text, embed-image, immich-config)",
+    )?;
     let mut a = Args {
         command,
         listen: "127.0.0.1:3003"
@@ -53,9 +66,12 @@ fn parse() -> Result<Args, String> {
         runtime: alp_faces::onnx::DEFAULT_RUNTIME.to_string(),
         threads: 2,
         idle_minutes: 10,
+        photo_prompt: false,
         rating: None,
         memory: None,
         url: immich_config::DEFAULT_URL.to_string(),
+        card_models: None,
+        card_status: None,
         rest: Vec::new(),
     };
     while let Some(arg) = it.next() {
@@ -65,6 +81,7 @@ fn parse() -> Result<Args, String> {
             "--models" => a.models = PathBuf::from(val("--models")?),
             "--runtime" => a.runtime = val("--runtime")?,
             "--threads" => a.threads = val("--threads")?.parse().map_err(|_| "bad --threads")?,
+            "--photo-prompt" => a.photo_prompt = true,
             "--idle-minutes" => {
                 a.idle_minutes = val("--idle-minutes")?
                     .parse()
@@ -84,6 +101,8 @@ fn parse() -> Result<Args, String> {
                         .map_err(|_| "bad --memory-bytes")?,
                 );
             }
+            "--card-models" => a.card_models = Some(PathBuf::from(val("--card-models")?)),
+            "--card-status" => a.card_status = Some(PathBuf::from(val("--card-status")?)),
             "--url" => a.url = val("--url")?,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => a.rest.push(arg),
@@ -118,6 +137,34 @@ fn engine(a: &Args, spec: Spec) -> Result<engine::Onnx, String> {
     ))
 }
 
+/// Looks at photos on the card, unless this card hung since the computer
+/// started. A card that hangs cannot be freed from inside this process, so
+/// it is written down and the server ends; systemd starts it again, then
+/// on the processor.
+fn use_card(onnx: &mut engine::Onnx, dir: &Path, status: Option<&Path>) {
+    let before = status
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| Status::parse(&t));
+    if let Some(Status::Processor(why)) = before {
+        eprintln!("alp-ml: the graphics card stays unused until it is tried again: {why}");
+        return;
+    }
+    let watch = onnx.with_card(dir.to_path_buf(), status.map(Path::to_path_buf));
+    let status = status.map(Path::to_path_buf);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if watch.stuck(card::STUCK) {
+                eprintln!("alp-ml: the graphics card stopped answering");
+                if let Some(p) = &status {
+                    Status::Processor("stopped answering".into()).write(p);
+                }
+                std::process::exit(1);
+            }
+        }
+    });
+}
+
 fn one_arg(a: &Args, what: &str) -> Result<String, String> {
     match a.rest.as_slice() {
         [x] => Ok(x.clone()),
@@ -136,7 +183,15 @@ fn run(a: &Args) -> Result<(), String> {
                 return Err("alp-ml only listens on a loopback address".into());
             }
             let spec = need_model(a)?;
-            let e: server::Shared = Arc::new(Mutex::new(engine(a, spec)?));
+            let mut onnx = engine(a, spec)?;
+            if let Some(dir) = &a.card_models {
+                use_card(&mut onnx, dir, a.card_status.as_deref());
+            }
+            let e: server::Shared = if a.photo_prompt {
+                Arc::new(Mutex::new(alp_ml::prompt::Prompted(onnx)))
+            } else {
+                Arc::new(Mutex::new(onnx))
+            };
             let tidy = e.clone();
             std::thread::spawn(move || {
                 loop {
@@ -152,6 +207,18 @@ fn run(a: &Args) -> Result<(), String> {
             eprintln!("alp-ml: serving {} on {}", spec.immich_name, a.listen);
             server::serve(&l, &e, http::LIMITS, server::MAX_CONNECTIONS)
                 .map_err(|err| err.to_string())
+        }
+        "card-check" => {
+            let spec = need_model(a)?;
+            let dir = a
+                .card_models
+                .as_ref()
+                .ok_or("card-check needs --card-models")?;
+            alp_faces::onnx::init(&a.runtime)
+                .map_err(|e| format!("{} (runtime {})", e.0, a.runtime))?;
+            let c = cardcheck::check(&a.models, dir, &spec, a.threads.max(1));
+            println!("{}", serde_json::to_string(&c).map_err(|e| e.to_string())?);
+            Ok(())
         }
         "check" => {
             let spec = need_model(a)?;
@@ -197,6 +264,23 @@ fn run(a: &Args) -> Result<(), String> {
                 "{}",
                 serde_json::to_string(&v).map_err(|err| err.to_string())?
             );
+            Ok(())
+        }
+        "pixels" => {
+            // For checking our picture preparation against the reference.
+            let [side, photo, out] = a.rest.as_slice() else {
+                return Err("give SIDE PHOTO.jpg OUT".into());
+            };
+            let side: usize = side.parse().map_err(|_| "bad SIDE")?;
+            if !(1..=1024).contains(&side) {
+                return Err("SIDE is 1 to 1024".into());
+            }
+            let bytes = std::fs::read(photo).map_err(|e| format!("{photo}: {e}"))?;
+            alp_ml::picture::check_jpeg(&bytes)?;
+            let img = alp_faces::image::decode_jpeg(&bytes)?;
+            let v = alp_ml::picture::input(&img, side);
+            let raw: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            std::fs::write(out, raw).map_err(|e| format!("{out}: {e}"))?;
             Ok(())
         }
         "immich-config" => {

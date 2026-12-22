@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The NVIDIA driver of this ALP-OS (ADR 0060). All parts must have the same
+# version: the kernel modules built into the image, the parts each computer
+# downloads, and the card list. Change all of it together:
+#   - NVIDIA_DRIVER in crates/alp-hw/src/gpu.rs and the SHA-256 in
+#     crates/alp-live/src/gpu/install.rs (unit tests compare them with this);
+#   - crates/alp-hw/src/nvidia-cards.txt (tools/gpu/nvidia-cards.py).
+#
+# version    580.196.11, 2026-11-23, NVIDIA's 580 branch
+#
+# modules: github.com/NVIDIA/open-gpu-kernel-modules (MIT and GPL-2.0), built
+# into the image by image/gpu/build-modules.sh; a git commit names its content.
+modules 580.196.11 853787f5371efe9ddcaf02b139e68b5032045d7d https://github.com/NVIDIA/open-gpu-kernel-modules
+#
+# package: NVIDIA's own licence. NEVER in the image: the computer downloads it
+# when a person installs the driver. SHA-256 from the .sha256sum beside it,
+# read 2026-12-22.
+package 580.196.11 cb77267538bfc7823ff14fb1a7834a91e541d8568c93b2ab7ead63f8f7ddea5d https://download.nvidia.com/XFree86/Linux-x86_64/580.196.11/NVIDIA-Linux-x86_64-580.196.11-no-compat32.run

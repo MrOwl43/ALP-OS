@@ -88,4 +88,9 @@ works in the gallery only".
   licence covers it for a device sold with it (the Gemma models have their own terms; the
   SigLIP2 repository states Apache-2.0).
 - Our tokenizer and picture preparation are our own code, written to match Hugging Face's.
-  Small differences are possible until Gary's comparison (steps 2 and 3) passes.
+  The picture resize repeats Pillow's bilinear resize step for step and gives the same
+  bytes (tests); the tokenizer gave the same ids on the real file (Gary, 2026-12-22).
+- A short search can be wrapped in a caption ("a photo of ...", "תמונה של ...") before it
+  reaches the text model (`alp-ml serve --photo-prompt`, off by default): one Hebrew word
+  can mean two things ("הרים" is "mountains" and "lifted"). It is turned on only if Gary's
+  measurement shows it helps.

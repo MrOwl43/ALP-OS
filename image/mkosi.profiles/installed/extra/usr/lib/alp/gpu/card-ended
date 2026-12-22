@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# After the model server ended while it used the graphics card (ADR 0060,
+# ExecStopPost= in nvidia.conf and amd.conf; systemd sets the variables).
+# A crash, a kill for memory or a time-out counts as the card's: the note
+# below keeps the next start on the processor until somebody tries the card
+# again. Its own notes (alp-ml's) are kept.
+[ "${SERVICE_RESULT:-success}" = success ] && exit 0
+note=/run/alp-ml/card
+grep -qs '^processor' "$note" && exit 0
+printf 'processor\n%s\n' "${SERVICE_RESULT}" >"$note.part" && mv "$note.part" "$note"

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ALP-OS: which kernel driver gets an NVIDIA card at this start (ADR 0060).
+# Without such a card it ends at once. The screen (alp-screen.service) waits
+# for it. If the program breaks or takes too long, nouveau is loaded, so the
+# computer always has a picture; and alp-gpu wrote this start down before it
+# tried, so the next start leaves NVIDIA's driver out.
+[Unit]
+Description=ALP-OS: the graphics card's driver for this start
+After=alp-live-state.service
+Before=alp-screen.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/alp-gpu boot
+# Switched off or restarted properly: this start did not hang.
+ExecStop=/usr/bin/alp-gpu stop
+ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || exec modprobe nouveau'
+TimeoutStartSec=60s
+TimeoutStopSec=10s
+NoNewPrivileges=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

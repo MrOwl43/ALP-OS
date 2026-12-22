@@ -468,6 +468,8 @@ pub struct Live {
     wifi_job: Mutex<Option<Job>>,
     /// Installing or removing a Wi-Fi driver (ADR 0042).
     driver_job: Mutex<Option<Job>>,
+    /// The graphics card for smart search (ADR 0060).
+    cards: cards::Cards,
     archive_job: Mutex<Option<Job>>,
     /// Updates in place (ADR 0026): what the last check found, and the job
     /// of a check or of writing a new version.
@@ -1142,6 +1144,7 @@ impl Live {
             chain,
             wifi_job: Mutex::new(None),
             driver_job: Mutex::new(None),
+            cards: cards::Cards::new(),
             archive_job: Mutex::new(None),
             update: Mutex::new(UpdateCache::default()),
             networks: Mutex::new(Vec::new()),
@@ -1379,6 +1382,8 @@ impl Live {
         if !again {
             lock(&self.confirms).clear();
         }
+        drop(c);
+        self.card_seen();
         r
     }
 
@@ -2695,12 +2700,15 @@ impl Live {
                     live_faces::Faces::live().tick();
                 }
             });
+            // The graphics card for smart search (ADR 0060).
+            self.watch_card();
             // Smart search: on by default once where the box can run it,
             // and the model server follows the switch and the photo service.
             let me = Arc::clone(self);
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(30));
+                    me.card_sync();
                     live_ml::Ml::live().tick(me.rating(), live_ml::memory(), live_ml::available());
                 }
             });
@@ -3608,6 +3616,7 @@ impl Live {
             "network/settings/revert" if post => self.net_revert(req),
             "drivers/install" if post => self.driver(req, true),
             "drivers/remove" if post => self.driver(req, false),
+            p if post && p.starts_with("gpu/") => self.card_route(p, req),
             // A reset erasing the stick, or the restart after it: a new
             // setup or install would race the erase or be cut by the
             // restart (review S1).
@@ -3864,6 +3873,7 @@ impl Live {
             // Smart search (ADR 0056; docs/plans/0.3-smart-search.md):
             // signed in (not in `free`), with the index open.
             p if p.starts_with("ml/") => self.need_open().and_then(|()| {
+                self.card_sync();
                 live_ml::Ml::live().handle(
                     &p["ml/".len()..],
                     req,
@@ -3998,6 +4008,12 @@ impl Live {
             | "wifi/connect"
             | "drivers/install"
             | "drivers/remove"
+            | "gpu/install"
+            | "gpu/remove"
+            | "gpu/not-now"
+            | "gpu/use"
+            | "gpu/retry"
+            | "gpu/picture-ok"
             | "archive/candidates"
             | "archive/create"
             | "archive/create-pool"
@@ -4654,6 +4670,7 @@ impl Live {
                 .collect::<Vec<_>>(),
                 "drivers_job": lock(&self.driver_job).as_ref().map(Job::json),
             },
+            "gpu": self.card_json(),
             "system": {"battery": lock(&self.battery).clone(), "release": release(), "build": build()},
             "pairing": pairing_v,
             "power": match lock(&self.power_job).as_ref() {
@@ -11210,6 +11227,10 @@ mod speakers;
 
 #[path = "live_api_screen.rs"]
 mod screen;
+
+#[path = "live_api_gpu.rs"]
+mod cards;
+
 #[path = "live_api_work.rs"]
 mod work_list;
 

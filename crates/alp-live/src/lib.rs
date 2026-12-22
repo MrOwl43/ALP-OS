@@ -16,6 +16,7 @@ pub mod fail;
 pub mod filelist;
 pub mod format;
 pub mod gallerylist;
+pub mod gpu;
 pub mod homephotos;
 pub mod http;
 pub mod immich;
