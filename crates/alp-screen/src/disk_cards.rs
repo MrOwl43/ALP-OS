@@ -344,7 +344,11 @@ fn installer_takes(d: &Disk, page: Page, action: &Value) -> bool {
 /// USB disk, the first archive disk or the disk chosen for ALP-OS, and
 /// never one that would need deleting.
 pub fn second_disks(disks: &[Disk], first: &str, system: Option<&str>) -> Vec<Card> {
-    cards_for(disks, Page::FullArchive, system)
+    empty_ones(cards_for(disks, Page::FullArchive, system), first)
+}
+
+fn empty_ones(cards: Cards, first: &str) -> Vec<Card> {
+    cards
         .disks
         .into_iter()
         .filter(|c| c.disk != first && c.kind != "USB" && c.kind != "Card")
@@ -354,6 +358,25 @@ pub fn second_disks(disks: &[Disk], first: &str, system: Option<&str>) -> Vec<Ca
             c
         })
         .collect()
+}
+
+/// The same question while ALP-OS runs from the USB stick: the other empty
+/// disks of this way (plugged in, or inside for "Keep ALP-Archive inside
+/// this computer"), never a memory stick or card. Asked only where the
+/// person set it up by hand or let "Find the best option" help (owner,
+/// 2026-12-22).
+pub fn stick_second_disks(disks: &[Disk], way: StickWay, first: &str) -> Vec<Card> {
+    if way == StickWay::Restore {
+        return Vec::new();
+    }
+    empty_ones(stick_cards(disks, way), first)
+}
+
+/// Can this way of running from the stick use two disks at all?
+pub fn stick_has_two(disks: &[Disk]) -> bool {
+    [StickWay::Live, StickWay::Internal]
+        .iter()
+        .any(|w| stick_second_disks(disks, *w, "").len() > 1)
 }
 
 /// `name` when it is still the disk it was before a Refresh: the same model,
@@ -566,6 +589,57 @@ pub struct StickPick {
     /// the archive's key readable on the stick), and the restore page asks
     /// for the old password or the 12 words.
     pub encrypted: bool,
+    /// A second, empty disk for the archive, and its card's title.
+    pub second: Option<(crate::model::place::Erasable, String)>,
+    /// With a second one: the space of both, instead of a second copy.
+    pub all_space: bool,
+}
+
+impl StickPick {
+    /// This pick with the disk `name` beside it, which must be one that the
+    /// page offered ([`stick_second_disks`]).
+    pub fn with_second(
+        mut self,
+        disks: &[Disk],
+        way: StickWay,
+        name: &str,
+        all_space: bool,
+    ) -> Option<StickPick> {
+        let card = stick_second_disks(disks, way, &self.disk.disk)
+            .into_iter()
+            .find(|c| c.disk == name)?;
+        let d = disks.iter().find(|d| d.name == name)?;
+        if self.reopen {
+            return None;
+        }
+        self.second = Some((erasable(d), card.title));
+        self.all_space = all_space;
+        Some(self)
+    }
+
+    /// The disks that are prepared, for the plan after the password.
+    pub fn disks(&self) -> Vec<crate::model::place::Erasable> {
+        std::iter::once(self.disk.clone())
+            .chain(self.second.iter().map(|(e, _)| e.clone()))
+            .collect()
+    }
+
+    /// Their titles, for "Ready to set up".
+    pub fn titles(&self) -> String {
+        match &self.second {
+            Some((_, two)) => format!("{}, {two}", self.title),
+            None => self.title.clone(),
+        }
+    }
+}
+
+fn erasable(d: &Disk) -> crate::model::place::Erasable {
+    crate::model::place::Erasable {
+        disk: d.name.clone(),
+        contents: d.contents.clone(),
+        model: d.model.clone(),
+        size_bytes: d.size_bytes,
+    }
 }
 
 /// The answer of `action` on `disk` in `way`, only when that very button
@@ -583,17 +657,14 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
     let p = picked(way.page(), disk, action)?;
     let d = disks.iter().find(|d| d.name == disk)?;
     Some(StickPick {
-        disk: crate::model::place::Erasable {
-            disk: d.name.clone(),
-            contents: d.contents.clone(),
-            model: d.model.clone(),
-            size_bytes: d.size_bytes,
-        },
+        disk: erasable(d),
         title: card.title.clone(),
         reopen: p.reopen.is_some(),
         delete_os: p.delete_os.is_some(),
         internal: d.internal == Some(true),
         encrypted: p.reopen.is_some() && d.old_encrypted,
+        second: None,
+        all_space: false,
     })
 }
 
@@ -608,6 +679,12 @@ pub fn stick_plan_body(p: &StickPick) -> Value {
         v["reopen"] = serde_json::json!([disk]);
     } else {
         v["data"] = serde_json::json!([disk]);
+        if let Some((two, _)) = &p.second {
+            v["data"] = serde_json::json!([disk, two.disk]);
+            if p.all_space {
+                v["space"] = serde_json::json!("all");
+            }
+        }
         // Live greys internal disks and scenario C outside ones, so the
         // card's disk tells the way; the installer checks it again.
         v["internal"] = serde_json::json!(p.internal);
@@ -627,6 +704,11 @@ pub fn stick_plan_body(p: &StickPick) -> Value {
 pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Option<StickPick> {
     if p.reopen {
         return crate::model::install::reopen_starts_unasked(plan, &p.disk.disk).then(|| p.clone());
+    }
+    if p.second.is_some() {
+        // Both exactly as the cards showed them; the second one is empty.
+        return crate::model::install::plan_starts_unasked(plan, &p.disks(), p.all_space)
+            .then(|| p.clone());
     }
     let d = &p.disk;
     let [(name, _, _, contents)] = plan.erases.as_slice() else {
@@ -1055,6 +1137,62 @@ mod tests {
             // Nothing settled yet: nothing changes.
             assert_eq!(same_kind(&d, StickWay::Restore, None, None), d);
         }
+    }
+
+    #[test]
+    fn two_disks_while_running_from_the_stick() {
+        let mut d = stick_home(false);
+        let mut other = d.iter().find(|d| d.name == "sda").unwrap().clone();
+        assert!(!stick_has_two(&d), "one empty disk is no choice");
+        other.name = "sde".into();
+        other.model = "WD Red".into();
+        d.push(other);
+        assert!(stick_has_two(&d));
+        let names = |v: Vec<Card>| v.into_iter().map(|c| c.disk).collect::<Vec<_>>();
+        assert_eq!(
+            names(stick_second_disks(&d, StickWay::Live, "sda")),
+            ["sde"]
+        );
+        // Never one with files on it, one inside, or beside a restore.
+        assert!(stick_second_disks(&d, StickWay::Restore, "sda").is_empty());
+        let one = stick_pick(&d, StickWay::Live, "sda", &json!({"do": "use"})).unwrap();
+        for no in ["sda", "sdb", "nvme0n1", "sdz"] {
+            assert!(
+                one.clone()
+                    .with_second(&d, StickWay::Live, no, false)
+                    .is_none()
+            );
+        }
+        let two = one
+            .clone()
+            .with_second(&d, StickWay::Live, "sde", false)
+            .unwrap();
+        assert_eq!(stick_plan_body(&two)["data"], json!(["sda", "sde"]));
+        assert!(stick_plan_body(&two).get("space").is_none());
+        assert_eq!(
+            two.titles(),
+            format!("{}, {}", two.title, two.second.as_ref().unwrap().1)
+        );
+        let plan = |profile: &str, names: &[&str]| {
+            install::plan(&json!({
+                "erases": names.iter().map(|n| {
+                    let x = d.iter().find(|x| x.name == *n).unwrap();
+                    json!({"name": n, "model": x.model, "size": x.size,
+                           "size_bytes": x.size_bytes, "contents": []})
+                }).collect::<Vec<_>>(),
+                "pool": {"data_profile": profile},
+                "confirm_token": "t",
+            }))
+        };
+        assert!(stick_plan_check(&two, &plan("raid1", &["sda", "sde"])).is_some());
+        // Another disk, only one of them, or not the copy that was chosen.
+        assert!(stick_plan_check(&two, &plan("raid1", &["sda", "sdb"])).is_none());
+        assert!(stick_plan_check(&two, &plan("raid1", &["sda"])).is_none());
+        assert!(stick_plan_check(&two, &plan("single", &["sda", "sde"])).is_none());
+        let all = one.with_second(&d, StickWay::Live, "sde", true).unwrap();
+        assert_eq!(stick_plan_body(&all)["space"], "all");
+        assert!(stick_plan_check(&all, &plan("single", &["sda", "sde"])).is_some());
+        assert!(stick_plan_check(&all, &plan("raid1", &["sda", "sde"])).is_none());
     }
 
     #[test]

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# NVIDIA's kernel modules (image/gpu/build-modules.sh) must be for the kernel
+# this image starts: with another one the card would stay without its driver
+# on every computer. Fails the build instead.
+set -euo pipefail
+shopt -s nullglob
+with=("$BUILDROOT"/usr/lib/modules/*/updates/nvidia/nvidia.ko.xz)
+for m in "${with[@]}"; do
+    kernel=${m%/updates/*}
+    [[ -d $kernel/kernel ]] || { echo "FAIL: NVIDIA's modules are for ${kernel##*/}, which is not this image's kernel" >&2; exit 1; }
+done
+(( ${#with[@]} == 1 )) || { echo "FAIL: NVIDIA's modules are missing or there more than once" >&2; exit 1; }

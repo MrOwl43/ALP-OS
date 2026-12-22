@@ -22,16 +22,15 @@ change the system: the image stays immutable and the archive stays out of reach.
    - **Network rule.** An nftables rule in the image refuses every new loopback connection made by alp-term: `oifname "lo" meta skuid "alp-term" ct state new reject`. Answers on the ttyd connection that the kiosk opened still work, because they are not new connections.
    - **Unit rule.** The unit also has `IPAddressDeny=127.0.0.0/8 ::1/128` for the shell. VERIFY that this works with ttyd's own listener. If it does not, put the shell in its own network namespace with only outside access.
    - **Blocked services:** alpd 8411, the installer 8410, the gallery 8412, Immich 2283, Postgres 5432 and Redis 6379. ttyd's own port is open only to the kiosk's connection.
-   - **Unix sockets.** AF_UNIX is used only for `/dev/log` (logger). `/run/alp`, `/run/podman` and `/run/user` are inaccessible to the shell.
+   - **Unix sockets.** No socket of the journal is there (ADR 0062). `/run/alp`, `/run/podman` and `/run/user` are inaccessible to the shell.
 3. **Only in Advanced mode, only with the password (T5).**
    - The Terminal button sits in Settings > Advanced.
    - `terminal/start` checks the ALP password on the server every time. It uses the same failed-try counter and lockout as sign-in, and it refuses while the console is locked. The Advanced gate in the page alone is never enough (review U4).
    - Start and stop are recorded with the tag `alp-terminal`.
-4. **A command log, kept in good faith (T4).**
-   - Each command line that bash runs goes to the journal with the tag `alp-terminal`.
-   - The log is easy to get around (`exec sh`, a program's own shell), and command arguments can hold secrets (`curl -u name:password`). **It is a record, not a security control.** The security rests on rules 1, 2 and 6, never on the log.
-   - Screen text and program input are never logged.
-   - The terminal shows a line at the top: "Commands you run here are kept in the system log."
+4. **Nothing typed is logged (T4; changed by ADR 0062).**
+   - Until 0.3 each command line went to the journal. Any part of a line can be a password, also its first word, so none of it is kept: no log, no history file, no socket of the journal in the sandbox.
+   - alpd records that the Terminal was opened and closed. The security never rested on the command log; it rests on rules 1, 2 and 6.
+   - The terminal shows a line at the top: "What you type here is not kept in any log."
 5. **Lock.**
    - The session ends when the console locks, when the screen saver starts, when Advanced mode expires, and when the person leaves the Terminal screen.
    - The 5-minute console idle lock ends it too. Typing in the terminal frame does not keep the console awake (no keep-alive from the frame; security verdict 2026-11-04), and the screen says so.
@@ -48,7 +47,7 @@ change the system: the image stays immutable and the archive stays out of reach.
   - It listens on `127.0.0.1:8413` only, an origin separate from the console's, like the gallery (review U2).
   - **One-time address, not a password (T2).** Each session gets a random 128-bit base path (`--base-path /<random>`), plus `--once`, `--max-clients 1` and `--check-origin`, so other local origins cannot open its WebSocket. The path is returned once to the console and never logged.
   - **VERIFY** for the pinned version: whether `--writable` is needed for input (recent ttyd is read-only by default), and how `--check-origin` behaves when the page sits in a frame on another origin.
-  - The shell is `bash --norc --noprofile` with a fixed, read-only `PROMPT_COMMAND` that sends the last command line to `logger -t alp-terminal`.
+  - The shell is `bash --norc --noprofile` and a fixed rc file; it logs nothing that is typed (ADR 0062).
 - **Sandboxing in the unit (T3):**
   - `User=alp-term`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `PrivateIPC=yes`;
   - `RestrictNamespaces=yes`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`;
@@ -105,7 +104,7 @@ The UI side is built behind the feature `terminal` (`ui/live/app.js` `openTermin
   - `curl http://127.0.0.1:8411/api/v1/live/state` with faked `Host`, `Origin` and `Sec-Fetch-Site` headers fails from the terminal, and so do 8410, 8412, 2283, 5432 and 6379 (T1);
   - `/run/alp`, `/run/podman`, `/var/lib/alp-index` and the archive cannot be read;
   - other users' processes are hidden;
-  - a command line is logged;
+  - nothing typed is in the journal, with every field of every line;
   - the session ends on lock and on the idle timeout, and no process of alp-term is left afterwards;
   - a second client and a wrong base path are refused.
 - The UI smoke test checks that Terminal is hidden without the feature, asks for the password, and refuses a bad frame address.

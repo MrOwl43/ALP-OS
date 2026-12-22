@@ -9,4 +9,6 @@ auth     required   pam_deny.so
 account  required   pam_access.so accessfile=/etc/security/access-sudo.conf
 account  required   pam_unix.so
 password required   pam_deny.so
-@include common-session-noninteractive
+# quiet: no line for each use. PAM logs from inside sudo, and journald stores
+# the sender's whole command line with it (ADR 0062).
+session  required   pam_unix.so quiet

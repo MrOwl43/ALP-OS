@@ -10,8 +10,8 @@ a VM; the code is tested with a stand-in for systemd, the files and the photo se
   itself where the computer cannot run smart search (rating below 4, too little memory) and
   where the image has no `alp-ml` (feature `smart_search`).
 - **alpd** (`crates/alp-core/src/live_ml.rs`): `ml/status`, `ml/on`, `ml/off`, signed-in console
-  and open index only. The steps come from `alp_ml::switch` with the start gate `NoGate`
-  (`live_ml::gate()`, the one place the graphics card work plugs in later).
+  and open index only. The steps come from `alp_ml::switch` with the start gate of the graphics card (ADR 0060)
+  (`live_ml::gate()`).
 - **On by default** (owner, 2026-12-22): once, the first time the index is open on a box that
   can run it. A person's "off" is remembered and kept. Faces stay off.
 - **Model server:** `alp-ml.service` has no `[Install]`. alpd writes `/run/alp/ml.env` and

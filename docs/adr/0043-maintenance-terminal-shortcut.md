@@ -7,6 +7,8 @@
   screen on the screen's pty (`alp-admin-shell@N.service`), not on tty3; no
   console switch any more (Ctrl+Alt+F3 from the screen never worked: logind
   refuses the switch without polkit). The rest below still holds.
+- **Changed by:** ADR 0062 (2026-12-22): nothing typed is logged, sudo writes no log, and what PAM
+  says in this session is not kept. Where the text below says otherwise, that is how it was.
 - **Date:** 2026-12-14
 - **Spec reference:** block 8 (local console); docs/security/admin-account.md;
   docs/plans/live-terminal.md (the unprivileged Terminal, unchanged)

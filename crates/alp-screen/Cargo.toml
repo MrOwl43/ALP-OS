@@ -16,6 +16,8 @@ gui = ["dep:gtk4", "dep:libadwaita", "dep:webkit6", "dep:vte4"]
 [dependencies]
 serde_json = { workspace = true }
 zeroize = { workspace = true }
+# `hide::quiet_panics`: no typed text in the log when the screen ends badly (ADR 0062).
+alp-crypto = { workspace = true }
 # The pairing QR is drawn on the screen from alpd's pairing address (the same
 # encoder alp-live uses for its SVG; workspace pin).
 qrcodegen = { workspace = true }

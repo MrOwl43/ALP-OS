@@ -157,6 +157,8 @@ pub fn state_json() -> Value {
         "width_mm": w,
         "height_mm": h,
         "auto_scale": f64::from(auto_scale(w, px)) / 100.0,
+        // Percent; null: the screen has its own buttons (ADR 0059).
+        "brightness": crate::backlight::get(),
     })
 }
 
@@ -305,12 +307,20 @@ fn kiosk_ids() -> Option<(u32, u32)> {
     })
 }
 
-/// cage's socket in the kiosk user's runtime folder: (folder, socket
-/// name, a stamp that changes when cage restarts).
+/// The native screen's own runtime folder (`XDG_RUNTIME_DIR` in
+/// alp-screen.service, installed systems).
+const SCREEN_RUN: &str = "/run/alp-kiosk";
+
+/// cage's socket: (folder, socket name, a stamp that changes when cage
+/// restarts). The native screen keeps it in its own folder, the frozen Live
+/// kiosk in the user's.
 pub fn socket() -> Option<(String, String, (u64, i64))> {
     let (uid, _) = kiosk_ids()?;
-    let dir = format!("/run/user/{uid}");
-    let mut found: Vec<(String, (u64, i64))> = fs::read_dir(&dir)
+    socket_in(SCREEN_RUN).or_else(|| socket_in(&format!("/run/user/{uid}")))
+}
+
+fn socket_in(dir: &str) -> Option<(String, String, (u64, i64))> {
+    let mut found: Vec<(String, (u64, i64))> = fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|e| {
@@ -322,7 +332,7 @@ pub fn socket() -> Option<(String, String, (u64, i64))> {
         .collect();
     found.sort();
     let (name, stamp) = found.into_iter().next()?;
-    Some((dir, name, stamp))
+    Some((dir.to_string(), name, stamp))
 }
 
 /// Run `wlr-randr` with `args` as the kiosk user (see the module notes).
@@ -351,6 +361,14 @@ pub fn randr(args: &[String]) -> Result<String, String> {
             200,
         ))
     }
+}
+
+/// Can the screen turn itself off (the image has the native screen's helper
+/// and what it runs; ADR 0059)?
+pub fn off_supported() -> bool {
+    [RANDR, "/usr/bin/swayidle", "/usr/lib/alp/alp-screen-power"]
+        .iter()
+        .all(|p| Path::new(p).exists())
 }
 
 /// Can this system change screen modes (the tool is in the image)?
@@ -452,6 +470,23 @@ mod tests {
         assert_eq!(s.width_px, Some(1920));
         assert_eq!(s.edid.unwrap().width_mm, Some(344));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_screens_socket_is_found_by_its_kind() {
+        let d = std::env::temp_dir().join(format!("alp-sock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let dir = d.to_str().unwrap();
+        assert_eq!(socket_in(dir), None);
+        fs::write(d.join("wayland-1"), "not a socket").unwrap();
+        fs::write(d.join("wayland-0.lock"), "").unwrap();
+        assert_eq!(socket_in(dir), None);
+        let _s = std::os::unix::net::UnixListener::bind(d.join("wayland-0")).unwrap();
+        let (at, name, _) = socket_in(dir).unwrap();
+        assert_eq!((at.as_str(), name.as_str()), (dir, "wayland-0"));
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(socket_in(dir), None);
     }
 
     #[test]

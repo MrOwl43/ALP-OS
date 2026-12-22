@@ -11,6 +11,7 @@
 //! The pool key reaches `cryptsetup` only on stdin (`--key-file=-`), from a
 //! buffer that is wiped after use; never in argv, a file or a log.
 
+use alp_crypto::hide::{HIDDEN, hide_bytes};
 use alp_crypto::keys::PoolKey;
 use alp_hw::{HwError, PoolId, PoolPlan, Result};
 use zeroize::Zeroizing;
@@ -827,6 +828,13 @@ pub fn password_slot_of(r: &mut dyn Run, dev: &str, password: &str) -> Result<Op
     Ok(None)
 }
 
+/// Did cryptsetup say "No key available with this passphrase"? With exit code
+/// 2 also when a word of that sentence was hidden, because the secret has it
+/// ("key" is a recovery word).
+fn wrong_secret(out: &Out) -> bool {
+    out.stderr.contains("No key available") || (out.code == Some(2) && out.stderr.contains(HIDDEN))
+}
+
 fn test_slot(r: &mut dyn Run, dev: &str, secret: &str, n: &str) -> Result<bool> {
     // cryptsetup reads up to the first newline: "ab\ncd" would be tested
     // as "ab". Such a secret opens nothing.
@@ -845,7 +853,7 @@ fn test_slot(r: &mut dyn Run, dev: &str, secret: &str, n: &str) -> Result<bool> 
     // memory for Argon2, an I/O error) is a failure, not "wrong words".
     if out.ok {
         Ok(true)
-    } else if out.stderr.contains("No key available") {
+    } else if wrong_secret(&out) {
         Ok(false)
     } else {
         Err(err(CODE_OPEN, &format!("test {dev}"), &out))
@@ -883,7 +891,7 @@ fn opens_with_key(r: &mut dyn Run, dev: &str, key: &[u8]) -> Result<bool> {
     // "No usable keyslot is available." instead (review 2026-11-25).
     if out.ok {
         Ok(true)
-    } else if out.stderr.contains("No key available") || out.stderr.contains("No usable keyslot") {
+    } else if wrong_secret(&out) || out.stderr.contains("No usable keyslot") {
         Ok(false)
     } else {
         Err(err(CODE_OPEN, &format!("test {dev}"), &out))
@@ -1064,7 +1072,7 @@ impl Run for System {
                 ok: o.status.success(),
                 code: o.status.code(),
                 stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                stderr: hide_bytes(&o.stderr, stdin.unwrap_or_default()),
             },
             Err(e) => Out {
                 ok: false,
@@ -1100,6 +1108,29 @@ mod tests {
         words_wrong: HashSet<String>,
         /// `luksDump` key slot lines for these (default: slot 0 only).
         dump: HashMap<String, String>,
+    }
+
+    #[test]
+    fn wrong_words_are_wrong_words_also_when_one_is_in_the_sentence() {
+        let said = "echo 'No key available with this passphrase.' >&2; exit 2";
+        let args = ["-c".to_string(), said.to_string()];
+        let out = System.run("sh", &args, Some(b"abandon-key-able\n"));
+        assert!(!out.stderr.contains("No key available"), "{out:?}");
+        assert!(wrong_secret(&out));
+        let out = System.run("sh", &["-c".into(), "exit 2".into()], Some(b"abandon"));
+        assert!(!wrong_secret(&out));
+    }
+
+    #[test]
+    fn a_program_that_repeats_the_key_does_not_reach_the_log() {
+        let args = ["-c".to_string(), "cat >&2; exit 1".to_string()];
+        let key: Vec<u8> = (0..64u8).map(|i| i.wrapping_mul(151) ^ 0x5a).collect();
+        let out = System.run("sh", &args, Some(&key));
+        assert_eq!(
+            (out.code, out.stderr.as_str()),
+            (Some(1), "<hidden>"),
+            "{out:?}"
+        );
     }
 
     impl Mock {

@@ -42,6 +42,12 @@ WorkingDirectory=-/var/home/admin
 # "-": the shell's last exit status is not a failure of the unit.
 ExecStart=-/usr/bin/env -i HOME=/var/home/admin USER=admin LOGNAME=admin TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --rcfile /usr/lib/alp/alp-admin.bashrc -i
 Restart=no
+# Nothing a program of this session says goes to the journal: PAM logs from
+# inside sudo, and journald stores the sender's whole command line with it
+# (_CMDLINE), where a password can be (ADR 0062). It applies to every process
+# of the unit and to systemd's own lines about it; alpd logs each opening,
+# failure and end of a start it asked for.
+LogLevelMax=emerg
 # bash ignores SIGTERM but ends on SIGHUP and passes it to its jobs, which
 # systemd counts as a clean end (review S3).
 KillSignal=SIGHUP

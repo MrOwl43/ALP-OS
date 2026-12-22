@@ -46,6 +46,9 @@ pub const ARCHIVE_FILES: &str = "/var/lib/alp-pool/files";
 /// Immich's originals (upload, library, database dumps) on the archive
 /// (`archive::immich_originals_dir()` in ADR 0014).
 pub const ORIGINALS: &str = "/var/lib/alp-pool/files/immich";
+/// The small pictures and lighter videos it makes (`/data` in its
+/// container), on the system disk.
+pub const PICTURES: &str = "/var/lib/immich/data";
 /// Runtime folder: the database password file and the originals bind.
 pub const RUN: &str = "/run/alp/immich";
 /// `ORIGINALS` bind-mounted here (`/var/lib/alp-pool` is root-only).

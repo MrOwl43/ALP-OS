@@ -57,6 +57,7 @@ pub struct FilesUi {
     /// The Secret folder's band, its lines, and "Move this folder".
     band: gtk4::Box,
     band_lines: gtk4::Box,
+    band_change: gtk4::Button,
     /// What the page shows and the gallery does not.
     about: gtk4::Label,
     move_folder: gtk4::Button,
@@ -565,6 +566,7 @@ impl FilesUi {
                 asking: RefCell::new(None),
                 band,
                 band_lines,
+                band_change,
                 about,
                 move_folder,
                 title,
@@ -700,6 +702,7 @@ impl FilesUi {
     /// The move and the photos that came back, in the band.
     fn draw_band(self: &Rc<Self>, v: &SecretView) {
         clear(&self.band_lines);
+        self.band_change.set_visible(v.look_only.is_none());
         let add = |words: &str, act: Option<(&str, &'static str)>| {
             let b = gtk4::Box::builder().spacing(style::px(8)).build();
             let l = style::text(words, &[], false);
@@ -740,6 +743,9 @@ impl FilesUi {
             }
             self.band_lines.append(&b);
         };
+        if let Some(k) = v.look_only {
+            add(&self.ctx.t(k), None);
+        }
         if let Some(words) = v.move_line(&self.ctx.texts) {
             let act = match &v.moving {
                 Some(Moving::Running { .. }) => Some(("import3.stop", "live/secret/move/stop")),
@@ -821,7 +827,9 @@ impl FilesUi {
                 )
             );
         }
-        if !self.secret.view().encrypted {
+        if self.secret.view().encrypted {
+            body = format!("{body}\n\n{}", t.t("secret.move.sub.lists"));
+        } else {
             body = format!("{body}\n\n{}", t.t("secret.move.sub.plain"));
         }
         let me = self.clone();
@@ -1246,6 +1254,7 @@ impl FilesUi {
             .css_classes(["flat", "files-tool"])
             .valign(gtk4::Align::Center)
             .sensitive(!f.key.is_null())
+            .visible(!self.inside.get() || self.secret.view().look_only.is_none())
             .build();
         top.append(&act);
         let (me, key, name) = (self.clone(), f.key.clone(), f.name.clone());

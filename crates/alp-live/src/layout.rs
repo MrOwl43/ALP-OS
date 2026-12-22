@@ -72,6 +72,8 @@ pub fn shown(folder: &Path) -> Option<PathBuf> {
 
 /// Longest device or camera folder name, in characters.
 pub const NAME_MAX_CHARS: usize = 64;
+/// The longest file name that Linux and gocryptfs take.
+pub const FILE_MAX_BYTES: usize = 255;
 
 /// A calendar day in the server's time zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -452,6 +454,59 @@ pub fn camera_name(make: Option<&str>, model: Option<&str>) -> Option<String> {
 /// collapsed, no leading or trailing dots or spaces, no `.` or `..`, at
 /// most [`NAME_MAX_CHARS`] characters. Empty after cleaning: `fallback`.
 pub fn clean_name(text: &str, fallback: &str) -> String {
+    let short: String = clean(text).chars().take(NAME_MAX_CHARS).collect();
+    not_empty(&short, fallback)
+}
+
+/// [`clean_name`] for a file: as long as a disk can take it
+/// ([`FILE_MAX_BYTES`]), and it keeps its extension.
+pub fn clean_file(text: &str, fallback: &str) -> String {
+    let name = not_empty(&clean(text), fallback);
+    if name.len() <= FILE_MAX_BYTES {
+        return name;
+    }
+    match name.rsplit_once('.').filter(|(_, x)| x.len() <= 20) {
+        Some((stem, x)) => fit(stem, &format!(".{x}")),
+        None => fit(&name, ""),
+    }
+}
+
+/// `name` with number `n` before its extensions; 1 is the name itself. A
+/// name that would be too long for a disk loses letters before the number,
+/// never its extension. `at`: where its extensions begin.
+pub(crate) fn with_number(name: &str, n: u32, at: usize) -> String {
+    if n == 1 {
+        return clean_length(name);
+    }
+    let tail = format!(" ({n}){}", name.get(at..).unwrap_or_default());
+    if tail.len() < FILE_MAX_BYTES {
+        return fit(name.get(..at).unwrap_or(name), &tail);
+    }
+    match name.rsplit_once('.').filter(|(_, x)| x.len() <= 20) {
+        Some((stem, x)) => fit(stem, &format!(" ({n}).{x}")),
+        None => fit(name, &format!(" ({n})")),
+    }
+}
+
+fn clean_length(name: &str) -> String {
+    if name.len() <= FILE_MAX_BYTES {
+        name.into()
+    } else {
+        clean_file(name, "file")
+    }
+}
+
+/// `stem` and `tail` as one file name, `stem` cut where a disk cannot take
+/// it.
+fn fit(stem: &str, tail: &str) -> String {
+    let mut end = stem.len().min(FILE_MAX_BYTES.saturating_sub(tail.len()));
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{tail}", &stem[..end])
+}
+
+fn clean(text: &str) -> String {
     let mut out = String::new();
     let mut space = false;
     for c in text.chars() {
@@ -472,13 +527,13 @@ pub fn clean_name(text: &str, fallback: &str) -> String {
         }
         out.push(c);
     }
-    let mut out: String = out.chars().take(NAME_MAX_CHARS).collect();
-    let trimmed = out.trim_matches(|c: char| c == '.' || c == ' ').to_string();
-    out = trimmed;
-    if out.is_empty() {
-        fallback.to_string()
-    } else {
-        out
+    out
+}
+
+fn not_empty(name: &str, fallback: &str) -> String {
+    match name.trim_matches(|c: char| c == '.' || c == ' ') {
+        "" => fallback.to_string(),
+        n => n.to_string(),
     }
 }
 
@@ -631,9 +686,31 @@ mod tests {
         assert_eq!(clean_name("tab\there\nnew", "x"), "tab here new");
         assert_eq!(clean_name("a:b*c?d\"e<f>g|h", "x"), "a b c d e f g h");
         assert_eq!(clean_name("", "fallback"), "fallback");
-        assert_eq!(clean_name("גלקסי של עומרי", "x"), "גלקסי של עומרי");
+        assert_eq!(clean_name("הטלפון של סבתא", "x"), "הטלפון של סבתא");
         let long = "é".repeat(200);
         assert_eq!(clean_name(&long, "x").chars().count(), NAME_MAX_CHARS);
+    }
+
+    #[test]
+    fn a_long_file_name_keeps_its_extension() {
+        let shot = "Screenshot_20240105-101010_com.example.a.very.long.name.of.an.app.jpg";
+        assert_eq!(clean_file(shot, "x"), shot);
+        assert_eq!(clean_file("a/b:c.jpg", "x"), "a b c.jpg");
+        assert_eq!(clean_file("..", "x"), "x");
+        let long = format!("{}.jpg", "ש".repeat(200));
+        let short = clean_file(&long, "x");
+        assert!(short.ends_with("ש.jpg") && short.len() <= FILE_MAX_BYTES);
+
+        // The longest there is, with a number: every number a name of its own.
+        let name = format!("{}.CR2.xmp", "x".repeat(247));
+        assert_eq!(with_number(&name, 1, 247), name);
+        let (two, ten) = (with_number(&name, 2, 247), with_number(&name, 10, 247));
+        assert!(two.ends_with("x (2).CR2.xmp") && two.len() == FILE_MAX_BYTES);
+        assert!(ten.ends_with("x (10).CR2.xmp") && ten.len() == FILE_MAX_BYTES);
+        // All of it extensions.
+        let odd = format!("a.{}.jpg", "y".repeat(249));
+        let two = with_number(&odd, 2, 1);
+        assert!(two.ends_with("y (2).jpg") && two.len() <= FILE_MAX_BYTES);
     }
 
     #[test]

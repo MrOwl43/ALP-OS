@@ -26,6 +26,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use alp_crypto::hide::hide_bytes;
 use alp_hw::inspect;
 
 use crate::archive::STATE_DIR;
@@ -157,7 +158,7 @@ fn run_stdin_at(
         Err(format!(
             "{cmd} failed ({}): {}",
             o.status,
-            String::from_utf8_lossy(&o.stderr).trim()
+            hide_bytes(o.stderr.trim_ascii(), secret.as_bytes())
         ))
     }
 }
@@ -1969,7 +1970,7 @@ pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
     .map_err(|e| change_failed(e.detail))
 }
 
-fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
     // A fresh state (the installed disk's, setup v3) has no live/ yet.
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -2015,6 +2016,18 @@ pub fn cli(args: &[&str]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{UnlockStep, take_opening, unlock_steps};
+
+    #[test]
+    fn a_program_that_repeats_the_password_does_not_reach_the_log() {
+        let e = super::run_stdin_at(
+            None,
+            "sh",
+            &["-c", "read p; echo \"no: $p\" >&2; exit 1"],
+            "made-up horse 9\n",
+        );
+        let e = e.unwrap_err();
+        assert!(e.ends_with("no: <hidden>"), "{e}");
+    }
 
     #[test]
     fn every_unlock_checks_the_password_before_it_mounts() {

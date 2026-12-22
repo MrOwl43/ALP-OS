@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The models smart search can use, pinned by size and SHA-256 (ADR 0056).
 //!
-//! Each model is known to the photo service by an Immich model name with
-//! the same embedding size, so the photo service's own database and search
-//! work unchanged. The files are the int8 ONNX exports in Hugging Face's
-//! `onnx-community` organisation of Google's SigLIP2 (Apache-2.0).
+//! Each model is known to the photo service by an Immich model name with the
+//! same embedding size, so the photo service's own database and search work
+//! unchanged. The picture side uses uint8 and the text side uses int8
+//! because ONNX Runtime 1.21.1 has no int8 ConvInteger on the processor. The
+//! ONNX exports are from Hugging Face's `onnx-community` organisation for
+//! Google's SigLIP2 (Apache-2.0).
 //!
 //! The sizes and SHA-256 values were read from the Hugging Face API for the
 //! `main` revision on 2026-12-22. `tools/ml/fetch-models.sh` checks each
@@ -29,6 +31,27 @@ pub struct Spec {
     pub vision: ModelInfo,
     pub text: ModelInfo,
     pub tokenizer: ModelInfo,
+    /// The picture side for a graphics card (ADR 0060): the same model with
+    /// half-precision numbers. A card gains nothing from the int8 file: the
+    /// steps that make it small run on the processor. Not in the image; the
+    /// computer downloads it from [`Spec::card_url`] with the card's driver.
+    pub card: ModelInfo,
+}
+
+impl Spec {
+    /// Where the card's file comes from.
+    #[must_use]
+    pub fn card_url(&self) -> String {
+        let repo = if self.immich_name == MEDIUM.immich_name {
+            "siglip2-large-patch16-256-ONNX"
+        } else {
+            "siglip2-base-patch16-224-ONNX"
+        };
+        format!(
+            "https://huggingface.co/onnx-community/{repo}/resolve/main/onnx/{}",
+            self.card.file
+        )
+    }
 }
 
 const SIGLIP2_DATA: &str = "WebLI (Google's web image and text set), per the SigLIP 2 paper";
@@ -53,14 +76,14 @@ pub const SMALL: Spec = Spec {
     side: 224,
     dims: 768,
     vision: ModelInfo {
-        name: "SigLIP2 base patch16 224, picture side, int8",
+        name: "SigLIP2 base patch16 224, picture side, uint8",
         role: "turns a photo into 768 numbers",
-        source: "Hugging Face onnx-community/siglip2-base-patch16-224-ONNX, onnx/vision_model_int8.onnx",
+        source: "Hugging Face onnx-community/siglip2-base-patch16-224-ONNX, onnx/vision_model_uint8.onnx",
         licence: SIGLIP2_LICENCE,
         training_data: SIGLIP2_DATA,
-        file: "vision_model_int8.onnx",
+        file: "vision_model_uint8.onnx",
         size: 94_553_333,
-        sha256: "0dd31785a2713f1113ef2272472165c69d580473dae38d7b47568ac587795e70",
+        sha256: "5f2b401c1a4fc095702a5d45348e17ad46c4f87064085365b43c6e8eaa5c0070",
     },
     text: ModelInfo {
         name: "SigLIP2 base patch16 224, text side, int8",
@@ -73,6 +96,16 @@ pub const SMALL: Spec = Spec {
         sha256: "3a0603d3a00c05a80a6ded4743c16aaac7b1e62cdcc7e362e7ce418659b96400",
     },
     tokenizer: GEMMA_TOKENIZER,
+    card: ModelInfo {
+        name: "SigLIP2 base patch16 224, picture side, half precision",
+        role: "turns a photo into 768 numbers on a graphics card",
+        source: "Hugging Face onnx-community/siglip2-base-patch16-224-ONNX, onnx/vision_model_fp16.onnx",
+        licence: SIGLIP2_LICENCE,
+        training_data: SIGLIP2_DATA,
+        file: "vision_model_fp16.onnx",
+        size: 186_039_516,
+        sha256: "a1959f7bd3993a607e48839f6d01e25b876fe76afda301b028b78eef68aabd95",
+    },
 };
 
 /// Medium: ratings 7 to 10. About 888 MB more on disk; in the 0.3 image
@@ -85,14 +118,14 @@ pub const MEDIUM: Spec = Spec {
     side: 256,
     dims: 1024,
     vision: ModelInfo {
-        name: "SigLIP2 large patch16 256, picture side, int8",
+        name: "SigLIP2 large patch16 256, picture side, uint8",
         role: "turns a photo into 1024 numbers",
-        source: "Hugging Face onnx-community/siglip2-large-patch16-256-ONNX, onnx/vision_model_int8.onnx",
+        source: "Hugging Face onnx-community/siglip2-large-patch16-256-ONNX, onnx/vision_model_uint8.onnx",
         licence: SIGLIP2_LICENCE,
         training_data: SIGLIP2_DATA,
-        file: "vision_model_int8.onnx",
+        file: "vision_model_uint8.onnx",
         size: 319_618_816,
-        sha256: "861d6b698f7390f9d5282a91b06d745ec86fc30f13ff638da84583acc83ed2ba",
+        sha256: "eac0705a7810a6518359899788c54e5be911be5b06591b47c1a9bfff9996c932",
     },
     text: ModelInfo {
         name: "SigLIP2 large patch16 256, text side, int8",
@@ -105,6 +138,16 @@ pub const MEDIUM: Spec = Spec {
         sha256: "e87f841fd9ceca9532f759e976d417374cd20dbe0290eb80203bdd3e001e0ac9",
     },
     tokenizer: GEMMA_TOKENIZER,
+    card: ModelInfo {
+        name: "SigLIP2 large patch16 256, picture side, half precision",
+        role: "turns a photo into 1024 numbers on a graphics card",
+        source: "Hugging Face onnx-community/siglip2-large-patch16-256-ONNX, onnx/vision_model_fp16.onnx",
+        licence: SIGLIP2_LICENCE,
+        training_data: SIGLIP2_DATA,
+        file: "vision_model_fp16.onnx",
+        size: 632_433_061,
+        sha256: "f7f719385d406bde52e638069d04fc82453deff9df6aad69426375a78450fd1a",
+    },
 };
 
 pub const ALL: [Spec; 2] = [SMALL, MEDIUM];
@@ -207,7 +250,7 @@ mod tests {
     fn pins_look_right() {
         for s in ALL {
             assert_eq!(by_immich_name(s.immich_name).unwrap().dir, s.dir);
-            for m in [s.vision, s.text, s.tokenizer] {
+            for m in [s.vision, s.text, s.tokenizer, s.card] {
                 assert_eq!(m.sha256.len(), 64, "{}", m.name);
                 assert!(
                     m.sha256
@@ -218,6 +261,19 @@ mod tests {
             }
         }
         assert!(by_immich_name("ViT-B-32__openai").is_none());
+    }
+
+    #[test]
+    fn the_cards_file_has_its_own_address() {
+        assert_eq!(
+            SMALL.card_url(),
+            "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_fp16.onnx"
+        );
+        assert!(MEDIUM.card_url().contains("siglip2-large-patch16-256"));
+        for s in ALL {
+            assert_ne!(s.card.sha256, s.vision.sha256);
+            assert!(s.card.source.contains("onnx/vision_model_fp16.onnx"));
+        }
     }
 
     #[test]

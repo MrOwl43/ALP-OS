@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# su: for root only (after sudo); nobody else has a password here. Without
+# pam_systemd, for the reason in sudo-i (ADR 0062).
+auth     sufficient pam_rootok.so
+auth     required   pam_deny.so
+account  required   pam_unix.so
+password required   pam_deny.so
+session  required   pam_limits.so
+session  required   pam_unix.so quiet

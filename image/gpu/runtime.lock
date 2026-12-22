@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ONNX Runtime with its WebGPU part (Vulkan), for smart search on a graphics
+# card (ADR 0060): Microsoft's own build, MIT. From PyPI's file
+# onnxruntime-webgpu 1.27.0 for Linux x86-64; only the library and its
+# licence texts are taken out of it. The processor keeps Debian's runtime.
+# Read 2026-12-22.
+#
+# file  size  sha256  url
+onnxruntime_webgpu-1.27.0.whl 25163821 3eb30b487d2b428d2e5c1ac538177ab6336cce9b204197135dc5a16753b0258e https://files.pythonhosted.org/packages/7a/4e/782b2457b863e1748866b82d918323e61c2d0108a01906a278e7a86a3a55/onnxruntime_webgpu-1.27.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl

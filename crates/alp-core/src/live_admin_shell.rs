@@ -281,6 +281,35 @@ fn unit_active(unit: &str) -> bool {
     run_bounded("systemctl", &["is-active", "--quiet", unit], 5)
 }
 
+/// Is a session open, or starting?
+pub fn active() -> bool {
+    RUNNING.load(Ordering::SeqCst) || available() && any_active()
+}
+
+/// Is somebody signed in at a text console (the maintenance login on tty2,
+/// ADR 0043)? That login can become root like the terminal here.
+pub fn at_a_console() -> bool {
+    std::fs::read_dir("/run/systemd/sessions")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .any(|s| console_login(&s))
+}
+
+/// One of logind's session files: `KEY=value` lines. The screen itself is on
+/// tty1; a login that is only asked for has no session yet.
+fn console_login(session: &str) -> bool {
+    let is = |k: &str| {
+        session
+            .lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+    };
+    is("CLASS").is_none_or(|c| c.starts_with("user"))
+        && is("STATE") != Some("closing")
+        && is("TTY").is_some_and(|t| t.starts_with("tty") && t != "tty1")
+}
+
 /// Any session unit active (or starting).
 fn any_active() -> bool {
     run_bounded("systemctl", &["is-active", "--quiet", UNITS], 5)
@@ -408,6 +437,22 @@ mod tests {
     use super::*;
 
     const LOCK: Duration = Duration::from_secs(300);
+
+    #[test]
+    fn a_login_at_a_text_console_is_seen() {
+        let s = |tty: &str, class: &str, state: &str| {
+            format!(
+                "# This is private data.\nUID=1000\nUSER=admin\nSTATE={state}\nCLASS={class}\nTTY={tty}\n"
+            )
+        };
+        assert!(console_login(&s("tty2", "user", "active")));
+        assert!(console_login(&s("tty2", "user-early", "online")));
+        // The screen itself, a service's own session, one that ended.
+        assert!(!console_login(&s("tty1", "user", "active")));
+        assert!(!console_login(&s("tty2", "manager", "active")));
+        assert!(!console_login(&s("tty2", "user", "closing")));
+        assert!(!console_login("UID=1000\nCLASS=user\n"));
+    }
 
     #[test]
     fn a_locked_console_ends_the_session() {
