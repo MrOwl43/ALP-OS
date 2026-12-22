@@ -78,6 +78,12 @@ pub struct Prefs {
     /// The home screen's information notices the person closed, from
     /// [`HOME_NOTES`]. A problem's notice can never be hidden.
     pub home_hide: Vec<&'static str>,
+    /// Scheduled restart (ADR 0053), off by default; its time of day is
+    /// in `time_zone`.
+    pub reboot: Option<crate::reboot_schedule::Schedule>,
+    /// Dark look (the top bar's light/dark switch); on by default, as the
+    /// demo (0.28) starts.
+    pub ui_dark: bool,
 }
 
 impl Default for Prefs {
@@ -94,6 +100,8 @@ impl Default for Prefs {
             remote_access: false,
             remote_relay: String::new(),
             home_hide: Vec::new(),
+            reboot: None,
+            ui_dark: true,
         }
     }
 }
@@ -245,6 +253,14 @@ impl Prefs {
                 .get("home_hide")
                 .and_then(|h| names_of(h, &HOME_NOTES))
                 .unwrap_or(d.home_hide),
+            reboot: v
+                .get("reboot_schedule")
+                .and_then(|r| crate::reboot_schedule::Schedule::from_json(r).ok())
+                .unwrap_or(d.reboot),
+            ui_dark: v
+                .get("ui_dark")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.ui_dark),
         }
     }
 
@@ -259,6 +275,8 @@ impl Prefs {
             "clock_local": self.clock_local,
             "lock_hide": self.lock_hide,
             "home_hide": self.home_hide,
+            "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
+            "ui_dark": self.ui_dark,
         })
     }
 
@@ -307,9 +325,15 @@ impl Prefs {
                     next.lock_hide = lock_hide_of(v)
                         .ok_or("\"lock_hide\" must be a list of lock screen items.")?;
                 }
+                "ui_dark" => {
+                    next.ui_dark = v.as_bool().ok_or("\"ui_dark\" must be true or false.")?;
+                }
                 "home_hide" => {
                     next.home_hide = names_of(v, &HOME_NOTES)
                         .ok_or("\"home_hide\" must be a list of home notices that only inform.")?;
+                }
+                "reboot_schedule" => {
+                    next.reboot = crate::reboot_schedule::Schedule::from_json(v)?;
                 }
                 _ => return Err("The request has a setting that does not exist.".into()),
             }
@@ -372,6 +396,44 @@ mod tests {
     }
 
     #[test]
+    fn the_restart_schedule_is_off_by_default_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["reboot_schedule"], json!({"every": "off"}));
+        let week = json!({"every": "week", "time": "03:30", "weekday": "sun"});
+        p.apply(&json!({ "reboot_schedule": week })).unwrap();
+        assert_eq!(p.json()["reboot_schedule"], week);
+        let f = std::env::temp_dir().join(format!("alp-prefs-reboot-{}", std::process::id()));
+        p.save_to(&f).unwrap();
+        let q = Prefs::load_from(&f);
+        let _ = fs::remove_file(&f);
+        assert_eq!(q.reboot, p.reboot, "kept across a restart");
+        // A wrong one changes nothing, and says why.
+        let e = p
+            .apply(&json!({"reboot_schedule": {"every": "month", "time": "03:00", "day": 31}}))
+            .unwrap_err();
+        assert!(e.contains("1 to 28"), "{e}");
+        assert_eq!(p.json()["reboot_schedule"], week);
+        // A hand-edited file with a wrong one reads as off.
+        assert_eq!(
+            Prefs::parse(r#"{"reboot_schedule": {"every": "day", "time": "25:00"}}"#).reboot,
+            None
+        );
+        p.apply(&json!({"reboot_schedule": {"every": "off"}}))
+            .unwrap();
+        assert_eq!(p.reboot, None);
+    }
+
+    #[test]
+    fn the_dark_look_is_on_by_default_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["ui_dark"], true);
+        p.apply(&json!({"ui_dark": false})).unwrap();
+        assert!(!Prefs::parse(&p.file_json().to_string()).ui_dark, "kept");
+        assert!(p.apply(&json!({"ui_dark": "yes"})).is_err());
+        assert!(!p.ui_dark, "a wrong value changes nothing");
+    }
+
+    #[test]
     fn only_https_relays_with_plain_characters() {
         assert!(relay_ok("https://relay.example.org:8443"));
         assert!(!relay_ok("https://"));
@@ -409,7 +471,8 @@ mod tests {
             p.json(),
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
-                   "lock_hide": [], "home_hide": []})
+                   "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
+                   "ui_dark": true})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

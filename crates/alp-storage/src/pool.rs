@@ -30,6 +30,8 @@ pub const CODE_OPEN: &str = "ALP-STO-005";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Out {
     pub ok: bool,
+    /// The exit code (None: no code, e.g. it did not start or a mock).
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -910,6 +912,7 @@ impl Run for System {
             Err(e) => {
                 return Out {
                     ok: false,
+                    code: None,
                     stdout: String::new(),
                     stderr: format!("{program}: {e}"),
                 };
@@ -921,11 +924,13 @@ impl Run for System {
         match child.wait_with_output() {
             Ok(o) => Out {
                 ok: o.status.success(),
+                code: o.status.code(),
                 stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
             },
             Err(e) => Out {
                 ok: false,
+                code: None,
                 stdout: String::new(),
                 stderr: format!("{program}: {e}"),
             },
@@ -975,6 +980,7 @@ mod tests {
     fn ok(stdout: &str) -> Out {
         Out {
             ok: true,
+            code: None,
             stdout: stdout.into(),
             stderr: String::new(),
         }
@@ -982,6 +988,7 @@ mod tests {
     fn no() -> Out {
         Out {
             ok: false,
+            code: None,
             stdout: String::new(),
             stderr: "failed".into(),
         }
@@ -1004,6 +1011,7 @@ mod tests {
                     Some(v) => ok(v),
                     None => Out {
                         ok: false,
+                        code: None,
                         stdout: String::new(),
                         stderr: String::new(),
                     },
@@ -1045,6 +1053,7 @@ mod tests {
                     if slot0 && self.dump.get(&dev).is_some_and(|d| !d.contains("  0: ")) {
                         return Out {
                             ok: false,
+                            code: None,
                             stdout: String::new(),
                             stderr: "No usable keyslot is available.".into(),
                         };
@@ -1057,6 +1066,7 @@ mod tests {
                     if wrong {
                         Out {
                             ok: false,
+                            code: None,
                             stdout: String::new(),
                             stderr: "No key available with this passphrase.".into(),
                         }
@@ -1252,6 +1262,7 @@ mod tests {
                 if p == "blkid" && a.last().map(String::as_str) == Some("/dev/vdc1") {
                     return Out {
                         ok: false,
+                        code: None,
                         stdout: String::new(),
                         stderr: "ambivalent result".into(),
                     };
@@ -1280,6 +1291,7 @@ mod tests {
                     let _ = self.0.run(p, a, i);
                     return Out {
                         ok: true,
+                        code: None,
                         stdout: String::new(),
                         stderr: String::new(),
                     };
@@ -1648,7 +1660,10 @@ mod tests {
         assert!(args.contains(&"--new-key-slot=4".to_string()), "{args:?}");
         let pos = args.iter().position(|a| a == "--pbkdf-memory").unwrap();
         assert_eq!(args[pos + 1], SLOT_PBKDF_MEMORY_KIB);
-        assert!(args.windows(2).any(|w| w[0] == "--pbkdf" && w[1] == "argon2id"));
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--pbkdf" && w[1] == "argon2id")
+        );
         assert!(!args.iter().any(|a| a.contains("Pw-Secret1")));
         let sent = m.key_seen.last().unwrap();
         assert_eq!(&sent[..64], key_bytes(&key).as_slice());
@@ -1658,9 +1673,14 @@ mod tests {
     #[test]
     fn password_slot_found_only_among_slots_three_and_four() {
         let mut m = Mock::default();
-        m.dump
-            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n  4: luks2\n".into());
-        assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), Some(4));
+        m.dump.insert(
+            "/dev/vdb1".into(),
+            "  0: luks2\n  1: luks2\n  4: luks2\n".into(),
+        );
+        assert_eq!(
+            password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(),
+            Some(4)
+        );
         let tested: Vec<_> = m
             .ran("cryptsetup")
             .into_iter()
@@ -1672,7 +1692,8 @@ mod tests {
         assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), None);
         // No password slot at all: nothing is tested.
         let mut m = Mock::default();
-        m.dump.insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
+        m.dump
+            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
         assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), None);
         assert!(!m.ran("cryptsetup").iter().any(|a| a[0] == "open"));
     }
@@ -1683,19 +1704,25 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let key = PoolKey::generate().unwrap();
         let ops = |m: &Mock| -> Vec<String> {
-            m.ran("cryptsetup").into_iter().map(|a| a[0].clone()).collect()
+            m.ran("cryptsetup")
+                .into_iter()
+                .map(|a| a[0].clone())
+                .collect()
         };
         // No password slot (an archive made before 0.3): slot 0 stays.
         let mut m = Mock::default();
-        m.dump.insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
+        m.dump
+            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
         m.key_wrong.insert("/dev/vdb1".into());
         assert!(rekey_with_password(&mut m, "/dev/vdb1", "pw", &key, &tmp).is_err());
         assert!(!ops(&m).contains(&"luksKillSlot".to_string()));
         // A password slot that opens: slot 0 cleared and re-added; only
         // slot 0 is ever killed.
         let mut m = Mock::default();
-        m.dump
-            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n  3: luks2\n".into());
+        m.dump.insert(
+            "/dev/vdb1".into(),
+            "  0: luks2\n  1: luks2\n  3: luks2\n".into(),
+        );
         m.key_wrong.insert("/dev/vdb1".into());
         rekey_with_password(&mut m, "/dev/vdb1", "pw", &key, &tmp).unwrap();
         let kills: Vec<_> = m

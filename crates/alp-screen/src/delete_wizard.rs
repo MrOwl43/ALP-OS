@@ -94,6 +94,8 @@ pub struct Wizard {
     /// operating system is deleted "from this hard disk", not "to install
     /// ALP-OS here".
     pub from_settings: bool,
+    /// The disk's picture (`alp:<id>`), by its kind.
+    pub icon: &'static str,
 }
 
 impl Wizard {
@@ -118,6 +120,7 @@ impl Wizard {
             loss: Loss::from_offer(action),
             disk: disk.to_string(),
             from_settings: false,
+            icon: "alp:hdd",
         })
     }
 

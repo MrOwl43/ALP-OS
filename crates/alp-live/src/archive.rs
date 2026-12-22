@@ -72,6 +72,14 @@ pub const FIRST_SETUP_FORGETS: &[&str] = &[
     // the next start is automatic (DHCP) again.
     "live/network.json",
     "live/network.tmp",
+    // A planned restart's one-time ticket (ADR 0053) and its temporary
+    // file: they name the old index, whose key slots are gone.
+    "live/restart-unlock",
+    "live/.restart-unlock.tmp",
+    // The archive's name (name.rs): the one that waited for an archive, and
+    // the last one seen. The archive itself keeps its own.
+    crate::name::WAITING,
+    crate::name::SEEN,
 ];
 
 /// Forget the first setup in `state_dir` (see [`FIRST_SETUP_FORGETS`]).
@@ -2163,9 +2171,75 @@ fn walk(
     Ok(())
 }
 
-/// The list of files already copied and verified (ADR 0018), in the index.
+/// The lists of [`crate::enccopy`] (ADR 0018), in the index: files copied,
+/// copies read back, and the archive whose every copy was read back.
 fn manifest_path() -> PathBuf {
     crate::index::path("alp/encrypt-manifest.txt")
+}
+
+fn checked_path() -> PathBuf {
+    crate::index::path("alp/encrypt-checked.txt")
+}
+
+fn verified_path() -> PathBuf {
+    crate::index::path("alp/encrypt-verified")
+}
+
+fn forget_lists() {
+    for p in [manifest_path(), checked_path(), verified_path()] {
+        let _ = fs::remove_file(p);
+    }
+}
+
+/// Room for a second copy plus 1 GiB (storage review M5).
+fn encrypt_room(plain: &Path, files: &[PathBuf]) -> Result<(), String> {
+    let need: u64 = files
+        .iter()
+        .filter_map(|f| fs::metadata(plain.join(f)).ok())
+        .map(|m| m.len() + m.len() / 32 + 4096)
+        .sum::<u64>()
+        + (1 << 30);
+    let free = free_bytes(HOST_MNT);
+    if free < need {
+        return Err(format!(
+            "the backup disk needs {} GB more free room for the encrypted copy; nothing was changed",
+            (need - free).div_ceil(1 << 30)
+        ));
+    }
+    Ok(())
+}
+
+/// Every file and folder of the open archive. Links and special files would
+/// be lost with it, so they stop the job.
+fn plain_files(plain: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    let (mut files, mut dirs, mut other) = (Vec::new(), Vec::new(), Vec::new());
+    walk(plain, Path::new(""), &mut files, &mut dirs, &mut other).map_err(|e| e.to_string())?;
+    if let Some(first) = other.first() {
+        return Err(format!(
+            "{} items in ALPArchive/files are not normal files or folders (for example {}); nothing was changed",
+            other.len(),
+            first.display()
+        ));
+    }
+    Ok((files, dirs))
+}
+
+/// ADR 0018 step 1, before the stick is touched: can this archive be
+/// encrypted at all? Found out only after the stick was locked, a full
+/// backup disk left an encrypted stick beside an open archive. Nothing to
+/// check once the copy has begun.
+pub fn encrypt_precheck() -> Result<(), String> {
+    let rec = record().ok_or("no archive set up yet")?;
+    let dir = Path::new(HOST_MNT).join(DIR);
+    if rec.format != Format::Plain || dir.join(DATA_PARTIAL).exists() || dir.join(DATA).exists() {
+        return Ok(());
+    }
+    if !is_mounted(HOST_MNT) {
+        open()?;
+    }
+    let plain = dir.join(PLAIN);
+    let (files, _) = plain_files(&plain)?;
+    encrypt_room(&plain, &files)
 }
 
 /// ADR 0018 step 6: copy the unprotected archive (`ALPArchive/files`) into a
@@ -2174,7 +2248,6 @@ fn manifest_path() -> PathBuf {
 /// [`encrypt_cleanup`]. Resumable: verified files are listed in the index.
 /// The caller stopped Immich; the index is encrypted already.
 pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> {
-    use std::io::Write;
     let rec = record().ok_or("no archive set up yet")?;
     let dir = Path::new(HOST_MNT).join(DIR);
     let plain = dir.join(PLAIN);
@@ -2193,39 +2266,16 @@ pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> 
         open()?;
     }
     if data.join("gocryptfs.conf").is_file() && !partial.exists() {
-        // Cut between the rename and the record (M3): `data` is the new
-        // archive and the key in the index is its key; only the record is
-        // missing. Check it opens, then write the record.
-        crate::vault::unmount(Path::new(FILES_MNT))?;
-        mount_files(&data)?;
-        switch_record(&rec, &data)?;
-        return bind_and_check(alp_password);
+        // Cut between the rename and the record (M3). The key in the index
+        // is its key, but the open archive may have been in use since (a
+        // failure starts the gallery on it again), so it goes through the
+        // copy once more: only what is new or changed is copied.
+        fs::rename(&data, &partial).map_err(|e| e.to_string())?;
+        sync_dir(&dir)?;
     }
-    let (mut files, mut dirs, mut other) = (Vec::new(), Vec::new(), Vec::new());
-    walk(&plain, Path::new(""), &mut files, &mut dirs, &mut other).map_err(|e| e.to_string())?;
-    if !other.is_empty() {
-        // Links or special files would be lost with the open copy: stop.
-        return Err(format!(
-            "{} items in ALPArchive/files are not normal files or folders (for example {}); nothing was changed",
-            other.len(),
-            other[0].display()
-        ));
-    }
+    let (files, dirs) = plain_files(&plain)?;
     if !partial.exists() {
-        // Room for a second copy plus 1 GiB (storage review M5).
-        let need: u64 = files
-            .iter()
-            .filter_map(|f| fs::metadata(plain.join(f)).ok())
-            .map(|m| m.len() + m.len() / 32 + 4096)
-            .sum::<u64>()
-            + (1 << 30);
-        let free = free_bytes(HOST_MNT);
-        if free < need {
-            return Err(format!(
-                "the backup disk needs {} GB more free room for the encrypted copy; nothing was changed",
-                (need - free).div_ceil(1 << 30)
-            ));
-        }
+        encrypt_room(&plain, &files)?;
     }
     // The plain bind goes; the new encrypted folder takes its place.
     crate::vault::unmount(Path::new(FILES_MNT))?;
@@ -2238,59 +2288,42 @@ pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> 
         let pw = new_password()?;
         write_secret(&pass_path(), pw.as_bytes())?;
         crate::vault::init(&partial, &pw).map_err(String::from)?;
-        let _ = fs::remove_file(manifest_path());
+        forget_lists();
     }
     mount_files(&partial)?;
-    let dst = Path::new(FILES_MNT);
-    for d in &dirs {
-        fs::create_dir_all(dst.join(d)).map_err(|e| e.to_string())?;
-        let _ = std::os::unix::fs::chown(dst.join(d), Some(ARCHIVE_UID), Some(ARCHIVE_UID));
-    }
-    let done: std::collections::HashSet<String> = fs::read_to_string(manifest_path())
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    let mut log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(manifest_path())
-        .map_err(|e| e.to_string())?;
-    let total = files.len().max(1);
-    for (i, f) in files.iter().enumerate() {
-        let key = f.to_string_lossy().into_owned();
-        if done.contains(&key) {
-            continue;
-        }
-        if i % 20 == 0 {
-            let pct = 35 + (55 * i / total) as u8;
-            tell(
-                say,
-                "copying",
-                &format!(
-                    "Copying your photos into the encrypted archive ({i} of {})…",
-                    files.len()
-                ),
-                pct,
-            );
-        }
-        copy_verified(&plain, dst, f, i)?;
-        writeln!(log, "{key}")
-            .and_then(|()| log.sync_all())
-            .map_err(|e| e.to_string())?;
-    }
-    // Before the switch: every file is there, with the same size; one that
-    // a power cut lost after it was listed is copied again (M8).
-    tell(say, "checking", "Checking the copy…", 92);
-    for (i, f) in files.iter().enumerate() {
-        let a = fs::metadata(plain.join(f))
-            .map_err(|e| e.to_string())?
-            .len();
-        let same = fs::metadata(dst.join(f)).is_ok_and(|m| m.len() == a);
-        if !same {
-            copy_verified(&plain, dst, f, i)?;
-        }
-    }
+    // The copy goes into the encrypted folder and nowhere else: a bind of
+    // the open archive left on top would make it copy the archive onto
+    // itself, and the open copy would later be deleted as "verified".
+    encrypted_on_top()?;
+    let mut told: Option<(crate::enccopy::Half, Instant)> = None;
+    crate::enccopy::run(
+        &crate::enccopy::Job {
+            plain: &plain,
+            enc: Path::new(FILES_MNT),
+            files: &files,
+            dirs: &dirs,
+            copied: &manifest_path(),
+            checked: &checked_path(),
+            owner: Some(ARCHIVE_UID),
+        },
+        &mut || {
+            // What is compared next comes from the disk, not from memory.
+            let _ = run("sync", &["-f", HOST_MNT]);
+            let _ = fs::write("/proc/sys/vm/drop_caches", "1");
+        },
+        &mut |at| {
+            if told.is_some_and(|(h, t)| h == at.half && t.elapsed() < Duration::from_secs(1)) {
+                return;
+            }
+            told = Some((at.half, Instant::now()));
+            say(&copy_update(&at));
+        },
+    )?;
+    // Every copy was read back while nothing else used either archive, so
+    // the open one may go once the photo service answers on the new one
+    // ([`encrypt_cleanup`]).
+    let id = crate::vault::archive_id(&partial)?;
+    write_atomic(&verified_path().to_string_lossy(), &format!("{id}\n"))?;
     tell(say, "formatting", "Switching to the encrypted archive…", 95);
     crate::vault::unmount(Path::new(FILES_MNT))?;
     fs::rename(&partial, &data).map_err(|e| e.to_string())?;
@@ -2298,35 +2331,31 @@ pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> 
     backup_conf(&data)?;
     mount_files(&data)?;
     switch_record(&rec, &data)?;
-    bind_and_check(alp_password)?;
-    let _ = fs::remove_file(manifest_path());
-    Ok(())
+    bind_and_check(alp_password)
 }
 
-/// Copy one file into the decrypted view: a short unique temporary name,
-/// fsync, rename, fsync of the folder, then compare SHA-256 (M8).
-fn copy_verified(plain: &Path, dst: &Path, f: &Path, i: usize) -> Result<(), String> {
-    let key = f.to_string_lossy().into_owned();
-    let from = plain.join(f);
-    let to = dst.join(f);
-    let parent = to.parent().unwrap_or(dst).to_path_buf();
-    let tmp = parent.join(format!(".alp-copy-{i}"));
-    {
-        let mut src = fs::File::open(&from).map_err(|e| format!("{key}: {e}"))?;
-        let mut out = fs::File::create(&tmp).map_err(|e| format!("{key}: {e}"))?;
-        std::io::copy(&mut src, &mut out).map_err(|e| format!("{key}: {e}"))?;
-        out.sync_all().map_err(|e| format!("{key}: {e}"))?;
-    }
-    fs::rename(&tmp, &to).map_err(|e| format!("{key}: {e}"))?;
-    sync_dir(&parent)?;
-    std::os::unix::fs::chown(&to, Some(ARCHIVE_UID), Some(ARCHIVE_UID))
-        .map_err(|e| format!("{key}: {e}"))?;
-    let a = file_sha256(&from).map_err(|e| format!("{key}: {e}"))?;
-    let b = file_sha256(&to).map_err(|e| format!("{key}: {e}"))?;
-    if a != b {
-        return Err(format!("{key} differs after copying; nothing was deleted"));
-    }
-    Ok(())
+/// Progress of the copy: by bytes, 35 to 70 % copying, to 94 % checking.
+fn copy_update(at: &crate::enccopy::At) -> Update {
+    let part = |of: u64| {
+        u8::try_from(u128::from(at.bytes) * u128::from(of) / u128::from(at.all_bytes.max(1)))
+            .unwrap_or(0)
+    };
+    let (step, what, percent) = match at.half {
+        crate::enccopy::Half::Copy => (
+            "copying",
+            "Copying your photos into the encrypted archive",
+            35 + part(35),
+        ),
+        crate::enccopy::Half::Check => ("checking", "Checking every copy", 70 + part(24)),
+    };
+    let mut u = Update::step(
+        step,
+        format!("{what} ({} of {})…", at.files, at.all_files),
+        percent,
+    );
+    u.done_bytes = Some(at.bytes);
+    u.total_bytes = Some(at.all_bytes);
+    u
 }
 
 /// The record names the encrypted archive `data` from now on.
@@ -2352,7 +2381,6 @@ fn bind_and_check(alp_password: &str) -> Result<(), String> {
     if !(conf.is_file() && opens(&conf, &data, alp_password)?) {
         return Err("the password could not be tied to the encrypted archive".into());
     }
-    let _ = fs::remove_file(manifest_path());
     Ok(())
 }
 
@@ -2376,9 +2404,12 @@ pub fn encrypt_cleanup() -> Result<(), String> {
     }
     let dir = Path::new(HOST_MNT).join(DIR);
     let plain = dir.join(PLAIN);
-    if fs::symlink_metadata(&plain).is_ok_and(|m| m.is_dir()) {
-        // Once more, now through the remounted encrypted archive (not the
-        // page cache of the copy): every file the same, then delete.
+    let verified = fs::read_to_string(verified_path()).is_ok_and(|s| s.trim() == rec.id);
+    if fs::symlink_metadata(&plain).is_ok_and(|m| m.is_dir()) && !verified {
+        // A copy an earlier version made: compare every file, then delete.
+        // Not otherwise: the photo service runs on the encrypted archive by
+        // now, and a photo deleted or a database backup rotated since would
+        // keep the open copy for ever.
         let (mut files, mut dirs, mut other) = (Vec::new(), Vec::new(), Vec::new());
         walk(&plain, Path::new(""), &mut files, &mut dirs, &mut other)
             .map_err(|e| e.to_string())?;
@@ -2393,10 +2424,16 @@ pub fn encrypt_cleanup() -> Result<(), String> {
                 ));
             }
         }
+    }
+    if fs::symlink_metadata(&plain).is_ok_and(|m| m.is_dir()) {
+        // Only while the encrypted archive is what the photo service sees.
+        encrypted_on_top()?;
         fs::remove_dir_all(&plain).map_err(|e| e.to_string())?;
     }
     let _ = fs::remove_file(dir.join(PLAIN_ID));
-    sync_dir(&dir)
+    sync_dir(&dir)?;
+    forget_lists();
+    Ok(())
 }
 
 /// Is level 3 settled: the ALP password reopens this archive from another
@@ -2930,6 +2967,29 @@ fn release() -> Result<(), String> {
     Ok(())
 }
 
+/// File system type of the mount on top at `at` (the last line of
+/// mountinfo for that place: a later mount hides the earlier ones).
+fn top_fstype(mountinfo: &str, at: &str) -> Option<String> {
+    mountinfo
+        .lines()
+        .rfind(|l| l.split_whitespace().nth(4) == Some(at))
+        .and_then(|l| l.split(" - ").nth(1))
+        .and_then(|t| t.split_whitespace().next())
+        .map(str::to_string)
+}
+
+/// `FILES_MNT` shows the encrypted archive (gocryptfs), not a bind of the
+/// open one.
+fn encrypted_on_top() -> Result<(), String> {
+    let mi = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    match top_fstype(&mi, FILES_MNT).as_deref() {
+        Some("fuse.gocryptfs") => Ok(()),
+        other => Err(format!(
+            "the encrypted archive is not what {FILES_MNT} shows ({other:?}); nothing was copied or deleted"
+        )),
+    }
+}
+
 fn is_mounted(at: &str) -> bool {
     fs::read_to_string("/proc/self/mountinfo")
         .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
@@ -3224,12 +3284,27 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
 /// the archive made with this stick. When the disk is not here, not safe to
 /// write, or holds another archive, nothing is deleted on it. Returns what
 /// happened, in plain words. Immich must be stopped first.
-pub fn reset() -> Result<String, String> {
+///
+/// `erase`: the person chose to erase the archive too (owner decision
+/// 2026-12-21: Start over keeps the photos unless asked). Without it the
+/// archive is only forgotten: closed, its record removed, nothing on the
+/// backup disk written (it opens again with its recovery words or its
+/// password file, `archive/recover`). An unprotected folder is the same
+/// either way (its photos are the user's normal files).
+pub fn reset(erase: bool) -> Result<String, String> {
     state_ready()?;
     let Some(rec) = record() else {
         return Ok("no archive was set up".into());
     };
-    let res = delete_archive(&rec);
+    // Kept (review S1): the disk is left alone, an unprotected folder's
+    // id file too (its photos are the user's normal files either way).
+    let res = if erase {
+        delete_archive(&rec)
+    } else if rec.format == Format::Plain {
+        Ok(KEPT_PLAIN.to_string())
+    } else {
+        Ok(KEPT_FOLDER.to_string())
+    };
     let closed = close();
     let what = res?;
     closed?;
@@ -3269,10 +3344,73 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
                 .into(),
         );
     }
-    if remove_own_files(&Path::new(HOST_MNT).join(DIR))? {
-        Ok("the archive was deleted".into())
+    let dir = Path::new(HOST_MNT).join(DIR);
+    let open_copy = dir.join(PLAIN).is_dir() && dir.join(PLAIN_ID).is_file();
+    if remove_own_files(&dir)? {
+        // Encrypt later was not finished: the open copy is a folder of
+        // normal photos and stays, as any open archive does (ADR 0016), but
+        // never without saying so.
+        Ok(if open_copy {
+            "the encrypted archive was deleted; an open copy of the photos stays on the backup disk in ALPArchive/files"
+        } else {
+            "the archive was deleted"
+        }
+        .into())
     } else {
         Ok("no archive was found on the backup disk".into())
+    }
+}
+
+/// What a Start over that keeps an unprotected folder archive says.
+const KEPT_PLAIN: &str = "the archive on the backup disk was kept as it is; its photos are in the folder ALPArchive/files";
+
+/// What a Start over that keeps an encrypted folder archive says.
+const KEPT_FOLDER: &str = "the archive on the backup disk was kept as it is; it opens again with its recovery words, or with the ALP-OS Password used until now";
+
+/// Could an archive be opened again after a Start over that keeps it (the
+/// stick's index, and the key it held, go)? Owner decision 2026-12-21;
+/// review B1: "cannot tell" is never "yes".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepCheck {
+    /// No such archive is recorded: nothing to keep.
+    NoArchive,
+    /// It carries its own way back in (recovery words, a password file),
+    /// or needs none (not encrypted).
+    Opens,
+    /// It is encrypted and nothing but this stick's key opens it.
+    Never,
+    /// It is encrypted and could not be looked at (its disk is not
+    /// connected, or not readable now).
+    Unknown,
+}
+
+/// [`KeepCheck`] of Live's folder archive. An unprotected folder needs no
+/// key. An encrypted one needs `recovery.conf` or `password.conf` beside it
+/// (gocryptfs), read whenever its disk is mounted (also when the archive
+/// did not open), or the old archive file's recovery token (only while it
+/// is open).
+pub fn opens_after_keep() -> KeepCheck {
+    let Some(rec) = record() else {
+        return KeepCheck::NoArchive;
+    };
+    let dir = Path::new(HOST_MNT).join(DIR);
+    match rec.format {
+        Format::Plain => KeepCheck::Opens,
+        Format::Gocryptfs if is_mounted(HOST_MNT) => {
+            if dir.join(RECOVERY_CONF).is_file() || dir.join(PASSWORD_CONF).is_file() {
+                KeepCheck::Opens
+            } else {
+                KeepCheck::Never
+            }
+        }
+        Format::Luks if is_open() => {
+            if has_recovery() {
+                KeepCheck::Opens
+            } else {
+                KeepCheck::Never
+            }
+        }
+        Format::Gocryptfs | Format::Luks => KeepCheck::Unknown,
     }
 }
 
@@ -3986,6 +4124,26 @@ mod tests {
         ] {
             assert!(!super::FIRST_SETUP_FORGETS.contains(&keep), "{keep}");
         }
+    }
+
+    #[test]
+    fn only_the_encrypted_folder_on_top_counts() {
+        let enc = "40 36 0:55 / /var/lib/alp-pool/files rw - fuse.gocryptfs /run/alp/host rw\n";
+        let bind = "41 40 8:17 /ALPArchive/files /var/lib/alp-pool/files rw - ext4 /dev/sdb1 rw\n";
+        assert_eq!(
+            top_fstype(enc, FILES_MNT).as_deref(),
+            Some("fuse.gocryptfs")
+        );
+        // An open bind left on top hides the encrypted folder.
+        assert_eq!(
+            top_fstype(&format!("{enc}{bind}"), FILES_MNT).as_deref(),
+            Some("ext4")
+        );
+        assert_eq!(
+            top_fstype(&format!("{bind}{enc}"), FILES_MNT).as_deref(),
+            Some("fuse.gocryptfs")
+        );
+        assert_eq!(top_fstype(bind, "/elsewhere"), None);
     }
 
     #[test]

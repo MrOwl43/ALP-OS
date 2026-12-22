@@ -132,12 +132,12 @@ impl NetworkUi {
         } else {
             self.ctx.fill("net.ip.wait.addr", &[("address", &addr)])
         };
-        self.wait_row.set_title(&glib::markup_escape_text(
+        self.wait_row.set_title(
             &self
                 .ctx
                 .fill("net.ip.wait.d", &[("n", &self.left.get().to_string())]),
-        ));
-        self.wait_row.set_subtitle(&glib::markup_escape_text(&now));
+        );
+        self.wait_row.set_subtitle(&now);
     }
 
     /// Keep or Undo.

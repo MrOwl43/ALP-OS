@@ -116,7 +116,7 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
     await page.screenshot({ path: path.join(out, "settings-" + c.replace(/\W+/g, "-").toLowerCase() + ".png") });
   }
   if (!/Immich/.test(await text(page))) page.errors.push("About > Credits does not name the photo service");
-  await page.click(".setcat:has-text('Advanced')"); await password(page); await page.waitForSelector("text=Delete everything and start over");
+  await page.click(".setcat:has-text('Advanced')"); await password(page); await page.waitForSelector(".setrow:has-text('Start over')");
   await page.screenshot({ path: path.join(out, "settings-advanced.png") });
   if (/Read the specification/.test(await text(page))) page.errors.push("Read the specification is still there");
   await done(page, "settings-categories");
@@ -232,7 +232,10 @@ for (const sc of [1, 1.25, 1.5, 1.75, 2]) {   // without the feature prefs, so t
 {
   const page = await open("&screen=settings");
   await page.click(".setcat:has-text('Advanced')"); await password(page);
-  await page.click("button:has-text('Delete everything')"); await password(page);
+  await page.click("button:has-text('Start over')"); await password(page);
+  // Owner decision 2026-12-21: with an archive to erase, Start over asks first (Keep is the default).
+  await page.waitForTimeout(400);
+  if (await page.locator("button:has-text('Keep my archive')").count()) await page.click("button:has-text('Erase the archive too')");
   for (let i = 0; i < 2; i++) { await page.waitForTimeout(400); await page.click("button:has-text('continue')"); }
   await page.waitForSelector(".sl-knob"); await slide(page);
   await page.waitForSelector("text=Your archive was erased", { timeout: 15000 });
@@ -269,7 +272,7 @@ for (const sc of [1, 1.25, 1.5, 1.75, 2]) {   // without the feature prefs, so t
   await done(page, "recovery-no-replace-on-old-alpd");
 }
 // 11. Disks (T58): every disk of the computer; the stick and the archive are viewable with Format locked; the computer's
-//     own disk is offline; only an unlocked external disk offers Format, Eject and Check for errors
+//     own disk is offline; only an unlocked external disk offers Format, Eject and Check health
 for (const q of ["", "&features=recovery_commit,events"]) {
   const page = await open(q + "&screen=disks");
   await page.waitForSelector(".dm-item");
@@ -285,8 +288,8 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   if (q && !(await page.locator(".dm-off .dm-item.off").count())) page.errors.push("old alpd: internal disk not offline");
   if (!q) await page.click("button.dm-item:has-text('Ultra')");
   if (!q && !(await page.locator(".dm-acts button:has-text('Delete everything')").count())) page.errors.push("the external disk has no Delete");
-  if (!q) for (const b of ["Eject", "Check for errors"]) if (!(await page.locator(`.dm-acts button:has-text('${b}')`).count())) page.errors.push("no " + b);
-  if (!q) { await page.click(".dm-acts button:has-text('Check for errors')"); await page.waitForSelector(".dm-check"); }
+  if (!q) for (const b of ["Safely remove", "Check health"]) if (!(await page.locator(`.dm-acts button:has-text('${b}')`).count())) page.errors.push("no " + b);
+  if (!q) { await page.click(".dm-acts button:has-text('Check health')"); await page.waitForSelector(".dm-check"); }
   await done(page, "disks" + (q ? "-old-alpd" : ""));
 }
 // 12. stage F Files: read only; names as text; paging; previews; refused disk; eject
@@ -316,14 +319,14 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   await page.click("button:has-text('Eject')"); await page.waitForSelector("text=You can unplug Camera card now.");
   await done(page, "stagef-files-flow");
   const old = await open("&features=setup_progress&screen=settings");
-  await old.click(".setcat:has-text('Advanced')"); await password(old); await old.waitForSelector("text=Delete everything and start over");
+  await old.click(".setcat:has-text('Advanced')"); await password(old); await old.waitForSelector(".setrow:has-text('Start over')");
   if (await old.locator("text=Files on other disks").count()) old.errors.push("Files offered without media_files");
   await done(old, "stagef-files-hidden-on-old-alpd");
 }
 // 13. Terminal: password first, a frame only for a good one-time address, stop on leave, hidden without the feature
 {
   const page = await open("&screen=settings");
-  await page.click(".setcat:has-text('Advanced')"); await password(page); await page.waitForSelector("text=Delete everything and start over");
+  await page.click(".setcat:has-text('Advanced')"); await password(page); await page.waitForSelector(".setrow:has-text('Start over')");
   await page.click(".setrow:has-text('Terminal') button"); await password(page);
   await page.waitForSelector("iframe.termframe");
   const src = await page.locator("iframe.termframe").getAttribute("src"), sb = await page.locator("iframe.termframe").getAttribute("sandbox");
@@ -336,20 +339,20 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   await done(page, "stagef-terminal");
   for (const bad of [new URL(base).origin + "/x", "https://127.0.0.1:8413/abc/", "http://example.com:8413/", "http://127.0.0.1:8412/abc/"]) {
     const p2 = await open("&screen=settings&term=" + encodeURIComponent(bad));
-    await p2.click(".setcat:has-text('Advanced')"); await password(p2); await p2.waitForSelector("text=Delete everything and start over");
+    await p2.click(".setcat:has-text('Advanced')"); await password(p2); await p2.waitForSelector(".setrow:has-text('Start over')");
     await p2.click(".setrow:has-text('Terminal') button"); await password(p2);
     await p2.waitForSelector("text=The Terminal could not open");
     if (await p2.locator("iframe").count()) p2.errors.push("framed a bad terminal address: " + bad);
     await done(p2, "stagef-terminal-bad-" + bad.replace(/\W+/g, "-").slice(0, 24));
   }
   const p4 = await open("&screen=settings&term=nopw");
-  await p4.click(".setcat:has-text('Advanced')"); await password(p4); await p4.waitForSelector("text=Delete everything and start over");
+  await p4.click(".setcat:has-text('Advanced')"); await password(p4); await p4.waitForSelector(".setrow:has-text('Start over')");
   await p4.click(".setrow:has-text('Terminal') button"); await password(p4);
   await p4.waitForSelector("text=The Terminal needs an ALP-OS Password");
   if (await p4.locator("iframe").count()) p4.errors.push("framed without a password");
   await done(p4, "stagef-terminal-no-password");
   const p3 = await open("&features=setup_progress&screen=settings");
-  await p3.click(".setcat:has-text('Advanced')"); await password(p3); await p3.waitForSelector("text=Delete everything and start over");
+  await p3.click(".setcat:has-text('Advanced')"); await password(p3); await p3.waitForSelector(".setrow:has-text('Start over')");
   if (await p3.locator(".setrow:has-text('Terminal')").count()) p3.errors.push("Terminal offered without the feature");
   await done(p3, "stagef-terminal-hidden");
 }
@@ -494,7 +497,7 @@ async function typePw(page) {
   if (!(await page.locator("input[value=yes]").isDisabled())) page.errors.push("encryption offered for a folder beside files");
   await page.locator("#card button.primary[type=submit]").click(); await slide(page); await page.waitForTimeout(500);
   if ((await view(page)) !== "summary") page.errors.push("no summary page");
-  if (!(await text(page)).includes("Kept as it is")) page.errors.push("summary does not say the disk is kept");
+  if (!(await text(page)).includes("Files kept")) page.errors.push("summary does not say the disk is kept");
   await page.locator("#card button.primary").click(); await page.waitForTimeout(3000);
   if ((await view(page)) === "summary") page.errors.push("summary did not set up");
   await done(page, "setup-0289-folder");

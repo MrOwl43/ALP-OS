@@ -1,28 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The screen's look (0.2.8 design pass 3): calm, plain and modern, in
-//! the spirit of the 0.2.6 console (owner, 2026-11-25): a deep blue
-//! wallpaper; the home and sign-in pages sit right on it with frosted
-//! glass tiles and white words; settings, install and setup open in white
-//! windows with large round corners and a soft shadow; soft tinted icons
-//! at the top of a page, filled colour icons in lists; one blue for the
-//! main action. Inspiration only: no other system's images, icons or
-//! names are used.
+//! The screen's look: the owner's clickable demo 0.28, in dark and light.
 //!
-//! Colours and the wallpaper are a [`Theme`], so a later version can offer
-//! other colour sets and a picture of the user's own as the background
-//! (owner, 2026-11-25). Everything else reads the theme's colours.
+//! Pages stand on a plain background (no floating window, no wallpaper):
+//! a 92 px icon tile, the title and one line in the middle, then rows that
+//! are cards of their own; one blue main button. Home and the lock screen
+//! have the demo's diagonal gradient, and tiles with a border in their own
+//! colour. The two colour sets are the demo's `#frame` variables, as named
+//! colours ([`DARK`], [`LIGHT`]); every rule of the style sheet uses those
+//! names, so a page never sets a colour itself.
 //!
 //! Accessibility rules kept here:
-//! - Dark text on white windows (contrast at least 4.5:1; grey text is
-//!   #5c5c66 or darker); white text only on the deep blue wallpaper and
-//!   its glass tiles (top bar, home, sign-in).
 //! - A colour never stands alone: every status has an icon and words.
-//! - Buttons and fields are at least 44 px high (main buttons 48); base
-//!   text 12 pt.
+//! - Buttons and fields are at least 40 px high (main buttons 48); base
+//!   text 12 pt; the demo's grey for small text reaches 4.5:1.
 //! - A clear 3 px focus ring for the keyboard.
 //! - Icon-only controls carry a spoken name ([`name`]).
 //!
-//! Icons are the Adwaita symbolic set (package adwaita-icon-theme).
+//! Icons: the demo's own ([`glyph`], [`chip`], [`hero`]) and the Adwaita symbolic set
+//! (package adwaita-icon-theme).
 
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -30,412 +25,581 @@ use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// A colour set and background. Only [`Theme::DEFAULT`] exists in 0.2.8.
+/// The demo's two appearances (Welcome and Settings > Display).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Look {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// What [`install`] starts with, until alpd says what was chosen
+/// (`prefs.ui_dark`).
 pub struct Theme {
-    /// CSS `background-image` of the whole screen: a gradient now, later
-    /// also `url("file:///...")` for the user's own picture.
-    pub wallpaper: &'static str,
-    /// The colour of main buttons, ticks and focus rings (white text on it
-    /// must reach 4.5:1).
-    pub accent: &'static str,
+    pub look: Look,
 }
 
 impl Theme {
-    pub const DEFAULT: Theme = Theme {
-        wallpaper: "radial-gradient(circle at 15% 8%, rgba(120,170,255,0.45), rgba(120,170,255,0) 45%), \
-                    radial-gradient(circle at 90% 95%, rgba(90,70,200,0.40), rgba(90,70,200,0) 50%), \
-                    linear-gradient(165deg, #2457e0 0%, #1a3fae 50%, #0f1f5c 100%)",
-        accent: "#0a62d9",
-    };
+    /// The demo starts dark.
+    pub const DEFAULT: Theme = Theme { look: Look::Dark };
 }
+
+/// The demo's dark colours (`#frame`): `a_*` surfaces and texts, `h_*` the
+/// icon tile at the top of a page, `i_*` icons.
+const DARK: &str = "
+@define-color a_bg #242424; @define-color a_surf #303030; @define-color a_surf2 #3a3a3a;
+@define-color a_hov #464646; @define-color a_top #1c1c1c; @define-color a_txt #ffffff;
+@define-color a_sub #c4c6cc; @define-color a_mut #9aa0aa; @define-color a_inp #1c1c1c;
+@define-color a_line #4a4a4a; @define-color a_sel #2c3a4d; @define-color a_hb #2b2f38;
+@define-color a_cg #17402b; @define-color a_cgt #8ff0b3; @define-color a_ca #4d3a10;
+@define-color a_cat #ffd166; @define-color a_cr #4d1d1f; @define-color a_crt #ff9a8a;
+@define-color a_cb #17314f; @define-color a_cbt #9cc4f5; @define-color a_vio #dc8add;
+@define-color a_tea #5ff5e6; @define-color a_hero #303030;
+@define-color a_rule #424242; @define-color a_tile #404040;
+@define-color a_g1 #16233f; @define-color a_g2 #2b2150; @define-color a_g3 #3a2147;
+@define-color h_gr #173a28; @define-color h_or #4a3318; @define-color h_bl #17314f;
+@define-color h_pu #33204a; @define-color h_lm #2b3410;
+@define-color i_ok #57e389; @define-color i_warn #f5c211; @define-color i_or #ff9a3d;
+@define-color i_bad #ff7b63; @define-color i_blue #62a0ea; @define-color i_vio #dc8add;
+@define-color i_tea #33d1c9; @define-color i_lime #bbdb4d;
+";
+
+/// The demo's light colours (`#frame.light`). Icons are darker here, as in
+/// the demo (`brightness(.72)`).
+const LIGHT: &str = "
+@define-color a_bg #f3f3f1; @define-color a_surf #ffffff; @define-color a_surf2 #e4e4e1;
+@define-color a_hov #d8d8d4; @define-color a_top #e9e9e6; @define-color a_txt #1d1d1f;
+@define-color a_sub #4a4a52; @define-color a_mut #6b6b74; @define-color a_inp #ffffff;
+@define-color a_line #bdbdb8; @define-color a_sel #dfeafb; @define-color a_hb #eaf1fb;
+@define-color a_cg #d7f3e1; @define-color a_cgt #0d6b36; @define-color a_ca #fff0c4;
+@define-color a_cat #7a5200; @define-color a_cr #fde0dd; @define-color a_crt #a3191b;
+@define-color a_cb #dcebff; @define-color a_cbt #134f9e; @define-color a_vio #7b3fc4;
+@define-color a_tea #006666; @define-color a_hero #e4e4e1;
+@define-color a_rule #e2e2e2; @define-color a_tile #ffffff;
+@define-color a_g1 #dbe7fb; @define-color a_g2 #e4dcf7; @define-color a_g3 #f3dcec;
+@define-color h_gr #d3f1df; @define-color h_or #fbe5cc; @define-color h_bl #d8e6fa;
+@define-color h_pu #ead9f3; @define-color h_lm #eaf2c0;
+@define-color i_ok #1f8a4c; @define-color i_warn #9a6700; @define-color i_or #b85c00;
+@define-color i_bad #c4351c; @define-color i_blue #1a5fb4; @define-color i_vio #8a3fb0;
+@define-color i_tea #0b7a75; @define-color i_lime #5c7300;
+";
 
 const CSS: &str = r#"
-@define-color accent_bg_color @ACCENT@;
+@define-color accent_bg_color #3584e4;
 @define-color accent_fg_color #ffffff;
-@define-color accent_color @ACCENT@;
-@define-color window_bg_color #f2f2f5;
-@define-color window_fg_color #1d1d1f;
-@define-color view_bg_color #ffffff;
-@define-color view_fg_color #1d1d1f;
-@define-color card_bg_color #ffffff;
-@define-color card_fg_color #1d1d1f;
-@define-color dialog_bg_color #f6f6f8;
-@define-color dialog_fg_color #1d1d1f;
-@define-color popover_bg_color #ffffff;
-@define-color popover_fg_color #1d1d1f;
-@define-color destructive_bg_color #d70015;
+@define-color accent_color @a_cbt;
+@define-color window_bg_color @a_bg;
+@define-color window_fg_color @a_txt;
+@define-color view_bg_color @a_inp;
+@define-color view_fg_color @a_txt;
+@define-color card_bg_color @a_surf;
+@define-color card_fg_color @a_txt;
+@define-color dialog_bg_color @a_bg;
+@define-color dialog_fg_color @a_txt;
+@define-color popover_bg_color @a_surf;
+@define-color popover_fg_color @a_txt;
+@define-color destructive_bg_color #c01c28;
 @define-color destructive_fg_color #ffffff;
-@define-color destructive_color #c4000f;
-@define-color error_color #c4000f;
-@define-color warning_color #9a4a00;
-@define-color success_color #1a7f37;
+@define-color destructive_color @a_crt;
+@define-color error_color @a_crt;
+@define-color warning_color @a_cat;
+@define-color success_color @a_cgt;
 
-window.alp {
-  background-color: #1a3fae;
-  background-image: @WALLPAPER@;
-  color: #1d1d1f;
-  font-size: 12pt;
-}
+window.alp { background-color: @a_bg; background-image: none; color: @a_txt; font-size: 12pt; }
 
 /* Icons without a size of their own follow the screen scale (this sheet's
    pixel sizes are multiplied by it). */
 image { -gtk-icon-size: 16px; }
 
 /* Text */
-.dim-label { opacity: 1; color: #4a4a52; }
-/* Row captions: libadwaita dims them to about 3:1 on white; 4.5:1 needed (UX gate 0.2.89). */
-row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
-.glass row .subtitle { color: rgba(255,255,255,0.9); }
+.dim-label { opacity: 1; color: @a_sub; }
+/* Row captions: libadwaita dims them; the demo's grey (4.5:1) is needed. */
+row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 /* Greyed rows (a disk that cannot be used) stay readable: 3:1 at least. */
 .alp row:disabled { opacity: 0.8; }
-.alp row:disabled .title, .alp row:disabled .subtitle { color: #4a4a52; }
-.alp .title-1 { font-size: 23pt; font-weight: 700; letter-spacing: -0.2px; }
+.alp row:disabled .title, .alp row:disabled .subtitle { color: @a_sub; }
+.alp .title-1 { font-size: 21pt; font-weight: 700; }
 .alp .title-2 { font-size: 17pt; font-weight: 700; }
 .alp .title-3 { font-size: 14pt; font-weight: 600; }
-.lead { font-size: 12.5pt; color: #3a3a42; }
-.caption-up { font-size: 10pt; font-weight: 600; color: #5c5c66; }
+/* ALL SET UP, WELCOME HOME! */
+.alp .title-big { font-size: 26.4pt; font-weight: 700; }
+.lead { font-size: 12pt; color: @a_sub; }
+.caption-up { font-size: 10pt; font-weight: 600; color: @a_mut; }
 .big-number { font-size: 46pt; font-weight: 700; letter-spacing: -1px; }
-.error { color: #c4000f; }
-.warning { color: #9a4a00; }
-.on-wallpaper, .on-wallpaper label { color: #ffffff; }
-.on-wallpaper .lead { color: rgba(255,255,255,0.88); }
+.error { color: @a_crt; }
+.warning { color: @a_cat; }
+.success { color: @a_cgt; }
 
-/* Top bar: thin and see-through over the wallpaper, white icons */
-.topbar { background-color: rgba(6,12,40,0.28); min-height: 40px; padding: 0 12px; color: #ffffff; }
-.topbar label { color: #ffffff; }
-.topbar .brand { font-weight: 700; }
-.topbar .tag { background-color: #fff1d6; color: #8a4b00; border-radius: 99px;
+/* Home and the lock screen: the demo's quiet diagonal gradient */
+.home-scroll, .lock-page { background-image: linear-gradient(135deg, @a_g1 0%, @a_g2 55%, @a_g3 100%); }
+
+/* Top bar (demo 0.28): one solid line, 52 px; power on the left, the
+   setup's progress or the clock in the middle, the switches on the right. */
+.topbar { background-color: @a_top; min-height: 52px; padding: 0 14px; color: @a_txt;
+  border-bottom: 1px solid rgba(0,0,0,0.2); }
+.topbar label { color: @a_txt; }
+.topbar .brand { font-weight: 800; letter-spacing: 0.3px; }
+.topbar .tag { background-color: @a_ca; color: @a_cat; border-radius: 99px;
   padding: 1px 10px; font-size: 9.5pt; font-weight: 700; }
 .topbar .ip { font-family: monospace; font-size: 11pt; }
-.topbar .stat { padding: 0 6px; color: #ffffff; }
-.topbar .stat.tone-warn { color: #ffd479; }
-.topbar .stat.tone-bad { color: #ff9b94; }
-.topbar button { min-height: 40px; min-width: 40px; padding: 0 10px; border-radius: 10px;
-  background: transparent; color: #ffffff; box-shadow: none; border: none; }
-.topbar button:hover { background-color: rgba(255,255,255,0.18); }
-.topbar .home-btn { background-color: rgba(255,255,255,0.18); }
-.topbar *:focus:focus-visible { outline-color: #ffffff; }
-.topbar .tone-ok { color: #ffffff; }
-.topbar .tone-warn { color: #ffd479; }
-.topbar .tone-bad { color: #ff9b94; }
+.topbar .stat { padding: 0 4px; color: @a_txt; }
+.topbar .stat.tone-warn { color: @a_cat; }
+.topbar .stat.tone-bad { color: @a_crt; }
+.topbar button { min-height: 40px; min-width: 40px; padding: 0 8px; border-radius: 8px;
+  background: transparent; color: @a_txt; box-shadow: none; border: none; }
+.topbar button:hover { background-color: @a_surf2; }
+.topbar .home-btn { background-color: @a_surf2; }
+.topbar .tone-ok { color: @a_txt; }
+.topbar .tone-warn { color: @a_cat; }
+.topbar .tone-bad { color: @a_crt; }
+.topbar .act-name { font-size: 10pt; color: @a_sub; }
+.act-bar { min-width: 34px; min-height: 5px; border-radius: 3px; background-color: @a_line; }
+.act-bar.done { background-color: #3584e4; }
+.act-bar.now { min-width: 44px; background-color: @a_txt; }
+.topbar .bat-text { font-size: 10pt; }
+.topbar .kbd-text { font-size: 10pt; font-weight: 700; }
+
+/* Bottom bar (demo 0.28): 76 px, the top bar's colour; Back on the left,
+   the page's "why" line in the middle, the page's buttons on the right. */
+.footbar { background-color: @a_top; min-height: 76px; padding: 0 22px; color: @a_txt;
+  border-top: 1px solid rgba(0,0,0,0.2); }
+.footbar label { color: @a_txt; }
+.footbar button.suggested-action label, .footbar button.destructive-action label { color: #ffffff; }
+.footbar .error { color: @a_crt; }
+.footbar .dim-label { color: @a_txt; font-weight: 600; }
+.alp .footbar button.pill { min-height: 46px; }
+.alp .footbar button.suggested-action { min-width: 166px; }
+.alp .footbar button.back-btn { min-width: 120px; }
 
 /* Status colours (text and glyphs) */
-.tone-ok { color: #1a7f37; }
-.tone-warn { color: #9a4a00; }
-.tone-bad { color: #c4000f; }
-.tone-blue { color: @ACCENT@; }
-.tone-violet { color: #7b3fc4; }
-.tone-teal { color: #0b7a75; }
+.tone-ok { color: @a_cgt; }
+.tone-warn { color: @a_cat; }
+.tone-bad { color: @a_crt; }
+.tone-blue { color: @a_cbt; }
+.tone-violet { color: @a_vio; }
+.tone-teal { color: @a_tea; }
+.tone-grey { color: @a_sub; }
 
-/* Filled rounded icons in lists and tiles, white glyph on colour */
-.chip { border-radius: 11px; padding: 8px; color: #ffffff; }
-.chip.tone-ok { background-color: #2a9d4b; color: #ffffff; }
-.chip.tone-warn { background-color: #e08600; color: #ffffff; }
-.chip.tone-bad { background-color: #e0262f; color: #ffffff; }
-.chip.tone-blue { background-color: #1f7aeb; color: #ffffff; }
-.chip.tone-violet { background-color: #8a4fd8; color: #ffffff; }
-.chip.tone-teal { background-color: #109c96; color: #ffffff; }
-.chip.tone-grey { background-color: #6e7380; color: #ffffff; }
-.tone-grey { color: #55595f; }
-.hero-badge.tone-grey { background-color: #eceef3; color: #55595f; }
+/* The icon before a row or a tile's name: the demo's colour on a tint of itself */
+.chip { border-radius: 11px; padding: 9px; }
+.chip.tone-ok { background-color: alpha(#57e389, 0.15); color: @i_ok; }
+.chip.tone-warn { background-color: alpha(#f5c211, 0.15); color: @i_warn; }
+.chip.tone-bad { background-color: alpha(#ff7b63, 0.15); color: @i_bad; }
+.chip.tone-blue { background-color: alpha(#62a0ea, 0.15); color: @i_blue; }
+.chip.tone-violet { background-color: alpha(#dc8add, 0.15); color: @i_vio; }
+.chip.tone-teal { background-color: alpha(#33d1c9, 0.15); color: @i_tea; }
+.chip.tone-lime { background-color: @h_lm; color: @i_lime; }
+.chip.tone-grey { background-color: @a_surf2; color: @a_sub; }
 
-/* The icon at the top of a page: soft tint, coloured glyph */
-.hero-badge { border-radius: 24px; padding: 20px; }
-.hero-badge.tone-ok { background-color: #e3f4e8; color: #1a7f37; }
-.hero-badge.tone-warn { background-color: #fdf0d9; color: #9a4a00; }
-.hero-badge.tone-bad { background-color: #fde6e4; color: #c4000f; }
-.hero-badge.tone-blue { background-color: #e6f0fd; color: @ACCENT@; }
-.hero-badge.tone-violet { background-color: #f0e8fc; color: #7b3fc4; }
-.hero-badge.tone-teal { background-color: #e0f4f2; color: #0b7a75; }
-/* On the wallpaper: a white disc with the coloured glyph */
-.hero-badge.ring { border-radius: 999px; padding: 16px; background-color: #ffffff;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.25); }
-.hero-badge.ring.tone-ok { background-color: #ffffff; color: #1a7f37; }
-.hero-badge.ring.tone-warn { background-color: #ffffff; color: #b35c00; }
+/* The icon at the top of a page: a 92 px tile */
+.hero-badge { border-radius: 24px; padding: 18px; background-color: @a_hero; }
+.hero-badge.tone-ok { background-color: @h_gr; color: @i_ok; }
+.hero-badge.tone-warn { background-color: @h_or; color: @i_or; }
+.hero-badge.tone-bad { background-color: @a_cr; color: @i_bad; }
+.hero-badge.tone-blue { background-color: @h_bl; color: @i_blue; }
+.hero-badge.tone-violet { background-color: @h_pu; color: @i_vio; }
+.hero-badge.tone-teal { background-color: alpha(#33d1c9, 0.18); color: @i_tea; }
+.hero-badge.tone-lime { background-color: @h_lm; color: @i_lime; }
+/* Welcome: the computer itself, without a tile */
+.hero-badge.tone-grey { background: none; padding: 0; color: @i_blue; }
+/* Home and lock screen: the status on a white disc */
+.hero-badge.ring { border-radius: 999px; padding: 6px; background-color: #ffffff; }
+.hero-badge.ring.tone-ok { background-color: #ffffff; color: #1c7c3c; }
+.hero-badge.ring.tone-warn { background-color: #ffffff; color: #b36b00; }
 .hero-badge.ring.tone-bad { background-color: #ffffff; color: #c4000f; }
 
-/* White windows: large round corners, a soft deep shadow, no frame */
-.alp .card, .panel, .window-card { background-color: #ffffff; color: #1d1d1f; border-radius: 22px;
-  border: none; box-shadow: 0 1px 2px rgba(0,0,0,0.06), 0 22px 56px rgba(8,16,60,0.35); }
-.panel { padding: 32px 40px; min-height: 440px; }
-.setup-list { min-height: 240px; }
+/* Pages stand on the background itself: no floating window */
+.alp .card, .panel, .window-card { background-color: transparent; color: @a_txt; border: none; box-shadow: none; }
+.panel { padding: 0; }
+.window-card { padding: 0; }
 /* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
 .cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
-/* 0.3 delete wizard: red-and-white striped frame on STOP and LAST CHANCE (owner, demo 0.28) */
-.hazard-frame {
-  padding: 12px;
-  border-radius: 22px;
-  background-image: repeating-linear-gradient(135deg, #d4202c 0px, #d4202c 14px, #ffffff 14px, #ffffff 28px);
-}
-.hazard-inner {
-  padding: 36px 48px;
-  border-radius: 12px;
-  background-color: #150608;
-  color: #ffffff;
-}
-.wiz-unsure { background-color: #f5d32a; color: #a3121c; font-weight: 700; border-radius: 6px; padding: 4px 10px; }
-.wiz-backup { background-color: #d9d9d9; color: #2a1215; font-weight: 600; border-radius: 6px; padding: 4px 10px; }
-.wiz-why { color: #ffb3a8; }
+/* Delete screens: red-and-white striped frame on STOP and LAST CHANCE */
+.hazard-frame { padding: 16px; border-radius: 16px;
+  background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 22px, #d4202c 22px, #d4202c 44px); }
+.hazard-inner { padding: 16px 24px 12px 24px; border-radius: 12px; background-color: #16080a; color: #ffffff; }
+.wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 13pt; border-radius: 7px; padding: 3px 12px; }
+.wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13pt; border-radius: 10px; padding: 8px 18px; }
+.hazard-inner label.wiz-why { color: #ffb3a8; }
+.wiz-scene { color: #ffffff; }
 .wiz-btn { min-height: 44px; font-weight: 700; }
 .hazard-inner label, .wiz-popup-inner label { color: #ffffff; }
-.hazard-inner .lead, .hazard-inner .dim-label, .wiz-popup-inner .lead { color: #e8e8e8; }
-.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action), .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action) { background-color: #555555; color: #ffffff; }
-.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover, .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #666666; }
+.hazard-inner .wiz-unsure label, .hazard-inner label.wiz-unsure { color: #b10c1b; }
+.hazard-inner .wiz-backup label, .hazard-inner label.wiz-backup { color: #34151a; }
+.hazard-inner .lead, .hazard-inner .dim-label, .wiz-popup-inner .lead { color: #d9d9d9; }
+.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action), .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action) { background-color: #5a5355; color: #ffffff; }
+.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover, .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #444444; }
 .hazard-inner button.wiz-cancel label, .wiz-popup-inner button.wiz-cancel label { color: #ffffff; }
 .hazard-inner checkbutton label { color: #ffffff; }
+.alp .hazard-inner button.destructive-action { background-color: #d4202c; }
+.hazard-inner check { min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
+.hazard-inner check:checked { color: #d4202c; }
 /* The first popup and the Live notice: a dialog with a yellow top edge */
 .wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #26262b; }
 .wiz-popup-inner { padding: 26px 36px; }
-.disk-page label { color: #ffffff; }
-.disk-page .dim-label { color: rgba(255,255,255,0.75); }
-.disk-step { color: #99c1f1; font-weight: 700; }
-.disk-section { margin-top: 12px; }
-.disk-card { padding: 14px 18px; border-radius: 14px; background-color: #2a2a30; border-left: 6px solid #2a2a30; }
-.disk-card-rec { border-left-color: #57e389; }
-.disk-card-archive { border: 3px dashed #2ec27e; background-color: #ffffff; }
-.disk-page .disk-card-archive > box > label, .disk-page .disk-card-archive > box > .dim-label { color: #1c1c1c; }
-.disk-card-locked { opacity: 0.55; }
-.disk-page .disk-icon { color: #ffffff; }
-.disk-page button.restore-action label { color: #1c1c1c; }
-.disk-page .disk-card-archive .disk-icon { color: #1c1c1c; }
-.disk-chip { padding: 2px 10px; border-radius: 10px; font-weight: 700; font-size: 0.9em; }
-.disk-page .chip-ok { background-color: rgba(46,194,126,0.2); color: #57e389; }
-.disk-page .disk-card-archive .chip-ok { color: #1a7f4b; }
-.disk-page .chip-plain { background-color: rgba(255,255,255,0.14); color: #ffffff; }
-.disk-page .chip-warn { background-color: rgba(245,194,17,0.2); color: #f5c211; }
-.alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #f5c211; color: #1c1c1c; }
-.alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #f8d34a; }
 .wiz-shade { background-color: rgba(0,0,0,0.7); }
-.window-card { padding: 0; background-color: #f7f7fa; }
 
-/* Frosted glass tiles on the wallpaper (home, sign-in) */
-.glass { background-color: rgba(255,255,255,0.14); border-radius: 20px;
-  border: 1px solid rgba(255,255,255,0.20); color: #ffffff; }
-.glass label { color: #ffffff; }
-.glass .caption-up, .glass .dim-label { color: rgba(255,255,255,0.95); }
-.glass .warning { color: #ffd479; }
-.glass.tile-photos { background-color: rgba(255,255,255,0.20); }
-/* 0.3 Home: small labels on a tile (OK, Encrypted, Disk disconnected) */
-.glass button.light-btn label { color: @ACCENT@; }
-/* A small coloured label at the end of a row (About: Not encrypted) */
-label.pill-chip { border-radius: 999px; padding: 2px 10px; font-size: 10pt; font-weight: 600; color: #ffffff; }
-label.pill-chip.tone-blue { background-color: #1f7aeb; }
-label.pill-chip.tone-warn { background-color: #e08600; }
-label.pill-chip.tone-grey { background-color: #6e7380; }
-.glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 10pt; font-weight: 600; color: #ffffff; }
-/* Home tiles are buttons (0.2.87): no frame of their own, the glass
-   brightens on hover, a white ring on keyboard focus */
+/* The disk pages */
+.disk-page label { color: @a_txt; }
+.disk-page .dim-label { color: @a_sub; }
+.disk-step { color: @a_cbt; font-weight: 700; }
+.disk-page label.disk-step { color: @a_cbt; }
+.disk-section { margin-top: 12px; }
+.disk-card { padding: 10px 16px 10px 23px; border-radius: 14px; background-color: @a_surf; border: 1px solid @a_rule;
+  background-repeat: no-repeat; background-size: 9px 100%; background-position: left center;
+  background-image: linear-gradient(@a_surf2, @a_surf2); }
+.disk-card:hover { background-color: @a_surf2; }
+.disk-card-big { padding: 20px 22px 18px 28px; border-radius: 19px; min-width: 290px; }
+.disk-card-rec { background-image: linear-gradient(#57e389, #57e389); }
+.disk-card-system { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 6px, #d4202c 6px, #d4202c 12px); }
+.disk-card-archive { background-image: none; background-color: #ffffff; border-radius: 0; padding: 7px 12px 7px 18px;
+  border: 5px solid transparent; border-image: repeating-linear-gradient(45deg, #2fbf71 0px, #2fbf71 9px, #d6dad7 9px, #d6dad7 18px) 5; }
+.disk-card-archive:hover { background-color: #f1faf4; }
+.disk-page .disk-card-archive label { color: #111111; }
+.disk-page .disk-card-archive .dim-label { color: #555555; }
+.disk-page .disk-card-archive .chip-enc { background-color: #dbe8fb; }
+.disk-page .disk-card-archive .chip-enc label { color: #1b4f9c; }
+.disk-page .disk-card-archive .chip-open { background-color: #bbdb4d; }
+.disk-page .disk-card-archive .chip-open label { color: #233300; }
+.disk-legend { padding: 10px 0; border-top: 1px solid @a_line; }
+.leg { min-width: 20px; min-height: 12px; border-radius: 3px; background-color: @a_surf2; }
+.leg-rec { background-color: #57e389; }
+.leg-old { background-image: repeating-linear-gradient(45deg, #2fbf71 0px, #2fbf71 4px, #d6dad7 4px, #d6dad7 8px); }
+.leg-sys { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 4px, #d4202c 4px, #d4202c 8px); }
+.leg-off { background-color: #555555; }
+.path-map { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 17px; padding: 5px 13px; min-width: 286px; }
+.path-no { min-width: 24px; min-height: 24px; border-radius: 99px; background-color: @a_cb; font-size: 9.8pt; font-weight: 700; }
+.disk-page label.path-no { color: @a_cbt; }
+.path-no.done { background-color: #1a8752; }
+.disk-page label.path-no.done { color: #ffffff; }
+.disk-page label.path-word { color: @a_cbt; font-weight: 600; }
+.disk-card-locked { opacity: 0.55; }
+.disk-page button label, .disk-page .disk-card-archive button label { color: inherit; }
+.glass button.suggested-action label, .disk-page button.suggested-action label, .disk-page button.destructive-action label { color: #ffffff; }
+.disk-page button.restore-action label, .disk-page button.restore-action image { color: #111111; }
+.disk-page .disk-card-archive button.help-btn label { color: #333333; }
+.alp .disk-page .disk-card-archive button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #e4e4e1; }
+.disk-chip { padding: 2px 10px; border-radius: 999px; font-weight: 600; font-size: 0.82em; }
+.disk-page .chip-ok { background-color: @a_cg; }
+.disk-page .chip-ok label { color: @a_cgt; }
+.disk-page .disk-card-archive .chip-ok { background-color: #e6f6ec; }
+.disk-page .disk-card-archive .chip-ok label { color: #0b5a2a; }
+.disk-page .chip-plain { background-color: @a_surf2; }
+.disk-page .chip-plain label { color: @a_sub; }
+.disk-page .chip-warn { background-color: @a_ca; }
+.disk-page .chip-warn label { color: @a_cat; }
+.alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #f5c211; color: #111111; }
+.alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #f8d34a; }
+
+/* Tiles (Home, lock screen): a dark card with a border in the tile's colour */
+.glass { background-color: @a_tile; border-radius: 16px; border: 2px solid #3584e4; color: @a_txt; }
+.glass label { color: @a_txt; }
+.glass .caption-up, .glass .dim-label { color: @a_sub; }
+.glass .warning { color: @a_cat; }
+.glass.edge-ok { border-color: #57e389; }
+.glass.edge-files { border-color: #dc8add; }
+.glass.edge-phones { border-color: #3584e4; }
+.glass.edge-system { border-color: #62a0ea; }
+.glass.edge-network { border-color: #33d1c9; }
+.glass.edge-warn { border-color: #f5c211; }
+/* "System information": small capitals over a thin line */
+.sect { font-size: 9.6pt; letter-spacing: 1px; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
+/* A small coloured label at the end of a row (About: Not encrypted) and on a tile */
+label.pill-chip, .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 9.8pt; font-weight: 600;
+  background-color: @a_surf2; color: @a_sub; }
+label.pill-chip.tone-ok, .glass label.home-chip.tone-ok { background-color: @a_cg; color: @a_cgt; }
+label.pill-chip.tone-blue, .glass label.home-chip.tone-blue { background-color: @a_cb; color: @a_cbt; }
+label.pill-chip.tone-warn, .glass label.home-chip.tone-warn { background-color: @a_ca; color: @a_cat; }
+label.pill-chip.tone-bad, .glass label.home-chip.tone-bad { background-color: @a_cr; color: @a_crt; }
+label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: #bbdb4d; color: #233300; }
+/* Home tiles are buttons (0.2.87): no frame of their own, the tile
+   brightens on hover, a ring on keyboard focus */
 .alp button.tile-btn { background: none; border: none; box-shadow: none; padding: 0;
-  border-radius: 20px; min-height: 0; font-weight: normal; outline-offset: 3px; }
-.alp button.tile-btn:hover .glass { background-color: rgba(255,255,255,0.22); }
-.alp button.tile-btn:active .glass { background-color: rgba(255,255,255,0.28); }
-.alp button.tile-btn:focus-visible { outline: 3px solid #ffffff; }
+  border-radius: 16px; min-height: 0; font-weight: normal; outline-offset: 3px; }
+.alp button.tile-btn:hover .glass { background-color: @a_surf2; }
+.alp button.tile-btn:active .glass { background-color: @a_surf2; }
+.alp button.tile-btn:focus-visible { outline: 3px solid #62a0ea; }
 .alp button.tile-btn:disabled { opacity: 1; filter: none; }
-.alp button.tile-btn:disabled .glass { background-color: rgba(255,255,255,0.14); }
+.alp button.tile-btn:disabled .glass { background-color: @a_tile; }
+/* The status card of Home */
+.home-state { background-color: @a_tile; border-radius: 20px; padding: 9px 22px 9px 12px; }
 
-/* Notes: soft colour with a stripe in front */
-.note { border-radius: 14px; padding: 12px 14px; background-color: #eef4fe; color: #1d1d1f;
-  border-left: 4px solid #8db6f2; }
-.note.warn { background-color: #fdf1dc; border-left: 4px solid #e08600; }
-.note.bad { background-color: #fce8e6; border-left: 4px solid #e0262f; }
-.on-wallpaper .note.bad, .login .note.bad { background-color: #ffffff; }
+/* Notes: a soft colour with a stripe in front */
+.note { border-radius: 10px; padding: 9px 12px; background-color: @a_hb; color: @a_txt;
+  border-left: 4px solid #3584e4; }
+.note.warn { background-color: @a_ca; border-left: 4px solid #f5c211; color: @a_cat; }
+.note.bad { background-color: @a_cr; border-left: 4px solid #d4202c; color: @a_crt; }
 
-/* Buttons: round corners; one blue main button; soft grey others */
-.alp button { min-height: 34px; padding-top: 5px; padding-bottom: 5px; border-radius: 12px; font-weight: 600; }
-.alp button.pill { border-radius: 14px; padding: 8px 26px; min-height: 32px; }
+/* Buttons: round corners; one blue main button; grey others */
+.alp button { min-height: 30px; padding-top: 5px; padding-bottom: 5px; border-radius: 10px; font-weight: 600; }
+.alp button.pill { border-radius: 10px; padding: 9px 24px; min-height: 30px; }
 .alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
-  background-color: #eceef3; color: #1d1d1f; border: none; box-shadow: none; }
-.alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: #e1e4eb; }
-.alp row button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: #e6f0fd; color: @ACCENT@; }
-.alp row button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: #d6e6fb; }
-.alp row button.destructive-action { background-color: #fde6e4; color: #c4000f; }
-.alp row button.suggested-action { background-color: #e6f0fd; color: @ACCENT@; }
-.alp button.suggested-action { background-color: @ACCENT@; color: #ffffff; box-shadow: none; }
-.alp button.suggested-action:disabled { background-color: #b5cdf0; color: #ffffff; box-shadow: none; }
-.alp button.destructive-action { background-color: #d70015; color: #ffffff; }
-.alp button.destructive-action:disabled { background-color: #eba3a9; color: #ffffff; }
-.alp button.flat { color: @ACCENT@; }
-.alp .topbar button.flat { color: #ffffff; }
+  background-color: @a_surf2; color: @a_txt; border: none; box-shadow: none; }
+.alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_hov; }
+.alp row button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: @a_surf2; color: @a_txt; }
+.alp row button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: @a_hov; }
+.alp button.suggested-action, .alp row button.suggested-action { background-color: #3584e4; color: #ffffff; box-shadow: none; font-weight: 600; }
+.alp button.suggested-action:hover, .alp row button.suggested-action:hover { background-color: #4a93ec; }
+.alp button.suggested-action:disabled { background-color: alpha(#3584e4, 0.4); color: alpha(#ffffff, 0.75); opacity: 1; }
+.alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
+.alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
+.alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.4); color: alpha(#ffffff, 0.75); opacity: 1; }
+.alp button.flat { color: @a_cbt; }
+.alp .topbar button.flat { color: @a_txt; }
 /* A quiet link ("Set up later", "Later"): plain weight, no frame */
 .alp button.quiet-link { font-weight: normal; min-height: 0; padding: 2px 10px; }
 .alp button.quiet-link:hover { text-decoration: underline; background: none; }
-.alp .caption { font-size: 10pt; }
-/* The page's main action inside a row ("Add a phone"): full blue */
-.alp row button.suggested-action.row-main { background-color: @ACCENT@; color: #ffffff; }
+.alp .caption { font-size: 10.5pt; }
 /* A live tick list under a password field */
-.alp .tick .success { color: #1f8a3b; }
+.alp .tick .success { color: @a_cgt; }
 /* Quiet row actions that remove something: grey text, red on hover */
-.alp row button.quiet-remove { color: #5c5c66; font-weight: normal; background: none; }
-.alp row button.quiet-remove:hover { color: #c01c28; background-color: #fbe9eb; }
-/* On the wallpaper: the main button is white, the others are glass */
-.alp button.suggested-action.light-btn { background-color: #ffffff; color: @ACCENT@;
-  box-shadow: none; }
-.on-wallpaper button.light-btn label, .on-wallpaper button.light-btn image { color: @ACCENT@; }
-.alp button.glass-btn { background-color: rgba(255,255,255,0.16); color: #ffffff;
-  border: 1px solid rgba(255,255,255,0.28); box-shadow: none; }
-.alp button.glass-btn:hover { background-color: rgba(255,255,255,0.26); }
+.alp row button.quiet-remove { color: @a_sub; font-weight: normal; background: none; }
+.alp row button.quiet-remove:hover { color: @a_crt; background-color: @a_cr; }
+.alp button.glass-btn { background-color: @a_surf2; color: @a_txt; border: none; box-shadow: none; }
+.alp button.glass-btn:hover { background-color: @a_hov; }
 
 /* Fields */
-.alp entry, .alp passwordentry { min-height: 46px; font-size: 13pt; background-color: #ffffff;
-  color: #1d1d1f; border-radius: 12px; border: 2px solid #d9dce3; box-shadow: none; }
-.alp entry:focus-within, .alp passwordentry:focus-within { border-color: @ACCENT@; }
-.field-label { font-weight: 600; }
+.alp entry, .alp passwordentry { min-height: 42px; font-size: 12pt; background-color: @a_inp;
+  color: @a_txt; border-radius: 10px; border: 1px solid @a_line; box-shadow: none; }
+.alp dropdown > button, .alp row dropdown > button { background-color: @a_inp; border: 1px solid @a_line; }
+.field-label { font-size: 10.5pt; color: @a_sub; }
 /* A row built by hand looks like a libadwaita row */
-.row-title { font-size: 12pt; }
-.row-sub { font-size: 10.5pt; color: #5c5c66; }
+.row-title { font-size: 12pt; font-weight: 600; }
+.row-sub { font-size: 10.5pt; color: @a_sub; }
 
 /* Keyboard focus */
-.alp *:focus:focus-visible { outline: 3px solid alpha(@ACCENT@, 0.75); outline-offset: 2px; }
+.alp *:focus:focus-visible { outline: 3px solid #62a0ea; outline-offset: 2px; }
 .alp text:focus:focus-visible { outline: none; }
-.alp entry:focus-within, .alp passwordentry:focus-within { outline: 3px solid alpha(@ACCENT@, 0.45); outline-offset: 1px; }
+.alp entry:focus-within, .alp passwordentry:focus-within { outline: 2px solid #62a0ea; outline-offset: 1px; }
 
 /* Progress */
-.alp progressbar trough { min-height: 10px; border-radius: 99px; background-color: #e2e4ea; }
-.alp progressbar progress { min-height: 10px; border-radius: 99px; background-color: @ACCENT@; }
-.alp progressbar text { color: #5c5c66; }
-.alp progressbar.warn progress { background-color: #e08600; }
-.alp progressbar.bad progress { background-color: #e0262f; }
+.alp progressbar trough { min-height: 8px; border-radius: 4px; background-color: @a_surf2; }
+.alp progressbar progress { min-height: 8px; border-radius: 4px; background-color: #3584e4; }
+.alp progressbar text { color: @a_sub; }
+.alp progressbar.warn progress { background-color: #f5c211; }
+.alp progressbar.bad progress { background-color: #d4202c; }
+.alp levelbar trough { min-height: 8px; border-radius: 4px; background-color: @a_surf2; border: none; padding: 0; }
+.alp levelbar block { min-height: 8px; border-radius: 4px; border: none; }
+.alp levelbar block.filled { background-color: #57e389; }
+.alp .edge-phones levelbar block.filled { background-color: #3584e4; }
+.alp levelbar block.empty { background: none; }
 
-/* Settings categories: a list on the left, as in the 0.2.6 console */
-.cat-side { background-color: #eef0f4; border-right: 1px solid rgba(0,0,0,0.06); }
+/* Settings: the list of pages on the left */
+.cat-side { background: transparent; border: none; }
 .cat-side viewport, .cat-list { background: transparent; }
-.cat-list { padding: 14px 10px; }
-.cat-list row { min-height: 40px; border-radius: 12px; padding: 0 10px; margin-bottom: 4px; }
-.cat-list row label { font-size: 12.5pt; }
-.cat-list row:hover { background-color: rgba(0,0,0,0.05); }
-.cat-list row:selected { background-color: @ACCENT@; }
-.cat-list row:selected label { color: #ffffff; }
-.cat-list .chip { border-radius: 8px; padding: 6px; }
-/* 0.3 group headings in the Settings list (System, ALP-OS, Disks, Advanced) */
-.cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 8px; }
+.cat-list { padding: 4px 10px 4px 0; }
+.alp .cat-list row { min-height: 38px; border-radius: 10px; padding: 0 10px; margin-bottom: 0; background: none; }
+.cat-list row label { font-size: 11.5pt; }
+.cat-list row:hover { background-color: @a_surf; }
+.cat-list row:selected { background-color: @a_surf2; }
+.cat-list row:selected label { color: @a_txt; }
+.cat-list .chip { border-radius: 8px; padding: 4px; background: none; }
+/* Group headings in the Settings list (System, ALP-OS, Disks, Advanced) */
+.alp .cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 6px; }
 .cat-list row.cat-head:hover { background: none; }
-.cat-list row.cat-head label { font-size: 9.5pt; font-weight: 700; color: #6b6b75; }
-.cat-list row { min-height: 36px; margin-bottom: 2px; }
+.cat-list row.cat-head label { font-size: 8.7pt; font-weight: 700; letter-spacing: 1px; color: @a_mut; }
 
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) {
-  min-width: 28px; min-height: 28px; padding: 0; border-radius: 99px;
-  background-color: #e6f0fd; color: @ACCENT@; font-weight: 800; }
-.alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #d6e6fb; }
+  min-width: 24px; min-height: 24px; padding: 0; border-radius: 99px;
+  background-color: @a_surf2; color: @a_txt; font-weight: 700; }
+.alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #3584e4; color: #ffffff; }
 .advice { font-size: 10.5pt; font-weight: 600; }
-.advice.tone-warn { color: #8a4300; }
-.advice.tone-ok { color: #17672e; }
+.advice.tone-warn { color: @a_cat; }
+.advice.tone-ok { color: @a_cgt; }
 
-.alp popover.help-pop > contents { border-radius: 14px; background-color: #1d2742; color: #ffffff;
-  border: none; padding: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.28); }
-.alp popover.help-pop > arrow { background-color: #1d2742; border: none; }
-.alp popover.help-pop label { color: #ffffff; font-weight: 400; }
+.alp popover.help-pop > contents { border-radius: 10px; background-color: @a_hb; color: @a_txt;
+  border: 1px solid @a_line; padding: 6px; box-shadow: 0 8px 28px rgba(0,0,0,0.5); }
+.alp popover.help-pop > arrow { background-color: @a_hb; border: none; }
+.alp popover.help-pop label { color: @a_txt; font-weight: 400; }
 
 /* Slide to confirm */
-.alp scale trough { min-height: 10px; border-radius: 99px; background-color: #e2e4ea; }
-.alp scale highlight { border-radius: 99px; background-color: @ACCENT@; }
+.alp scale trough { min-height: 10px; border-radius: 99px; background-color: @a_surf2; }
+.alp scale highlight { border-radius: 99px; background-color: #3584e4; }
 .alp scale slider { min-width: 30px; min-height: 30px; margin: -10px; background-color: #ffffff;
   border-radius: 99px; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 
 /* Disk kinds: a badge before the name; hard disks are recommended */
 .kind-badge { font-size: 9.5pt; font-weight: 800; letter-spacing: 0.5px; border-radius: 7px;
   padding: 3px 8px; min-width: 34px; }
-.kind-badge.kind-hdd { background-color: #e3f4e8; color: #17672e; }
-.kind-badge.kind-ssd { background-color: #e6f0fd; color: #0a4fb0; }
-.kind-badge.kind-usb, .kind-badge.kind-card { background-color: #f0e8fc; color: #6a2fb4; }
+.kind-badge.kind-hdd { background-color: @a_cg; color: @a_cgt; }
+.kind-badge.kind-ssd { background-color: @a_cb; color: @a_cbt; }
+.kind-badge.kind-usb, .kind-badge.kind-card { background-color: @h_pu; color: @a_vio; }
 
-/* Steps of the first start */
-.step-dot { min-width: 8px; min-height: 8px; border-radius: 99px; background-color: #d5d7de; }
-.step-dot.done { background-color: #8db6f2; }
-.step-dot.now { background-color: @ACCENT@; min-width: 24px; }
-/* A done step that can be opened again: a larger hit area round the dot */
-.step-btn { padding: 8px; margin: -8px; min-width: 0; min-height: 0; background: none; border-radius: 99px; }
-.step-btn:hover, .step-btn:focus-visible { background-color: alpha(@ACCENT@, 0.12); }
-.step-btn:hover .step-dot.done, .step-btn:focus-visible .step-dot.done { background-color: @ACCENT@; }
+/* Steps of the first start: the demo's bars, one per step */
+.step-dot { min-width: 22px; min-height: 6px; border-radius: 3px; background-color: @a_surf2; }
+.step-dot.done { background-color: #3584e4; }
+.step-dot.now { background-color: @a_txt; }
+/* A done step that can be opened again: a larger hit area round the bar */
+.alp .step-btn { padding: 8px; margin: -8px; min-width: 0; min-height: 0; background: none; border-radius: 99px; }
+.alp .step-btn:hover, .alp .step-btn:focus-visible { background-color: alpha(#3584e4, 0.2); }
+.step-btn:hover .step-dot.done, .step-btn:focus-visible .step-dot.done { background-color: #62a0ea; }
 
-/* The recovery words: a note sheet, dark on pale yellow */
-.paper { background-color: #fffbe8; color: #1d1d1f; border-radius: 18px; padding: 22px 28px;
-  border: 1px solid #f0e2a8; }
-.paper .word-n { color: #6b6250; font-size: 12pt; font-weight: 600; }
-.paper .word { font-family: monospace; font-size: 17pt; font-weight: 700; color: #111111; }
-.paper entry.word-entry { font-family: monospace; font-size: 14pt; font-weight: 600; min-height: 38px;
-  background-color: #ffffff; color: #111111; border-radius: 10px; border: 2px solid #eadfb4; }
-.paper entry.word-entry:focus-within { border-color: @ACCENT@; }
-.paper entry.word-entry.error { color: #c0141c; border-color: #e0262f; }
-.paper.qr { background-color: #ffffff; border-color: #e2e4ea; padding: 12px; }
+/* The recovery words: one card per word, its number on a blue disc */
+.paper { background: none; color: @a_txt; border: none; padding: 0; }
+.word-cell { background-color: @a_surf; border-radius: 10px; padding: 7px 12px; }
+.paper .word-n { background-color: #3584e4; color: #ffffff; font-size: 9.6pt; font-weight: 700; border-radius: 99px;
+  min-width: 24px; min-height: 24px; }
+.paper .word { font-size: 12pt; font-weight: 600; color: @a_txt; }
+.paper entry.word-entry { font-size: 12pt; font-weight: 600; min-height: 34px; }
+.paper entry.word-entry.error { color: @a_crt; border-color: #d4202c; }
+.paper.qr { background-color: #ffffff; color: #111111; padding: 10px; border-radius: 12px; }
 .paper .code-big { font-size: 32pt; letter-spacing: 4px; }
-.step-num { background-color: alpha(@ACCENT@, 0.18); border-radius: 999px; min-width: 30px; min-height: 30px; padding: 2px; }
-.word-n-chip { background-color: #eceef3; border-radius: 10px; padding: 6px 12px; font-weight: 700; }
+.step-num { background-color: #3584e4; color: #ffffff; border-radius: 999px; min-width: 26px; min-height: 26px; padding: 2px; }
+.word-n-chip { background-color: @a_surf2; border-radius: 10px; padding: 6px 12px; font-weight: 700; }
 
-/* Sign-in page: on the wallpaper, like a login screen */
-.clock-big { font-size: 40pt; font-weight: 300; color: #ffffff; letter-spacing: -0.5px; }
-.lock-status { font-size: 26pt; }
-.lock-facts .title-3 { font-size: 18pt; }
-.lock-facts .glass { min-height: 92px; }
+/* Lock screen */
+.clock-big { font-size: 53pt; font-weight: 300; color: @a_txt; letter-spacing: -0.5px; }
+.lock-status { font-size: 18pt; }
+.lock-facts .title-3 { font-size: 12.6pt; font-weight: 700; }
+.lock-facts label.tile-value { font-size: 10.8pt; font-weight: 700; color: @a_sub; }
 .activity { padding: 14px 16px; }
 .activity .chip-small { padding: 5px; border-radius: 7px; }
 .activity .meter-title { font-weight: 600; }
-.activity .meter-value { font-size: 10.5pt; font-feature-settings: "tnum"; color: rgba(255,255,255,0.9); }
+.activity .meter-value { font-size: 10.5pt; font-feature-settings: "tnum"; color: @a_sub; }
 .meter-graph { background-color: rgba(0,0,0,0.12); border-radius: 8px; }
-.login-bar { background-color: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.22);
-  border-radius: 99px; padding: 8px 8px 8px 10px; }
+.login-bar { background-color: @a_surf; border: none; border-radius: 40px; padding: 8px 10px; }
 .login-bar .avatar { padding: 10px; }
-.login-bar .login-name { font-size: 13pt; margin-right: 6px; }
-.date-line { font-size: 13pt; color: rgba(255,255,255,0.92); }
-.avatar { border-radius: 999px; padding: 24px; background-color: rgba(255,255,255,0.22);
-  color: #ffffff; border: 1px solid rgba(255,255,255,0.30); }
-.login-name { font-size: 18pt; font-weight: 600; color: #ffffff; }
-.login-status { color: rgba(255,255,255,0.92); }
-.alp passwordentry.login-field { min-height: 44px; border-radius: 99px; background-color: rgba(255,255,255,0.92);
-  border: 2px solid transparent; padding-left: 10px; }
-.login-go { min-width: 46px; min-height: 46px; border-radius: 99px; padding: 0; }
+.login-bar .login-name { font-size: 12pt; margin-right: 6px; }
+.date-line { font-size: 12pt; color: @a_sub; }
+.avatar { border-radius: 999px; padding: 24px; background-color: alpha(@a_txt, 0.13); color: @i_blue; border: none; }
+.login-name { font-size: 18pt; font-weight: 700; color: @a_txt; }
+.login-status { color: @a_sub; }
+.alp passwordentry.login-field { min-height: 42px; }
+.login-go { min-width: 46px; min-height: 42px; padding: 0; }
 
-/* Lists inside windows */
+/* Lists: one card per row with a gap, as in the demo */
 .alp preferencespage, .alp preferencespage > scrolledwindow, .alp preferencespage viewport { background: transparent; }
-.alp .boxed-list { background-color: #ffffff; border-radius: 16px; border: none;
-  box-shadow: 0 0 0 1px rgba(0,0,0,0.06), 0 2px 8px rgba(0,0,0,0.04); }
+.alp .boxed-list { background: none; border: none; border-radius: 0; box-shadow: none; }
+.alp .boxed-list > row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; margin-bottom: 8px; min-height: 56px; }
+.alp .boxed-list > row:last-child { margin-bottom: 0; }
+.alp .boxed-list > row.activatable:hover { background-color: @a_surf2; }
+.alp .boxed-list > row.expander { background-color: transparent; border: none; }
+.alp .boxed-list > row.expander > box > list > row { background-color: @a_surf; border-radius: 12px; border: 1px solid @a_rule; }
+.alp .boxed-list > row.expander:checked > box > list > row { border-radius: 0; }
+.alp .boxed-list > row.expander:checked > box > list:first-child > row { border-radius: 12px 12px 0 0; }
+.alp .boxed-list > row.expander:checked > box > revealer > list > row:last-child { border-radius: 0 0 12px 12px; }
+.alp .boxed-list row label.title { font-weight: 600; }
 .alp row { min-height: 56px; }
-.alp row.danger-row { background-color: #fff0ef; }
-.footer-bar { background-color: #ffffff; padding: 14px 22px; border-top: 1px solid rgba(0,0,0,0.06);
-  border-radius: 0 0 22px 22px; }
-.window-title { padding: 20px 24px 6px 24px; }
+/* The list inside a choice row has rows of its own */
+.alp row.combo row, .alp popover row { min-height: 0; }
+.alp row.danger-row { background-color: @a_cr; }
+.footer-bar { background-color: transparent; padding: 14px 0; border-top: 1px solid @a_line; }
+.window-title { padding: 18px 24px 6px 24px; }
+
+/* Time and language: one card with the time, the list opens under it */
+.alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
+  background-color: @a_surf; border: 1px solid @a_line; border-radius: 15px; padding: 14px 21px; font-weight: normal; }
+.alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover,
+.alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: #62a0ea; }
+.zone-time { color: @a_cbt; font-size: 22pt; font-weight: 700; font-feature-settings: "tnum"; }
+.zone-off { border-radius: 8px; padding: 5px 11px; background-color: @a_cb; color: @a_cbt; font-weight: 600; }
+.zone-menu { background-color: @a_surf; border: 1px solid @a_line; border-radius: 15px; padding: 5px; }
+.zone-list { background: none; }
+.alp .zone-list row { min-height: 40px; border-radius: 9px; }
+.zone-list row:hover { background-color: @a_surf2; }
+.zone-list row:selected { background-color: @a_sel; color: @a_cbt; }
+
+/* How to set up: solid tiles in the way's own colour */
+.alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
+  background-color: @a_surf; border: 2px solid @a_line; border-radius: 15px; padding: 14px 20px; font-weight: normal; }
+.alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_sel; border-color: #62a0ea; }
+.way-best-name { font-size: 15pt; font-weight: 700; }
+.way-best-icon { background-color: #2969bd; border-radius: 15px; padding: 13px; }
+.alp button.way-tile:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
+  border-radius: 14px; padding: 13px 12px 15px 12px; min-height: 120px; color: #ffffff; font-weight: normal; border: 3px solid transparent; }
+.alp button.way-tile.way-full:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #2969bd; }
+.alp button.way-tile.way-live:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #187452; }
+.alp button.way-tile.way-restore:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #f4c84f; color: #06201f; }
+.alp button.way-tile.way-internal:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #ae4d1d; }
+.alp button.way-tile.way-portable:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #944a99; }
+.alp button.way-tile.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { border-color: @a_bg; outline: 3px solid @a_txt; outline-offset: 0; }
+.way-kind { font-size: 9pt; font-weight: 600; }
+.way-name { font-size: 12.8pt; font-weight: 700; }
+.way-sub { font-size: 10.5pt; }
+.way-chosen { background-color: #ffffff; color: #202022; border-radius: 99px; padding: 3px 10px; font-size: 9.8pt; font-weight: 700; }
+.alp button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background: none; color: #ffffff; border: 1.5px solid rgba(255,255,255,0.55); }
+.alp overlay > button.way-restore + button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { color: #06201f; border-color: rgba(6,32,31,0.55); }
+.way-details { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 14px 18px; }
+.way-more { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 10px 14px; }
+.way-more title { min-height: 30px; font-weight: 600; }
+
+/* Choices as two cards side by side (encrypt or not, one disk or two) */
+.alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 2px solid transparent; border-radius: 16px; padding: 18px 14px; font-weight: normal; }
+.alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
+.alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: #3584e4; background-color: @a_sel; }
+.alp row.pick-row { border: 2px solid transparent; }
+.alp row.pick-row.sel { border-color: #3584e4; background-color: @a_sel; }
+.alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 6px 14px; min-height: 40px; font-weight: normal; }
+.alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
+label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
+.infobox .help-btn { background-color: #3584e4; color: #ffffff; }
+.infobox { background-color: mix(@a_surf, @a_txt, 0.12); border-radius: 12px; padding: 8px 16px; }
+.fact-row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 10px 14px; }
+.next-dot { padding: 6px; border-radius: 99px; background-color: alpha(currentColor, 0.2); }
+/* "What happens next": a card with a stripe in the choice's colour */
+.next-box { background-color: @a_surf; border-radius: 14px; padding: 12px 18px; border-left: 6px solid #3584e4; }
+.next-box.open { border-left-color: #bbdb4d; }
+
+/* The steps of a long job */
+.ms-dot { min-width: 28px; min-height: 28px; border-radius: 99px; border: 2px solid @a_line; }
+.milestones > box { color: @a_mut; }
+.milestones .cur { color: @a_txt; font-weight: 600; }
+.milestones .done { color: @a_txt; }
+.milestones .cur .ms-dot { border-color: alpha(#3584e4, 0.35); color: #3584e4; }
+.milestones .done .ms-dot { border-color: #26a269; background-color: #208957; color: #ffffff; }
+.alp progressbar.ms-bar trough, .alp progressbar.ms-bar progress { min-height: 12px; border-radius: 6px; }
+.alp progressbar.ms-bar progress { background-color: #2ec27e; }
+/* The round picture and the large words of the last pages */
+.hero-badge.round { border-radius: 999px; }
+label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 
 /* Slide to confirm (warning pages) */
-.slide-track { border-radius: 99px; background-color: #fde6e4; border: 2px solid #d70015; min-width: 320px; }
-.slide-fill { border-radius: 99px; background-color: rgba(215,0,21,0.20); min-height: 52px; }
-.slide-text { color: #8a000f; font-weight: 700; }
-.slide-knob { min-width: 48px; min-height: 48px; border-radius: 99px; background-color: #d70015;
-  color: #ffffff; padding: 13px; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
+.slide-track { border-radius: 28px; background-color: @a_surf2; border: none; min-width: 320px; }
+.slide-fill { border-radius: 28px; background-color: alpha(#d4202c, 0.35); min-height: 56px; }
+.slide-text { color: @a_sub; font-weight: 600; }
+.hazard-inner .slide-track { background-color: #2b2b2b; }
+.hazard-inner .slide-text { color: #dddddd; }
+.slide-knob { min-width: 48px; min-height: 48px; border-radius: 99px; background-color: #d4202c;
+  color: #ffffff; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 .slide-knob image { color: #ffffff; }
-.slide-knob:focus-visible { outline: 3px solid alpha(@ACCENT@, 0.75); outline-offset: 2px; }
-.slide-track.done { background-color: #d70015; }
+.slide-knob:focus-visible { outline: 3px solid #62a0ea; outline-offset: 2px; }
+.slide-track.done { background-color: #d4202c; }
 .slide-track.done .slide-text { color: #ffffff; }
-.danger-box { border-radius: 16px; padding: 14px 16px; border: 1px solid rgba(0,0,0,0.08); background-color: #ffffff; }
-.danger-box.lose { background-color: #fff5f4; }
-.danger-box.keep { background-color: #f3faf5; }
-.msg-row.resolved label { color: #8a8d96; }
-.errdot { min-width: 9px; min-height: 9px; border-radius: 999px; border: 1.5px solid #ffffff; }
+.danger-box { border-radius: 12px; padding: 12px 14px; border: none; background-color: @a_surf; }
+.danger-box.lose { background-color: @a_cr; }
+.danger-box.keep { background-color: @a_cg; }
+.msg-row.resolved label { color: @a_mut; }
+.errdot { min-width: 9px; min-height: 9px; border-radius: 999px; border: 1.5px solid @a_top; }
 .errdot.warn { background-color: #ff9f0a; }
-.errdot.bad { background-color: #ff453a; }
+.errdot.bad { background-color: #e01b24; }
 .errdot.msg-tip { background-color: #0e7490; }
-.errdot.msg-info { background-color: #0a2f5b; }
-.errdot.msg-error { background-color: #c22c2c; }
-.errdot.msg-approve { background-color: #a16207; }
-.errdot.msg-change { background-color: #d35b0c; }
-.msg-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background-color: #8a8d96; }
+.errdot.msg-info { background-color: #3584e4; }
+.errdot.msg-error { background-color: #e01b24; }
+.errdot.msg-approve { background-color: #f5c211; }
+.errdot.msg-change { background-color: #ffa348; }
+.msg-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background-color: @a_mut; }
 .msg-dot.warn { background-color: #ff9f0a; }
-.msg-dot.bad { background-color: #d70015; }
-.msg-dot.info { background-color: #0a6cdc; }
-.msg-tip { color: #0e7490; }
-.msg-info { color: #0a2f5b; }
-.msg-error { color: #c22c2c; }
-.msg-approve { color: #a16207; }
-.msg-change { color: #d35b0c; }
-.msg-chip { border-radius: 999px; padding: 2px 10px 2px 6px; background-color: #ececf1; color: #1d1d1f; }
+.msg-dot.bad { background-color: #e01b24; }
+.msg-dot.info { background-color: #3584e4; }
+.msg-tip { color: @a_tea; }
+.msg-info { color: @a_cbt; }
+.msg-error { color: @a_crt; }
+.msg-approve { color: @a_cat; }
+.msg-change { color: @a_cat; }
+.msg-chip { border-radius: 999px; padding: 2px 10px 2px 6px; background-color: @a_surf2; color: @a_txt; }
 .msg-chip .msg-chip-dot { min-width: 10px; min-height: 10px; border-radius: 999px; }
-.msg-chip.msg-tip .msg-chip-dot { background-color: #0e7490; }
-.msg-chip.msg-info .msg-chip-dot { background-color: #0a2f5b; }
-.msg-chip.msg-error .msg-chip-dot { background-color: #c22c2c; }
-.msg-chip.msg-approve .msg-chip-dot { background-color: #a16207; }
-.msg-chip.msg-change .msg-chip-dot { background-color: #d35b0c; }
-.need-row { border-radius: 14px; padding: 10px 12px; background-color: #fff7e8; border: 1px solid rgba(179,92,0,0.25); }
-.reminders { border-radius: 18px; padding: 6px 4px; background-color: rgba(255,255,255,0.94); }
-.open-banner { padding: 12px 18px; color: #1d1d22; }
-.open-banner image { color: #b35c00; }
+.msg-chip.msg-tip .msg-chip-dot { background-color: #33d1c9; }
+.msg-chip.msg-info .msg-chip-dot { background-color: #3584e4; }
+.msg-chip.msg-error .msg-chip-dot { background-color: #e01b24; }
+.msg-chip.msg-approve .msg-chip-dot { background-color: #f5c211; }
+.msg-chip.msg-change .msg-chip-dot { background-color: #ffa348; }
+.need-row { border-radius: 12px; padding: 10px 12px; background-color: @a_ca; border: none; }
+.need-row label { color: @a_cat; }
+/* What Home asks of the person: one quiet card */
+.reminders { border-radius: 12px; padding: 0; background-color: @a_surf; }
+.alp .reminders.boxed-list { border-radius: 12px; background-color: @a_surf; }
+.open-banner { padding: 8px 14px; color: @a_txt; }
+.open-banner image { color: @i_lime; }
 
 /* The photo frame */
 .saver { background-color: #000000; }
@@ -449,6 +613,25 @@ label.pill-chip.tone-grey { background-color: #6e7380; }
 .term-head label { color: #f2f2f5; font-weight: 600; }
 .term-head button { color: #f2f2f5; min-height: 32px; }
 .term-body { padding: 6px; }
+
+/* Files (demo 0.28): the side list, its Secret folder, the tool row.
+   All of them are also "flat", which leaves out the grey of other buttons. */
+.alp button.files-side { min-height: 26px; padding: 3px 8px; border-radius: 8px;
+  color: @a_txt; font-weight: 400; }
+.alp button.files-side:hover { background-color: @a_surf2; }
+.alp button.files-side.on { background-color: @a_sel; font-weight: 700; }
+.alp button.files-side-title { font-size: 10pt; font-weight: 700; color: @a_sub; }
+.alp button.files-secret { border: 1.5px dashed @i_vio; color: @i_vio; font-weight: 600; margin-top: 2px; }
+.alp button.files-tool { min-height: 26px; padding: 4px 12px; background-color: @a_surf2; color: @a_txt; }
+.alp button.files-tool:hover { background-color: @a_hov; }
+.alp button.files-tool:checked { background-color: #3584e4; color: #ffffff; }
+.alp .files-tools dropdown > button { min-height: 26px; padding: 4px 10px; }
+.alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
+.files-tools entry { min-height: 34px; }
+.alp button.files-crumb { min-height: 24px; padding: 0 6px; }
+.files-grid, .files-list { background: transparent; }
+.files-grid > child { border-radius: 10px; }
+.alp .files-list > row { min-height: 0; padding: 7px 8px; }
 "#;
 
 /// Opens a done setup step again (main.rs), with the words for its
@@ -464,8 +647,10 @@ thread_local! {
     /// The text and control size chosen for this screen (1.0 = 96 dpi).
     static SCALE: Cell<f64> = const { Cell::new(1.0) };
     static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
-    static THEME_ACCENT: Cell<&'static str> = const { Cell::new("#0a62d9") };
-    static THEME_WALL: Cell<&'static str> = const { Cell::new("") };
+    static LOOK: Cell<Look> = const { Cell::new(Look::Dark) };
+    /// The demo icons drawn so far (image, id, size at 1.0, colour), drawn
+    /// again when the look or the scale changes.
+    static DRAWN: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
     /// Widgets whose pixel size follows the scale, with their size at 1.0.
     static ICONS: RefCell<Vec<(glib::WeakRef<gtk4::Image>, i32)>> = const { RefCell::new(Vec::new()) };
     static CLAMPS: RefCell<Vec<(glib::WeakRef<adw::Clamp>, i32)>> = const { RefCell::new(Vec::new()) };
@@ -477,6 +662,16 @@ thread_local! {
 /// and windows keep their proportions to the text.
 pub fn scale() -> f64 {
     SCALE.with(Cell::get)
+}
+
+/// Whether a page has room for its picture: at least 740 px of height at
+/// scale 1.0 (a 1366 x 768 screen at 100%).
+pub fn roomy() -> bool {
+    let height = gtk4::gdk::Display::default()
+        .and_then(|d| d.monitors().item(0))
+        .and_downcast::<gtk4::gdk::Monitor>()
+        .map_or(768, |m| m.geometry().height());
+    f64::from(height) / scale() >= 740.0
 }
 
 /// `n` pixels at scale 1.0, in pixels for this screen.
@@ -523,12 +718,17 @@ pub fn scale_css(css: &str, scale: f64) -> String {
     out
 }
 
+/// The whole style sheet of one look at one scale.
+fn sheet(look: Look, scale: f64) -> String {
+    let colours = match look {
+        Look::Dark => DARK,
+        Look::Light => LIGHT,
+    };
+    scale_css(&format!("{colours}{CSS}"), scale)
+}
+
 fn load_css() {
-    let css = scale_css(
-        &CSS.replace("@ACCENT@", THEME_ACCENT.with(Cell::get))
-            .replace("@WALLPAPER@", THEME_WALL.with(Cell::get)),
-        scale(),
-    );
+    let css = sheet(LOOK.get(), scale());
     PROVIDER.with(|p| {
         let mut p = p.borrow_mut();
         let prov = p.get_or_insert_with(|| {
@@ -581,11 +781,53 @@ pub fn set_scale(s: f64) -> bool {
     true
 }
 
+/// The look shown now.
+pub fn look() -> Look {
+    LOOK.get()
+}
+
+/// The dark look is on.
+pub fn dark() -> bool {
+    look() == Look::Dark
+}
+
+/// Turns the dark look on or off (the top bar's switch, and `ui_dark` from
+/// alpd); returns false when it did not change.
+pub fn set_dark(on: bool) -> bool {
+    set_look(if on { Look::Dark } else { Look::Light })
+}
+
+/// Changes the whole screen to `look` at once: colours, libadwaita's own
+/// parts and the drawn icons. Returns false when it did not change.
+pub fn set_look(look: Look) -> bool {
+    if LOOK.replace(look) == look {
+        return false;
+    }
+    show_look();
+    load_css();
+    DRAWN.with(|v| {
+        v.borrow_mut().retain(|d| match d.image.upgrade() {
+            Some(i) => {
+                paint(&i, d.id, d.size);
+                true
+            }
+            None => false,
+        });
+    });
+    true
+}
+
+fn show_look() {
+    adw::StyleManager::default().set_color_scheme(match LOOK.get() {
+        Look::Dark => adw::ColorScheme::ForceDark,
+        Look::Light => adw::ColorScheme::ForceLight,
+    });
+}
+
 /// Loads the look for the whole screen (once, at start).
 pub fn install(theme: &Theme) {
-    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
-    THEME_ACCENT.with(|c| c.set(theme.accent));
-    THEME_WALL.with(|c| c.set(theme.wallpaper));
+    LOOK.set(theme.look);
+    show_look();
     // The project's own icons (the Settings gear: the image's Adwaita has
     // none), as loose files GTK finds by name beside the theme's.
     if let Some(d) = gtk4::gdk::Display::default() {
@@ -615,7 +857,7 @@ fn clamp(width: i32) -> adw::Clamp {
 /// at most `width` wide, filling the height.
 /// The width of every first-start card (UX review 0.2.86, P1 setup 3:
 /// one card shape on every setup page; owner 0.2.87: not a wide strip).
-pub const SETUP_W: i32 = 640;
+pub const SETUP_W: i32 = 760;
 
 pub fn window(child: &impl IsA<gtk4::Widget>, width: i32) -> adw::Clamp {
     let card = gtk4::Box::builder()
@@ -635,6 +877,34 @@ pub fn window(child: &impl IsA<gtk4::Widget>, width: i32) -> adw::Clamp {
     c
 }
 
+/// Gives a libadwaita page's column another width (its own is 600).
+pub fn widen(page: &adw::PreferencesPage, width: i32) {
+    fn find(w: &gtk4::Widget) -> Option<adw::Clamp> {
+        if let Some(c) = w.downcast_ref::<adw::Clamp>() {
+            return Some(c.clone());
+        }
+        let mut c = w.first_child();
+        while let Some(x) = c {
+            if let Some(f) = find(&x) {
+                return Some(f);
+            }
+            c = x.next_sibling();
+        }
+        None
+    }
+    let Some(c) = find(page.upcast_ref()) else {
+        return;
+    };
+    c.set_unit(adw::LengthUnit::Px);
+    c.set_maximum_size(px(width));
+    c.set_tightening_threshold(px(width));
+    CLAMPS.with(|v| {
+        let mut v = v.borrow_mut();
+        v.retain(|(w, _)| w.upgrade().as_ref() != Some(&c));
+        v.push((c.downgrade(), width));
+    });
+}
+
 /// The tone classes, in one place.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tone {
@@ -644,20 +914,28 @@ pub enum Tone {
     Blue,
     Violet,
     Teal,
+    /// The demo's yellow-green of an open padlock ("Not encrypted").
+    Lime,
     Grey,
 }
 
 impl Tone {
-    /// The tone's ink on a light badge (the `.hero-badge.tone-*` colours).
-    pub fn ink(self) -> &'static str {
-        match self {
-            Tone::Ok => "#1a7f37",
-            Tone::Warn => "#9a4a00",
-            Tone::Bad => "#c4000f",
-            Tone::Blue => THEME_ACCENT.with(Cell::get),
-            Tone::Violet => "#7b3fc4",
-            Tone::Teal => "#0b7a75",
-            Tone::Grey => "#55595f",
+    /// The colour of an icon of this tone (the `i_*` colours), as text for
+    /// the drawn icons.
+    fn ink(self, look: Look) -> &'static str {
+        let (dark, light) = match self {
+            Tone::Ok => ("#57e389", "#1f8a4c"),
+            Tone::Warn => ("#f5c211", "#9a6700"),
+            Tone::Bad => ("#ff7b63", "#c4351c"),
+            Tone::Blue => ("#62a0ea", "#1a5fb4"),
+            Tone::Violet => ("#dc8add", "#8a3fb0"),
+            Tone::Teal => ("#33d1c9", "#0b7a75"),
+            Tone::Lime => ("#bbdb4d", "#5c7300"),
+            Tone::Grey => ("#c4c6cc", "#4a4a52"),
+        };
+        match look {
+            Look::Dark => dark,
+            Look::Light => light,
         }
     }
 
@@ -669,17 +947,19 @@ impl Tone {
             Tone::Blue => "tone-blue",
             Tone::Violet => "tone-violet",
             Tone::Teal => "tone-teal",
+            Tone::Lime => "tone-lime",
             Tone::Grey => "tone-grey",
         }
     }
 
-    pub const ALL: [Tone; 7] = [
+    pub const ALL: [Tone; 8] = [
         Tone::Ok,
         Tone::Warn,
         Tone::Bad,
         Tone::Blue,
         Tone::Violet,
         Tone::Teal,
+        Tone::Lime,
         Tone::Grey,
     ];
 
@@ -771,25 +1051,89 @@ pub fn icon(name: &str, size: i32) -> gtk4::Image {
     i
 }
 
-/// An icon on a tinted rounded square (tiles, rows).
+/// An icon on a tinted rounded square (tiles, rows): the demo's drawing
+/// where it has one.
 pub fn chip(name: &str, tone: Tone, px: i32) -> gtk4::Image {
-    let i = icon(name, px);
+    let i = drawn_or_theme(name, px, tone);
     i.add_css_class("chip");
-    i.add_css_class(tone.class());
     i.set_halign(gtk4::Align::Start);
     i.set_valign(gtk4::Align::Center);
     i
 }
 
-/// One of the 0.3 demo's own icons (`alp_screen::icons`, built in), drawn
-/// in `color` at `size` (scale 1.0). Drawn at three times the size, so it
-/// stays sharp when the scale grows later.
+struct Drawn {
+    image: glib::WeakRef<gtk4::Image>,
+    id: &'static str,
+    size: i32,
+}
+
+/// Draws the demo icon `id` on `i` in the colour of its tone class. Three times the size, so it stays
+/// sharp when the scale grows later.
+fn paint(i: &gtk4::Image, id: &str, size: i32) {
+    let tone = Tone::ALL
+        .into_iter()
+        .find(|t| i.has_css_class(t.class()))
+        .unwrap_or(Tone::Blue);
+    // The white disc of Home and the lock screen is white in both looks, and
+    // so are the solid tiles of the setup choice.
+    let (color, dark) = match tone {
+        _ if i.has_css_class("on-colour") => ("#ffffff", true),
+        _ if i.has_css_class("on-yellow") => ("#06201f", false),
+        Tone::Warn if i.has_css_class("ring") => ("#b36b00", false),
+        Tone::Bad if i.has_css_class("ring") => ("#c4000f", false),
+        _ if i.has_css_class("ring") => ("#1c7c3c", false),
+        t => (t.ink(LOOK.get()), LOOK.get() == Look::Dark),
+    };
+    let Some(svg) = alp_screen::icons::svg(id, dark) else {
+        return;
+    };
+    let svg = alp_screen::icons::one_colour(id, svg);
+    let drawn = alp_screen::icons::tinted(&svg, color, (px(size) * 3).max(1) as u32);
+    match gtk4::gdk::Texture::from_bytes(&glib::Bytes::from_owned(drawn.into_bytes())) {
+        Ok(t) => i.set_paintable(Some(&t)),
+        Err(e) => eprintln!("alp-screen: icon {id}: {e}"),
+    }
+}
+
+fn draw(id: &'static str, size: i32) -> gtk4::Image {
+    let i = gtk4::Image::new();
+    i.set_pixel_size(px(size));
+    ICONS.with(|v| v.borrow_mut().push((i.downgrade(), size)));
+    i.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    paint(&i, id, size);
+    DRAWN.with(|v| {
+        v.borrow_mut().push(Drawn {
+            image: i.downgrade(),
+            id,
+            size,
+        });
+    });
+    // Another tone, another colour (a check that turns into a warning).
+    i.connect_css_classes_notify(|i| {
+        if i.storage_type() == gtk4::ImageType::Paintable
+            && let Some((id, size)) = drawn_as(i)
+        {
+            paint(i, id, size);
+        }
+    });
+    i
+}
+
+/// One of the demo's icons in a colour of the caller's own (the top bar's
+/// text colour); [`paint_demo_icon`] draws it again after a change.
 pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
     let i = gtk4::Image::new();
     i.set_pixel_size(px(size));
     ICONS.with(|v| v.borrow_mut().push((i.downgrade(), size)));
     i.set_accessible_role(gtk4::AccessibleRole::Presentation);
-    if let Some(svg) = alp_screen::icons::svg(id, false) {
+    paint_demo_icon(&i, id, size, color);
+    i
+}
+
+/// Draws one of the demo's icons into `i` again (another icon or colour,
+/// such as after the light/dark switch).
+pub fn paint_demo_icon(i: &gtk4::Image, id: &str, size: i32, color: &str) {
+    if let Some(svg) = alp_screen::icons::svg(id, dark()) {
         let drawn = alp_screen::icons::tinted(svg, color, (px(size) * 3).max(1) as u32);
         let bytes = glib::Bytes::from_owned(drawn.into_bytes());
         match gtk4::gdk::Texture::from_bytes(&bytes) {
@@ -797,34 +1141,97 @@ pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
             Err(e) => eprintln!("alp-screen: icon {id}: {e}"),
         }
     }
+}
+
+/// The drawing `i` shows, when it is one of ours.
+fn drawn_as(i: &gtk4::Image) -> Option<(&'static str, i32)> {
+    DRAWN.with(|v| {
+        v.borrow()
+            .iter()
+            .find(|d| d.image.upgrade().as_ref() == Some(i))
+            .map(|d| (d.id, d.size))
+    })
+}
+
+/// Changes an icon made by [`chip`] or [`hero`]: the demo's drawing for
+/// `name` where it has one, else the theme icon.
+pub fn set_icon(i: &gtk4::Image, name: &str) {
+    let id = match name.strip_prefix("alp:") {
+        Some(id) => alp_screen::icons::known(id),
+        None => alp_screen::icons::for_theme_icon(name),
+    };
+    let size = DRAWN.with(|v| {
+        let mut v = v.borrow_mut();
+        let d = v
+            .iter_mut()
+            .find(|d| d.image.upgrade().as_ref() == Some(i))?;
+        d.id = id.unwrap_or(d.id);
+        Some(d.size)
+    });
+    match (id, size) {
+        (Some(id), Some(size)) => paint(i, id, size),
+        _ => i.set_icon_name(Some(name)),
+    }
+}
+
+/// An icon in its tone's colour without a tint behind it (tile titles).
+pub fn glyph(name: &str, tone: Tone, size: i32) -> gtk4::Image {
+    drawn_or_theme(name, size, tone)
+}
+
+/// The demo's drawing for `name` (`alp:<id>`, or a theme icon the demo has
+/// a drawing for), else the theme icon itself, in the tone's colour.
+fn drawn_or_theme(name: &str, size: i32, tone: Tone) -> gtk4::Image {
+    let id = match name.strip_prefix("alp:") {
+        Some(id) => alp_screen::icons::known(id),
+        None => alp_screen::icons::for_theme_icon(name),
+    };
+    let i = match id {
+        Some(id) => draw(id, size),
+        None => icon(name, size),
+    };
+    i.add_css_class(tone.class());
     i
 }
 
-/// The big round icon at the top of a page. A name `alp:<id>` is one of
-/// the demo's icons ([`demo_icon`]) in the tone's colour; any other name
-/// a theme icon.
+/// The 92 px icon tile at the top of a page. A name `alp:<id>` is one of
+/// the demo's icons in the tone's colour; a theme icon's name gives the
+/// demo's drawing for it, or the theme icon.
 pub fn hero(name: &str, tone: Tone) -> gtk4::Image {
-    let i = match name.strip_prefix("alp:") {
-        Some(id) => demo_icon(id, 36, tone.ink()),
-        None => icon(name, 36),
-    };
+    let i = drawn_or_theme(name, if tone == Tone::Grey { 84 } else { 56 }, tone);
     i.add_css_class("hero-badge");
-    i.add_css_class(tone.class());
     i.set_halign(gtk4::Align::Center);
     i
 }
 
-/// A button with an icon before its words.
+/// A button with an icon before its words; the arrow of a main button
+/// ("Continue") comes after them, as in the demo.
 pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
     let content = adw::ButtonContent::builder()
         .icon_name(icon_name)
         .label(text)
         .use_underline(false)
         .build();
+    arrow_last(&content, icon_name);
     gtk4::Button::builder()
         .child(&content)
         .css_classes(classes.to_vec())
         .build()
+}
+
+/// Turns the order of icon and words round for a forward arrow. Only the
+/// box inside is turned: the arrow itself keeps its direction.
+fn arrow_last(content: &adw::ButtonContent, icon_name: &str) {
+    let forward = icon_name == "go-next-symbolic";
+    let normal = gtk4::Widget::default_direction();
+    let turned = if normal == gtk4::TextDirection::Rtl {
+        gtk4::TextDirection::Ltr
+    } else {
+        gtk4::TextDirection::Rtl
+    };
+    if let Some(b) = content.first_child() {
+        b.set_direction(if forward { turned } else { normal });
+    }
 }
 
 /// Changes the words of a [`button`].
@@ -841,6 +1248,7 @@ pub fn set_button_icon_text(b: &gtk4::Button, icon_name: &str, text: &str) {
         Some(c) => {
             c.set_icon_name(icon_name);
             c.set_label(text);
+            arrow_last(&c, icon_name);
         }
         None => b.set_label(text),
     }
@@ -1037,6 +1445,24 @@ impl Help {
 }
 
 /// "Step 2 of 4" with dots, for the first-start pages.
+/// Hides (or shows again) the step dots inside `page`: during the first
+/// setup the top bar shows the act instead (demo 0.28 has no dots in the
+/// card); an install opened from Settings keeps its dots.
+pub fn steps_in_bar(page: &gtk4::Widget, in_bar: bool) {
+    let mut todo = vec![page.clone()];
+    while let Some(w) = todo.pop() {
+        if w.has_css_class("steps") {
+            w.set_visible(!in_bar);
+            continue;
+        }
+        let mut c = w.first_child();
+        while let Some(x) = c {
+            c = x.next_sibling();
+            todo.push(x);
+        }
+    }
+}
+
 pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
     let b = gtk4::Box::builder()
         .spacing(px(8))
@@ -1143,11 +1569,11 @@ pub fn show_steps(page: &impl IsA<gtk4::Widget>, shown: bool) {
     }
 }
 
-/// A centred card, at most `width` wide, that holds a page's content.
+/// A centred column, at most `width` wide, that holds a page's content.
 pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     let col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(px(16))
+        .spacing(px(12))
         .css_classes(["panel"])
         .build();
     for c in children {
@@ -1156,19 +1582,19 @@ pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     let c = clamp(width);
     c.set_child(Some(&col));
     c.set_valign(gtk4::Align::Center);
-    c.set_margin_top(px(20));
-    c.set_margin_bottom(px(20));
+    c.set_margin_top(px(12));
+    c.set_margin_bottom(px(12));
     c.set_margin_start(px(24));
     c.set_margin_end(px(24));
     c
 }
 
-/// Like [`panel`], but the card scrolls only `children`; `footer` (the main
-/// button or the buttons row) stays at the bottom of the card, in view.
-pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> adw::Clamp {
+/// Like [`panel`], but the page scrolls only `children`; `footer` (the main
+/// button or the buttons row) stays in the bottom bar, always in view.
+pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> gtk4::Box {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(px(16))
+        .spacing(px(12))
         .build();
     for c in children {
         content.append(*c);
@@ -1184,19 +1610,99 @@ pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i3
         .build();
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(px(16))
+        .spacing(px(12))
         .css_classes(["panel"])
         .build();
     card.append(&scrolled);
-    card.append(footer);
     let c = clamp(width);
     c.set_child(Some(&card));
     c.set_valign(gtk4::Align::Center);
-    c.set_margin_top(px(20));
-    c.set_margin_bottom(px(20));
+    c.set_vexpand(true);
+    c.set_margin_top(px(12));
+    c.set_margin_bottom(px(12));
     c.set_margin_start(px(24));
     c.set_margin_end(px(24));
-    c
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    page.append(&c);
+    page.append(&foot_bar(footer));
+    page
+}
+
+/// Several pinned pieces in one bottom-bar row (demo 0.28 `.foot`): the
+/// "why" lines (labels) in the middle, the buttons on the right; a Back
+/// row (a box with a stretching gap) keeps Back on the left, with the why
+/// lines in its gap.
+pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
+    let why = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(px(4))
+        .hexpand(true)
+        .valign(gtk4::Align::Center)
+        .build();
+    let mut rest: Vec<&gtk4::Widget> = Vec::new();
+    for p in pins {
+        if let Some(l) = p.downcast_ref::<gtk4::Label>() {
+            l.set_justify(gtk4::Justification::Center);
+            l.set_halign(gtk4::Align::Center);
+            why.append(*p);
+        } else {
+            rest.push(*p);
+        }
+    }
+    let row = gtk4::Box::builder().spacing(px(12)).hexpand(true).build();
+    // A Back row: its empty stretching gap becomes the why lines' place.
+    let gap = |b: &gtk4::Box| {
+        let mut c = b.first_child();
+        while let Some(x) = c {
+            if x.is_hexpand_set() && x.first_child().is_none() && x.is::<gtk4::Box>() {
+                return Some(x);
+            }
+            c = x.next_sibling();
+        }
+        None
+    };
+    if let [one] = rest.as_slice()
+        && let Some(nav) = one.downcast_ref::<gtk4::Box>()
+        && let Some(g) = gap(nav)
+    {
+        if why.first_child().is_some() {
+            nav.insert_child_after(&why, Some(&g));
+            nav.remove(&g);
+        }
+        nav.set_hexpand(true);
+        row.append(nav);
+        return row;
+    }
+    // No Back: the same empty place on the left (demo: 120 px), so the
+    // why lines stay in the middle.
+    row.append(&gtk4::Box::builder().width_request(px(120)).build());
+    row.append(&why);
+    for p in rest {
+        p.set_hexpand(false);
+        p.set_valign(gtk4::Align::Center);
+        row.append(p);
+    }
+    row
+}
+
+/// The bottom bar (demo 0.28 `.foot`): the page's buttons, Back and "why"
+/// line on one full-width strip in the top bar's colour, always in view.
+pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
+    footer.set_valign(gtk4::Align::Center);
+    let bar = gtk4::Box::builder()
+        .css_classes(["footbar"])
+        .valign(gtk4::Align::End)
+        .build();
+    if footer.is::<gtk4::Button>() {
+        // One button: on the right, its own size (demo: the main action).
+        bar.append(&gtk4::Box::builder().hexpand(true).build());
+    } else {
+        footer.set_hexpand(true);
+    }
+    bar.append(footer);
+    bar
 }
 
 /// Lets a page scroll when the screen is small (1366 x 768 laptops,
@@ -1207,6 +1713,27 @@ pub fn scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
         .child(child)
         .vexpand(true)
         .build()
+}
+
+/// Shows or hides what is typed in a password field ("Show").
+pub fn show_password(e: &gtk4::PasswordEntry, on: bool) {
+    if let Some(t) = e.first_child().and_downcast::<gtk4::Text>() {
+        t.set_visibility(on);
+    }
+}
+
+/// Shows the top of a page again: another question on the same page must
+/// not open half way down.
+pub fn scroll_top(page: &gtk4::Widget) {
+    if let Some(sw) = page.downcast_ref::<gtk4::ScrolledWindow>() {
+        sw.vadjustment().set_value(0.0);
+        return;
+    }
+    let mut c = page.first_child();
+    while let Some(x) = c {
+        scroll_top(&x);
+        c = x.next_sibling();
+    }
 }
 
 /// Scrolls the nearest scrolled window so `w` is in view, once it has its
@@ -1323,9 +1850,77 @@ mod tests {
 
     #[test]
     fn the_whole_sheet_scales() {
-        let s = scale_css(super::CSS, 2.0);
-        assert!(s.contains("min-height: 68px"));
-        assert!(!s.contains("34px"));
+        for look in [super::Look::Dark, super::Look::Light] {
+            let s = super::sheet(look, 2.0);
+            assert!(s.contains("min-height: 84px"));
+            assert!(!s.contains("min-height: 42px"));
+        }
+    }
+
+    /// A page colour the sheet uses has a value in both looks, so nothing
+    /// is left without a colour in one of them.
+    #[test]
+    fn both_looks_name_every_colour() {
+        let names = |css: &str| -> std::collections::BTreeSet<String> {
+            css.split("@define-color ")
+                .skip(1)
+                .filter_map(|l| l.split(' ').next().map(str::to_string))
+                .collect()
+        };
+        let (dark, light) = (names(super::DARK), names(super::LIGHT));
+        assert_eq!(dark, light);
+        let mut used = std::collections::BTreeSet::new();
+        for part in super::CSS.split('@').skip(1) {
+            let name: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if ["a_", "h_", "i_"].iter().any(|p| name.starts_with(p)) {
+                used.insert(name);
+            }
+        }
+        assert!(used.len() > 30);
+        let missing: Vec<_> = used.difference(&dark).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    /// Text on its own background: at least 4.5:1 in both looks.
+    #[test]
+    fn texts_are_readable_in_both_looks() {
+        let value = |css: &str, name: &str| -> [f64; 3] {
+            let at = css.find(&format!("@define-color {name} #")).expect(name);
+            let hex = &css[at + 14 + name.len() + 2..][..6];
+            [0, 2, 4].map(|i| f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0)
+        };
+        let light = |c: [f64; 3]| {
+            let l = c.map(|v| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        };
+        for (which, css) in [("dark", super::DARK), ("light", super::LIGHT)] {
+            for (ink, ground) in [
+                ("a_txt", "a_bg"),
+                ("a_txt", "a_surf2"),
+                ("a_sub", "a_bg"),
+                ("a_sub", "a_surf"),
+                ("a_sub", "a_surf2"),
+                ("a_mut", "a_bg"),
+                ("a_cgt", "a_cg"),
+                ("a_cat", "a_ca"),
+                ("a_crt", "a_cr"),
+                ("a_cbt", "a_cb"),
+                ("a_cbt", "a_bg"),
+            ] {
+                let (a, b) = (light(value(css, ink)), light(value(css, ground)));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 4.5, "{which}: {ink} on {ground}: {ratio:.2}");
+            }
+        }
     }
 
     #[test]

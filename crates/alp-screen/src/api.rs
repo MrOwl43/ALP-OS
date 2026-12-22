@@ -186,6 +186,20 @@ impl Client {
         self.get_raw(&q, max, "media.unreadable")
     }
 
+    /// A picture or the beginning of a text of the archive itself
+    /// (`live/files/view`); `key` as `live/files/list` gave it.
+    pub fn view_file(&self, key: &Value, max: usize) -> Result<(String, Vec<u8>), ApiError> {
+        let (k, v) = match (key["gallery"].as_str(), &key["at"]) {
+            (Some(id), _) => ("gallery", id.to_string()),
+            (None, at) => ("at", at.to_string()),
+        };
+        self.get_raw(
+            &format!("live/files/view?{k}={}", percent_encode(&v)),
+            max,
+            "media.unreadable",
+        )
+    }
+
     /// One face picture for Settings > People (`faces/face`): the photo
     /// service's preview of `asset`, a JPEG. alpd serves only photos named
     /// in the last review.

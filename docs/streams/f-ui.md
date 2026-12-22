@@ -52,7 +52,7 @@ one disk `dup`, two `raid1`; T-INST-02 covers the installed case).
 - `setup.rs` "Ready to set up": both disks named, formatting explained for both,
   the slide as before.
 - `en.json`: new `where.copy.*` and `summary.format.*2` texts.
-- T-SCREEN-04 (own CI group `installed-d`; `installed-c` is near the hour):
+- T-SCREEN-04 (own CI groups `installed-d`, encrypted half, and `installed-e`, unencrypted half; `installed-c` is near the hour):
   keep on the stick with two disks, encrypted and not, each restarted: RAID1
   data, metadata and system with no single/DUP chunk, two devices, LUKS (or
   plain) on both chosen disks, both reopened after the restart (CI only).

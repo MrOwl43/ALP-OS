@@ -103,6 +103,10 @@ pub struct Card {
     pub buttons: Vec<Button>,
     /// Shown greyed with this reason key (`holds_windows`, ...).
     pub locked: Option<String>,
+    /// An old archive: whether it is encrypted (`None` for other disks).
+    pub encrypted: Option<bool>,
+    /// Plugged in from outside (its picture has a cable).
+    pub outside: bool,
 }
 
 /// The cards of one page, in the demo's groups.
@@ -240,6 +244,10 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
                 .filter_map(|a| button(page, a))
                 .collect(),
             locked: d.locked_why(page.key()).map(str::to_string),
+            encrypted: chips(d, page)
+                .contains(&Chip::OldArchive)
+                .then_some(d.old_encrypted),
+            outside: d.usb || d.internal == Some(false),
         };
         if card.locked.is_some() || card.buttons.is_empty() {
             out.locked.push(card);

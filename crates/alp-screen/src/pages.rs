@@ -94,15 +94,11 @@ impl TimeUi {
         let sync = style::button("view-refresh-symbolic", &ctx.t("set.sync"), &[]);
         sync.set_valign(gtk4::Align::Center);
         clock.add_suffix(&sync);
-        g.add(&clock);
         let zone = row(&ctx.t("set.zone"), "", "mark-location-symbolic", Tone::Teal);
         let zone_btn = style::button("go-next-symbolic", &ctx.t("set.zone.change"), &[]);
         zone_btn.set_valign(gtk4::Align::Center);
         zone.add_suffix(&zone_btn);
-        g.add(&zone);
-        page.add(&g);
-
-        let lang_group = adw::PreferencesGroup::new();
+        // Language, time zone, then the clock itself (demo 0.28).
         let lang = row(
             &ctx.t("set.lang"),
             &ctx.t("set.lang.d"),
@@ -115,8 +111,10 @@ impl TimeUi {
             .valign(gtk4::Align::Center)
             .build();
         lang.add_suffix(&name);
-        lang_group.add(&lang);
-        page.add(&lang_group);
+        g.add(&lang);
+        g.add(&zone);
+        g.add(&clock);
+        page.add(&g);
 
         let ui = Rc::new(TimeUi {
             ctx: ctx.clone(),
@@ -157,11 +155,7 @@ impl TimeUi {
                 line.push_str(&extra);
             }
             self.clock.set_subtitle(&line);
-            self.zone.set_subtitle(&format!(
-                "{}. {}",
-                start::zone_name(c.zone.as_deref()),
-                self.ctx.t("set.zone.d")
-            ));
+            self.zone.set_subtitle(&crate::welcome::zone_label());
         }
         *self.last.borrow_mut() = Some(w.clone());
     }
@@ -256,36 +250,23 @@ impl PowerUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = page();
         let g = adw::PreferencesGroup::new();
-        // Titles say what happens, the buttons act; no title repeats its
-        // button (UX review 0.2.86, P1 daily 3).
-        let restart = row(
-            &crate::setup::text(
-                &ctx.texts,
-                "set.power.restart.title",
-                "Start the computer again",
-            ),
-            &ctx.t("set.power.restart.d"),
-            "system-reboot-symbolic",
-            Tone::Blue,
-        );
-        let restart_btn = style::button("system-reboot-symbolic", &ctx.t("power.restart.yes"), &[]);
-        restart_btn.set_valign(gtk4::Align::Center);
-        restart.add_suffix(&restart_btn);
-        let off = row(
-            &crate::setup::text(&ctx.texts, "set.power.off.title", "Shut down the computer"),
+        // One row with both buttons, as in demo 0.28; each asks first.
+        let both = row(
+            &ctx.t("set.power.option"),
             &ctx.t("set.off.d"),
             "system-shutdown-symbolic",
             Tone::Warn,
         );
+        let restart_btn = style::button("system-reboot-symbolic", &ctx.t("set.power.restart"), &[]);
+        restart_btn.set_valign(gtk4::Align::Center);
         let off_btn = style::button(
             "system-shutdown-symbolic",
-            &ctx.t("power.yes"),
+            &ctx.t("set.power.off"),
             &["destructive-action"],
         );
         off_btn.set_valign(gtk4::Align::Center);
-        off.add_suffix(&off_btn);
-        g.add(&restart);
-        g.add(&off);
+        both.add_suffix(&restart_btn);
+        both.add_suffix(&off_btn);
         let battery = row(
             &ctx.t("pc.battery.now"),
             "",
@@ -294,6 +275,7 @@ impl PowerUi {
         );
         battery.set_visible(false);
         g.add(&battery);
+        g.add(&both);
         page.add(&g);
         {
             let c = ctx.clone();
@@ -367,6 +349,8 @@ pub struct AboutUi {
     security_chip: gtk4::Label,
     /// The ALP-Archive card (only once there is an archive).
     archive: adw::PreferencesGroup,
+    /// What the family calls it (demo 0.28 "Archive name").
+    archive_name: adw::ActionRow,
     /// "ALP-OS Password: Set / Not set".
     password: adw::ActionRow,
     update: adw::ActionRow,
@@ -411,6 +395,8 @@ impl AboutUi {
             .title(ctx.t("about3.archive"))
             .visible(false)
             .build();
+        let archive_name = row(&ctx.t("name3.label"), "", "alp:person", Tone::Violet);
+        archive.add(&archive_name);
         archive.add(&security);
         let update = row(
             &ctx.t("upd.title"),
@@ -462,6 +448,7 @@ impl AboutUi {
             security_icon,
             security_chip,
             archive,
+            archive_name,
             password,
             update,
             update_btn,
@@ -532,36 +519,30 @@ impl AboutUi {
                 .replacen("ALP-OS", "ALPArchive", 1),
         };
         self.version
-            .set_subtitle(&gtk4::glib::markup_escape_text(&format!(
-                "{version} · {}",
-                t.t(v.mode.key())
-            )));
+            .set_subtitle(&format!("{version} · {}", t.t(v.mode.key())));
         self.password.set_subtitle(&t.t(if v.password_set {
             "about3.pw.set"
         } else {
             "about3.pw.none"
         }));
         self.archive.set_visible(v.security.is_some());
+        self.archive_name
+            .set_subtitle(&v.archive_name.unwrap_or_else(|| t.t("about3.name.none")));
         if let Some(sec) = v.security {
-            self.security
-                .set_subtitle(&gtk4::glib::markup_escape_text(&t.t(sec.key)));
+            self.security.set_subtitle(&t.t(sec.key));
             self.security_chip.set_label(&t.t(sec.chip.key()));
-            self.security_icon.set_icon_name(Some(if sec.closed {
-                "channel-secure-symbolic"
-            } else {
-                "channel-insecure-symbolic"
-            }));
-            for tc in [Tone::Ok, Tone::Warn, Tone::Bad, Tone::Blue, Tone::Grey] {
-                self.security_icon.remove_css_class(tc.class());
-                self.security_chip.remove_css_class(tc.class());
-            }
+            style::set_icon(
+                &self.security_icon,
+                if sec.closed { "alp:lockC" } else { "alp:lockO" },
+            );
+            // The demo's yellow-green for "Not encrypted".
             let tone = match sec.chip {
                 alp_screen::home_view::Chip::Encrypted => Tone::Blue,
-                alp_screen::home_view::Chip::NotEncrypted => Tone::Warn,
+                alp_screen::home_view::Chip::NotEncrypted => Tone::Lime,
                 _ => Tone::Grey,
             };
-            self.security_icon.add_css_class(tone.class());
-            self.security_chip.add_css_class(tone.class());
+            tone.apply(&self.security_icon);
+            tone.apply(&self.security_chip);
         }
         match w["system"]["build"].as_str().filter(|b| !b.is_empty()) {
             Some(b) => {

@@ -52,6 +52,48 @@ pub fn wrong(c: &Check) -> bool {
         || (c.status == "warn" && !matches!(c.id.as_str(), "tpm" | "security_chip" | "secure_boot"))
 }
 
+/// The hardware rating (ADR 0050, demo 0.28 Welcome > Details): the score
+/// 1 to 10 and the text keys of its chip and of the photo search level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rating {
+    pub score: u8,
+    pub label: String,
+    pub search: String,
+    /// Below 2: "we recommend not installing" (the person may go on).
+    pub not_recommended: bool,
+}
+
+/// `hardware.rating`; `None` from an alpd without it or a check that
+/// failed. Only keys alpd may send are taken.
+pub fn rating(w: &Value) -> Option<Rating> {
+    let r = &w["hardware"]["rating"];
+    let score = u8::try_from(r["score"].as_u64()?)
+        .ok()
+        .filter(|s| (1..=10).contains(s))?;
+    let key = |v: &Value, ok: &[&str]| v.as_str().filter(|k| ok.contains(k)).map(str::to_string);
+    Some(Rating {
+        score,
+        label: key(
+            &r["label"],
+            &[
+                "rating.not_recommended",
+                "rating.good",
+                "rating.excellent",
+                "rating.perfect",
+            ],
+        )?,
+        search: key(
+            &r["search"],
+            &[
+                "rating.search.none",
+                "rating.search.small",
+                "rating.search.medium",
+            ],
+        )?,
+        not_recommended: r["not_recommended"].as_bool().unwrap_or(score < 2),
+    })
+}
+
 /// Under 4 GB of memory: setup does not go on.
 pub fn too_small(checks: &[Check]) -> bool {
     checks.iter().any(|c| c.id == "memory" && c.status == "bad")
@@ -208,6 +250,34 @@ pub fn zone_city(z: Option<&str>) -> String {
         .map_or_else(|| "UTC".to_string(), |c| c.replace('_', " "))
 }
 
+/// "Israel, Jerusalem" for each zone (demo 0.28), from tzdata's
+/// `zone1970.tab` (the first country of the first column) and `iso3166.tab`
+/// (the country's name). A zone whose country is not named keeps its city.
+pub fn places(tab: &str, countries: &str) -> std::collections::HashMap<String, String> {
+    let lines = |s: &'_ str| -> Vec<Vec<String>> {
+        s.lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.split('\t').map(str::to_string).collect())
+            .collect()
+    };
+    let names: std::collections::HashMap<String, String> = lines(countries)
+        .into_iter()
+        .filter_map(|c| Some((c.first()?.clone(), c.get(1)?.clone())))
+        .collect();
+    lines(tab)
+        .into_iter()
+        .filter_map(|c| {
+            let (codes, zone) = (c.first()?, c.get(2)?);
+            let city = zone_city(Some(zone));
+            let label = match codes.split(',').next().and_then(|k| names.get(k)) {
+                Some(n) if *n != city => format!("{n}, {city}"),
+                _ => city,
+            };
+            Some((zone.clone(), label))
+        })
+        .collect()
+}
+
 /// The zone names from tzdata's `zone1970.tab` (third column), sorted.
 pub fn zones(tab: &str) -> Vec<String> {
     let mut v: Vec<String> = tab
@@ -234,6 +304,17 @@ pub fn zone_matches(zone: &str, offset: &str, q: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_zone_is_named_by_country_and_city() {
+        let tab = "# comment\nIL\t+314650+0351326\tAsia/Jerusalem\nCI,BF\t+0519-00402\tAfrica/Abidjan\nXX\t+0+0\tAmerica/New_York\nSG\t+0117+10351\tAsia/Singapore\n";
+        let p = places(tab, "#c\nIL\tIsrael\nCI\tCôte d'Ivoire\nSG\tSingapore\n");
+        assert_eq!(p["Asia/Jerusalem"], "Israel, Jerusalem");
+        assert_eq!(p["Africa/Abidjan"], "Côte d'Ivoire, Abidjan");
+        assert_eq!(p["America/New_York"], "New York");
+        assert_eq!(p["Asia/Singapore"], "Singapore");
+        assert_eq!(p.len(), 4);
+    }
 
     #[test]
     fn checks_leave_out_the_network_line() {
@@ -390,5 +471,28 @@ mod tests {
             (5, false, Some("local"), Some("Europe/Paris"))
         );
         assert!(clock(&json!({})).is_none());
+    }
+}
+
+#[cfg(test)]
+mod rating_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_rating_is_read_and_checked() {
+        let w = json!({"hardware": {"rating": {"score": 7, "label": "rating.excellent",
+            "search": "rating.search.medium", "not_recommended": false}}});
+        let r = rating(&w).unwrap();
+        assert_eq!(
+            (r.score, r.label.as_str(), r.not_recommended),
+            (7, "rating.excellent", false)
+        );
+        assert_eq!(rating(&json!({"hardware": {}})), None);
+        // Out of range or an unknown key: not shown.
+        let bad = json!({"hardware": {"rating": {"score": 11, "label": "rating.good", "search": "rating.search.none"}}});
+        assert_eq!(rating(&bad), None);
+        let bad = json!({"hardware": {"rating": {"score": 3, "label": "x", "search": "rating.search.none"}}});
+        assert_eq!(rating(&bad), None);
     }
 }

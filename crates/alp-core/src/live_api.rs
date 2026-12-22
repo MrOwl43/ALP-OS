@@ -2,7 +2,7 @@
 //! `/api/v1/live/...` for ALP-OS Live (contract: docs/plans/live-alpha-api.md).
 //! The logic is in the `alp-live` crate, shared with `alpctl`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,13 +10,15 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::{
-    admin, archive, chain, clock, disks, display, events, format, immich, immich_restore, index,
-    job, live, pairing, pool, prefs, qr, recovery, update, wifi, wifidriver,
+    admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
+    importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
+    recovery, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
 use crate::live_admin_shell;
+use crate::live_files;
 use crate::live_install;
 use crate::live_media;
 use crate::live_target;
@@ -305,6 +307,9 @@ fn recovery_positions() -> Result<[usize; 3], Fail> {
 
 /// Key of the reset confirmation in [`format::Confirms`] (not a disk id).
 const RESET_CONFIRM_ID: &str = "reset:everything";
+/// What a Start over token that keeps the archive is bound to: never the
+/// same as an erase (owner decision 2026-12-21).
+const RESET_KEEP_BINDING: &str = "reset:keep-archive";
 
 pub struct Live {
     /// The hardware check, made in the background at start
@@ -361,8 +366,9 @@ pub struct Live {
     /// Deletes the archive and the index (`reset_everything`; replaced in
     /// unit tests).
     /// The reset's work: the plan confirmed (review S4, `None` without a
-    /// pool) and the job's progress.
-    wipe: fn(Option<&str>, job::Progress) -> Result<String, Fail>,
+    /// pool or when keeping), whether the archive is erased too (owner
+    /// decision 2026-12-21; `false`: kept) and the job's progress.
+    wipe: fn(Option<&str>, bool, job::Progress) -> Result<String, Fail>,
     /// Formats an external disk (`format_disk`, T49; replaced in unit
     /// tests). Returns the method used.
     format: FormatFn,
@@ -499,6 +505,11 @@ fn status_for(key: &str) -> u16 {
         | "setup.busy"
         | "archive.not_creating"
         | "archive.not_open"
+        | "import.busy"
+        | "import.nothing"
+        | "import.unplugged"
+        | "export.busy"
+        | "export.nothing"
         | "update.busy"
         | "update.unsupported"
         | "update.none"
@@ -511,7 +522,7 @@ fn status_for(key: &str) -> u16 {
         "locked" | "index.exists" | "state.not_ready" => 409,
         "password.wrong" | "recovery.wrong" | "disk.locked" => 403,
         "disk.open" => 409,
-        "prefs.invalid" | "setup.invalid" => 422,
+        "prefs.invalid" | "setup.invalid" | "archive.name" => 422,
         "display.busy" | "display.no_pending" => 409,
         "clock.synced" | "clock.no_zone" => 409,
         "clock.sync" | "clock.not_set" => 500,
@@ -523,6 +534,7 @@ fn status_for(key: &str) -> u16 {
         "recovery.failed" => 500,
         "password.wait" | "chain.wait" => 429,
         "index.busy" => 409,
+        "power.scheduled_skipped" => 409,
         "recovery.not_ready" | "recovery.old_archive" | "recovery.not_encrypted" => 409,
         "recovery.exists" | "recovery.no_pending" => 409,
         "recovery.expired" | "recovery.commit_gone" => 410,
@@ -532,7 +544,7 @@ fn status_for(key: &str) -> u16 {
         "disk.refused" => 422,
         "media.not_found" => 404,
         "media.not_open" | "media.busy" => 409,
-        "media.refused" | "media.type" => 422,
+        "media.refused" | "media.type" | "export.disk" => 422,
         "media.too_large" => 413,
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
@@ -548,11 +560,16 @@ fn status_for(key: &str) -> u16 {
         "tunnel.relay" | "tunnel.relay_unreachable" | "tunnel.not_checked" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
-        "terminal.failed" | "console.tty2" => 500,
+        "terminal.failed" | "console.tty2" | "archive.name_failed" => 500,
         "index.missing" => 404,
         "index.failed" => 500,
         "internal" | "immich.failed" | "reset.failed" => 500,
-        "reset.installed" | "reset.pool" | "reset.disks" | "reset.running" => 409,
+        "reset.installed"
+        | "reset.pool"
+        | "reset.disks"
+        | "reset.running"
+        | "reset.keep_unopenable"
+        | "reset.keep_unknown" => 409,
         _ => 400,
     }
 }
@@ -657,6 +674,22 @@ fn systemctl_ok(args: &[&str]) -> bool {
         .args(args)
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// The index opened at start without a typed password (a planned
+/// restart's one-time unlock, or an unprotected index): the archive and
+/// Immich follow, as after the password.
+fn index_opened_at_start() {
+    systemctl(&["start", "alp-live-index.service"]);
+    // Encrypting goes on after the password (unlock); the
+    // stick must not be busy with the unpack then.
+    if index::encrypt_step().is_none() {
+        start_unpack();
+    }
+    if archive_set_up() {
+        systemctl(&["start", "--no-block", "alp-live-archive.service"]);
+        systemctl(&["start", "--no-block", immich::UNIT]);
+    }
 }
 
 /// The index is open: unpack the photo service's images now, while setup
@@ -770,6 +803,7 @@ fn hardware_json() -> Value {
                 })).collect::<Vec<_>>(),
                 "report_file": report_file,
                 "specs": specs_json(&r),
+                "rating": rating_json(&alp_hw::rating::rate(&r)),
                 "root_elsewhere": r.root_elsewhere,
                 // Running from the ALP-OS stick (its ALP-REPORT drive has the
                 // Windows-readable type; an installed disk's has the Linux one).
@@ -782,6 +816,17 @@ fn hardware_json() -> Value {
                    "specs": null})
         }
     }
+}
+
+/// `hardware.rating` (ADR 0050): the 1-10 score, its chip and the photo
+/// search level, as text keys.
+fn rating_json(r: &alp_hw::rating::Rating) -> Value {
+    json!({
+        "score": r.score,
+        "label": r.label.key(),
+        "search": r.search.key(),
+        "not_recommended": r.not_recommended(),
+    })
 }
 
 /// `hardware` until the check at start is done (usually well under a
@@ -909,11 +954,27 @@ impl Live {
         })
     }
 
-    /// At start: let the TPM chip open the index (owner decision 2); the
-    /// archive and Immich follow. Without a chip, or when it refuses, the
-    /// screen asks for the password.
+    /// At start: a planned restart's one-time unlock opens the index
+    /// (ADR 0053); else an unprotected index opens by itself. The archive
+    /// and Immich follow. Otherwise the screen asks for the password.
     pub fn auto_unlock(self: &Arc<Self>) {
-        std::thread::spawn(|| {
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            use index::RestartTaken as Taken;
+            match index::restart_unlock_at_start() {
+                Taken::Opened => {
+                    eprintln!(
+                        "alpd: the index is open (planned restart: opened once by itself; the one-time key is removed)"
+                    );
+                    index_opened_at_start();
+                    return;
+                }
+                Taken::NotYet { left } => me.disarm_later(Duration::from_secs(left)),
+                Taken::NotUsed(why) => eprintln!(
+                    "alpd: planned-restart unlock not used ({why}); the password opens the archive"
+                ),
+                Taken::Nothing => {}
+            }
             match index::tpm_unlock().inspect(|_| {
                 // Encrypting was cut off before cryptsetup began (ADR 0018): the
                 // stick stays unprotected and can start it again.
@@ -930,21 +991,46 @@ impl Live {
                             "the security chip opened it"
                         }
                     );
-                    systemctl(&["start", "alp-live-index.service"]);
-                    // Encrypting goes on after the password (unlock); the
-                    // stick must not be busy with the unpack then.
-                    if index::encrypt_step().is_none() {
-                        start_unpack();
-                    }
-                    if archive_set_up() {
-                        systemctl(&["start", "--no-block", "alp-live-archive.service"]);
-                        systemctl(&["start", "--no-block", immich::UNIT]);
-                    }
+                    index_opened_at_start();
                 }
                 Ok(false) => {}
                 Err(e) => eprintln!("alpd: the security chip did not open the index: {e}"),
             }
         });
+    }
+
+    /// An armed one-time unlock of this boot whose restart did not come
+    /// (alpd started again meanwhile): removed when its time is up.
+    fn disarm_later(self: &Arc<Self>, after: Duration) {
+        std::thread::spawn(move || {
+            std::thread::sleep(after + Duration::from_secs(1));
+            if let index::RestartTaken::NotUsed(why) = index::restart_unlock_at_start() {
+                eprintln!("alpd: planned-restart unlock removed ({why})");
+            }
+        });
+    }
+
+    /// The scheduled restart's timer follows the setting (ADR 0053): at
+    /// start and after a change of the schedule or the time zone.
+    pub fn apply_reboot_schedule(&self) {
+        if !self.require_index {
+            return;
+        }
+        let (sched, zone) = {
+            let p = lock(&self.prefs);
+            (p.reboot.clone(), p.time_zone.clone())
+        };
+        match reboot_schedule::apply(sched.as_ref(), zone.as_deref()) {
+            Ok(()) => {
+                if let Some(s) = &sched {
+                    eprintln!(
+                        "alpd: scheduled restart: {}",
+                        s.on_calendar(zone.as_deref())
+                    );
+                }
+            }
+            Err(e) => eprintln!("alpd: scheduled restart not set: {e}"),
+        }
     }
 
     /// How long the console stays signed in without use ("Lock after").
@@ -1164,6 +1250,14 @@ impl Live {
         }
         // Level 3 (ADR 0016): the ALP password also reopens the disk. After an
         // unlock the archive opens a moment later: wait for it (at most 5 min).
+        // ADR 0053: the restart slot, made once with the typed password, so
+        // that planned restarts open the archive by themselves.
+        let proof = zeroize::Zeroizing::new(pw.to_string());
+        std::thread::spawn(move || match index::restart_key_ensure(&proof) {
+            Ok(true) => eprintln!("alpd: planned restarts can open the archive by themselves now"),
+            Ok(false) => {}
+            Err(e) => eprintln!("alpd: planned-restart unlock not prepared: {e}"),
+        });
         let typed = zeroize::Zeroizing::new(pw.to_string());
         std::thread::spawn(move || {
             let t = Instant::now();
@@ -1795,7 +1889,7 @@ impl Live {
         } else {
             index::check_password(&pw)?;
         }
-        if Job::running(&lock(&self.archive_job)) {
+        if Job::running(&lock(&self.archive_job)) || importjob::working() || export::working() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
         let job = self.start_encrypt(pw);
@@ -1824,6 +1918,10 @@ impl Live {
         std::thread::spawn(move || {
             let res = me.drive("archive.encrypt", |say| {
                 let failed = |e: String| job::End::failed(archive::CODE_ENCRYPT, "encrypting", e);
+                // Only a run that has not begun can still be refused.
+                if index::encrypt_step().is_none() {
+                    archive::encrypt_precheck().map_err(failed)?;
+                }
                 index::set_encrypt_step(Some("index")).map_err(failed)?;
                 systemctl(&["stop", immich::UNIT]);
                 // The unpack holds the index (its home bind) and must not
@@ -2173,7 +2271,30 @@ impl Live {
                 .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
     }
 
+    /// Background: the monthly damage check of the photo disks, only while
+    /// nothing else works ([`poolcheck`]).
+    fn watch_pool_check(self: &Arc<Self>) {
+        if !self.require_index {
+            return;
+        }
+        let me = Arc::clone(self);
+        let days = live::pool_check_days();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(poolcheck::EVERY);
+                poolcheck::tick(
+                    me.archive_busy()
+                        || immich_restore::working()
+                        || importjob::working()
+                        || export::working(),
+                    days,
+                );
+            }
+        });
+    }
+
     pub fn watch_space(self: &Arc<Self>) {
+        self.watch_pool_check();
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             loop {
@@ -2262,6 +2383,65 @@ impl Live {
         Ok(())
     }
 
+    /// `POST media/import/look {media, folders?}`: what is on the disk (or in
+    /// these folders, each a list of names) that the archive lacks.
+    fn import_look(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let media = field(&b, "media")?
+            .as_str()
+            .ok_or_else(|| Fail::new("request.json", "\"media\" must be text."))?
+            .to_string();
+        let folders = b
+            .get("folders")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if folders.len() > 1000 {
+            return Err(Fail::new("request.json", "Give at most 1000 folders."));
+        }
+        let only = folders
+            .iter()
+            .map(|f| live_media::path_names(f).map(|n| n.iter().collect()))
+            .collect::<Result<Vec<PathBuf>, Fail>>()?;
+        self.import_may()?;
+        importjob::look(&media, only)?;
+        Ok(Response::json(202, &json!({})))
+    }
+
+    /// `POST media/import/start {folders?}`: copy what the last look found,
+    /// all of it or only those of `state.import.folders` (by number).
+    fn import_start(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let picked = match b.get("folders") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_array()
+                    .and_then(|a| {
+                        a.iter()
+                            .map(|n| n.as_u64().and_then(|n| usize::try_from(n).ok()))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| {
+                        Fail::new("request.json", "\"folders\" must be a list of numbers.")
+                    })?,
+            ),
+        };
+        self.import_may()?;
+        importjob::start(picked.as_deref())?;
+        Ok(Response::json(202, &json!({})))
+    }
+
+    /// Nothing is added to an archive at risk, or while something else owns
+    /// it (an encryption, a repair, switching off).
+    fn import_may(&self) -> Result<(), Fail> {
+        self.need_open()?;
+        self.not_critical()?;
+        if self.archive_busy() {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+        Ok(())
+    }
+
     fn need_open(&self) -> Result<(), Fail> {
         if !self.require_index || index::is_open() {
             Ok(())
@@ -2307,7 +2487,39 @@ impl Live {
     }
 
     fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
+        let r = self.password_set_up(req)?;
+        keep_new_name(&body(req)?);
+        Ok(r)
+    }
+
+    /// `POST archive/name {name, password}` (feature `archive_name`):
+    /// "Rename archive" (demo 0.28, Backup Disk).
+    fn archive_name(&self, req: &Request) -> Result<Response, Fail> {
+        let name = new_name(&body(req)?, "name")?
+            .flatten()
+            .ok_or_else(name_refused)?;
+        let pw = password_field(req)?;
+        self.check_password(&pw)?;
+        if !archive::is_open() {
+            return Err(Fail::new("archive.not_open", "The archive is not open."));
+        }
+        // An encryption copies every file and compares them at the end.
+        if Job::running(&lock(&self.archive_job)) {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+        name::rename(&name).map_err(|e| {
+            eprintln!("alpd: rename the archive: {e}");
+            Fail::new(
+                "archive.name_failed",
+                "The new name could not be saved. The archive keeps its name.",
+            )
+        })?;
+        Ok(Response::json(200, &json!({"name": name})))
+    }
+
+    fn password_set_up(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        new_name(&b, "archive_name")?;
         // One setup at a time, and never while a reset is still erasing the
         // stick: setup may finish a cut-off wipe itself, and two wipes of the
         // same partition destroy the new index (QA review 0.2.5, finding 1).
@@ -2400,7 +2612,9 @@ impl Live {
         // One opening at a time (two sign-ins at once, or the lock screen and
         // the web console): the second is told to wait, never runs cryptsetup
         // beside the first. Finishing a cut-off encryption can take long.
-        let Ok(_one) = UNLOCKING.try_lock() else {
+        // A planned restart's one-time key opening the index is waited for
+        // (seconds); the password is then checked (crypto review 2026-12-22).
+        let Some(_one) = index::opening_lock() else {
             return Err(Fail::new(
                 "index.busy",
                 "ALP-OS is opening your archive already. Please wait a moment and try again.",
@@ -2563,6 +2777,7 @@ impl Live {
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
             "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
+            "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
             "archive/test-old" if post => self
                 .need_stick_setup()
@@ -2646,9 +2861,16 @@ impl Live {
                         &b,
                         self.require_index && index::lock_state() == "setup",
                     )?;
+                    new_name(&b, "archive_name")?;
                     Ok(b)
                 })
-                .and_then(|b| live_install::start(&b))
+                .and_then(|b| {
+                    let v = live_install::start(&b)?;
+                    // On this system's own storage: carried to the
+                    // installed one with the settings (target.rs).
+                    keep_new_name(&b);
+                    Ok(v)
+                })
                 .map(|v| Response::json(202, &json!({"install": v}))),
             // Setup v3 (ADR 0034): the installed disks' archive, prepared
             // from the stick before the restart (live_target.rs).
@@ -2663,6 +2885,39 @@ impl Live {
             // GET only: a HEAD answer would carry the body (review N2).
             "media/file" if req.method == "GET" => live_media::file(req),
             "media/eject" if post => body(req).and_then(|b| live_media::eject(&b)),
+            // The archive's own files (demo 0.28 Files), read only.
+            "files/list" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::list(&b)),
+            "files/view" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_files::view(req))
+            }
+            // Export (demo 0.28): copy what a search finds to a disk.
+            "files/export/find" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::export_find(&b)),
+            "files/export/start" if post => self
+                .need_open()
+                .and_then(|()| {
+                    if self.archive_busy() {
+                        return Err(Fail::new("archive.busy", "The archive is busy."));
+                    }
+                    body(req)
+                })
+                .and_then(|b| live_files::export_start(&b)),
+            "files/export/stop" if post => {
+                export::ask_stop();
+                Ok(Response::json(200, &json!({})))
+            }
+            // Import (ADR 0051): look through a disk, then copy.
+            "media/import/look" if post => self.import_look(req),
+            "media/import/start" if post => self.import_start(req),
+            "media/import/stop" if post => {
+                importjob::ask_stop();
+                Ok(Response::json(200, &json!({})))
+            }
             "password/check" if post => password_field(req)
                 .and_then(|pw| self.check_password(&pw))
                 .map(|()| Response::json(200, &json!({}))),
@@ -2711,7 +2966,7 @@ impl Live {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
-                let uri = lock(&self.pairing).open(&addrs, "ALPArchive", now)?;
+                let uri = lock(&self.pairing).open(&addrs, &phone_name(), now)?;
                 Ok(Response::json(200, &json!({
                     "uri": uri, "qr_svg": qr::svg(&uri),
                     "expires_in": pairing::WINDOW.as_secs(),
@@ -2796,6 +3051,7 @@ impl Live {
             | "archive/candidates"
             | "archive/create"
             | "archive/create-pool"
+            | "archive/name"
             | "archive/reopen-pool"
             | "archive/test-old"
             | "disks"
@@ -2825,6 +3081,14 @@ impl Live {
             | "media/list"
             | "media/file"
             | "media/eject"
+            | "files/list"
+            | "files/view"
+            | "files/export/find"
+            | "files/export/start"
+            | "files/export/stop"
+            | "media/import/look"
+            | "media/import/start"
+            | "media/import/stop"
             | "archive/cancel"
             | "password/check"
             | "reset"
@@ -2894,6 +3158,9 @@ impl Live {
         }
         // External disks for Files (stage F): only for a signed-in console.
         v["media"] = if open { live_media::state() } else { json!([]) };
+        // It names the disk, so only for a signed-in console too.
+        v["import"] = if open { importjob::json() } else { Value::Null };
+        v["export"] = if open { export::json() } else { Value::Null };
         v
     }
 
@@ -3088,7 +3355,12 @@ impl Live {
             Fail::new("internal", "The setting was not saved. Please try again.")
         })?;
         *p = next;
-        Ok(Response::json(200, &json!({"prefs": p.json()})))
+        let answer = p.json();
+        drop(p);
+        if b.get("reboot_schedule").is_some() || b.get("time_zone").is_some() {
+            self.apply_reboot_schedule();
+        }
+        Ok(Response::json(200, &json!({"prefs": answer})))
     }
 
     /// The first screen as `wlr-randr` lists it.
@@ -3427,7 +3699,10 @@ impl Live {
     fn archive_state(&self) -> Value {
         let job = lock(&self.archive_job).clone();
         let none_json = |state: &str, error: Option<Value>| {
+            // Nothing open: the next archive's name is read again.
+            name::closed();
             json!({"state": state, "place": null, "size_bytes": 0, "free_bytes": 0, "space": "ok",
+                   "name": null,
                    "disks": pool::disk_names(),
                    "job": job.as_ref().map(Job::json), "error": error, "recovery": "none",
                    "serious": index::is_open() && (self.serious)()})
@@ -3454,6 +3729,8 @@ impl Live {
                 free_bytes,
             } => json!({
                 "state": "open",
+                // What the family calls it (name.rs); `null`: no name yet.
+                "name": name::of_open(),
                 "place": place_json(place.as_ref(), &pool::disk_names()),
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
@@ -3466,6 +3743,9 @@ impl Live {
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
                 "serious": (self.serious)(),
+                // The damage check of the photo disks (`null` without a
+                // pool): "running", "paused" (goes on when idle) or "none".
+                "check": poolcheck::json(),
                 // Locked files (owner 2026-11-29): only then is there a
                 // recovery code. The pool says so in its record, Live's
                 // archive in its format; the level only without either.
@@ -3486,6 +3766,7 @@ impl Live {
                 Opening::Running => {
                     let mut v = none_json("opening", None);
                     v["missing_disks"] = json!(missing);
+                    v["name"] = json!(name::last_seen());
                     v
                 }
                 opening => {
@@ -3528,6 +3809,7 @@ impl Live {
                         Some(fail_json(&Fail::new("archive.missing", why))),
                     );
                     v["missing_disks"] = json!(missing);
+                    v["name"] = json!(name::last_seen());
                     v
                 }
             },
@@ -4656,26 +4938,24 @@ impl Live {
     /// everything. Needs the password again; answers a single-use token
     /// that `POST reset` takes within the confirm limit. Wipes nothing.
     fn reset_confirm(&self, req: &Request) -> Result<Response, Fail> {
-        reset_allowed(
-            self.on_stick(),
-            pool::record().is_some(),
-            erase_disks_ok(req),
-        )?;
+        reset_allowed(self.on_stick())?;
+        let erase = erase_archive_ok(req);
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        if !erase {
+            keep_refusal(pool::opens_after_keep(), archive::opens_after_keep())?;
+        }
         // Review S4: the disks erased are those connected now, named in
         // the answer for the last warning; the token holds that plan.
-        let plan = reset_plan()?;
+        let plan = if erase { reset_plan()? } else { None };
         let (erases, missing) = plan.as_deref().map(pool::plan_names).unwrap_or_default();
-        let binding = plan
-            .as_deref()
-            .map_or_else(|| RESET_CONFIRM_ID.to_string(), pool::plan_binding);
+        let binding = reset_binding(erase, plan.as_deref());
         let token = lock(&self.confirms)
             .issue(RESET_CONFIRM_ID, binding)
             .ok_or_else(|| Fail::new("internal", "The confirmation could not be prepared."))?;
         Ok(Response::json(
             200,
-            &json!({"confirm": token, "erases": erases, "missing": missing}),
+            &json!({"confirm": token, "erase_archive": erase, "erases": erases, "missing": missing}),
         ))
     }
 
@@ -4690,17 +4970,21 @@ impl Live {
     /// The console is signed out at once; `lock.state` is `setup` when the
     /// job is `done`, and the job's message says what happened on the disk.
     fn reset(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
-        reset_allowed(
-            self.on_stick(),
-            pool::record().is_some(),
-            erase_disks_ok(req),
-        )?;
+        reset_allowed(self.on_stick())?;
+        // Owner decision 2026-12-21: the archive is erased only when the
+        // person chose that; any other request (an older client too) keeps it.
+        let erase = erase_archive_ok(req);
         let pw = password_field(req)?;
         self.check_password(&pw)?;
+        if !erase {
+            keep_refusal(pool::opens_after_keep(), archive::opens_after_keep())?;
+        }
         // Review S4: the plan as connected now must be the one the last
         // warning named (the token is bound to it); the job checks it once
         // more after closing the pool.
-        let bound = reset_plan()?.as_deref().map(pool::plan_binding);
+        let plan = if erase { reset_plan()? } else { None };
+        let want = reset_binding(erase, plan.as_deref());
+        let bound = plan.as_deref().map(pool::plan_binding);
         if self.require_reset_confirm {
             // The password was checked in this same request; the format also
             // needs the single-use "last chance" token (review S1).
@@ -4708,8 +4992,7 @@ impl Live {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
-            let want = bound.as_deref().unwrap_or(RESET_CONFIRM_ID);
-            if !lock(&self.confirms).take(RESET_CONFIRM_ID, want, &given) {
+            if !lock(&self.confirms).take(RESET_CONFIRM_ID, &want, &given) {
                 return Err(Fail::new(
                     "reset.confirm",
                     "Please confirm the last warning again, then try once more.",
@@ -4735,7 +5018,14 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
-                what = (me.wipe)(bound.as_deref(), say)
+                if !importjob::stop(IMPORT_STOP) || !export::stop(IMPORT_STOP) {
+                    return Err(job::End::failed(
+                        archive::CODE_RESET,
+                        "deleting",
+                        "an import or export did not stop; nothing was deleted",
+                    ));
+                }
+                what = (me.wipe)(bound.as_deref(), erase, say)
                     .map_err(|f| job::End::failed(archive::CODE_RESET, "erasing", f.message))?;
                 Ok(())
             });
@@ -4764,7 +5054,7 @@ impl Live {
                         None => {
                             eprintln!("alpd: restarting after the reset");
                             message.push_str(" The computer restarts now.");
-                            me.start_power(true);
+                            me.start_power(true, RESET_RESTART);
                         }
                         Some(f) => {
                             eprintln!("alpd: no restart after the reset: {}", f.message);
@@ -5078,16 +5368,61 @@ impl Live {
     /// a forced one if the computer is still on 90 s later.
     fn power_off(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        let restart = b.get("restart").and_then(Value::as_bool).unwrap_or(false);
+        let scheduled = b.get("scheduled").and_then(Value::as_bool) == Some(true);
+        if scheduled && let Some(why) = reboot_schedule::skip_reason(&self.busy_for_restart()) {
+            // Said in the log (owner): the next time of the schedule tries again.
+            eprintln!("alpd: scheduled restart skipped: {why}");
+            return Err(Fail::new(
+                "power.scheduled_skipped",
+                format!("The scheduled restart was skipped: {why}."),
+            ));
+        }
+        if scheduled {
+            eprintln!("alpd: scheduled restart: restarting now");
+        }
+        let restart = scheduled || b.get("restart").and_then(Value::as_bool).unwrap_or(false);
+        // Anyone at the screen may restart; only a signed-in console or
+        // root (the timer) makes it open the archive by itself (crypto
+        // review 2026-12-22). Checked here: power/off needs no sign-in.
+        let proven = self.console_open(req, false) || root_call(req, reboot_schedule::root_token());
+        let open = if proven {
+            OpenAfter::Itself
+        } else {
+            OpenAfter::Password
+        };
+        if restart && !proven {
+            eprintln!("alpd: restart asked without sign-in: the password is asked after it");
+        }
         Ok(Response::json(
             202,
-            &json!({"job": self.start_power(restart)}),
+            &json!({"job": self.start_power(restart, open)}),
         ))
+    }
+
+    /// What would make a scheduled restart wait (ADR 0053).
+    fn busy_for_restart(&self) -> reboot_schedule::Busy {
+        let archive_job = {
+            let g = lock(&self.archive_job);
+            if Job::running(&g) {
+                g.as_ref().map(|j| j.id)
+            } else {
+                None
+            }
+        };
+        reboot_schedule::Busy {
+            setup_unfinished: self.require_index && !archive::setup_done(),
+            archive_job,
+            install: live_install::running() || live_target::active(),
+            update: Job::running(&lock(&self.update).job),
+            encrypting: index::encrypting(),
+            copying: importjob::working() || export::working() || immich_restore::working(),
+            power: lock(&self.power_job).is_some(),
+        }
     }
 
     /// Start the power job (`power.restart` or `power.off`) unless one runs
     /// already; answers the running job. Also used after a reset.
-    fn start_power(self: &Arc<Self>, restart: bool) -> Value {
+    fn start_power(self: &Arc<Self>, restart: bool, open: OpenAfter) -> Value {
         let mut pj = lock(&self.power_job);
         if let Some(j) = pj.as_ref() {
             return j.json();
@@ -5105,7 +5440,7 @@ impl Live {
             j.cancel.store(true, Ordering::SeqCst);
         }
         let me = Arc::clone(self);
-        std::thread::spawn(move || me.shut_down(restart));
+        std::thread::spawn(move || me.shut_down(restart, open));
         answer
     }
 
@@ -5158,7 +5493,22 @@ impl Live {
         }
     }
 
-    fn shut_down(&self, restart: bool) {
+    fn shut_down(&self, restart: bool, open: OpenAfter) {
+        // ADR 0053: a planned restart opens the archive once by itself. The
+        // restart slot's key is read now, while the index is still open; the
+        // one-time slot is made at the end, after everything is closed. Not
+        // after an install (the next start is another disk).
+        let auth = if restart_arms(
+            restart,
+            open,
+            self.require_index,
+            live_target::active() || live_install::installed_disk().is_some(),
+        ) {
+            index::restart_auth()
+        } else {
+            None
+        };
+        let encrypted = self.require_index && index::configured().is_some() && !index::plain();
         let mut log = Vec::new();
         let mut step = |me: &Self, name: &str, message: &str, percent: u8, f: &dyn Fn() -> bool| {
             me.power_step(name, message, percent);
@@ -5181,6 +5531,13 @@ impl Live {
             }
         };
         let stop = |unit: &str, secs: u64| bounded("systemctl", &["stop", unit], secs);
+        // An import ends after the file it copies now; it goes on later.
+        if !importjob::stop(IMPORT_STOP) {
+            eprintln!("alpd: import: still copying at the end");
+        }
+        if !export::stop(IMPORT_STOP) {
+            eprintln!("alpd: export: still copying at the end");
+        }
         // Photos came in since the last backup of the gallery's database:
         // one more, so that a new stick can bring the gallery back.
         step(self, "immich", "Stopping the photo service…", 10, &|| {
@@ -5224,6 +5581,14 @@ impl Live {
             }
             unit && !index::is_open()
         });
+        let armed_at = auth.as_ref().and_then(|k| match index::restart_arm(k) {
+            Ok(()) => Some(Instant::now()),
+            Err(e) => {
+                eprintln!("alpd: planned-restart unlock not armed: {e}");
+                None
+            }
+        });
+        drop(auth);
         step(
             self,
             "saving",
@@ -5231,6 +5596,12 @@ impl Live {
             85,
             &|| bounded("sync", &[], 10),
         );
+        if restart && encrypted {
+            log.push(format!(
+                "opens-by-itself {}",
+                if armed_at.is_some() { "yes" } else { "no" }
+            ));
+        }
         let verb = if restart { "reboot" } else { "poweroff" };
         let line = format!("{} {verb}: {}", live::now_rfc3339(), log.join(", "));
         eprintln!("alpd: shutdown: {line}");
@@ -5244,11 +5615,7 @@ impl Live {
         }
         self.power_step(
             "off",
-            if restart {
-                "Restarting now…"
-            } else {
-                "Shutting down now…"
-            },
+            power_last_words(restart, armed_at.is_some(), encrypted),
             100,
         );
         systemctl(&[verb]);
@@ -5260,6 +5627,18 @@ impl Live {
         systemctl(&[verb, "--force"]);
         std::thread::sleep(Duration::from_secs(30));
         systemctl(&[verb, "--force", "--force"]);
+        // Still here: the restart never happened. The one-time unlock goes
+        // when its time is up (ADR 0053).
+        if let Some(t) = armed_at {
+            let limit = Duration::from_secs(alp_live::index::RESTART_MAX_AGE_SECS);
+            std::thread::sleep(limit.saturating_sub(t.elapsed()));
+            match index::restart_disarm() {
+                Ok(()) => {
+                    eprintln!("alpd: the restart did not happen; planned-restart unlock removed")
+                }
+                Err(e) => eprintln!("alpd: planned-restart unlock not removed: {e}"),
+            }
+        }
     }
 
     fn chain_create(&self) -> Result<Response, Fail> {
@@ -5557,7 +5936,7 @@ fn reset_plan() -> Result<Option<Vec<pool::MemberAt>>, Fail> {
     })
 }
 
-fn reset_everything(bound: Option<&str>, say: job::Progress) -> Result<String, Fail> {
+fn reset_everything(bound: Option<&str>, erase: bool, say: job::Progress) -> Result<String, Fail> {
     let failed = |e: String| {
         Fail::new(
             "reset.failed",
@@ -5573,19 +5952,28 @@ fn reset_everything(bound: Option<&str>, say: job::Progress) -> Result<String, F
     systemctl(&["stop", "alp-live-archive.service"]);
     // A pool (disks erased by ALP-OS, owner report 0.2.93): each disk
     // becomes an empty exFAT disk; its record goes only then. The screen
-    // named the disks and said their photos are deleted (`erase_disks`).
-    let disks = pool::start_over(bound, &mut *say).map_err(failed)?;
+    // named the disks and said their photos are deleted (`erase_archive`).
+    // Kept (owner decision 2026-12-21, the default): only forgotten, its
+    // disks are never written.
+    let disks = if erase {
+        pool::start_over(bound, &mut *say)
+    } else {
+        pool::forget(&mut *say)
+    }
+    .map_err(failed)?;
     let folder = archive::record().is_some();
-    let what = archive::reset().map_err(|e| match &disks {
+    let what = archive::reset(erase).map_err(|e| match &disks {
         // Review N3: never "nothing was deleted" after the disks were.
-        Some(d) => Fail::new(
+        Some(d) if erase => Fail::new(
             "reset.failed",
             format!(
                 "ALPArchive could not delete everything: {e}. Already done: {d}. Please try again."
             ),
         ),
-        None => failed(e),
+        _ => failed(e),
     })?;
+    // The pool was erased or forgotten before the stick (said if the
+    // stick then fails).
     let disks_erased = disks.is_some();
     let what = match disks {
         Some(d) if folder => format!("{d}; {what}"),
@@ -5665,41 +6053,73 @@ fn reset_running() -> Fail {
 }
 
 /// May "Delete everything" run? Pure. `on_stick`: ALP-OS runs from the
-/// USB stick (`None`: not known). `pool`: a photos pool on whole disks
-/// prepared by ALPArchive (`pool.toml`). `erase_disks`: the request says
-/// the person was told those disks are erased (`"erase_disks": true`).
+/// USB stick (`None`: not known).
 ///
-/// - An installed computer (or one not known to run from the stick): its
-///   pool and record would stay, still open with the recovery words, and
-///   the next setup could not finish (no key, no installer seed). The
-///   owner's decision (0.2.89 report, option A): refused, reinstall instead.
-/// - A pool on the stick (a whole disk kept from the stick, or a two-disk
-///   copy): owner report 0.2.93, Start over erases those disks back to
-///   plain exFAT disks ([`pool::start_over`]). Only when the request says
-///   the person saw that warning; a client that did not show it (an older
-///   screen or web console) is refused, and nothing is deleted.
-fn reset_allowed(on_stick: Option<bool>, pool: bool, erase_disks: bool) -> Result<(), Fail> {
+/// An installed computer (or one not known to run from the stick): its
+/// pool and record would stay, still open with the recovery words, and the
+/// next setup could not finish (no key, no installer seed). The owner's
+/// decision (0.2.89 report, option A): refused, reinstall instead.
+///
+/// A pool on the stick needs no flag any more (owner decision 2026-12-21):
+/// without `erase_archive` it is kept ([`keep_refusal`]), with it erased.
+fn reset_allowed(on_stick: Option<bool>) -> Result<(), Fail> {
     if on_stick != Some(true) {
         return Err(Fail::new(
             "reset.installed",
             "Start over is not available on an installed ALPArchive, so nothing was deleted. To start over, reinstall from the USB stick.",
         ));
     }
-    if pool && !erase_disks {
-        return Err(Fail::new(
-            "reset.pool",
-            "Start over erases the photo disks ALPArchive prepared, and every photo on them. Start it again from Settings on the ALPArchive screen, which names those disks first. Nothing was deleted.",
-        ));
-    }
     Ok(())
 }
 
-/// `"erase_disks": true` in a reset request (absent or anything else: no).
-fn erase_disks_ok(req: &Request) -> bool {
-    body(req)
-        .ok()
-        .and_then(|b| b.get("erase_disks").and_then(Value::as_bool))
-        == Some(true)
+/// The person chose to erase the archive too: `"erase_archive": true`, or
+/// the older name `"erase_disks": true` (a client that named the pool's
+/// disks as erased). Absent or anything else: the archive is kept.
+fn erase_archive_ok(req: &Request) -> bool {
+    body(req).ok().is_some_and(|b| {
+        // An explicit answer in the new field wins over the older name.
+        match b.get("erase_archive").and_then(Value::as_bool) {
+            Some(v) => v,
+            None => b.get("erase_disks").and_then(Value::as_bool) == Some(true),
+        }
+    })
+}
+
+/// What a reset token is bound to (pure): an erase to the disk plan the
+/// last warning named (review S4; the plain id without a pool), a keep to
+/// its own value, so neither token can run the other.
+fn reset_binding(erase: bool, plan: Option<&[pool::MemberAt]>) -> String {
+    match (erase, plan) {
+        (false, _) => RESET_KEEP_BINDING.to_string(),
+        (true, Some(p)) => pool::plan_binding(p),
+        (true, None) => RESET_CONFIRM_ID.to_string(),
+    }
+}
+
+/// May Start over keep the archive (pure)? The stick's index goes, and with
+/// it the key this stick held for the archive, so a kept encrypted archive
+/// then opens only with what it carries itself: its recovery words (the
+/// pool, the folder) or its password file (the folder). Refused, nothing
+/// deleted:
+/// - `reset.keep_unopenable` when it could never be opened again (a kept
+///   archive nobody can open is a deleted one that still looks kept);
+/// - `reset.keep_unknown` (review B1) when an encrypted archive is recorded
+///   but could not be looked at (its disks not connected or not readable).
+fn keep_refusal(pool: archive::KeepCheck, folder: archive::KeepCheck) -> Result<(), Fail> {
+    use archive::KeepCheck::{Never, Unknown};
+    if pool == Never || folder == Never {
+        return Err(Fail::new(
+            "reset.keep_unopenable",
+            "Your archive is encrypted and has no recovery words yet, so after Start over nobody could open it again. Make your recovery words first (Settings), or choose to erase the archive too. Nothing was deleted.",
+        ));
+    }
+    if pool == Unknown || folder == Unknown {
+        return Err(Fail::new(
+            "reset.keep_unknown",
+            "ALPArchive cannot check that your encrypted archive will open again after Start over. Connect your photo disks first, or choose to erase the archive. Nothing was deleted.",
+        ));
+    }
+    Ok(())
 }
 
 /// Restart the computer by itself after `POST reset`? Only when everything
@@ -5714,6 +6134,9 @@ fn restart_after_reset(res: &Result<(), job::End>, real: bool) -> bool {
 /// How long the finished reset's message ("Done: …", what happened on the
 /// backup disk) stays on the screen before the restart starts.
 const RESET_RESTART_PAUSE: Duration = Duration::from_secs(8);
+
+/// How long an import may take to stop (it looks after every megabyte).
+const IMPORT_STOP: Duration = Duration::from_secs(20);
 
 /// Held while `password/setup` runs (see there).
 static SETUP: Mutex<()> = Mutex::new(());
@@ -5738,6 +6161,10 @@ const FEATURES: &[&str] = &[
     "prefs",
     "idle_lock_pref",
     "media_files",
+    "archive_import",
+    "archive_files",
+    "archive_export",
+    "archive_name",
     "clock",
     "gallery_session",
     "clock_sync",
@@ -5785,6 +6212,47 @@ fn signin_unlocks(require_index: bool, lock_state: &str, encrypting: bool) -> bo
     require_index && lock_state == "locked" && !encrypting
 }
 
+/// The power job's last words before the computer goes (ADR 0053): the
+/// same fact as the shutdown line's "opens-by-itself yes/no".
+fn power_last_words(restart: bool, armed: bool, encrypted: bool) -> &'static str {
+    match (restart, armed, encrypted) {
+        (true, true, _) => "Restarting now… Your archive will open by itself after this restart.",
+        (true, false, true) => {
+            "Restarting now… Type your ALP-OS Password after the restart to open your archive."
+        }
+        (true, false, false) => "Restarting now…",
+        (false, ..) => "Shutting down now…",
+    }
+}
+
+/// After a restart, does the archive open by itself once (ADR 0053), or
+/// ask for the password?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenAfter {
+    Itself,
+    Password,
+}
+
+/// The restart at the end of Start over never opens anything by itself
+/// (crypto review 2026-12-22), whatever is left of the index.
+const RESET_RESTART: OpenAfter = OpenAfter::Password;
+
+/// Does this shutdown arm the one-time unlock? Only a restart that may
+/// (`open`), on the installed system or the stick (`require_index`), not
+/// after an install (`installing`: the next start is another disk).
+fn restart_arms(restart: bool, open: OpenAfter, require_index: bool, installing: bool) -> bool {
+    restart && open == OpenAfter::Itself && require_index && !installing
+}
+
+/// Does `req` come from root on this computer: does it carry alpd's root
+/// token (`token`, see `reboot_schedule::ROOT_TOKEN`)? No token, no root.
+fn root_call(req: &Request, token: Option<&str>) -> bool {
+    match (req.header(reboot_schedule::ROOT_HEADER), token) {
+        (Some(v), Some(t)) => !t.is_empty() && ct_eq(v.trim(), t),
+        _ => false,
+    }
+}
+
 /// After the index did not open on sign-in (`key`): sign in with a plain
 /// password check after all? Not for a wrong password, a wait after wrong
 /// ones, an encryption that runs or an opening that runs already: those
@@ -5797,9 +6265,6 @@ fn signin_falls_back(key: &str) -> bool {
     )
 }
 
-/// Held while `unlock` opens the index (one cryptsetup open at a time).
-static UNLOCKING: Mutex<()> = Mutex::new(());
-
 /// `pts` of a terminal start: the number of the screen's pty (ADR 0047).
 fn pts_field(req: &Request) -> Result<u32, Fail> {
     crate::live_pty::pts_of(&body(req)?).ok_or_else(|| {
@@ -5808,6 +6273,48 @@ fn pts_field(req: &Request) -> Result<u32, Fail> {
             "\"pts\" must be the number of the terminal window's pty.",
         )
     })
+}
+
+/// The archive's name in `field` of a request: `None` when
+/// the request says nothing about it, `Some(None)` for `null` or an empty
+/// text (no name).
+fn new_name(b: &Value, field: &str) -> Result<Option<Option<String>>, Fail> {
+    match b.get(field) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(Some(None)),
+        Some(Value::String(s)) => name::clean(s)
+            .map(|n| Some(Some(n)))
+            .ok_or_else(name_refused),
+        Some(_) => Err(name_refused()),
+    }
+}
+
+fn name_refused() -> Fail {
+    Fail::new(
+        "archive.name",
+        format!("Choose a name of 1 to {} characters.", name::MAX),
+    )
+}
+
+/// The name typed in setup waits for the archive. Setup never fails over
+/// it: the archive can be named later in Settings.
+fn keep_new_name(b: &Value) {
+    if let Ok(Some(n)) = new_name(b, "archive_name")
+        && let Err(e) = name::choose(n.as_deref())
+    {
+        eprintln!("alpd: the archive's name was not kept: {e}");
+    }
+}
+
+/// What a phone being paired calls this archive.
+fn phone_name() -> String {
+    archive::is_open()
+        .then(name::of_open)
+        .flatten()
+        .map(|n| name::for_code(&n))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "ALPArchive".into())
 }
 
 fn password_field(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
@@ -6056,6 +6563,17 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             "action",
             "The ALP-OS USB stick is still connected. Remove it, then restart the server so it starts from its own disk.",
             Some("ALP-BOOT-002"),
+        ));
+    }
+    if st["archive"]["check"]["lost"]
+        .as_u64()
+        .is_some_and(|n| n > 0)
+    {
+        v.push(alert(
+            "archive.damaged",
+            "now",
+            "Some saved files are damaged. Keep the originals on your phone or computer and copy the damaged ones again.",
+            Some(poolcheck::CODE),
         ));
     }
     match archive_health {
@@ -6313,6 +6831,8 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
         v["phone"]["last_upload"] = Value::Null;
     }
     v["hardware"]["report_file"] = Value::Null;
+    // What the family calls it: their own surname, often.
+    v["archive"]["name"] = Value::Null;
     if let Some(place) = v["archive"]["place"].as_object_mut() {
         for k in ["name", "label"] {
             if let Some(s) = place.get(k).and_then(Value::as_str).map(mask) {
@@ -6443,6 +6963,23 @@ fn sync_after_reopen(pw: &str) {
 }
 
 #[cfg(test)]
+mod rating_tests {
+    use super::*;
+
+    #[test]
+    fn the_rating_goes_out_as_keys() {
+        let v = rating_json(&alp_hw::rating::Rating::from_score(1));
+        assert_eq!(v["score"], 1);
+        assert_eq!(v["label"], "rating.not_recommended");
+        assert_eq!(v["search"], "rating.search.none");
+        assert_eq!(v["not_recommended"], true);
+        let v = rating_json(&alp_hw::rating::Rating::from_score(9));
+        assert_eq!(v["label"], "rating.perfect");
+        assert_eq!(v["not_recommended"], false);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn an_unpack_without_progress_goes_idle() {
@@ -6478,7 +7015,7 @@ mod tests {
                     Err(Fail::new("password.wrong", "That is not the password."))
                 }
             },
-            wipe: |_, _| panic!("wipe must not run in this test"),
+            wipe: |_, _, _| panic!("wipe must not run in this test"),
             format: |_, _| panic!("format must not run in this test"),
             serious: || false,
             prefs: Mutex::new(prefs::Prefs::default()),
@@ -6678,7 +7215,7 @@ mod tests {
     fn lock_screen_hides_names() {
         let mut v = json!({"console": {"state": "open"}, "hardware": {"report_file": "hw.txt"},
             "archive": {"place": {"name": "sdb1", "label": "My Passport"},
-                        "disks": ["WDC Blue (500 GB)", "SanDisk (31 GB)"]},
+                        "disks": ["WDC Blue (500 GB)", "SanDisk (31 GB)"], "name": "Family"},
             "network": {"ports": [{"ssid": "Home"}, {"ssid": null}]},
             "phone": {"server_url": "https://x", "account": "family@x", "photos": 3},
             "chain": {"chain_id": "ab"}});
@@ -6686,6 +7223,7 @@ mod tests {
         assert_eq!(v["console"]["state"], "locked");
         assert_eq!(v["archive"]["place"]["label"], "M••••••••");
         assert_eq!(v["archive"]["place"]["name"], "s•••");
+        assert!(v["archive"]["name"].is_null());
         assert_eq!(v["archive"]["disks"], json!(["W••••••••", "S••••••••"]));
         assert_eq!(v["network"]["ports"][0]["ssid"], "H•••");
         assert!(v["network"]["ports"][1]["ssid"].is_null());
@@ -7363,6 +7901,40 @@ mod tests {
     }
 
     #[test]
+    fn renaming_the_archive_needs_a_name_and_the_password() {
+        let l = live("rename");
+        let ask = |b: &str, status: u16, word: &str| {
+            let r = call(&l, "POST", "archive/name", b);
+            assert_eq!(key(&r), (status, Some(word)), "{b}");
+        };
+        for bad in [
+            r#"{"password": "right"}"#.to_string(),
+            r#"{"name": "  ", "password": "right"}"#.to_string(),
+            r#"{"name": 5, "password": "right"}"#.to_string(),
+            json!({"name": "x".repeat(41), "password": "right"}).to_string(),
+        ] {
+            ask(&bad, 422, "archive.name");
+        }
+        ask(r#"{"name": "Family"}"#, 400, "request.json");
+        let wrong = r#"{"name": "Family", "password": "wrong"}"#;
+        ask(wrong, 403, "password.wrong");
+    }
+
+    #[test]
+    fn a_setup_request_says_what_the_archive_is_called() {
+        let ask = |b: Value| new_name(&b, "archive_name");
+        let long = json!({"archive_name": "x".repeat(41)});
+        assert_eq!(ask(long).unwrap_err().key, "archive.name");
+        assert_eq!(ask(json!({"name": 5})).unwrap(), None);
+        assert_eq!(ask(json!({"archive_name": null})).unwrap(), Some(None));
+        assert_eq!(
+            ask(json!({"archive_name": " Family "})).unwrap(),
+            Some(Some("Family".to_string()))
+        );
+        assert_eq!(phone_name(), "ALPArchive");
+    }
+
+    #[test]
     fn chain_joins_are_rate_limited() {
         let l = live("joinlimit");
         let bad = json!({"words": [CHAIN8.replace("ability", "abandon")]}).to_string();
@@ -7467,6 +8039,85 @@ mod tests {
         c
     }
 
+    /// ADR 0053: the timer's restart waits while work runs on the archive,
+    /// says why, and starts no shutdown.
+    #[test]
+    fn the_restart_page_follows_the_arming() {
+        // T-SCREEN-04 A2 reads "opens-by-itself yes" from the shutdown line
+        // and relies on this page text following it.
+        assert!(power_last_words(true, true, true).contains("open by itself"));
+        assert!(power_last_words(true, false, true).contains("Type your ALP-OS Password"));
+        assert!(!power_last_words(true, false, false).contains("open by itself"));
+        assert!(!power_last_words(false, true, true).contains("open by itself"));
+    }
+
+    #[test]
+    fn only_a_proven_restart_arms_and_start_over_never() {
+        assert!(restart_arms(true, OpenAfter::Itself, true, false));
+        assert!(!restart_arms(true, OpenAfter::Password, true, false));
+        assert!(!restart_arms(false, OpenAfter::Itself, true, false));
+        assert!(!restart_arms(true, OpenAfter::Itself, false, false));
+        assert!(!restart_arms(true, OpenAfter::Itself, true, true));
+        // Start over's restart: never, in any state.
+        for (r, i, n) in [
+            (true, true, false),
+            (true, true, true),
+            (true, false, false),
+        ] {
+            assert!(!restart_arms(r, RESET_RESTART, i, n));
+        }
+    }
+
+    #[test]
+    fn only_alpds_root_token_proves_root() {
+        let with = |v: &str| Request {
+            headers: vec![(reboot_schedule::ROOT_HEADER.to_string(), v.to_string())],
+            ..Request::default()
+        };
+        let t = "0123456789abcdef";
+        assert!(root_call(&with(t), Some(t)));
+        assert!(!root_call(&with("0123456789abcdee"), Some(t)));
+        assert!(!root_call(&with(""), Some(t)));
+        assert!(!root_call(&Request::default(), Some(t)));
+        // alpd made no token: nobody is root, an empty header neither.
+        assert!(!root_call(&with(t), None));
+        assert!(!root_call(&with(""), Some("")));
+    }
+
+    #[test]
+    fn a_scheduled_restart_is_skipped_while_work_runs() {
+        let l = live("scheduled-skip");
+        start_job(&l);
+        let (s, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (409, Some("power.scheduled_skipped"))
+        );
+        assert!(
+            e["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("archive.create")),
+            "{e}"
+        );
+        assert!(lock(&l.power_job).is_none(), "no shutdown started");
+        // A Start over in progress, and an update.
+        *lock(&l.archive_job) = Some(Job::start("reset", "deleting", "Deleting…", Some(0)));
+        let (_, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert!(
+            e["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Start over")
+        );
+        *lock(&l.archive_job) = None;
+        // (Writing a version refuses every restart already: update.running.)
+        lock(&l.update).job = Some(Job::start("update.check", "check", "…", None));
+        let (s, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert_eq!(s, 409);
+        assert!(e["error"]["message"].as_str().unwrap().contains("update"));
+        assert!(lock(&l.power_job).is_none());
+    }
+
     #[test]
     fn job_progress_is_live_and_cancel_stops_it() {
         let l = live("job-cancel");
@@ -7476,6 +8127,8 @@ mod tests {
             (409, Some("archive.not_creating"))
         );
         let cancel = start_job(&l);
+        // The step ends only once the test has asked twice.
+        let (asked, twice) = std::sync::mpsc::channel::<()>();
         let me = Arc::clone(&l);
         let worker = std::thread::spawn(move || {
             let res = me.drive("archive.create", |say| {
@@ -7486,6 +8139,7 @@ mod tests {
                     say(&archive::checking_update(done, 8 << 30, Some(4_000_000)));
                     std::thread::sleep(Duration::from_millis(20));
                 }
+                let _ = twice.recv();
                 Err(job::End::Cancelled)
             });
             me.finish(&res);
@@ -7518,6 +8172,7 @@ mod tests {
         assert_eq!((s, c["job"]["state"].as_str()), (202, Some("cancelling")));
         // Asking twice is fine.
         assert_eq!(call(&l, "POST", "archive/cancel", "{}").0, 202);
+        asked.send(()).unwrap();
         assert_eq!(worker.join().unwrap(), Err(job::End::Cancelled));
         let (_, st) = call(&l, "GET", "state", "");
         assert_eq!(st["archive"]["job"]["state"], "cancelled");
@@ -7941,6 +8596,20 @@ mod tests {
             (s["level"].as_str(), s["code"].as_str()),
             (Some("critical"), Some("ALP-STO-117"))
         );
+        // Damage without a good copy; repaired places are no alert.
+        let a = alerts(
+            &json!({"archive": {"check": {"repaired": 4, "lost": 0}}}),
+            None,
+        );
+        assert!(a.is_empty());
+        let a = alerts(
+            &json!({"archive": {"check": {"repaired": 4, "lost": 1}}}),
+            None,
+        );
+        assert_eq!(
+            (a[0]["level"].as_str(), a[0]["code"].as_str()),
+            (Some("now"), Some("ALP-STO-127"))
+        );
         // Every error answer carries its level.
         assert_eq!(
             fail_json(&Fail::new("password.wrong", "x"))["level"],
@@ -8091,7 +8760,7 @@ mod tests {
             (403, Some("password.wrong"))
         );
         let l = Arc::new(Live {
-            wipe: |_, say| {
+            wipe: |_, _, say| {
                 say(&job::Update::step("erasing", "Erasing the stick… 50%", 55));
                 WIPED.fetch_add(1, Ordering::SeqCst);
                 Ok("the archive file was deleted".into())
@@ -8225,14 +8894,9 @@ mod tests {
     fn start_over_runs_only_from_the_stick() {
         // Owner's decision (0.2.89, option A): an installed computer, or one
         // not known to run from the stick, reinstalls instead.
-        assert!(reset_allowed(Some(true), false, false).is_ok());
-        for (on_stick, pool, erase) in [
-            (Some(false), true, true),
-            (Some(false), false, false),
-            (None, false, false),
-            (None, true, true),
-        ] {
-            let f = reset_allowed(on_stick, pool, erase).unwrap_err();
+        assert!(reset_allowed(Some(true)).is_ok());
+        for on_stick in [Some(false), None] {
+            let f = reset_allowed(on_stick).unwrap_err();
             assert_eq!((f.key, status_for(f.key)), ("reset.installed", 409));
             assert!(
                 f.message.contains("reinstall from the USB stick"),
@@ -8240,14 +8904,88 @@ mod tests {
                 f.message
             );
         }
-        // A pool on the stick (owner report 0.2.93): its disks are erased,
-        // but only when the request says the person was told so.
-        let f = reset_allowed(Some(true), true, false).unwrap_err();
-        assert_eq!((f.key, status_for(f.key)), ("reset.pool", 409));
-        assert!(f.message.contains("Nothing was deleted"));
-        assert!(reset_allowed(Some(true), true, true).is_ok());
-        // The flag means nothing without a pool.
-        assert!(reset_allowed(Some(true), false, true).is_ok());
+    }
+
+    #[test]
+    fn start_over_keeps_the_archive_unless_asked() {
+        // Owner decision 2026-12-21: erase only with the person's "yes";
+        // an older client without the field keeps the archive.
+        let req = |b: &str| Request {
+            method: "POST".into(),
+            path: format!("{PREFIX}reset"),
+            body: b.as_bytes().to_vec(),
+            ..Request::default()
+        };
+        for b in [
+            r#"{"password":"x"}"#,
+            r#"{"password":"x","erase_archive":false}"#,
+            r#"{"password":"x","erase_archive":"yes"}"#,
+            r#"{"password":"x","erase_disks":false}"#,
+            // Review N1: an explicit "no" wins over the older name.
+            r#"{"password":"x","erase_archive":false,"erase_disks":true}"#,
+            "not json",
+        ] {
+            assert!(!erase_archive_ok(&req(b)), "{b}");
+        }
+        for b in [
+            r#"{"password":"x","erase_archive":true}"#,
+            r#"{"password":"x","erase_disks":true}"#,
+        ] {
+            assert!(erase_archive_ok(&req(b)), "{b}");
+        }
+    }
+
+    #[test]
+    fn a_kept_archive_must_open_again_without_this_stick() {
+        use archive::KeepCheck::{Never, NoArchive, Opens, Unknown};
+        // Nothing recorded, or every kept archive opens: allowed.
+        for (p, f) in [
+            (NoArchive, NoArchive),
+            (Opens, NoArchive),
+            (NoArchive, Opens),
+            (Opens, Opens),
+        ] {
+            assert!(keep_refusal(p, f).is_ok(), "{p:?} {f:?}");
+        }
+        // An encrypted pool or folder without its own way back in: refused.
+        for (p, f) in [
+            (Never, NoArchive),
+            (NoArchive, Never),
+            (Never, Opens),
+            (Never, Unknown),
+        ] {
+            let e = keep_refusal(p, f).unwrap_err();
+            assert_eq!((e.key, status_for(e.key)), ("reset.keep_unopenable", 409));
+            assert!(e.message.contains("Nothing was deleted"), "{}", e.message);
+        }
+        // Review B1: encrypted but not looked at (disks unplugged): refused,
+        // never allowed, since the stick held the only key it knows of.
+        for (p, f) in [(Unknown, NoArchive), (NoArchive, Unknown), (Opens, Unknown)] {
+            let e = keep_refusal(p, f).unwrap_err();
+            assert_eq!((e.key, status_for(e.key)), ("reset.keep_unknown", 409));
+            assert!(
+                e.message.contains("Connect your photo disks first"),
+                "{}",
+                e.message
+            );
+            assert!(e.message.contains("Nothing was deleted"), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn a_keep_token_never_erases_and_an_erase_token_names_its_disks() {
+        let plan = vec![pool::MemberAt::Erase {
+            name: "WDC (500 GB)".into(),
+            disk: "sdb".into(),
+            disk_id: "wwn-1-7".into(),
+            shown: vec!["AA".into()],
+        }];
+        let keep = reset_binding(false, None);
+        assert_eq!(keep, reset_binding(false, Some(&plan)));
+        assert_ne!(keep, reset_binding(true, None));
+        assert_ne!(keep, reset_binding(true, Some(&plan)));
+        assert_eq!(reset_binding(true, Some(&plan)), pool::plan_binding(&plan));
+        assert_eq!(reset_binding(true, None), RESET_CONFIRM_ID);
     }
 
     #[test]
@@ -8292,7 +9030,7 @@ mod tests {
         let inner = Arc::try_unwrap(live("reset-confirm")).ok().unwrap();
         let l = Arc::new(Live {
             require_reset_confirm: true,
-            wipe: |_, _| Ok("deleted".into()),
+            wipe: |_, _, _| Ok("deleted".into()),
             ..inner
         });
         from_stick(&l);
@@ -8341,6 +9079,105 @@ mod tests {
             (s, e["error"]["key"].as_str()),
             (400, Some("reset.confirm"))
         );
+    }
+
+    #[test]
+    fn the_reset_job_erases_only_what_the_last_warning_said() {
+        // Owner decision 2026-12-21: keep (the default) and erase each have
+        // their own token; the job is told which one was confirmed.
+        static ERASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(9);
+        let inner = Arc::try_unwrap(live("reset-keep")).ok().unwrap();
+        let l = Arc::new(Live {
+            require_reset_confirm: true,
+            wipe: |bound, erase, _| {
+                assert!(bound.is_none(), "no pool here");
+                ERASE.store(u8::from(erase), Ordering::SeqCst);
+                Ok("done".into())
+            },
+            ..inner
+        });
+        from_stick(&l);
+        let wait = |l: &Arc<Live>| {
+            let t = Instant::now();
+            while lock(&l.archive_job)
+                .as_ref()
+                .is_some_and(|j| j.state == "running")
+                && t.elapsed() < Duration::from_secs(10)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let token = |l: &Arc<Live>, body: &str| {
+            let (s, r) = call(l, "POST", "reset/confirm", body);
+            assert_eq!(s, 200, "{r}");
+            r["confirm"].as_str().unwrap().to_string()
+        };
+        // A keep token (no field: an older client) cannot erase.
+        let keep = token(&l, r#"{"password": "right password"}"#);
+        let (s, e) = call(
+            &l,
+            "POST",
+            "reset",
+            &format!(
+                r#"{{"password": "right password", "confirm": "{keep}", "erase_archive": true}}"#
+            ),
+        );
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (400, Some("reset.confirm"))
+        );
+        assert_eq!(ERASE.load(Ordering::SeqCst), 9, "nothing ran");
+        // An erase token cannot keep (the person saw the erase warning).
+        let erase = token(
+            &l,
+            r#"{"password": "right password", "erase_archive": true}"#,
+        );
+        let (s, e) = call(
+            &l,
+            "POST",
+            "reset",
+            &format!(r#"{{"password": "right password", "confirm": "{erase}"}}"#),
+        );
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (400, Some("reset.confirm"))
+        );
+        assert_eq!(ERASE.load(Ordering::SeqCst), 9, "nothing ran");
+        // Keep: confirmed and run as a keep.
+        let keep = token(
+            &l,
+            r#"{"password": "right password", "erase_archive": false}"#,
+        );
+        let (s, _) = call(
+            &l,
+            "POST",
+            "reset",
+            &format!(r#"{{"password": "right password", "confirm": "{keep}"}}"#),
+        );
+        assert_eq!(s, 202);
+        wait(&l);
+        assert_eq!(ERASE.load(Ordering::SeqCst), 0, "kept");
+        // Erase: confirmed and run as an erase.
+        let (s, r) = call(
+            &l,
+            "POST",
+            "reset/confirm",
+            r#"{"password": "right password", "erase_archive": true}"#,
+        );
+        assert_eq!((s, &r["erase_archive"]), (200, &json!(true)));
+        let erase = r["confirm"].as_str().unwrap().to_string();
+        *lock(&l.archive_job) = None;
+        let (s, _) = call(
+            &l,
+            "POST",
+            "reset",
+            &format!(
+                r#"{{"password": "right password", "confirm": "{erase}", "erase_archive": true}}"#
+            ),
+        );
+        assert_eq!(s, 202);
+        wait(&l);
+        assert_eq!(ERASE.load(Ordering::SeqCst), 1, "erased");
     }
 
     #[test]

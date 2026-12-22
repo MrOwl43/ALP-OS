@@ -27,7 +27,7 @@ use alp_hw::{HwError, inspect};
 use alp_storage::pool::{self, Opened, System};
 use alp_storage::seed_check;
 
-use crate::archive::{ARCHIVE_UID, FILES_MNT, POOL_MNT, STATE_DIR};
+use crate::archive::{ARCHIVE_UID, FILES_MNT, KeepCheck, POOL_MNT, STATE_DIR};
 
 /// The first-boot seed (`alp_core::state::paths().firstboot_seed`).
 pub const SEED: &str = "/var/lib/alp/firstboot-seed.toml";
@@ -1060,15 +1060,80 @@ pub fn recovery_has() -> bool {
     let Some(dev) = rec.members.iter().find_map(|u| by_partuuid(u)) else {
         return false;
     };
+    committed_recovery(&dev)
+}
+
+/// A committed recovery slot on `dev` (a slot still pending is not one).
+/// A disk whose slots cannot be read has none that can be counted on.
+fn committed_recovery(dev: &str) -> bool {
     let pending = match recovery_state() {
         Some(RecoveryStep::Pending(n)) => Some(n),
         _ => None,
     };
-    pool::keyslots(&mut System, &dev).is_ok_and(|slots| {
-        pool::RECOVERY_SLOTS
-            .iter()
-            .any(|s| slots.contains(s) && Some(*s) != pending)
-    })
+    pool::keyslots(&mut System, dev).is_ok_and(|slots| has_committed(&slots, pending))
+}
+
+/// Pure part of [`committed_recovery`].
+fn has_committed(slots: &[u8], pending: Option<u8>) -> bool {
+    pool::RECOVERY_SLOTS
+        .iter()
+        .any(|s| slots.contains(s) && Some(*s) != pending)
+}
+
+/// Could the pool be opened again after a Start over that keeps it (owner
+/// decision 2026-12-21)? The stick's index goes, and with it the pool key
+/// (slot 0), so an encrypted pool then opens only with its recovery words
+/// (`reopen`). Review B1: a member not connected, or whose key slots cannot
+/// be read, is [`KeepCheck::Unknown`], never a yes.
+pub fn opens_after_keep() -> KeepCheck {
+    let Some(rec) = record() else {
+        return KeepCheck::NoArchive;
+    };
+    if !rec.encrypted {
+        return KeepCheck::Opens;
+    }
+    let pending = match recovery_state() {
+        Some(RecoveryStep::Pending(n)) => Some(n),
+        _ => None,
+    };
+    // Every member, not only the first one found (review 2026-12-22): a
+    // two-disk pool whose second disk lacks a recovery slot never opens
+    // again whole.
+    let slots: Vec<Option<Result<Vec<u8>, ()>>> = rec
+        .members
+        .iter()
+        .map(|u| by_partuuid(u).map(|dev| pool::keyslots(&mut System, &dev).map_err(drop)))
+        .collect();
+    let refs: Vec<Option<Result<&[u8], &()>>> = slots
+        .iter()
+        .map(|m| m.as_ref().map(|r| r.as_deref()))
+        .collect();
+    keep_check(true, &refs, pending)
+}
+
+/// Pure part of [`opens_after_keep`]: the key slots of each member
+/// (`None`: not connected; `Err`: not readable). Opens only when every
+/// member has a confirmed recovery slot; a missing or unreadable member is
+/// Unknown, never a yes.
+fn keep_check(
+    encrypted: bool,
+    members: &[Option<Result<&[u8], &()>>],
+    pending: Option<u8>,
+) -> KeepCheck {
+    if !encrypted {
+        return KeepCheck::Opens;
+    }
+    if members.is_empty() || members.iter().any(|m| !matches!(m, Some(Ok(_)))) {
+        return KeepCheck::Unknown;
+    }
+    if members
+        .iter()
+        .all(|m| matches!(m, Some(Ok(s)) if has_committed(s, pending)))
+    {
+        KeepCheck::Opens
+    } else {
+        KeepCheck::Never
+    }
 }
 
 /// First step of a new code: add `secret` to the free recovery slot of
@@ -1262,6 +1327,8 @@ pub fn close() -> Result<(), String> {
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();
+    // A damage check holds the pool: it ends first and keeps its place.
+    crate::poolcheck::stop();
     for at in [crate::immich::DATA, FILES_MNT] {
         if is_mounted(at) {
             run("umount", &[at])?;
@@ -1425,6 +1492,9 @@ pub fn reset_words(erased: &[String], missing: &[String]) -> String {
     out
 }
 
+/// How often Start over tries to close the pool before it gives up.
+const CLOSE_TRIES: u32 = 5;
+
 /// Start over with a pool (owner report 0.2.93: it was refused). The pool
 /// is closed, then each member disk becomes one empty exFAT disk (a quick
 /// format: a new partition table and file system). An encrypted pool's key
@@ -1460,14 +1530,34 @@ pub fn start_over(
         "Closing your photo disks…",
         3,
     ));
-    close()
-        .map_err(|e| format!("the photo disks could not be closed ({e}); nothing was erased"))?;
-    if is_mounted(TOP_MNT)
-        || is_mounted(FILES_MNT)
-        || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
-    {
-        return Err("the photo disks are still in use; nothing was erased".into());
+    // The device-event daemon probes a pool disk or mapping again after any
+    // open or close (and after a header backup); a close that meets that
+    // moment fails with "busy" (CI 2026-12-22, T-SCREEN-04 C: the job ended
+    // at once, no disk touched). Nothing is erased yet, so try a few times.
+    let mut closed = Err(String::new());
+    for attempt in 0..CLOSE_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        let _ = run("udevadm", &["settle", "--timeout=30"]);
+        closed = close().and_then(|()| {
+            if still_open(&rec) {
+                Err("the photo disks are still in use".into())
+            } else {
+                Ok(())
+            }
+        });
+        if closed.is_ok() {
+            break;
+        }
+        eprintln!(
+            "{} reset: closing the photo disks failed (try {}): {}",
+            crate::job::LOG_PREFIX,
+            attempt + 1,
+            closed.as_ref().err().map_or("", String::as_str)
+        );
     }
+    closed.map_err(|e| format!("the photo disks could not be closed ({e}); nothing was erased"))?;
     let _ = run("udevadm", &["settle", "--timeout=30"]);
     let plan = reset_plan(
         &rec,
@@ -1522,20 +1612,93 @@ pub fn start_over(
         }
     }
     // Contract rule 4 in reverse: the record goes only once its disks are.
-    for f in [RECORD, SEED] {
+    forget_record()?;
+    Ok(Some(reset_words(&erased, &missing)))
+}
+
+/// Is any part of the pool still open (mounted, or a LUKS mapping)?
+fn still_open(rec: &Record) -> bool {
+    is_mounted(TOP_MNT)
+        || is_mounted(FILES_MNT)
+        || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
+}
+
+/// Remove any seed and the pool record, durably; the open error goes too.
+///
+/// Review S3: the seed goes first and durably, then the record. A power cut
+/// between them leaves a record without a seed (the pool opens as before,
+/// Start over runs again), never a seed without a record, which the next
+/// start would take as disks to make a new pool on.
+fn forget_record() -> Result<(), String> {
+    for f in [SEED, RECORD] {
         match fs::remove_file(f) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{f}: {e}")),
         }
-    }
-    if let Some(dir) = Path::new(RECORD).parent() {
-        fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| e.to_string())?;
+        if let Some(dir) = Path::new(f).parent() {
+            fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
     }
     let _ = fs::remove_file(crate::archive::OPEN_ERROR);
-    Ok(Some(reset_words(&erased, &missing)))
+    Ok(())
+}
+
+/// The result of a Start over that keeps the pool, in words (pure).
+pub fn keep_words(names: &[String], encrypted: bool) -> String {
+    let list = |v: &[String]| match v {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let what = match names {
+        [] => "the photo disks were kept as they are".to_string(),
+        [one] => format!("{one} was kept as it is, with every photo on it"),
+        _ => format!(
+            "{} were kept as they are, with every photo on them",
+            list(names)
+        ),
+    };
+    if encrypted {
+        format!("{what}; they open again only with the archive's 15 recovery words")
+    } else {
+        format!("{what}; they are not encrypted")
+    }
+}
+
+/// Start over that keeps the photos (owner decision 2026-12-21, the
+/// default): the pool is closed and forgotten, and its disks are never
+/// written. Only the record (and any seed) goes, so setup comes back; the
+/// stick's index, and so the pool key, is erased by the caller right after.
+/// An encrypted pool then opens only with its recovery words: the caller
+/// refuses this path first when the pool has none
+/// ([`opens_after_keep`]). Without a pool: nothing to do (`None`).
+///
+/// A power cut or a failure before the record is removed leaves everything
+/// as it was (Start over runs again); after it, the pool is only forgotten.
+pub fn forget(say: crate::job::Progress) -> Result<Option<String>, String> {
+    let Some(rec) = record() else {
+        return Ok(None);
+    };
+    say(&crate::job::Update::step(
+        "deleting",
+        "Closing your photo disks…",
+        3,
+    ));
+    close()
+        .map_err(|e| format!("the photo disks could not be closed ({e}); nothing was deleted"))?;
+    if still_open(&rec) {
+        return Err("the photo disks are still in use; nothing was deleted".into());
+    }
+    eprintln!(
+        "{} reset: the photo disks are kept as they are (Start over without erasing)",
+        crate::job::LOG_PREFIX
+    );
+    forget_record()?;
+    let names: Vec<String> = (0..rec.members.len()).map(|i| rec.name(i)).collect();
+    Ok(Some(keep_words(&names, rec.encrypted)))
 }
 
 #[cfg(test)]
@@ -1701,6 +1864,69 @@ mod tests {
             w(&[], &["A", "B"]),
             "no photo disk was connected, so none was erased; A and B were not found (unplugged, or erased already), so nothing was done to them"
         );
+    }
+
+    #[test]
+    fn start_over_that_keeps_says_the_disks_stay_and_what_opens_them() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            keep_words(&v(&["WDC (500 GB)", "SanDisk (31 GB)"]), true),
+            "WDC (500 GB) and SanDisk (31 GB) were kept as they are, with every photo on them; they open again only with the archive's 15 recovery words"
+        );
+        assert_eq!(
+            keep_words(&v(&["WDC (500 GB)"]), false),
+            "WDC (500 GB) was kept as it is, with every photo on it; they are not encrypted"
+        );
+        assert!(!keep_words(&[], true).contains("erased"));
+    }
+
+    #[test]
+    fn a_kept_pool_that_cannot_be_looked_at_is_never_a_yes() {
+        // Review B1: the only key goes with the index; an encrypted pool
+        // whose disks are not connected or not readable cannot be checked.
+        assert_eq!(keep_check(true, &[], None), KeepCheck::Unknown);
+        assert_eq!(keep_check(true, &[None], None), KeepCheck::Unknown);
+        assert_eq!(
+            keep_check(true, &[Some(Err(&()))], None),
+            KeepCheck::Unknown
+        );
+        assert_eq!(keep_check(true, &[Some(Ok(&[0]))], None), KeepCheck::Never);
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 1]))], Some(1)),
+            KeepCheck::Never
+        );
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 2]))], None),
+            KeepCheck::Opens
+        );
+        // Two disks: one missing is never a yes, even when the other is fine.
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 2])), None], None),
+            KeepCheck::Unknown
+        );
+        // Both connected: both need a confirmed recovery slot.
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 2])), Some(Ok(&[0]))], None),
+            KeepCheck::Never
+        );
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 2])), Some(Ok(&[0, 1]))], None),
+            KeepCheck::Opens
+        );
+        // Not encrypted: no key to lose, connected or not.
+        assert_eq!(keep_check(false, &[None], None), KeepCheck::Opens);
+    }
+
+    #[test]
+    fn only_a_committed_recovery_slot_reopens_a_kept_pool() {
+        // Slot 0 is the pool key (in the index, erased by Start over).
+        assert!(!has_committed(&[0], None));
+        assert!(has_committed(&[0, 1], None));
+        assert!(has_committed(&[0, 2], None));
+        // A new code not confirmed yet (pending) does not count.
+        assert!(!has_committed(&[0, 1], Some(1)));
+        assert!(has_committed(&[0, 1, 2], Some(2)));
+        assert!(!has_committed(&[], None));
     }
 
     #[test]

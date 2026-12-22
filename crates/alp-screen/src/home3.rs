@@ -17,7 +17,7 @@ use gtk4::prelude::*;
 
 use crate::style::{self, Tone};
 
-type GoHook = Rc<RefCell<Option<Box<dyn Fn(Go)>>>>;
+type GoHook = Rc<RefCell<Option<Rc<dyn Fn(Go)>>>>;
 
 pub struct Home3 {
     texts: Rc<Texts>,
@@ -38,17 +38,19 @@ impl Home3 {
                 .selection_mode(gtk4::SelectionMode::None)
                 .min_children_per_line(2)
                 .max_children_per_line(most)
-                .column_spacing(style::px(18) as u32)
-                .row_spacing(style::px(18) as u32)
+                .column_spacing(style::px(14) as u32)
+                .row_spacing(style::px(14) as u32)
                 .valign(gtk4::Align::Start)
                 .build()
         };
         let info = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(10))
-            .css_classes(["on-wallpaper"])
+            .spacing(style::px(8))
             .build();
-        let heading = style::text(&texts.t("home3.info"), &["heading"], false);
+        // Small capitals over a thin line, as in the demo.
+        let heading = style::text(&texts.t("home3.info").to_uppercase(), &["sect"], false);
+        heading.set_max_width_chars(-1);
+        heading.set_hexpand(true);
         let info_row = flow(3);
         info.append(&heading);
         info.append(&info_row);
@@ -64,7 +66,7 @@ impl Home3 {
 
     /// What pressing a tile or one of its buttons does.
     pub fn set_on_go(&self, f: impl Fn(Go) + 'static) {
-        *self.on_go.borrow_mut() = Some(Box::new(f));
+        *self.on_go.borrow_mut() = Some(Rc::new(f));
     }
 
     /// `shown`: the archive is open (else only the banner is on Home).
@@ -88,7 +90,8 @@ impl Home3 {
     fn go(&self, g: Go) -> impl Fn() + 'static {
         let hook = self.on_go.clone();
         move || {
-            if let Some(f) = hook.borrow().as_ref() {
+            let f = hook.borrow().clone();
+            if let Some(f) = f {
                 f(g);
             }
         }
@@ -99,32 +102,32 @@ impl Home3 {
         let frame = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
-            .css_classes(["glass"])
+            .css_classes(["glass", edge_of(t.tone)])
             .build();
         let inner = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(6))
             .margin_top(style::px(16))
             .margin_bottom(style::px(16))
-            .margin_start(style::px(18))
-            .margin_end(style::px(18))
+            .margin_start(style::px(16))
+            .margin_end(style::px(16))
             .vexpand(true)
             .build();
         let title = t.title.text(tx);
-        let head = gtk4::Box::builder().spacing(style::px(12)).build();
-        head.append(&style::chip(icon_of(t), tone_of(t.tone), 20));
+        let head = gtk4::Box::builder().spacing(style::px(8)).build();
+        head.append(&style::glyph(icon_of(t), icon_tone(t), 24));
         let name = style::text(&title, &["heading"], false);
-        name.set_max_width_chars(24);
+        name.set_max_width_chars(16);
         name.set_hexpand(true);
         head.append(&name);
         inner.append(&head);
         let mut spoken = vec![title.clone()];
         for (i, l) in t.lines.iter().enumerate() {
             let words = l.text(tx);
-            let label = style::text(&words, &[if i == 0 { "body" } else { "dim-label" }], false);
-            // Narrow enough that four tiles fit one row of the 1200 px
+            let label = style::text(&words, &["dim-label", "caption"], false);
+            // Narrow enough that four tiles fit one row of the 960 px
             // column (demo 0.28); longer lines wrap.
-            label.set_max_width_chars(24);
+            label.set_max_width_chars(20);
             if i == 0 && t.spinner {
                 let line = gtk4::Box::builder().spacing(style::px(8)).build();
                 let sp = gtk4::Spinner::builder().spinning(true).build();
@@ -151,7 +154,7 @@ impl Home3 {
                 let words = tx.t(c.key());
                 let l = gtk4::Label::builder()
                     .label(&words)
-                    .css_classes(["chip", chip_tone(*c).class(), "home-chip"])
+                    .css_classes([chip_tone(*c).class(), "home-chip"])
                     .build();
                 row.append(&l);
                 spoken.push(words);
@@ -159,16 +162,16 @@ impl Home3 {
             inner.append(&row);
         }
         if !t.buttons.is_empty() {
+            // At the bottom of the tile, as wide as the tile.
             let row = gtk4::Box::builder()
                 .spacing(style::px(8))
+                .homogeneous(true)
+                .vexpand(true)
+                .valign(gtk4::Align::End)
                 .margin_top(style::px(4))
                 .build();
             for (key, g, main) in &t.buttons {
-                let classes: &[&str] = if *main {
-                    &["suggested-action", "pill", "light-btn"]
-                } else {
-                    &["pill", "glass-btn"]
-                };
+                let classes: &[&str] = if *main { &["suggested-action"] } else { &[] };
                 let b = gtk4::Button::builder()
                     .label(tx.t(key))
                     .css_classes(classes.to_vec())
@@ -210,27 +213,36 @@ impl Home3 {
 
 fn icon_of(t: &Tile) -> &'static str {
     match t.title.key {
-        "home3.gallery.title" => "image-x-generic-symbolic",
-        "home3.backup.title" => "drive-harddisk-symbolic",
-        "home3.files.title" => "folder-symbolic",
-        "home3.phones.title" => "phone-symbolic",
-        "home3.archive.title" if t.chips.contains(&Chip::Encrypted) => "channel-secure-symbolic",
-        "home3.archive.title" => "channel-insecure-symbolic",
-        "home3.system.title" => "computer-symbolic",
-        "home3.network.title" => "network-wired-symbolic",
-        "home3.disks.title" => "drive-multidisk-symbolic",
-        _ => "object-select-symbolic",
+        "home3.gallery.title" => "alp:pics",
+        "home3.files.title" => "alp:folder",
+        "home3.phones.title" => "alp:phone",
+        "home3.backup.title" | "home3.archive.title" | "home3.disks.title" => "alp:disk",
+        "home3.system.title" => "alp:chip",
+        "home3.network.title" => "alp:wifi",
+        _ => "alp:check",
     }
 }
 
-/// The demo's tile colours on the screen's tones.
-fn tone_of(tone: &str) -> Tone {
-    match tone {
+/// The demo draws a tile's icon blue, but Files' and Network's in the
+/// colour of the tile.
+fn icon_tone(t: &Tile) -> Tone {
+    match t.tone {
         "warn" => Tone::Warn,
         "files" => Tone::Violet,
-        "phones" | "system" => Tone::Blue,
         "network" => Tone::Teal,
-        _ => Tone::Ok,
+        _ => Tone::Blue,
+    }
+}
+
+/// The colour of the tile's border.
+fn edge_of(tone: &str) -> &'static str {
+    match tone {
+        "warn" => "edge-warn",
+        "files" => "edge-files",
+        "phones" => "edge-phones",
+        "system" => "edge-system",
+        "network" => "edge-network",
+        _ => "edge-ok",
     }
 }
 
@@ -239,36 +251,7 @@ fn chip_tone(c: Chip) -> Tone {
         Chip::Ok => Tone::Ok,
         Chip::Disconnected => Tone::Warn,
         Chip::Encrypted => Tone::Blue,
-        Chip::NotEncrypted | Chip::CannotCheck => Tone::Grey,
+        Chip::NotEncrypted => Tone::Lime,
+        Chip::CannotCheck => Tone::Grey,
     }
-}
-
-/// The 0.3 Files page (S16). The archive has no file list for the screen
-/// yet (alpd endpoint, plan T73), so the page shows its empty state and
-/// what Files is for; `files_view` fills it once that list exists.
-pub fn files_page(texts: &Texts, on_back: impl Fn() + 'static) -> gtk4::Widget {
-    let title = style::text(&texts.t("files3.title"), &["title-1"], true);
-    let icon = style::hero("folder-symbolic", Tone::Violet);
-    let empty = style::text(&texts.t("files3.nothing"), &["lead"], true);
-    let note = style::Note::new("", &texts.t("files3.note"));
-    let back = style::button("go-previous-symbolic", &texts.t("common.back"), &["pill"]);
-    back.set_halign(gtk4::Align::Center);
-    back.connect_clicked(move |_| on_back());
-    let page = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .build();
-    page.append(&style::window(
-        &style::panel(
-            &[
-                icon.upcast_ref(),
-                title.upcast_ref(),
-                empty.upcast_ref(),
-                note.root.upcast_ref(),
-                back.upcast_ref(),
-            ],
-            640,
-        ),
-        800,
-    ));
-    page.upcast()
 }

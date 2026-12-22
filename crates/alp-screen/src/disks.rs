@@ -8,6 +8,11 @@
 //! format call names exactly the partitions that were shown and carries the
 //! server's own `confirm` token (a changed disk gives `format.confirm_stale`).
 
+// Used by main.rs once docs/plans/0.3-demo-match-main.patch is in; then this
+// `allow` goes.
+#[allow(dead_code)]
+pub mod all;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -386,7 +391,11 @@ impl DisksUi {
         let res = style::text("", &["dim-label"], false);
         res.set_visible(false);
         if d.can_format() {
-            let b = style::button("user-trash-symbolic", &ctx.t("fmt.go"), &[]);
+            let b = style::button(
+                "user-trash-symbolic",
+                &ctx.t("fmt.go"),
+                &["destructive-action"],
+            );
             let (me, d2) = (self.clone(), d.clone());
             b.connect_clicked(move |_| me.format_start(&d2));
             acts.append(&b);
@@ -642,11 +651,14 @@ impl DisksUi {
         // A disk with Windows or another operating system: the same three
         // screens as the setup (popup, STOP!, LAST CHANCE!; owner
         // 2026-12-21, demo 0.28), then back to the disk list.
-        if let Some(w) = alp_screen::delete_wizard::Wizard::for_settings(
+        if let Some(mut w) = alp_screen::delete_wizard::Wizard::for_settings(
             &est.warnings,
             est.photos_not_in_archive > 0,
             &name,
         ) {
+            if d.kind == "external" {
+                w.icon = "alp:exthdd";
+            }
             self.format_wizard(w, d, est, mode, fs, label, pw);
             return;
         }

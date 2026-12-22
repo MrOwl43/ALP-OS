@@ -18,7 +18,7 @@
 //! helper reopens the installed index for the words) and is wiped by
 //! `finish`; it never goes to argv, the environment, a file or a log.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -91,6 +91,13 @@ pub fn state_json() -> Value {
             "error": s.error.as_ref().map(|(c, d)| json!({"code": c, "message": d})),
         }),
     }
+}
+
+/// An install session exists (from the install until its restart): a
+/// planned restart then starts another disk, so it is never armed to open
+/// this stick's index, and a scheduled restart waits (ADR 0053).
+pub fn active() -> bool {
+    session().is_some()
 }
 
 /// The session was closed (`setup.place` `installed`: restart now).
@@ -189,7 +196,7 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
     let err = std::thread::spawn(move || {
         let mut last = String::new();
         if let Some(e) = stderr {
-            for l in BufReader::new(e).lines().map_while(Result::ok) {
+            for l in alp_live::fail::program_lines(e) {
                 eprintln!("alpd: target: {l}");
                 if !l.trim().is_empty() {
                     last = l;
@@ -200,7 +207,7 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
     });
     let mut result = None;
     if let Some(o) = child.stdout.take() {
-        for l in BufReader::new(o).lines().map_while(Result::ok) {
+        for l in alp_live::fail::program_lines(o) {
             match helper_line(&l) {
                 (Some(p), _) => say(p),
                 (_, Some(r)) => result = Some(r.to_string()),

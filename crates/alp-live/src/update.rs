@@ -14,7 +14,6 @@
 //! signature check, no own partition writing.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 
 use crate::fail::Fail;
@@ -389,7 +388,7 @@ pub fn apply(version: &str, say: &mut dyn FnMut(u8)) -> Result<(), Fail> {
         // Shares of the whole: root 88 %, verity 2 %, UKI 10 %.
         const START: [u32; 3] = [0, 88, 90];
         const SHARE: [u32; 3] = [88, 2, 10];
-        for line in BufReader::new(err).lines().map_while(Result::ok) {
+        for line in crate::fail::program_lines(err) {
             if let (Some(p), Some(i)) = (percent_of(&line), part_of(&line)) {
                 say((START[i] + u32::from(p.min(100)) * SHARE[i] / 100).min(99) as u8);
                 continue;

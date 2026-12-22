@@ -8,6 +8,7 @@ pub mod console;
 pub mod firstboot;
 pub mod live_admin_shell;
 pub mod live_api;
+pub mod live_files;
 pub mod live_install;
 pub mod live_media;
 pub mod live_pty;

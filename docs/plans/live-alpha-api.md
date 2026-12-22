@@ -976,8 +976,46 @@ the archive's disk; allowed file systems only).
 - `POST media/open {media}` → 200 `{}`: mounted read-only (`ro,nosuid,nodev,noexec,
   nosymfollow`, the partition read-only in the kernel).
 - `POST media/list {media, path, offset}` → 200 `{entries: [{name, dir, size_bytes}],
-  truncated, skipped}`; at most 10,000 entries per page; links and special files are
+  truncated, skipped}`; at most 500 entries per page; links and special files are
   never listed. Only on an open disk (`409 media.not_open`).
+- `POST media/import/look {media, folders?}` (feature `archive_import`, ADR 0051) → 202 `{}`:
+  look for photos and videos on an open or closed disk, all of it or in `folders` (each a list of
+  names). `POST media/import/start {folders?}` → 202: copy what was found, all of it or only the
+  numbers `folders` of `state.import.folders`. `POST media/import/stop` → 200:
+  stop after the file being copied; a later look and start go on from there. `409 import.busy`,
+  `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
+- `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
+  `stopped`; `media`, `label`; `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
+  this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
+  archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
+  `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
+  `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
+  `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.
+- `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
+  demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
+  key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
+  files. `path`: folders as the page shows them (`Photos`, `Videos`, `Documents`, `Other`, `Imported`:
+  device, year, month; `Files from devices`: device, day), empty for all. `kind`: `photo`, `video`,
+  `document`, `other`; `sort`: `name`, `date`, `kind`, `size`. With `search`, `format` or `device` the
+  files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
+  `reading`: the gallery is read for the first time and the list still grows (photos so far).
+- `GET files/view?gallery=<id>` or `?at=<JSON list, URL-encoded>` → a picture of a photo or video
+  (`image/jpeg`, `image/png`, `image/webp`), or the first 256 KiB of a text file. `422 media.type`: nothing to show.
+- `POST files/export/find {path, search, kind, format, device}` → 200 `{files, bytes, devices}`: what an export would copy.
+- `POST files/export/start {media, path, search, kind, format, device}` (feature `archive_export`) → 202 `{}`: copy
+  every file these find to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
+  device, year and month. Nothing on the disk is changed; an export that stopped goes on when started again.
+  `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
+- `state.export` (signed-in console only): `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
+  `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
+  (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
+  `export.archive`.
+- The archive's name (feature `archive_name`): 1 to 40 characters, kept inside the archive, so it goes with the disk
+  and an encrypted disk does not show it. `state.archive.name`: text or `null` (no name yet, or the console is signed
+  out); while the disk is away, the last name seen. `password/setup` and `install/start` take `archive_name` (text or
+  `null`) for the archive made next; an archive that has a name keeps its own. `POST archive/name {name, password}` →
+  200 `{name}`; `422 archive.name`, `409 archive.not_open`, `409 archive.busy`, `500 archive.name_failed`. The phone's
+  pairing code carries it as `n=`, cut when it would make the code too fine.
 - `GET media/file?media=<id>&path=<JSON list, URL-encoded>`: only on an open disk;
   `GET` only (no `HEAD`); only `.jpg .jpeg .png .gif .webp .bmp .mp4 .m4v .mov .webm`
   and, always as `text/plain; charset=utf-8`, `.txt .log .md .csv .json .xml .ini
@@ -1068,7 +1106,8 @@ sign-in (shared counter). Errors: `403 password.wrong`,
 (Changed 2026-11-03: a job, because an unprotected stick is now erased for
 real. Before, the answer was 200 `{ "archive": "…" }`.)
 
-Body `{ "password": "…" }`. "Delete everything and start over". Needs a
+Body `{ "password": "…", "confirm": "…", "erase_archive": false }`. "Start over" (before 2026-12-21
+"Delete everything and start over"; the archive is kept unless `erase_archive` is `true`, see below). Needs a
 signed-in console and the admin password (same back-off). The console is
 signed out at once. Job id `reset` in `archive.job`, steps: `deleting` 0,
 `erasing` 10 to 99 (with `done_bytes`, `total_bytes` and a message such as
@@ -1136,9 +1175,28 @@ start, and nothing restarted.)
   the password is checked, nothing deleted: "To start over, reinstall from
   the USB stick." Its photos pool (`pool.toml` and the disks) has no reset
   yet.
-- **A pool on the stick** (a whole disk kept from the stick, or a two-disk copy; owner report 0.2.93):
-  `reset/confirm` and `reset` need `"erase_disks": true` in the body (the client named the disks from
-  `archive.disks` and said every photo on them is deleted); without it `409 reset.pool`, nothing deleted. The job
+- **Keep or erase the archive** (owner decision 2026-12-21): Start over always resets ALP-OS and its settings
+  (the stick's index and old setup files, as above); the archive is erased only with `"erase_archive": true`
+  in `reset/confirm` and `reset` (the older name `"erase_disks": true` counts too, unless `erase_archive` is
+  given as `false`, which always wins). Absent or anything else
+  (an older client too): **kept**. Kept means: a pool is closed and forgotten (`pool.toml` and any seed go,
+  its disks are never written); an encrypted folder archive is closed and forgotten (its files, with
+  `recovery.conf` and `password.conf`, stay); an unprotected folder is forgotten too, its disk not touched
+  (review S1; with erase it goes as before: its photos stay, only its id file goes). The stick's index goes in both cases, and with it the pool key, so a kept encrypted archive
+  opens again only with what it carries itself. Keep is refused with `409 reset.keep_unopenable`, nothing
+  deleted, when alpd can tell that could never happen: an encrypted pool without committed recovery words on
+  a connected member, or an open encrypted folder without `recovery.conf`, `password.conf` (or the old
+  archive file's recovery token). Review B1: an encrypted archive that is recorded but cannot be looked at
+  (no member of the pool connected or its key slots unreadable; the folder's disk not mounted, or the old
+  archive file not open) is refused too, `409 reset.keep_unknown` ("Connect your photo disks first, or choose
+  to erase the archive"), since the stick may hold its only key. The token of `reset/confirm` is bound to the answer: a keep token never
+  runs an erase and an erase token never a keep (`400 reset.confirm`). `reset/confirm` echoes
+  `"erase_archive"`; `erases` and `missing` are empty when keeping. The job's message names the kept disks
+  ("… were kept as they are, with every photo on them; they open again only with the archive's 15 recovery
+  words"). Re-attaching a kept pool in the next setup on the stick is not built yet (owner decision open).
+- **A pool on the stick, erased** (a whole disk kept from the stick, or a two-disk copy; owner report 0.2.93):
+  with `"erase_archive": true` (the client named the disks from `archive.disks` and said every photo on them
+  is deleted). (Before 2026-12-21 a request without the flag was refused with `409 reset.pool`.) The job
   then closes the pool and quick-formats each connected member disk as one empty exFAT disk ("Photos"), refusing
   before anything is erased when a member is not as ALP-OS made it (another partition on its disk, a copied
   disk, the system's disk). `pool.toml` goes only after the disks; a run cut short is run again (an erased disk
@@ -1383,6 +1441,7 @@ the computer usually helps.").
   - the archive's `error`;
   - Immich paused (`space.full`);
   - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
+  - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.
@@ -1395,7 +1454,7 @@ the computer usually helps.").
 **Disks (features `disks`, `events`, `disk_check`, `disk_eject`, ADR 0022).** See `GET live/disks`, `GET live/events`, `disks/eject`, `disks/check` and the 2026-11-08 additions to `disks/format/estimate` and `disks/format` above.
 
 **Screen settings (T56; features `prefs` and `display_modes`).**
-- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 1|1.25|1.5|1.75|2|null, home_background: "blue"}`. `null` means automatic. The lock screen sees it too (it needs the scale).
+- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 1|1.25|1.5|1.75|2|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, on by default). `null` means automatic. The lock screen sees it too (it needs the scale).
 - **`POST live/prefs {…}`** takes any subset of those keys and answers `{prefs}`. An unknown key or a value not in the list gets `422 prefs.invalid`, and then nothing changes. Kept on the stick in `/var/lib/alp/live/prefs.json` (written atomically, checked again when read); Start over removes it.
 - **`state.display`** is `{width_mm, height_mm, auto_scale}`. The size comes from the screen's EDID (base block only, after a header and checksum check; `null` when unknown). `auto_scale` is the listed step nearest to about 96 effective DPI, or 1. No EDID text (monitor name, serial) is ever sent.
 - **`GET live/display/modes`** → `{modes: [{id, width, height, refresh, native, current}]}` for the first screen. `refresh` is in Hz. `id` is the position in this list. `503 display.unavailable` when the screen cannot be asked (no kiosk running).

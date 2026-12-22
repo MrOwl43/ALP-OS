@@ -23,8 +23,9 @@ pub const KEEP: usize = 200;
 pub struct Event {
     /// Seconds since 1970 (UTC).
     pub at: u64,
-    /// `disk.format`, `disk.check`, `disk.eject` or `recovery.replace`
-    /// (no disk: `disk` empty, size 0).
+    /// `disk.format`, `disk.check`, `disk.eject`, `recovery.replace` (no
+    /// disk: `disk` empty, size 0) or `pool.check` (all photo disks:
+    /// `disk` empty, size what was checked).
     pub kind: &'static str,
     /// The disk's model, made safe for the screen.
     pub disk: String,

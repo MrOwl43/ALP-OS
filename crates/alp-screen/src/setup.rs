@@ -15,10 +15,8 @@ use std::sync::mpsc;
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
-use alp_screen::model::setup::{self, Prep, PwAnswers, PwPage, Step};
+use alp_screen::model::setup::{self, LockView, Prep, PwAnswers, PwPage, Step};
 use gtk4::prelude::*;
-use libadwaita as adw;
-use libadwaita::prelude::*;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -26,12 +24,20 @@ use crate::Msg;
 use crate::style::{self, Tone};
 use crate::where_page::Pick;
 
+mod lock_page;
+pub(crate) mod milestones;
+pub(crate) mod summary;
+
+use summary::{Change, Line};
+
 /// The number of first-start steps shown ("Step 5 of 9"): welcome,
 /// network, time zone (its own page, setup v3), place (install or keep the
 /// stick), password, photos' place, encrypt or not, recovery code, phone
 /// (ADR 0034). Without encryption there is no recovery code, see
 /// [`steps_total`].
 const STEPS: usize = 9;
+/// The summary is wide: one line per answer, as in the demo.
+const SUMMARY_W: i32 = 1060;
 /// The steps before this module's pages (welcome.rs and the install page).
 const BEFORE: usize = 4;
 /// The time zone's step (welcome.rs), right after Network.
@@ -56,8 +62,10 @@ pub(crate) fn step_words(t: &Texts, n: usize, of: usize, name: &str) -> String {
 /// The name of a setup page's step (a text key), see [`step_words`].
 pub(crate) fn step_name(page: &str) -> &'static str {
     match page {
-        p if p == PAGES[7] || p == PAGES[8] => "setup.name.protect",
+        p if p == PAGES[7] => "setup.name.protect",
+        p if p == PAGES[8] => "setup.name.ready",
         p if p == PAGES[0] => "step.3",
+        p if p == PAGES[13] => "setup.name.name",
         p if p == PAGES[1] || p == crate::where_page::PAGE => "step.4",
         p if p == PAGES[6]
             || p == PAGES[9]
@@ -78,18 +86,19 @@ pub(crate) fn steps_total(place: bool, open: bool) -> usize {
     STEPS - usize::from(!place) - usize::from(open)
 }
 
-/// The step number of a setup page (0.2.87 order, both paths): password,
-/// photos' place (the Where page on the stick, the install pages on an
-/// installed system), encrypt (the archive being made, or the old
-/// archive's words, count with it), recovery, phone last. The stick has
-/// the place step before the password.
+/// The step number of a setup page (demo 0.28 order): the archive's place
+/// (the Where page on the stick, the install pages on an installed
+/// system), encrypt or not, the password (the summary, the archive being
+/// made and the old archive's words count with it), recovery, phone last.
+/// The stick has the place step before all of them.
 pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
     let stick = usize::from(place);
     match page {
-        // 0.2.89 order (spec 4.1): the archive's place, then the password.
         p if p == crate::where_page::PAGE || p == "install" => 4 + stick,
-        p if p == PAGES[0] => 5 + stick,
-        p if p == PAGES[7]
+        p if p == PAGES[7] => 5 + stick,
+        // The archive's name and the password are one step.
+        p if p == PAGES[0]
+            || p == PAGES[13]
             || p == PAGES[8]
             || p == PAGES[1]
             || p == PAGES[6]
@@ -118,14 +127,16 @@ pub(crate) fn setup_body(pw: &str, encrypt: Option<bool>, no_pw: bool) -> Value 
 /// The words of a new recovery code (ADR 0013; 12 from 0.3, owner
 /// decision 2026-12-21).
 const WORDS: usize = 12;
+/// The longest name alpd keeps for an archive.
+pub(crate) const NAME_MAX: i32 = 40;
 /// Words on a recovery paper made before 0.3; still typed to reopen.
 const LEGACY_WORDS: usize = 15;
 
-/// Place `cells` (one per word) in three columns read downwards, like the
-/// paper: 12 words in columns of four, 15 in columns of five. Cells past
+/// Place `cells` (one per word) in two columns read downwards, as in the
+/// demo: 12 words in columns of six, 15 in columns of eight. Cells past
 /// `n` are hidden, with their entries.
 fn lay_out_words(grid: &gtk4::Grid, cells: &[gtk4::Box], n: usize) {
-    let rows = n.div_ceil(3).max(1);
+    let rows = n.div_ceil(2).max(1);
     for (i, cell) in cells.iter().enumerate() {
         if cell.parent().is_some() {
             grid.remove(cell);
@@ -187,6 +198,12 @@ pub(crate) fn early_jump(n: usize) -> Jump {
     }
 }
 
+/// Opens a question of the summary again.
+type ChangeHook = Rc<dyn Fn(Change)>;
+
+/// Opens a page before this module's (wired in main.rs).
+pub type JumpHook = Rc<dyn Fn(Jump)>;
+
 /// Shows a page for a setup step (the Where page, wired in main.rs).
 pub type StepHook = Box<dyn Fn(&Step)>;
 
@@ -206,7 +223,7 @@ pub type NameHook = Rc<dyn Fn(String)>;
 pub type FlagHook = Rc<dyn Fn(bool)>;
 
 /// The pages this module adds to the stack.
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 14] = [
     "setup-password",
     "setup-pool",
     "setup-recovery",
@@ -221,6 +238,10 @@ const PAGES: [&str; 12] = [
     "setup-restorefail",
     // Demo 0.28 `rpw`: "Do you remember your ALP-OS Password?".
     "setup-rpw",
+    // Demo 0.28 `done`: WELCOME HOME!, before Home opens.
+    "setup-home",
+    // Demo 0.28 `name`: "Name your ALP-Archive".
+    "setup-name",
 ];
 
 pub struct SetupUi {
@@ -228,10 +249,16 @@ pub struct SetupUi {
     client: Arc<Client>,
     tx: mpsc::Sender<Msg>,
     stack: gtk4::Stack,
+    /// What the new archive is called (demo 0.28 `name`), and whether that
+    /// page was answered.
+    name: gtk4::Entry,
+    named: Cell<bool>,
     // Password.
     pw1: gtk4::PasswordEntry,
     pw2: gtk4::PasswordEntry,
     pw_go: gtk4::Button,
+    /// What the password still needs, beside Continue.
+    pw_why: gtk4::Label,
     pw_note: style::Note,
     /// Encrypt the archive (0.2.7 "protect" step, owner 2026-11-26):
     /// `None` until chosen this start; `Some(false)`: files stay open and
@@ -259,8 +286,6 @@ pub struct SetupUi {
     /// "No password" on the keep-open confirm (both paths, owner
     /// 2026-12-01): protection `none`, nothing typed is sent.
     no_pw: Cell<bool>,
-    /// That choice and its warning (shown with the keep-open confirm).
-    nopw_box: gtk4::Box,
     /// Setup v3 (ADR 0034): the disk ALPArchive is installed on, picked
     /// in the place step on this screen (nothing erased yet).
     system: RefCell<Option<String>>,
@@ -299,32 +324,9 @@ pub struct SetupUi {
     /// Every answer is forgotten: the Where page's own answers too (the
     /// second copy off again; main.rs).
     pub on_forget: RefCell<Option<Box<dyn Fn()>>>,
-    protect_yes: gtk4::CheckButton,
-    protect_no: gtk4::CheckButton,
-    /// "Encryption needs a system password" (no password chosen).
-    protect_reason: style::Note,
-    /// Encrypting: the system password typed again.
-    protect_pw: gtk4::PasswordEntry,
-    protect_pw_box: gtk4::Box,
-    protect_note: style::Note,
-    /// The encrypt answer counts only at the slide's end.
-    protect_slide: gtk4::Scale,
-    /// The words over the slide (keep unlocked, or encrypt).
-    protect_slide_label: gtk4::Label,
-    /// Flow diagram 1 (owner 2026-12-12): "stays unlocked" first, the
-    /// encrypt view only after the locked-padlock button.
-    protect_view: Cell<setup::ProtectView>,
-    /// Unlocked view: open padlock, good and not good, Encrypt button.
-    protect_open: gtk4::Box,
-    /// Explain view: what encryption does, one sentence and a "?".
-    protect_enc: gtk4::Box,
-    /// Slide view of the encrypt path: the red warning.
-    protect_enc_warn: gtk4::Box,
-    protect_enc_go: gtk4::Button,
-    /// "Or hold Enter for two seconds" under a slide.
-    protect_hint: gtk4::Label,
-    /// Why Continue cannot be pressed yet, beside it.
-    protect_why: gtk4::Label,
+    /// The lock page: its two cards and "Pay Attention!".
+    lock: Rc<lock_page::LockPage>,
+    lock_view: Cell<LockView>,
     /// The password fields (hidden while "already set" shows).
     pw_form: gtk4::Box,
     /// "System password already set" (or none chosen) and Change.
@@ -333,17 +335,20 @@ pub struct SetupUi {
     /// "Continue without a password?" with its slide.
     pw_none_box: gtk4::Box,
     pw_none_slide: gtk4::Scale,
-    protect_warn: gtk4::Box,
-    protect_form: gtk4::Box,
     protect_go: gtk4::Button,
-    /// Back, or a large Cancel while a slide is shown (owner 2026-12-12:
-    /// every slide screen can always be cancelled).
-    protect_back: gtk4::Button,
     /// Back and Continue under the protect choice.
     protect_nav: gtk4::Box,
     /// "Ready to set up": the answers in words, and the one button that
     /// sends them (UX strategy 0.2.89).
-    summary_rows: gtk4::ListBox,
+    summary_rows: gtk4::Box,
+    /// Opens one of its questions again.
+    summary_change: RefCell<Option<ChangeHook>>,
+    /// Opens Network or the time zone again from the summary (main.rs);
+    /// without it those lines have no Change.
+    pub open_early: RefCell<Option<JumpHook>>,
+    /// The network in words, from the last state read (empty: none yet).
+    net_words: RefCell<String>,
+    summary_why: gtk4::Label,
     summary_go: gtk4::Button,
     summary_back: gtk4::Button,
     /// Disks that hold files are erased: the slide to the end (the only
@@ -357,12 +362,9 @@ pub struct SetupUi {
     /// Back from the protect step (main.rs): the place step when it is
     /// part of this setup (`true`), else Network.
     pub back: std::cell::RefCell<Option<BackHook>>,
-    warn_nav: gtk4::Box,
     // Archive being made.
-    bar: gtk4::ProgressBar,
-    /// Spinner and "Starting…", shown instead of the bar at 0 %.
-    pool_wait: gtk4::Box,
-    pool_spin: gtk4::Spinner,
+    /// The steps of "Setting up ALP-OS.".
+    ms: milestones::Milestones,
     pool_line: style::Note,
     pool_retry: gtk4::Button,
     /// Stops a plain folder being made (`archive/cancel`), the only work
@@ -377,6 +379,8 @@ pub struct SetupUi {
     pp_on: gtk4::CheckButton,
     pp: gtk4::PasswordEntry,
     words_go: gtk4::Button,
+    /// The restored page's "Where ALP-OS runs now", on the stick only.
+    restored_where: gtk4::Box,
     words_note: style::Note,
     /// An `archive/reopen-pool` call is out.
     words_busy: Cell<bool>,
@@ -427,6 +431,11 @@ pub struct SetupUi {
     phone_ok: style::Note,
     phone_done: gtk4::Button,
     phone_later: gtk4::Button,
+    /// WELCOME HOME!: "Open Home" ends the setup.
+    home_go: gtk4::Button,
+    home_enc: gtk4::Label,
+    home_gallery: gtk4::Label,
+    home_note: style::Note,
     /// "Advanced" on the phone step: remote access, so phones paired now
     /// can already use it (ADR 0033; the block is placed by main.rs).
     pub phone_advanced: gtk4::Box,
@@ -499,17 +508,46 @@ pub(crate) fn page_at(
     match pins.as_slice() {
         [] => style::scroll(&style::panel(&all, width)).upcast(),
         [one] => style::panel_pinned(&all, one, width).upcast(),
-        many => {
-            let foot = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(style::px(8))
-                .build();
-            for p in many {
-                foot.append(*p);
-            }
-            style::panel_pinned(&all, foot.upcast_ref(), width).upcast()
-        }
+        many => style::panel_pinned(&all, style::foot_row(many).upcast_ref(), width).upcast(),
     }
+}
+
+/// One line of facts: an icon tile, a title and a sentence.
+pub(crate) fn answer_row(icon: &str, tone: Tone, title: &str, line: &str) -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .spacing(style::px(14))
+        .css_classes(["fact-row"])
+        .build();
+    b.append(&style::chip(icon, tone, 22));
+    let words = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(2))
+        .valign(gtk4::Align::Center)
+        .hexpand(true)
+        .build();
+    if !title.is_empty() {
+        words.append(&style::text(title, &["heading"], false));
+    }
+    words.append(&style::text(line, &["row-line"], false));
+    b.append(&words);
+    b
+}
+
+/// The page's buttons at its foot: `left` (Back), then the others at the
+/// right, the main one last.
+fn foot(left: Option<&gtk4::Button>, right: &[&gtk4::Button]) -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .spacing(style::px(12))
+        .css_classes(["pin"])
+        .build();
+    if let Some(l) = left {
+        b.append(l);
+    }
+    b.append(&gtk4::Box::builder().hexpand(true).build());
+    for r in right {
+        b.append(*r);
+    }
+    b
 }
 
 fn main_button(icon: &str, s: &str) -> gtk4::Button {
@@ -606,31 +644,41 @@ fn paper(t: &Texts) -> (gtk4::Box, Vec<gtk4::Label>) {
         .build();
     sheet.update_property(&[gtk4::accessible::Property::Label(&t.t("recovery.key"))]);
     let grid = gtk4::Grid::builder()
-        .row_spacing(style::px(10))
-        .column_spacing(style::px(28))
+        .row_spacing(style::px(8))
+        .column_spacing(style::px(18))
         .column_homogeneous(true)
         .halign(gtk4::Align::Center)
         .build();
     let mut words = Vec::with_capacity(WORDS);
     for i in 0..WORDS {
-        let cell = gtk4::Box::builder().spacing(style::px(10)).build();
-        let n = gtk4::Label::builder()
-            .label(format!("{}.", i + 1))
-            .css_classes(["word-n"])
-            .width_chars(3)
-            .xalign(1.0)
-            .build();
+        let cell = word_cell(i);
         let w = gtk4::Label::builder()
             .css_classes(["word"])
             .xalign(0.0)
             .build();
-        cell.append(&n);
         cell.append(&w);
-        grid.attach(&cell, (i / 4) as i32, (i % 4) as i32, 1, 1);
+        grid.attach(&cell, (i / 6) as i32, (i % 6) as i32, 1, 1);
         words.push(w);
     }
     sheet.append(&grid);
     (sheet, words)
+}
+
+/// One word's card with its number on a blue disc.
+fn word_cell(i: usize) -> gtk4::Box {
+    let cell = gtk4::Box::builder()
+        .spacing(style::px(10))
+        .width_request(style::px(260))
+        .css_classes(["word-cell"])
+        .build();
+    cell.append(
+        &gtk4::Label::builder()
+            .label((i + 1).to_string())
+            .css_classes(["word-n"])
+            .valign(gtk4::Align::Center)
+            .build(),
+    );
+    cell
 }
 
 /// The entries for typing a recovery code, laid out like the sheet it was
@@ -654,13 +702,7 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
     let mut entries = Vec::with_capacity(LEGACY_WORDS);
     let mut cells = Vec::with_capacity(LEGACY_WORDS);
     for i in 0..LEGACY_WORDS {
-        let cell = gtk4::Box::builder().spacing(style::px(8)).build();
-        let n = gtk4::Label::builder()
-            .label(format!("{}.", i + 1))
-            .css_classes(["word-n"])
-            .width_chars(3)
-            .xalign(1.0)
-            .build();
+        let cell = word_cell(i);
         let e = gtk4::Entry::builder()
             .width_chars(11)
             .css_classes(["word-entry"])
@@ -670,7 +712,7 @@ pub(crate) fn word_sheet(t: &Texts) -> (gtk4::Box, Vec<gtk4::Entry>) {
         e.update_property(&[gtk4::accessible::Property::Label(
             &t.fill("recovery.confirm.n", &[("n", &(i + 1).to_string())]),
         )]);
-        cell.append(&n);
+        e.set_hexpand(true);
         cell.append(&e);
         cells.push(cell);
         entries.push(e);
@@ -774,14 +816,8 @@ impl SetupUi {
         let t = &texts;
         let restore = crate::restore_page::RestoreUi::new(t);
         // 1. Password.
-        let pw1 = gtk4::PasswordEntry::builder()
-            .show_peek_icon(true)
-            .hexpand(true)
-            .build();
-        let pw2 = gtk4::PasswordEntry::builder()
-            .show_peek_icon(true)
-            .hexpand(true)
-            .build();
+        let pw1 = gtk4::PasswordEntry::builder().hexpand(true).build();
+        let pw2 = gtk4::PasswordEntry::builder().hexpand(true).build();
         let pw_go = main_button("go-next-symbolic", &t.t("common.continue"));
         let pw_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
         let pw_nav = gtk4::Box::builder()
@@ -790,6 +826,9 @@ impl SetupUi {
             .build();
         pw_nav.append(&pw_back);
         pw_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        let pw_why = style::text(&t.t("pw.why"), &["dim-label"], false);
+        pw_why.set_valign(gtk4::Align::Center);
+        pw_nav.append(&pw_why);
         pw_nav.append(&pw_go);
         // Errors and "working" only; the rules are the live ticks below.
         let pw_note = style::Note::new("", "");
@@ -797,9 +836,10 @@ impl SetupUi {
         // P1 setup 7): nothing is sent, only the two fields are compared.
         let pw_len = Tick::new(&text(t, "pw.tick.length", "At least 8 characters"));
         let pw_same = Tick::new(&text(t, "pw.tick.match", "Both match"));
-        // Side by side: one line, so the footer never covers it at 1366 x 768
-        // (UX gate pass 8).
-        let ticks = gtk4::Box::builder().spacing(style::px(18)).build();
+        let ticks = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(4))
+            .build();
         ticks.append(&pw_len.root);
         ticks.append(&pw_same.root);
         // Weak, fair or strong (demo 0.28, task L5): a hint only, the two
@@ -811,6 +851,7 @@ impl SetupUi {
             let (a, b) = (pw1.clone(), pw2.clone());
             let (len, same, word) = (pw_len.clone(), pw_same.clone(), pw_strength.clone());
             let t2 = t.clone();
+            let (go, why) = (pw_go.clone(), pw_why.clone());
             let check = Rc::new(move || {
                 let (x, y) = (
                     Zeroizing::new(a.text().to_string()),
@@ -819,6 +860,8 @@ impl SetupUi {
                 let c = alp_screen::password_rules::check(&x, &y);
                 len.set(c.long_enough);
                 same.set(c.both_match);
+                go.set_sensitive(c.ok());
+                why.set_visible(!c.ok());
                 word.set_visible(c.strength.is_some());
                 if let Some(st) = c.strength {
                     word.set_label(&t2.t(st.label_key()));
@@ -837,6 +880,23 @@ impl SetupUi {
             .build();
         pw_form.append(&style::field(&t.t("pw.label"), &pw1));
         pw_form.append(&style::field(&t.t("pw.again"), &pw2));
+        // "Show" for both fields at once, and why we ask for care (?).
+        let show = gtk4::CheckButton::with_label(&t.t("pw.show"));
+        {
+            let (a, b) = (pw1.clone(), pw2.clone());
+            show.connect_toggled(move |c| {
+                for e in [&a, &b] {
+                    style::show_password(e, c.is_active());
+                }
+            });
+            // Hidden again every time the page opens.
+            let c = show.clone();
+            pw_form.connect_unmap(move |_| c.set_active(false));
+        }
+        let show_row = gtk4::Box::builder().spacing(style::px(10)).build();
+        show_row.append(&show);
+        show_row.append(&style::Help::new(&t.t("pw.help"), &t.t("pw.help")).button);
+        pw_form.append(&show_row);
         pw_form.append(&ticks);
         let pw_none_ask = gtk4::Button::builder()
             .label(text(t, "pw.none.ask", "Continue without a password"))
@@ -901,15 +961,9 @@ impl SetupUi {
             &page(
                 t,
                 1,
-                // No hero tile: the two fields and their ticks must fit
-                // 1366 x 768 at 125% (UX gate pass 9).
-                ("", Tone::Blue),
+                ("alp:pwd", Tone::Blue),
                 &t.t("pw.title"),
-                &text(
-                    t,
-                    "pw.lead",
-                    "You type it to sign in. Write it down and keep it somewhere safe.",
-                ),
+                &t.t("pw.lead"),
                 &[
                     pw_form.upcast_ref(),
                     pw_set_box.upcast_ref(),
@@ -922,45 +976,53 @@ impl SetupUi {
             Some(PAGES[0]),
         );
 
-        // 1a. Encrypt the archive? (0.2.87 order: after the password and
-        // the photos disk; owner, 2026-12-01.)
-        let protect_yes = gtk4::CheckButton::new();
-        let protect_no = gtk4::CheckButton::new();
-        protect_no.set_group(Some(&protect_yes));
-        // Owner 2026-12-12: the archive stays unencrypted unless the user
-        // chooses to encrypt it.
-        protect_no.set_active(true);
-        let choice = |c: &gtk4::CheckButton, title: &str, sub: &str, tag: Option<&str>| {
-            let r = adw::ActionRow::builder()
-                .title(match tag {
-                    Some(tag) => format!("{title} · {tag}"),
-                    None => title.to_string(),
-                })
-                .subtitle(sub)
-                .activatable(true)
-                .build();
-            r.add_prefix(c);
-            r.set_activatable_widget(Some(c));
-            r
-        };
-        let choices = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::None)
-            .css_classes(["boxed-list"])
+        // 1b. What the new archive is called (demo 0.28 `name`).
+        let name = gtk4::Entry::builder()
+            .max_length(NAME_MAX)
+            .hexpand(true)
+            .placeholder_text(t.t("name3.hint"))
             .build();
-        // The trade-off in plain words, and the recovery words said here (UX
-        // review 0.2.86, P1 setup 6).
-        choices.append(&choice(
-            &protect_no,
-            &t.t("protect.no"),
-            &t.t("protect.no.d"),
-            None,
-        ));
-        choices.append(&choice(
-            &protect_yes,
-            &text(t, "protect.yes.title", "Encrypt the archive"),
-            &t.t("protect.yes.d"),
-            None,
-        ));
+        let name_go = main_button("go-next-symbolic", &t.t("common.continue"));
+        name_go.set_sensitive(false);
+        let name_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let name_why = style::text(&t.t("name3.why"), &["dim-label"], false);
+        name_why.set_hexpand(true);
+        name_why.set_xalign(1.0);
+        let name_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        name_nav.append(&name_back);
+        name_nav.append(&name_why);
+        name_nav.append(&name_go);
+        {
+            let (go, why, t2) = (name_go.clone(), name_why.clone(), t.clone());
+            name.connect_changed(move |e| {
+                let typed = !e.text().trim().is_empty();
+                go.set_sensitive(typed);
+                why.set_label(&t2.t(if typed { "name3.next" } else { "name3.why" }));
+            });
+        }
+        stack.add_named(
+            &page(
+                t,
+                1,
+                ("alp:person", Tone::Violet),
+                &t.t("name3.title"),
+                &t.t("name3.sub"),
+                &[
+                    style::field(&t.t("name3.label"), &name).upcast_ref(),
+                    style::text(&t.t("name3.later"), &["dim-label"], false).upcast_ref(),
+                    name_nav.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[13]),
+        );
+
+        // 1a. "Do you want to lock your ALP-Archive?" (demo 0.28: after the
+        // disk, before the password).
+        let lock = Rc::new(lock_page::LockPage::new(t));
         let protect_go = main_button("go-next-symbolic", &t.t("common.continue"));
         let protect_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
         let protect_nav = gtk4::Box::builder()
@@ -969,227 +1031,7 @@ impl SetupUi {
             .build();
         protect_nav.append(&protect_back);
         protect_nav.append(&gtk4::Box::builder().hexpand(true).build());
-        let protect_why = style::text("", &["dim-label"], false);
-        protect_why.set_valign(gtk4::Align::Center);
-        protect_nav.append(&protect_why);
         protect_nav.append(&protect_go);
-        let protect_form = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(14))
-            .build();
-        // Flow diagram 1 (owner 2026-12-12): the page opens on "Your
-        // ALP-Archive stays unlocked" with one sentence for and one
-        // against, and a button with a locked padlock to encrypt. The
-        // radio buttons stay as the answer's holders, not on screen.
-        let _ = choices;
-        let protect_open = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(10))
-            .build();
-        // One line on the page, the good side behind the "?" (UX gate
-        // pass 8: two notices pushed the slide below a 1366 x 768 screen).
-        let good = text(
-            t,
-            "protect.open.good",
-            "Easy to use: there is no extra password to lose, and your files open on any computer.",
-        );
-        let open_row = gtk4::Box::builder().spacing(style::px(8)).build();
-        let open_bad = style::Note::new(
-            "warn",
-            &text(
-                t,
-                "protect.open.bad",
-                "Anyone who connects the disk can open your files.",
-            ),
-        );
-        open_bad.root.set_hexpand(true);
-        open_row.append(&open_bad.root);
-        open_row.append(&style::Help::new(&good, &good).button);
-        protect_open.append(&open_row);
-        let protect_enc_go = style::button(
-            "changes-prevent-symbolic",
-            &text(t, "protect.yes.title", "Encrypt the archive"),
-            &["pill"],
-        );
-        Tone::Blue.apply(&protect_enc_go);
-        // Encrypting later: an explanation behind a "?", not text on the
-        // page (owner 2026-12-12).
-        let later = text(
-            t,
-            "protect.enc.later",
-            "Encrypting later needs a new disk and a copy of your files, so choose now if you want it.",
-        );
-        let enc_row = gtk4::Box::builder()
-            .spacing(style::px(8))
-            .halign(gtk4::Align::Start)
-            .build();
-        enc_row.append(&protect_enc_go);
-        enc_row.append(&style::Help::new(&later, &later).button);
-        protect_open.append(&enc_row);
-        protect_form.append(&protect_open);
-        let protect_enc = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(10))
-            .visible(false)
-            .build();
-        // One sentence on the page, the rest behind the "?" (UX gate pass 1).
-        let does_row = gtk4::Box::builder().spacing(style::px(8)).build();
-        let does = style::Note::new(
-            "",
-            &text(
-                t,
-                "protect.enc.does1",
-                "Encryption locks your files with your Archive Lock Password (your ALP-OS Password), and you get 12 recovery words.",
-            ),
-        );
-        does.root.set_hexpand(true);
-        does_row.append(&does.root);
-        let more = [
-            text(
-                t,
-                "protect.enc.does",
-                "Encryption locks the disk with your Archive Lock Password (your ALP-OS Password). Someone who takes the disk sees nothing.",
-            ),
-            text(
-                t,
-                "protect.enc.words",
-                "You get 12 recovery words. They open the archive if the password is lost.",
-            ),
-            later.clone(),
-        ]
-        .join(" ");
-        does_row.append(&style::Help::new(&more, &more).button);
-        protect_enc.append(&does_row);
-        protect_form.append(&protect_enc);
-        // The slide view of the encrypt path: the one red line.
-        let protect_enc_warn = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .visible(false)
-            .build();
-        protect_enc_warn.append(
-            &style::Note::new(
-                "bad",
-                &text(
-                    t,
-                    "protect.enc.cannot",
-                    "If you lose both the password and the 12 words, nobody can open your files, not even us.",
-                ),
-            )
-            .root,
-        );
-        protect_form.append(&protect_enc_warn);
-        // Setup v3 (owner 2026-12-05): no password, no encryption (said
-        // here); encrypting asks the password again; a slide confirms.
-        let protect_reason = style::Note::new(
-            "",
-            &text(
-                t,
-                "protect.needs_pw",
-                "Encryption needs an Archive Lock Password, which is your ALP-OS Password.",
-            ),
-        );
-        protect_reason.root.set_visible(false);
-        protect_form.append(&protect_reason.root);
-        let protect_pw = gtk4::PasswordEntry::builder()
-            .show_peek_icon(true)
-            .hexpand(true)
-            .build();
-        let protect_pw_box = style::field(
-            &text(
-                t,
-                "protect.retype",
-                "Type your Archive Lock Password (your ALP-OS Password) again",
-            ),
-            &protect_pw,
-        );
-        let protect_note = style::Note::new("", "");
-        let protect_slide_label = style::text(
-            &text(
-                t,
-                "protect.open.slide",
-                "Slide to keep your ALP-Archive unlocked.",
-            ),
-            &["dim-label"],
-            false,
-        );
-        protect_form.append(&protect_slide_label);
-        let protect_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
-        style::hold_to_confirm(&protect_slide);
-        protect_slide.set_draw_value(false);
-        protect_form.append(&protect_slide);
-        let protect_hint = style::text(
-            &text(t, "slide.hold", "Or hold Enter for two seconds."),
-            &["dim-label", "caption"],
-            false,
-        );
-        // Room under the hint, so the scroll's edge never cuts it (UX pass 9).
-        protect_hint.set_margin_bottom(style::px(12));
-        protect_form.append(&protect_hint);
-        // The password comes after the slide (diagram 1).
-        protect_form.append(&protect_pw_box);
-        protect_form.append(&protect_note.root);
-        // Keeping the files open: calm and factual, a choice the owner
-        // supports for basic users (UX review 0.2.86 re-walk). One short
-        // list, then Back and a plain confirm button in the footer; no
-        // slide, because the choice can still be changed during setup.
-        let protect_warn = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(10))
-            .visible(false)
-            .build();
-        // Its title is the page's title while it shows (owner, 0.2.87:
-        // one question on screen, not two).
-        for (k, fallback) in [
-            (
-                "protect.open.1",
-                "Anyone who has the backup disk can see your photos.",
-            ),
-            (
-                "protect.open.2",
-                "There are no recovery words; your files stay readable on any computer.",
-            ),
-        ] {
-            protect_warn.append(&style::Note::new("", &text(t, k, fallback)).root);
-        }
-        // Open files may also go without an ALPArchive password (owner,
-        // 2026-12-01): on the stick and on an installed system, never with
-        // encryption.
-        let nopw_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(6))
-            .visible(false)
-            .build();
-        nopw_box.append(
-            &style::Note::new(
-                "warn",
-                &text(
-                    t,
-                    "pw.none.warn",
-                    "Without a password, anyone at this computer can change its settings. The maintenance login stays off until you set a password.",
-                ),
-            )
-            .root,
-        );
-        let nopw_go = gtk4::Button::builder()
-            .label(text(t, "pw.none.go", "Use no password"))
-            .css_classes(["flat", "pill"])
-            .halign(gtk4::Align::Start)
-            .build();
-        nopw_box.append(&nopw_go);
-        protect_warn.append(&nopw_box);
-        let warn_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
-        let warn_go = gtk4::Button::builder()
-            .label(text(t, "protect.open.go", "Keep files open"))
-            .css_classes(["pill"])
-            .build();
-        let warn_nav = gtk4::Box::builder()
-            .spacing(style::px(12))
-            .css_classes(["pin"])
-            .visible(false)
-            .build();
-        warn_nav.append(&warn_back);
-        warn_nav.append(&gtk4::Box::builder().hexpand(true).build());
-        warn_nav.append(&warn_go);
         // While the password is saved (it can take 30 seconds): a calm
         // wait on this page, not the empty password form again (laptop
         // report 0.2.88: it looked like the password was asked twice).
@@ -1212,15 +1054,13 @@ impl SetupUi {
             &page(
                 t,
                 1,
-                ("changes-allow-symbolic", Tone::Warn),
-                &text(t, "protect.open.head", "Your ALP-Archive stays unlocked"),
-                &text(t, "protect.open.lead", "Not encrypted"),
+                ("alp:lockO", Tone::Lime),
+                &t.t("lockp.title"),
+                &t.t("lockp.sub"),
                 &[
-                    protect_form.upcast_ref(),
-                    protect_warn.upcast_ref(),
+                    lock.root.upcast_ref(),
                     protect_wait.upcast_ref(),
                     protect_nav.upcast_ref(),
-                    warn_nav.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1229,14 +1069,11 @@ impl SetupUi {
 
         // "Ready to set up" (UX strategy 0.2.89, owner 2026-12-12): every
         // answer in words, nothing written or erased before its button.
-        let summary_rows = gtk4::ListBox::builder()
-            .css_classes(["boxed-list"])
-            .selection_mode(gtk4::SelectionMode::None)
+        let summary_rows = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(6))
             .build();
-        let summary_go = main_button(
-            "object-select-symbolic",
-            &text(t, "summary.go", "Set up ALP-OS"),
-        );
+        let summary_go = main_button("go-next-symbolic", &t.t("common.continue"));
         let summary_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
         let summary_warn = style::Note::new("bad", "");
         let summary_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
@@ -1255,18 +1092,21 @@ impl SetupUi {
             .build();
         summary_nav.append(&summary_back);
         summary_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        let summary_why = style::text(&t.t("summary.why"), &["dim-label"], false);
+        summary_why.set_wrap(false);
+        summary_why.set_valign(gtk4::Align::Center);
+        summary_nav.append(&summary_why);
         summary_nav.append(&summary_go);
+        let summary_ready = summary::chip(&format!("✓ {}", t.t("summary.ready")), Tone::Ok);
+        summary_ready.add_css_class("ready-big");
+        summary_ready.set_halign(gtk4::Align::Center);
         stack.add_named(
             &page(
                 t,
                 1,
-                ("object-select-symbolic", Tone::Ok),
-                &text(t, "summary.title", "Ready to set up"),
-                &text(
-                    t,
-                    "summary.sub",
-                    "Please check this. Nothing has been changed yet.",
-                ),
+                ("", Tone::Ok),
+                &t.t("summary.title"),
+                &t.t("summary.sub"),
                 &[
                     summary_rows.upcast_ref(),
                     summary_warn.root.upcast_ref(),
@@ -1274,26 +1114,24 @@ impl SetupUi {
                     summary_slide_hint.upcast_ref(),
                     summary_nav.upcast_ref(),
                 ],
-                crate::style::SETUP_W,
+                SUMMARY_W,
             ),
             Some(PAGES[8]),
         );
+        // READY over the title, in place of a picture.
+        if let Some(head) = stack
+            .child_by_name(PAGES[8])
+            .and_then(|p| style::find_class(&p, "title-1"))
+            .and_then(|l| l.parent())
+            .and_downcast::<gtk4::Box>()
+        {
+            head.prepend(&summary_ready);
+        }
 
         // 2. Archive being made.
-        let bar = gtk4::ProgressBar::builder().show_text(true).build();
-        // Until the first percent: a turning spinner and "Starting…", not
-        // an empty bar that looks stuck (UX review 0.2.86, P1 setup 9).
-        let pool_spin = gtk4::Spinner::builder().spinning(true).build();
-        let pool_wait = gtk4::Box::builder()
-            .spacing(style::px(10))
-            .halign(gtk4::Align::Center)
-            .build();
-        pool_wait.append(&pool_spin);
-        pool_wait.append(&style::text(
-            &text(t, "setup.pool.starting", "Starting…"),
-            &["heading"],
-            false,
-        ));
+        let ms = milestones::Milestones::new(
+            &["build.disk", "build.os", "build.archive", "build.gallery"].map(|k| t.t(k)),
+        );
         let pool_line = style::Note::new("", "");
         let pool_retry = main_button("view-refresh-symbolic", &t.t("common.tryagain"));
         pool_retry.set_visible(false);
@@ -1309,16 +1147,11 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("drive-harddisk-symbolic", Tone::Teal),
-                &text(t, "setup.pool.title", "Making your archive"),
-                &text(
-                    t,
-                    "setup.pool.sub",
-                    "Your archive is being made on the disks you chose. This takes a few minutes; please leave the computer on.",
-                ),
+                ("", Tone::Teal),
+                &t.t("build.title"),
+                &t.t("build.sub"),
                 &[
-                    pool_wait.upcast_ref(),
-                    bar.upcast_ref(),
+                    ms.root.upcast_ref(),
                     pool_line.root.upcast_ref(),
                     pool_retry.upcast_ref(),
                     pool_cancel.upcast_ref(),
@@ -1363,7 +1196,7 @@ impl SetupUi {
         words_form.append(&sheet);
         words_form.append(&pp_on);
         words_form.append(&pp_field);
-        let words_go = main_button("document-open-symbolic", &text(t, "restore.go", "Restore"));
+        let words_go = main_button("go-next-symbolic", &t.t("restore.go"));
         let words_note = style::Note::new(
             "",
             &text(
@@ -1372,7 +1205,7 @@ impl SetupUi {
                 "Nothing on the disks changes until your password or your words are right.",
             ),
         );
-        words_form.prepend(&restore.words_intro.root);
+        words_form.prepend(&restore.words_intro);
 
         let words_foot = style::Note::new(
             "pencil",
@@ -1408,10 +1241,9 @@ impl SetupUi {
                     restore.steps.upcast_ref(),
                     words_form.upcast_ref(),
                     words_note.root.upcast_ref(),
-                    words_go.upcast_ref(),
                     words_foot.root.upcast_ref(),
                     restore.why.get().expect("set above"),
-                    restore.back.upcast_ref(),
+                    foot(Some(&restore.back), &[&words_go]).upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1419,13 +1251,17 @@ impl SetupUi {
         );
 
         // 2c. Restored, and 2d. could not be restored (demo 0.28).
-        let done_phones = style::Note::new(
-            "",
-            &text(
-                t,
-                "restored.phones",
-                "Phones: you can connect them in the next step, or later in Settings > Phones.",
-            ),
+        let done_phones = answer_row(
+            "alp:phone",
+            Tone::Blue,
+            &t.t("restored.phones.head"),
+            &t.t("restored.phones"),
+        );
+        let done_where = answer_row(
+            "alp:usb",
+            Tone::Violet,
+            &t.t("restored.where.head"),
+            &t.t("restored.where"),
         );
         stack.add_named(
             &page(
@@ -1439,9 +1275,10 @@ impl SetupUi {
                     "Everything came back: your photos and your files.",
                 ),
                 &[
-                    restore.done_pw.root.upcast_ref(),
-                    done_phones.root.upcast_ref(),
-                    restore.done_go.upcast_ref(),
+                    restore.done_pw.upcast_ref(),
+                    done_phones.upcast_ref(),
+                    done_where.upcast_ref(),
+                    foot(None, &[&restore.done_go]).upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1466,7 +1303,7 @@ impl SetupUi {
                     )
                     .root
                     .upcast_ref(),
-                    restore.fail_retry.upcast_ref(),
+                    foot(None, &[&restore.fail_retry]).upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1491,8 +1328,7 @@ impl SetupUi {
                     restore.rpw_old_box.upcast_ref(),
                     restore.rpw_new_box.upcast_ref(),
                     restore.rpw_note.root.upcast_ref(),
-                    restore.rpw_go.upcast_ref(),
-                    restore.rpw_back.upcast_ref(),
+                    foot(Some(&restore.rpw_back), &[&restore.rpw_go]).upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1513,17 +1349,14 @@ impl SetupUi {
         let rec_what = style::Note::new("", &t.t("recovery.what"));
         let (rec_paper, rec_words) = paper(t);
         rec_paper.set_visible(false);
-        let rec_keep = style::Note::new(
-            "warn",
-            &text(
-                t,
-                "setup.recovery.keep",
-                "These words are shown only now and never again. Write them on paper, in this order, and keep it away from this computer.",
-            ),
-        );
+        let rec_keep = style::Note::new("warn", &t.t("words.keep"));
         rec_keep.root.set_visible(false);
-        let rec_saved = main_button("object-select-symbolic", &t.t("recovery.saved"));
+        let rec_saved = main_button("go-next-symbolic", &t.t("words.saved"));
         rec_saved.set_visible(false);
+        let rec_nav = gtk4::Box::builder().css_classes(["pin"]).build();
+        rec_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        rec_nav.append(&rec_make);
+        rec_nav.append(&rec_saved);
         // "Set up later": a quiet link with what it means (UX review
         // 0.2.86, P1 setup 8).
         let rec_later = gtk4::Button::builder()
@@ -1558,16 +1391,15 @@ impl SetupUi {
                 t,
                 3,
                 ("alp:rcode", Tone::Blue),
-                &t.t("recovery.title"),
-                &t.t("recovery.intro.password"),
+                &t.t("words.title"),
+                &t.t("words.sub"),
                 &[
                     rec_what.root.upcast_ref(),
                     rec_ask.upcast_ref(),
-                    rec_make.upcast_ref(),
                     rec_paper.upcast_ref(),
                     rec_keep.root.upcast_ref(),
                     rec_note.root.upcast_ref(),
-                    rec_saved.upcast_ref(),
+                    rec_nav.upcast_ref(),
                     rec_later_box.upcast_ref(),
                     rec_why.upcast_ref(),
                 ],
@@ -1579,8 +1411,8 @@ impl SetupUi {
         // Three words typed back.
         let confirm_labels: [gtk4::Label; 3] = std::array::from_fn(|_| {
             gtk4::Label::builder()
-                .css_classes(["word-n-chip"])
-                .width_chars(8)
+                .css_classes(["field-label"])
+                .xalign(0.0)
                 .build()
         });
         let confirm_entries: [gtk4::Entry; 3] = std::array::from_fn(|_| {
@@ -1590,9 +1422,9 @@ impl SetupUi {
                 .input_hints(gtk4::InputHints::NO_SPELLCHECK | gtk4::InputHints::LOWERCASE)
                 .build()
         });
-        let confirm_go = main_button("object-select-symbolic", &t.t("recovery.confirm.go"));
+        let confirm_go = main_button("go-next-symbolic", &t.t("recovery.confirm.go"));
         // Back shows the same words again (nothing is made twice).
-        let confirm_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let confirm_back = style::button("go-previous-symbolic", &t.t("check.back"), &["pill"]);
         let confirm_nav = gtk4::Box::builder()
             .spacing(style::px(12))
             .css_classes(["pin"])
@@ -1602,25 +1434,26 @@ impl SetupUi {
         confirm_nav.append(&confirm_go);
         // The check is mandatory (owner 2026-12-13, 0.3): no skip button.
         let confirm_note = style::Note::new("bad", "");
-        let grid = gtk4::Grid::builder()
-            .row_spacing(style::px(12))
-            .column_spacing(style::px(14))
+        let grid = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(5))
             .build();
         for i in 0..3 {
             confirm_labels[i].set_mnemonic_widget(Some(&confirm_entries[i]));
             confirm_entries[i].update_relation(&[gtk4::accessible::Relation::LabelledBy(&[
                 confirm_labels[i].upcast_ref(),
             ])]);
-            grid.attach(&confirm_labels[i], 0, i as i32, 1, 1);
-            grid.attach(&confirm_entries[i], 1, i as i32, 1, 1);
+            confirm_entries[i].set_margin_bottom(style::px(8));
+            grid.append(&confirm_labels[i]);
+            grid.append(&confirm_entries[i]);
         }
         stack.add_named(
             &page(
                 t,
                 3,
-                ("document-edit-symbolic", Tone::Warn),
-                &t.t("recovery.confirm.title"),
-                &t.t("recovery.confirm.sub"),
+                ("", Tone::Warn),
+                &t.t("check.title"),
+                &t.t("check.sub"),
                 &[
                     grid.upcast_ref(),
                     confirm_note.root.upcast_ref(),
@@ -1634,35 +1467,43 @@ impl SetupUi {
         // 4. Phone, then finish.
         // "All ready! Connect a phone?" with Connect, and Skip as a quiet
         // link (setup v3, ADR 0034; UX review 0.2.86, P1 setup 10).
-        let phone_connect = main_button("phone-symbolic", &text(t, "phone.step.go", "Connect"));
+        // As in demo 0.28: ALL SET UP, set up phone backup or skip; then
+        // WELCOME HOME! and Open Home.
+        let phone_connect = main_button("go-next-symbolic", &t.t("phone.step.go"));
         let finish = gtk4::Button::builder()
-            .label(text(t, "phone.step.later", "Skip for now"))
+            .label(t.t("phone.step.later"))
             // A real button, not a link (UX gate 0.2.89 pass 6).
-            .css_classes(["pill", "pin"])
-            .halign(gtk4::Align::Center)
+            .css_classes(["pill"])
             .build();
         let phone_note = style::Note::new("bad", "");
-        let phone_app = style::Note::new("", &app_note(t));
-        let phone_ok = style::Note::new("ok", "");
-        let phone_done = main_button(
-            "object-select-symbolic",
-            &text(t, "phone.step.done", "Finish"),
+        let phone_row = answer_row(
+            "alp:phone",
+            Tone::Blue,
+            &t.t("phone.step.row"),
+            &t.t("phone.step.row.d"),
         );
+        let phone_ok = style::Note::new("ok", "");
+        let phone_done = main_button("go-next-symbolic", &t.t("common.continue"));
         phone_done.set_visible(false);
+        let phone_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        phone_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        phone_nav.append(&finish);
+        phone_nav.append(&phone_connect);
+        phone_nav.append(&phone_done);
         let phone_advanced = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         stack.add_named(
             &page(
                 t,
                 4,
                 ("alp:check", Tone::Ok),
-                &text(t, "phone.step.title", "All ready! Connect a phone?"),
-                &t.t("phone.sub"),
+                &t.t("phone.step.title"),
+                &t.t("phone.step.sub"),
                 &[
-                    phone_app.root.upcast_ref(),
+                    phone_row.upcast_ref(),
                     phone_ok.root.upcast_ref(),
-                    phone_connect.upcast_ref(),
-                    phone_done.upcast_ref(),
-                    finish.upcast_ref(),
                     why_line(
                         t,
                         "setup.noback.phone",
@@ -1671,11 +1512,53 @@ impl SetupUi {
                     .upcast_ref(),
                     phone_note.root.upcast_ref(),
                     phone_advanced.upcast_ref(),
+                    phone_nav.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
             Some(PAGES[4]),
         );
+        let home_go = main_button("go-next-symbolic", &t.t("home.open"));
+        let home_nav = gtk4::Box::builder().css_classes(["pin"]).build();
+        home_nav.append(&gtk4::Box::builder().hexpand(true).build());
+        home_nav.append(&home_go);
+        let home_more = style::text(&t.t("welcomehome.more"), &["heading"], true);
+        let home_enc = summary::chip("", Tone::Lime);
+        home_enc.set_halign(gtk4::Align::Center);
+        let home_gallery = summary::chip(&t.t("welcomehome.gallery"), Tone::Warn);
+        home_gallery.set_halign(gtk4::Align::Center);
+        let home_note = style::Note::new("bad", "");
+        stack.add_named(
+            &page(
+                t,
+                4,
+                ("alp:check", Tone::Ok),
+                &t.t("welcomehome.title"),
+                &t.t("welcomehome.sub"),
+                &[
+                    home_more.upcast_ref(),
+                    home_enc.upcast_ref(),
+                    home_gallery.upcast_ref(),
+                    home_note.root.upcast_ref(),
+                    home_nav.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[12]),
+        );
+        // A round picture on the pages that say something is done, and the
+        // large words of the last two.
+        for (name, large) in [(PAGES[4], true), (PAGES[12], true), (PAGES[9], false)] {
+            let Some(p) = stack.child_by_name(name) else {
+                continue;
+            };
+            if let Some(i) = style::find_class(&p, "hero-badge") {
+                i.add_css_class("round");
+            }
+            if large && let Some(l) = style::find_class(&p, "title-1") {
+                l.add_css_class("welcome-big");
+            }
+        }
 
         // Installed from this stick: remove it, then restart.
         let restart = main_button("system-reboot-symbolic", &t.t("power.restart.yes"));
@@ -1719,6 +1602,8 @@ impl SetupUi {
         }
 
         let ui = Rc::new(SetupUi {
+            name,
+            named: Cell::new(false),
             encrypt: Cell::new(None),
             place: Cell::new(true),
             held: RefCell::new(None),
@@ -1727,7 +1612,6 @@ impl SetupUi {
             pw_out: Cell::new(None),
             pw_answered: Cell::new(None),
             no_pw: Cell::new(false),
-            nopw_box: nopw_box.clone(),
             system: RefCell::new(None),
             installing: Cell::new(false),
             prep_sent: Cell::new(false),
@@ -1743,32 +1627,20 @@ impl SetupUi {
             show_disks: RefCell::new(None),
             after_password: RefCell::new(None),
             on_forget: RefCell::new(None),
-            protect_yes: protect_yes.clone(),
-            protect_warn: protect_warn.clone(),
-            protect_form: protect_form.clone(),
-            protect_no: protect_no.clone(),
-            protect_reason,
-            protect_pw: protect_pw.clone(),
-            protect_pw_box: protect_pw_box.clone(),
-            protect_note,
-            protect_slide: protect_slide.clone(),
-            protect_slide_label,
-            protect_view: Cell::new(setup::protect_start()),
-            protect_open: protect_open.clone(),
-            protect_enc: protect_enc.clone(),
-            protect_enc_warn,
-            protect_enc_go: protect_enc_go.clone(),
-            protect_hint,
-            protect_why,
+            lock: lock.clone(),
+            lock_view: Cell::new(LockView::Choose),
             pw_form: pw_form.clone(),
             pw_set_box: pw_set_box.clone(),
             pw_set_label,
             pw_none_box: pw_none_box.clone(),
             pw_none_slide: pw_none_slide.clone(),
             protect_go: protect_go.clone(),
-            protect_back: protect_back.clone(),
             protect_nav: protect_nav.clone(),
             summary_rows,
+            summary_change: RefCell::new(None),
+            open_early: RefCell::new(None),
+            net_words: RefCell::new(String::new()),
+            summary_why,
             summary_go: summary_go.clone(),
             summary_back: summary_back.clone(),
             summary_warn,
@@ -1777,7 +1649,6 @@ impl SetupUi {
             protect_wait,
             protect_spin,
             back: std::cell::RefCell::new(None),
-            warn_nav: warn_nav.clone(),
             texts: texts.clone(),
             client,
             tx,
@@ -1785,10 +1656,9 @@ impl SetupUi {
             pw1,
             pw2,
             pw_go,
+            pw_why,
             pw_note,
-            bar,
-            pool_wait,
-            pool_spin,
+            ms,
             pool_line,
             pool_retry,
             pool_cancel,
@@ -1799,6 +1669,7 @@ impl SetupUi {
             pp_on,
             pp,
             words_go,
+            restored_where: done_where,
             words_note,
             words_busy: Cell::new(false),
             words_answered: Cell::new(false),
@@ -1823,6 +1694,10 @@ impl SetupUi {
             phone_ok,
             phone_done,
             phone_later: finish.clone(),
+            home_go,
+            home_enc,
+            home_gallery,
+            home_note,
             phone_advanced,
             open_install: std::cell::RefCell::new(None),
             show_where: std::cell::RefCell::new(None),
@@ -1863,76 +1738,34 @@ impl SetupUi {
             let u = ui.clone();
             pw_none_go.connect_clicked(move |_| u.choose_no_password());
             let u = ui.clone();
-            protect_slide.connect_value_changed(move |_| u.sync_protect_go());
-            let u = ui.clone();
-            protect_pw.connect_changed(move |_| u.sync_protect_go());
-            // Enter here never presses Continue: it starts the encryption
-            // after a slide, so it stays guarded (style::press_main refuses).
-            style::mark_guarded(&protect_go);
-            let go = protect_go.clone();
-            protect_pw.connect_activate(move |_| style::press_main(&go));
-            let u = ui.clone();
-            protect_enc_go.connect_clicked(move |_| {
-                u.set_protect_view(setup::ProtectView::Explain);
-            });
-            let u = ui.clone();
             protect_go.connect_clicked(move |_| {
-                let view = u.protect_view.get();
-                let slid = u.protect_slide.value() >= 100.0;
-                if !setup::protect_can_go(view, slid, !u.protect_pw.text().is_empty()) {
-                    return;
+                let enc = u.lock.encrypt.is_active();
+                match setup::lock_next(u.lock_view.get(), enc) {
+                    Some(next) => u.set_lock_view(next),
+                    None => u.choose_encrypt(enc),
                 }
-                if let Some(next) = setup::protect_next(view) {
-                    u.set_protect_view(next);
-                    return;
-                }
-                if view == setup::ProtectView::Password {
-                    // The password typed again must be the one held.
-                    let typed = Zeroizing::new(u.protect_pw.text().to_string());
-                    let same = u
-                        .held
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|h| !h.is_empty() && h.as_str() == typed.as_str());
-                    u.protect_pw.set_text("");
-                    if !same {
-                        // The slide stays done: only the password again.
-                        u.protect_note.say("bad", &u.texts.t("pw.wrong"));
-                        u.protect_pw.grab_focus();
-                        return;
-                    }
-                    u.protect_note.set("");
+            });
+            let u = ui.clone();
+            lock.understood.connect_clicked(move |_| {
+                if u.lock_view.get() == LockView::Attention && u.lock.encrypt.is_active() {
                     u.choose_encrypt(true);
-                } else {
-                    // Setup v3: the slide was the confirm; the facts are
-                    // in the choice's own line.
-                    u.choose_encrypt(false);
                 }
             });
             let u = ui.clone();
-            warn_back.connect_clicked(move |_| {
-                u.no_pw.set(false);
-                u.protect_yes.set_active(true);
-                u.protect_confirm(false);
+            lock.unlocked.connect_clicked(move |_| {
+                u.lock.open.set_active(true);
+                u.set_lock_view(LockView::Choose);
             });
             let u = ui.clone();
-            warn_go.connect_clicked(move |_| {
-                if u.protect_warn.is_visible() {
-                    u.no_pw.set(false);
-                    u.choose_encrypt(false);
-                }
-            });
-            let u = ui.clone();
-            nopw_go.connect_clicked(move |_| {
-                if u.protect_warn.is_visible() {
-                    u.no_pw.set(true);
-                    u.choose_encrypt(false);
-                }
-            });
+            lock.encrypt.connect_toggled(move |_| u.sync_lock_head());
             let u = ui.clone();
             {
                 let u = ui.clone();
                 summary_go.connect_clicked(move |_| u.send_password());
+            }
+            {
+                let u = ui.clone();
+                *ui.summary_change.borrow_mut() = Some(Rc::new(move |c| u.change(c)));
             }
             {
                 // The slide only counts at the very end.
@@ -1943,27 +1776,19 @@ impl SetupUi {
             {
                 let u = ui.clone();
                 summary_back.connect_clicked(move |_| {
-                    // A restore picked on the stick's cards has no encrypt
-                    // question: its answer comes from the old archive and
-                    // must stay (review B1: a plain index would keep an
-                    // encrypted archive's key readable on the stick).
-                    if u.restore_card() {
-                        u.show_page(PwPage::Password);
-                        return;
-                    }
-                    // One question back: encrypt or keep open, asked again.
-                    u.encrypt.set(None);
-                    u.show_page(PwPage::Protect);
+                    // One question back; the password stays "already set"
+                    // with Change.
+                    u.show_page(PwPage::Password);
                 });
             }
             protect_back.connect_clicked(move |_| {
-                // On the encrypt path Back is one view back.
-                if let Some(prev) = setup::protect_back(u.protect_view.get()) {
-                    u.set_protect_view(prev);
+                // From "Pay Attention!" Back is the two cards again.
+                if let Some(prev) = setup::lock_back(u.lock_view.get()) {
+                    u.set_lock_view(prev);
                     return;
                 }
-                // One question back: the photos' place on the stick, else
-                // the password.
+                // One question back: the photos' place, else the step
+                // before.
                 u.encrypt.set(None);
                 // Setup v3, installing: the install pages' photos question.
                 if u.system.borrow().is_some() {
@@ -1983,27 +1808,35 @@ impl SetupUi {
                         f(true);
                     }
                 } else {
-                    u.back_to_password();
+                    u.back_before_place();
                 }
             });
+            {
+                let u = ui.clone();
+                name_go.connect_clicked(move |_| u.set_name());
+                let go = name_go.clone();
+                ui.name.connect_activate(move |_| style::press_main(&go));
+                let u = ui.clone();
+                name_back.connect_clicked(move |_| u.back_to_lock());
+            }
             let u = ui.clone();
             pw_back.connect_clicked(move |_| {
                 if u.sending.get() {
                     return;
                 }
-                // 0.2.89 order: back to where the archive goes (asked
-                // again, its plan must be fresh); without that question,
-                // the step before.
-                if u.asks_place() {
-                    u.chosen.borrow_mut().take();
+                if u.asks_name() {
                     u.pw_note.set("");
-                    u.show_page(PwPage::Where);
-                } else {
-                    u.back_before_place();
+                    u.named.set(false);
+                    u.show_page(PwPage::Name);
+                    return;
                 }
+                u.back_to_lock();
             });
             let u = ui.clone();
-            ui.pw2.connect_activate(move |_| u.set_password());
+            ui.pw2
+                .connect_activate(move |_| style::press_main(&u.pw_go));
+            // The last button is never pressed by Enter in a field.
+            style::mark_guarded(&ui.summary_go);
             let p2 = ui.pw2.clone();
             ui.pw1.connect_activate(move |_| style::focus_next(&p2));
             let u = ui.clone();
@@ -2156,11 +1989,13 @@ impl SetupUi {
             let u = ui.clone();
             confirm_back.connect_clicked(move |_| u.stack.set_visible_child_name(PAGES[2]));
             let u = ui.clone();
-            finish.connect_clicked(move |_| {
-                u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
-            });
+            finish.connect_clicked(move |_| u.welcome_home());
             let u = ui.clone();
-            ui.phone_done.connect_clicked(move |_| {
+            ui.phone_done.connect_clicked(move |_| u.welcome_home());
+            let u = ui.clone();
+            ui.home_go.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                u.home_note.set("");
                 u.call(|c| SetupMsg::Saved(c.post("live/setup/finish", &json!({}))))
             });
         }
@@ -2195,28 +2030,84 @@ impl SetupUi {
         self.next_question();
     }
 
+    /// The name typed; "Continue" is only for one that holds a letter.
+    fn set_name(&self) {
+        if self.name.text().trim().is_empty() {
+            return;
+        }
+        self.named.set(true);
+        self.next_question();
+    }
+
+    /// A new archive is named; an old one that is opened again keeps its
+    /// own name.
+    fn asks_name(&self) -> bool {
+        let chosen = self.chosen.borrow().clone();
+        match &chosen {
+            Some(Pick::Card(c)) => !c.reopen,
+            Some(Pick::Disks(d)) => d.choice.get("reopen").is_none(),
+            _ => !self.restore.auto.get(),
+        }
+    }
+
+    /// The name sent with the setup (`null`: none was asked).
+    fn new_name(&self) -> Value {
+        if self.named.get() && self.asks_name() {
+            json!(self.name.text().trim())
+        } else {
+            Value::Null
+        }
+    }
+
+    /// Back from the name or the password: the lock question, asked again
+    /// (demo 0.28). A restore has none (its answer comes from the old
+    /// archive and must stay, review B1): back to where the archive goes.
+    fn back_to_lock(&self) {
+        if self.restore_card() {
+            self.back_to_place();
+        } else {
+            self.pw_note.set("");
+            self.encrypt.set(None);
+            self.show_page(PwPage::Protect);
+        }
+    }
+
+    /// Back to where the archive goes (asked again, its plan must be
+    /// fresh); without that question, the step before.
+    fn back_to_place(&self) {
+        if self.asks_place() {
+            self.chosen.borrow_mut().take();
+            self.pw_note.set("");
+            self.show_page(PwPage::Where);
+        } else {
+            self.back_before_place();
+        }
+    }
+
     /// Whether this setup asks where the archive goes (running from the
     /// stick, installing, or an installed system choosing its disks).
     fn asks_place(&self) -> bool {
         self.system.borrow().is_some() || self.place.get() || self.choose.get()
     }
 
-    /// The next question (0.2.89 spec 4.1, owner 2026-12-12): where the
-    /// archive goes, then the ALP-OS Password, then encrypt or keep open,
-    /// then the password is sent. A question answered before (a retry
-    /// after an error) is not asked again.
+    /// The next question (demo 0.28): where the archive goes, encrypt or
+    /// keep open, the archive's name, the ALP-OS Password, then the
+    /// summary. A question answered before (a retry after an error) is not
+    /// asked again.
     fn next_question(&self) {
         let chosen = self.chosen.borrow().clone();
         let has_pw = self.held.borrow().is_some() || self.no_pw.get();
         if chosen.is_none() && self.asks_place() {
             self.show_page(PwPage::Where);
-        } else if !has_pw {
-            self.show_page(PwPage::Password);
         } else if self.encrypt.get().is_none() {
             // Also for the whole disk: encryption is only ever the
             // person's own choice, unlocked by default (owner 2026-12-12,
             // real-computer test: the whole disk chose encryption by itself).
             self.show_page(PwPage::Protect);
+        } else if self.asks_name() && !self.named.get() {
+            self.show_page(PwPage::Name);
+        } else if !has_pw {
+            self.show_page(PwPage::Password);
         } else {
             self.show_page(PwPage::Summary);
         }
@@ -2294,7 +2185,14 @@ impl SetupUi {
                 &text(t, "pw.set.title", "System password already set"),
             );
         }
-        self.pw_go.set_sensitive(true);
+        let ok = set
+            || alp_screen::password_rules::check(
+                &Zeroizing::new(self.pw1.text().to_string()),
+                &Zeroizing::new(self.pw2.text().to_string()),
+            )
+            .ok();
+        self.pw_go.set_sensitive(ok);
+        self.pw_why.set_visible(!ok);
     }
 
     /// "Continue without a password", confirmed with the slide: on with
@@ -2311,8 +2209,8 @@ impl SetupUi {
         self.next_question();
     }
 
-    /// The encrypt page for the password answer: Encrypt greyed with the
-    /// reason when there is no password; the slide back at the start.
+    /// The lock page for the disk picked: Encrypt greyed with the reason
+    /// where it is not possible; unlocked every time the page opens.
     fn sync_protect(&self) {
         let pw_ok = setup::can_encrypt(self.pw_choice());
         // Owner 2026-12-12: encryption only on a whole disk that is erased
@@ -2320,115 +2218,64 @@ impl SetupUi {
         // unlocked.
         let whole = self.whole_disk();
         let can = pw_ok && whole;
-        self.protect_yes.set_sensitive(can);
-        self.protect_enc_go.set_sensitive(can);
+        self.lock.encrypt.set_sensitive(can);
+        let t = &self.texts;
         // A folder disk that encryption would erase first: said here, the
         // last page asks for the confirmation (owner, 0.2.92 test).
-        let erases_for_it = can && self.folder_becomes_erase();
-        self.protect_reason.set(&if !whole {
-            text(
-                &self.texts,
-                "protect.needs_whole",
-                "To encrypt, ALP-OS erases and prepares the disk, and it cannot do that with the disk you chose. Go back and choose another disk to encrypt.",
-            )
-        } else if erases_for_it {
-            text(
-                &self.texts,
-                "protect.erases",
-                "Encrypting means the disk you chose is formatted first: everything on it is deleted. You confirm that on the last page, before anything is erased.",
-            )
+        let why = if !whole {
+            t.t("lockp.whole")
+        } else if can && self.folder_becomes_erase() {
+            t.t("protect.erases")
+        } else if !pw_ok {
+            t.t("protect.needs_pw")
+        } else if self.kept_stick.get() && self.system.borrow().is_none() {
+            t.t("lockp.live")
         } else {
-            text(&self.texts, "protect.needs_pw", "Encryption needs an Archive Lock Password, which is your ALP-OS Password.")
-        });
-        self.protect_reason.root.set_visible(!can || erases_for_it);
-        // Unlocked is the default every time the page opens.
-        self.set_protect_view(setup::protect_start());
+            String::new()
+        };
+        self.lock.reason.kind("warn");
+        self.lock.reason.set(&why);
+        self.lock.open.set_active(true);
+        self.set_lock_view(LockView::Choose);
     }
 
-    /// Shows one view of the protect page (diagram 1): the head (padlock,
-    /// title, lead), the boxes and the slide's words follow it; the slide
-    /// and the typed password start again.
-    fn set_protect_view(&self, view: setup::ProtectView) {
-        use setup::ProtectView::*;
-        self.protect_view.set(view);
-        let enc = view != Unlocked;
-        self.protect_yes.set_active(enc);
-        self.protect_no.set_active(!enc);
-        let slide = setup::protect_has_slide(view);
-        self.protect_open.set_visible(view == Unlocked);
-        self.protect_enc.set_visible(view == Explain);
-        self.protect_enc_warn.set_visible(view == Slide);
-        self.protect_slide_label.set_visible(slide);
-        self.protect_slide.set_visible(slide);
-        self.protect_hint.set_visible(slide);
-        style::cancel_role(&self.protect_back, slide, &self.texts);
-        self.protect_pw_box.set_visible(view == Password);
-        self.protect_pw.set_text("");
-        self.protect_note.set("");
-        self.protect_slide.set_value(0.0);
-        let t = &self.texts;
-        self.protect_slide_label.set_label(&if enc {
-            text(t, "protect.enc.slide", "Slide to encrypt your ALP-Archive.")
-        } else {
-            text(
-                t,
-                "protect.open.slide",
-                "Slide to keep your ALP-Archive unlocked.",
-            )
-        });
+    /// Shows the two cards or "Pay Attention!", with the head for it.
+    fn set_lock_view(&self, view: LockView) {
+        self.lock_view.set(view);
+        self.lock.show(view);
+        self.protect_go.set_visible(view == LockView::Choose);
+        self.sync_lock_head();
         if let Some(p) = self.stack.child_by_name(PAGES[7]) {
-            if let Some(i) = style::find_class(&p, "hero-badge").and_downcast::<gtk4::Image>() {
-                i.set_icon_name(Some(if enc {
-                    "changes-prevent-symbolic"
-                } else {
-                    "changes-allow-symbolic"
-                }));
-                (if enc { Tone::Blue } else { Tone::Warn }).apply(&i);
-            }
-            if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
-                l.set_label(&match view {
-                    Unlocked => text(t, "protect.open.head", "Your ALP-Archive stays unlocked"),
-                    Explain | Slide => text(t, "protect.yes.title", "Encrypt the archive"),
-                    Password => text(t, "protect.enc.pw.head", "Type your Archive Lock Password"),
-                });
-            }
-            if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
-                l.set_label(&match view {
-                    Unlocked => text(t, "protect.open.lead", "Not encrypted"),
-                    Explain => text(t, "protect.enc.lead", "Read this first"),
-                    Slide => text(
-                        t,
-                        "protect.enc.slide.lead",
-                        "Confirm that you want it encrypted",
-                    ),
-                    Password => text(
-                        t,
-                        "protect.enc.pw.lead",
-                        "It is your ALP-OS Password: the same password you chose a moment ago.",
-                    ),
-                });
-                l.set_visible(true);
-            }
+            style::scroll_top(&p);
         }
-        self.sync_protect_go();
-        if view == Password {
-            self.protect_pw.grab_focus();
-        } else if slide {
-            style::reveal(&self.protect_hint);
+        if view == LockView::Attention {
+            self.lock.understood.grab_focus();
+        } else {
+            self.protect_go.grab_focus();
         }
     }
 
-    /// Continue and the reason beside it: by [`setup::protect_can_go`].
-    fn sync_protect_go(&self) {
-        let view = self.protect_view.get();
-        let slid = self.protect_slide.value() >= 100.0;
-        let typed = !self.protect_pw.text().is_empty();
-        self.protect_go
-            .set_sensitive(setup::protect_can_go(view, slid, typed));
-        let why = setup::protect_why(view, slid, typed);
-        self.protect_why
-            .set_label(&why.map(|k| self.texts.t(k)).unwrap_or_default());
-        self.protect_why.set_visible(why.is_some());
+    /// The lock page's padlock (open or shut), title and lead.
+    fn sync_lock_head(&self) {
+        let Some(p) = self.stack.child_by_name(PAGES[7]) else {
+            return;
+        };
+        let enc = self.lock.encrypt.is_active();
+        if let Some(i) = style::find_class(&p, "hero-badge").and_downcast::<gtk4::Image>() {
+            style::set_icon(&i, if enc { "alp:lockC" } else { "alp:lockO" });
+            (if enc { Tone::Blue } else { Tone::Lime }).apply(&i);
+        }
+        let (title, lead) = match self.lock_view.get() {
+            LockView::Choose => ("lockp.title", "lockp.sub"),
+            LockView::Attention => ("lockp.att.title", "lockp.att.sub"),
+        };
+        if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+            l.set_label(&self.texts.t(title));
+        }
+        if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
+            l.set_label(&self.texts.t(lead));
+            l.set_visible(true);
+        }
     }
 
     /// A click on a done step's dot (owner, 2026-12-01), while nothing is
@@ -2440,21 +2287,31 @@ impl SetupUi {
         if self.sending.get() {
             return None;
         }
-        let stick = self.place.get();
-        let password = BEFORE + usize::from(stick);
-        if n < password {
+        // The same numbers as [`page_step`].
+        let place = BEFORE + usize::from(self.place.get());
+        if n < place {
             self.forget_answers();
             self.kept_stick.set(false);
             return Some(early_jump(n));
         }
-        if n == password {
-            self.back_to_password();
-        } else if n == password + 1 && self.held.borrow().is_some() {
-            // The photos' place again; the password stays typed.
+        if n == place && self.asks_place() {
+            // The archive's place again; a typed password stays typed.
             self.chosen.borrow_mut().take();
             self.encrypt.set(None);
             self.no_pw.set(false);
             self.next_question();
+        } else if n <= place + 1 && !self.restore_card() {
+            self.encrypt.set(None);
+            self.next_question();
+        } else if n <= place + 2 {
+            // The name, else the password (a restore has neither a name
+            // nor a lock question).
+            if self.asks_name() {
+                self.named.set(false);
+                self.show_page(PwPage::Name);
+            } else {
+                self.show_page(PwPage::Password);
+            }
         }
         None
     }
@@ -2465,6 +2322,8 @@ impl SetupUi {
         self.chosen.borrow_mut().take();
         self.encrypt.set(None);
         self.no_pw.set(false);
+        self.named.set(false);
+        self.name.set_text("");
         self.restore.remembers.set(None);
         self.restore.pre.set(false);
         self.restore.auto.set(false);
@@ -2498,7 +2357,8 @@ impl SetupUi {
         self.pw_go.set_sensitive(false);
         self.pw_note.set("");
         self.show_page(PwPage::Saving);
-        let body = setup_body(&a, self.encrypt.get(), self.no_pw.get());
+        let mut body = setup_body(&a, self.encrypt.get(), self.no_pw.get());
+        body["archive_name"] = self.new_name();
         if body.get("protection").is_none() {
             // Kept for the Where page (the stick's encrypted folder can
             // then be reopened with it from another stick, ADR 0016).
@@ -2546,30 +2406,19 @@ impl SetupUi {
         self.prep_sent.set(false);
         self.finish_sent.set(false);
         self.install_back.set(false);
-        self.show_loading(
-            &text(&self.texts, "setup.installing", "Installing ALPArchive…"),
-            &text(
-                &self.texts,
-                "setup.installing.sub",
-                "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
-            ),
-        );
+        self.ms.show_row(1, true);
+        self.ms.at(Some(0));
+        self.ms.percent(None);
+        self.show_loading();
         let mut body = d.choice.clone();
         body["confirm_erase"] = json!(d.erase);
         body["confirm_token"] = json!(d.token);
+        body["archive_name"] = self.new_name();
         self.call(move |c| SetupMsg::InstallStarted(c.post("live/install/start", &body)));
     }
 
-    /// The loading page (the pool page) with this title and lead line.
-    fn show_loading(&self, title: &str, lead: &str) {
-        if let Some(p) = self.stack.child_by_name(PAGES[1]) {
-            if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
-                l.set_label(title);
-            }
-            if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
-                l.set_label(lead);
-            }
-        }
+    /// "Setting up ALP-OS." (the pool page).
+    fn show_loading(&self) {
         self.stack.set_visible_child_name(PAGES[1]);
     }
 
@@ -2581,6 +2430,8 @@ impl SetupUi {
         self.sending.set(false);
         // The password stays held (setup_pw) until Back.
         self.chosen.borrow_mut().take();
+        self.ms.at(None);
+        self.ms.percent(None);
         self.pool_line.say("bad", why);
         style::set_button_text(&self.pool_retry, &text(&self.texts, "common.back", "Back"));
         self.install_back.set(true);
@@ -2664,48 +2515,28 @@ impl SetupUi {
     fn show_prep(&self, prep: &setup::Prep) -> &'static str {
         use setup::Prep;
         let t = &self.texts;
-        let preparing = (
-            text(t, "setup.preparing", "Preparing your archive…"),
-            text(
-                t,
-                "setup.preparing.sub",
-                "Your photos' disks are being made ready, still from the USB stick. Please leave the computer on.",
-            ),
-        );
         match prep {
-            Prep::Installing { percent, message } => {
-                self.show_loading(
-                    &text(t, "setup.installing", "Installing ALPArchive…"),
-                    &text(
-                        t,
-                        "setup.installing.sub",
-                        "ALPArchive is being put on the disk you chose. This takes a few minutes; please leave the computer on and the USB stick in.",
-                    ),
-                );
-                let starting = *percent == 0;
-                self.pool_wait.set_visible(starting);
-                self.pool_spin.set_spinning(starting);
-                self.bar.set_visible(!starting);
-                self.bar.set_fraction(f64::from(*percent) / 100.0);
-                self.bar.set_text(Some(&format!("{percent} %")));
-                self.pool_line.say("", message);
+            Prep::Installing { percent, .. } => {
+                self.show_loading();
+                self.ms.show_row(1, true);
+                // Before the first percent the disk is being prepared.
+                self.ms.at(Some(usize::from(*percent > 0)));
+                self.ms.percent((*percent > 0).then_some(*percent));
+                self.pool_line.set("");
             }
             Prep::Start | Prep::Running(_) | Prep::Ready => {
-                self.show_loading(&preparing.0, &preparing.1);
-                self.bar.set_visible(false);
-                self.pool_wait.set_visible(true);
-                self.pool_spin.set_spinning(true);
-                match prep {
-                    Prep::Running(m) => self.pool_line.say("", m),
-                    _ => self.pool_line.set(""),
-                }
+                self.show_loading();
+                self.ms.show_row(1, true);
+                self.ms.at(Some(2));
+                self.ms.percent(None);
+                self.pool_line.set("");
                 if *prep == Prep::Start && !self.prep_sent.get() {
                     if self.setup_pw.borrow().is_some() {
                         self.send_prepare();
                     } else {
                         // The screen restarted after the install: the
                         // password is gone (it is never written down).
-                        self.pool_wait.set_visible(false);
+                        self.ms.at(None);
                         self.pool_line.say(
                             "bad",
                             &text(
@@ -2726,9 +2557,9 @@ impl SetupUi {
                 }
             }
             Prep::Failed(why) => {
-                self.show_loading(&preparing.0, &preparing.1);
-                self.pool_wait.set_visible(false);
-                self.bar.set_visible(false);
+                self.show_loading();
+                self.ms.at(None);
+                self.ms.percent(None);
                 self.pool_line.say("bad", why);
                 if !self.pool_retry.is_visible() {
                     style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
@@ -2839,39 +2670,10 @@ impl SetupUi {
         self.kept_stick.get()
     }
 
-    /// The protect page: the question, or "Keep your files open?" as the
-    /// only title with its two facts.
-    fn protect_confirm(&self, on: bool) {
-        self.show_saving(false);
-        self.protect_form.set_visible(!on);
-        self.protect_nav.set_visible(!on);
-        self.protect_warn.set_visible(on);
-        self.warn_nav.set_visible(on);
-        // Both paths (owner, 2026-12-01); only with open files.
-        self.nopw_box.set_visible(on);
-        let Some(p) = self.stack.child_by_name(PAGES[7]) else {
-            return;
-        };
-        let t = &self.texts;
-        if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
-            l.set_label(&if on {
-                text(t, "protect.open.title", "Keep your files open?")
-            } else if self.protect_view.get() != setup::ProtectView::Unlocked {
-                text(t, "protect.yes.title", "Encrypt the archive")
-            } else {
-                text(t, "protect.open.head", "Your ALP-Archive stays unlocked")
-            });
-        }
-        if let Some(l) = style::find_class(&p, "lead") {
-            l.set_visible(!on);
-        }
-    }
-
-    /// The protect step's answer: the password is sent with it.
+    /// The lock page's answer; the password is next.
     fn choose_encrypt(&self, yes: bool) {
         self.encrypt.set(Some(yes));
-        self.protect_confirm(false);
-        self.show_page(PwPage::Summary);
+        self.next_question();
     }
 
     /// What was answered on this screen, for [`setup::password_page`].
@@ -2881,6 +2683,7 @@ impl SetupUi {
             saving: self.sending.get(),
             place: self.asks_place(),
             chosen: self.chosen.borrow().is_some(),
+            unnamed: self.asks_name() && !self.named.get(),
             encrypt: self.encrypt.get().is_some(),
         }
     }
@@ -2889,16 +2692,14 @@ impl SetupUi {
     fn show_saving(&self, on: bool) {
         self.protect_wait.set_visible(on);
         self.protect_spin.set_spinning(on);
+        self.lock.root.set_visible(!on);
+        // The wait has no question of its own to count.
+        if let Some(p) = self.stack.child_by_name(PAGES[7]) {
+            style::show_steps(&p, !on && !self.standalone.get());
+        }
+        self.protect_nav.set_visible(!on);
         if !on {
             return;
-        }
-        for b in [
-            &self.protect_form,
-            &self.protect_warn,
-            &self.protect_nav,
-            &self.warn_nav,
-        ] {
-            b.set_visible(false);
         }
         let Some(p) = self.stack.child_by_name(PAGES[7]) else {
             return;
@@ -2918,10 +2719,15 @@ impl SetupUi {
     /// Shows a page of the password step, set up for it.
     fn show_page(&self, page: PwPage) {
         match page {
+            PwPage::Name => {
+                self.show_saving(false);
+                self.open(PAGES[13]);
+                self.name.grab_focus();
+            }
             PwPage::Password => {
                 self.show_saving(false);
                 self.sync_pw_page();
-                self.stack.set_visible_child_name(PAGES[0]);
+                self.open(PAGES[0]);
                 self.pw1.grab_focus();
             }
             PwPage::Where => {
@@ -2958,23 +2764,26 @@ impl SetupUi {
                 }
             }
             PwPage::Protect => {
-                self.protect_confirm(false);
+                self.show_saving(false);
                 self.sync_protect();
-                self.stack.set_visible_child_name(PAGES[7]);
+                self.open(PAGES[7]);
                 self.protect_go.grab_focus();
             }
             PwPage::Summary => {
                 self.fill_summary();
-                self.stack.set_visible_child_name(PAGES[8]);
+                self.open(PAGES[8]);
                 if self.summary_slide.is_visible() {
                     self.summary_slide.grab_focus();
                 } else {
-                    self.summary_go.grab_focus();
+                    // Never on Continue: Enter held down (or pressed twice)
+                    // on the password page would start the setup, and with
+                    // it the deletes.
+                    self.summary_back.grab_focus();
                 }
             }
             PwPage::Saving => {
                 self.show_saving(true);
-                self.stack.set_visible_child_name(PAGES[7]);
+                self.open(PAGES[7]);
             }
         }
     }
@@ -3021,120 +2830,202 @@ impl SetupUi {
         while let Some(c) = self.summary_rows.first_child() {
             self.summary_rows.remove(&c);
         }
-        let add =
-            |icon: &str, tone: Tone, title: String, value: String, tag: Option<(String, &str)>| {
-                let row = adw::ActionRow::builder()
-                    .title(gtk4::glib::markup_escape_text(&title).as_str())
-                    .subtitle(gtk4::glib::markup_escape_text(&value).as_str())
-                    .build();
-                row.add_prefix(&style::chip(icon, tone, 20));
-                if let Some((word, class)) = tag {
-                    let l = style::text(&word, &["heading", class], false);
-                    l.set_valign(gtk4::Align::Center);
-                    row.add_suffix(&l);
-                }
-                self.summary_rows.append(&row);
-            };
-        let system = self.system.borrow().clone();
+        let hook = self.summary_change.borrow().clone();
+        let add = |to: Change, l: Line| {
+            let row = summary::line(t, &l);
+            if l.change
+                && let Some(f) = hook.clone()
+            {
+                row.connect_clicked(move |_| f(to));
+            }
+            self.summary_rows.append(&row);
+        };
+        let early = self.open_early.borrow().is_some();
+        let net = self.net_words.borrow().clone();
         add(
-            "computer-symbolic",
-            Tone::Blue,
-            text(t, "summary.system", "ALP-OS goes on"),
-            match &system {
-                Some(d) => text(t, "summary.system.disk", "This computer (disk {disk})")
-                    .replace("{disk}", d),
-                None if self.kept_stick.get() => text(t, "summary.system.stick", "The USB stick"),
-                None => text(t, "summary.system.here", "This computer"),
+            Change::Network,
+            Line {
+                icon: "alp:cable",
+                tone: Tone::Ok,
+                title: t.t("summary.net"),
+                ready: !net.is_empty(),
+                value: if net.is_empty() {
+                    t.t("summary.net.none")
+                } else {
+                    net
+                },
+                tag: None,
+                change: early,
             },
-            None,
         );
-        let erased = text(t, "summary.erased", "Erased and prepared");
-        let kept = text(t, "summary.kept", "Kept as it is");
-        let mut erases = false;
+        add(
+            Change::Zone,
+            Line {
+                icon: "alp:globe",
+                tone: Tone::Blue,
+                title: t.t("summary.zone"),
+                value: format!(
+                    "{} · {}",
+                    crate::welcome::zone_label(),
+                    t.t("welcome.language.english")
+                ),
+                tag: None,
+                ready: true,
+                change: early,
+            },
+        );
+        let system = self.system.borrow().clone();
         let chosen = self.effective_pick();
-        let photos = match chosen {
-            Some(Pick::Folder(_, label, _)) => Some((label, Some((kept, "success")))),
-            Some(Pick::Erase(_, label)) => {
-                erases = true;
-                Some((label, Some((erased, "error"))))
-            }
-            Some(Pick::Later) => {
-                Some((text(t, "summary.later", "Later: no backup disk yet"), None))
-            }
-            Some(Pick::Disks(d)) if !d.erase.is_empty() => {
-                erases = true;
-                Some((d.erase.join(", "), Some((erased, "error"))))
-            }
-            Some(Pick::Disks(d)) if d.choice.get("reopen").is_some() => Some((
-                text(t, "summary.reopen", "Your archive from before"),
-                Some((kept, "success")),
+        let stick = system.is_none() && self.kept_stick.get();
+        add(
+            Change::Way,
+            Line {
+                icon: "alp:pc",
+                tone: Tone::Blue,
+                title: t.t("summary.system"),
+                value: match (&system, stick) {
+                    (Some(_), _) => t.t("summary.way.full"),
+                    (None, true) => t.t("summary.way.stick"),
+                    (None, false) => t.t("summary.system.here"),
+                },
+                tag: None,
+                ready: true,
+                change: early && (system.is_some() || stick),
+            },
+        );
+        if system.is_some() || stick {
+            add(
+                Change::System,
+                Line {
+                    icon: "alp:disk",
+                    tone: Tone::Warn,
+                    title: t.t("summary.osdisk"),
+                    value: match (&system, &chosen) {
+                        (Some(_), Some(Pick::Disks(d))) if !d.system_name.is_empty() => {
+                            d.system_name.clone()
+                        }
+                        (Some(d), _) => d.clone(),
+                        (None, _) => t.t("summary.system.stick"),
+                    },
+                    tag: match (&system, &chosen) {
+                        (Some(s), Some(Pick::Disks(d)))
+                            if d.choice["delete_os"].as_str() == Some(s) =>
+                        {
+                            Some((t.t("summary.os.deleted"), Tone::Bad))
+                        }
+                        (Some(_), Some(Pick::Disks(d))) if d.system_files => {
+                            Some((t.t("summary.deleted"), Tone::Warn))
+                        }
+                        _ => None,
+                    },
+                    ready: true,
+                    change: system.is_some(),
+                },
+            );
+        }
+        let will = || (t.t("summary.deleted"), Tone::Warn);
+        let blank = || (t.t("summary.prepared"), Tone::Ok);
+        let kept = || (t.t("summary.kept"), Tone::Ok);
+        let restored = || (t.t("summary.restored"), Tone::Ok);
+        let archive = match &chosen {
+            Some(Pick::Folder(_, label, _)) => Some((label.clone(), Some(kept()))),
+            Some(Pick::Erase(e, label)) => Some((
+                label.clone(),
+                Some(if e.iter().any(|e| e.holds_files()) {
+                    will()
+                } else {
+                    blank()
+                }),
             )),
-            Some(Pick::Disks(_)) => {
-                Some((text(t, "summary.same", "The same disk as ALP-OS"), None))
-            }
+            Some(Pick::Later) => Some((t.t("summary.later"), None)),
+            Some(Pick::Disks(d)) if d.choice.get("reopen").is_some() => Some((
+                if d.data_names.is_empty() {
+                    t.t("summary.reopen")
+                } else {
+                    d.data_names.join(", ")
+                },
+                Some(restored()),
+            )),
+            Some(Pick::Disks(d)) if d.data_names.is_empty() => Some((t.t("summary.same"), None)),
+            Some(Pick::Disks(d)) => Some((
+                d.data_names.join(", "),
+                Some(if d.data_files { will() } else { blank() }),
+            )),
             // A stick card: any delete was confirmed in the wizard; here
             // it is only named (owner 2026-12-15: nothing after Ready).
-            Some(Pick::Card(c)) if c.reopen => Some((
+            Some(Pick::Card(c)) if c.reopen => Some((c.title.clone(), Some(restored()))),
+            Some(Pick::Card(c)) => Some((
                 c.title.clone(),
-                Some((
-                    text(t, "summary.restored", "Restored, nothing deleted"),
-                    "success",
-                )),
-            )),
-            Some(Pick::Card(c)) => {
-                erases = true;
-                let tag = if c.disk.holds_files() || c.delete_os {
-                    text(t, "summary.deleted", "Deleted and prepared")
+                Some(if c.disk.holds_files() || c.delete_os {
+                    will()
                 } else {
-                    text(t, "summary.prepared", "Prepared (disk was empty)")
-                };
-                Some((c.title.clone(), Some((tag, "warning"))))
-            }
+                    blank()
+                }),
+            )),
             None => None,
         };
-        if let Some((value, tag)) = photos {
+        if let Some((value, tag)) = archive {
             add(
-                "drive-harddisk-symbolic",
-                Tone::Ok,
-                text(t, "summary.photos", "Photos are kept on"),
-                value,
-                tag,
+                Change::Archive,
+                Line {
+                    icon: "alp:pics",
+                    tone: Tone::Blue,
+                    title: t.t("summary.photos"),
+                    value,
+                    tag,
+                    ready: true,
+                    change: self.asks_place(),
+                },
             );
         }
         let enc = self.encrypt.get() == Some(true);
+        let restore = self.restore_card();
         add(
-            if enc {
-                "channel-secure-symbolic"
-            } else {
-                "changes-allow-symbolic"
+            Change::Lock,
+            Line {
+                icon: if enc { "alp:lockC" } else { "alp:lockO" },
+                tone: if enc { Tone::Blue } else { Tone::Lime },
+                title: t.t("summary.protection"),
+                value: t.t(if enc {
+                    "summary.encrypted"
+                } else {
+                    "summary.open"
+                }),
+                // The words come once the archive exists.
+                tag: (enc && !restore).then(|| (t.t("summary.words"), Tone::Warn)),
+                ready: !enc || restore,
+                change: !restore,
             },
-            if enc { Tone::Blue } else { Tone::Warn },
-            text(t, "summary.protection", "Protection"),
-            if enc {
-                text(
-                    t,
-                    "summary.encrypted",
-                    "Encrypted: opens only with your Archive Lock Password (your ALP-OS Password)",
-                )
-            } else {
-                text(
-                    t,
-                    "summary.open",
-                    "Not encrypted: the disk opens on any computer",
-                )
-            },
-            None,
         );
+        if let Some(n) = self.new_name().as_str() {
+            add(
+                Change::Name,
+                Line {
+                    icon: "alp:person",
+                    tone: Tone::Violet,
+                    title: t.t("name3.label"),
+                    value: n.to_string(),
+                    tag: None,
+                    ready: true,
+                    change: true,
+                },
+            );
+        }
         add(
-            "dialog-password-symbolic",
-            Tone::Bad,
-            text(t, "summary.password", "ALP-OS Password"),
-            if self.no_pw.get() {
-                text(t, "summary.password.none", "None")
-            } else {
-                text(t, "summary.password.set", "Set")
+            Change::Password,
+            Line {
+                icon: "alp:pwd",
+                tone: Tone::Warn,
+                title: t.t("summary.password"),
+                value: t.t(if self.no_pw.get() {
+                    "summary.password.none"
+                } else {
+                    "summary.password.set"
+                }),
+                tag: None,
+                ready: true,
+                change: !self.restore.pre.get(),
             },
-            None,
         );
         // Disks with files on them: the strong warning and the slide here,
         // the only confirm (UX strategy 0.2.89), with a large Cancel.
@@ -3142,7 +3033,8 @@ impl SetupUi {
         // (what formatting means) and confirmed with the slide, also when
         // it looks blank (owner, 0.2.92 test).
         let strong = match self.effective_pick() {
-            Some(Pick::Disks(d)) => d.holds_files && !d.erase.is_empty(),
+            // Confirmed disk by disk on the cards: named here only.
+            Some(Pick::Disks(d)) => d.holds_files && !d.erase.is_empty() && !d.agreed,
             Some(Pick::Erase(..)) => true,
             _ => false,
         };
@@ -3208,15 +3100,70 @@ impl SetupUi {
         self.summary_slide_hint.set_visible(strong);
         self.summary_go.set_sensitive(!strong);
         style::cancel_role(&self.summary_back, strong, t);
+        self.summary_why.set_visible(!strong);
+        // With the slide on this page the button says what it does.
         style::set_button_icon_text(
             &self.summary_go,
-            "object-select-symbolic",
-            &if erases {
-                text(t, "summary.go.erase", "Erase and set up")
+            "go-next-symbolic",
+            &t.t(if strong {
+                "summary.go.erase"
             } else {
-                text(t, "summary.go", "Set up ALP-OS")
-            },
+                "common.continue"
+            }),
         );
+    }
+
+    /// Change on the summary: that question again, then back here with
+    /// every other answer kept.
+    fn change(&self, c: Change) {
+        if self.sending.get() {
+            return;
+        }
+        let early = self.open_early.borrow().clone();
+        match c {
+            Change::Network | Change::Zone => {
+                if let Some(f) = early {
+                    f(if c == Change::Network {
+                        Jump::Network
+                    } else {
+                        Jump::Zone
+                    });
+                }
+            }
+            // Another way asks everything after it again.
+            Change::Way => {
+                if let Some(f) = early {
+                    self.forget_answers();
+                    self.kept_stick.set(false);
+                    f(Jump::Place);
+                }
+            }
+            Change::System => self.back_before_place(),
+            Change::Archive => {
+                self.chosen.borrow_mut().take();
+                if !self.restore_card() {
+                    self.encrypt.set(None);
+                }
+                self.next_question();
+            }
+            Change::Lock => {
+                let was = self.encrypt.replace(None);
+                self.next_question();
+                if was == Some(true) && self.lock.encrypt.is_sensitive() {
+                    self.lock.encrypt.set_active(true);
+                }
+            }
+            Change::Name => {
+                self.named.set(false);
+                self.next_question();
+            }
+            Change::Password => {
+                self.held.borrow_mut().take();
+                self.no_pw.set(false);
+                self.pw_note.set("");
+                self.show_page(PwPage::Password);
+            }
+        }
     }
 
     /// The Where page's answer to the disk picked before the password
@@ -3708,9 +3655,13 @@ impl SetupUi {
         use alp_screen::restore_view::password_line;
         let (by, _) = self.restore.sent.get();
         let (key, fallback) = password_line(by, self.restore.kept_old.get());
-        self.restore
-            .done_pw
-            .say("ok", &text(&self.texts, key, fallback));
+        if let Some(l) = style::find_class(self.restore.done_pw.upcast_ref(), "row-line")
+            .and_downcast::<gtk4::Label>()
+        {
+            l.set_label(&text(&self.texts, key, fallback));
+        }
+        self.restored_where
+            .set_visible(self.kept_stick.get() || self.place.get());
         if self.stack.visible_child_name().as_deref() != Some(PAGES[9]) {
             self.restore.done_go.set_sensitive(true);
         }
@@ -3771,7 +3722,39 @@ impl SetupUi {
         });
     }
 
+    /// Opens one of this module's pages with its step line.
+    fn open(&self, page: &str) {
+        if let Some(w) = self.stack.child_by_name(page) {
+            let (n, of) = self.step_of(page);
+            style::set_steps(&w, n, of, &step_words(&self.texts, n, of, step_name(page)));
+            style::scroll_top(&w);
+        }
+        self.stack.set_visible_child_name(page);
+    }
+
+    /// WELCOME HOME!, the last page of the setup.
+    fn welcome_home(&self) {
+        self.home_go.set_sensitive(true);
+        self.home_note.set("");
+        self.open(PAGES[12]);
+        self.home_go.grab_focus();
+    }
+
     fn ask_words(&self) {
+        // The page names the words it asks for.
+        let n = self.asked.get().map(|n| n.to_string());
+        if let Some(l) = self
+            .stack
+            .child_by_name(PAGES[3])
+            .and_then(|p| style::find_class(&p, "lead"))
+            .and_downcast::<gtk4::Label>()
+        {
+            l.set_label(
+                &self
+                    .texts
+                    .fill("check.sub", &[("a", &n[0]), ("b", &n[1]), ("c", &n[2])]),
+            );
+        }
         for (i, n) in self.asked.get().iter().enumerate() {
             self.confirm_labels[i].set_label(
                 &self
@@ -3781,8 +3764,8 @@ impl SetupUi {
             self.confirm_entries[i].set_text("");
         }
         self.confirm_note.set("");
+        self.open(PAGES[3]);
         self.confirm_entries[0].grab_focus();
-        self.stack.set_visible_child_name(PAGES[3]);
     }
 
     fn commit_words(&self) {
@@ -4049,6 +4032,7 @@ impl SetupUi {
             // spec 4.1). The page comes from the answers on this screen,
             // never from the state alone ([`setup::password_page`]).
             Step::Password => match setup::password_page(self.answers()) {
+                PwPage::Name => PAGES[13],
                 PwPage::Password => PAGES[0],
                 PwPage::Where => {
                     let installing = self.system.borrow().is_some()
@@ -4084,24 +4068,24 @@ impl SetupUi {
             Step::Pool {
                 start,
                 percent,
-                message,
                 failed,
                 ..
             } => {
                 self.sync_pool_leave(step, failed.is_some());
-                self.bar.set_fraction(f64::from(*percent) / 100.0);
-                self.bar.set_text(Some(&format!("{percent} %")));
-                let starting = *percent == 0 && failed.is_none();
-                self.pool_wait.set_visible(starting);
-                self.pool_spin.set_spinning(starting);
-                self.bar.set_visible(!starting);
+                // ALP-OS runs already: only the disk and the archive.
+                self.ms.show_row(1, false);
+                self.ms.at(failed
+                    .is_none()
+                    .then_some(if *percent == 0 { 0 } else { 2 }));
+                self.ms
+                    .percent((*percent > 0 && failed.is_none()).then_some(*percent));
                 match failed {
                     Some(why) => {
                         self.pool_line.say("bad", why);
                         self.pool_retry.set_visible(true);
                     }
                     None => {
-                        self.pool_line.say("", message);
+                        self.pool_line.set("");
                         self.pool_retry.set_visible(false);
                     }
                 }
@@ -4190,7 +4174,12 @@ impl SetupUi {
             }
             Step::Phone => {
                 self.wipe_words();
-                PAGES[4]
+                // WELCOME HOME! stays until Open Home.
+                if visible.as_deref() == Some(PAGES[12]) {
+                    PAGES[12]
+                } else {
+                    PAGES[4]
+                }
             }
         };
         if let Some(w) = self.stack.child_by_name(want) {
@@ -4203,6 +4192,9 @@ impl SetupUi {
             match want {
                 w if w == PAGES[0] => {
                     self.pw1.grab_focus();
+                }
+                w if w == PAGES[13] => {
+                    self.name.grab_focus();
                 }
                 w if w == PAGES[6] => {
                     if self.restore.pw_field.is_visible() && self.restore.pw_box.is_visible() {
@@ -4269,6 +4261,23 @@ impl SetupUi {
             self.installing.set(false);
         }
         self.choose.set(w["pool"].as_str() == Some("choose"));
+        *self.net_words.borrow_mut() = {
+            use alp_screen::model::bar::{Bar, Net};
+            match Bar::from_state(w).net {
+                Net::Cable => self.texts.t("summary.net.cable"),
+                Net::Wifi(name, _) => name,
+                Net::Off | Net::Waiting => String::new(),
+            }
+        };
+        let enc = w["archive"]["encrypted"].as_bool() == Some(true);
+        self.home_enc.set_label(&self.texts.t(if enc {
+            "summary.encrypted"
+        } else {
+            "summary.open"
+        }));
+        (if enc { Tone::Blue } else { Tone::Lime }).apply(&self.home_enc);
+        self.home_gallery
+            .set_visible(w["immich"]["state"].as_str() == Some("starting"));
         // A phone paired on the pairing pages and signed in to the photos
         // (ADR 0033 §17) ends the phone step: say so and offer Finish.
         let line = setup::connected_phone(w).map(|name| {
@@ -4451,7 +4460,7 @@ impl SetupUi {
                 if let Err(e) = r {
                     // install.busy / install.prepared: the state shows it.
                     if !matches!(e.key.as_str(), "install.busy" | "install.prepared") {
-                        self.pool_wait.set_visible(false);
+                        self.ms.at(None);
                         self.pool_line.say("bad", &error_text(t, &e));
                         style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
                         self.install_back.set(true);
@@ -4463,6 +4472,8 @@ impl SetupUi {
                 if let Err(e) = r {
                     self.phone_note.say("bad", &error_text(t, &e));
                     self.rec_note.say("bad", &error_text(t, &e));
+                    self.home_note.say("bad", &error_text(t, &e));
+                    self.home_go.set_sensitive(true);
                 }
             }
         }
@@ -4493,6 +4504,11 @@ mod tests {
             "Step 7 of 7 · Phone"
         );
         assert_eq!(step_name(PAGES[2]), step_name(PAGES[3]));
+        // The archive's name counts with the password.
+        assert_eq!(
+            step_words(&t, page_step(PAGES[13], true, 9), 9, step_name(PAGES[13])),
+            "Step 7 of 9 · Name"
+        );
     }
 
     #[test]
@@ -4507,16 +4523,16 @@ mod tests {
     fn steps_follow_the_setup_v3_order() {
         let w = crate::where_page::PAGE;
         // Welcome 1, Network 2, Time zone 3 (its own page, setup v3), place
-        // 4, photos' place, password, encrypt, recovery, phone (0.2.89).
-        let stick: Vec<usize> = [w, PAGES[0], PAGES[7], PAGES[2], PAGES[4]]
+        // 4, photos' place, encrypt, password, recovery, phone (demo 0.28).
+        let stick: Vec<usize> = [w, PAGES[7], PAGES[0], PAGES[2], PAGES[4]]
             .iter()
             .map(|p| page_step(p, true, 9))
             .collect();
         assert_eq!(stick, [5, 6, 7, 8, 9]);
         assert_eq!(page_step(PAGES[1], true, 9), 7);
-        // Installed (ADR 0032): photos disks, password, encrypt (archive or
+        // Installed (ADR 0032): photos disks, encrypt, password (archive or
         // old words with it), recovery, phone.
-        let inst: Vec<usize> = ["install", PAGES[0], PAGES[7], PAGES[2], PAGES[4]]
+        let inst: Vec<usize> = ["install", PAGES[7], PAGES[0], PAGES[2], PAGES[4]]
             .iter()
             .map(|p| page_step(p, false, 8))
             .collect();
@@ -4529,11 +4545,15 @@ mod tests {
 
     #[test]
     fn the_last_step_asks_for_a_phone() {
-        // Setup v3 (ADR 0034): "All ready! Connect a phone?", Connect or Skip.
+        // Demo 0.28: ALL SET UP, then set up phone backup or skip.
         let t = texts();
-        assert_eq!(t.t("phone.step.title"), "All ready! Connect a phone?");
-        assert_eq!(t.t("phone.step.go"), "Connect");
+        assert_eq!(t.t("phone.step.title"), "ALL SET UP");
+        assert_eq!(t.t("phone.step.go"), "Set up phone backup");
         assert_eq!(t.t("phone.step.later"), "Skip for now");
+        // WELCOME HOME! counts with it, whatever the number of steps.
+        for of in [7, 8, 9] {
+            assert_eq!(page_step(PAGES[12], true, of), of);
+        }
     }
 
     #[test]

@@ -14,8 +14,17 @@ use std::path::Path;
 fn every_screen_slide_has_a_big_cancel() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut checked = 0;
+    // The modules' own folders too (setup/, install/, disks/).
+    let mut files: Vec<_> = Vec::new();
     for e in fs::read_dir(&src).unwrap().flatten() {
         let p = e.path();
+        if p.is_dir() {
+            files.extend(fs::read_dir(&p).unwrap().flatten().map(|e| e.path()));
+        } else {
+            files.push(p);
+        }
+    }
+    for p in files {
         if p.extension().and_then(|x| x.to_str()) != Some("rs") {
             continue;
         }

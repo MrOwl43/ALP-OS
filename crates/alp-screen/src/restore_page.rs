@@ -69,12 +69,12 @@ pub struct RestoreUi {
     pub pw: gtk4::PasswordEntry,
     pub pw_line: style::Note,
     /// The words tab's first line.
-    pub words_intro: style::Note,
+    pub words_intro: gtk4::Label,
     /// The three steps while the archive opens.
     pub steps: gtk4::Box,
-    steps_rows: Vec<(gtk4::Image, gtk4::Label)>,
+    ms: crate::setup::milestones::Milestones,
     /// The restored page's password line and its Continue.
-    pub done_pw: style::Note,
+    pub done_pw: gtk4::Box,
     pub done_go: gtk4::Button,
     /// The failed page's reason and its Try again.
     pub fail_line: style::Note,
@@ -120,28 +120,24 @@ fn pair(a: &gtk4::ToggleButton, b: &gtk4::ToggleButton) -> gtk4::Box {
 
 impl RestoreUi {
     pub fn new(t: &Texts) -> Self {
-        let remember_yes = toggle(
-            &text(t, "rpw.yes", "Yes, I remember it"),
-            "object-select-symbolic",
-        );
-        let remember_no = toggle(
-            &text(t, "rpw.no", "No, set a new one"),
-            "view-refresh-symbolic",
-        );
+        // The demo's two cards; the choice shows as the lock page's does.
+        let card = |key: &str| {
+            let words = style::text(&t.t(key), &["heading"], true);
+            gtk4::ToggleButton::builder()
+                .child(&words)
+                .css_classes(["opt"])
+                .hexpand(true)
+                .build()
+        };
+        let remember_yes = card("rpw.yes");
+        let remember_no = card("rpw.no");
         let remember = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
             .build();
-        remember.append(&pair(&remember_yes, &remember_no));
-        for b in [&remember_yes, &remember_no] {
-            b.connect_toggled(|b| {
-                if b.is_active() {
-                    b.add_css_class("suggested-action");
-                } else {
-                    b.remove_css_class("suggested-action");
-                }
-            });
-        }
+        let two = pair(&remember_yes, &remember_no);
+        two.set_halign(gtk4::Align::Fill);
+        remember.append(&two);
         remember_yes.set_active(true);
         let rpw_old = gtk4::PasswordEntry::builder()
             .show_peek_icon(true)
@@ -186,7 +182,7 @@ impl RestoreUi {
             &t.t("common.continue"),
             &["suggested-action", "pill"],
         );
-        let back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let back = style::button("go-previous-symbolic", &t.t("restore.other"), &["pill"]);
         back.set_halign(gtk4::Align::Start);
         back.set_visible(false);
         let rpw_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
@@ -223,36 +219,16 @@ impl RestoreUi {
         pw_box.append(&pw_line.root);
         pw_box.append(&pw_field);
 
-        let words_intro = style::Note::new(
-            "",
-            &text(
-                t,
-                "restore.words.intro",
-                "You received your 12 recovery words when you first set up this ALP-Archive.",
-            ),
+        let words_intro = style::text(&t.t("restore.words.intro"), &["dim-label"], true);
+
+        let ms = crate::setup::milestones::Milestones::new(
+            &restore_view::MILESTONES.map(|(key, fallback)| text(t, key, fallback)),
         );
+        let steps = ms.root.clone();
+        steps.set_visible(false);
 
-        let steps = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(12))
-            .halign(gtk4::Align::Center)
-            .visible(false)
-            .build();
-        let steps_rows = restore_view::MILESTONES
-            .iter()
-            .map(|(key, fallback)| {
-                let row = gtk4::Box::builder().spacing(style::px(12)).build();
-                let img = gtk4::Image::from_icon_name("radio-symbolic");
-                img.set_pixel_size(style::px(20));
-                let l = style::text(&text(t, key, fallback), &["heading"], false);
-                row.append(&img);
-                row.append(&l);
-                steps.append(&row);
-                (img, l)
-            })
-            .collect();
-
-        let done_pw = style::Note::new("", "");
+        let done_pw =
+            crate::setup::answer_row("alp:pwd", crate::style::Tone::Warn, &t.t("pw.label"), "");
         let done_go = style::button(
             "go-next-symbolic",
             &t.t("common.continue"),
@@ -292,7 +268,7 @@ impl RestoreUi {
             pw_line,
             words_intro,
             steps,
-            steps_rows,
+            ms,
             done_pw,
             done_go,
             fail_line,
@@ -308,15 +284,7 @@ impl RestoreUi {
 
     /// The three steps: those before `at` ticked, `at` working.
     pub fn show_step(&self, at: usize) {
-        for (i, (img, l)) in self.steps_rows.iter().enumerate() {
-            let name = match i.cmp(&at) {
-                std::cmp::Ordering::Less => "object-select-symbolic",
-                std::cmp::Ordering::Equal => "content-loading-symbolic",
-                std::cmp::Ordering::Greater => "radio-symbolic",
-            };
-            img.set_icon_name(Some(name));
-            l.set_opacity(if i > at { 0.6 } else { 1.0 });
-        }
+        self.ms.at(Some(at));
     }
 
     /// Which tabs exist (after "No, set a new one", only the words).

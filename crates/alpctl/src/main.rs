@@ -21,13 +21,15 @@ fn main() {
         ["live", "immich", rest @ ..] => immich::cli(rest),
         ["live", "pair", rest @ ..] => alp_live::pairing::cli(rest),
         ["live", "update", rest @ ..] => alp_live::update::cli(rest),
+        // The scheduled restart's timer (ADR 0053).
+        ["live", "power", rest @ ..] => alp_live::reboot_schedule::cli(rest),
         // Setup v3 (ADR 0034): only alpd starts it, in its own mount namespace.
         ["live", "target", rest @ ..] => alp_live::target::cli(rest),
         // Settings > Network at start (alp-network-config.service, ADR 0045).
         ["network", "write"] => network_write(),
         _ => {
             eprintln!(
-                "usage: alpctl live report | screen | screen-back | splash | protect-disks | diag | bootlog | term-logs | archive … | index … | immich … | update … | target … | alpctl network write"
+                "usage: alpctl live report | screen | screen-back | splash | protect-disks | diag | bootlog | term-logs | archive … | index … | immich … | update … | power scheduled | target … | alpctl network write"
             );
             2
         }

@@ -193,10 +193,111 @@ pub fn file(id: &str, dark: bool) -> Option<String> {
     }
 }
 
+/// The demo's `symbols`: line icons it draws with a glyph of the pack.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("lockC", "lock"),
+    ("lockO", "unlock"),
+    ("check", "done"),
+    ("warn", "hazard"),
+    ("gear", "settings"),
+    ("moon", "idle"),
+    ("cable", "lan"),
+    ("disk", "hdd"),
+    ("usbs", "usb"),
+    ("chip", "cpu"),
+    ("bar", "gauge"),
+    ("pics", "gallery"),
+    ("film", "video"),
+    ("doc", "file"),
+    ("imp", "importf"),
+    ("exp", "download"),
+    ("rcode", "words"),
+    ("pwd", "key"),
+    ("list", "checklist"),
+    ("trashw", "trash"),
+    ("warntrash", "trash"),
+    ("recov", "restore"),
+    ("pc", "laptop"),
+];
+
+/// The id of the drawing the demo shows for `id` (its own `symbols` table
+/// first), or `None` for an id it does not have.
+pub fn known(id: &str) -> Option<&'static str> {
+    let id = SYMBOLS
+        .iter()
+        .find(|(from, _)| *from == id)
+        .map_or(id, |(_, to)| to);
+    PACK.iter().chain(UI).find(|x| **x == id).copied()
+}
+
+/// The demo's drawing for a theme icon the screen names, so a page that
+/// still uses a theme name shows the demo's icon.
+pub fn for_theme_icon(name: &str) -> Option<&'static str> {
+    known(match name.strip_suffix("-symbolic").unwrap_or(name) {
+        "phone" => "phone",
+        "network-wireless" => "wifi",
+        "network-wired" => "cable",
+        "drive-harddisk" | "drive-multidisk" => "disk",
+        "drive-removable-media" | "media-removable" => "usb",
+        "preferences-system-time" | "document-open-recent" => "clock",
+        "preferences-desktop-locale" => "globe",
+        "image-x-generic" => "pics",
+        "folder" => "folder",
+        "computer" => "pc",
+        "channel-secure" | "changes-prevent" | "system-lock-screen" => "lockC",
+        "channel-insecure" | "changes-allow" => "lockO",
+        "dialog-warning" | "dialog-error" => "warn",
+        "dialog-information" | "help-about" => "info",
+        "user-trash" | "edit-delete" => "trash",
+        "object-select" => "check",
+        "view-refresh" | "system-reboot" => "restart",
+        "software-update-available" => "update",
+        "system-shutdown" => "power",
+        "document-edit" => "rcode",
+        "send-to" | "folder-download" => "exp",
+        "preferences-system" | "alp-settings" => "gear",
+        "dialog-password" => "pwd",
+        "audio-volume-high" => "vol",
+        "system-search" => "search",
+        "preferences-system-notifications" => "bell",
+        "weather-clear" => "sun",
+        "zoom-in" => "textsize",
+        "text-x-generic" => "doc",
+        "video-x-generic" => "film",
+        "video-display" => "display",
+        "go-home" => "home",
+        "alp-stop" => "stophand",
+        _ => return None,
+    })
+}
+
 /// The icon's SVG text, built into the screen.
 pub fn svg(id: &str, dark: bool) -> Option<&'static str> {
     let f = file(id, dark)?;
     data::DATA.iter().find(|(p, _)| *p == f).map(|(_, s)| *s)
+}
+
+/// The drawing in one colour, as the demo shows an icon beside words (its
+/// `uiGlyph`): the pack's blue and green parts take the icon's own colour;
+/// red, yellow and orange keep their meaning. The gallery keeps its picture
+/// in blues, and the computer on Welcome its blue screen.
+pub fn one_colour(id: &str, svg: &str) -> String {
+    const BLUE: [&str; 2] = ["#3b8eff", "#0071e3"];
+    const GREEN: [&str; 2] = ["#34c759", "#1e8e3e"];
+    let swap = |s: String, from: &[&str], to: &str| from.iter().fold(s, |s, f| s.replace(f, to));
+    match id {
+        "laptop" | "display" => svg.to_string(),
+        "gallery" => swap(
+            swap(svg.to_string(), &GREEN, "#2a6dcc"),
+            &["#ffd60a", "#f6c026"],
+            "#ffffff",
+        ),
+        _ => swap(
+            swap(svg.to_string(), &BLUE, "currentColor"),
+            &GREEN,
+            "currentColor",
+        ),
+    }
 }
 
 /// `svg` drawn in `color` (a CSS colour such as `#242424`) at `px` x `px`:
@@ -231,6 +332,31 @@ pub fn tinted(svg: &str, color: &str, px: u32) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_theme_name_gives_the_demos_drawing() {
+        assert_eq!(for_theme_icon("object-select-symbolic"), Some("done"));
+        assert_eq!(for_theme_icon("changes-allow-symbolic"), Some("unlock"));
+        assert_eq!(for_theme_icon("alp-stop"), Some("stophand"));
+        assert_eq!(for_theme_icon("go-next-symbolic"), None);
+        assert_eq!(known("wifi"), Some("wifi"));
+        assert_eq!(known("no such icon"), None);
+        for (from, to) in SYMBOLS {
+            assert!(PACK.contains(to), "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn an_icon_beside_words_has_one_colour() {
+        for dark in [false, true] {
+            let t = one_colour("wifi", svg("wifi", dark).unwrap());
+            assert!(t.contains("currentColor"));
+            assert!(!t.contains("#3b8eff") && !t.contains("#0071e3"));
+            // A warning's red or yellow stays.
+            let g = one_colour("gallery", svg("gallery", dark).unwrap());
+            assert!(g.contains("#2a6dcc"));
+        }
+    }
 
     #[test]
     fn every_icon_is_built_in_and_drawn_in_the_colour_and_size_asked() {

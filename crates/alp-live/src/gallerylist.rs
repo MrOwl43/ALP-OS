@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The gallery's photos and videos as a list of our own, in the index: the
+//! Files page (`filelist`) shows, sorts and searches it. The photo service
+//! keeps phone uploads under names nobody can read; here each has its real
+//! name, day, size and the phone or camera that made it.
+//!
+//! Made for libraries of millions: read in pages of 1000 that never start
+//! from the front again, written straight to the disk, nothing held in
+//! memory but the changes since the last full reading.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::import::{unword, word};
+use crate::layout::{self, Day};
+
+const PAGE: usize = 1000;
+/// With more changes than this, the whole list is read again.
+const MOST_CHANGES: usize = 20_000;
+/// Where the photo service sees the imported folders.
+const IMPORTS: &str = "/archive/";
+
+/// One photo or video of the gallery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    pub id: String,
+    pub name: String,
+    /// 0: not known yet.
+    pub size: u64,
+    pub day: Option<Day>,
+    /// The phone or camera, as its make and model; empty: not known.
+    pub device: String,
+    /// An imported file: its place in the archive's folders.
+    pub at: Option<PathBuf>,
+    /// Any other: its place in the photo service's own store, as
+    /// `upload/…` or `library/…`.
+    pub store: Option<PathBuf>,
+    /// The id of a live photo's moving half.
+    pub live: Option<String>,
+}
+
+/// An id of the photo service.
+fn id_of(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .map(str::to_string)
+}
+
+/// A path the photo service gave, below `top`; never out of it.
+fn below(v: &Value, top: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(v.as_str()?.strip_prefix(top)?);
+    p.components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+        .then_some(p)
+}
+
+/// Its place in the store from the service's own path (`/data/upload/…`).
+pub fn in_store(v: &Value) -> Option<PathBuf> {
+    below(v, "/data/").filter(|p| p.starts_with("upload") || p.starts_with("library"))
+}
+
+impl Asset {
+    /// From the photo service's answer. `None` for what is not shown (in
+    /// its trash, or the moving half of a live photo).
+    fn read(v: &Value) -> Option<(String, Option<Self>)> {
+        let id = id_of(&v["id"])?;
+        let shown = v["isTrashed"] != true
+            && matches!(v["visibility"].as_str(), Some("timeline" | "archive"));
+        if !shown {
+            return Some((id, None));
+        }
+        let e = &v["exifInfo"];
+        Some((
+            id.clone(),
+            Some(Self {
+                id,
+                name: v["originalFileName"].as_str().unwrap_or("?").to_string(),
+                size: e["fileSizeInByte"].as_u64().unwrap_or(0),
+                day: v["localDateTime"].as_str().and_then(Day::parse),
+                device: layout::camera_name(e["make"].as_str(), e["model"].as_str())
+                    .unwrap_or_default(),
+                at: below(&v["originalPath"], IMPORTS),
+                store: in_store(&v["originalPath"]),
+                live: id_of(&v["livePhotoVideoId"]),
+            }),
+        ))
+    }
+
+    fn line(&self) -> String {
+        let one = |t: &str| match t {
+            "" => "-".to_string(),
+            "-" => "%2d".to_string(),
+            "." | ".." => "?".to_string(),
+            t => word(Path::new(t)),
+        };
+        format!(
+            "{} {} {} {} {} {} {} {}",
+            self.id,
+            self.size,
+            self.day.map_or("-".into(), Day::day_folder),
+            one(&self.name.replace('/', " ")),
+            one(&self.device),
+            self.at.as_deref().map_or("-".into(), word),
+            self.store.as_deref().map_or("-".into(), word),
+            self.live.as_deref().unwrap_or("-"),
+        )
+    }
+
+    fn parse(l: &str) -> Option<Self> {
+        let w: Vec<&str> = l.split(' ').collect();
+        let [id, size, day, name, device, at, store, live] = w[..] else {
+            return None;
+        };
+        let one = |t: &str| match t {
+            "-" => Some(String::new()),
+            t => unword(t).map(|p| p.to_string_lossy().into_owned()),
+        };
+        let path = |t: &str| match t {
+            "-" => Some(None),
+            t => unword(t).map(Some),
+        };
+        Some(Self {
+            id: id.into(),
+            size: size.parse().ok()?,
+            day: Day::parse(day),
+            name: one(name)?,
+            device: one(device)?,
+            at: path(at)?,
+            store: path(store)?,
+            live: (live != "-").then(|| live.to_string()),
+        })
+    }
+}
+
+/// The list's files.
+pub struct List {
+    /// Everything at the last full reading.
+    all: PathBuf,
+    /// Changed since; a later line wins; `gone <id>` for one that left.
+    changes: PathBuf,
+    /// Since when the next reading asks (the photo service's time words).
+    since: PathBuf,
+}
+
+/// Asks the photo service (`POST /search/metadata`).
+pub type Ask<'a> = &'a mut dyn FnMut(Value) -> Result<Value, String>;
+
+impl List {
+    pub fn new(folder: &Path) -> Self {
+        Self {
+            all: folder.join("gallery.list"),
+            changes: folder.join("gallery.changes"),
+            since: folder.join("gallery.since"),
+        }
+    }
+
+    /// Was the whole gallery read once?
+    pub fn complete(&self) -> bool {
+        self.all.exists()
+    }
+
+    fn unfinished(&self) -> PathBuf {
+        self.all.with_extension("list.new")
+    }
+
+    fn changed(&self) -> HashMap<String, Option<Asset>> {
+        let mut by = HashMap::new();
+        for l in lines(&self.changes) {
+            if let Some(id) = l.strip_prefix("gone ") {
+                by.insert(id.to_string(), None);
+            } else if let Some(a) = Asset::parse(&l) {
+                by.insert(a.id.clone(), Some(a));
+            }
+        }
+        by
+    }
+
+    /// Every photo and video, one after the other. While the first reading
+    /// is under way: those it has so far.
+    pub fn each(&self, say: &mut dyn FnMut(Asset)) {
+        let all = if self.complete() {
+            self.all.clone()
+        } else {
+            self.unfinished()
+        };
+        let mut changed = self.changed();
+        for l in lines(&all) {
+            let id = l.split(' ').next().unwrap_or_default();
+            match changed.remove(id) {
+                Some(Some(a)) => say(a),
+                Some(None) => {}
+                None => {
+                    if let Some(a) = Asset::parse(&l) {
+                        say(a);
+                    }
+                }
+            }
+        }
+        for a in changed.into_values().flatten() {
+            say(a);
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        let mut n = 0;
+        self.each(&mut |_| n += 1);
+        n
+    }
+
+    /// The photo service's id of an imported file.
+    pub fn id_of(&self, at: &Path) -> Option<String> {
+        let mut id = None;
+        self.each(&mut |a| {
+            if a.at.as_deref() == Some(at) {
+                id = Some(a.id);
+            }
+        });
+        id
+    }
+
+    /// Read the whole gallery. `now`: the time before it began. `go_on`:
+    /// asked between pages.
+    pub fn read_all(
+        &self,
+        now: &str,
+        ask: Ask,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        if let Some(d) = self.all.parent() {
+            fs::create_dir_all(d).map_err(io)?;
+        }
+        let new = self.unfinished();
+        let mut out = BufWriter::new(fs::File::create(&new).map_err(io)?);
+        let mut n = 0u64;
+        // Each page starts at the last one's time; those of that very time
+        // come again and are left out. Only when one time fills a page does
+        // the service count its way through (`cursor`).
+        let mut from: Option<String> = None;
+        let mut cursor = Value::Null;
+        let mut seen: HashSet<String> = HashSet::new();
+        loop {
+            if !go_on(n) {
+                return Err("stopped".into());
+            }
+            let mut filter = json!({"visibility": {"in": ["timeline", "archive"]},
+                                    "trashedAt": {"eq": null}});
+            if let Some(t) = &from {
+                filter["takenAt"] = json!({"gte": t});
+            }
+            let mut body = json!({"filter": filter, "size": PAGE, "withExif": true,
+                "orderBy": {"field": "fileCreatedAt", "direction": "asc"}});
+            if !cursor.is_null() {
+                body["cursor"] = cursor.take();
+            }
+            let r = ask(body)?;
+            let items = r["assets"]["items"]
+                .as_array()
+                .ok_or("the photo service gave no list")?;
+            for v in items {
+                if let Some((id, Some(a))) = Asset::read(v)
+                    && !seen.contains(&id)
+                {
+                    writeln!(out, "{}", a.line()).map_err(io)?;
+                    n += 1;
+                }
+            }
+            // Shown while it grows.
+            out.flush().map_err(io)?;
+            let next = &r["assets"]["nextCursor"];
+            if next.is_null() {
+                break;
+            }
+            let time = |v: &Value| v["fileCreatedAt"].as_str().map(str::to_string);
+            let last = items.last().and_then(time);
+            if last.is_some() && last != from {
+                seen = items
+                    .iter()
+                    .filter(|v| time(v) == last)
+                    .filter_map(|v| v["id"].as_str().map(str::to_string))
+                    .collect();
+                from = last;
+            } else {
+                seen.extend(
+                    items
+                        .iter()
+                        .filter_map(|v| v["id"].as_str().map(str::to_string)),
+                );
+                cursor = next.clone();
+            }
+        }
+        out.get_ref().sync_all().map_err(io)?;
+        let _ = fs::remove_file(&self.changes);
+        self.set_since(now)?;
+        fs::rename(&new, &self.all).map_err(io)
+    }
+
+    /// Read what changed since the last time. `false`: too much, or never
+    /// read: the whole gallery has to be read.
+    pub fn read_changes(&self, now: &str, ask: Ask) -> Result<bool, String> {
+        let since = lines(&self.since).next();
+        let (Some(since), true) = (since, self.complete()) else {
+            return Ok(false);
+        };
+        let before = self.changed();
+        let mut add = String::new();
+        let mut n = before.len();
+        let mut cursor = Value::Null;
+        loop {
+            let mut body = json!({"filter": {"updatedAt": {"gte": since}},
+                "size": PAGE, "withExif": true,
+                "orderBy": {"field": "fileCreatedAt", "direction": "asc"}});
+            if !cursor.is_null() {
+                body["cursor"] = cursor.take();
+            }
+            let r = ask(body)?;
+            let items = r["assets"]["items"]
+                .as_array()
+                .ok_or("the photo service gave no list")?;
+            for (id, a) in items.iter().filter_map(Asset::read) {
+                if before.get(&id) == Some(&a) {
+                    continue;
+                }
+                add += &a.map_or_else(|| format!("gone {id}"), |a| a.line());
+                add.push('\n');
+                n += 1;
+            }
+            if n > MOST_CHANGES {
+                return Ok(false);
+            }
+            cursor = r["assets"]["nextCursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+        if !add.is_empty() {
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.changes)
+                .and_then(|mut f| {
+                    // A line cut off by a power cut ends here.
+                    f.write_all(b"\n")?;
+                    f.write_all(add.as_bytes())?;
+                    f.sync_all()
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        self.set_since(now)?;
+        Ok(true)
+    }
+
+    fn set_since(&self, now: &str) -> Result<(), String> {
+        let new = self.since.with_extension("new");
+        fs::write(&new, now)
+            .and_then(|()| fs::rename(&new, &self.since))
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn lines(at: &Path) -> impl Iterator<Item = String> {
+    fs::File::open(at)
+        .ok()
+        .map(BufReader::new)
+        .into_iter()
+        .flat_map(|r| r.lines().map_while(Result::ok))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(n: usize, time: usize) -> Value {
+        json!({"id": format!("00000000-0000-4000-8000-{n:012}"), "originalFileName": format!("IMG {n}.jpg"),
+            "fileCreatedAt": format!("2026-12-10T00:00:{:02}.{:03}Z", time / 1000, time % 1000),
+            "localDateTime": "2026-12-10T02:00:00.000Z",
+            "originalPath": if n == 3 { "/archive/Cameras/Canon EOS/2026/2026-12/IMG 3.jpg" } else { "/data/upload/a/x.jpg" },
+            "isTrashed": false, "visibility": "timeline",
+            "exifInfo": {"make": "Google", "model": "Pixel 9", "fileSizeInByte": 5}})
+    }
+
+    /// A photo service of its own small kind.
+    struct Service(Vec<Value>);
+    impl Service {
+        fn ask(&self, q: &Value) -> Value {
+            let after = q["filter"]["takenAt"]["gte"].as_str().unwrap_or("");
+            let skip: usize = q["cursor"].as_str().map_or(0, |c| c.parse().unwrap());
+            let mut v: Vec<&Value> = self
+                .0
+                .iter()
+                .filter(|a| a["fileCreatedAt"].as_str().unwrap() >= after)
+                .filter(|a| a["isTrashed"] != true || q["filter"].get("trashedAt").is_none())
+                .collect();
+            v.sort_by_key(|a| a["fileCreatedAt"].as_str().unwrap().to_string());
+            let page: Vec<_> = v.iter().skip(skip).take(PAGE).collect();
+            let more = v.len() > skip + PAGE;
+            json!({"assets": {"items": page,
+                "nextCursor": if more { json!((skip + PAGE).to_string()) } else { Value::Null }}})
+        }
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("alp-gallist-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn every_photo_once_whatever_the_pages() {
+        // Many at one time (a burst, or files without a date): 1500 of them.
+        for same in [0usize, 1500] {
+            let s = Service(
+                (0..2600)
+                    .map(|n| asset(n, if n < same { 7 } else { n }))
+                    .collect(),
+            );
+            let d = folder(&format!("pages{same}"));
+            let l = List::new(&d);
+            assert!(!l.complete());
+            l.read_all("2026-12-11T00:00:00Z", &mut |q| Ok(s.ask(&q)), &mut |_| {
+                true
+            })
+            .unwrap();
+            let mut ids = Vec::new();
+            l.each(&mut |a| ids.push(a.id));
+            ids.sort();
+            let n = ids.len();
+            ids.dedup();
+            assert_eq!((n, ids.len()), (2600, 2600));
+            assert_eq!(
+                l.id_of(Path::new("Cameras/Canon EOS/2026/2026-12/IMG 3.jpg"))
+                    .as_deref(),
+                s.0[3]["id"].as_str()
+            );
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn changes_replace_add_and_take_away() {
+        let mut s = Service((0..5).map(|n| asset(n, n)).collect());
+        let d = folder("changes");
+        let l = List::new(&d);
+        assert_eq!(l.read_changes("t", &mut |q| Ok(s.ask(&q))), Ok(false));
+        l.read_all("t", &mut |q| Ok(s.ask(&q)), &mut |_| true)
+            .unwrap();
+        s.0[0]["isTrashed"] = json!(true);
+        s.0[1]["originalFileName"] = json!("beach.jpg");
+        s.0[2]["visibility"] = json!("hidden");
+        s.0.push(asset(9, 9));
+        for _ in 0..2 {
+            assert_eq!(l.read_changes("t2", &mut |q| Ok(s.ask(&q))), Ok(true));
+            let mut names = Vec::new();
+            l.each(&mut |a| names.push(a.name));
+            names.sort();
+            assert_eq!(names, ["IMG 3.jpg", "IMG 4.jpg", "IMG 9.jpg", "beach.jpg"]);
+        }
+        assert_eq!(l.count(), 4);
+        // The service does not answer: the list stays as it is.
+        assert!(
+            l.read_changes("t3", &mut |_| Err("starting".into()))
+                .is_err()
+        );
+        assert_eq!(l.count(), 4);
+        // Stopped in the middle: the old list stays too.
+        assert!(
+            l.read_all("t4", &mut |q| Ok(s.ask(&q)), &mut |_| false)
+                .is_err()
+        );
+        assert_eq!(l.count(), 4);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_line_holds_any_name() {
+        let a = Asset::read(&asset(1, 1)).unwrap().1.unwrap();
+        let odd = Asset {
+            name: "-".into(),
+            device: String::new(),
+            size: 0,
+            day: None,
+            at: Some("Cameras/a b/ש.jpg".into()),
+            store: None,
+            live: Some("00000000-0000-4000-8000-000000000002".into()),
+            ..a.clone()
+        };
+        assert_eq!(a.device, "Google Pixel 9");
+        for x in [a, odd] {
+            assert_eq!(Asset::parse(&x.line()), Some(x));
+        }
+        assert_eq!(Asset::read(&json!({"id": "../x"})), None);
+        assert_eq!(
+            in_store(&json!("/data/upload/a/x.jpg")),
+            Some("upload/a/x.jpg".into())
+        );
+        for bad in [
+            "/data/upload/../../etc/shadow",
+            "/data/thumbs/x.jpg",
+            "/etc/shadow",
+            "/data//etc/shadow",
+        ] {
+            assert_eq!(in_store(&json!(bad)), None, "{bad}");
+        }
+    }
+}
