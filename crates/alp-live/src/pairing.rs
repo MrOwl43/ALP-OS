@@ -1048,15 +1048,25 @@ mod tests {
         let Some(good) = request(&ec, "/CN=phone") else {
             return;
         };
-        assert!(check_csr(&good).is_ok());
-        // A comment in the request prints the very lines a P-256 key prints.
+        if let Err(e) = check_csr(&good) {
+            panic!("{}", e.message);
+        }
+        // A comment in the request (as hex: "\nPublic-Key: (256 bit)\nASN1 OID:
+        // prime256v1\n") prints the very lines a P-256 key prints.
         let said = [
             "-newkey",
             "rsa:1024",
             "-addext",
-            "nsComment=\nPublic-Key: (256 bit)\nASN1 OID: prime256v1\n",
+            "2.16.840.1.113730.1.13=DER:162c0a5075626c69632d4b65793a202832\
+             353620626974290a41534e31204f49443a207072696d6532353676310a",
         ];
         let bad = request(&said, "/CN=phone").unwrap();
+        let all = run_in(
+            "openssl",
+            &["req", "-in", "/dev/stdin", "-noout", "-text"],
+            &bad,
+        );
+        assert!(p256_key_text(&all.unwrap()), "the trick itself");
         assert!(check_csr(&bad).is_err());
         let p384 = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-384"];
         assert!(check_csr(&request(&p384, "/CN=phone").unwrap()).is_err());
