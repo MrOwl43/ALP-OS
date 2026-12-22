@@ -81,6 +81,8 @@ pub struct Prefs {
     /// Scheduled restart (ADR 0053), off by default; its time of day is
     /// in `time_zone`.
     pub reboot: Option<crate::reboot_schedule::Schedule>,
+    /// Dark look (the top bar's light/dark switch, demo 0.28); off: light.
+    pub ui_dark: bool,
 }
 
 impl Default for Prefs {
@@ -98,6 +100,7 @@ impl Default for Prefs {
             remote_relay: String::new(),
             home_hide: Vec::new(),
             reboot: None,
+            ui_dark: false,
         }
     }
 }
@@ -253,6 +256,10 @@ impl Prefs {
                 .get("reboot_schedule")
                 .and_then(|r| crate::reboot_schedule::Schedule::from_json(r).ok())
                 .unwrap_or(d.reboot),
+            ui_dark: v
+                .get("ui_dark")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.ui_dark),
         }
     }
 
@@ -268,6 +275,7 @@ impl Prefs {
             "lock_hide": self.lock_hide,
             "home_hide": self.home_hide,
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
+            "ui_dark": self.ui_dark,
         })
     }
 
@@ -315,6 +323,9 @@ impl Prefs {
                 "lock_hide" => {
                     next.lock_hide = lock_hide_of(v)
                         .ok_or("\"lock_hide\" must be a list of lock screen items.")?;
+                }
+                "ui_dark" => {
+                    next.ui_dark = v.as_bool().ok_or("\"ui_dark\" must be true or false.")?;
                 }
                 "home_hide" => {
                     next.home_hide = names_of(v, &HOME_NOTES)
@@ -412,6 +423,16 @@ mod tests {
     }
 
     #[test]
+    fn the_dark_look_is_off_by_default_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["ui_dark"], false);
+        p.apply(&json!({"ui_dark": true})).unwrap();
+        assert!(Prefs::parse(&p.file_json().to_string()).ui_dark, "kept");
+        assert!(p.apply(&json!({"ui_dark": "yes"})).is_err());
+        assert!(p.ui_dark, "a wrong value changes nothing");
+    }
+
+    #[test]
     fn only_https_relays_with_plain_characters() {
         assert!(relay_ok("https://relay.example.org:8443"));
         assert!(!relay_ok("https://"));
@@ -449,7 +470,8 @@ mod tests {
             p.json(),
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
-                   "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"}})
+                   "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
+                   "ui_dark": false})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

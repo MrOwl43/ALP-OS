@@ -1,73 +1,140 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// crates/alp-screen/src/topbar_layout.rs
-//! Pure logic for determining the order of items in the top‑bar.
-//! The ordering follows the new requirement: the **home** icon must be the first item,
-//! the former top‑left icon must be the second, and the **power** icon must be the last.
-//! This module contains no GTK or other UI dependencies – it is a simple pure‑function
-//! that can be unit‑tested in isolation.
-//
-//! The enum is intentionally minimal and can be extended later if more items are added.
+//! What the top bar shows on each page (demo 0.28 `render()`), kept apart
+//! from GTK so it can be tested: power on the left on every page; on setup
+//! pages the setup's progress ("Act n · name" with four bars) in the middle
+//! and only the battery and the light/dark switch on the right; on app
+//! pages the logo and name on the left, the clock in the middle, and the
+//! light/dark switch, notifications, keyboard layout (only with more than
+//! one), network, battery (only with one) and Settings on the right.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TopBarItem {
-    /// Home icon (leftmost)
-    Home,
-    /// Former top‑left icon (now the second)
-    FormerTopLeft,
-    /// Power icon (rightmost)
-    Power,
+/// The four acts of the first setup (demo `ACTN`), as text keys.
+pub const ACT_KEYS: [&str; 4] = ["act.hello", "act.decide", "act.make", "act.connect"];
+
+/// The setup act (1 to 4) a page belongs to (demo `ACT`), by the stack's
+/// page name; `None` for a page outside the first setup.
+pub fn act_of(page: &str) -> Option<u8> {
+    Some(match page {
+        "start-welcome" | "start-network" | "start-zone" => 1,
+        "where" | "install" | "install-confirm" | "disk-cards" | "delete-wizard"
+        | "setup-password" | "setup-protect" => 2,
+        "install-progress" | "setup-pool" | "setup-recovery" | "setup-words" | "setup-confirm"
+        | "setup-summary" | "setup-restored" | "setup-restorefail" | "setup-rpw" => 3,
+        "setup-phone" | "setup-installed" | "pair-qr" | "pair-password" | "pair-immich"
+        | "pair-approve" => 4,
+        _ => return None,
+    })
 }
 
-/// Returns the default ordering of the top‑bar items.
-///
-/// The order is:
-/// 1. `Home`
-/// 2. `FormerTopLeft`
-/// 3. `Power`
-///
-/// This function is pure and deterministic; it can be called from any part of the
-/// application that needs to know the layout without importing any UI crates.
-pub fn default_topbar_order() -> Vec<TopBarItem> {
-    vec![
-        TopBarItem::Home,
-        TopBarItem::FormerTopLeft,
-        TopBarItem::Power,
-    ]
+/// One thing on the right of the top bar, in the demo's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    Theme,
+    Bell,
+    Keyboard,
+    Network,
+    Battery,
+    Settings,
+}
+
+/// What a page's top bar shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    /// Logo and name on the left (app pages).
+    pub logo: bool,
+    /// The setup's act in the middle (setup pages); else the clock.
+    pub act: Option<u8>,
+    /// The right side, left to right.
+    pub right: Vec<Item>,
+}
+
+/// The layout for a page. `setup`: the first setup is on; `layouts`: the
+/// number of keyboard layouts; `battery`: the computer has one.
+pub fn layout(page: &str, setup: bool, layouts: usize, battery: bool) -> Layout {
+    let act = if setup { act_of(page) } else { None };
+    let mut right = Vec::new();
+    if act.is_some() || setup {
+        if battery {
+            right.push(Item::Battery);
+        }
+        right.push(Item::Theme);
+        return Layout {
+            logo: false,
+            act,
+            right,
+        };
+    }
+    right.push(Item::Theme);
+    right.push(Item::Bell);
+    if layouts > 1 {
+        right.push(Item::Keyboard);
+    }
+    right.push(Item::Network);
+    if battery {
+        right.push(Item::Battery);
+    }
+    right.push(Item::Settings);
+    Layout {
+        logo: true,
+        act: None,
+        right,
+    }
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default, unused_mut)]
 mod tests {
     use super::*;
 
     #[test]
-    fn order_is_home_first() {
-        let order = default_topbar_order();
-        assert_eq!(order.first(), Some(&TopBarItem::Home));
-    }
-
-    #[test]
-    fn order_is_power_last() {
-        let order = default_topbar_order();
-        assert_eq!(order.last(), Some(&TopBarItem::Power));
-    }
-
-    #[test]
-    fn order_length_is_three() {
-        let order = default_topbar_order();
-        assert_eq!(order.len(), 3);
-    }
-
-    #[test]
-    fn items_in_expected_sequence() {
-        let order = default_topbar_order();
+    fn setup_pages_show_the_act_battery_and_theme_only() {
+        let l = layout("setup-password", true, 2, true);
+        assert_eq!(l.act, Some(2));
+        assert!(!l.logo);
+        assert_eq!(l.right, vec![Item::Battery, Item::Theme]);
         assert_eq!(
-            order,
+            layout("start-welcome", true, 1, false).right,
+            vec![Item::Theme]
+        );
+    }
+
+    #[test]
+    fn app_pages_follow_the_demo_order() {
+        let l = layout("home", false, 1, false);
+        assert!(l.logo && l.act.is_none());
+        assert_eq!(
+            l.right,
+            vec![Item::Theme, Item::Bell, Item::Network, Item::Settings]
+        );
+        assert_eq!(
+            layout("settings", false, 2, true).right,
             vec![
-                TopBarItem::Home,
-                TopBarItem::FormerTopLeft,
-                TopBarItem::Power
+                Item::Theme,
+                Item::Bell,
+                Item::Keyboard,
+                Item::Network,
+                Item::Battery,
+                Item::Settings
             ]
         );
+    }
+
+    #[test]
+    fn acts_match_the_demo() {
+        for (p, a) in [
+            ("start-welcome", 1),
+            ("start-zone", 1),
+            ("where", 2),
+            ("setup-protect", 2),
+            ("setup-summary", 3),
+            ("setup-words", 3),
+            ("setup-pool", 3),
+            ("setup-rpw", 3),
+            ("setup-phone", 4),
+        ] {
+            assert_eq!(act_of(p), Some(a), "{p}");
+        }
+        assert_eq!(act_of("home"), None);
+        assert_eq!(ACT_KEYS.len(), 4);
+        // The same page after setup is an app page: no act.
+        assert_eq!(layout("install", false, 1, false).act, None);
     }
 }

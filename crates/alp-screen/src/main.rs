@@ -797,8 +797,37 @@ fn build(app: &adw::Application) {
             u.gallery.close();
             u.stack.set_visible_child_name("home");
         });
-        let u = ui.clone();
-        ui.bar.errors.connect_clicked(move |b| u.msgs.toggle(b));
+        // The bell (demo 0.28): Settings > Notifications and logs once
+        // signed in after setup; else the message list over the page.
+        let (u, c) = (ui.clone(), ctx.clone());
+        ui.bar.errors.connect_clicked(move |b| {
+            if u.open.get() && !u.in_setup.get() {
+                u.gallery.close();
+                c.back_to("notes");
+            } else {
+                u.msgs.toggle(b);
+            }
+        });
+        // The light/dark switch (owner OK 2026-12-22, demo 0.28): at once
+        // on the screen, then kept by alpd (`ui_dark`); if alpd cannot keep
+        // it, the look goes back.
+        let (u, c) = (ui.clone(), ctx.clone());
+        ui.bar.theme.connect_clicked(move |_| {
+            let on = !style::dark();
+            style::set_dark(on);
+            u.bar.show_theme(&u.texts);
+            let u2 = u.clone();
+            c.post(
+                "live/prefs",
+                serde_json::json!({ "ui_dark": on }),
+                move |res| {
+                    if res.is_err() {
+                        style::set_dark(!on);
+                        u2.bar.show_theme(&u2.texts);
+                    }
+                },
+            );
+        });
         let u = ui.clone();
         ui.bar.settings.connect_clicked(move |_| {
             u.gallery.close();
@@ -823,7 +852,6 @@ fn build(app: &adw::Application) {
         // The status icons open their settings (owner, 2026-12-01).
         for (btn, cat) in [
             (&ui.bar.net_btn, "network"),
-            (&ui.bar.disk_btn, "disk"),
             (&ui.bar.clock_btn, "time"),
             (&ui.bar.battery_btn, "power"),
         ] {
@@ -1281,6 +1309,10 @@ fn redraw_bar(ui: &Ui) {
         ui.bar.root.set_visible(page != "saver");
         ui.bar
             .show(&ui.texts, b, &page, ui.open.get(), ui.in_setup.get());
+        if let Some(w) = ui.stack.visible_child() {
+            let acts = ui.in_setup.get() && alp_screen::topbar_layout::act_of(&page).is_some();
+            style::steps_in_bar(&w, acts);
+        }
     }
 }
 

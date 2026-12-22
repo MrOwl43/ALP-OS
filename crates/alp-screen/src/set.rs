@@ -357,6 +357,8 @@ pub struct DisplayPrefs {
     pub modes: bool,
     pub natural_pref: bool,
     pub auto_scale: Option<f64>,
+    /// The dark look (`prefs.ui_dark`, the top bar's switch).
+    pub dark: bool,
 }
 
 impl DisplayPrefs {
@@ -372,6 +374,7 @@ impl DisplayPrefs {
             modes: has(w, "display_modes"),
             natural_pref: has(w, "natural_scrolling"),
             auto_scale: w["display"]["auto_scale"].as_f64(),
+            dark: p["ui_dark"].as_bool().unwrap_or(false),
         }
     }
 }

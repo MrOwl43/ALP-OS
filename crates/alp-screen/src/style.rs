@@ -100,24 +100,42 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .on-wallpaper, .on-wallpaper label { color: #ffffff; }
 .on-wallpaper .lead { color: rgba(255,255,255,0.88); }
 
-/* Top bar: thin and see-through over the wallpaper, white icons */
-.topbar { background-color: rgba(6,12,40,0.28); min-height: 40px; padding: 0 12px; color: #ffffff; }
-.topbar label { color: #ffffff; }
-.topbar .brand { font-weight: 700; }
+/* Top bar (demo 0.28): one solid line, 52 px; power on the left, the
+   setup's progress or the clock in the middle, the switches on the right. */
+.topbar { background-color: #e9e9e6; min-height: 52px; padding: 0 14px; color: #1d1d1f;
+  border-bottom: 1px solid rgba(0,0,0,0.2); }
+.topbar label { color: #1d1d1f; }
+.topbar .brand { font-weight: 800; letter-spacing: 0.3px; }
 .topbar .tag { background-color: #fff1d6; color: #8a4b00; border-radius: 99px;
   padding: 1px 10px; font-size: 9.5pt; font-weight: 700; }
 .topbar .ip { font-family: monospace; font-size: 11pt; }
-.topbar .stat { padding: 0 6px; color: #ffffff; }
-.topbar .stat.tone-warn { color: #ffd479; }
-.topbar .stat.tone-bad { color: #ff9b94; }
-.topbar button { min-height: 40px; min-width: 40px; padding: 0 10px; border-radius: 10px;
-  background: transparent; color: #ffffff; box-shadow: none; border: none; }
-.topbar button:hover { background-color: rgba(255,255,255,0.18); }
-.topbar .home-btn { background-color: rgba(255,255,255,0.18); }
-.topbar *:focus:focus-visible { outline-color: #ffffff; }
-.topbar .tone-ok { color: #ffffff; }
-.topbar .tone-warn { color: #ffd479; }
-.topbar .tone-bad { color: #ff9b94; }
+.topbar .stat { padding: 0 4px; color: #1d1d1f; }
+.topbar .stat.tone-warn { color: #9a4a00; }
+.topbar .stat.tone-bad { color: #c4000f; }
+.topbar button { min-height: 40px; min-width: 40px; padding: 0 8px; border-radius: 8px;
+  background: transparent; color: #1d1d1f; box-shadow: none; border: none; }
+.topbar button:hover { background-color: #e4e4e1; }
+.topbar .home-btn { background-color: #e4e4e1; }
+.topbar *:focus:focus-visible { outline-color: @ACCENT@; }
+.topbar .tone-ok { color: #1d1d1f; }
+.topbar .tone-warn { color: #9a4a00; }
+.topbar .tone-bad { color: #c4000f; }
+.topbar .act-name { font-size: 10pt; color: #4a4a52; }
+.act-bar { min-width: 34px; min-height: 5px; border-radius: 3px; background-color: #d5d5d1; }
+.act-bar.done { background-color: #3584e4; }
+.act-bar.now { min-width: 44px; background-color: #1d1d1f; }
+.topbar .bat-text { font-size: 10pt; }
+.topbar .kbd-text { font-size: 10pt; font-weight: 700; }
+
+/* Bottom bar (demo 0.28): 76 px, the top bar's colour; Back on the left,
+   the page's "why" line in the middle, the page's buttons on the right. */
+.footbar { background-color: #e9e9e6; min-height: 76px; padding: 0 22px; color: #1d1d1f;
+  border-top: 1px solid rgba(0,0,0,0.2); }
+.footbar label { color: #1d1d1f; }
+.footbar .dim-label { color: #1d1d1f; font-weight: 600; }
+.alp .footbar button.pill { min-height: 46px; }
+.alp .footbar button.suggested-action { min-width: 166px; }
+.alp .footbar button.back-btn { min-width: 120px; }
 
 /* Status colours (text and glyphs) */
 .tone-ok { color: #1a7f37; }
@@ -157,7 +175,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 /* White windows: large round corners, a soft deep shadow, no frame */
 .alp .card, .panel, .window-card { background-color: #ffffff; color: #1d1d1f; border-radius: 22px;
   border: none; box-shadow: 0 1px 2px rgba(0,0,0,0.06), 0 22px 56px rgba(8,16,60,0.35); }
-.panel { padding: 32px 40px; min-height: 440px; }
+.panel { padding: 28px 40px; min-height: 330px; }
 .setup-list { min-height: 240px; }
 /* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
 .cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
@@ -255,7 +273,7 @@ label.pill-chip.tone-grey { background-color: #6e7380; }
 .alp button.destructive-action { background-color: #d70015; color: #ffffff; }
 .alp button.destructive-action:disabled { background-color: #eba3a9; color: #ffffff; }
 .alp button.flat { color: @ACCENT@; }
-.alp .topbar button.flat { color: #ffffff; }
+.alp .topbar button.flat { color: #1d1d1f; }
 /* A quiet link ("Set up later", "Later"): plain weight, no frame */
 .alp button.quiet-link { font-weight: normal; min-height: 0; padding: 2px 10px; }
 .alp button.quiet-link:hover { text-decoration: underline; background: none; }
@@ -451,6 +469,101 @@ label.pill-chip.tone-grey { background-color: #6e7380; }
 .term-body { padding: 6px; }
 "#;
 
+/// The dark look (the top bar's switch, demo 0.28 colours): loaded after
+/// [`CSS`], so these rules win. Surfaces #242424 / #303030, text white,
+/// grey text #c4c6cc (contrast at least 4.5:1 on #303030).
+const DARK_CSS: &str = r#"
+@define-color window_bg_color #242424;
+@define-color window_fg_color #ffffff;
+@define-color view_bg_color #303030;
+@define-color view_fg_color #ffffff;
+@define-color card_bg_color #303030;
+@define-color card_fg_color #ffffff;
+@define-color dialog_bg_color #2a2a2a;
+@define-color dialog_fg_color #ffffff;
+@define-color popover_bg_color #303030;
+@define-color popover_fg_color #ffffff;
+@define-color error_color #ff9a8a;
+@define-color warning_color #ffd166;
+@define-color success_color #8ff0b3;
+window.alp { background-color: #16233f;
+  background-image: linear-gradient(165deg, #16233f 0%, #2b2150 55%, #3a2147 100%); color: #ffffff; }
+.dim-label, row .subtitle, expander row .subtitle, .row-sub, .alp row:disabled .title,
+.alp row:disabled .subtitle { color: #c4c6cc; }
+.lead { color: #d8d9de; }
+.caption-up { color: #c4c6cc; }
+.error { color: #ff9a8a; }
+.warning { color: #ffd166; }
+.tone-ok { color: #8ff0b3; }
+.tone-warn { color: #ffd166; }
+.tone-bad { color: #ff9a8a; }
+.tone-violet { color: #d4b2ff; }
+.tone-teal { color: #7fe0da; }
+.tone-grey { color: #c4c6cc; }
+.hero-badge.tone-ok { background-color: #17402b; color: #8ff0b3; }
+.hero-badge.tone-warn { background-color: #4d3a10; color: #ffd166; }
+.hero-badge.tone-bad { background-color: #4d1d1f; color: #ff9a8a; }
+.hero-badge.tone-blue { background-color: #17314f; color: #9cc4f5; }
+.hero-badge.tone-violet { background-color: #3a2752; color: #d4b2ff; }
+.hero-badge.tone-teal { background-color: #123f3d; color: #7fe0da; }
+.hero-badge.tone-grey { background-color: #3a3a3a; color: #c4c6cc; }
+.alp .card, .panel, .window-card { background-color: #303030; color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.3), 0 22px 56px rgba(0,0,0,0.5); }
+.window-card { background-color: #2a2a2a; }
+.note { background-color: #17314f; color: #ffffff; }
+.note.warn { background-color: #4d3a10; }
+.note.bad { background-color: #4d1d1f; }
+.alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
+  background-color: #3a3a3a; color: #ffffff; }
+.alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: #474747; }
+.alp row button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: #17314f; color: #9cc4f5; }
+.alp row button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: #1f3f63; }
+.alp row button.suggested-action { background-color: #17314f; color: #9cc4f5; }
+.alp row button.destructive-action { background-color: #4d1d1f; color: #ff9a8a; }
+.alp button.flat { color: #9cc4f5; }
+.alp button.suggested-action:disabled { background-color: #2c4a73; color: #c4c6cc; }
+.alp row button.quiet-remove { color: #c4c6cc; }
+.alp row button.quiet-remove:hover { color: #ff9a8a; background-color: #4d1d1f; }
+.alp entry, .alp passwordentry { background-color: #1c1c1c; color: #ffffff; border-color: #4a4a4a; }
+.alp progressbar trough, .alp scale trough { background-color: #4a4a4a; }
+.alp progressbar text { color: #c4c6cc; }
+.cat-side { background-color: #262626; border-right: 1px solid rgba(255,255,255,0.06); }
+.cat-list row:hover { background-color: rgba(255,255,255,0.06); }
+.cat-list row.cat-head label { color: #9aa0aa; }
+.alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #17314f; color: #9cc4f5; }
+.advice.tone-warn { color: #ffd166; }
+.advice.tone-ok { color: #8ff0b3; }
+.kind-badge.kind-hdd { background-color: #17402b; color: #8ff0b3; }
+.kind-badge.kind-ssd { background-color: #17314f; color: #9cc4f5; }
+.kind-badge.kind-usb, .kind-badge.kind-card { background-color: #3a2752; color: #d4b2ff; }
+.step-dot { background-color: #4a4a4a; }
+.alp .boxed-list { background-color: #303030; box-shadow: 0 0 0 1px rgba(255,255,255,0.08); }
+.alp row.danger-row { background-color: #4d1d1f; }
+.footer-bar { background-color: #303030; border-top: 1px solid rgba(255,255,255,0.08); }
+.slide-track { background-color: #4d1d1f; }
+.slide-text { color: #ffb3a8; }
+.danger-box { background-color: #303030; border: 1px solid rgba(255,255,255,0.1); }
+.danger-box.lose { background-color: #3d2224; }
+.danger-box.keep { background-color: #1f3328; }
+.msg-chip { background-color: #3a3a3a; color: #ffffff; }
+.need-row { background-color: #4d3a10; }
+.word-n-chip { background-color: #3a3a3a; }
+.reminders { background-color: rgba(48,48,48,0.94); }
+.open-banner { color: #ffffff; }
+.disk-card-archive { background-color: #303030; }
+.disk-page .disk-card-archive > box > label, .disk-page .disk-card-archive > box > .dim-label,
+.disk-page .disk-card-archive .disk-icon { color: #ffffff; }
+.topbar, .footbar { background-color: #1c1c1c; color: #ffffff; border-color: rgba(0,0,0,0.2); }
+.topbar label, .footbar label, .footbar .dim-label, .topbar .stat, .topbar button,
+.alp .topbar button.flat, .topbar .tone-ok { color: #ffffff; }
+.topbar .act-name { color: #c4c6cc; }
+.topbar .stat.tone-warn, .topbar .tone-warn { color: #ffd479; }
+.topbar .stat.tone-bad, .topbar .tone-bad { color: #ff9b94; }
+.topbar button:hover, .topbar .home-btn { background-color: #3a3a3a; }
+.act-bar { background-color: #3a3a3a; }
+.act-bar.now { background-color: #ffffff; }
+"#;
+
 /// Opens a done setup step again (main.rs), with the words for its
 /// tooltip ("Back to step {n}").
 pub type StepJump = Rc<dyn Fn(usize)>;
@@ -466,6 +579,8 @@ thread_local! {
     static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
     static THEME_ACCENT: Cell<&'static str> = const { Cell::new("#0a62d9") };
     static THEME_WALL: Cell<&'static str> = const { Cell::new("") };
+    /// The dark look is on (the top bar's switch; `ui_dark` in the prefs).
+    static DARK: Cell<bool> = const { Cell::new(false) };
     /// Widgets whose pixel size follows the scale, with their size at 1.0.
     static ICONS: RefCell<Vec<(glib::WeakRef<gtk4::Image>, i32)>> = const { RefCell::new(Vec::new()) };
     static CLAMPS: RefCell<Vec<(glib::WeakRef<adw::Clamp>, i32)>> = const { RefCell::new(Vec::new()) };
@@ -524,8 +639,13 @@ pub fn scale_css(css: &str, scale: f64) -> String {
 }
 
 fn load_css() {
+    let mut sheet = CSS.to_string();
+    if dark() {
+        sheet.push_str(DARK_CSS);
+    }
     let css = scale_css(
-        &CSS.replace("@ACCENT@", THEME_ACCENT.with(Cell::get))
+        &sheet
+            .replace("@ACCENT@", THEME_ACCENT.with(Cell::get))
             .replace("@WALLPAPER@", THEME_WALL.with(Cell::get)),
         scale(),
     );
@@ -578,6 +698,27 @@ pub fn set_scale(s: f64) -> bool {
             None => false,
         });
     });
+    true
+}
+
+/// The dark look is on.
+pub fn dark() -> bool {
+    DARK.with(Cell::get)
+}
+
+/// Turns the dark look on or off (the top bar's switch); returns false
+/// when it did not change.
+pub fn set_dark(on: bool) -> bool {
+    if dark() == on {
+        return false;
+    }
+    DARK.with(|c| c.set(on));
+    adw::StyleManager::default().set_color_scheme(if on {
+        adw::ColorScheme::ForceDark
+    } else {
+        adw::ColorScheme::ForceLight
+    });
+    load_css();
     true
 }
 
@@ -789,6 +930,13 @@ pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
     i.set_pixel_size(px(size));
     ICONS.with(|v| v.borrow_mut().push((i.downgrade(), size)));
     i.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    paint_demo_icon(&i, id, size, color);
+    i
+}
+
+/// Draws one of the demo's icons into `i` again (another icon or colour,
+/// such as after the light/dark switch).
+pub fn paint_demo_icon(i: &gtk4::Image, id: &str, size: i32, color: &str) {
     if let Some(svg) = alp_screen::icons::svg(id, false) {
         let drawn = alp_screen::icons::tinted(svg, color, (px(size) * 3).max(1) as u32);
         let bytes = glib::Bytes::from_owned(drawn.into_bytes());
@@ -797,7 +945,6 @@ pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
             Err(e) => eprintln!("alp-screen: icon {id}: {e}"),
         }
     }
-    i
 }
 
 /// The big round icon at the top of a page. A name `alp:<id>` is one of
@@ -1037,6 +1184,24 @@ impl Help {
 }
 
 /// "Step 2 of 4" with dots, for the first-start pages.
+/// Hides (or shows again) the step dots inside `page`: during the first
+/// setup the top bar shows the act instead (demo 0.28 has no dots in the
+/// card); an install opened from Settings keeps its dots.
+pub fn steps_in_bar(page: &gtk4::Widget, in_bar: bool) {
+    let mut todo = vec![page.clone()];
+    while let Some(w) = todo.pop() {
+        if w.has_css_class("steps") {
+            w.set_visible(!in_bar);
+            continue;
+        }
+        let mut c = w.first_child();
+        while let Some(x) = c {
+            c = x.next_sibling();
+            todo.push(x);
+        }
+    }
+}
+
 pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
     let b = gtk4::Box::builder()
         .spacing(px(8))
@@ -1165,7 +1330,7 @@ pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
 
 /// Like [`panel`], but the card scrolls only `children`; `footer` (the main
 /// button or the buttons row) stays at the bottom of the card, in view.
-pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> adw::Clamp {
+pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> gtk4::Box {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(px(16))
@@ -1188,15 +1353,95 @@ pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i3
         .css_classes(["panel"])
         .build();
     card.append(&scrolled);
-    card.append(footer);
     let c = clamp(width);
     c.set_child(Some(&card));
     c.set_valign(gtk4::Align::Center);
-    c.set_margin_top(px(20));
-    c.set_margin_bottom(px(20));
+    c.set_vexpand(true);
+    c.set_margin_top(px(14));
+    c.set_margin_bottom(px(14));
     c.set_margin_start(px(24));
     c.set_margin_end(px(24));
-    c
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    page.append(&c);
+    page.append(&foot_bar(footer));
+    page
+}
+
+/// Several pinned pieces in one bottom-bar row (demo 0.28 `.foot`): the
+/// "why" lines (labels) in the middle, the buttons on the right; a Back
+/// row (a box with a stretching gap) keeps Back on the left, with the why
+/// lines in its gap.
+pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
+    let why = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(px(4))
+        .hexpand(true)
+        .valign(gtk4::Align::Center)
+        .build();
+    let mut rest: Vec<&gtk4::Widget> = Vec::new();
+    for p in pins {
+        if let Some(l) = p.downcast_ref::<gtk4::Label>() {
+            l.set_justify(gtk4::Justification::Center);
+            l.set_halign(gtk4::Align::Center);
+            why.append(*p);
+        } else {
+            rest.push(*p);
+        }
+    }
+    let row = gtk4::Box::builder().spacing(px(12)).hexpand(true).build();
+    // A Back row: its empty stretching gap becomes the why lines' place.
+    let gap = |b: &gtk4::Box| {
+        let mut c = b.first_child();
+        while let Some(x) = c {
+            if x.is_hexpand_set() && x.first_child().is_none() && x.is::<gtk4::Box>() {
+                return Some(x);
+            }
+            c = x.next_sibling();
+        }
+        None
+    };
+    if let [one] = rest.as_slice()
+        && let Some(nav) = one.downcast_ref::<gtk4::Box>()
+        && let Some(g) = gap(nav)
+    {
+        if why.first_child().is_some() {
+            nav.insert_child_after(&why, Some(&g));
+            nav.remove(&g);
+        }
+        nav.set_hexpand(true);
+        row.append(nav);
+        return row;
+    }
+    // No Back: the same empty place on the left (demo: 120 px), so the
+    // why lines stay in the middle.
+    row.append(&gtk4::Box::builder().width_request(px(120)).build());
+    row.append(&why);
+    for p in rest {
+        p.set_hexpand(false);
+        p.set_valign(gtk4::Align::Center);
+        row.append(p);
+    }
+    row
+}
+
+/// The bottom bar (demo 0.28 `.foot`): the page's buttons, Back and "why"
+/// line on one full-width strip in the top bar's colour, always in view.
+pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
+    footer.set_valign(gtk4::Align::Center);
+    let bar = gtk4::Box::builder()
+        .css_classes(["footbar"])
+        .valign(gtk4::Align::End)
+        .build();
+    if footer.is::<gtk4::Button>() {
+        // One button: on the right, its own size (demo: the main action).
+        bar.append(&gtk4::Box::builder().hexpand(true).build());
+    } else {
+        footer.set_hexpand(true);
+    }
+    bar.append(footer);
+    bar
 }
 
 /// Lets a page scroll when the screen is small (1366 x 768 laptops,

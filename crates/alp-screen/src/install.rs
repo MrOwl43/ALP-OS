@@ -370,30 +370,44 @@ fn page_with(
     page.set_vexpand(true);
     page.add_css_class("setup-list");
     b.append(page);
-    let bar = gtk4::Box::builder()
-        .spacing(style::px(12))
-        .css_classes(["footer-bar"])
-        .build();
-    // A widget marked `start` sits at the left end (Refresh).
+    let bar = gtk4::Box::builder().spacing(style::px(12)).build();
+    // Widgets marked `start` sit at the left end (Back, Cancel, Refresh),
+    // the notes in the middle, the other buttons on the right (demo 0.28).
     for w in buttons.iter().filter(|w| w.has_css_class("start")) {
         bar.append(*w);
     }
-    let fill = gtk4::Box::builder().hexpand(true).build();
-    bar.append(&fill);
-    for w in buttons.iter().filter(|w| !w.has_css_class("start")) {
+    let middle = gtk4::Box::builder()
+        .hexpand(true)
+        .valign(gtk4::Align::Center)
+        .build();
+    for w in buttons
+        .iter()
+        .filter(|w| !w.has_css_class("start") && w.is::<gtk4::Label>())
+    {
+        w.set_hexpand(true);
+        if let Some(l) = w.downcast_ref::<gtk4::Label>() {
+            l.set_justify(gtk4::Justification::Center);
+        }
+        middle.append(*w);
+    }
+    bar.append(&middle);
+    for w in buttons
+        .iter()
+        .filter(|w| !w.has_css_class("start") && !w.is::<gtk4::Label>())
+    {
         bar.append(*w);
     }
-    b.append(&bar);
-    // In a light window over the wallpaper, buttons along its bottom.
+    // In a light window over the wallpaper; the buttons in the bottom bar
+    // (demo 0.28).
     let outer = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
     let w = style::window(&b, style::SETUP_W);
-    w.set_vexpand(false);
+    w.set_vexpand(true);
     w.set_valign(gtk4::Align::Center);
-    outer.set_valign(gtk4::Align::Center);
     outer.set_vexpand(true);
     outer.append(&w);
+    outer.append(&style::foot_bar(bar.upcast_ref()));
     (outer, title)
 }
 
@@ -774,9 +788,10 @@ impl InstallUi {
             .css_classes(["error"])
             .wrap(true)
             .build();
+        // Cancel or Back: on the left of the bottom bar (demo 0.28).
         let cancel = gtk4::Button::builder()
             .label(text(t, "common.cancel", "Cancel"))
-            .css_classes(["pill"])
+            .css_classes(["pill", "start"])
             .build();
         let next = style::button(
             "go-next-symbolic",
@@ -798,9 +813,9 @@ impl InstallUi {
             ),
             &choose,
             &[
+                cancel.upcast_ref(),
                 refresh.upcast_ref(),
                 choose_note.upcast_ref(),
-                cancel.upcast_ref(),
                 next.upcast_ref(),
             ],
         );
@@ -860,7 +875,7 @@ impl InstallUi {
         let back = style::button(
             "window-close-symbolic",
             &text(t, "common.cancel", "Cancel"),
-            &["pill", "cancel-big"],
+            &["pill", "cancel-big", "start"],
         );
         let go = style::button(
             "edit-delete-symbolic",

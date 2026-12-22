@@ -499,16 +499,7 @@ pub(crate) fn page_at(
     match pins.as_slice() {
         [] => style::scroll(&style::panel(&all, width)).upcast(),
         [one] => style::panel_pinned(&all, one, width).upcast(),
-        many => {
-            let foot = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(style::px(8))
-                .build();
-            for p in many {
-                foot.append(*p);
-            }
-            style::panel_pinned(&all, foot.upcast_ref(), width).upcast()
-        }
+        many => style::panel_pinned(&all, style::foot_row(many).upcast_ref(), width).upcast(),
     }
 }
 

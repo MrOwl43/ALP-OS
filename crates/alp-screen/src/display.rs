@@ -44,6 +44,7 @@ pub fn apply_scale(w: &Value) {
     let p = DisplayPrefs::from_state(w);
     // No saved choice: the size alpd suggests for this screen.
     style::set_scale(p.scale.or(p.auto_scale).unwrap_or(1.0));
+    style::set_dark(p.dark);
 }
 
 impl DisplayUi {
