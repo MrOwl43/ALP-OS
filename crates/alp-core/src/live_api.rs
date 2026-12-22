@@ -22,6 +22,7 @@ use crate::live_faces;
 use crate::live_files;
 use crate::live_install;
 use crate::live_media;
+use crate::live_ml;
 use crate::live_target;
 use crate::live_terminal;
 use crate::live_tunnel;
@@ -656,6 +657,8 @@ fn status_for(key: &str) -> u16 {
         "request.not_found" => 404,
         "faces.missing" | "faces.not_in_review" => 404,
         "faces.busy" | "faces.off" => 409,
+        "ml.busy" | "ml.unavailable" => 409,
+        "ml.missing" => 404,
         "faces.picture" | "faces.failed" => 500,
         "phone.reset_gone" => 410,
         "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
@@ -1188,6 +1191,13 @@ impl Live {
             c.last = Some(Instant::now());
         }
         ok
+    }
+
+    /// The hardware rating (ADR 0050), once the check at start is done.
+    fn rating(&self) -> Option<u8> {
+        lock(&self.hardware)["rating"]["score"]
+            .as_u64()
+            .and_then(|s| u8::try_from(s).ok())
     }
 
     /// `GET gallery/gate`: nginx asks this before it passes a gallery
@@ -2524,6 +2534,15 @@ impl Live {
                     live_faces::Faces::live().tick();
                 }
             });
+            // Smart search: on by default once where the box can run it,
+            // and the model server follows the switch and the photo service.
+            let me = Arc::clone(self);
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    live_ml::Ml::live().tick(me.rating(), live_ml::memory(), live_ml::available());
+                }
+            });
         }
     }
 
@@ -3292,6 +3311,17 @@ impl Live {
             "phone/connection" if get => Ok(Response::json(200, &connection_check())),
             // People in photos (ADR 0052; docs/plans/0.3-faces-screens.md):
             // signed in (not in `free`), with the index open.
+            // Smart search (ADR 0056; docs/plans/0.3-smart-search.md):
+            // signed in (not in `free`), with the index open.
+            p if p.starts_with("ml/") => self.need_open().and_then(|()| {
+                live_ml::Ml::live().handle(
+                    &p["ml/".len()..],
+                    req,
+                    self.rating(),
+                    live_ml::memory(),
+                    live_ml::available(),
+                )
+            }),
             p if p.starts_with("faces/") => self
                 .need_open()
                 .and_then(|()| {
@@ -6575,6 +6605,10 @@ fn features() -> Vec<&'static str> {
     // People in photos (ADR 0052): only where the image carries alp-faces.
     if live_faces::available() {
         f.push("faces");
+    }
+    // Smart search (ADR 0056): only where the image carries alp-ml.
+    if live_ml::available() {
+        f.push("smart_search");
     }
     f
 }

@@ -15,6 +15,9 @@ path = "src/main.rs"
 [dependencies]
 alp-hw.workspace = true
 alp-live.workspace = true
+# Smart search's switch, model choice and photo service settings (ADR 0056);
+# without its `onnx` feature it has no model code and no new dependencies.
+alp-ml.workspace = true
 # Settings > Network (ADR 0045).
 alp-network.workspace = true
 # JSON bodies of the console API.
