@@ -1762,7 +1762,7 @@
  "home3.network.speed": "{speed} now",
  "home3.network.ip": "IP address: {ip}",
  "home3.disks.title": "Disks",
- "home3.disks.photos": "{name} (photos): {used} of {size} used · {pct}%",
+ "home3.disks.photos": "{name} (photos)",
  "home3.info": "System information",
  "home3.lock": "Lock",
  "work.title": "Running now",
@@ -2502,5 +2502,7 @@
  "disk3.check": "Check disk now",
  "disk3.home": "{name} lives here",
  "check3.stop": "Stop the check",
- "dev.none.d": "Click Add a phone to connect one."
+ "dev.none.d": "Click Add a phone to connect one.",
+ "home3.disks.used": "{used} of {size} used · {pct}%",
+ "home3.system.disk": "Disk health: good"
 }

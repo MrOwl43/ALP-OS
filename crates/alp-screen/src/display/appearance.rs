@@ -55,9 +55,7 @@ pub fn look_row(ctx: &Ctx, title: &str) -> adw::ComboRow {
 /// Theme in Settings (demo 0.28): the look now, and one button to the other.
 pub fn theme_row(ctx: &Ctx) -> adw::ActionRow {
     let row = crate::icon_row(&ctx.t("disp.theme"), "alp:sun", Tone::Blue);
-    let b = gtk4::Button::builder()
-        .valign(gtk4::Align::Center)
-        .build();
+    let b = gtk4::Button::builder().valign(gtk4::Align::Center).build();
     row.add_suffix(&b);
     let show = {
         let (r, b, c) = (row.downgrade(), b.downgrade(), ctx.clone());

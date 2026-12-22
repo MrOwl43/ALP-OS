@@ -439,7 +439,7 @@ fn archive_tile(w: &Value, tiles: &Tiles) -> Tile {
     t
 }
 
-fn system_tile(sys: &SystemTile) -> Tile {
+fn system_tile(sys: &SystemTile, health: &str) -> Tile {
     let mut t = Tile::new(Line::key("home3.system.title"), "system");
     t.go = Some(Go::Settings("about"));
     if let Some(c) = sys.temperature_c {
@@ -452,6 +452,11 @@ fn system_tile(sys: &SystemTile) -> Tile {
     }
     if t.lines.is_empty() {
         t.lines.push(Line::key("home3.system.running"));
+    }
+    // The disk the archive is on; a disk that needs a look has its own
+    // words in the banner.
+    if health == "ok" {
+        t.lines.push(Line::key("home3.system.disk"));
     }
     t
 }
@@ -507,8 +512,11 @@ fn disks_tile(w: &Value, tiles: &Tiles) -> Tile {
         let pct = (used.saturating_mul(100) / size).min(100);
         t.lines.push(Line::with(
             "home3.disks.photos",
+            &[("name", tiles.place.clone().unwrap_or_default())],
+        ));
+        t.lines.push(Line::with(
+            "home3.disks.used",
             &[
-                ("name", tiles.place.clone().unwrap_or_default()),
                 ("used", home::size(used)),
                 ("size", home::size(size)),
                 ("pct", pct.to_string()),
@@ -547,7 +555,7 @@ pub fn home_view(w: &Value, now: u64, local: Local) -> HomeView {
             archive_tile(w, &tiles),
         ],
         info: [
-            system_tile(&system),
+            system_tile(&system, if disk_gone(w) { "" } else { &tiles.health }),
             network_tile(w, local.net_bytes_per_sec),
             disks_tile(w, &tiles),
         ],
@@ -604,6 +612,7 @@ pub const KEYS: &[&str] = &[
     "home3.system.temp",
     "home3.system.cpu",
     "home3.system.running",
+    "home3.system.disk",
     "home3.network.title",
     "home3.network.off",
     "home3.network.wifi_on",
@@ -613,6 +622,7 @@ pub const KEYS: &[&str] = &[
     "home3.network.ip",
     "home3.disks.title",
     "home3.disks.photos",
+    "home3.disks.used",
     "home.room.unknown",
     "home3.info",
     "home3.lock",
@@ -684,10 +694,9 @@ mod tests {
         assert_eq!(h2.info[1].lines.len(), 3);
         assert_eq!(h2.info[0].lines[1].text(&t), "CPU 6%");
         assert_eq!(disks.bar, Some(38));
-        assert_eq!(
-            disks.lines[0].text(&t),
-            "Toshiba Canvio (photos): 380 GB of 1 TB used · 38%"
-        );
+        assert_eq!(disks.lines[0].text(&t), "Toshiba Canvio (photos)");
+        assert_eq!(disks.lines[1].text(&t), "380 GB of 1 TB used · 38%");
+        assert_eq!(system.lines[1].text(&t), "Disk health: good");
     }
 
     #[test]
@@ -695,7 +704,7 @@ mod tests {
         // Nothing about CPU, speed or the system disk on the wire: no line.
         let h = home_view(&good(), NOW, Local::default());
         assert_eq!(h.system.cpu_percent, None);
-        assert_eq!(h.info[0].lines.len(), 1);
+        assert_eq!(h.info[0].lines.len(), 2);
         // No room figure: no "Room left" line and no bar.
         let mut w = good();
         w["archive"]["free_bytes"] = 0.into();

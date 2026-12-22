@@ -276,12 +276,7 @@ impl PowerUi {
         off_btn.set_valign(gtk4::Align::Center);
         both.add_suffix(&restart_btn);
         both.add_suffix(&off_btn);
-        let battery = row(
-            &ctx.t("topbar.battery"),
-            "",
-            "alp:bat",
-            Tone::Blue,
-        );
+        let battery = row(&ctx.t("topbar.battery"), "", "alp:bat", Tone::Blue);
         battery.set_visible(false);
         // In the demo's order: battery, the screen, then the power buttons.
         let off = crate::display::screenoff::OffRow::new(ctx);
@@ -434,12 +429,7 @@ impl AboutUi {
         let archive_name = row(&ctx.t("name3.label"), "", "alp:person", Tone::Blue);
         archive.add(&archive_name);
         archive.add(&security);
-        let update = row(
-            &ctx.t("upd.title"),
-            "",
-            "alp:restart",
-            Tone::Warn,
-        );
+        let update = row(&ctx.t("upd.title"), "", "alp:restart", Tone::Warn);
         update.set_visible(false);
         let update_btn = gtk4::Button::with_label(&ctx.t("upd.check"));
         update_btn.set_valign(gtk4::Align::Center);
@@ -459,11 +449,7 @@ impl AboutUi {
         let specs = adw::PreferencesGroup::builder()
             .css_classes(["title-card"])
             .build();
-        specs.add(&title_row(
-            &ctx.t("about.hw"),
-            "alp:chip",
-            Some(Tone::Blue),
-        ));
+        specs.add(&title_row(&ctx.t("about.hw"), "alp:chip", Some(Tone::Blue)));
         page.add(&specs);
 
         let credits = adw::PreferencesGroup::builder()

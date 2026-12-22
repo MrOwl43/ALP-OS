@@ -58,7 +58,7 @@ pub struct FilesUi {
     band: gtk4::Box,
     band_lines: gtk4::Box,
     /// What the page shows and the gallery does not.
-    about: gtk4::Label,
+    about: gtk4::Box,
     move_folder: gtk4::Button,
     title: gtk4::Label,
     query: RefCell<Query>,
@@ -90,7 +90,7 @@ pub struct FilesUi {
 fn icon_of(kind: FileType) -> (&'static str, Tone) {
     match kind {
         FileType::Photo => ("pics", Tone::Blue),
-        FileType::Video => ("film", Tone::Teal),
+        FileType::Video => ("film", Tone::Blue),
         FileType::Document => ("doc", Tone::Blue),
         FileType::Other => ("tag", Tone::Violet),
     }
@@ -273,10 +273,16 @@ impl FilesUi {
             let get = transfer("imp", "files3.import");
             let put = transfer("up", "files3.export");
             let tools = gtk4::Box::builder()
-                .spacing(style::px(8))
+                .spacing(style::px(6))
                 .css_classes(["files-tools"])
                 .build();
-            style::wrap(&tools, 8);
+            style::wrap(&tools, 6);
+            let transfers = gtk4::Box::builder()
+                .spacing(style::px(6))
+                .halign(gtk4::Align::End)
+                .build();
+            transfers.append(&get);
+            transfers.append(&put);
             for w in [
                 icons_btn.upcast_ref::<gtk4::Widget>(),
                 list_btn.upcast_ref(),
@@ -284,8 +290,6 @@ impl FilesUi {
                 kind.upcast_ref(),
                 format.upcast_ref(),
                 search.upcast_ref(),
-                get.upcast_ref(),
-                put.upcast_ref(),
             ] {
                 w.set_valign(gtk4::Align::Center);
                 tools.append(w);
@@ -306,8 +310,6 @@ impl FilesUi {
                         }
                     };
                     let b = col(6);
-                    b.set_margin_top(style::px(8));
-                    b.set_margin_bottom(style::px(8));
                     b.append(&icon);
                     let l = gtk4::Label::builder()
                         .label(&name)
@@ -378,12 +380,18 @@ impl FilesUi {
                     .css_classes(["files-list"])
                     .build()
             };
-            let looks = gtk4::Stack::builder()
-                .vhomogeneous(false)
-                .vexpand(true)
-                .build();
-            looks.add_named(&style::scroll(&grid), Some("icons"));
-            looks.add_named(&style::scroll(&list), Some("list"));
+            let looks = gtk4::Stack::builder().vhomogeneous(false).build();
+            for (view, name) in [
+                (grid.upcast_ref::<gtk4::Widget>(), "icons"),
+                (list.upcast_ref(), "list"),
+            ] {
+                let s = style::scroll(view);
+                // As high as the files need: the note stands right under
+                // them, and at the bottom when they fill the page.
+                s.set_propagate_natural_height(true);
+                s.set_vexpand(false);
+                looks.add_named(&s, Some(name));
+            }
             for (view, at) in [
                 (grid.upcast_ref::<gtk4::Widget>(), "grid"),
                 (list.upcast_ref::<gtk4::Widget>(), "list"),
@@ -417,6 +425,10 @@ impl FilesUi {
             main.add_named(&looks, Some("files"));
             main.add_named(&nothing, Some("nothing"));
             main.add_named(&style::scroll(&view), Some("view"));
+            main.set_vexpand(false);
+            main.connect_visible_child_name_notify(|m| {
+                m.set_vexpand(m.visible_child_name().as_deref() != Some("files"));
+            });
 
             let note = style::Note::new("bad", "");
             let reading = style::text("", &["dim-label"], false);
@@ -465,13 +477,15 @@ impl FilesUi {
             crumbs.set_hexpand(true);
             crumb_row.append(&crumbs);
             crumb_row.append(&move_folder);
-            let about = style::text(&ctx.t("files3.note"), &["caption", "dim-label"], false);
-            let right = col(10);
+            let about = gtk4::Box::builder().css_classes(["files-note"]).build();
+            about.append(&style::text(&ctx.t("files3.note"), &[], false));
+            let right = col(8);
             right.set_hexpand(true);
             for w in [
                 title.upcast_ref::<gtk4::Widget>(),
                 band.upcast_ref(),
                 tools.upcast_ref(),
+                transfers.upcast_ref(),
                 crumb_row.upcast_ref(),
                 note.root.upcast_ref(),
                 reading.upcast_ref(),
@@ -484,33 +498,29 @@ impl FilesUi {
             let side = col(2);
             side.set_width_request(style::px(190));
             let side_scroll = style::scroll(&side);
-            side_scroll.set_width_request(style::px(200));
+            side_scroll.set_width_request(style::px(190));
             side_scroll.set_hexpand(false);
             let both = gtk4::Box::builder()
-                .spacing(style::px(18))
+                .spacing(style::px(14))
                 .vexpand(true)
                 .build();
             both.append(&side_scroll);
             both.append(&right);
-            let done = gtk4::Button::builder()
-                .label(ctx.t("files3.done"))
-                .css_classes(["suggested-action", "pill"])
-                .build();
+            let done = style::button(
+                "go-next-symbolic",
+                &ctx.t("files3.done"),
+                &["suggested-action", "pill"],
+            );
             done.connect_clicked(move |_| on_back());
             let inside = col(12);
-            for s in [
-                gtk4::prelude::WidgetExt::set_margin_top,
-                gtk4::prelude::WidgetExt::set_margin_bottom,
-                gtk4::prelude::WidgetExt::set_margin_start,
-                gtk4::prelude::WidgetExt::set_margin_end,
-            ] {
-                s(&inside, style::px(18));
-            }
             inside.append(&both);
             let page = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
                 .build();
-            page.append(&style::window(&inside, 1180));
+            let window = style::window(&inside, 960);
+            window.set_margin_top(style::px(18));
+            window.set_margin_bottom(style::px(18));
+            page.append(&window);
             page.append(&style::foot_bar(done.upcast_ref()));
             ctx.stack.add_named(&page, Some(PAGE));
 
@@ -1083,9 +1093,9 @@ impl FilesUi {
         };
         clear(&self.side);
         let heading = |key: &str| {
-            let l = style::text(&t.t(key), &["caption-up"], false);
-            l.set_margin_top(style::px(8));
-            l.set_margin_start(style::px(8));
+            let l = style::text(&t.t(key).to_uppercase(), &["files-side-head"], false);
+            l.set_margin_top(style::px(10));
+            l.set_margin_bottom(style::px(4));
             self.side.append(&l);
         };
         let place = |p: &Place| {
@@ -1110,7 +1120,7 @@ impl FilesUi {
         v.favorites.iter().for_each(place);
         if !v.devices.is_empty() {
             let b = gtk4::Button::builder()
-                .label(format!("{} ›", t.t("files3.from_devices")))
+                .label(format!("{} ›", t.t("files3.from_devices").to_uppercase()))
                 .css_classes(["flat", "files-side", "files-side-title"])
                 .build();
             if let Some(l) = b.child().and_downcast::<gtk4::Label>() {

@@ -94,7 +94,7 @@ impl ImportUi {
     ) -> Rc<Self> {
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(12))
+            .spacing(style::px(8))
             .build();
         let foot = gtk4::Box::builder()
             .spacing(style::px(12))
@@ -129,7 +129,12 @@ impl ImportUi {
             .build();
         page.append(&style::panel_pinned(
             &[
-                style::hero("alp:imp", Tone::Ok).upcast_ref(),
+                {
+                    let h = style::hero("alp:imp", Tone::Ok);
+                    h.add_css_class("grass");
+                    h
+                }
+                .upcast_ref(),
                 style::text(&ctx.t("import3.title"), &["title-1"], true).upcast_ref(),
                 style::text(&ctx.t("import3.sub"), &["lead"], true).upcast_ref(),
                 me.note.root.upcast_ref(),
@@ -240,15 +245,12 @@ impl ImportUi {
 
     /// A button of the footer or a row.
     fn button(&self, words: &str, main: bool, f: impl Fn() + 'static) -> gtk4::Button {
-        let b = gtk4::Button::builder()
-            .label(words)
-            .css_classes(if main {
-                &["suggested-action", "pill"][..]
-            } else {
-                &["pill"][..]
-            })
-            .valign(gtk4::Align::Center)
-            .build();
+        let b = if main {
+            style::button("go-next-symbolic", words, &["suggested-action", "pill"])
+        } else {
+            style::button("", words, &["pill"])
+        };
+        b.set_valign(gtk4::Align::Center);
         b.connect_clicked(move |_| f());
         b
     }
@@ -268,7 +270,7 @@ impl ImportUi {
                 .map(import_view::size)
                 .unwrap_or_default(),
         };
-        row("media-removable-symbolic", Tone::Blue, &name, &sub)
+        row("media-removable-symbolic", Tone::Violet, &name, &sub)
     }
 
     fn draw(self: &Rc<Self>, v: &ImportView) {
@@ -282,15 +284,24 @@ impl ImportUi {
         let using = v.disks.iter().find(|m| Some(&m.id) == v.using.as_ref());
         let add = |w: &gtk4::Widget| self.list.append(w);
         let copied = {
-            let n = style::Note::new(
-                "",
-                &format!("{} {}", t.t("import3.copied"), t.t("import3.copied.sub")),
-            );
-            n.root
+            // Bold first words; the texts are ours, not a file's.
+            let n = gtk4::Box::builder()
+                .spacing(style::px(10))
+                .css_classes(["files-note", "large"])
+                .build();
+            n.append(&style::glyph("alp:info", Tone::Grey, 20));
+            let words = style::text("", &[], false);
+            words.set_markup(&format!(
+                "<b>{}</b> {}",
+                gtk4::glib::markup_escape_text(&t.t("import3.copied")),
+                gtk4::glib::markup_escape_text(&t.t("import3.copied.sub"))
+            ));
+            n.append(&words);
+            n
         };
         let sorts = boxed(&[row(
             "folder-symbolic",
-            Tone::Violet,
+            Tone::Warn,
             &t.t("import3.sorts"),
             &t.t("import3.sorts.sub"),
         )
@@ -543,7 +554,7 @@ impl ImportUi {
         let tools = gtk4::Box::builder().spacing(style::px(8)).build();
         let search = gtk4::SearchEntry::builder()
             .placeholder_text(t.t("import3.search"))
-            .hexpand(true)
+            .width_request(style::px(220))
             .text(self.ticks.borrow().search.as_str())
             .build();
         style::name(&search, &t.t("import3.search"));
@@ -562,7 +573,7 @@ impl ImportUi {
                 .valign(gtk4::Align::Center)
                 .build();
             style::name(&c, &format!("{}, {}", f.name, f.what));
-            r.add_prefix(&style::chip("folder-symbolic", Tone::Warn, 16));
+            r.add_prefix(&style::glyph("alp:folder", Tone::Warn, 20));
             r.add_prefix(&c);
             r.add_suffix(
                 &gtk4::Label::builder()
@@ -586,7 +597,7 @@ impl ImportUi {
             );
             Rc::new(move || {
                 let (_, n) = ticks.borrow().picked(&folders);
-                go.set_label(&count(&t, "import3.go", n));
+                style::set_button_text(&go, &count(&t, "import3.go", n));
                 go.set_sensitive(n > 0);
             })
         };
@@ -634,8 +645,14 @@ impl ImportUi {
             ticks.borrow_mut().search = s.text().to_string();
             see();
         });
-        self.list.append(&tools);
-        self.list.append(&list);
-        self.list.append(&nomatch);
+        let pack = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(6))
+            .css_classes(["pack"])
+            .build();
+        pack.append(&tools);
+        pack.append(&list);
+        pack.append(&nomatch);
+        self.list.append(&pack);
     }
 }

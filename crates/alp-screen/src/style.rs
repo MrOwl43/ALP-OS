@@ -352,6 +352,12 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .glass label { color: @a_txt; }
 .glass .caption-up, .glass .dim-label { color: @a_sub; }
 .glass .warning { color: @a_cat; }
+.glass .tile-name { font-size: 12.6pt; font-weight: 700; }
+.glass .tile-line { font-size: 10.8pt; }
+.glass .tile-line.small { font-size: 10.2pt; }
+.glass box.pill-chip label { font-size: 8.85pt; }
+.home-tiles > flowboxchild { padding: 0; }
+.lock-facts .glass { background-color: @a_surf; }
 .glass.edge-ok { border-color: #57e389; }
 .glass.edge-files { border-color: #dc8add; }
 .glass.edge-phones { border-color: #3584e4; }
@@ -562,14 +568,14 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .activity .meter-value { font-size: 10.5pt; font-feature-settings: "tnum"; color: @a_sub; }
 .meter-graph { background-color: rgba(0,0,0,0.12); border-radius: 8px; }
 .login-bar { background-color: @a_surf; border: none; border-radius: 40px; padding: 8px 10px; }
-.login-bar .avatar { padding: 10px; }
+.login-bar .avatar { padding: 9px; color: @a_txt; }
 .login-bar .login-name { font-size: 12pt; margin-right: 6px; }
 .date-line { font-size: 12pt; color: @a_sub; }
 .avatar { border-radius: 999px; padding: 24px; background-color: alpha(@a_txt, 0.13); color: @i_blue; border: none; }
 .login-name { font-size: 18pt; font-weight: 700; color: @a_txt; }
 .login-status { color: @a_sub; }
-.alp passwordentry.login-field { min-height: 42px; }
-.login-go { min-width: 46px; min-height: 42px; padding: 0; }
+.alp passwordentry.login-field { min-height: 39px; }
+.login-go { min-width: 38px; min-height: 40px; padding: 0; }
 
 /* Lists: one card per row with a gap, as in the demo */
 .alp preferencespage, .alp preferencespage > scrolledwindow, .alp preferencespage viewport { background: transparent; }
@@ -721,26 +727,32 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 
 /* Files (demo 0.28): the side list, its Secret folder, the tool row.
    All of them are also "flat", which leaves out the grey of other buttons. */
-.alp button.files-side { min-height: 26px; padding: 3px 8px; border-radius: 8px;
+.alp button.files-side { min-height: 19px; padding: 7px 10px; font-size: 11pt; border-radius: 8px;
   color: @a_txt; font-weight: 400; }
 .alp button.files-side:hover { background-color: @a_surf2; }
-.alp button.files-side.on { background-color: @a_sel; font-weight: 700; }
-.alp button.files-side-title { font-size: 10pt; font-weight: 700; color: @a_sub; }
-.alp button.files-secret { border: 1.5px dashed @i_vio; color: @i_vio; font-weight: 600; margin-top: 2px; }
-.alp button.files-secret.on { background-color: alpha(#b026ff, 0.18); }
+.alp button.files-side.on { background-color: @a_surf2; }
+.alp button.files-side-title { font-size: 9pt; font-weight: 700; color: @a_sub; min-height: 15px; margin-top: 10px; letter-spacing: 0.7px; }
+.files-side-head { font-size: 8.3pt; font-weight: 700; letter-spacing: 0.9px; color: @a_mut; }
 /* The Secret folder's own colour, used nowhere else (ADR 0037): neon purple
    with black diagonal stripes. No words stand on the stripes. */
+.alp button.files-secret, .alp button.files-secret:hover { padding: 2px;
+  background-image: repeating-linear-gradient(45deg, #111111 0px, #111111 6px, #9d4edd 6px, #9d4edd 12px); }
+.files-secret > box { background-color: #1b0f26; border-radius: 6px; padding: 5px 8px; }
+.files-secret:hover > box, .files-secret.on > box { background-color: #3a1f52; }
+.files-secret label { color: #e0aaff; }
 .secret-tape { min-height: 12px; border-radius: 6px;
   background-image: repeating-linear-gradient(135deg, #b026ff 0px, #b026ff 14px, #0b0b0d 14px, #0b0b0d 28px); }
 .alp button.gallery-secret { border: 1.5px solid #b026ff; }
 .secret-band { border: 2px solid #b026ff; border-radius: 12px; padding: 10px; }
-.alp button.files-tool { min-height: 26px; padding: 4px 12px; background-color: @a_surf2; color: @a_txt; }
+.alp button.files-tool { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; background-color: @a_surf2; color: @a_txt; }
 .alp button.files-tool:hover { background-color: @a_hov; }
 .alp button.files-tool:checked { background-color: @a_acc; color: @a_acc_fg; }
-.alp .files-tools dropdown > button { min-height: 26px; padding: 4px 10px; }
+.alp .files-tools dropdown > button, .alp row .files-tools dropdown > button:not(.help-btn):not(.swatch):not(.flat) { min-height: 26px; padding: 5px 10px; font-weight: 400; font-size: 12pt; border-radius: 8px;
+  background-color: @a_inp; border: 1px solid @a_line; }
+.alp .files-tools dropdown > button label { font-weight: 400; }
 .alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
-.files-tools entry { min-height: 34px; }
-.alp button.files-crumb { min-height: 24px; padding: 0 6px; }
+.alp .files-tools entry { min-height: 34px; }
+.alp button.files-crumb { min-height: 18px; padding: 2px 4px; border-radius: 5px; font-size: 11pt; font-weight: 400; color: @a_cbt; }
 /* The small moving graphs (demo 0.28 spark) */
 .spark-card { padding: 12px 14px; border-radius: 12px; background-color: @a_surf; }
 .spark-blue { color: @i_blue; }
@@ -748,7 +760,24 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .spark-green { color: @i_ok; }
 .spark-orange { color: @i_or; }
 .files-grid, .files-list { background: transparent; }
-.files-grid > child { border-radius: 10px; }
+.files-grid > child { background-color: @a_surf; border-radius: 12px; padding: 12px 6px; margin: 0 10px 10px 0; }
+.files-grid > child:hover { background-color: @a_surf2; }
+.files-grid > child label { font-size: 10.2pt; }
+/* A quiet line about the page (demo: .fnote) */
+.files-note { background-color: @a_hb; border-radius: 10px; padding: 8px 12px; }
+.alp .files-note label { font-size: 10.2pt; color: @a_sub; }
+.alp .files-note.large label { font-size: 11.4pt; }
+/* The card's folders in one card with the search over them (demo: .impl) */
+.pack { background-color: @a_surf; border-radius: 12px; padding: 10px 12px; }
+.alp .pack .boxed-list > row { background: none; border: none; border-radius: 8px; margin: 0; min-height: 46px; }
+.alp .pack .boxed-list > row.activatable:hover { background-color: @a_surf2; }
+.alp .pack .boxed-list > row > box.header { margin: 0 4px; padding: 0; min-height: 46px; }
+.pack .boxed-list > row > box.header > box.title { margin: 0; padding: 0; }
+.pack checkbutton check { min-width: 18px; min-height: 18px; }
+.alp .pack entry { min-height: 34px; }
+.alp .pack button.pill { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; }
+.alp button.two-ways { min-height: 20px; padding: 14px; font-size: 10.2pt; border-radius: 10px; }
+.hero-badge.grass { background-color: #a5e856; color: #184418; }
 .alp .files-list > row { min-height: 0; padding: 7px 8px; }
 
 /* Choosing single files (demo 0.28 picker24) */
@@ -1247,6 +1276,8 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
         _ if i.has_css_class("on-colour") => ("#ffffff", true),
         _ if i.has_css_class("in-words") && LOOK.get() == Look::Dark => ("#ffffff", true),
         _ if i.has_css_class("in-words") => ("#1d1d1f", false),
+        // On the light green of Import: its dark green.
+        _ if i.has_css_class("grass") => ("#184418", false),
         _ if i.has_css_class("on-lime") => ("#233300", false),
         _ if i.has_css_class("on-yellow") => ("#06201f", false),
         Tone::Warn if i.has_css_class("ring") => ("#b36b00", false),
@@ -1511,6 +1542,18 @@ pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
         .build()
 }
 
+/// The bottom bar's main button with a drawing before its words and the
+/// arrow after them (demo 0.28: Lock on Home).
+pub fn forward_button(icon_name: &str, text: &str) -> gtk4::Button {
+    let b = button(icon_name, text, &["suggested-action", "pill"]);
+    if let Some(row) = b.child().and_downcast::<gtk4::Box>() {
+        let arrow = icon("go-next-symbolic", 16);
+        arrow.set_margin_start(px(5));
+        row.append(&arrow);
+    }
+    b
+}
+
 /// Turns the order of icon and words round for a forward arrow. Only the
 /// box inside is turned: the arrow itself keeps its direction.
 fn arrow_last(content: &adw::ButtonContent, icon_name: &str) {
@@ -1561,7 +1604,9 @@ pub fn pill(icon: &str, words: &str, tone: Tone) -> Pill {
     if tone == Tone::Lime {
         i.add_css_class("on-lime");
     }
-    root.append(&i);
+    if !icon.is_empty() {
+        root.append(&i);
+    }
     let label = gtk4::Label::new(Some(words));
     root.append(&label);
     Pill { root, label }

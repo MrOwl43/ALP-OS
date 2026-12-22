@@ -73,7 +73,7 @@ pub fn menu_row(
     let d = gtk4::DropDown::from_strings(&w);
     d.set_selected(on);
     d.set_valign(gtk4::Align::Center);
-    d.set_width_request(style::px(240));
+    d.set_width_request(style::px(200));
     let tools = gtk4::Box::builder()
         .css_classes(["files-tools"])
         .valign(gtk4::Align::Center)
@@ -93,7 +93,7 @@ impl ExportUi {
     pub fn new(ctx: &Ctx, on_back: impl Fn() + 'static) -> Rc<Self> {
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(12))
+            .spacing(style::px(8))
             .build();
         let foot = gtk4::Box::builder()
             .spacing(style::px(12))
@@ -264,15 +264,13 @@ impl ExportUi {
     }
 
     fn button(&self, key: &str, main: bool, f: impl Fn() + 'static) -> gtk4::Button {
-        let b = gtk4::Button::builder()
-            .label(self.ctx.t(key))
-            .css_classes(if main {
-                &["suggested-action", "pill"][..]
-            } else {
-                &["pill"][..]
-            })
-            .valign(gtk4::Align::Center)
-            .build();
+        let words = self.ctx.t(key);
+        let b = if main {
+            style::button("go-next-symbolic", &words, &["suggested-action", "pill"])
+        } else {
+            style::button("", &words, &["pill"])
+        };
+        b.set_valign(gtk4::Align::Center);
         b.connect_clicked(move |_| f());
         b
     }
@@ -361,7 +359,9 @@ impl ExportUi {
         let mut rows: Vec<gtk4::Widget> = Vec::new();
         // Files one by one, or the filters below.
         let two = gtk4::Box::builder()
-            .spacing(style::px(12))
+            .spacing(style::px(8))
+            .margin_top(style::px(10))
+            .margin_bottom(style::px(10))
             .homogeneous(true)
             .build();
         for (icon, key, mode) in [
@@ -376,7 +376,7 @@ impl ExportUi {
             inside.append(&gtk4::Label::new(Some(&t.t(key))));
             let b = gtk4::Button::builder()
                 .child(&inside)
-                .css_classes(["pill"])
+                .css_classes(["pill", "two-ways"])
                 .build();
             let me = self.clone();
             b.connect_clicked(move |_| me.pick(mode));
@@ -439,7 +439,7 @@ impl ExportUi {
         let e = gtk4::Entry::builder()
             .text(c.search.as_str())
             .valign(gtk4::Align::Center)
-            .width_request(style::px(240))
+            .width_request(style::px(200))
             .build();
         style::name(&e, &t.t("export3.search"));
         let r = adw::ActionRow::builder()
