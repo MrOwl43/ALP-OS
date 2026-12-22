@@ -3,158 +3,152 @@
 //! messages of the screen as a text file on a disk of the person's, to show
 //! to somebody who helps.
 //!
-//! The file leaves the computer, so nothing secret may be in it. The
-//! messages are written without secrets already; this module does not rely on
-//! it and takes out what looks like one ([`clean`]): recovery words, keys,
-//! tokens, sign-in links, and whatever follows "password:". Rather a word too
-//! many removed than one too few.
+//! The file leaves the computer, and a password must never be in it (owner,
+//! 2026-12-22). Looking for secrets in free text cannot promise that, so
+//! there is no free text here at all: a message comes in as names (a text of
+//! ALP-OS, an error, a code), and only a name that ALP-OS knows is written,
+//! with ALP-OS's own words for it. What those words were filled with (names,
+//! addresses, numbers) becomes "…". A [`Line`] can be made of nothing else.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use bip39::Language;
+use serde_json::Value;
 
-use crate::fail::{Fail, display_safe};
+use crate::fail::{Fail, catalog_title};
 use crate::media;
 
-/// Lines of one log, and characters of one line, at most.
-pub const MOST_LINES: usize = 400;
-const MOST_CHARS: usize = 1000;
-/// So many recovery words one after the other are no sentence. (The
-/// shortest code has eight.)
-const WORDS: usize = 5;
-const GONE: &str = "[removed]";
+/// Messages of one log at most.
+pub const MOST: usize = 400;
+/// A time before this (2020) is none: no message is that old.
+const OLDEST: u64 = 1_577_836_800;
+/// Instead of what a text was filled with.
+const LEFT_OUT: &str = "\u{2026}";
 
-/// Names of secrets: what follows them, with `:` or `=`, goes.
-const NAMES: [&str; 13] = [
-    "password",
-    "passwd",
-    "passphrase",
-    "pwd",
-    "secret",
-    "token",
-    "key",
-    "apikey",
-    "psk",
-    "cookie",
-    "authorization",
-    "bearer",
-    "words",
+/// A message as the screen names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Message {
+    /// Seconds since 1970.
+    pub time: u64,
+    pub category: &'static str,
+    pub level: &'static str,
+    /// The key of its text in `en.json`.
+    pub text: Option<&'static str>,
+    /// alpd's name for an error.
+    pub key: Option<String>,
+    /// A code of the error catalog, and its title.
+    pub code: Option<(&'static str, &'static str)>,
+}
+
+/// One line of the file: only [`file`] makes one, from words compiled in and
+/// times.
+#[derive(Debug, PartialEq, Eq)]
+struct Line(String);
+
+/// ALP-OS's own texts, with "…" for what they are filled with.
+fn texts() -> &'static HashMap<String, String> {
+    static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let v: Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap_or_default();
+        v.as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), unfilled(v.as_str()?))))
+            .collect()
+    })
+}
+
+/// `Connected to {name}` becomes `Connected to …`, on one line.
+fn unfilled(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, more)) = rest.split_once('{') {
+        out.push_str(before);
+        out.push_str(LEFT_OUT);
+        rest = more.split_once('}').map_or("", |(_, after)| after);
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+const CATEGORIES: [(&str, &str); 4] = [
+    ("network", "Network"),
+    ("system", "System"),
+    ("alerts", "Alerts"),
+    ("access", "Access"),
 ];
+const LEVELS: [(&str, &str); 3] = [("info", "Info"), ("warn", "Attention"), ("bad", "Problem")];
 
-/// One line, safe to give away.
-pub fn clean(line: &str) -> String {
-    let line = display_safe(line, MOST_CHARS);
-    // The parts of a line stay parts: nothing goes past the next "|".
-    line.split('|')
-        .map(clean_part)
-        .collect::<Vec<_>>()
-        .join("|")
-}
-
-fn clean_part(part: &str) -> String {
-    let part = after_names(part);
-    let mut out: Vec<String> = Vec::new();
-    // Recovery words in a row, and where they began.
-    let mut row = 0;
-    for w in part.split(' ') {
-        let bare: String = w
-            .chars()
-            .filter(|c| c.is_alphabetic())
-            .collect::<String>()
-            .to_lowercase();
-        if bare.is_empty() && !w.is_empty() {
-            // "1." between words does not end a row; it is no word either.
-            out.push(token(w));
-            row += usize::from(row > 0);
-            continue;
-        }
-        if !w.is_empty() && Language::English.find_word(&bare).is_some() {
-            row += 1;
-            out.push(w.into());
-            if row >= WORDS {
-                let from = out.len() - row;
-                for o in &mut out[from..] {
-                    *o = GONE.into();
-                }
-            }
-        } else {
-            row = 0;
-            out.push(token(w));
-        }
-    }
-    out.dedup_by(|a, b| a == GONE && b == GONE);
-    out.join(" ")
-}
-
-/// Cuts what follows the name of a secret.
-fn after_names(part: &str) -> String {
-    let low = part.to_ascii_lowercase();
-    let cut = low
-        .char_indices()
-        .filter(|(_, c)| matches!(c, ':' | '='))
-        .find(|(at, _)| {
-            let before = low[..*at].trim_end_matches([' ', '"', '\'']);
-            NAMES.iter().any(|n| {
-                before
-                    .strip_suffix(n)
-                    .is_some_and(|b| !b.ends_with(|c: char| c.is_ascii_alphabetic()) || *n != "key")
-            })
-        })
-        .map(|(at, _)| at + 1);
-    match cut {
-        // Lower case of ASCII keeps every place.
-        Some(at) if !part[at..].trim().is_empty() => format!("{} {GONE}", &part[..at]),
-        _ => part.into(),
-    }
-}
-
-/// One word: a link loses what follows its address, and what looks like a
-/// key goes.
-fn token(w: &str) -> String {
-    if let Some(at) = w.find("://") {
-        let rest = &w[at + 3..];
-        let end = rest.find(['?', '#']).unwrap_or(rest.len());
-        let (who, path) = rest[..end].split_once('/').unwrap_or((&rest[..end], ""));
-        // `user:password@host`.
-        let host = who.rsplit('@').next().unwrap_or(who);
-        let path: Vec<String> = path.split('/').map(secret_or).collect();
-        let more = if path.iter().all(String::is_empty) {
-            String::new()
-        } else {
-            format!("/{}", path.join("/"))
+impl Message {
+    /// From `{time, category, level, text, key, code}`. A name ALP-OS does
+    /// not know is dropped, never passed on. `known`: is it the name of one of
+    /// alpd's errors?
+    pub fn read(v: &Value, known: &dyn Fn(&str) -> bool) -> Self {
+        let of = |list: &[(&'static str, &'static str)], k: &str| {
+            v[k].as_str()
+                .and_then(|w| list.iter().find(|x| x.0 == w))
+                .map_or("", |x| x.1)
         };
-        return format!("{}://{host}{more}", &w[..at]);
+        Self {
+            time: v["time"].as_u64().filter(|t| *t >= OLDEST).unwrap_or(0),
+            category: of(&CATEGORIES, "category"),
+            level: of(&LEVELS, "level"),
+            text: v["text"]
+                .as_str()
+                .and_then(|k| texts().get(k))
+                .map(String::as_str),
+            key: v["key"]
+                .as_str()
+                .filter(|k| known(k) || texts().contains_key(&format!("err.{k}")))
+                .map(str::to_string),
+            code: v["code"].as_str().and_then(catalog_title),
+        }
     }
-    w.split('/').map(secret_or).collect::<Vec<_>>().join("/")
 }
 
-fn secret_or(w: &str) -> String {
-    if looks_secret(w) {
-        GONE.into()
-    } else {
-        w.into()
-    }
+/// `2026-12-22 14:05`.
+fn when(t: u64, zone: &dyn Fn(u64) -> i64) -> String {
+    let t = t.saturating_add_signed(zone(t));
+    crate::live::utc(t)[..16].to_string()
 }
 
-fn looks_secret(w: &str) -> bool {
-    let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    let of_key = |c: char| c.is_ascii_alphanumeric() || "+/=_-.".contains(c);
-    let letters = w.bytes().filter(u8::is_ascii_alphabetic).count();
-    let digits = w.bytes().filter(u8::is_ascii_digit).count();
-    // Keys, tokens, sums, ids.
-    if w.len() >= 24 && w.chars().all(of_key) && letters > 0 && (digits > 0 || w.len() >= 40) {
-        return true;
+/// The whole file.
+fn file(messages: &[Message], now: u64, zone: &dyn Fn(u64) -> i64) -> Vec<Line> {
+    let mut lines = vec![
+        Line(format!(
+            "ALP-OS {} | {}",
+            crate::update::running().map_or_else(String::new, |v| crate::update::display(&v)),
+            when(now, zone)
+        )),
+        Line(format!(
+            "Only sentences of ALP-OS itself are in this file. Names, addresses, numbers and \
+             everything that was typed are left out ({LEFT_OUT})."
+        )),
+        Line(String::new()),
+    ];
+    for m in messages.iter().take(MOST) {
+        // A time that has not come yet is none either.
+        let time = if (OLDEST..=now + 86_400).contains(&m.time) {
+            when(m.time, zone)
+        } else {
+            LEFT_OUT.into()
+        };
+        let mut parts = vec![time, m.category.into(), m.level.into()];
+        parts.push(
+            m.text
+                .or(m.code.map(|c| c.1))
+                .map_or_else(|| LEFT_OUT.into(), str::to_string),
+        );
+        parts.extend(m.key.clone());
+        parts.extend(m.code.map(|c| c.0.to_string()));
+        parts.retain(|p| !p.is_empty());
+        lines.push(Line(parts.join(" | ")));
     }
-    // Codes in groups: ABCD-1234-EF56 (but not 2026-12-22 or ALP-STO-122).
-    let groups: Vec<&str> = w.split('-').collect();
-    groups.len() >= 3
-        && groups.iter().all(|g| {
-            g.len() >= 4
-                && g.bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        })
+    lines
 }
 
 /// `ALP-OS log 2026-12-22.txt`; the first that is free.
@@ -175,11 +169,11 @@ fn free(root: &Path, day: &str) -> std::io::Result<(fs::File, PathBuf)> {
     Err(std::io::Error::other("no free name"))
 }
 
-fn write(root: &Path, day: &str, lines: &[String]) -> std::io::Result<String> {
+fn write(root: &Path, day: &str, lines: &[Line]) -> std::io::Result<String> {
     let (mut f, at) = free(root, day)?;
     let mut text = String::new();
-    for l in lines.iter().take(MOST_LINES) {
-        text.push_str(&clean(l));
+    for l in lines {
+        text.push_str(&l.0);
         // Opened on Windows as often as not.
         text.push_str("\r\n");
     }
@@ -196,9 +190,10 @@ fn write(root: &Path, day: &str, lines: &[String]) -> std::io::Result<String> {
         .into_owned())
 }
 
-/// Writes `lines` to the disk `media`; the file's name. Nothing else on the
-/// disk is touched, and it can be unplugged afterwards.
-pub fn save(media: &str, lines: &[String]) -> Result<String, Fail> {
+/// Writes the messages to the disk `media`; the file's name. Nothing else on
+/// the disk is touched, and it can be unplugged afterwards. `zone`: seconds
+/// from UTC at a time.
+pub fn save(media: &str, messages: &[Message], zone: &dyn Fn(u64) -> i64) -> Result<String, Fail> {
     if crate::importjob::uses(media) {
         return Err(Fail::new(
             "media.busy",
@@ -213,8 +208,9 @@ pub fn save(media: &str, lines: &[String]) -> Result<String, Fail> {
         )
     };
     let w = media::mount_rw(media)?;
-    let day = &crate::live::now_rfc3339()[..10];
-    let name = write(&w.root, day, lines).map_err(|e| gone(e.to_string()))?;
+    let now = crate::events::now();
+    let name = write(&w.root, &when(now, zone)[..10], &file(messages, now, zone))
+        .map_err(|e| gone(e.to_string()))?;
     w.finish().map_err(gone)?;
     Ok(name)
 }
@@ -222,64 +218,94 @@ pub fn save(media: &str, lines: &[String]) -> Result<String, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn known(k: &str) -> bool {
+        k == "media.busy"
+    }
+
+    fn lines(v: &[Value]) -> Vec<String> {
+        let m: Vec<Message> = v.iter().map(|v| Message::read(v, &known)).collect();
+        file(&m, 1_766_412_300, &|_| 7200)
+            .into_iter()
+            .map(|l| l.0)
+            .collect()
+    }
 
     #[test]
-    fn ordinary_lines_stay() {
-        for l in [
-            "2026-12-22 14:05 | Alerts | The disk is nearly full | WD Elements, 1.2 TB",
-            "ALP-OS Password changed",
-            "Phone paired: Pixel 8 (192.168.1.23)",
-            "ALP-STO-122 | Check \"SanDisk Extreme\" | failed",
-            "ALP-OS 0.3.0 was installed. You can use this computer now",
-            "Could not read /var/lib/alp/live/prefs.json: No such file",
-            "",
+    fn a_message_is_written_with_the_words_of_alp_os() {
+        let l = lines(&[
+            json!({"time": 1_766_412_300, "category": "network", "level": "bad",
+                   "text": "home3.network.wifi_on", "key": "media.busy", "code": "ALP-STO-127"}),
+            json!({"time": 1_766_412_300, "category": "alerts", "level": "warn", "code": "ALP-STO-127"}),
+        ]);
+        assert!(
+            l[0].starts_with("ALP-OS ") && l[0].ends_with(" | 2025-12-22 16:05"),
+            "{}",
+            l[0]
+        );
+        let words = &texts()["home3.network.wifi_on"];
+        assert!(words.contains(LEFT_OUT) && !words.contains('{'));
+        assert_eq!(
+            l[3],
+            format!("2025-12-22 16:05 | Network | Problem | {words} | media.busy | ALP-STO-127")
+        );
+        let (_, title) = catalog_title("ALP-STO-127").unwrap();
+        assert_eq!(
+            l[4],
+            format!("2025-12-22 16:05 | Alerts | Attention | {title} | ALP-STO-127")
+        );
+    }
+
+    /// The rule: whatever comes in, wherever, a secret does not get into
+    /// the file. There is no filter to go round: unknown is dropped.
+    #[test]
+    fn a_password_cannot_get_into_the_file() {
+        for secret in [
+            "hunter2",
+            "correct horse battery staple",
+            "482913",
+            "alparchive-chain:2:abandon-ability-able-about-above-absent-absorb-abstract",
+            "abandon ability able about",
+            "password hunter2",
+            "Wi-Fi key is x9y8",
+            "ABCD-1234-EF56",
+            "home3.network.wifi_on hunter2",
+            "media.busy.hunter2",
+            "ALP-STO-127 hunter2",
         ] {
-            assert_eq!(clean(l), l);
+            for field in [
+                "time", "category", "level", "text", "key", "code", "detail", "lines",
+            ] {
+                let mut m = json!({});
+                m[field] = secret.into();
+                assert_eq!(lines(&[m])[3], "… | …", "{field}: {secret}");
+            }
         }
     }
 
     #[test]
-    fn secrets_go() {
-        let words = Language::English.word_list();
-        let twelve = words[100..112].join(" ");
-        let numbered = (0..8)
-            .map(|n| format!("{}. {}", n + 1, words[n * 90]))
-            .collect::<Vec<_>>()
-            .join(" ");
-        for (l, secret) in [
-            (format!("Your words are {twelve} keep them"), words[105]),
-            (format!("code: {numbered}"), words[90 * 5]),
-            (words[7..15].join(" ").to_uppercase(), "ABUSE"),
-            ("Wi-Fi password: correct horse 9".into(), "horse"),
-            ("psk=\"hunter2 x\" ssid=Home".into(), "hunter2"),
-            ("Password = hunter2".into(), "hunter2"),
-            ("Authorization: Bearer abc.def".into(), "abc"),
-            ("api_key=abcdef".into(), "abcdef"),
-            ("token 9f86d081884c7d659a2feaa0c55ad015 used".into(), "9f86"),
-            ("Kj8sLq0Zx7Yb3Nf5Tg1Hd6Wc+/=".into(), "Kj8s"),
-            ("open http://alp.local/pair?code=4711#x".into(), "4711"),
-            ("open https://me:pw1@alp.local/a".into(), "pw1"),
-            (
-                "http://alp.local/s/9f86d081884c7d659a2feaa0c55ad015/x".into(),
-                "9f86",
-            ),
-            ("recovery code ABCD-1234-EF56".into(), "1234"),
+    fn a_number_is_no_time() {
+        for t in [
+            0,
+            4711,
+            482_913,
+            1_577_836_799,
+            1_766_500_000,
+            99_999_999_999,
+            u64::MAX,
         ] {
-            let c = clean(&l);
-            assert!(!c.contains(secret), "{l} -> {c}");
+            assert_eq!(lines(&[json!({ "time": t })])[3], "… | …", "{t}");
         }
-        // Only the part with the secret goes.
-        let c = clean("14:05 | password: x y | Alerts");
-        assert_eq!(c, "14:05 | password: [removed]| Alerts");
     }
 
     #[test]
-    fn tricks_in_a_line_do_nothing() {
-        assert_eq!(clean("a\r\nb\u{202e}c"), "a??b?c");
-        assert!(clean(&"é:".repeat(5000)).chars().count() <= MOST_CHARS);
-        // Places in the text stay right with letters of more bytes.
-        assert_eq!(clean("סיסמה password: אבג"), "סיסמה password: [removed]");
-        assert_eq!(clean("İ password: abc"), "İ password: [removed]");
+    fn what_a_text_was_filled_with_is_left_out() {
+        assert_eq!(unfilled("Connected to {name}"), "Connected to …");
+        assert_eq!(unfilled("{a} and {b}\nnext"), "… and … next");
+        assert_eq!(unfilled("no end {a"), "no end …");
+        assert!(texts().len() > 1000);
+        assert!(texts().values().all(|t| !t.contains(['{', '\n', '\r'])));
     }
 
     #[test]
@@ -287,7 +313,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("alp-logsave-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        let l = ["one".to_string(), "password: x".to_string()];
+        let l = [Line("one".into()), Line("two".into())];
         assert_eq!(
             write(&d, "2026-12-22", &l).unwrap(),
             "ALP-OS log 2026-12-22.txt"
@@ -297,7 +323,7 @@ mod tests {
             "ALP-OS log 2026-12-22 (2).txt"
         );
         let t = fs::read_to_string(d.join("ALP-OS log 2026-12-22.txt")).unwrap();
-        assert_eq!(t, "one\r\npassword: [removed]\r\n");
+        assert_eq!(t, "one\r\ntwo\r\n");
         fs::remove_dir_all(&d).unwrap();
     }
 }
