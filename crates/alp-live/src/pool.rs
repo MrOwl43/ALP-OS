@@ -142,7 +142,7 @@ impl Record {
     /// How safe what is saved here is, for the screens: `mirror` (a broken
     /// disk loses nothing), `one_disk`, or `all_space` (two disks, one
     /// copy). `repairs`: damage is put right from a second copy, which an
-    /// archive on one disk from before ADR 0054 still does.
+    /// archive on one disk from before ADR 0055 still does.
     pub fn safety(&self) -> (&'static str, bool) {
         let place = match (self.can_lose(), self.members.len()) {
             (1.., _) => "mirror",

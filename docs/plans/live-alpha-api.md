@@ -1442,7 +1442,7 @@ the computer usually helps.").
   - Immich paused (`space.full`);
   - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
   - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
-  - `archive.safety` (0.3, ADR 0054): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.
+  - `archive.safety` (0.3, ADR 0055): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.

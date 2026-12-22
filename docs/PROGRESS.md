@@ -169,7 +169,7 @@ Windows in `.github/workflows/windows-vm.yml`
 In 0.3 (branch claude/0.3-m-sync): the walk's points are for the 0.3 screens, and the findings'
 state is in that file. Open: what held the pool at Start over is fixed in three places, not proven in a VM (`docs/streams/start-over-pool-hold.md`).
 
-One disk keeps one copy (2026-12-22, ADR 0054, branch claude/0.3-one-copy): a new archive on one disk has the whole disk as room,
+One disk keeps one copy (2026-12-22, ADR 0055, branch claude/0.3-one-copy): a new archive on one disk has the whole disk as room,
 setup recommends a second disk, Backup Disk and the damage alert say what one disk means. Not run in a VM yet (`t-inst-04` expects it).
 
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)

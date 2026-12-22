@@ -219,7 +219,7 @@ pub enum PoolMember {
 /// and deliberately not representable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RaidProfile {
-    /// One copy: one disk, or two with "use all the space" (ADR 0054).
+    /// One copy: one disk, or two with "use all the space" (ADR 0055).
     Single,
     Dup,
     Raid1,
@@ -233,7 +233,7 @@ pub enum Protection {
     /// One copy of the data: damage is found, not repaired, and a broken
     /// disk loses it.
     None,
-    /// One disk, `dup` (archives made before ADR 0054): repairs damaged
+    /// One disk, `dup` (archives made before ADR 0055): repairs damaged
     /// files, does not survive a broken disk.
     BitRotOnly,
     /// Two or more disks: survives the failure of one disk.

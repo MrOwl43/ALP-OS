@@ -1078,7 +1078,7 @@ impl InstallUi {
         }
         // Always asked for a new archive, also with no other disk there: two
         // disks are the way that survives a broken one, and it is chosen
-        // here (owner 2026-12-22, ADR 0054).
+        // here (owner 2026-12-22, ADR 0055).
         let new = !self.choice.borrow().data.is_empty();
         if page == Page::FullArchive && new {
             self.show_view(View::Second);
