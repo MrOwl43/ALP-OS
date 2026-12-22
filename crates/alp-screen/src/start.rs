@@ -136,6 +136,52 @@ pub fn net(w: &Value) -> Net {
     }
 }
 
+/// A known Wi-Fi chip whose driver is not installed (`network.drivers`).
+pub fn driver_missing(w: &Value) -> bool {
+    w["network"]["drivers"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|d| d["installed"] == false))
+}
+
+/// Internet from a phone on a cable, for the Wi-Fi driver: where the person
+/// is with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhoneNet {
+    /// Which phone?
+    Choose,
+    /// An iPhone needs a program for its cable that ALP-OS does not have.
+    Apple,
+    /// What to do on an Android phone; waits until it is online.
+    Guide,
+    Online {
+        /// There is a driver to install.
+        driver: bool,
+    },
+    Installing(String),
+    Failed(String),
+    Done,
+}
+
+/// `apple`: the phone picked.
+pub fn phone_net(w: &Value, apple: Option<bool>) -> PhoneNet {
+    let n = &w["network"];
+    let job = &n["drivers_job"];
+    let said = || job["message"].as_str().unwrap_or_default().to_string();
+    let driver = driver_missing(w);
+    match job["state"].as_str() {
+        Some("running") => return PhoneNet::Installing(said()),
+        Some("done") if !driver => return PhoneNet::Done,
+        Some("failed") if driver && n["online"] == true => return PhoneNet::Failed(said()),
+        _ => {}
+    }
+    match apple {
+        _ if n["online"] == true => PhoneNet::Online { driver },
+        None => PhoneNet::Choose,
+        Some(true) => PhoneNet::Apple,
+        Some(false) => PhoneNet::Guide,
+    }
+}
+
 /// The address phones use to reach this computer (Settings > Network):
 /// alpd's server address for phones, else the computer's own address.
 pub fn phone_address(w: &Value) -> Option<String> {
@@ -494,5 +540,36 @@ mod rating_tests {
         assert_eq!(rating(&bad), None);
         let bad = json!({"hardware": {"rating": {"score": 3, "label": "x", "search": "rating.search.none"}}});
         assert_eq!(rating(&bad), None);
+    }
+
+    #[test]
+    fn a_phone_on_a_cable_leads_to_the_driver() {
+        let w = |online: bool, installed: bool, state: &str| {
+            json!({"network": {"online": online, "drivers": [{"installed": installed}],
+                "drivers_job": {"state": state, "message": "m"}}})
+        };
+        let off = w(false, false, "none");
+        assert_eq!(phone_net(&off, None), PhoneNet::Choose);
+        assert_eq!(phone_net(&off, Some(true)), PhoneNet::Apple);
+        assert_eq!(phone_net(&off, Some(false)), PhoneNet::Guide);
+        // Goes on by itself, whatever was picked.
+        for apple in [None, Some(false), Some(true)] {
+            let on = phone_net(&w(true, false, "none"), apple);
+            assert_eq!(on, PhoneNet::Online { driver: true });
+        }
+        let run = phone_net(&w(true, false, "running"), Some(false));
+        assert_eq!(run, PhoneNet::Installing("m".into()));
+        let bad = phone_net(&w(true, false, "failed"), Some(false));
+        assert_eq!(bad, PhoneNet::Failed("m".into()));
+        // The phone was pulled out: the steps again, not the old error.
+        let gone = phone_net(&w(false, false, "failed"), Some(false));
+        assert_eq!(gone, PhoneNet::Guide);
+        assert_eq!(
+            phone_net(&w(false, true, "done"), Some(false)),
+            PhoneNet::Done
+        );
+        // No driver to install: only the internet.
+        let only = json!({"network": {"online": true}});
+        assert_eq!(phone_net(&only, None), PhoneNet::Online { driver: false });
     }
 }

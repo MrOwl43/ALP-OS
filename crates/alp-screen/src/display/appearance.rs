@@ -52,6 +52,41 @@ pub fn look_row(ctx: &Ctx, title: &str) -> adw::ComboRow {
     row
 }
 
+/// "Less motion" (alpd's `less_motion`): this computer has no other place to
+/// ask for it.
+pub fn motion_row(ctx: &Ctx) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title(ctx.t("disp.motion"))
+        .subtitle(ctx.t("disp.motion.d"))
+        .active(!style::motion::moves())
+        .build();
+    row.add_prefix(&style::chip("alp:idle", Tone::Violet, 20));
+    let c = ctx.clone();
+    row.connect_active_notify(move |r| {
+        let less = r.is_active();
+        if style::motion::moves() != less {
+            return;
+        }
+        // At once on the screen; back if alpd cannot keep it.
+        style::motion::set_less(less);
+        c.post("live/prefs", json!({ "less_motion": less }), move |res| {
+            if res.is_err() {
+                style::motion::set_less(!less);
+            }
+        });
+    });
+    // Also when it changes elsewhere.
+    if let Some(s) = gtk4::Settings::default() {
+        let r = row.downgrade();
+        s.connect_gtk_enable_animations_notify(move |_| {
+            if let Some(r) = r.upgrade() {
+                r.set_active(!style::motion::moves());
+            }
+        });
+    }
+    row
+}
+
 /// The demo's three text sizes on the screen's scale steps.
 const SIZES: [(&str, f64); 3] = [
     ("disp.size.normal", 1.0),

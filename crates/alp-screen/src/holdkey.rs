@@ -16,9 +16,56 @@ pub fn confirmed(held_ms: u64) -> bool {
     held_ms >= HOLD_MS
 }
 
+/// The keys that are down now. A key that stays down repeats: only its
+/// first press is a new one, and only a new press may start a confirmation.
+#[derive(Debug, Default)]
+pub struct Down {
+    keys: Vec<u32>,
+    fresh: bool,
+}
+
+impl Down {
+    pub fn press(&mut self, code: u32) {
+        self.fresh = !self.keys.contains(&code);
+        if self.fresh {
+            self.keys.push(code);
+        }
+    }
+
+    pub fn release(&mut self, code: u32) {
+        self.keys.retain(|k| *k != code);
+        self.fresh = false;
+    }
+
+    /// Whether the last press was a new one.
+    pub fn fresh(&self) -> bool {
+        self.fresh
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_that_was_never_let_go_is_not_a_new_press() {
+        let mut d = Down::default();
+        assert!(!d.fresh());
+        d.press(36);
+        assert!(d.fresh());
+        // Its repeats, on whatever page is open by then.
+        d.press(36);
+        assert!(!d.fresh());
+        // Another key does not make the first one new again.
+        d.press(65);
+        assert!(d.fresh());
+        d.press(36);
+        assert!(!d.fresh());
+        d.release(36);
+        assert!(!d.fresh());
+        d.press(36);
+        assert!(d.fresh());
+    }
 
     #[test]
     fn fills_in_two_seconds() {

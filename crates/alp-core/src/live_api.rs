@@ -7271,7 +7271,8 @@ fn setup_busy() -> Fail {
     )
 }
 
-/// What a locked screen may ask for: the rest needs the console's sign-in.
+/// What a locked screen may ask for. Every other route needs the console's
+/// sign-in, so a new one is closed unless it is added here.
 fn free_route(route: &str) -> bool {
     matches!(
         route,
@@ -10820,6 +10821,27 @@ mod tests {
         assert_eq!(ERASE.load(Ordering::SeqCst), 1, "erased");
     }
 
+    /// The person's files, photos and messages: nobody gets at them, or
+    /// changes them, without the ALP-OS Password.
+    #[test]
+    fn files_photos_and_the_log_wait_for_the_password() {
+        for route in [
+            "home/background",
+            "home/background/photo",
+            "archive/check",
+            "archive/check/stop",
+            "log/save",
+            "files/list",
+            "files/view",
+            "files/export/find",
+            "files/export/start",
+            "media/import/list",
+        ] {
+            assert!(!free_route(route), "{route}");
+        }
+        assert!(free_route("console/signin"));
+    }
+
     /// ADR 0057: every route needs the signed-in console, and the folder
     /// itself needs its own password on top.
     #[test]
@@ -10985,10 +11007,9 @@ mod tests {
         );
         assert_eq!(key(&call(&l, "POST", "faces/review", "{}")).0, 405);
         // The gate: every faces/ call needs the signed-in console.
-        let src = include_str!("live_api.rs");
-        let free = &src[src.find("let free = matches!(").unwrap()..];
-        let free = &free[..free.find(");").unwrap()];
-        assert!(!free.contains("faces"));
+        for r in ["faces/review", "faces/on", "faces/sync"] {
+            assert!(!free_route(r), "{r}");
+        }
     }
 
     /// `clock/base`: the answer about the hardware clock moves the clock

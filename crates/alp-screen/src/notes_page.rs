@@ -75,7 +75,8 @@ impl NotesPage {
             .hexpand(true)
             .build();
         root.append(&search);
-        let acts = gtk4::Box::builder().spacing(style::px(8)).build();
+        let acts = gtk4::Box::builder().build();
+        style::wrap(&acts, 8);
         let history = gtk4::Button::builder()
             .label(ctx.t("notes3.history.hide"))
             .css_classes(["pill"])

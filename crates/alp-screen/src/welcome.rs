@@ -4,6 +4,8 @@
 //! network line), Network (cable or Wi-Fi), then the time zone on its own
 //! page. The Network and time-zone pages are also opened from Settings.
 
+mod phone_net;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,7 +14,7 @@ use std::time::Instant;
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
-use alp_screen::start::{self, Net, WifiNet};
+use alp_screen::start::{self, Net, WifiNet, driver_missing};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -239,6 +241,9 @@ pub struct StartUi {
     net_row: adw::ActionRow,
     /// "Ready" at the end of the Network row.
     net_ok: gtk4::Label,
+    /// "No network cable?": a phone on a USB cable instead.
+    no_cable: gtk4::Button,
+    phone_net: RefCell<Option<Rc<phone_net::PhoneNetUi>>>,
     /// A known Wi-Fi chip without its driver, with Install (ADR 0042;
     /// diagram wifi-drivers, 1): shown once a network is there.
     driver_row: adw::ActionRow,
@@ -343,6 +348,10 @@ impl StartUi {
             .valign(gtk4::Align::Center)
             .build();
         net_row.add_suffix(&net_ok);
+        let no_cable = button("phone-symbolic", &t.t("phonenet.open"), false);
+        no_cable.set_valign(gtk4::Align::Center);
+        no_cable.set_visible(false);
+        net_row.add_suffix(&no_cable);
         let driver_row = adw::ActionRow::builder().visible(false).build();
         driver_row.add_prefix(&style::chip("network-wireless-symbolic", Tone::Blue, 20));
         let driver_btn = button(
@@ -592,6 +601,8 @@ impl StartUi {
             facts: facts.clone(),
             net_row,
             net_ok,
+            no_cable: no_cable.clone(),
+            phone_net: RefCell::new(None),
             driver_row,
             driver_btn: driver_btn.clone(),
             driver_id: RefCell::new(String::new()),
@@ -640,6 +651,10 @@ impl StartUi {
         {
             let u = ui.clone();
             driver_btn.connect_clicked(move |_| u.install_driver());
+            let u = ui.clone();
+            let p = phone_net::PhoneNetUi::new(&ui.texts, move || u.install_driver());
+            *ui.phone_net.borrow_mut() = Some(p.clone());
+            no_cable.connect_clicked(move |b| p.show(b));
         }
         {
             let u = ui.clone();
@@ -841,6 +856,10 @@ impl StartUi {
     /// Every state: redraw what is showing.
     pub fn update(&self, w: &Value) {
         *self.last.borrow_mut() = w.clone();
+        let phone = self.phone_net.borrow().clone();
+        if let Some(p) = phone {
+            p.update(w);
+        }
         let screen = self.screen.borrow().clone();
         if let Some(s) = screen {
             s.update(w);
@@ -1006,6 +1025,7 @@ impl StartUi {
             Net::None { wifi_present } => !wifi_present || driver_missing(&w),
             _ => false,
         };
+        self.no_cable.set_visible(cable_note);
         self.ready
             .set_subtitle(&glib::markup_escape_text(&if cable_note {
                 text(
@@ -1491,7 +1511,12 @@ impl StartUi {
                 }
             }
             StartMsg::Driver(r) => {
-                *self.driver_err.borrow_mut() = r.err().map(|e| err(&e));
+                let why = r.err().map(|e| err(&e));
+                *self.driver_err.borrow_mut() = why.clone();
+                let phone = self.phone_net.borrow().clone();
+                if let (Some(p), Some(why)) = (phone, why) {
+                    p.refused(why);
+                }
                 let w = self.last.borrow().clone();
                 self.draw_driver(&w);
             }
@@ -1639,13 +1664,6 @@ impl WifiDlg {
             self.entry.grab_focus();
         }
     }
-}
-
-/// A known Wi-Fi chip whose driver is not installed (`network.drivers`).
-fn driver_missing(w: &Value) -> bool {
-    w["network"]["drivers"]
-        .as_array()
-        .is_some_and(|a| a.iter().any(|d| d["installed"] == false))
 }
 
 #[cfg(test)]

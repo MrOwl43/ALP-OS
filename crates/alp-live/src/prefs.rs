@@ -99,6 +99,8 @@ pub struct Prefs {
     /// Dark look (the top bar's light/dark switch); on by default, as the
     /// demo (0.28) starts.
     pub ui_dark: bool,
+    /// Pictures stand still and pages are simply there.
+    pub less_motion: bool,
     /// Seconds without use before the screen turns off, from
     /// [`SCREEN_OFFS`]; 0: never.
     pub screen_off_seconds: u32,
@@ -138,6 +140,7 @@ impl Default for Prefs {
             home_hide: Vec::new(),
             reboot: None,
             ui_dark: true,
+            less_motion: false,
             screen_off_seconds: SCREEN_OFF_DEFAULT,
             brightness: None,
             keyboard: crate::keyboard::Settings::default(),
@@ -316,6 +319,7 @@ impl Prefs {
                 .get("ui_dark")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.ui_dark),
+            less_motion: v["less_motion"].as_bool().unwrap_or(d.less_motion),
             screen_off_seconds: v
                 .get("screen_off_seconds")
                 .and_then(screen_off_of)
@@ -358,6 +362,7 @@ impl Prefs {
             "home_hide": self.home_hide,
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
             "ui_dark": self.ui_dark,
+            "less_motion": self.less_motion,
             "screen_off_seconds": self.screen_off_seconds,
             "accent": self.accent,
             "home_color": self.home_color,
@@ -452,6 +457,11 @@ impl Prefs {
                 }
                 "ui_dark" => {
                     next.ui_dark = v.as_bool().ok_or("\"ui_dark\" must be true or false.")?;
+                }
+                "less_motion" => {
+                    next.less_motion = v
+                        .as_bool()
+                        .ok_or("\"less_motion\" must be true or false.")?;
                 }
                 "accent" => {
                     next.accent =
@@ -666,6 +676,15 @@ mod tests {
     }
 
     #[test]
+    fn less_motion_is_off_by_default_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["less_motion"], false);
+        p.apply(&json!({"less_motion": true})).unwrap();
+        assert!(Prefs::parse(&p.file_json().to_string()).less_motion, "kept");
+        assert!(p.apply(&json!({"less_motion": 1})).is_err());
+    }
+
+    #[test]
     fn the_screen_off_time_and_brightness_are_kept_and_checked() {
         let mut p = Prefs::default();
         assert_eq!(p.json()["screen_off_seconds"], 300);
@@ -762,7 +781,7 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true, "screen_off_seconds": 300, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
+                   "ui_dark": true, "less_motion": false, "screen_off_seconds": 300, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
                    "work_panel": true})
         );
         // The lock screen's hidden items: only listed names, in one order.

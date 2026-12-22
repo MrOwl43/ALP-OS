@@ -26,6 +26,11 @@ use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub mod held;
+pub mod motion;
+mod wrap;
+pub use wrap::wrap;
+
 /// The demo's two appearances (Welcome and Settings > Display).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Look {
@@ -236,7 +241,26 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 13pt; border-radius: 7px; padding: 3px 12px; }
 .wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13pt; border-radius: 10px; padding: 8px 18px; }
 .hazard-inner label.wiz-why { color: #ffb3a8; }
-.wiz-scene { color: #ffffff; }
+.stage-words { font-size: 10.5pt; font-weight: 600; color: @a_txt; margin-top: 4px; }
+
+.scene-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 16px; padding: 20px 28px 22px 28px; }
+.scene-disk { background-color: @a_surf2; border-radius: 99px; padding: 5px 14px; font-size: 10.5pt; font-weight: 600; }
+.step-no { min-width: 26px; min-height: 26px; border-radius: 99px; background-color: @a_cb; color: @a_cbt; font-weight: 700; }
+.boot-stage { background-color: @a_bg; border: 1px solid @a_rule; border-radius: 16px; padding: 9px 14px 12px 14px; }
+.boot-stage.dark { background-color: #242424; border-color: #424242; }
+
+/* What comes in with a page (demo 0.28 `enterStep`). GTK leaves all of this
+   out for a person who asked for less motion. */
+@keyframes lift-in { from { opacity: 0.15; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+@keyframes arrive { 0% { transform: scale(0.88); opacity: 0.2; } 66% { transform: scale(1.035); } 100% { transform: none; opacity: 1; } }
+@keyframes dialog-in { from { opacity: 0.15; transform: translateY(7px) scale(0.988); } to { opacity: 1; transform: none; } }
+.comes-in .boxed-list > row, .comes-in > flowboxchild, .comes-in .fact-row { animation: lift-in 310ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.comes-in .boxed-list > row:nth-child(2), .comes-in > flowboxchild:nth-child(2), .comes-in .fact-row:nth-child(2) { animation-delay: 35ms; }
+.comes-in .boxed-list > row:nth-child(3), .comes-in > flowboxchild:nth-child(3), .comes-in .fact-row:nth-child(3) { animation-delay: 70ms; }
+.comes-in .boxed-list > row:nth-child(4), .comes-in > flowboxchild:nth-child(4), .comes-in .fact-row:nth-child(4) { animation-delay: 105ms; }
+.comes-in .boxed-list > row:nth-child(5), .comes-in > flowboxchild:nth-child(5), .comes-in .fact-row:nth-child(5) { animation-delay: 140ms; }
+.comes-in .boxed-list > row:nth-child(n+6), .comes-in > flowboxchild:nth-child(n+6), .comes-in .fact-row:nth-child(n+6) { animation-delay: 175ms; }
+.wiz-popup { animation: dialog-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .wiz-btn { min-height: 44px; font-weight: 700; }
 .hazard-inner label, .wiz-popup-inner label { color: #ffffff; }
 .hazard-inner .wiz-unsure label, .hazard-inner label.wiz-unsure { color: #b10c1b; }
@@ -246,6 +270,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover, .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #444444; }
 .hazard-inner button.wiz-cancel label, .wiz-popup-inner button.wiz-cancel label { color: #ffffff; }
 .hazard-inner checkbutton label { color: #ffffff; }
+/* One ring round the whole line, not a second one round its box. */
+.alp checkbutton:focus:focus-visible > check, .alp checkbutton:focus:focus-visible > radio { outline: none; }
 .alp .hazard-inner button.destructive-action { background-color: #d4202c; }
 .hazard-inner check { min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
 .hazard-inner check:checked { color: #d4202c; }
@@ -360,7 +386,15 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: @a_surf2; color: @a_txt; }
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: @a_hov; }
 .alp button.suggested-action, .alp row button.suggested-action { background-color: @a_acc; color: @a_acc_fg; box-shadow: none; font-weight: 600; }
+/* The one chosen of a row of buttons (demo: the same blue as a main button). */
+.alp button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { background-color: @a_acc; }
+.alp button.pill:not(.flat):checked label, .alp button.pill:not(.flat):checked image { color: @a_acc_fg; }
 .alp button.suggested-action:hover, .alp row button.suggested-action:hover { background-color: #4a93ec; }
+/* A coloured button has white words, on whatever bar, card or page it is. */
+.alp button.suggested-action.suggested-action label, .alp button.suggested-action.suggested-action image { color: @a_acc_fg; }
+.alp button.destructive-action.destructive-action label, .alp button.destructive-action.destructive-action image { color: #ffffff; }
+.alp button.suggested-action.suggested-action:disabled label, .alp button.suggested-action.suggested-action:disabled image { color: alpha(@a_acc_fg, 0.75); }
+.alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.75); }
 .alp button.suggested-action:disabled { background-color: alpha(@a_acc, 0.4); color: alpha(@a_acc_fg, 0.75); opacity: 1; }
 .alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
 .alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
@@ -575,15 +609,16 @@ label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
 label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 
 /* Slide to confirm (warning pages) */
-.slide-track { border-radius: 28px; background-color: @a_surf2; border: none; min-width: 320px; }
-.slide-fill { border-radius: 28px; background-color: alpha(#d4202c, 0.35); min-height: 56px; }
+.slide-track { border-radius: 99px; background-color: @a_surf2; border: none; min-width: 320px; }
+.slide-fill { border-radius: 99px; background-color: alpha(#d4202c, 0.35); min-height: 56px; }
 .slide-text { color: @a_sub; font-weight: 600; }
 .hazard-inner .slide-track { background-color: #2b2b2b; }
 .hazard-inner .slide-text { color: #dddddd; }
 .slide-knob { min-width: 48px; min-height: 48px; border-radius: 99px; background-color: #d4202c;
   color: #ffffff; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 .slide-knob image { color: #ffffff; }
-.slide-knob:focus-visible { outline: 3px solid #62a0ea; outline-offset: 2px; }
+/* The ring is inside the knob: outside it, the edge of the bar cut it off. */
+.alp .slide-knob:focus:focus-visible { outline: 3px solid #ffffff; outline-offset: -6px; }
 .slide-track.done { background-color: #d4202c; }
 .slide-track.done .slide-text { color: #ffffff; }
 .danger-box { border-radius: 12px; padding: 12px 14px; border: none; background-color: @a_surf; }
@@ -901,6 +936,7 @@ fn show_look() {
 
 /// Loads the look for the whole screen (once, at start).
 pub fn install(theme: &Theme) {
+    held::watch();
     LOOK.set(theme.look);
     show_look();
     // The project's own icons (the Settings gear: the image's Adwaita has
@@ -1064,6 +1100,12 @@ pub fn name(w: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible>), text: &str) {
     w.set_tooltip_text(Some(text));
 }
 
+/// Its spoken name only: for what shows these words itself, where a tooltip
+/// would say them twice and cover what is next to it.
+pub fn say(w: &impl IsA<gtk4::Accessible>, text: &str) {
+    w.update_property(&[gtk4::accessible::Property::Label(text)]);
+}
+
 /// Keyboard path for a slide (review U6): hold Enter or Space for two
 /// seconds and the slide fills; releasing early empties it. The slide's own
 /// `value_changed` handlers then run exactly as for a drag.
@@ -1081,7 +1123,7 @@ pub fn hold_to_confirm(slide: &gtk4::Scale) {
             ) {
                 return glib::Propagation::Proceed;
             }
-            if started.get().is_none() {
+            if started.get().is_none() && held::fresh() {
                 started.set(Some(std::time::Instant::now()));
                 let s = s.clone();
                 let started = started.clone();
@@ -1672,12 +1714,20 @@ pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     c
 }
 
+/// Room for the focus ring (3 px, 2 px away) at the edge of a page that
+/// scrolls: a scrolled window cuts off what is drawn outside it.
+const RING: i32 = 6;
+
 /// Like [`panel`], but the page scrolls only `children`; `footer` (the main
 /// button or the buttons row) stays in the bottom bar, always in view.
 pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> gtk4::Box {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(px(12))
+        .margin_top(px(RING))
+        .margin_bottom(px(RING))
+        .margin_start(px(RING))
+        .margin_end(px(RING))
         .build();
     for c in children {
         content.append(*c);
@@ -1697,14 +1747,14 @@ pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i3
         .css_classes(["panel"])
         .build();
     card.append(&scrolled);
-    let c = clamp(width);
+    let c = clamp(width + 2 * RING);
     c.set_child(Some(&card));
     c.set_valign(gtk4::Align::Center);
     c.set_vexpand(true);
-    c.set_margin_top(px(12));
-    c.set_margin_bottom(px(12));
-    c.set_margin_start(px(24));
-    c.set_margin_end(px(24));
+    c.set_margin_top(px(12 - RING));
+    c.set_margin_bottom(px(12 - RING));
+    c.set_margin_start(px(24 - RING));
+    c.set_margin_end(px(24 - RING));
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
@@ -1929,6 +1979,52 @@ mod tests {
             scale_css("c { letter-spacing: -0.2px; }", 1.5),
             "c { letter-spacing: -0.3px; }"
         );
+    }
+
+    /// `css` with every `open ... close` left out.
+    fn without(css: &str, open: &str, close: &str) -> String {
+        let mut parts = css.split(open);
+        let mut out = parts.next().unwrap_or("").to_string();
+        for p in parts {
+            out.push_str(p.split_once(close).map_or("", |x| x.1));
+        }
+        out
+    }
+
+    /// A coloured main button has white words everywhere: no rule gives it
+    /// another colour, and one rule keeps the text colour of the bar, card
+    /// or page it stands on out of it.
+    #[test]
+    fn a_coloured_button_never_has_dark_words() {
+        let css = without(&format!("{}{}", super::CSS, super::LIGHT_HOME), "/*", "*/");
+        let mut seen = 0;
+        for rule in css.split('}') {
+            let Some((names, body)) = rule.rsplit_once('{') else {
+                continue;
+            };
+            let own = without(names, ":not(", ")");
+            if !own.contains(".suggested-action") && !own.contains(".destructive-action") {
+                continue;
+            }
+            for v in body
+                .split(';')
+                .filter_map(|d| d.trim().strip_prefix("color:"))
+            {
+                let v = v.trim();
+                seen += 1;
+                assert!(
+                    ["@a_acc_fg", "#ffffff"]
+                        .iter()
+                        .any(|w| v == *w || v == format!("alpha({w}, 0.75)")),
+                    "{} has the text colour {v}",
+                    names.trim()
+                );
+            }
+        }
+        assert!(seen >= 6, "the rules were not found: {seen}");
+        for kind in ["suggested-action", "destructive-action"] {
+            assert!(css.contains(&format!(".alp button.{kind}.{kind} label,")));
+        }
     }
 
     #[test]

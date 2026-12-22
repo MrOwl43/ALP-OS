@@ -1038,6 +1038,8 @@ the archive's disk; allowed file systems only).
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- **Less motion.** `prefs.less_motion` (off by default; `POST prefs {less_motion: true}`): the screen's moving pictures stand
+  still at the moment that says most, and pages change without moving. An older alpd leaves it out: then they move.
 - `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
   kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
   `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):

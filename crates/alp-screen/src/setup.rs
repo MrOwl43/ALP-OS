@@ -507,11 +507,13 @@ pub(crate) fn page_at(
     let pins: Vec<&gtk4::Widget> = rest.iter().copied().filter(is_pin).collect();
     let mut all: Vec<&gtk4::Widget> = vec![steps.upcast_ref(), head.upcast_ref()];
     all.extend(rest.iter().copied().filter(|w| !pins.contains(w)));
-    match pins.as_slice() {
+    let page: gtk4::Widget = match pins.as_slice() {
         [] => style::scroll(&style::panel(&all, width)).upcast(),
         [one] => style::panel_pinned(&all, one, width).upcast(),
         many => style::panel_pinned(&all, style::foot_row(many).upcast_ref(), width).upcast(),
-    }
+    };
+    style::motion::comes_in(&page);
+    page
 }
 
 /// One line of facts: an icon tile, a title and a sentence.
@@ -2110,7 +2112,12 @@ impl SetupUi {
     /// Back to where the archive goes (asked again, its plan must be
     /// fresh); without that question, the step before.
     fn back_to_place(&self) {
-        if self.asks_place() {
+        if self.stick_cards.get() {
+            // Picked on a card: the picture of it, then the cards.
+            self.chosen.borrow_mut().take();
+            self.pw_note.set("");
+            self.stack.set_visible_child_name("install");
+        } else if self.asks_place() {
             self.chosen.borrow_mut().take();
             self.pw_note.set("");
             self.show_page(PwPage::Where);

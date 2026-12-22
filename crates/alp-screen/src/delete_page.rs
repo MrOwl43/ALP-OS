@@ -12,8 +12,10 @@ use std::rc::Rc;
 
 use alp_screen::delete_wizard::{Page, State, Wizard, text};
 use alp_screen::i18n::Texts;
+use alp_screen::pictures::{Computer, Picture};
 use gtk4::prelude::*;
 
+use crate::style::motion::{self, On, Stage};
 use crate::style::{self, Tone};
 
 pub struct DeletePage {
@@ -44,17 +46,34 @@ fn line(s: &str, classes: &[&str]) -> gtk4::Label {
     style::text(s, classes, true)
 }
 
-/// The disk and the bin it goes to (demo 0.28's picture, standing still).
+/// Files that fly from the disk into the bin (demo 0.28).
 fn scene(disk: &str) -> gtk4::Box {
-    let b = gtk4::Box::builder()
-        .spacing(style::px(36))
-        .halign(gtk4::Align::Center)
-        .css_classes(["wiz-scene"])
-        .build();
-    b.append(&style::glyph(disk, Tone::Grey, 60));
-    b.append(&style::icon("go-next-symbolic", 22));
-    b.append(&style::glyph("alp:trash", Tone::Grey, 60));
-    b
+    // Smaller with large text on a small screen: the buttons come first.
+    let s = Stage::new(On::Frame, if style::roomy() { 0.9 } else { 0.6 });
+    s.show(Picture::Bin { disk: disk.into() });
+    s.root
+        .set_accessible_role(gtk4::AccessibleRole::Presentation);
+    s.root
+}
+
+/// The computer that starts from the stick (demo 0.28 `usbStart`).
+pub fn start_picture(t: &Texts, behind: On) -> gtk4::Box {
+    let s = Stage::new(behind, 1.2);
+    let on = motion::computer();
+    let name = match on {
+        Computer::Laptop => "scene.laptop",
+        Computer::Desktop => "scene.desktop",
+    };
+    s.show(Picture::Start {
+        on,
+        words: ["scene.stick", name, "scene.ready"].map(|k| t.t(k)),
+    });
+    s.root.add_css_class("boot-stage");
+    if behind == On::Panel {
+        s.root.add_css_class("dark");
+    }
+    s.root.set_halign(gtk4::Align::Center);
+    s.root
 }
 
 impl DeletePage {
@@ -149,9 +168,12 @@ impl DeletePage {
             .build();
         match page {
             Page::LiveStickOnly => {
-                inner.append(&style::hero("dialog-warning-symbolic", Tone::Warn));
+                if style::roomy() {
+                    inner.append(&style::hero("dialog-warning-symbolic", Tone::Warn));
+                }
                 inner.append(&line(text::LIVE_TITLE, &["title-1"]));
                 inner.append(&line(text::LIVE_ADVICE, &["lead"]));
+                inner.append(&start_picture(&self.texts, On::Panel));
                 inner.append(&line(text::LIVE_TEXT, &[]));
                 inner.append(&line(text::LIVE_HELP, &["dim-label"]));
                 row.append(&cancel);
@@ -168,7 +190,8 @@ impl DeletePage {
                 inner.append(&row);
             }
             Page::Stop => {
-                inner.append(&style::glyph("alp:stophand", Tone::Bad, 150));
+                let hand = if style::roomy() { 150 } else { 84 };
+                inner.append(&style::glyph("alp:stophand", Tone::Bad, hand));
                 inner.append(&scene(w.icon));
                 inner.append(&line(
                     &format!("You are about to DELETE {}.", w.what()),

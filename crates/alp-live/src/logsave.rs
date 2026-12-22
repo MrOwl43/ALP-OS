@@ -199,6 +199,17 @@ fn write(root: &Path, day: &str, lines: &[Line]) -> std::io::Result<String> {
         .into_owned())
 }
 
+/// The disk is prepared as for an export; its words are about files.
+fn own_words(f: Fail) -> Fail {
+    match f.key {
+        "export.busy" => Fail::new(
+            "media.busy",
+            "Files are being copied to a disk now. Save the log when that is done.",
+        ),
+        _ => f,
+    }
+}
+
 /// Writes the messages to the disk `media`; the file's name. Nothing else on
 /// the disk is touched, and it can be unplugged afterwards. `zone`: seconds
 /// from UTC at a time.
@@ -216,7 +227,7 @@ pub fn save(media: &str, messages: &[Message], zone: &dyn Fn(u64) -> i64) -> Res
             "The log could not be written to this disk. Plug it in again, or use another one.",
         )
     };
-    let w = media::mount_rw(media)?;
+    let w = media::mount_rw(media).map_err(own_words)?;
     let now = crate::events::now();
     let name = write(&w.root, &when(now, zone)[..10], &file(messages, now, zone))
         .map_err(|e| gone(e.to_string()))?;
@@ -264,6 +275,15 @@ mod tests {
             l[4],
             format!("2025-12-22 16:05 | Alerts | Attention | {title} | ALP-STO-127")
         );
+    }
+
+    #[test]
+    fn a_running_export_is_told_in_words_about_the_log() {
+        let f = own_words(Fail::new("export.busy", "An export is running already."));
+        assert_eq!(f.key, "media.busy");
+        assert!(f.message.contains("log"));
+        let f = own_words(Fail::new("media.gone", "It is gone."));
+        assert_eq!((f.key, f.message.as_str()), ("media.gone", "It is gone."));
     }
 
     /// The rule: whatever comes in, wherever, a secret does not get into
