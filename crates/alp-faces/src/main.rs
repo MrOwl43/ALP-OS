@@ -8,7 +8,16 @@
 //! alp-faces on | off | status
 //! alp-faces sync [--models DIR] [--runtime LIB] [--threads N] [--minutes N] [--limit N]
 //! alp-faces delete-person ID [--forget-faces]
+//! alp-faces review
+//! alp-faces rename ID NAME
+//! alp-faces name-group GROUP NAME
+//! alp-faces answer FACE yes|no|not-a-face
 //! ```
+//!
+//! `review` prints what the box's screen shows (people, suggested groups,
+//! questions) as JSON; `rename`, `name-group` and `answer` are the family's
+//! answers from that screen (`alp_faces::review`). An answer is kept at
+//! once and marks the next `sync` to decide again.
 //!
 //! `on`, `off`, `status`, `sync` and `delete-person` work on the face files
 //! in the encrypted index (`/var/lib/alp-index/alp/faces`) and the family
@@ -24,7 +33,7 @@ use alp_faces::detect::QualityLimits;
 use alp_faces::eval::{self, Labelled};
 use alp_faces::family::{Face, Settings};
 use alp_faces::model::{self, AURAFACE, MODEL_DIR, YUNET};
-use alp_faces::{image, immich, onnx, photos, store};
+use alp_faces::{image, immich, onnx, photos, review, store};
 use serde_json::json;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -91,6 +100,10 @@ fn main() -> ExitCode {
         "status" => status(),
         "sync" => sync(&args),
         "delete-person" => delete_person(&args),
+        "review" => show_review(),
+        "rename" => rename(&args),
+        "name-group" => name_group(&args),
+        "answer" => answer(&args),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -287,7 +300,13 @@ fn load_state() -> Result<State, String> {
 }
 
 fn save_map(m: &immich::Map) -> Result<(), String> {
-    let tmp = at(".immich.txt.tmp");
+    save_text("immich.txt", &m.encode())
+}
+
+/// Writes a small file of the face folder whole: a new temporary file,
+/// flushed, then renamed over the old one.
+fn save_text(name: &str, text: &str) -> Result<(), String> {
+    let tmp = at(&format!(".{name}.tmp"));
     let _ = fs::remove_file(&tmp);
     {
         use std::io::Write;
@@ -298,11 +317,25 @@ fn save_map(m: &immich::Map) -> Result<(), String> {
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(m.encode().as_bytes())
+        f.write_all(text.as_bytes())
             .and_then(|()| f.sync_all())
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
-    fs::rename(&tmp, at("immich.txt")).map_err(|e| format!("immich.txt: {e}"))
+    fs::rename(&tmp, at(name)).map_err(|e| format!("{name}: {e}"))
+}
+
+fn load_questions() -> Result<Vec<alp_faces::family::Question>, String> {
+    match fs::read_to_string(at("questions.txt")) {
+        Ok(t) => review::decode_questions(&t).map_err(|e| format!("questions.txt: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("questions.txt: {e}")),
+    }
+}
+
+/// Marks that the family answered on the screen: the next sync decides again.
+fn mark_answered() -> Result<(), String> {
+    File::create(at("answered")).map_err(|e| format!("answered: {e}"))?;
+    Ok(())
 }
 
 fn save_state(s: &mut State) -> Result<(), String> {
@@ -348,7 +381,7 @@ fn turn_off() -> Result<(), String> {
         r.map_err(|e| format!("{e} (run `alp-faces off` again)"))?;
     }
     store::erase(&at("knowledge.txt")).map_err(|e| e.to_string())?;
-    // The three files and any half-written copy of them.
+    // The face files and any half-written copy of them.
     for e in fs::read_dir(dir())
         .map_err(|e| format!("{}: {e}", dir().display()))?
         .flatten()
@@ -356,7 +389,15 @@ fn turn_off() -> Result<(), String> {
         let name = e.file_name();
         let name = name.to_string_lossy();
         if name.ends_with(".tmp")
-            || ["photos.log", "photos.bin", "immich.txt", "last-full"].contains(&name.as_ref())
+            || [
+                "photos.log",
+                "photos.bin",
+                "immich.txt",
+                "last-full",
+                "questions.txt",
+                "answered",
+            ]
+            .contains(&name.as_ref())
         {
             fs::remove_file(e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
         }
@@ -408,6 +449,7 @@ fn sync(a: &Args) -> Result<(), String> {
         .and_then(|m| m.modified())
         .map(|t| t.elapsed().map_or(true, |e| e.as_secs() > 24 * 3600))
         .unwrap_or(true);
+    let answered = at("answered").exists();
     let result = immich::sync_once(
         &mut api,
         &mut analyse,
@@ -417,10 +459,18 @@ fn sync(a: &Args) -> Result<(), String> {
         &Settings::default(),
         limits,
         full,
+        answered,
         &mut checkpoint,
     );
     // Saved even after an error: the map must match what the photo service has.
     save_state(&mut s)?;
+    if let Ok(r) = &result
+        && r.organised
+    {
+        save_text("questions.txt", &review::encode_questions(&r.questions))?;
+        // The answers given before this run are now in the decision.
+        let _ = fs::remove_file(at("answered"));
+    }
     if full && result.is_ok() {
         File::create(at("last-full")).map_err(|e| format!("last-full: {e}"))?;
         give_to_folder_owner()?;
@@ -456,7 +506,113 @@ fn delete_person(a: &Args) -> Result<(), String> {
     );
     save_state(&mut s)?;
     r.map_err(|e| e.to_string())?;
+    // Questions about them go too.
+    let mut qs = load_questions()?;
+    qs.retain(|q| q.person != person);
+    save_text("questions.txt", &review::encode_questions(&qs))?;
+    give_to_folder_owner()?;
     println!("person {person} deleted");
+    Ok(())
+}
+
+fn face_json(f: Option<&review::FaceRef>) -> serde_json::Value {
+    f.map_or(
+        serde_json::Value::Null,
+        |f| json!({"asset": f.asset, "x": f.x, "y": f.y, "w": f.w, "h": f.h}),
+    )
+}
+
+fn need_on() -> Result<(), String> {
+    if enabled() {
+        Ok(())
+    } else {
+        Err("face recognition is off".into())
+    }
+}
+
+fn show_review() -> Result<(), String> {
+    if !enabled() {
+        println!("{}", json!({"enabled": false}));
+        return Ok(());
+    }
+    let s = load_state()?;
+    let r = review::review(&s.k, &s.m, &s.p, &load_questions()?);
+    let people: Vec<_> = r
+        .people
+        .iter()
+        .map(|p| {
+            json!({"id": p.id, "name": p.name, "photos": p.photos, "hidden": p.hidden,
+                        "face": face_json(p.face.as_ref())})
+        })
+        .collect();
+    let groups: Vec<_> = r
+        .groups
+        .iter()
+        .map(|g| json!({"id": g.id, "faces": g.faces, "face": face_json(g.face.as_ref())}))
+        .collect();
+    let questions: Vec<_> = r
+        .questions
+        .iter()
+        .map(|q| {
+            json!({"key": q.key, "person": q.person, "name": q.name, "faces": q.faces,
+                        "face": face_json(q.face.as_ref())})
+        })
+        .collect();
+    println!(
+        "{}",
+        json!({"enabled": true, "people": people, "groups": groups,
+               "more_groups": r.more_groups, "questions": questions,
+               "photos_analysed": s.p.len(), "answered": at("answered").exists()})
+    );
+    Ok(())
+}
+
+fn rename(a: &Args) -> Result<(), String> {
+    let [id, name] = a.rest.as_slice() else {
+        return Err("rename needs the person's number and the new name".into());
+    };
+    let person: u64 = id.parse().map_err(|_| "bad person number")?;
+    need_on()?;
+    let _l = lock()?;
+    let mut s = load_state()?;
+    review::rename(&mut api()?, &s.m, &mut s.k, person, name).map_err(|e| e.to_string())?;
+    save_state(&mut s)?;
+    println!("person {person} renamed");
+    Ok(())
+}
+
+fn name_group(a: &Args) -> Result<(), String> {
+    let [group, name] = a.rest.as_slice() else {
+        return Err("name-group needs the group and a name".into());
+    };
+    need_on()?;
+    let _l = lock()?;
+    let mut s = load_state()?;
+    let p = review::name_group(&mut api()?, &mut s.m, &mut s.k, group, name)
+        .map_err(|e| e.to_string())?;
+    // Saved before the mark: a crash between the two only skips a decision.
+    save_state(&mut s)?;
+    mark_answered()?;
+    println!("{}", json!({"person": p}));
+    Ok(())
+}
+
+fn answer(a: &Args) -> Result<(), String> {
+    let [key, what] = a.rest.as_slice() else {
+        return Err("answer needs the question's face and yes, no or not-a-face".into());
+    };
+    let key: u64 = key.parse().map_err(|_| "bad face number")?;
+    let what = review::Answer::parse(what).ok_or("answer is yes, no or not-a-face")?;
+    need_on()?;
+    let _l = lock()?;
+    let mut s = load_state()?;
+    let mut qs = load_questions()?;
+    review::answer(&mut s.k, &mut qs, key, what).map_err(|e| e.to_string())?;
+    store::save(&at("knowledge.txt"), &s.k).map_err(|e| e.to_string())?;
+    save_text("questions.txt", &review::encode_questions(&qs))?;
+    mark_answered()?;
+    give_to_folder_owner()?;
+    println!("answered");
     Ok(())
 }
 

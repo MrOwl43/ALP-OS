@@ -85,6 +85,8 @@ pub trait Api {
     /// How many photos show this person (a cheap way to see that the family
     /// changed something about them).
     fn person_asset_count(&mut self, id: &str) -> Result<usize, ApiError>;
+    /// Gives a person a new name (`PUT /people/{id}`).
+    fn rename_person(&mut self, id: &str, name: &str) -> Result<(), ApiError>;
 }
 
 /// Which Immich people and faces ALP created. Saved next to the knowledge
@@ -200,7 +202,7 @@ impl Map {
 }
 
 /// What one run did, for the log.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Report {
     /// Photos the service has (when the whole list was read).
     pub photos_total: usize,
@@ -216,6 +218,8 @@ pub struct Report {
     pub created_faces: usize,
     pub moved_faces: usize,
     pub deleted_faces: usize,
+    /// "Is this <person>?" questions of this run, when it organised.
+    pub questions: Vec<family::Question>,
 }
 
 /// Turns a preview into faces: (width, height, faces).
@@ -609,7 +613,8 @@ pub fn push(
 /// archive, when the family changed something, or when `full` (once a day;
 /// it also re-reads every person's photos). While a large archive is still
 /// being worked through, runs only analyse, so deciding who is who does not
-/// repeat over every face on every run.
+/// repeat over every face on every run. `organise_now` decides and writes
+/// back as well (the family answered on the screen since the last run).
 #[allow(clippy::too_many_arguments)]
 pub fn sync_once(
     api: &mut dyn Api,
@@ -620,16 +625,18 @@ pub fn sync_once(
     settings: &family::Settings,
     limits: Limits,
     full: bool,
+    organise_now: bool,
     checkpoint: &mut dyn FnMut(&mut Photos),
 ) -> Result<Report, ApiError> {
     let mut r = Report::default();
     pull(api, map, k, photos, full, &mut r)?;
     analyse_new(api, analyse, photos, limits, checkpoint, &mut r)?;
-    if r.photos_waiting == 0 || r.family_changes > 0 || full {
+    if r.photos_waiting == 0 || r.family_changes > 0 || full || organise_now {
         let faces = photos.faces();
         let out = family::organise(&faces, k, settings);
         drop(faces);
         push(api, map, k, photos, &out, &mut r)?;
+        r.questions = out.questions;
         r.organised = true;
     }
     Ok(r)
@@ -892,6 +899,15 @@ mod http {
                 .ok_or_else(|| ApiError("statistics without a count".into()))
         }
 
+        fn rename_person(&mut self, pid: &str, name: &str) -> Result<(), ApiError> {
+            self.call(
+                "PUT",
+                &format!("/people/{}", need_uuid(pid)?),
+                Some(&json!({"name": name})),
+            )
+            .map(|_| ())
+        }
+
         fn preview(&mut self, asset: &str) -> Result<Vec<u8>, ApiError> {
             Ok(self
                 .call(
@@ -1046,6 +1062,14 @@ mod tests {
                 .collect();
             Ok(assets.len())
         }
+        fn rename_person(&mut self, id: &str, name: &str) -> Result<(), ApiError> {
+            name.clone_into(
+                self.people
+                    .get_mut(id)
+                    .ok_or(ApiError("no person".into()))?,
+            );
+            Ok(())
+        }
     }
 
     fn obs(e: Vec<f32>) -> Observation {
@@ -1110,6 +1134,7 @@ mod tests {
                 photos: 100,
                 until: None,
             },
+            false,
             false,
             &mut |_| {},
         )
@@ -1241,6 +1266,7 @@ mod tests {
                 until: None,
             },
             false,
+            false,
             &mut |_| saves += 1,
         )
         .unwrap();
@@ -1257,6 +1283,7 @@ mod tests {
                 photos: 100,
                 until: None,
             },
+            false,
             false,
             &mut |_| saves += 1,
         )
@@ -1278,6 +1305,7 @@ mod tests {
                 photos: 100,
                 until: None,
             },
+            false,
             false,
             &mut |_| saves += 1,
         )

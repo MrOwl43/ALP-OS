@@ -30,6 +30,7 @@ pub mod model;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod photos;
+pub mod review;
 pub mod store;
 
 #[cfg(test)]
