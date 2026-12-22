@@ -1,19 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# alp-screen.service ExecStartPost (as root): the screen's memory ceiling on
-# its logind session scope. pam_systemd moves cage, alp-screen and the
-# Photos/Terminal window processes there, out of the unit, so the unit's own
-# MemoryMax= would not reach them (T-SCREEN-02, 2026-12-01). logind makes
-# the scope with OOMPolicy=continue: a web process killed for memory ends
-# only its window. Never fails the unit (ExecStartPost=-).
+# alp-screen-limits.service (as root; pulled in by every start of
+# alp-screen.service, never its ExecStartPost=, see that unit): the
+# screen's memory ceiling on its logind session scope. pam_systemd moves
+# cage, alp-screen and the Photos/Terminal window processes there, out of
+# the unit, so the unit's own MemoryMax= would not reach them (T-SCREEN-02,
+# 2026-12-01). logind makes the scope with OOMPolicy=continue: a web
+# process killed for memory ends only its window. Never fails (ExecStart=- and exit 0).
 max=1536M
-pid=${MAINPID:-$(systemctl show -p MainPID --value alp-screen.service)}
 cg=
 # The session scope appears once PAM has set the session up (a moment
-# after the start).
+# after the start). The main PID is read again each time: a restart of the
+# screen while this runs gives it a new one.
 i=0
 while [ "$i" -lt 50 ]; do
-    cg=$(cut -d: -f3 "/proc/$pid/cgroup" 2>/dev/null)
+    pid=$(systemctl show -p MainPID --value alp-screen.service 2>/dev/null)
+    cg=$(cut -d: -f3 "/proc/${pid:-0}/cgroup" 2>/dev/null)
     case $cg in
         */session-*.scope) break ;;
     esac

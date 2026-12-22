@@ -9,7 +9,7 @@
 [Unit]
 Description=ALP-OS: the screen on this computer
 After=alpd.service systemd-user-sessions.service systemd-logind.service
-Wants=alpd.service
+Wants=alpd.service alp-screen-limits.service
 Conflicts=getty@tty1.service alp-kiosk.service alp-live-screen.service
 After=getty@tty1.service
 OnFailure=alp-live-screen.service
@@ -33,7 +33,18 @@ RuntimeDirectoryMode=0700
 # Software rendering when no GPU driver loads (old laptops): wlroots' own
 # fallback, and GTK's cairo renderer. VERIFY GSK_RENDERER=cairo on GTK 4.18.
 Environment=HOME=/run/alp-kiosk XDG_SESSION_TYPE=wayland WLR_RENDERER_ALLOW_SOFTWARE=1
-ExecStartPre=/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -e "$c" ] && exit 0; done; sleep 1; done; echo "ALP-OS: no graphics device" >&2; exit 1'
+# Only ExecStartPre= and ExecStart= may be commands of this unit before it
+# stops (and ExecStopPost=, after cage is gone): systemd resets the TTY
+# above for every command it runs (exec-invoke.c v257,
+# exec_context_tty_reset()), so any other command (ExecStartPost=,
+# ExecReload=) hangs up tty1 and switches it to text mode under cage. That
+# was the screen's intermittent first-start failure: the SIGHUP ended cage
+# before its PAM session, systemd counted it a clean exit, and the start
+# limit then gave tty1 to the text screen (CI run 50951670027).
+# "!": the device wait runs as root without User=, so it opens no PAM
+# session of its own (each start used to open and close a logind session
+# on tty1 and start the user's manager, which stopped again 10 s later).
+ExecStartPre=!/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -e "$c" ] && exit 0; done; sleep 1; done; echo "ALP-OS: no graphics device" >&2; exit 1'
 # No -s (ADR 0047, owner decision 2026-12-18): cage's own Ctrl+Alt+F<n>
 # switch asks logind as alp-kiosk, which logind refuses without polkit, and
 # cage swallowed the key. Without -s cage passes the key to alp-screen,
@@ -68,7 +79,9 @@ PrivateTmp=yes
 # logind makes session scopes with OOMPolicy=continue (logind-dbus.c,
 # v257): a web process killed for memory ends only that window, and the
 # screen shows its own "Photos closed unexpectedly" page.
-ExecStartPost=-+/usr/lib/alp/alp-screen-limits
+# The helper runs in alp-screen-limits.service (Wants= above, on every
+# start and restart), not as an ExecStartPost= here: see the TTY note at
+# ExecStartPre=.
 # What pam_systemd moved out of the unit keeps the old session (and tty1)
 # alive after a stop; end it so the next start finds the seat free
 # (T-SCREEN-02, CI 2026-12-05: three starts in a row died at once).

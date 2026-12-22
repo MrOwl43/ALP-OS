@@ -202,11 +202,14 @@ probe2+=$'\n'"$netprobe"
 origin=http://127.0.0.1:8411
 probe2+=$'\n'"$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" '{"password":"alpha-test-password-1"}')"
 probe2+=$'\n'"$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '')"
+# The seed goes only after the mount, the gallery and the record (alp-live
+# pool.rs, contract rule 4): wait for it rather than look once just after
+# the mount appears (CI run 50968248787 looked in between).
 # shellcheck disable=SC2016  # the $(...) must reach the guest literally
 # -d: only the partition itself, not the opened volume under it (that row
 # named the partition as its parent: "DATA-ON=vda vda8", CI 2026-12-01).
 probe2+=$'\n''-/bin/bash -c "for i in $(seq 150); do mountpoint -q /var/lib/alp-pool/files && break; sleep 2; done; mountpoint -q /var/lib/alp-pool/files && echo POOL-OPEN=yes || echo POOL-OPEN=no"
--/bin/bash -c "test -e /var/lib/alp/firstboot-seed.toml && echo SEED-AFTER=yes || echo SEED-AFTER=no"
+-/bin/bash -c "for i in $(seq 60); do test -e /var/lib/alp/firstboot-seed.toml || break; sleep 1; done; test -e /var/lib/alp/firstboot-seed.toml && echo SEED-AFTER=yes || echo SEED-AFTER=no"
 -/bin/bash -c "d=$(blkid -t PARTLABEL=alp-data -o device | head -1); echo DATA-ON=$(lsblk -ndo PKNAME $d) SYSTEM-ON=$(lsblk -ndo PKNAME $(findmnt -no SOURCE /var/lib/alp))"'
 # The same network card (fixed MAC) and the same firmware system UUID in
 # both starts, as on a laptop. restrict=on: the guest reaches nothing
