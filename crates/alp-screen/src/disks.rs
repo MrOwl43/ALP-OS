@@ -335,13 +335,11 @@ impl DisksUi {
         *view.check.borrow_mut() = None;
         view.note.set("");
         pane.append(&style::text(&d.title(), &["title-2"], false));
-        let mut bits = vec![
-            ctx.texts
-                .t_or(&format!("disks.kind.{}", d.kind), "disks.kind.external"),
-        ];
+        let mut bits = vec![ctx.t(alp_screen::diskfacts::kind_key(d))];
         if d.size_bytes > 0 {
             bits.push(size(d.size_bytes));
         }
+        bits.extend(d.facts.room(&ctx.texts));
         if d.safe_to_remove {
             bits.push(ctx.t("disks.safe"));
         }
@@ -378,11 +376,16 @@ impl DisksUi {
                 "starred-symbolic",
             ));
         }
-        if let Some(t) = d.temperature_c {
+        for (name, value) in alp_screen::diskfacts::table(&ctx.texts, d) {
+            group.add(&info_row(&name, &value, "drive-harddisk-symbolic"));
+        }
+        if d.facts.asleep
+            && let Some(n) = alp_screen::diskfacts::note(&ctx.texts, d)
+        {
             group.add(&info_row(
-                &ctx.t("disks.temp"),
-                &ctx.fill("disks.temp.v", &[("n", &format!("{}", t.round() as i64))]),
-                "weather-clear-symbolic",
+                &ctx.t("dh.sleeps"),
+                &n,
+                "weather-clear-night-symbolic",
             ));
         }
         pane.append(&group);

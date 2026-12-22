@@ -336,6 +336,7 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
         glib::Propagation::Proceed
     });
     win.fullscreen();
+    crate::display::screenoff::guard(&win);
     win.present();
     back.grab_focus();
 }

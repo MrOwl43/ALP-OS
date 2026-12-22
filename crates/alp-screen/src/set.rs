@@ -576,6 +576,8 @@ pub struct DiskItem {
     pub level: Option<String>,
     pub temperature_c: Option<f64>,
     pub safe_to_remove: bool,
+    /// Hours, damaged areas, connection and room (ADR 0059).
+    pub facts: crate::diskfacts::Facts,
     /// Why it cannot be changed (`stick`, `internal_live`, `backup`,
     /// `archive_locked`, `archive_closed`, `write_protected`, `open`).
     pub lock: Option<String>,
@@ -691,6 +693,7 @@ pub fn disks(v: &Value) -> Vec<DiskItem> {
                         level: s(&d["level"]),
                         temperature_c: d["temperature_c"].as_f64(),
                         safe_to_remove: d["safe_to_remove"].as_bool().unwrap_or(false),
+                        facts: crate::diskfacts::Facts::from_json(d),
                         lock,
                     }
                 })
@@ -2261,6 +2264,7 @@ mod tests {
                 level: None,
                 temperature_c: None,
                 safe_to_remove: false,
+                facts: crate::diskfacts::Facts::default(),
                 lock: lock.map(|s| s.to_string()),
             }
         }
@@ -2320,6 +2324,7 @@ mod tests {
                 level: None,
                 temperature_c: None,
                 safe_to_remove: false,
+                facts: crate::diskfacts::Facts::default(),
                 lock: lock.map(|s| s.to_string()),
             }
         }
@@ -2359,6 +2364,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         assert_eq!(disk0.start_label(), "", "no parts");
@@ -2391,6 +2397,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         assert_eq!(disk1.start_label(), "Backup", "first valid label");
@@ -2423,6 +2430,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         assert_eq!(disk2.start_label(), "", "first invalid label, second valid");
@@ -2446,6 +2454,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         assert_eq!(disk3.start_label(), "", "first empty label");
@@ -2849,6 +2858,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         let est3 = Estimate::default();
@@ -2872,6 +2882,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         let seg0 = segments(&d0);
