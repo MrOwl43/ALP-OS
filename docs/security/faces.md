@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Security review: face data, storage and deletion (ADR 0052)
 
-Reviewed 2026-12-22 on branch claude/0.3-faces-immich, code as written; nothing here was
+Reviewed 2026-12-22, code as written; nothing here was
 run on a box. Findings are numbered; **open** ones need a change or an owner decision.
 
 ## What is stored, where

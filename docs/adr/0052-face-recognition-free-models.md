@@ -122,7 +122,7 @@ each seen many times, so the system can make up much of the gap around the model
    (`PUT /faces/{person}` with the face id), `DELETE /people/{id}` with an empty body, that a
    preview is JPEG with `Accept: application/json`, that the family key's rights cover every
    call, and that the phone app shows People made this way.
-5. **Screens** (built 2026-12-22, branch claude/0.3-faces-screens): Advanced > Phones and
+5. **Screens** (built 2026-12-22): Advanced > Phones and
    gallery > People in photos, from the 0.28 demo's Settings patterns only (owner,
    2026-12-22: the design follows the final HTML demo). `alp-faces review` gives the page's
    lists; `rename`, `name-group`, `answer` and `delete-person` take the family's answers and
@@ -140,7 +140,7 @@ to 30 minutes, newest photos first, at idle CPU and disk priority with a memory 
 archive disk goes away the photo service stops, the run fails without losing state and the
 next run carries on.
 
-Done 2026-12-22 (branch claude/0.3-faces-scale):
+Done 2026-12-22:
 
 | What | Before | Now |
 |---|---|---|
