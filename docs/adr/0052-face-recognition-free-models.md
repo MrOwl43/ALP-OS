@@ -122,12 +122,15 @@ each seen many times, so the system can make up much of the gap around the model
    (`PUT /faces/{person}` with the face id), `DELETE /people/{id}` with an empty body, that a
    preview is JPEG with `Accept: application/json`, that the family key's rights cover every
    call, and that the phone app shows People made this way.
-5. **Screens** (demo first, i18n strings): the Settings > Photos switch, the People
-   questions, delete a person. The 0.3 Settings screens belong to the UX work.
+5. **Screens** (built 2026-12-22): Advanced > Phones and
+   gallery > People in photos, from the 0.28 demo's Settings patterns only (owner,
+   2026-12-22: the design follows the final HTML demo). `alp-faces review` gives the page's
+   lists; `rename`, `name-group`, `answer` and `delete-person` take the family's answers and
+   never wait for a running sync (inbox). What the demo did not have is listed for the
+   owner's approval in `docs/plans/0.3-faces-screens.md`.
 6. **Wiring** (owned by the main agent): build `alp-faces` for the glibc target; install it,
    `image/faces/alp-faces-sync.{service,timer}` and the models; alpd starts the timer with
-   the photo service and runs `alp-faces on`, `off`, `status` and
-   `delete-person ID [--forget-faces]` for the screens.
+   the photo service and serves the screen's calls (`docs/plans/0.3-faces-screens.md`).
 
 ## Large archives (owner, 2026-12-22: hundreds of GB to terabytes)
 
@@ -137,7 +140,7 @@ to 30 minutes, newest photos first, at idle CPU and disk priority with a memory 
 archive disk goes away the photo service stops, the run fails without losing state and the
 next run carries on.
 
-Done 2026-12-22 (branch claude/0.3-faces-scale):
+Done 2026-12-22:
 
 | What | Before | Now |
 |---|---|---|

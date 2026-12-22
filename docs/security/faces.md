@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Security review: face data, storage and deletion (ADR 0052)
 
-Reviewed 2026-12-22 on branch claude/0.3-faces-immich, code as written; nothing here was
+Reviewed 2026-12-22, code as written; nothing here was
 run on a box. Findings are numbered; **open** ones need a change or an owner decision.
 
 ## What is stored, where
@@ -32,14 +32,14 @@ run on a box. Findings are numbered; **open** ones need a change or an owner dec
 6. **OK** The timer's unit gets the family key as a systemd credential, can write only its
    own folder, cannot see the index's secrets, TLS keys or the pool, reaches only
    localhost, has no capabilities and a system call filter.
-7. **Open (owner), text ready for the screens:** Immich's database dumps go to the archive's `backups` folder (ADR 0015).
+7. **Closed in the text, owner to approve:** Immich's database dumps go to the archive's `backups` folder (ADR 0015).
    They hold face boxes and people's names (no embeddings). A deleted person stays in older
    dumps until Immich's dump rotation drops them, and on an archive without encryption
    (ADR 0029) those dumps are readable files. Options: say so in the delete and turn-off
    texts; or remove the dumps that predate a deletion. Recommendation: say so in the text.
-   Draft for the delete and turn-off screens: "Older backups of the photo service may still
-   hold this name until they are replaced, usually within two weeks." (VERIFY Immich's dump
-   retention on the box before showing a number.)
+   The remove and turn-off warnings now say: "Older backups of the gallery may keep names
+   until they are replaced, within two weeks." Checked: `image/extra/usr/share/alp/immich/
+   immich.json` makes one dump a day at 02:00 and keeps 14.
 8. **Open:** if the index is a Btrfs volume with snapshots, deleted face files stay in
    older snapshots until they expire. Check the index layout; if it snapshots, exclude the
    faces folder (a subvolume of its own) or say so in the text.
@@ -52,3 +52,11 @@ run on a box. Findings are numbered; **open** ones need a change or an owner dec
     fails, drop only that line, not the others.
 11. **OK** Model files are checked against pinned size and SHA-256 before use and loaded
     from memory (no swap between check and load).
+12. **OK, by design:** the screen's calls (`faces/review`, `faces/face`, `faces/*`) go only
+    through alpd, after sign-in. Turning off and removing a person ask for the ALP-OS
+    Password and the slide. alpd must serve `faces/face` only for photo ids named in the
+    last `alp-faces review`, so the page cannot be used to read other photos (wiring).
+13. **OK** Names typed on the screen are checked three times (screen, alpd, `alp-faces`):
+    1 to 60 characters, no control characters; they reach `alp-faces` as one argument with
+    no shell, are stored as hex, and are shown as plain text (no markup). The inbox file is
+    0600 in the face folder and erased by `off`.

@@ -8,7 +8,18 @@
 //! alp-faces on | off | status
 //! alp-faces sync [--models DIR] [--runtime LIB] [--threads N] [--minutes N] [--limit N]
 //! alp-faces delete-person ID [--forget-faces]
+//! alp-faces review
+//! alp-faces rename ID NAME
+//! alp-faces name-group GROUP NAME
+//! alp-faces answer FACE yes|no|not-a-face
 //! ```
+//!
+//! `review` prints what the box's screen shows (people, suggested groups,
+//! questions) as JSON; `rename`, `name-group`, `answer` and `delete-person`
+//! are the family's answers from that screen (`alp_faces::review`). They
+//! never wait for a running `sync`: while it holds the face files, an answer
+//! goes to the inbox (`{"queued": true}`) and that run takes it in before it
+//! saves. Every answer marks the next `sync` to decide again.
 //!
 //! `on`, `off`, `status`, `sync` and `delete-person` work on the face files
 //! in the encrypted index (`/var/lib/alp-index/alp/faces`) and the family
@@ -24,7 +35,7 @@ use alp_faces::detect::QualityLimits;
 use alp_faces::eval::{self, Labelled};
 use alp_faces::family::{Face, Settings};
 use alp_faces::model::{self, AURAFACE, MODEL_DIR, YUNET};
-use alp_faces::{image, immich, onnx, photos, store};
+use alp_faces::{image, immich, onnx, photos, review, store};
 use serde_json::json;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -90,7 +101,8 @@ fn main() -> ExitCode {
         "off" => turn_off(),
         "status" => status(),
         "sync" => sync(&args),
-        "delete-person" => delete_person(&args),
+        "review" => show_review(),
+        "rename" | "name-group" | "answer" | "delete-person" => screen_answer(&cmd, &args),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -287,7 +299,13 @@ fn load_state() -> Result<State, String> {
 }
 
 fn save_map(m: &immich::Map) -> Result<(), String> {
-    let tmp = at(".immich.txt.tmp");
+    save_text("immich.txt", &m.encode())
+}
+
+/// Writes a small file of the face folder whole: a new temporary file,
+/// flushed, then renamed over the old one.
+fn save_text(name: &str, text: &str) -> Result<(), String> {
+    let tmp = at(&format!(".{name}.tmp"));
     let _ = fs::remove_file(&tmp);
     {
         use std::io::Write;
@@ -298,11 +316,25 @@ fn save_map(m: &immich::Map) -> Result<(), String> {
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(m.encode().as_bytes())
+        f.write_all(text.as_bytes())
             .and_then(|()| f.sync_all())
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
-    fs::rename(&tmp, at("immich.txt")).map_err(|e| format!("immich.txt: {e}"))
+    fs::rename(&tmp, at(name)).map_err(|e| format!("{name}: {e}"))
+}
+
+fn load_questions() -> Result<Vec<alp_faces::family::Question>, String> {
+    match fs::read_to_string(at("questions.txt")) {
+        Ok(t) => review::decode_questions(&t).map_err(|e| format!("questions.txt: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("questions.txt: {e}")),
+    }
+}
+
+/// Marks that the family answered on the screen: the next sync decides again.
+fn mark_answered() -> Result<(), String> {
+    File::create(at("answered")).map_err(|e| format!("answered: {e}"))?;
+    Ok(())
 }
 
 fn save_state(s: &mut State) -> Result<(), String> {
@@ -336,9 +368,10 @@ fn turn_off() -> Result<(), String> {
         println!("face recognition is off");
         return Ok(());
     }
-    let _l = lock()?;
-    // Stop first, so a timer run cannot start again half way.
+    // Stop first, so the screen shows it at once and no new run starts; a
+    // running sync finishes its part before the lock is free.
     let _ = fs::remove_file(at("enabled"));
+    let _l = lock()?;
     let mut s = load_state()?;
     if !s.m.faces.is_empty() || !s.m.people.is_empty() || !s.m.groups.is_empty() {
         let r = immich::remove_everything(&mut api()?, &mut s.m);
@@ -348,7 +381,7 @@ fn turn_off() -> Result<(), String> {
         r.map_err(|e| format!("{e} (run `alp-faces off` again)"))?;
     }
     store::erase(&at("knowledge.txt")).map_err(|e| e.to_string())?;
-    // The three files and any half-written copy of them.
+    // The face files and any half-written copy of them.
     for e in fs::read_dir(dir())
         .map_err(|e| format!("{}: {e}", dir().display()))?
         .flatten()
@@ -356,7 +389,16 @@ fn turn_off() -> Result<(), String> {
         let name = e.file_name();
         let name = name.to_string_lossy();
         if name.ends_with(".tmp")
-            || ["photos.log", "photos.bin", "immich.txt", "last-full"].contains(&name.as_ref())
+            || [
+                "photos.log",
+                "photos.bin",
+                "immich.txt",
+                "last-full",
+                "questions.txt",
+                "answered",
+                "inbox.txt",
+            ]
+            .contains(&name.as_ref())
         {
             fs::remove_file(e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
         }
@@ -387,6 +429,14 @@ fn sync(a: &Args) -> Result<(), String> {
     let _l = lock()?;
     let mut s = load_state()?;
     let mut m = load(a)?;
+    let mut api = api()?;
+    // Answers given on the screen since the last run go into this decision.
+    let mut qs = load_questions()?;
+    let before = inbox_take()?;
+    let mut answered = at("answered").exists() || !before.is_empty();
+    for (p, _) in apply_pending(&mut s, &mut qs, Some(&mut api), before) {
+        inbox_add(&p)?;
+    }
     let mut analyse = |bytes: &[u8]| -> Result<(u32, u32, Vec<model::Observation>), String> {
         let img = image::decode_jpeg(bytes)?;
         let obs = model::analyse(&mut m.det, &mut m.emb, &img, &QualityLimits::default())
@@ -398,7 +448,6 @@ fn sync(a: &Args) -> Result<(), String> {
             eprintln!("alp-faces: progress not saved: {e}");
         }
     };
-    let mut api = api()?;
     let limits = immich::Limits {
         photos: a.limit,
         until: Some(std::time::Instant::now() + std::time::Duration::from_secs(a.minutes * 60)),
@@ -417,10 +466,32 @@ fn sync(a: &Args) -> Result<(), String> {
         &Settings::default(),
         limits,
         full,
+        answered,
         &mut checkpoint,
     );
+    if let Ok(r) = &result
+        && r.organised
+    {
+        qs.clone_from(&r.questions);
+        // The answers given before this run are now in the decision.
+        let _ = fs::remove_file(at("answered"));
+        answered = false;
+    }
+    // Answers given on the screen while this run worked: kept now, decided
+    // at the next run.
+    let during = inbox_take()?;
+    if !during.is_empty() {
+        answered = true;
+    }
+    for (p, _) in apply_pending(&mut s, &mut qs, Some(&mut api), during) {
+        inbox_add(&p)?;
+    }
     // Saved even after an error: the map must match what the photo service has.
     save_state(&mut s)?;
+    save_text("questions.txt", &review::encode_questions(&qs))?;
+    if answered {
+        mark_answered()?;
+    }
     if full && result.is_ok() {
         File::create(at("last-full")).map_err(|e| format!("last-full: {e}"))?;
         give_to_folder_owner()?;
@@ -436,28 +507,219 @@ fn sync(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
-fn delete_person(a: &Args) -> Result<(), String> {
-    let [id] = a.rest.as_slice() else {
-        return Err("delete-person needs the person's number".into());
-    };
-    let person: u64 = id.parse().map_err(|_| "bad person number")?;
-    let _l = lock()?;
-    let mut s = load_state()?;
-    if !s.k.people.contains_key(&person) {
-        return Err(format!("no person {person}"));
+fn face_json(f: Option<&review::FaceRef>) -> serde_json::Value {
+    f.map_or(
+        serde_json::Value::Null,
+        |f| json!({"asset": f.asset, "x": f.x, "y": f.y, "w": f.w, "h": f.h}),
+    )
+}
+
+fn need_on() -> Result<(), String> {
+    if enabled() {
+        Ok(())
+    } else {
+        Err("face recognition is off".into())
     }
-    let r = immich::delete_person(
-        &mut api()?,
-        &mut s.m,
-        &mut s.k,
-        &mut s.p,
-        person,
-        a.forget_faces,
+}
+
+fn show_review() -> Result<(), String> {
+    if !enabled() {
+        println!("{}", json!({"enabled": false}));
+        return Ok(());
+    }
+    let s = load_state()?;
+    let mut r = review::review(&s.k, &s.m, &s.p, &load_questions()?);
+    let pending = inbox_peek();
+    review::hide_pending(&mut r, &pending);
+    let people: Vec<_> = r
+        .people
+        .iter()
+        .map(|p| {
+            json!({"id": p.id, "name": p.name, "photos": p.photos, "hidden": p.hidden,
+                        "face": face_json(p.face.as_ref())})
+        })
+        .collect();
+    let groups: Vec<_> = r
+        .groups
+        .iter()
+        .map(|g| json!({"id": g.id, "faces": g.faces, "face": face_json(g.face.as_ref())}))
+        .collect();
+    let questions: Vec<_> = r
+        .questions
+        .iter()
+        .map(|q| {
+            json!({"key": q.key, "person": q.person, "name": q.name, "faces": q.faces,
+                        "face": face_json(q.face.as_ref())})
+        })
+        .collect();
+    println!(
+        "{}",
+        json!({"enabled": true, "people": people, "groups": groups,
+               "more_groups": r.more_groups, "questions": questions,
+               "photos_analysed": s.p.len(),
+               "answered": at("answered").exists() || !pending.is_empty()})
     );
-    save_state(&mut s)?;
-    r.map_err(|e| e.to_string())?;
-    println!("person {person} deleted");
     Ok(())
+}
+
+/// The screen's answers (`rename`, `name-group`, `answer`, `delete-person`):
+/// done at once when the face files are free, else kept in the inbox for the
+/// running sync, so the screen never waits for it.
+fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
+    use review::{Answer, Pending};
+    let num = |s: &String, what: &str| s.parse::<u64>().map_err(|_| format!("bad {what} number"));
+    let name = |s: &String| review::clean_name(s).map_err(|e| e.to_string());
+    let p = match (cmd, &a.rest[..]) {
+        ("rename", [id, n]) => Pending::Rename(num(id, "person")?, name(n)?),
+        ("name-group", [g, n]) => {
+            if !immich::is_uuid(g) {
+                return Err("bad group".into());
+            }
+            Pending::NameGroup(g.clone(), name(n)?)
+        }
+        ("answer", [key, w]) => Pending::Answer(
+            num(key, "face")?,
+            Answer::parse(w).ok_or("answer is yes, no or not-a-face")?,
+        ),
+        ("delete-person", [id]) => Pending::Delete(num(id, "person")?, a.forget_faces),
+        _ => return Err(USAGE.to_owned()),
+    };
+    need_on()?;
+    let Some(_l) = try_lock()? else {
+        inbox_add(&p)?;
+        println!("{}", json!({"queued": true}));
+        return Ok(());
+    };
+    let mut s = load_state()?;
+    let mut qs = load_questions()?;
+    let mut api = api().ok();
+    // Older answers first, in the order they were given.
+    let mut all = inbox_take()?;
+    all.push(p.clone());
+    let left = apply_pending(&mut s, &mut qs, api.as_mut(), all);
+    save_state(&mut s)?;
+    save_text("questions.txt", &review::encode_questions(&qs))?;
+    mark_answered()?;
+    for (x, _) in &left {
+        inbox_add(x)?;
+    }
+    give_to_folder_owner()?;
+    if let Some((_, e)) = left.iter().find(|(x, _)| *x == p) {
+        // Kept for the next run (the photo service did not answer).
+        println!("{}", json!({"queued": true, "reason": e}));
+    } else {
+        println!("{}", json!({"done": true}));
+    }
+    Ok(())
+}
+
+/// Applies answers; returns those to try again later (the photo service
+/// did not answer) with the reason. Answers about something that is gone
+/// are dropped.
+fn apply_pending(
+    s: &mut State,
+    qs: &mut Vec<alp_faces::family::Question>,
+    mut api: Option<&mut immich::Http>,
+    all: Vec<review::Pending>,
+) -> Vec<(review::Pending, String)> {
+    use review::{Pending, ReviewError};
+    let mut left = Vec::new();
+    for p in all {
+        let r: Result<(), String> = match &p {
+            Pending::Answer(k, w) => match review::answer(&mut s.k, qs, *k, *w) {
+                Ok(()) | Err(ReviewError::NoSuchQuestion(_)) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            },
+            Pending::NameGroup(g, n) => match api.as_deref_mut() {
+                None => Err("no key for the photo service".into()),
+                Some(api) => match review::name_group(api, &mut s.m, &mut s.k, g, n) {
+                    Ok(_) | Err(ReviewError::NoSuchGroup | ReviewError::BadName) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                },
+            },
+            Pending::Rename(id, n) => match api.as_deref_mut() {
+                None => Err("no key for the photo service".into()),
+                Some(api) => match review::rename(api, &s.m, &mut s.k, *id, n) {
+                    Ok(()) | Err(ReviewError::NoSuchPerson(_) | ReviewError::BadName) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                },
+            },
+            Pending::Delete(id, forget) => {
+                if !s.k.people.contains_key(id) {
+                    Ok(())
+                } else {
+                    match api.as_deref_mut() {
+                        None => Err("no key for the photo service".into()),
+                        Some(api) => {
+                            immich::delete_person(api, &mut s.m, &mut s.k, &mut s.p, *id, *forget)
+                                .map(|()| qs.retain(|q| q.person != *id))
+                                .map_err(|e| e.to_string())
+                        }
+                    }
+                }
+            }
+        };
+        if let Err(e) = r {
+            left.push((p, e));
+        }
+    }
+    left
+}
+
+/// The face files' lock when it is free; `None` while a sync holds it.
+fn try_lock() -> Result<Option<File>, String> {
+    let path = at(".lock");
+    let f = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The inbox's own short lock: held only while a line is added or the
+/// inbox is taken, never while anything else runs.
+fn inbox_lock() -> Result<File, String> {
+    let path = at(".inbox.lock");
+    let f = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.lock().map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(f)
+}
+
+fn inbox_add(p: &review::Pending) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _l = inbox_lock()?;
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(at("inbox.txt"))
+        .map_err(|e| format!("inbox.txt: {e}"))?;
+    f.write_all(format!("{}\n", p.encode()).as_bytes())
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("inbox.txt: {e}"))?;
+    drop(f);
+    give_to_folder_owner()
+}
+
+/// Everything in the inbox, which is emptied.
+fn inbox_take() -> Result<Vec<review::Pending>, String> {
+    let _l = inbox_lock()?;
+    let text = match fs::read_to_string(at("inbox.txt")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("inbox.txt: {e}")),
+    };
+    fs::remove_file(at("inbox.txt")).map_err(|e| format!("inbox.txt: {e}"))?;
+    Ok(review::Pending::decode_all(&text))
+}
+
+/// The inbox as it is, for the page (nothing is taken).
+fn inbox_peek() -> Vec<review::Pending> {
+    fs::read_to_string(at("inbox.txt"))
+        .map(|t| review::Pending::decode_all(&t))
+        .unwrap_or_default()
 }
 
 /// The user and group ids of `name` from /etc/passwd, if it exists.

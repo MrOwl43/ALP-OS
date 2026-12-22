@@ -68,7 +68,7 @@ existing key and the new key on one stdin (`--keyfile-size`, `--force-password`)
 + `--new-key-slot`, slots 30/31 (32 refused: "between 0 and 31"), pbkdf2 1000 iterations recorded,
 `--test-passphrase --key-slot=31`, `luksKillSlot --batch-mode` with empty stdin, the slot gone after
 ("No usable keyslot"). trixie's systemd, `systemd-analyze calendar`: `*-*-* 03:00:00`, `Mon *-*-* ...`,
-`*-*-15 ...`, `2027-01-02 ...`, a time zone suffix (`Asia/Jerusalem`, `Etc/GMT-2`); a past or impossible date says "Next elapse: never". `systemd-run --on-calendar=` and `--timer-property=` exist.
+`*-*-15 ...`, `2027-01-02 ...`, a time zone suffix (`Etc/GMT-2`); a past or impossible date says "Next elapse: never". `systemd-run --on-calendar=` and `--timer-property=` exist.
 
 Status (2026-12-21): built on M/f094-unlock. Local checks pass (cargo fmt, clippy -D warnings and tests for
 the workspace and alp-screen with the gui feature; shellcheck 0.11.0 on t-screen-04.sh). Not run: T-SCREEN-04
