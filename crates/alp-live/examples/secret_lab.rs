@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One step with the Secret folder outside of alpd, for
-//! `tests/live/secret-lab.py`: that script stops it, or cuts the power, in the
+//! `tests/live/secret-lab`: that script stops it, or cuts the power, in the
 //! middle, and compares every file afterwards. Only for made-up files.
 //!
 //! The password comes from `LAB_PASSWORD`, the new one from `LAB_NEW`.
@@ -181,6 +181,25 @@ fn step(what: &str, args: &[String]) -> Result<(), String> {
                 Box::new(|| Ok(())),
             )
             .map_err(text)?;
+            wait()
+        }
+        // Two at the same moment, and a file deleted meanwhile: only the
+        // first one works.
+        "twice" => {
+            let (one, two, way) = (inside()?, inside()?, inside()?);
+            let begin = |h| {
+                secret_move::start(
+                    h,
+                    Box::new(|say| chosen(Vec::new(), say)),
+                    Box::new(|| Ok(())),
+                )
+                .map_err(text)
+            };
+            let first = begin(one);
+            let second = begin(two);
+            let third = secret::remove(&way, Path::new("Cameras/x.jpg")).map_err(text);
+            println!("{first:?} {second:?} {third:?}");
+            drop(way);
             wait()
         }
         "go-on" => {
