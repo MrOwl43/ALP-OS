@@ -10,8 +10,14 @@
 //!
 //! Screens name an icon by its demo id; [`file`] gives its path inside the
 //! icon folder, so a missing id is caught by the tests, not on the screen.
-//! Shipping the folder in the image (or a GResource bundle for GTK) is a
-//! wiring step for the screen, not done here.
+//! The files are built into the screen ([`svg`], `icons_data.rs` made by
+//! `tools/gen-icon-data.py`), so the image ships no icon folder; the
+//! screen draws one in the theme's colour at its size with [`tinted`]
+//! (GTK's own recolouring of "symbolic" icons fills shapes, which would
+//! spoil these line drawings).
+
+#[path = "icons_data.rs"]
+mod data;
 
 pub const UI: &[&str] = &[
     "apple",
@@ -187,10 +193,74 @@ pub fn file(id: &str, dark: bool) -> Option<String> {
     }
 }
 
+/// The icon's SVG text, built into the screen.
+pub fn svg(id: &str, dark: bool) -> Option<&'static str> {
+    let f = file(id, dark)?;
+    data::DATA.iter().find(|(p, _)| *p == f).map(|(_, s)| *s)
+}
+
+/// `svg` drawn in `color` (a CSS colour such as `#242424`) at `px` x `px`:
+/// `currentColor` becomes the colour and the outer size the one asked
+/// (the view box keeps the drawing's proportions).
+pub fn tinted(svg: &str, color: &str, px: u32) -> String {
+    let color: String = color
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | '(' | ')' | ',' | '.' | ' '))
+        .collect();
+    let mut s = svg.replace("currentColor", &color);
+    if let Some(end) = s.find('>') {
+        let head = &s[..end];
+        let size = |head: &str, attr: &str| -> String {
+            let key = format!(" {attr}=\"");
+            match head.find(&key) {
+                Some(i) => {
+                    let from = i + key.len();
+                    let to = head[from..].find('"').map_or(head.len(), |j| from + j);
+                    format!("{}{px}{}", &head[..from], &head[to..])
+                }
+                None => format!("{head}{key}{px}\""),
+            }
+        };
+        let head = size(&size(head, "width"), "height");
+        s = format!("{head}{}", &s[end..]);
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn every_icon_is_built_in_and_drawn_in_the_colour_and_size_asked() {
+        assert_eq!(data::DATA.len(), UI.len() + 2 * PACK.len());
+        for id in UI.iter().chain(PACK) {
+            for dark in [false, true] {
+                let f = file(id, dark).unwrap();
+                let on_disk = std::fs::read_to_string(dir().join(&f)).unwrap();
+                assert_eq!(svg(id, dark), Some(on_disk.as_str()), "{f}");
+            }
+        }
+        assert_eq!(svg("nope", false), None);
+        let t = tinted(svg("lockC", false).unwrap(), "#242424", 48);
+        assert!(!t.contains("currentColor"));
+        assert!(t.contains("stroke=\"#242424\""), "{t}");
+        assert!(t.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 24 24\""));
+        // A colour cannot break out of its attribute.
+        let t = tinted(
+            "<svg width=\"1\" height=\"1\"><path stroke=\"currentColor\"/></svg>",
+            "red\"/><x",
+            8,
+        );
+        assert!(!t.contains("<x") && !t.contains("red\"/"));
+        // No size on the drawing: one is added.
+        let t = tinted("<svg viewBox=\"0 0 2 2\"></svg>", "#fff", 16);
+        assert_eq!(
+            t,
+            "<svg viewBox=\"0 0 2 2\" width=\"16\" height=\"16\"></svg>"
+        );
+    }
 
     fn dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons")

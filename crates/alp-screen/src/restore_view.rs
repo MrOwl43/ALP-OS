@@ -164,7 +164,7 @@ pub fn password_line(by: Tab, kept_old: bool) -> (&'static str, &'static str) {
     match by {
         Tab::Words if !kept_old => (
             "restored.pw.new",
-            "Use the ALP-OS Password you chose in this setup. It now opens your archive too.",
+            "Your new password replaced the old one in the restored archive.",
         ),
         _ => (
             "restored.pw.old",

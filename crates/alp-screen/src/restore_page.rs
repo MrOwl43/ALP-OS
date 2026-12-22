@@ -175,7 +175,7 @@ impl RestoreUi {
                 &text(
                     t,
                     "rpw.new.hint",
-                    "The new password replaces the old one once your archive is open.",
+                    "The new password replaces the old one in the restored archive.",
                 ),
             )
             .root,

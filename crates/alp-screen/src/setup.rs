@@ -1396,7 +1396,7 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("folder-open-symbolic", Tone::Ok),
+                ("alp:recov", Tone::Warn),
                 &text(t, "restore.title", "Restore your ALP-Archive"),
                 &text(
                     t,
@@ -1432,7 +1432,7 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("object-select-symbolic", Tone::Ok),
+                ("alp:check", Tone::Ok),
                 &text(t, "restored.title", "Your ALP-Archive is restored"),
                 &text(
                     t,
@@ -1452,7 +1452,7 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("dialog-warning-symbolic", Tone::Bad),
+                ("alp:warn", Tone::Bad),
                 &text(t, "restorefail.title", "We couldn't restore your ALP-Archive"),
                 &text(t, "restorefail.sub", "Nothing was deleted."),
                 &[
@@ -1480,12 +1480,12 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("dialog-password-symbolic", Tone::Blue),
+                ("alp:pwd", Tone::Blue),
                 &text(t, "rpw.title", "Do you remember your ALP-OS Password?"),
                 &text(
                     t,
                     "rpw.sub",
-                    "Your recovery words open your archive. Now choose the password for this computer.",
+                    "You opened the archive with your recovery words.",
                 ),
                 &[
                     restore.remember.upcast_ref(),
@@ -1558,7 +1558,7 @@ impl SetupUi {
             &page(
                 t,
                 3,
-                ("channel-secure-symbolic", Tone::Warn),
+                ("alp:rcode", Tone::Blue),
                 &t.t("recovery.title"),
                 &t.t("recovery.intro.password"),
                 &[
@@ -1655,7 +1655,7 @@ impl SetupUi {
             &page(
                 t,
                 4,
-                ("phone-symbolic", Tone::Violet),
+                ("alp:check", Tone::Ok),
                 &text(t, "phone.step.title", "All ready! Connect a phone?"),
                 &t.t("phone.sub"),
                 &[
