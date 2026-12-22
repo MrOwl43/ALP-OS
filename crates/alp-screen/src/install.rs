@@ -1142,7 +1142,8 @@ impl InstallUi {
             Ok(v) => alp_screen::restore_view::old_disks(&v),
             Err(e) => {
                 self.sync_next();
-                self.choose_note.set_label(&error_text(&self.texts, &e));
+                self.choose_note
+                    .set_label(&crate::setup::error_text(&self.texts, &e));
                 return;
             }
         };

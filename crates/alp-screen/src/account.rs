@@ -168,6 +168,12 @@ impl AccountUi {
         let enc_btn = suffix(&ctx.t("enc.row.go"), "go-next-symbolic");
         enc_row.add_suffix(&enc_btn);
         group.add(&enc_row);
+        // Offered here and on the Files page, never in setup (ADR 0037).
+        let secret_row = crate::icon_row(&ctx.t("secret.title"), "alp:lockC", Tone::Violet);
+        secret_row.set_subtitle(&ctx.t("secret.settings.sub"));
+        let secret_btn = suffix(&ctx.t("secret.open"), "go-next-symbolic");
+        secret_row.add_suffix(&secret_btn);
+        group.add(&secret_row);
         page.add(&group);
 
         let run_bar = gtk4::ProgressBar::builder().show_text(true).build();
@@ -231,6 +237,10 @@ impl AccountUi {
             rec_make.connect_clicked(move |_| u.setup.open_recovery(None));
             let u = ui.clone();
             enc_btn.connect_clicked(move |_| u.encrypt_step1());
+            let c = ctx.clone();
+            secret_btn.connect_clicked(move |_| {
+                c.stack.set_visible_child_name(crate::secret_page::PAGE);
+            });
             let c = ctx.clone();
             run_done.connect_clicked(move |_| c.back_to("password"));
         }

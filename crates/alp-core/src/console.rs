@@ -29,7 +29,7 @@ pub const MAX_BODY: usize = 64 << 10;
 /// port: that would pass by the delete guard.
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src http://127.0.0.1:8412 http://127.0.0.1:8413";
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Request {
     pub method: String,
     /// Path without the query string.
@@ -49,7 +49,6 @@ impl Request {
     }
 }
 
-#[derive(Debug)]
 pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
@@ -76,16 +75,61 @@ impl Response {
     }
 }
 
+/// Never what it says: passwords come in the body, the session in a header
+/// (ADR 0062). Neither the query, which may hold what a person searched.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Request({} {}, {} bytes)",
+            self.method,
+            self.path,
+            self.body.len()
+        )
+    }
+}
+
+/// Never what it says: recovery words, a phone's password and the session
+/// go out in one (ADR 0062).
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Response({}, {} bytes)", self.status, self.body.len())
+    }
+}
+
 /// Which listener a request came in on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
-    /// The screen's socket (or the development TCP port): the whole API.
+    /// The screen's socket: the whole API.
     Console,
+    /// The development TCP port: the same, but for the Secret folder. Any
+    /// program on this computer can connect to it ([`on_tcp`]).
+    Tcp,
     /// nginx's socket: only [`phone_allows`] routes.
     Phone,
 }
 
 const PREFIX: &str = "/api/v1/live/";
+
+thread_local! {
+    static ON_TCP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Did the request that this thread answers come over TCP? A connection has
+/// a thread of its own. The Secret folder is for the screen's socket only
+/// (ADR 0057).
+pub fn on_tcp() -> bool {
+    ON_TCP.get()
+}
+
+/// `f` as if its request came over TCP.
+#[cfg(test)]
+pub(crate) fn as_tcp<T>(f: impl FnOnce() -> T) -> T {
+    ON_TCP.set(true);
+    let r = f();
+    ON_TCP.set(false);
+    r
+}
 
 /// The only routes the phone socket serves: the two pairing calls and the
 /// gallery gate. Exact paths; anything else (a query string is already cut
@@ -110,7 +154,7 @@ impl Server {
             std::thread::spawn(move || {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
                 let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
-                me.connection(s, Surface::Console);
+                me.connection(s, Surface::Tcp);
             });
         }
     }
@@ -146,6 +190,7 @@ impl Server {
     pub fn handle_on(&self, req: &Request, surface: Surface) -> Response {
         // The phone socket answers 404 before anything else looks at the
         // request, so no handler, file or check is reachable from it.
+        ON_TCP.set(surface == Surface::Tcp);
         if surface == Surface::Phone && !phone_allows(&req.path) {
             return Response::error(404, "request.not_found", "Not found.");
         }
@@ -424,6 +469,10 @@ mod tests {
             "/api/v1/live/pair/v1/create",
             "/api/v1/live/gallery/gate/",
             "/api/v1/live/gallery/key",
+            // The Secret folder (ADR 0057) is never on the network.
+            "/api/v1/live/secret/list",
+            "/api/v1/live/secret/view",
+            "/api/v1/live/secret/unlock",
             "/api/v1/live//gallery/gate",
             "/api/v1/live/../live/state",
             "/api/v1/live/gallery/gate/../../state",

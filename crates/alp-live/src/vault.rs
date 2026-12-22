@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use alp_crypto::hide::hide;
+
 /// gocryptfs' exit code for a wrong password (`internal/exitcodes`).
 pub const EXIT_WRONG_PASSWORD: i32 = 12;
 /// The transient scope the FUSE daemon lives in, so it survives a restart
@@ -121,8 +123,8 @@ pub fn archive_id(cipherdir: &Path) -> Result<String, String> {
 }
 
 /// Run gocryptfs with `input` on stdin (password lines), within `limit`.
-/// Its error output is kept (it never contains a password: gocryptfs does
-/// not print them).
+/// Its error output is kept (gocryptfs prints no password; `hide` makes
+/// sure).
 fn gocryptfs(args: &[String], input: &str, limit: Duration) -> Result<(), Error> {
     let mut child = Command::new("gocryptfs")
         .args(args)
@@ -150,7 +152,7 @@ fn gocryptfs(args: &[String], input: &str, limit: Duration) -> Result<(), Error>
         Some(EXIT_WRONG_PASSWORD) => Err(Error::WrongPassword),
         _ => Err(Error::Failed(format!(
             "gocryptfs failed ({status}): {}",
-            crate::fail::display_safe(err.trim(), 300)
+            crate::fail::display_safe(&hide(err.trim(), input.as_bytes()), 300)
         ))),
     }
 }
@@ -262,13 +264,13 @@ pub fn copy_rewrapped_n(
     sync_dir(to.parent().unwrap_or(Path::new("/"))).map_err(Error::Failed)
 }
 
-fn sync_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
     fs::File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-fn is_mounted(at: &Path) -> bool {
+pub(crate) fn is_mounted(at: &Path) -> bool {
     let at = at.to_string_lossy();
     fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
         m.lines()
@@ -276,52 +278,87 @@ fn is_mounted(at: &Path) -> bool {
     })
 }
 
-fn scope_active() -> bool {
+fn scope_active(scope: &str) -> bool {
     Command::new("systemctl")
-        .args(["is-active", "--quiet", SCOPE])
+        .args(["is-active", "--quiet", scope])
         .status()
         .is_ok_and(|s| s.success())
 }
 
-/// Mount the folder (see [`mount_args`]). A daemon left from an earlier
-/// mount that is gone (its scope still there) is stopped first, otherwise
-/// the scope name is taken.
+/// One mounted folder: the scope its daemon lives in, where its error
+/// output goes and where it is seen.
+struct Place<'a> {
+    scope: &'a str,
+    log: &'a str,
+    at: &'a Path,
+}
+
+/// Mount the folder (see [`mount_args`]).
 pub fn mount(passfile: &Path, cipherdir: &Path, mountpoint: &Path) -> Result<(), Error> {
-    if is_mounted(mountpoint) {
+    mount_at(
+        &Place {
+            scope: SCOPE,
+            log: MOUNT_LOG,
+            at: mountpoint,
+        },
+        &mount_args(passfile, cipherdir, mountpoint),
+        None,
+    )
+}
+
+/// Run `systemd-run` with `args`, `password` on its input where given. A
+/// daemon left from an earlier mount that is gone (its scope still there) is
+/// stopped first, otherwise the scope name is taken.
+fn mount_at(p: &Place, args: &[String], password: Option<&str>) -> Result<(), Error> {
+    if is_mounted(p.at) {
         return Ok(());
     }
-    if scope_active() {
-        let _ = Command::new("systemctl").args(["stop", SCOPE]).status();
+    let stop = || {
+        let _ = Command::new("systemctl").args(["stop", p.scope]).status();
+    };
+    if scope_active(p.scope) {
+        stop();
     }
-    fs::create_dir_all(mountpoint).map_err(|e| Error::Failed(e.to_string()))?;
+    fs::create_dir_all(p.at).map_err(|e| Error::Failed(e.to_string()))?;
     let _ = fs::create_dir_all("/run/alp");
-    let log = fs::File::create(MOUNT_LOG).map_err(|e| Error::Failed(e.to_string()))?;
+    let log = fs::File::create(p.log).map_err(|e| Error::Failed(e.to_string()))?;
     let mut child = Command::new("systemd-run")
-        .args(mount_args(passfile, cipherdir, mountpoint))
-        .stdin(Stdio::null())
+        .args(args)
+        .stdin(if password.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::from(log))
         .spawn()
         .map_err(|e| Error::Failed(format!("systemd-run: {e}")))?;
+    if let (Some(pw), Some(mut stdin)) = (password, child.stdin.take()) {
+        let line = zeroize::Zeroizing::new(format!("{pw}\n"));
+        let _ = stdin.write_all(line.as_bytes());
+    }
     let status = match wait(&mut child, Duration::from_secs(120)) {
         Ok(s) => s,
         Err(e) => {
             // Killing systemd-run (the gocryptfs parent) leaves a daemon
             // that may still be starting in the scope.
-            let _ = Command::new("systemctl").args(["stop", SCOPE]).status();
+            stop();
             return Err(e);
         }
     };
-    let err = fs::read_to_string(MOUNT_LOG).unwrap_or_default();
+    let err = fs::read_to_string(p.log).unwrap_or_default();
     match status.code() {
-        Some(0) if is_mounted(mountpoint) => Ok(()),
+        Some(0) if is_mounted(p.at) => Ok(()),
         Some(0) => Err(Error::Failed(
-            "gocryptfs ended without mounting the archive".into(),
+            "gocryptfs ended without mounting the folder".into(),
         )),
         Some(EXIT_WRONG_PASSWORD) => Err(Error::WrongPassword),
         _ => Err(Error::Failed(format!(
-            "gocryptfs could not open the archive ({status}): {}",
-            crate::fail::display_safe(err.trim(), 300)
+            "gocryptfs could not open the folder ({status}): {}",
+            crate::fail::display_safe(
+                &hide(err.trim(), password.unwrap_or_default().as_bytes()),
+                300
+            )
         ))),
     }
 }
@@ -329,35 +366,127 @@ pub fn mount(passfile: &Path, cipherdir: &Path, mountpoint: &Path) -> Result<(),
 /// Unmount the decrypted view and wait (up to 30 s) until the daemon has
 /// let go of the backup disk, so the disk itself can be unmounted next.
 pub fn unmount(mountpoint: &Path) -> Result<(), String> {
-    if is_mounted(mountpoint) {
+    unmount_at(&Place {
+        scope: SCOPE,
+        log: MOUNT_LOG,
+        at: mountpoint,
+    })
+}
+
+fn unmount_at(p: &Place) -> Result<(), String> {
+    if is_mounted(p.at) {
         let o = Command::new("umount")
-            .arg(mountpoint)
+            .arg(p.at)
             .output()
             .map_err(|e| format!("umount: {e}"))?;
         if !o.status.success() {
             return Err(format!(
-                "the archive is still in use: {}",
+                "the folder is still in use: {}",
                 String::from_utf8_lossy(&o.stderr).trim()
             ));
         }
     }
     let wait_gone = |secs: u64| {
         let t = Instant::now();
-        while scope_active() && t.elapsed() < Duration::from_secs(secs) {
+        while scope_active(p.scope) && t.elapsed() < Duration::from_secs(secs) {
             std::thread::sleep(Duration::from_millis(200));
         }
     };
     wait_gone(30);
-    if scope_active() {
+    if scope_active(p.scope) {
         // `kill`, not `stop`: at shutdown the scope's own stop job waits for
         // the archive unit whose ExecStop runs this (ordering above), and a
         // `systemctl stop` here would wait for that job.
         let _ = Command::new("systemctl")
-            .args(["kill", "--signal=SIGTERM", SCOPE])
+            .args(["kill", "--signal=SIGTERM", p.scope])
             .status();
         wait_gone(15);
     }
     Ok(())
+}
+
+// ------------------------------------------------------- the Secret folder
+
+/// The Secret folder's own scope and error output (ADR 0037).
+pub const SECRET_SCOPE: &str = "alp-secret-folder.scope";
+const SECRET_UNIT: &str = "alp-secret-folder";
+const SECRET_LOG: &str = "/run/alp/gocryptfs-secret.log";
+
+/// Mount the Secret folder for root alone: no `-allow_other`, so the kernel
+/// keeps every other user out whatever the files' own rights are. The
+/// password comes on stdin, never in the arguments or a file. Ordered like
+/// the archive's scope: at shutdown it ends only after the archive unit,
+/// which unmounts it first.
+/// `look_only`: nothing in it can be changed.
+pub fn secret_mount_args(
+    config: &Path,
+    cipherdir: &Path,
+    mountpoint: &Path,
+    look_only: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "--scope".into(),
+        format!("--unit={SECRET_UNIT}"),
+        "--quiet".into(),
+        "--collect".into(),
+        format!("--property=Before={ORDERED_BEFORE}"),
+        "--".into(),
+        "gocryptfs".into(),
+        "-q".into(),
+        "-noexec".into(),
+        // What it says about files in there stays in its own file in memory,
+        // not in the journal, which is saved to disks.
+        "-nosyslog".into(),
+        "-fsname".into(),
+        "alp-secret".into(),
+        "-config".into(),
+        config.to_string_lossy().into_owned(),
+    ];
+    if look_only {
+        args.push("-ro".into());
+    }
+    args.extend([
+        "--".into(),
+        cipherdir.to_string_lossy().into_owned(),
+        mountpoint.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+pub fn secret_mount(
+    config: &Path,
+    cipherdir: &Path,
+    mountpoint: &Path,
+    password: &str,
+    look_only: bool,
+) -> Result<(), Error> {
+    mount_at(
+        &Place {
+            scope: SECRET_SCOPE,
+            log: SECRET_LOG,
+            at: mountpoint,
+        },
+        &secret_mount_args(config, cipherdir, mountpoint, look_only),
+        Some(password),
+    )
+}
+
+/// Never lazily: it says so when something still uses it.
+pub fn secret_unmount(mountpoint: &Path) -> Result<(), String> {
+    unmount_at(&Place {
+        scope: SECRET_SCOPE,
+        log: SECRET_LOG,
+        at: mountpoint,
+    })
+}
+
+/// [`init`] with a scrypt cost for a password a person chose.
+pub fn init_n(cipherdir: &Path, password: &str, scryptn: u8) -> Result<(), Error> {
+    let input = zeroize::Zeroizing::new(format!("{password}\n"));
+    let mut args = init_args(cipherdir);
+    args.insert(1, scryptn.to_string());
+    args.insert(1, "-scryptn".into());
+    gocryptfs(&args, &input, Duration::from_secs(120))
 }
 
 #[cfg(test)]

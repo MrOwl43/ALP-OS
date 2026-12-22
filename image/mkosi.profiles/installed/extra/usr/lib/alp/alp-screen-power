@@ -1,0 +1,53 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Turns the computer's screens off and on again (ADR 0059). alp-screen runs
+# swayidle, which calls this as alp-kiosk: "off" after the time chosen in
+# Settings > Power, "on" at the next touch of the keyboard, the mouse or the
+# touch screen. wlr-randr asks cage; the kernel then powers the monitor or
+# the laptop's panel down.
+#
+# "off" writes each screen and its mode to a list in the screen's own runtime
+# folder, so "on" brings back the resolution in use and only what "off"
+# turned off. While that list exists alp-screen ignores the key or click that
+# wakes the screen (nobody could see what it would press).
+set -u
+list=${XDG_RUNTIME_DIR:?}/screen-off
+
+# "<name> <width>x<height>@<hertz>Hz" for every screen that is on.
+screens() {
+    wlr-randr 2>/dev/null | awk '
+        /^[^ ]/ { name = $1; on = 0 }
+        /^  Enabled: yes/ { on = 1 }
+        /current/ && on && name ~ /^[A-Za-z0-9_-]+$/ && $1 ~ /^[0-9]+x[0-9]+$/ && $3 ~ /^[0-9.]+$/ {
+            print name, $1 "@" $3 "Hz"
+        }'
+}
+
+case ${1:-} in
+    off)
+        # Already off: keep the first list.
+        [ -s "$list" ] && exit 0
+        found=$(screens)
+        [ -n "$found" ] || exit 0
+        printf '%s\n' "$found" >"$list" || exit 1
+        while read -r name _; do
+            wlr-randr --output "$name" --off || echo "alp-screen-power: $name stayed on" >&2
+        done <"$list"
+        ;;
+    on)
+        [ -e "$list" ] || exit 0
+        while read -r name mode; do
+            # A monitor that was changed meanwhile may not know the mode:
+            # then its own best one. A monitor that is gone is no error.
+            wlr-randr --output "$name" --on --mode "$mode" 2>/dev/null ||
+                wlr-randr --output "$name" --on ||
+                echo "alp-screen-power: $name is not here any more" >&2
+        done <"$list"
+        rm -f "$list"
+        ;;
+    *)
+        echo "usage: alp-screen-power off|on" >&2
+        exit 2
+        ;;
+esac
+exit 0

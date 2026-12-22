@@ -65,6 +65,7 @@ dependencies = [
  "bip39",
  "bitcoin_hashes",
  "qrcodegen",
+ "serde",
  "serde_json",
  "toml",
  "zeroize",
@@ -96,6 +97,7 @@ version = "0.0.0"
 name = "alp-screen"
 version = "0.0.0"
 dependencies = [
+ "alp-crypto",
  "gtk4",
  "libadwaita",
  "qrcodegen",

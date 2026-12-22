@@ -38,6 +38,7 @@ mod power;
 mod restore_page;
 mod saver;
 mod search_page;
+mod secret_page;
 mod setup;
 mod style;
 mod termwin;
@@ -558,7 +559,9 @@ fn build(app: &adw::Application) {
     let home_scroll = style::scroll(&home_page);
     home_scroll.add_css_class("home-scroll");
     // The panel of running work stands under it (ADR 0061).
-    stack.add_named(&work_panel::under(&home_scroll, &texts), Some("home"));
+    // The person's own photo goes behind both.
+    let home_all = work_panel::under(&home_scroll, &texts);
+    stack.add_named(&display::wallpaper::behind(&ctx, &home_all), Some("home"));
     stack.add_named(&settings_page, Some("settings"));
     let gallery = photos::PhotosUi::new(&texts);
     stack.add_named(&gallery.page, Some("gallery"));
@@ -961,6 +964,8 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         ui.gallery
             .set_on_home(move || u.stack.set_visible_child_name("home"));
+        let u = ui.clone();
+        ui.gallery.set_on_secret(move || u.files3.open_secret());
     }
     {
         // "Restart gallery" (UX strategy 0.2.89): alpd restarts the photo
@@ -1726,6 +1731,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     // Automatic or a fixed address (ADR 0045); a waiting change on top.
     let net_ip = network::NetworkUi::new(ctx);
     network_page.add(&net_ip.wait_group);
+    network_page.add(&net_ip.speed_group);
     network_page.add(&net_ip.group);
 
     // Advanced: install on this computer (only while running from a stick).
@@ -1762,9 +1768,9 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     heading.set_margin_start(12);
     heading.set_margin_top(style::px(24));
     heading.set_margin_bottom(style::px(4));
-    // The two tabs demo 0.28 added that have no page of their own yet
+    // The tab demo 0.28 added that has no page of its own yet
     // (`settings_tabs::Tab::page_today`): All disks opens Advanced > Disks
-    // (behind the password), Sound says "Coming soon".
+    // (behind the password).
     // Notifications and logs (0.3 S17): the list itself, drawn from
     // `notes_view`; the activity log window is one button on it.
     let notes_page = page(());
@@ -1806,13 +1812,9 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         g.add(&row);
         all_disks_page.add(&g);
     }
+    // Volume, output and a test sound (ADR 0059).
     let sound_page = page(());
-    {
-        let g = adw::PreferencesGroup::builder()
-            .description(texts.t("set3.soon"))
-            .build();
-        sound_page.add(&g);
-    }
+    sound_page.add(&display::sound::ui(ctx).group);
     let page_of = |id: &str| -> Option<&adw::PreferencesPage> {
         Some(match id {
             "display" => &display_page,

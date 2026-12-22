@@ -6,10 +6,17 @@
 //! background.
 
 pub mod appearance;
+pub mod brightness;
+pub mod keyboard;
+mod looks;
+pub mod screenoff;
+pub mod sound;
+pub mod wallpaper;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use alp_screen::colours::Colours;
 use alp_screen::set::{self, DisplayPrefs, LocalPrefs, Mode};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -37,6 +44,7 @@ pub struct DisplayUi {
     idle_plain: adw::ActionRow,
     natural: adw::SwitchRow,
     screen: Rc<ScreenRows>,
+    own: Rc<looks::Looks>,
     last: RefCell<Option<(DisplayPrefs, LocalPrefs)>>,
     /// A control is being set from the state, not by the person.
     quiet: Cell<bool>,
@@ -50,6 +58,8 @@ pub fn apply_scale(w: &Value) {
     // No saved choice: the size alpd suggests for this screen.
     style::set_scale(p.scale.or(p.auto_scale).unwrap_or(1.0));
     style::set_dark(p.dark);
+    style::set_colours(Colours::from_state(w));
+    wallpaper::update(w);
 }
 
 impl DisplayUi {
@@ -61,20 +71,10 @@ impl DisplayUi {
             .title(ctx.t("disp.look"))
             .build();
         looks.add(&appearance::look_row(ctx, "disp.theme"));
-        let bg = crate::icon_row(
-            &ctx.t("set.homebg"),
-            "image-x-generic-symbolic",
-            Tone::Violet,
-        );
-        bg.set_subtitle(&ctx.t("set.homebg.d"));
-        let pick = gtk4::Box::builder()
-            .spacing(style::px(6))
-            .valign(gtk4::Align::Center)
-            .build();
-        pick.append(&style::icon("object-select-symbolic", 16));
-        pick.append(&gtk4::Label::new(Some(&ctx.t("bg.blue"))));
-        bg.add_suffix(&pick);
-        looks.add(&bg);
+        let own = looks::Looks::new(ctx);
+        for r in own.rows() {
+            looks.add(r);
+        }
         page.add(&looks);
         let screen = ScreenRows::new(ctx);
         page.add(&screen.group);
@@ -166,6 +166,7 @@ impl DisplayUi {
             idle_plain,
             natural,
             screen,
+            own,
             last: RefCell::new(None),
             quiet: Cell::new(false),
         });
@@ -280,6 +281,7 @@ impl DisplayUi {
     pub fn update(self: &Rc<Self>, w: &Value, local: LocalPrefs) {
         apply_scale(w);
         self.screen.update(w);
+        self.own.update(w);
         let p = DisplayPrefs::from_state(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), local)) {
             return;
@@ -346,6 +348,8 @@ pub struct ScreenRows {
     last: RefCell<Option<DisplayPrefs>>,
     quiet: Cell<bool>,
     compact: bool,
+    /// Settings only, not Welcome.
+    bright: Option<Rc<brightness::Brightness>>,
     /// Told the scale at every change (the three sizes on Welcome).
     on_scale: RefCell<Option<ScaleHook>>,
     /// Welcome's "Screen settings" window, made when first opened.
@@ -387,9 +391,13 @@ impl ScreenRows {
         if compact {
             scale.set_subtitle("");
         }
+        let bright = (!compact).then(|| brightness::Brightness::new(ctx));
         if !compact {
             group.add(&scale);
             group.add(&res);
+        }
+        if let Some(b) = &bright {
+            group.add(&b.row);
         }
         let note = style::Note::new("bad", "");
         note.root.set_margin_top(style::px(8));
@@ -405,6 +413,7 @@ impl ScreenRows {
             last: RefCell::new(None),
             quiet: Cell::new(false),
             compact,
+            bright,
             on_scale: RefCell::new(None),
             window: RefCell::new(None),
         });
@@ -537,6 +546,13 @@ impl ScreenRows {
     }
 
     pub fn update(self: &Rc<Self>, w: &Value) {
+        // Here, because this also runs while the screen is locked.
+        screenoff::follow(w, self.ctx.local.get().saver);
+        keyboard::follow(w);
+        sound::ui(&self.ctx).update(w);
+        if let Some(b) = &self.bright {
+            b.update(w);
+        }
         let p = DisplayPrefs::from_state(w);
         if self.last.borrow().as_ref() == Some(&p) {
             return;

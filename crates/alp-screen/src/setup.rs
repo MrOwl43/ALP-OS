@@ -629,7 +629,7 @@ pub(crate) fn app_note(t: &Texts) -> String {
     t.fill("phone.app.note", &[("app", &t.t("phone.app.name"))])
 }
 
-fn error_text(t: &Texts, e: &ApiError) -> String {
+pub(crate) fn error_text(t: &Texts, e: &ApiError) -> String {
     t.err(&e.key, &e.message)
 }
 

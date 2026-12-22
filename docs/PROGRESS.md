@@ -20,6 +20,9 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   `alp-installer disks`); screen model reads the offers. Review round done, fixes applied.
 - Owner decided 2026-12-21: Settings > disk format deletes Windows/macOS only through the same
   three screens. Waits for the demo; today it is still one red warning (`os_erase`).
+- No secret in a log (ADR 0062, branch claude/0.3-no-secrets-in-logs): terminals, sudo and nginx
+  closed; `hide`, `quiet_panics`; T-NOLOG-01/02 and a source check in CI. Test tasks:
+  `docs/qa/0.3-no-secrets-in-logs-tests.md`.
 - Next: put the wizard and offers into the 0.3 disk pages (S6/S7) once the demo is approved; then
   the other screens in plan order.
 
@@ -175,6 +178,9 @@ checks and the list of background work: `docs/plans/0.3-live-panel.md`; tests: `
 
 One disk keeps one copy (2026-12-22, ADR 0055, branch claude/0.3-one-copy): a new archive on one disk has the whole disk as room,
 setup recommends a second disk, Backup Disk and the damage alert say what one disk means. Not run in a VM yet (`t-inst-04` expects it).
+
+Secret folder (2026-12-22, ADR 0057, branch claude/0.3-secret-folder): an encrypted folder of its own in every archive, on the Files page,
+in Settings and from the gallery's window. Unit tests run the real gocryptfs; not run in a VM or on a real computer yet.
 
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 

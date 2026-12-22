@@ -14,7 +14,9 @@
 # step of the unit, this one included.
 set -eu
 fail() {
-    logger -t alp-pty-check -p auth.warning -- "refused pts/${1:-?}: $2" 2>/dev/null || true
+    # In a unit of its own: nothing the maintenance terminal's unit says is
+    # kept (LogLevelMax=, ADR 0062), and this must be.
+    systemd-run --quiet --collect -- /usr/bin/logger -t alp-pty-check -p auth.warning -- "refused pts/${1:-?}: $2" 2>/dev/null || true
     echo "alp-pty-check: refused: $2" >&2
     exit 1
 }

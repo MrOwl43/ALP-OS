@@ -220,6 +220,8 @@ fn ask_password_with(
     col.append(&style::text(&ctx.t(ask.title), &["title-3"], false));
     col.append(&style::text(&ctx.t(ask.sub), &[], false));
     col.append(&style::field(&ctx.t(ask.label), &entry));
+    // Which keyboard layout types here, from two on.
+    col.append(&crate::display::keyboard::beside_password(&ctx.texts));
     col.append(&note.root);
     col.append(&buttons);
     let dialog = adw::Dialog::builder()

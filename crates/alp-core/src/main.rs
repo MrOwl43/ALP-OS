@@ -16,6 +16,7 @@ use alp_core::sockets;
 const UI_DIR: &str = "/usr/share/alp/ui";
 
 fn main() {
+    alp_live::hide::quiet_panics();
     let bind = |path: &str, group: &str| {
         sockets::bind_group(path, group).unwrap_or_else(|e| {
             eprintln!("alpd: cannot listen on {path}: {e}");
@@ -42,6 +43,16 @@ fn main() {
     alp_core::live_admin_shell::end_leftover();
     // So does a Terminal session of the limited user (ADR 0047).
     alp_core::live_user_shell::end_leftover();
+    // Nobody has typed the Secret folder's password to this alpd (ADR 0037).
+    // Beside the start: a folder that something still uses can take long, and
+    // the screen must not wait (T28). Until then nobody opens it.
+    let shut = alp_live::secret::keep_shut();
+    std::thread::spawn(move || {
+        let _shut = shut;
+        if let Err(e) = alp_live::secret::shut() {
+            eprintln!("alpd: the Secret folder is still open from before: {e}");
+        }
+    });
     let live = Live::new(alp_live::chain::Store::live());
     // Everything slow (hardware check, battery, TPM unlock) runs in the
     // background: the console answers at once (T28).

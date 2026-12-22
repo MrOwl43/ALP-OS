@@ -805,6 +805,9 @@ fn out_bounded(secs: u32, cmd: &str, args: &[&str]) -> String {
     {
         Ok(o) => {
             let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
+            if cmd == "journalctl" {
+                t = without_descriptions(&t);
+            }
             t += &String::from_utf8_lossy(&o.stderr);
             if o.status.code() == Some(124) {
                 t += &format!("({cmd}: no answer within {secs} s)\n");
@@ -847,13 +850,38 @@ const BOOT_UNITS: [&str; 14] = [
     "nginx.service",
     "iwd.service",
     // The maintenance login (Ctrl+Alt+F2; T38: it failed on a laptop).
-    "getty@tty2.service",
+    LOGIN_UNIT,
 ];
+const LOGIN_UNIT: &str = "getty@tty2.service";
+
+/// `systemctl --failed` without the last column. What somebody runs with
+/// `systemd-run` has its whole command line there (ADR 0062).
+fn names_only(list: &str) -> String {
+    list.lines()
+        .map(|l| l.split_whitespace().take(4).collect::<Vec<_>>().join(" ") + "\n")
+        .collect()
+}
+
+/// systemd's own lines without a unit's description, for the same reason:
+/// `Failed to start run-u7.service - curl -u name:password.`
+fn without_descriptions(log: &str) -> String {
+    log.lines()
+        .map(|l| {
+            let cut = [".service - ", ".scope - ", ".timer - ", ".mount - "]
+                .iter()
+                .filter_map(|e| l.find(e).map(|at| at + e.len() - " - ".len()))
+                .min()
+                .filter(|_| l.contains(" systemd["));
+            format!("{}\n", cut.map_or(l, |at| &l[..at]))
+        })
+        .collect()
+}
 
 /// The boot log: what still waits (jobs), what failed, the state of
 /// ALPArchive's units and their messages, warnings of the whole system.
-/// No secrets: ALPArchive never logs passwords or keys, and nginx logs
-/// paths without query strings.
+/// No secrets: ALPArchive never logs passwords or keys, nginx logs paths
+/// without query strings, and lines about the Secret folder are left out
+/// ([`for_others`]).
 pub fn boot_log_text(now: &str) -> String {
     let mut t = format!("ALPArchive boot log, {now} (updated every minute)\n\n== Version ==\n");
     t += &fs::read_to_string("/usr/lib/alp/build").unwrap_or_else(|_| "(unknown)\n".into());
@@ -862,11 +890,27 @@ pub fn boot_log_text(now: &str) -> String {
     t += "\n== Waiting jobs (a stuck start shows here) ==\n";
     t += &out_bounded(10, "systemctl", &["list-jobs", "--no-pager"]);
     t += "\n== Failed units ==\n";
-    t += &out_bounded(10, "systemctl", &["--failed", "--no-pager"]);
+    t += &names_only(&out_bounded(
+        10,
+        "systemctl",
+        &["--failed", "--no-pager", "--plain", "--no-legend"],
+    ));
     t += "\n== ALPArchive units ==\n";
     let mut args = vec!["status", "--no-pager", "-n", "0"];
-    args.extend(BOOT_UNITS);
+    // The login's state without its processes: `status` lists what is typed
+    // after a program's name there (ADR 0062).
+    args.extend(BOOT_UNITS.iter().filter(|u| **u != LOGIN_UNIT));
     t += &out_bounded(15, "systemctl", &args);
+    t += &out_bounded(
+        5,
+        "systemctl",
+        &[
+            "show",
+            LOGIN_UNIT,
+            "-p",
+            "Id,ActiveState,SubState,Result,NRestarts",
+        ],
+    );
     t += "\n== Screen seat (kiosk on tty1, maintenance login on tty2) ==\n";
     t += &out_bounded(5, "loginctl", &["seat-status", "seat0", "--no-pager"]);
     t += &out_bounded(5, "loginctl", &["list-sessions", "--no-pager"]);
@@ -914,7 +958,28 @@ pub fn boot_log_text(now: &str) -> String {
             "300",
         ],
     );
-    t + "\n"
+    for_others(&t) + "\n"
+}
+
+/// A log that others get to read, without the lines that tell of the Secret
+/// folder: that there is one, and when it was used.
+fn for_others(text: &str) -> String {
+    let about = |l: &str| {
+        let l = l.to_ascii_lowercase();
+        // Also where it is seen while it is open (`/run/alp/secret…`).
+        [
+            "secret folder",
+            "alp-secret",
+            "gocryptfs-secret",
+            "alp/secret",
+        ]
+        .iter()
+        .any(|w| l.contains(w))
+    };
+    text.split('\n')
+        .filter(|l| !about(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The Terminal's log page (docs/plans/live-terminal.md, review T6).
@@ -993,6 +1058,14 @@ pub fn boot_log() -> i32 {
 #[cfg(test)]
 mod boot_log_tests {
     #[test]
+    fn nothing_of_the_secret_folder_is_given_away() {
+        let t = "a\n12:00 alpd: the Secret folder was opened\n\
+            12:01 systemd: Started alp-secret-folder.scope.\n\
+            12:02 alpd: secret folder: 3 of 3 files moved\nb\n";
+        assert_eq!(super::for_others(t), "a\nb\n");
+    }
+
+    #[test]
     fn screen_lines_use_the_kernel_log_of_this_boot_only() {
         use super::SCREEN_LOG_ARGS as a;
         assert!(a.contains(&"-k") && a.contains(&"-b"));
@@ -1016,6 +1089,23 @@ mod boot_log_tests {
             .collect();
         assert_eq!(got, ["start 7", "start 6", "start 5", "start 4", "start 3"]);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_command_given_to_systemd_is_not_in_the_boot_log() {
+        assert_eq!(
+            super::names_only("run-u7.service loaded failed failed curl -u me:made-up\n"),
+            "run-u7.service loaded failed failed\n"
+        );
+        let log = "2026 host systemd[1]: Failed to start run-u7.service - curl -u me:made-up.\n\
+            2026 host systemd[1]: run-u7.service: Failed with result 'exit-code'.\n\
+            2026 host alpd[9]: x.service - stays\n";
+        assert_eq!(
+            super::without_descriptions(log),
+            "2026 host systemd[1]: Failed to start run-u7.service\n\
+            2026 host systemd[1]: run-u7.service: Failed with result 'exit-code'.\n\
+            2026 host alpd[9]: x.service - stays\n"
+        );
     }
 }
 
@@ -1105,7 +1195,7 @@ pub fn diag_text(now: &str) -> String {
         &["-b", "-k", "--no-pager", "-o", "short-iso", "-n", "20000"],
     );
     t += &last_lines(&kernel, kernel_line_relevant, 300);
-    t + "\n"
+    for_others(&t) + "\n"
 }
 
 /// The diagnosis's Wi-Fi part: device, driver, whether WPA3 is switched
