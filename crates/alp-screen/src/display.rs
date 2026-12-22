@@ -21,7 +21,7 @@ use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
 /// Told the text size picked on this screen.
-type ScaleHook = Box<dyn Fn(f64)>;
+type ScaleHook = Rc<dyn Fn(f64)>;
 
 pub struct DisplayUi {
     ctx: Ctx,
@@ -459,7 +459,7 @@ impl ScreenRows {
     /// Calls `f` with the scale now and after every change.
     fn on_scale(&self, f: impl Fn(f64) + 'static) {
         f(self.scale_now());
-        *self.on_scale.borrow_mut() = Some(Box::new(f));
+        *self.on_scale.borrow_mut() = Some(Rc::new(f));
     }
 
     fn scale_now(&self) -> f64 {
@@ -544,7 +544,8 @@ impl ScreenRows {
         self.scale
             .set_selected(set::scale_index(p.scale.or(p.auto_scale)) as u32);
         self.quiet.set(false);
-        if let Some(f) = self.on_scale.borrow().as_ref() {
+        let hook = self.on_scale.borrow().clone();
+        if let Some(f) = hook {
             f(self.scale_now());
         }
         if p.modes && !self.modes_asked.get() {
