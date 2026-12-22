@@ -48,7 +48,8 @@ fn line(s: &str, classes: &[&str]) -> gtk4::Label {
 
 /// Files that fly from the disk into the bin (demo 0.28).
 fn scene(disk: &str) -> gtk4::Box {
-    let s = Stage::new(On::Frame, 0.9);
+    // Smaller with large text on a small screen: the buttons come first.
+    let s = Stage::new(On::Frame, if style::roomy() { 0.9 } else { 0.6 });
     s.show(Picture::Bin { disk: disk.into() });
     s.root
         .set_accessible_role(gtk4::AccessibleRole::Presentation);
@@ -167,7 +168,9 @@ impl DeletePage {
             .build();
         match page {
             Page::LiveStickOnly => {
-                inner.append(&style::hero("dialog-warning-symbolic", Tone::Warn));
+                if style::roomy() {
+                    inner.append(&style::hero("dialog-warning-symbolic", Tone::Warn));
+                }
                 inner.append(&line(text::LIVE_TITLE, &["title-1"]));
                 inner.append(&line(text::LIVE_ADVICE, &["lead"]));
                 inner.append(&start_picture(&self.texts, On::Panel));
@@ -187,7 +190,8 @@ impl DeletePage {
                 inner.append(&row);
             }
             Page::Stop => {
-                inner.append(&style::glyph("alp:stophand", Tone::Bad, 150));
+                let hand = if style::roomy() { 150 } else { 84 };
+                inner.append(&style::glyph("alp:stophand", Tone::Bad, hand));
                 inner.append(&scene(w.icon));
                 inner.append(&line(
                     &format!("You are about to DELETE {}.", w.what()),

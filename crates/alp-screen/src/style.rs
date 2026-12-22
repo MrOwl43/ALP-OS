@@ -270,6 +270,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover, .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #444444; }
 .hazard-inner button.wiz-cancel label, .wiz-popup-inner button.wiz-cancel label { color: #ffffff; }
 .hazard-inner checkbutton label { color: #ffffff; }
+/* One ring round the whole line, not a second one round its box. */
+.alp checkbutton:focus:focus-visible > check, .alp checkbutton:focus:focus-visible > radio { outline: none; }
 .alp .hazard-inner button.destructive-action { background-color: #d4202c; }
 .hazard-inner check { min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
 .hazard-inner check:checked { color: #d4202c; }
