@@ -48,9 +48,9 @@ admin on local terminals). Off when no ALP-OS Password exists
 (`409 admin_shell.no_password`). It ends on `exit`, when its window
 closes, with the console lock, after the "Lock after" time without typing,
 and after one hour. Each start and end is an
-alpd event and a journal line under `alp-admin-shell`; command lines go to
-the journal (not a line whose first word is no command, nor one starting
-with a space); the screen shows an orange "important change" message.
+alpd event and a journal line under `alp-admin-shell`; the
+journal keeps the names of the programs that ran, never what follows them,
+and sudo writes no log (ADR 0062); the screen shows an orange "important change" message.
 Only a start alpd asked for runs (one-time ticket in
 `/run/alp/admin-shell.ok`); alpd refreshes `admin.pwd` from the checked
 password before each start. Every opening and closing is also a line in

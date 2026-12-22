@@ -28,10 +28,10 @@ change the system: the image stays immutable and the archive stays out of reach.
    - `terminal/start` checks the ALP password on the server every time. It uses the same failed-try counter and lockout as sign-in, and it refuses while the console is locked. The Advanced gate in the page alone is never enough (review U4).
    - Start and stop are recorded with the tag `alp-terminal`.
 4. **A command log, kept in good faith (T4).**
-   - Each command line that bash runs goes to the journal with the tag `alp-terminal`.
-   - The log is easy to get around (`exec sh`, a program's own shell), and command arguments can hold secrets (`curl -u name:password`). **It is a record, not a security control.** The security rests on rules 1, 2 and 6, never on the log.
+   - The name of each program that bash runs goes to the journal with the tag `alp-terminal`, never what follows it: arguments can hold secrets (`curl -u name:password`). A line whose first word is no program is not logged at all (ADR 0062).
+   - The log is easy to get around (`exec sh`, a program's own shell). **It is a record, not a security control.** The security rests on rules 1, 2 and 6, never on the log.
    - Screen text and program input are never logged.
-   - The terminal shows a line at the top: "Commands you run here are kept in the system log."
+   - The terminal shows a line at the top: "The names of the programs you run here are kept in the system log, never what you type after them."
 5. **Lock.**
    - The session ends when the console locks, when the screen saver starts, when Advanced mode expires, and when the person leaves the Terminal screen.
    - The 5-minute console idle lock ends it too. Typing in the terminal frame does not keep the console awake (no keep-alive from the frame; security verdict 2026-11-04), and the screen says so.
@@ -105,7 +105,7 @@ The UI side is built behind the feature `terminal` (`ui/live/app.js` `openTermin
   - `curl http://127.0.0.1:8411/api/v1/live/state` with faked `Host`, `Origin` and `Sec-Fetch-Site` headers fails from the terminal, and so do 8410, 8412, 2283, 5432 and 6379 (T1);
   - `/run/alp`, `/run/podman`, `/var/lib/alp-index` and the archive cannot be read;
   - other users' processes are hidden;
-  - a command line is logged;
+  - the name of a program is logged, what follows it is not;
   - the session ends on lock and on the idle timeout, and no process of alp-term is left afterwards;
   - a second client and a wrong base path are refused.
 - The UI smoke test checks that Terminal is hidden without the feature, asks for the password, and refuses a bad frame address.

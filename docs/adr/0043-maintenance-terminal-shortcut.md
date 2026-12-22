@@ -7,6 +7,8 @@
   screen on the screen's pty (`alp-admin-shell@N.service`), not on tty3; no
   console switch any more (Ctrl+Alt+F3 from the screen never worked: logind
   refuses the switch without polkit). The rest below still holds.
+- **Changed by:** ADR 0062 (2026-12-22): the journal keeps the names of the programs that ran, never
+  a command line, and sudo writes no log.
 - **Date:** 2026-12-14
 - **Spec reference:** block 8 (local console); docs/security/admin-account.md;
   docs/plans/live-terminal.md (the unprivileged Terminal, unchanged)

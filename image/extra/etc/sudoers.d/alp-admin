@@ -1,3 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 admin ALL=(ALL:ALL) ALL
+# sudo logs and mails whole command lines, and a password can be in one
+# (ADR 0062). The terminal's own log keeps the name of the program; PAM
+# still logs a refused password (without it).
+Defaults !syslog, !mailerpath
 Defaults:admin use_pty, timestamp_timeout=5
