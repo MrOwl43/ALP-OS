@@ -211,6 +211,9 @@ pub struct InstallUi {
     /// The stick's cards are open again after the password was saved (a
     /// pick could not be applied): a card's button applies at once.
     stick_after_pw: std::cell::Cell<bool>,
+    /// The erase under way came from a stick card (its failure shows the
+    /// cards again, never the old Where list).
+    card_erase: std::cell::Cell<bool>,
     /// The restore picked on a stick card, planned again right after the
     /// password is sent and started when the plan erases nothing
     /// ([`InstallUi::reopen_picked`]).
@@ -916,6 +919,7 @@ impl InstallUi {
             pending_erase: RefCell::new(None),
             on_stick_pick: RefCell::new(None),
             stick_after_pw: std::cell::Cell::new(false),
+            card_erase: std::cell::Cell::new(false),
             pending_reopen: RefCell::new(None),
             pending_card: RefCell::new(None),
             stick_kind: std::cell::Cell::new(None),
@@ -992,6 +996,9 @@ impl InstallUi {
         {
             let u = ui.clone();
             cancel.connect_clicked(move |_| {
+                if u.view.get() == View::Place && u.full_closed() {
+                    return;
+                }
                 match (u.view.get(), u.mode.get()) {
                     // Back from "Add a second hard disk?" to the cards.
                     (View::Second, _) => {
@@ -1581,6 +1588,8 @@ impl InstallUi {
         self.place_install.set_sensitive(false);
         self.stick_after_pw.set(true);
         self.stick_enc.set(Some(locked));
+        // Nothing comes before this page now: Back would only reopen it.
+        self.cancel.set_visible(false);
     }
 
     /// Installing on a disk is not offered once the password was saved in
@@ -1605,12 +1614,29 @@ impl InstallUi {
     /// meanwhile) shows the install confirm page instead, with the slide.
     /// `delete_os`: the one disk's Windows or macOS was confirmed deleted
     /// in the delete wizard of a stick card (alp-installer's `--delete-os`).
+    /// [`Self::erase_picked`] for a stick card's disk.
+    pub fn erase_card(
+        self: &Rc<Self>,
+        disks: &[Erasable],
+        delete_os: bool,
+        internal: Option<bool>,
+    ) {
+        self.erase_picked(disks, delete_os, internal);
+        self.card_erase.set(true);
+    }
+
+    /// Whether the erase that failed came from a stick card.
+    pub fn erase_was_card(&self) -> bool {
+        self.card_erase.get()
+    }
+
     pub fn erase_picked(
         self: &Rc<Self>,
         disks: &[Erasable],
         delete_os: bool,
         internal: Option<bool>,
     ) {
+        self.card_erase.set(false);
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
@@ -1634,6 +1660,8 @@ impl InstallUi {
     /// planned again, then started when the plan erases nothing and opens
     /// that disk ([`install::reopen_starts_unasked`]); else refused.
     pub fn reopen_picked(self: &Rc<Self>, disk: &str, encrypted: bool) {
+        // Only stick cards reopen: a failure shows the cards again.
+        self.card_erase.set(true);
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
@@ -1655,7 +1683,7 @@ impl InstallUi {
             if p.reopen {
                 self.reopen_picked(&p.disk.disk, p.encrypted);
             } else {
-                self.erase_picked(std::slice::from_ref(&p.disk), p.delete_os, Some(p.internal));
+                self.erase_card(std::slice::from_ref(&p.disk), p.delete_os, Some(p.internal));
             }
         } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
             f(p);
@@ -1900,8 +1928,12 @@ impl InstallUi {
         self.refresh.set_visible(v != View::Place);
         // The first start's page goes back to the password only before it
         // is sent; there is nothing before it afterwards.
-        self.cancel
-            .set_visible(self.mode.get() != Mode::FirstStart || self.pre.get());
+        // The ways page after a restart (password saved earlier) has
+        // nothing before it either: Back would only reopen it.
+        self.cancel.set_visible(
+            (self.mode.get() != Mode::FirstStart || self.pre.get())
+                && !(v == View::Place && self.full_closed()),
+        );
         // The first page of the setup goes back to Network; from Settings
         // it is Cancel; later pages go one question back.
         let first = v == View::Place || self.mode.get() == Mode::Pool;

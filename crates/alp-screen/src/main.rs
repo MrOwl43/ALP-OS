@@ -712,7 +712,7 @@ fn build(app: &adw::Application) {
                 i.reopen_picked(&c.disk.disk, c.encrypted)
             }
             Some(where_page::Pick::Card(c)) => {
-                i.erase_picked(std::slice::from_ref(&c.disk), c.delete_os, Some(c.internal))
+                i.erase_card(std::slice::from_ref(&c.disk), c.delete_os, Some(c.internal))
             }
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.
@@ -747,7 +747,7 @@ fn build(app: &adw::Application) {
             // A stick card: its cards again with the reason, never the
             // old list (which could make a folder instead).
             match i.upgrade() {
-                Some(i) if s.stick_cards() => i.show_stick_failure(&why),
+                Some(i) if s.stick_cards() || i.erase_was_card() => i.show_stick_failure(&why),
                 _ => w.show_failure(&why),
             }
         }));
