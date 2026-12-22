@@ -393,7 +393,18 @@ for _ in \$(seq 900); do
     sleep 1
 done
 echo "S4-RESET-JOB \$rj"
-journalctl -b -o cat --no-pager | grep -E 'alpd: .*(reset|closing the photo)' | tail -n 8 | sed 's/^/S4-RESET-LOG /'
+journalctl -b -o cat --no-pager | grep -E 'alpd: .*reset|ALP-JOB reset|alp-live:' | tail -n 20 | sed 's/^/S4-RESET-LOG /'
+# What holds the pool's mapping when the close is refused (seen 2026-12-22).
+if grep -q 'still in use' <<<"\$rj"; then
+    { for h in /sys/class/block/dm-*/holders/*; do [ -e "\$h" ] && echo "holder \$h"; done
+      dmsetup info -c 2>&1
+      grep -E 'alp-pool|/run/alp/pool|alp-index|alp-user' /proc/self/mountinfo
+      for p in /proc/[0-9]*; do
+          grep -qE 'alp-pool|/run/alp/pool' "\$p/mountinfo" 2>/dev/null && echo "ns-holds \$(basename "\$p") \$(tr '\\0' ' ' <"\$p/cmdline" | head -c 120)"
+          ls -l "\$p/fd" 2>/dev/null | grep -E 'alp-pool|dm-' | sed "s|^|fd \$(basename "\$p") |"
+      done
+    } 2>&1 | head -n 60 | sed 's/^/S4-HOLD /'
+fi
 for d in "\$d1" "\$d2"; do
     echo "S4-AFTER-PARTS \$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part"' | wc -l)"
     p=\$(lsblk -nrpo NAME,TYPE "/dev/\$d" | awk '\$2 == "part" { print \$1 }' | head -1)
