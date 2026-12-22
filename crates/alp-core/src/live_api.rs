@@ -3237,6 +3237,7 @@ impl Live {
             "keyboard/keep" if post => self.keyboard_keep(req),
             "keyboard/revert" if post => self.keyboard_revert(req),
             "keyboard/next" if post => self.keyboard_next(req),
+            "network/speed" if post => self.speed_test(req),
             "sound" if post => self.sound_set(req),
             "sound/test" if post => self.sound_test(req),
             "disks/check" if post => self.disks_check(req),
@@ -3513,6 +3514,7 @@ impl Live {
             | "keyboard/keep"
             | "keyboard/revert"
             | "keyboard/next"
+            | "network/speed"
             | "sound"
             | "sound/test"
             | "disks/check"
@@ -3613,6 +3615,7 @@ impl Live {
         if !open {
             // It names the monitor.
             v["sound"] = Value::Null;
+            v["speed_test"] = Value::Null;
         }
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
@@ -4134,6 +4137,7 @@ impl Live {
             "display": display::state_json(),
             "keyboard": self.keyboard_state(),
             "sound": self.sound_state(),
+            "speed_test": alp_live::speedtest::state_json(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
@@ -6679,6 +6683,7 @@ const FEATURES: &[&str] = &[
     "network_settings",
     "password_change",
     "screen_brightness",
+    "speed_test",
 ];
 
 /// [`FEATURES`], plus `display_modes` when the image has `wlr-randr` and

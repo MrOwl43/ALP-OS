@@ -39,6 +39,7 @@ pub mod qr;
 pub mod reboot_schedule;
 pub mod recovery;
 pub mod sound;
+pub mod speedtest;
 pub mod target;
 pub mod tls;
 pub mod update;

@@ -100,3 +100,69 @@ ran was found and played; the choice between two outputs and the volume took eff
 WebKitGTK's sandbox arrived at the virtual speaker at the volume set. A program of the screen's user was refused a
 module; another user was refused the socket; no microphone was listed. Not checked: Debian's PipeWire 1.4 and
 WirePlumber 0.5.8, a real sound card, HDMI sound, headphone detection, laptops that need the SOF firmware.
+
+## 5. A fixed address that nobody else has
+
+The fixed address with its two minutes of trial is ADR 0045. Two things were missing for "a wrong address locks nobody
+out", because the page is on this computer's own screen and can be answered even when the network does not work:
+
+- networkd asks the network first (`DuplicateAddressDetection=ipv4`). An address another device has is not taken.
+- `network/settings/keep` refuses a fixed address the port does not have at that moment (`400 network.no_address`): taken by
+  another device, or no cable. The old setting then comes back by itself.
+
+## 6. Internet speed
+
+- Settings > Network, measured only on a press of the button. Download only.
+- **From ALP-OS's own update file on GitHub.** The computer asks there for updates anyway, so no new service learns of it.
+  Not taken: M-Lab (publishes every tester's internet address). Ookla and Cloudflare were not looked into: each would be
+  one more company that sees the home's address. GitHub sees the internet address
+  of the home, as with every look for updates; nothing else is sent. The row says where the data comes from and how much
+  it is.
+- At most 10 seconds and 250 MB, four parts at once, `curl` as `nobody`, https only. The bytes are counted and thrown
+  away. The first quarter does not count, because connections start slowly.
+- The file's name comes from `SHA256SUMS` in the same place and must look like one of ours before it goes into an address.
+- It says what this computer gets from GitHub. A line faster than that shows as slower than it is.
+
+## 7. What a disk says about itself
+
+- The demo's table on Settings > Backup Disk, one for each of the archive's disks, and the same rows in Advanced > Disks:
+  health, temperature, power-on time, damaged areas, connection. A value the disk does not give is not in the table.
+- Asked at most once a minute, and never by waking a disk that sleeps: then the values are from when it was last awake,
+  and a line says so.
+- "Last health check" is on the row "Check all files for damage" of the same page. The demo's "Earlier versions" is not
+  shown: ALP-OS makes no snapshots of the archive that a person could go back to.
+- Free room in the lists only of disks that are open. ALP-OS does not open a disk just to look. Each disk of a pair shows
+  the archive's room.
+
+### Checked (5 to 7)
+
+Against systemd 259 in the virtual machine: an address held by another device was not taken, a free one was. The speed
+test downloaded for real once, on a cloud computer. The disk values were checked with made-up answers of `smartctl`,
+not with a real disk.
+
+## Security review of the new calls
+
+All routes are on the console's own socket (ADR 0040): no phone, no web page and no other computer reaches them.
+
+| Route | Without sign-in | Takes | Ends in |
+|---|---|---|---|
+| `POST display/brightness` | no | a number, 10 to 100 | a number in the kernel's backlight file |
+| `POST prefs {screen_off_seconds}` | no | one of four numbers | swayidle's argument, as the screen's user |
+| `GET, POST keyboard`, `keep`, `revert` | no; `keep` also asks for the password | layouts and keys from a fixed list | the rules file in `/run/alp/xkb`, written by alpd from its own words |
+| `POST keyboard/next` | **yes** | nothing | the switch keys, pressed on one keyboard |
+| `POST sound` | no | a number, 0 to 100; an id that must be in the list alpd made | `wpctl` and `pw-cli` with numbers, as `alp-sound` |
+| `POST sound/test` | no | nothing | `pw-play` with a fixed file, one at a time |
+| `POST network/speed` | no | nothing | `curl` with fixed addresses, as `nobody`, one at a time |
+| `GET disks` (new fields) | no | nothing | `smartctl` as before; sysfs and mountinfo are only read |
+
+Found and settled during the review:
+
+1. A locked screen got the monitor's name through the sound state: now null there.
+2. PipeWire's answers were read without a limit by a root process: now 8 MB for one answer and 5000 objects.
+3. The screen's user could have loaded PipeWire modules (open a port, write a file as `alp-sound`): refused.
+4. Microphones would have been open to every program of the screen: not opened at all.
+5. What a monitor, a USB device or a disk calls itself is cut to 60 characters and shown as plain text.
+6. The waking key or click of a dark screen is swallowed, so nobody presses a button they cannot see.
+
+Left as they are: a program that already runs as the screen's user can hear what the screen itself plays; anyone at the
+keyboard can switch the layout, which the keys allow as well.

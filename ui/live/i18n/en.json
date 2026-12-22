@@ -2262,5 +2262,14 @@
  "dh.sleeps": "Asleep",
  "dh.asleep": "The disk is asleep. These values are from when it was last awake.",
  "dh.asleep.none": "The disk is asleep. Its health shows once it is awake.",
- "dh.none": "This disk does not report its health. Many USB cases do not pass it on."
+ "dh.none": "This disk does not report its health. Many USB cases do not pass it on.",
+ "err.network.no_address": "This computer did not get this address. Another device may have it already, or the network cable is out. Undo, then choose another address.",
+ "net.speed": "Internet speed",
+ "net.speed.d": "Takes about 10 seconds and downloads up to 250 MB from GitHub, where ALP-OS gets its updates. Nothing about you or your archive is sent.",
+ "net.speed.go": "Run speed test",
+ "net.speed.running": "Testing…",
+ "net.speed.mbps": "{n} Mbps download",
+ "net.speed.when": "{n} Mbps download, tested {when}",
+ "err.speed.offline": "No internet right now. Check the network cable or the Wi-Fi, then try again.",
+ "err.speed.failed": "The test could not finish. Please try again in a moment."
 }

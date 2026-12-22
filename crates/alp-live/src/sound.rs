@@ -9,10 +9,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::BufReader;
+use std::io::{self, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -22,6 +24,14 @@ const RUN: &str = "/run/alp-sound";
 const TEST_SOUND: &str = "/run/alp/test-sound.wav";
 /// The demo's first position.
 pub const VOLUME: u8 = 60;
+
+/// The most one answer of PipeWire may hold: alpd is root and keeps the
+/// archive running, so what other programs put into the sound system must
+/// not fill its memory. A real one has 100 to 300 KB.
+const MOST_BYTES: u64 = 8 << 20;
+const MOST_OBJECTS: usize = 5000;
+/// More outputs than this are no list to choose from.
+const MOST_OUTPUTS: usize = 32;
 
 /// One way out of the computer that something is connected to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +295,7 @@ fn understand(all: &[Value]) -> Sound {
             how: How::Sink(id),
         });
     }
+    r.outputs.truncate(MOST_OUTPUTS);
     // The loudest channel, on the scale people hear (the cube root), as
     // wpctl shows it.
     r.volume = level
@@ -347,8 +358,27 @@ fn run(name: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+fn dump() -> Result<String, String> {
+    let mut child = tool(Some(5), "pw-dump")?
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    let got = child
+        .stdout
+        .take()
+        .ok_or("no output")?
+        .take(MOST_BYTES)
+        .read_to_string(&mut text);
+    let _ = child.kill();
+    let _ = child.wait();
+    got.map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
 pub fn read() -> Result<Sound, String> {
-    parse(&run("pw-dump", &[])?)
+    parse(&dump()?)
 }
 
 /// The sink of a card's PCM, once it is there.
@@ -392,7 +422,7 @@ pub fn choose(o: &Output) -> Result<(), String> {
             // After another setting the sink takes a moment.
             let mut sink = None;
             for _ in 0..20 {
-                sink = sink_of(&run("pw-dump", &[])?, *card, pcms);
+                sink = sink_of(&dump()?, *card, pcms);
                 if sink.is_some() {
                     break;
                 }
@@ -476,14 +506,33 @@ pub fn test() -> Result<(), String> {
 pub struct Changes {
     child: Child,
     lists: Lists,
+    left: Arc<AtomicU64>,
     now: BTreeMap<u64, Value>,
 }
 
 type Lists = serde_json::StreamDeserializer<
     'static,
-    serde_json::de::IoRead<BufReader<ChildStdout>>,
+    serde_json::de::IoRead<Capped<BufReader<ChildStdout>>>,
     Vec<Value>,
 >;
+
+/// Reads until `left` is used up, then fails.
+struct Capped<R> {
+    from: R,
+    left: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Capped<R> {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = self.from.read(b)?;
+        let left = self.left.load(Ordering::Relaxed);
+        if n as u64 > left {
+            return Err(io::Error::other("more than PipeWire ever says"));
+        }
+        self.left.store(left - n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
 
 impl Changes {
     pub fn follow() -> Result<Self, String> {
@@ -494,17 +543,27 @@ impl Changes {
             .spawn()
             .map_err(|e| e.to_string())?;
         let out = child.stdout.take().ok_or("no output")?;
+        let left = Arc::new(AtomicU64::new(MOST_BYTES));
+        let from = Capped {
+            from: BufReader::new(out),
+            left: Arc::clone(&left),
+        };
         Ok(Changes {
             child,
-            lists: serde_json::Deserializer::from_reader(BufReader::new(out)).into_iter(),
+            lists: serde_json::Deserializer::from_reader(from).into_iter(),
+            left,
             now: BTreeMap::new(),
         })
     }
 
     /// Waits for the next change. None: PipeWire ended.
     pub fn wait(&mut self) -> Option<Sound> {
+        self.left.store(MOST_BYTES, Ordering::Relaxed);
         let list = self.lists.next()?.ok()?;
         merge(&mut self.now, list);
+        if self.now.len() > MOST_OBJECTS {
+            return None;
+        }
         Some(understand(&self.now.values().cloned().collect::<Vec<_>>()))
     }
 }
@@ -584,6 +643,26 @@ mod tests {
         let s = understand(&now.values().cloned().collect::<Vec<_>>());
         assert_eq!(s.outputs.len(), 2);
         assert_eq!(s.volume, Some(60));
+    }
+
+    #[test]
+    fn an_endless_answer_ends() {
+        let left = Arc::new(AtomicU64::new(1000));
+        let from = Capped {
+            from: io::repeat(b'1'),
+            left: Arc::clone(&left),
+        };
+        let mut lists = serde_json::Deserializer::from_reader(BufReader::with_capacity(
+            100,
+            Capped {
+                from: b"[1] [2]".chain(from),
+                left: Arc::new(AtomicU64::new(MOST_BYTES)),
+            },
+        ))
+        .into_iter::<Vec<Value>>();
+        assert_eq!(lists.next().unwrap().unwrap(), [json!(1)]);
+        assert_eq!(lists.next().unwrap().unwrap(), [json!(2)]);
+        assert!(lists.next().unwrap().is_err());
     }
 
     #[test]
