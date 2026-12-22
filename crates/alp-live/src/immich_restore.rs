@@ -104,7 +104,12 @@ fn copy_backup(from: &Path, to: &Path, name: &str) -> bool {
     }
     let tmp = to.join(format!(".{name}.alp-tmp"));
     let _ = fs::remove_file(&tmp);
-    let ok = fs::copy(from.join(name), &tmp).is_ok() && fs::rename(&tmp, to.join(name)).is_ok();
+    // On the disk before it gets its name: the older copies go right after,
+    // and a power cut must not leave half a backup as the only one.
+    let ok = fs::copy(from.join(name), &tmp).is_ok()
+        && fs::File::open(&tmp).and_then(|f| f.sync_all()).is_ok()
+        && fs::rename(&tmp, to.join(name)).is_ok()
+        && fs::File::open(to).and_then(|d| d.sync_all()).is_ok();
     if ok {
         // The photo service reads its backups as its own user. A disk
         // without owners (exFAT) refuses this and does not need it.

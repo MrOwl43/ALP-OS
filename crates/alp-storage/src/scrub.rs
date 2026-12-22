@@ -105,6 +105,28 @@ pub fn status(mnt: &str, r: &mut dyn Run) -> Option<Status> {
     if out.ok { parse(&out.stdout) } else { None }
 }
 
+/// Write errors a disk of the pool had, as btrfs counts them (`btrfs device
+/// stats`; kept on the disks): after one, that disk may hold old data. A
+/// disk that dropped out for a while (a loose cable) shows here.
+pub fn missed_writes(text: &str) -> u64 {
+    text.lines()
+        .filter_map(|l| {
+            let (name, n) = l.trim().split_once(char::is_whitespace)?;
+            [".write_io_errs", ".flush_io_errs", ".generation_errs"]
+                .iter()
+                .any(|e| name.ends_with(e))
+                .then(|| n.trim().parse::<u64>().ok())?
+        })
+        .sum()
+}
+
+/// [`missed_writes`] of the pool at `mnt`; `None` when it cannot be read.
+pub fn device_errors(mnt: &str, r: &mut dyn Run) -> Option<u64> {
+    let args = ["device", "stats", mnt].map(String::from);
+    let out = r.run("btrfs", &args, None);
+    out.ok.then(|| missed_writes(&out.stdout))
+}
+
 /// What to do now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -126,6 +148,9 @@ pub struct Facts {
     pub open: bool,
     /// When the last finished check ended (seconds since 1970).
     pub last: Option<u64>,
+    /// A disk missed writes since then: check now, not next month, so the
+    /// good copy repairs it while there still is one.
+    pub missed: bool,
     pub now: u64,
     pub every_days: u32,
     /// Nothing else worked for a while: a check may begin or go on.
@@ -150,7 +175,7 @@ pub fn next(f: Facts) -> Step {
         Phase::Stopped if f.open && f.idle => Step::Resume,
         // Started, but its notes are gone: from the beginning.
         Phase::Never if f.open && f.idle => Step::Start,
-        _ if !f.open && f.idle && due(f.last, f.now, f.every_days) => Step::Start,
+        _ if !f.open && f.idle && (f.missed || due(f.last, f.now, f.every_days)) => Step::Start,
         _ => Step::Wait,
     }
 }
@@ -208,6 +233,7 @@ Rate:             55555555/s\nError summary:    csum=5\n  Corrected:      3\n\
             },
             open: false,
             last: Some(1_000 * DAY),
+            missed: false,
             now: 1_010 * DAY,
             every_days: 30,
             idle: true,
@@ -235,6 +261,24 @@ Rate:             55555555/s\nError summary:    csum=5\n  Corrected:      3\n\
         );
         assert!(due(Some(2_000 * DAY), 1_000 * DAY, 30));
         assert!(!due(Some(1_000 * DAY + 60), 1_000 * DAY, 30));
+    }
+
+    #[test]
+    fn a_disk_that_dropped_out_is_checked_at_once() {
+        let f = facts(Phase::Finished);
+        assert_eq!(next(Facts { missed: true, ..f }), Step::Start);
+        let busy = Facts {
+            missed: true,
+            idle: false,
+            ..f
+        };
+        assert_eq!(next(busy), Step::Wait);
+        let text = "[/dev/mapper/alp-pool-0].write_io_errs    0\n\
+[/dev/mapper/alp-pool-0].read_io_errs     9\n[/dev/mapper/alp-pool-0].flush_io_errs    0\n\
+[/dev/mapper/alp-pool-1].write_io_errs    12\n[/dev/mapper/alp-pool-1].flush_io_errs    3\n\
+[/dev/mapper/alp-pool-1].corruption_errs  4\n[/dev/mapper/alp-pool-1].generation_errs  1\n";
+        assert_eq!(missed_writes(text), 16);
+        assert_eq!(missed_writes(""), 0);
     }
 
     #[test]

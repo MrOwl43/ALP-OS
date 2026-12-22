@@ -58,6 +58,8 @@ struct Notes {
     last: Option<u64>,
     repaired: u64,
     lost: u64,
+    /// Writes the disks had missed by then ([`scrub::missed_writes`]).
+    missed: u64,
 }
 
 impl Notes {
@@ -70,6 +72,7 @@ impl Notes {
                 "last" => n.last = value.parse().ok(),
                 "repaired" => n.repaired = value.parse().unwrap_or(0),
                 "lost" => n.lost = value.parse().unwrap_or(0),
+                "missed" => n.missed = value.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -88,11 +91,12 @@ impl Notes {
             .last
             .map_or_else(String::new, |t| format!("last={t}\n"));
         format!(
-            "pool={}\nopen={}\n{last}repaired={}\nlost={}\n",
+            "pool={}\nopen={}\n{last}repaired={}\nlost={}\nmissed={}\n",
             self.pool,
             u8::from(self.open),
             self.repaired,
-            self.lost
+            self.lost,
+            self.missed
         )
     }
 }
@@ -251,10 +255,12 @@ pub fn tick(working: bool, every_days: u32) {
         (w.idle.saturating_add(1), 0)
     };
 
+    let missed = scrub::device_errors(TOP_MNT, &mut System).unwrap_or(w.notes.missed);
     let step = scrub::next(Facts {
         status,
         open: w.notes.open,
         last: w.notes.last,
+        missed: missed > w.notes.missed,
         now: events::now(),
         every_days,
         idle: w.idle >= IDLE_LOOKS && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
@@ -294,6 +300,7 @@ pub fn tick(working: bool, every_days: u32) {
             w.notes.last = Some(events::now());
             w.notes.repaired = status.repaired;
             w.notes.lost = status.lost;
+            w.notes.missed = missed;
             w.percent = None;
             keep(&w.notes);
             let _ = fs::remove_file(PLACE);
@@ -378,6 +385,7 @@ mod tests {
             last: Some(1_700_000_000),
             repaired: 3,
             lost: 1,
+            missed: 7,
         };
         assert_eq!(Notes::read(&n.text(), "aa"), n);
         let other = Notes::read(&n.text(), "bb");
