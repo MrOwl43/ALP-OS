@@ -225,6 +225,12 @@ grep -rnE '^[^#]*\b(logfile|log_input|log_output|log_format|log_servers|iolog|ma
 has "$etc/sudoers.d/alp-admin" '^Defaults env_keep \+= "HISTFILE"$' "a root shell keeps no history"
 has "$shell_unit" '^LogLevelMax=emerg$' "the maintenance terminal's programs write nothing to the journal"
 has "$login" '^InaccessiblePaths=-/run/systemd/journal -/var/log/btmp$' "nor does the login on tty2, and it keeps no list of failed names"
+has "$root/image/units/dbus.service.d/50-alp-no-log.conf" '^LogLevelMax=err$' "the bus logs no sender's command line"
+for u in alp-user-shell@.service user@58415.service.d/50-alp-user.conf; do
+    has "$root/image/units/$u" '^LogLevelMax=emerg$' "$u: nothing the limited user runs writes to the journal"
+done
+grep -hE '^[^#]*(pam_systemd|@include common-session|common-session$)' "$etc"/pam.d/{sudo,sudo-i,su,su-l} && bad "a root shell leaves the terminal's unit" ||
+    ok "a root shell stays in the terminal's unit"
 has "$etc/pam.d/sudo" '^session +required +pam_unix.so quiet$' "PAM writes no line for each sudo"
 grep -qE '^[^#]*systemd/journal' "$root/image/units/alp-terminal.service" && bad "the plain Terminal reaches the journal" ||
     ok "the plain Terminal has no way to the journal"

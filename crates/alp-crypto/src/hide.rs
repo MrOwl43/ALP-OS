@@ -72,7 +72,7 @@ pub fn hide_bytes(t: &[u8], secret: &[u8]) -> String {
 }
 
 /// The secret as it is, and as a program may write it.
-fn forms(secret: &[u8]) -> [Zeroizing<Vec<u8>>; 5] {
+fn forms(secret: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
     let each = |f: &dyn Fn(u8) -> String| {
         Zeroizing::new(
             secret
@@ -82,26 +82,39 @@ fn forms(secret: &[u8]) -> [Zeroizing<Vec<u8>>; 5] {
         )
     };
     let web = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
-    [
-        Zeroizing::new(secret.to_vec()),
-        each(&|b| format!("{b:02x}")),
-        each(&|b| format!("{b:02X}")),
-        each(&|b| {
-            if web(b) {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        }),
+    let char_or = |b: u8, plain: bool, other: String| {
+        if plain {
+            char::from(b).to_string()
+        } else {
+            other
+        }
+    };
+    let escaped = |quotes: &'static [u8]| {
         Zeroizing::new(
             secret
                 .iter()
-                .flat_map(|b| match b {
-                    b'"' | b'\'' | b'\\' => vec![b'\\', *b],
-                    b => vec![*b],
+                .flat_map(|b| {
+                    let esc = quotes.contains(b).then_some(b'\\');
+                    esc.into_iter().chain([*b])
                 })
-                .collect(),
-        ),
+                .collect::<Vec<u8>>(),
+        )
+    };
+    vec![
+        Zeroizing::new(secret.to_vec()),
+        each(&|b| format!("{b:02x}")),
+        each(&|b| format!("{b:02X}")),
+        each(&|b| char_or(b, web(b), format!("%{b:02X}"))),
+        each(&|b| char_or(b, web(b), format!("%{b:02x}"))),
+        each(&|b| {
+            char_or(
+                if b == b' ' { b'+' } else { b },
+                web(b) || b == b' ',
+                format!("%{b:02X}"),
+            )
+        }),
+        escaped(b"\"'\\"),
+        escaped(b"\"\\"),
     ]
 }
 
@@ -182,11 +195,16 @@ mod tests {
         for said in [
             "69742273206120",
             "it%22s%20a%20%5C%20secret",
+            "it%22s%20a%20%5c%20secret",
+            "it%22s+a+%5C+secret",
             "it\\\"s a \\\\ secret",
         ] {
             let got = hide(&format!("<{said}>"), pw);
             assert_eq!(got, format!("<{HIDDEN}>"), "{said}");
         }
+        let pw = b"a'b\"c'd\"e'f\"g";
+        let json = "<a'b\\\"c'd\\\"e'f\\\"g>";
+        assert_eq!(hide(json, pw), "<<hidden>>");
     }
 
     #[test]

@@ -673,8 +673,8 @@ step "limited user: probe in the user's manager"
 urun --wait bash -c 'bash /run/tt-uprobe.sh mgr "\$1" >"\$HOME/probe-mgr.out" 2>&1' _ "\$lan" || bad "the probe did not run in the user's manager"
 grep -q '^UP END' /var/home/alp-user/probe-mgr.out 2>/dev/null || bad "the manager probe did not finish: \$(tail -c 400 /var/home/alp-user/probe-mgr.out 2>&1)"
 probe_results "user manager" /var/home/alp-user/probe-mgr.out mgr
-n=\$(journalctl -b _UID=58415 -o cat --no-pager | grep -cE 'podman-(restart|auto-update|clean-transient)\\.service: Failed' || true)
-[ "\$n" = 0 ] && ok "podman's user units did not fail in the user's manager" || bad "podman's user units failed \$n times: \$(journalctl -b _UID=58415 -o cat --no-pager | grep -E 'podman' | tail -n 3 | tr '\n' ';')"
+# Asked from its manager: nothing under it writes to the journal (ADR 0062).
+n=\$(urun --wait --pipe systemctl --user list-units --failed --plain --no-legend 'podman-*' 2>&1) && [ -z "\$n" ] && ok "podman's user units did not fail in the user's manager" || bad "podman's user units failed (or no answer): \$(echo "\$n" | tail -n 3 | tr '\n' ';')"
 step "limited user: pasta"
 # pasta, which publishes containers' ports, runs under the manager: it
 # cannot take 127.0.0.1:2283, and can take 20001 (the control).

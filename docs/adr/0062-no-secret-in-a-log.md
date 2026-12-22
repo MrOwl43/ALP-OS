@@ -18,11 +18,12 @@ These ways led from one to the other. Each was run with a made-up password and f
 | --- | --- | --- |
 | A terminal window logged each whole line that was typed: `curl -u name:password`, and in the plain Terminal also a password typed at the prompt | journal, the terminal's log page | plain Terminal 0.2.5; maintenance terminal after 0.2.7 |
 | `sudo` logged the whole command line, and a refused one as an alert | journal, kernel audit log; an alert also goes to `boot-log.txt` on the stick | 0.2.5 |
-| PAM logs from inside `sudo` and `login`, and journald stores the sender's whole command line with each line (`_CMDLINE`). What is typed at `login:` is an argument of `login` | journal, only in its full formats | 0.2.5 |
+| PAM logs from inside `sudo` and `login`, and journald stores the sender's whole command line with each line (`_CMDLINE`). What is typed at `login:` is an argument of `login` until it wipes it | journal, only in its full formats | 0.2.5 |
 | A shell started inside a terminal, and the login on Ctrl+Alt+F2, kept `.bash_history` | a file in the home folder: in memory for `admin`, on the archive for the limited user | 0.2.5; limited user after 0.2.7 |
 | nginx's error log wrote the request with its query, where a phone's session key can stand, while the photo service was not up yet. Its access log kept any path somebody typed | journal, `boot-log.txt` on the stick | 0.2.5 |
 
-By reading only: `podman run -e PASSWORD=...` in the limited user's Terminal (podman tells the journal
+The system bus writes the first 50 letters of a sender's command line when it refuses a message:
+`iwctl --passphrase ...` typed without sudo. By reading only: `podman run -e PASSWORD=...` in the limited user's Terminal (podman tells the journal
 of each step). ALP-OS's own programs were clean: no secret in an argument, the environment, an event
 or an error.
 
@@ -36,7 +37,8 @@ secret can take. A writer that never had the secret cannot leak it.
    `make`). alpd still records each opening and end.
 2. **sudo** writes no log and sends no mail (`!syslog`, `!mailerpath`). What PAM says from inside it
    does not reach the journal: `LogLevelMax=emerg` on the maintenance terminal's unit, no journal socket
-   and no `btmp` for the login on tty2. Wrong passwords are still counted (`faillock --user admin`).
+   and no `btmp` for the login on tty2. `sudo -i` and `su` stay in the unit too (no `pam_systemd`).
+   The system bus logs only errors (`dbus.service.d`). Wrong passwords are still counted (`faillock --user admin`).
 3. **The kernel's audit log is off** (`Audit=no`): it has no reader here, and sudo sends its command
    line there as well.
 4. **nginx**: its own troubles are logged; what goes wrong with a request is not (that line has the
@@ -51,8 +53,11 @@ secret can take. A writer that never had the secret cannot leak it.
    (`docs/plans/0.3-no-secrets-main.patch`).
 8. **Types that carry secrets** have no derived `Debug`: `Zeroizing` prints nothing by itself, and
    requests and answers print only their size.
-9. **The limited user's podman** keeps its events and its containers' output on the archive.
-10. **"Save log" to a USB disk** writes only known sentences and codes, never free text. That is the
+9. **The limited user**: podman keeps its events and its containers' output on the archive, and
+   nothing under the user's manager writes to the journal.
+10. **The boot log on the stick** has no descriptions of units and no list of the login's processes:
+   a command handed to systemd (`systemd-run`) has its whole line there.
+11. **"Save log" to a USB disk** writes only known sentences and codes, never free text. That is the
    right design for a file that leaves the computer; no filter is added to it.
 
 ## What keeps it so
@@ -70,12 +75,14 @@ secret can take. A writer that never had the secret cannot leak it.
 ## Consequences
 
 - Finding a fault has less to go on: nothing says what was run in a terminal, and systemd's own lines
-  about the maintenance terminal's unit are gone too (alpd logs what fails). Secrecy comes first.
+  about the maintenance terminal's unit are gone too: alpd logs what fails when it asked for the start, a start by hand fails silently. Secrecy comes first.
 - A disk mounted in the login on tty2 is mounted for that login only.
+- The limited user's own services leave no lines in the journal; `podman logs` works.
 - journald still keeps the arguments of every other program that logs, in memory until the next start
   and in none of the text files. ALP-OS passes no secret as one.
 - **Not solved by this:** what a program the person runs writes into its own files, and a command
-  line somebody hands to systemd (`systemd-run`), which systemd logs as the unit's name.
+  line somebody hands to systemd (`sudo systemd-run ...`, `run0`), which systemd logs as the unit's
+  description: in the journal, in memory until the next start, not on the stick.
 
 ## Logs of older versions (open, the owner decides)
 

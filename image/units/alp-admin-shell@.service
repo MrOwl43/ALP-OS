@@ -46,7 +46,7 @@ Restart=no
 # inside sudo, and journald stores the sender's whole command line with it
 # (_CMDLINE), where a password can be (ADR 0062). It applies to every process
 # of the unit and to systemd's own lines about it; alpd logs each opening,
-# failure and end itself.
+# failure and end of a start it asked for.
 LogLevelMax=emerg
 # bash ignores SIGTERM but ends on SIGHUP and passes it to its jobs, which
 # systemd counts as a clean end (review S3).
