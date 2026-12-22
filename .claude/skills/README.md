@@ -20,6 +20,11 @@ above that section. Sources and pinned commits: [PROVENANCE.md](PROVENANCE.md).
 Not installed on purpose: `subagent-driven-development`, `dispatching-parallel-agents`
 (the owner limits us to one or two workstreams at a time to save usage).
 
+## Lean code (the `ponytail` plugin, not in this folder)
+
+Shared through `.claude/settings.json`, pinned to a reviewed commit. When to use which skill:
+`CLAUDE.md`, "Lean code". Source and review notes: [PROVENANCE.md](PROVENANCE.md).
+
 ## Security lens (what we audit)
 
 | Skill | Block / area |

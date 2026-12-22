@@ -42,6 +42,27 @@ The first product is automatic phone backup over the home network, with Immich a
   against virtual disks inside the test harness, never against the development VM's own disks.
 - Small commits with clear messages. Work on a branch; merge to `main` only with tests passing.
 
+## Lean code: the ponytail plugin (owner's rule, 2026-12-23)
+
+The repo shares the `ponytail` plugin (`.claude/settings.json`, pinned). It aims for the smallest
+change that fully solves the task. This file and the spec win over it: never use it to skip the
+plan, a test, a spec requirement, error handling or a security check. Keep it at level `full`.
+
+| When | Use |
+|---|---|
+| Planning a block, choosing a dependency, writing, fixing or refactoring code | `ponytail:ponytail` |
+| **Before every commit that changes code** (scripts, units and CI files too) | `ponytail:ponytail-review` on the uncommitted changes |
+| A building block is finished | `ponytail:ponytail-audit` on that block's folders only |
+| Before a test build or release | `ponytail:ponytail-debt`; put markers with no trigger in `docs/PROGRESS.md` |
+
+- Fix every "Must fix" before the commit. Fix each "Should fix", or say in the PR why not.
+- A change to text only (docs, comments) needs no review.
+- Mark a deliberate shortcut in the code: `shortcut: <the limit>, <when to upgrade>`.
+- The author runs this check. It does not replace `just check` or the `code-reviewer` agent, and
+  does not count as the PR's one review round.
+- Do not use `/ponytail-task-to-pr`: it runs up to 10 review rounds and has its own PR flow.
+- Plugin missing? Say so, and do the same check by hand. Never skip it silently.
+
 ## Working within usage limits (owner's rules, 2026-10-17)
 
 - Run one workstream at a time (two at most), in the order set in `docs/PROGRESS.md`.

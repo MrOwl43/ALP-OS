@@ -20,6 +20,9 @@ Check, in this order:
 4. **Tests:** do the acceptance tests really test the requirement, including failure cases?
    Run them.
 5. **Maintainability:** clarity, pinned dependencies, licenses recorded.
+6. **Lean:** code that should not exist: unused options, a helper the repo or the standard library
+   already has, near-copies. Every `shortcut:` comment names its limit and when to upgrade. Never
+   ask to remove a test, a security check or error handling to make the code shorter.
 
 Do not edit code. Report findings as: severity (blocker / should fix / note), file and line,
 the problem, and a suggested fix. End with a one-line verdict: merge, fix first, or redesign.

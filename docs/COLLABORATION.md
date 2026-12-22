@@ -29,6 +29,8 @@ channel. This file is the rulebook; `CLAUDE.md` points every agent here.
 ## 3. Doing the work
 
 - Small commits, clear English messages; SPDX header on new files.
+- Before each commit that changes code: run `ponytail:ponytail-review` on it (when to use
+  which ponytail tool: `CLAUDE.md`, "Lean code").
 - Before each push: `just check` must pass.
 - **Testing (2026-10-24):** CI no longer runs on pushes to working branches; run it on demand (Actions → CI → Run workflow) or through a PR. Agents verify by code review; the owner and the second developer test by hand.
 - **Never run QEMU/VM tests on a developer VM that runs inside VirtualBox**
@@ -76,3 +78,7 @@ channel. This file is the rulebook; `CLAUDE.md` points every agent here.
    (or works only on code/UI and relies on CI for images and VM tests), and starts
    Claude Code in the repository folder. `CLAUDE.md` loads automatically and
    points here.
+3. Install the shared plugin, once per clone. Open Claude Code in the folder, trust it, then
+   run `claude plugin install ponytail@ponytail --scope project` in a terminal and restart
+   Claude Code. The version comes from `.claude/settings.json`. Needs Node.js, and Claude Code
+   2.1.324 or newer.
