@@ -126,3 +126,15 @@ member). The owner chose on 2026-12-22 to give every member a key slot for the A
   go on without them.
 - **Taking back:** each setting is checked like a request; one that was already chosen on the new system
   stays as chosen there.
+
+## Amendment 2026-12-22: restoring an archive that is on more than one disk (`alp-storage` `whole.rs`)
+
+- **The person picks one disk;** the others of the same archive are found by themselves, and every disk of it is opened again
+  together. "Ready to set up" names them all.
+- **First it is proven that they belong together,** before a key, a record or a disk is changed: every member carries the archive's
+  own id, the number of its disks and its own number in it (the Btrfs superblock). An encrypted member is opened read-only for that
+  moment. Asked with `archive/test-old`, and once more right before the disks are taken.
+- **Refused, with nothing changed:** a disk is missing or does not open ("connect every disk"); two disks say that they are the same
+  one (a copy of a disk: which is newer cannot be told).
+- **Open:** a pair whose other disk is lost for good cannot be restored on a new system this way, although each disk of a safe pair holds
+  every file. It has to open to look and to copy out, as it does on the system that knows it.
