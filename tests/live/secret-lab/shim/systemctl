@@ -1,0 +1,9 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Only what alp-live asks about the Secret folder's scope.
+P="gocryptfs .*-fsname alp-secret"
+case "$1" in
+ is-active) pgrep -f "$P" >/dev/null;;
+ stop) pkill -f "$P"; exit 0;;
+ kill) pkill -TERM -f "$P"; exit 0;;
+esac

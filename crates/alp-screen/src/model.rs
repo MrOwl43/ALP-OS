@@ -443,8 +443,13 @@ pub mod install {
     /// only when the fresh plan erases exactly these disks (any order),
     /// each the same disk (name, model and exact size: a disk swapped under
     /// the same name is not) with the contents confirmed, and two disks
-    /// are made a mirror (`raid1`). Anything else is shown for confirming.
-    pub fn plan_starts_unasked(p: &Plan, disks: &[super::place::Erasable]) -> bool {
+    /// are made a mirror (`raid1`), or with `all_space` one big space.
+    /// Anything else is shown for confirming.
+    pub fn plan_starts_unasked(
+        p: &Plan,
+        disks: &[super::place::Erasable],
+        all_space: bool,
+    ) -> bool {
         let same = |e: &super::place::Erasable| {
             e.size_bytes > 0
                 && p.erases
@@ -456,7 +461,7 @@ pub mod install {
         };
         let profile_ok = match disks.len() {
             1 => true,
-            2 => p.data_profile == "raid1",
+            2 => p.data_profile == if all_space { "single" } else { "raid1" },
             _ => false,
         };
         profile_ok
@@ -2982,8 +2987,9 @@ mod tests {
 
     #[test]
     fn the_confirmed_disks_start_only_when_the_fresh_plan_erases_exactly_them() {
-        use super::install::{plan, plan_starts_unasked as ok};
+        use super::install::{Plan, plan, plan_starts_unasked};
         use super::place::Erasable;
+        let ok = |p: &Plan, d: &[Erasable]| plan_starts_unasked(p, d, false);
         let e = |d: &str, m: &str, b: u64, c: &[&str]| Erasable {
             disk: d.into(),
             contents: c.iter().map(|s| s.to_string()).collect(),
@@ -3018,6 +3024,9 @@ mod tests {
         let mut single = p.clone();
         single.data_profile = "single".into();
         assert!(!ok(&single, &[a.clone(), b.clone()]));
+        // Unless one big space was chosen, and then never a mirror.
+        assert!(plan_starts_unasked(&single, &[a.clone(), b.clone()], true));
+        assert!(!plan_starts_unasked(&p, &[a.clone(), b.clone()], true));
         // One disk, as before (its profile is not asked).
         let one = plan(
             &json!({"erases": [{"name": "sdb", "model": "U", "size_bytes": TB / 2,

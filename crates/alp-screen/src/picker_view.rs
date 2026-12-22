@@ -29,6 +29,8 @@ pub enum Mode {
     Gallery,
     /// A card or disk plugged in.
     Import,
+    /// One photo for the background of Home.
+    Photo,
 }
 
 /// One file of a page.
@@ -45,6 +47,8 @@ pub struct Item {
     pub group: Option<usize>,
     /// What alpd wants back for a small picture; null: there is none.
     pub small: Value,
+    /// What alpd calls the file itself.
+    pub key: Value,
 }
 
 /// Everything a filter finds.
@@ -86,6 +90,7 @@ impl Filters {
             _ => json!({
                 "path": self.folder.as_ref().map(|f| f.path.clone()).unwrap_or_default(),
                 "device": self.device, "format": self.format, "search": search,
+                "kind": (mode == Mode::Photo).then_some("photo"),
                 "pictures": mode == Mode::Gallery, "flat": true, "sort": "date",
             }),
         }
@@ -166,6 +171,7 @@ impl Page {
                     } else {
                         f["key"].clone()
                     },
+                    key: f["key"].clone(),
                 })
                 .filter(|i| !i.id.is_empty())
                 .collect(),
@@ -247,6 +253,13 @@ impl Chosen {
         if self.ids.remove(id) {
             self.files.retain(|f| f.id != id);
         }
+    }
+
+    /// Only this one (a background is one photo).
+    pub fn only(&mut self, i: &Item) {
+        *self = Chosen::default();
+        // Never full: it is empty.
+        let _ = self.put(i);
     }
 
     pub fn toggle(&mut self, i: &Item) -> Result<(), Full> {
@@ -353,6 +366,7 @@ impl Chosen {
 /// "Import 3 files", "Export 1 file".
 pub fn go_words(t: &Texts, mode: Mode, n: u64) -> String {
     let key = match mode {
+        Mode::Photo => return t.t("picker.photo.use"),
         Mode::Import => "import3.go",
         _ => "picker.export",
     };
@@ -390,9 +404,21 @@ pub fn archive_folders(dirs: &[Vec<String>], t: &Texts) -> Vec<Folder> {
         .collect()
 }
 
+/// The folders and those they are in, so all photos or one phone's can be
+/// chosen too.
+pub fn with_parents(dirs: &[Vec<String>]) -> Vec<Vec<String>> {
+    dirs.iter()
+        .flat_map(|d| (1..=d.len()).map(|n| d[..n].to_vec()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Every text key of the picker (checked against en.json).
 pub const KEYS: &[&str] = &[
     "picker.finder",
+    "picker.photo",
+    "picker.photo.use",
     "picker.gallery",
     "picker.archive",
     "picker.devices",
@@ -430,6 +456,7 @@ mod tests {
             day: "2026-12-10".into(),
             group,
             small: Value::Null,
+            key: Value::Null,
         }
     }
 
@@ -535,5 +562,22 @@ mod tests {
         assert_eq!(p.items[1].small["at"][1], "b.pdf");
         assert_eq!(p.items[2].small, json!({"gallery": "g"}));
         assert_eq!((p.all, p.more, p.next), (900, true, 200));
+    }
+
+    #[test]
+    fn a_folder_brings_those_it_is_in() {
+        let d = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            with_parents(&[
+                d(&["Photos", "Pixel", "2025"]),
+                d(&["Photos", "Pixel", "2026"])
+            ]),
+            [
+                d(&["Photos"]),
+                d(&["Photos", "Pixel"]),
+                d(&["Photos", "Pixel", "2025"]),
+                d(&["Photos", "Pixel", "2026"])
+            ]
+        );
     }
 }

@@ -4,52 +4,168 @@
 //! SigLIP2 takes a square picture, stretched (not cropped) to its side,
 //! with each colour scaled from 0..255 to -1..1, channels first.
 //!
-//! The photo service sends its preview (about 1440 pixels on the long side)
-//! and plain bilinear shrinking from there to 224 would skip most pixels,
-//! so the picture is first shrunk by averaging whole blocks to between one
-//! and two times the target, then resized bilinearly. VERIFY the result
-//! against the reference processor (Gary's test, step 3); small
-//! differences are expected and matter little for search.
+//! The resize is the one the model's own image processor uses: Pillow's
+//! `Image.resize(..., BILINEAR)`. When shrinking, Pillow widens the
+//! bilinear (triangle) filter by the shrink factor, so every source pixel
+//! counts (an antialiased resize), works in fixed point with 22 fraction
+//! bits, and rounds to whole 0..255 values after the across pass and again
+//! after the down pass. [`square`] does the same steps in the same order,
+//! so for the same decoded pixels it gives the same bytes.
+//!
+//! EXIF orientation is not applied, as in the model's processor: the photo
+//! service's previews are already upright.
 
-use alp_faces::image::resize;
 use alp_faces::model::RgbImage;
 
-/// Averages `f` x `f` blocks (edges included in the last block).
-#[must_use]
-pub fn box_shrink(img: &RgbImage, f: usize) -> RgbImage {
-    if f <= 1 || img.width == 0 || img.height == 0 {
-        return img.clone();
-    }
-    let w = img.width.div_ceil(f);
-    let h = img.height.div_ceil(f);
-    let mut out = RgbImage::filled(w, h, [0, 0, 0]);
-    for oy in 0..h {
-        let (y0, y1) = (oy * f, ((oy + 1) * f).min(img.height));
-        for ox in 0..w {
-            let (x0, x1) = (ox * f, ((ox + 1) * f).min(img.width));
-            let mut sum = [0u32; 3];
-            for y in y0..y1 {
-                let row = &img.data[(y * img.width + x0) * 3..(y * img.width + x1) * 3];
-                for px in row.as_chunks::<3>().0 {
-                    for c in 0..3 {
-                        sum[c] += u32::from(px[c]);
-                    }
+/// Pillow's fixed point: 32 bits minus 8 for the pixel minus 2 spare.
+const PRECISION_BITS: u32 = 22;
+
+/// One output pixel's taps: first source index and integer weights.
+struct Taps {
+    first: usize,
+    weights: Vec<i32>,
+}
+
+/// Pillow's `precompute_coeffs` with the bilinear filter, then
+/// `normalize_coeffs_8bpc`.
+fn taps(in_size: usize, out_size: usize) -> Vec<Taps> {
+    let scale = in_size as f64 / out_size as f64;
+    let filterscale = scale.max(1.0);
+    let support = filterscale; // bilinear support is 1.0
+    let ss = 1.0 / filterscale;
+    let one = f64::from(1u32 << PRECISION_BITS);
+    (0..out_size)
+        .map(|xx| {
+            let center = (xx as f64 + 0.5) * scale;
+            // C's (int) cast truncates toward zero.
+            let xmin = ((center - support + 0.5) as i64).max(0) as usize;
+            let xmax = (((center + support + 0.5) as i64) as usize).min(in_size);
+            let n = xmax.saturating_sub(xmin);
+            let mut k: Vec<f64> = (0..n)
+                .map(|x| {
+                    let t = ((x + xmin) as f64 - center + 0.5) * ss;
+                    let t = t.abs();
+                    if t < 1.0 { 1.0 - t } else { 0.0 }
+                })
+                .collect();
+            let ww: f64 = k.iter().sum();
+            if ww != 0.0 {
+                for w in &mut k {
+                    *w /= ww;
                 }
             }
-            let n = ((y1 - y0) * (x1 - x0)) as u32;
-            let avg = sum.map(|s| ((s + n / 2) / n) as u8);
-            out.set(ox, oy, avg);
+            let weights = k
+                .iter()
+                .map(|&w| {
+                    if w < 0.0 {
+                        (-0.5 + w * one) as i32
+                    } else {
+                        (0.5 + w * one) as i32
+                    }
+                })
+                .collect();
+            Taps {
+                first: xmin,
+                weights,
+            }
+        })
+        .collect()
+}
+
+fn clip8(v: i32) -> u8 {
+    (v >> PRECISION_BITS).clamp(0, 255) as u8
+}
+
+/// One pass of Pillow's 8-bit resample: `count` lines of `len` source
+/// pixels, read with `at(line, index, channel)`, giving `taps.len()` pixels
+/// per line.
+fn pass(count: usize, taps: &[Taps], at: impl Fn(usize, usize, usize) -> u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(count * taps.len() * 3);
+    for line in 0..count {
+        for t in taps {
+            for c in 0..3 {
+                let mut acc: i32 = 1 << (PRECISION_BITS - 1);
+                for (i, &w) in t.weights.iter().enumerate() {
+                    acc = acc.wrapping_add(i32::from(at(line, t.first + i, c)).wrapping_mul(w));
+                }
+                out.push(clip8(acc));
+            }
         }
     }
     out
 }
 
+/// Stretches `img` to `width` x `height` as Pillow's bilinear resize does.
+#[must_use]
+pub fn resize_like_pillow(img: &RgbImage, width: usize, height: usize) -> RgbImage {
+    if img.width == 0 || img.height == 0 || width == 0 || height == 0 {
+        return RgbImage::filled(width.max(1), height.max(1), [0, 0, 0]);
+    }
+    let across = width != img.width;
+    let down = height != img.height;
+    if !across && !down {
+        return img.clone();
+    }
+    let vt = taps(img.height, height);
+    // Pillow resizes across only the source rows the down pass will read.
+    let (first_row, last_row) = if down {
+        let last = vt.last().map_or(img.height, |t| t.first + t.weights.len());
+        (vt.first().map_or(0, |t| t.first), last)
+    } else {
+        (0, img.height)
+    };
+    let mid = if across {
+        let ht = taps(img.width, width);
+        let rows = last_row - first_row;
+        let data = pass(rows, &ht, |y, x, c| {
+            img.data[((y + first_row) * img.width + x) * 3 + c]
+        });
+        RgbImage {
+            width,
+            height: rows,
+            data,
+        }
+    } else {
+        RgbImage {
+            width: img.width,
+            height: last_row - first_row,
+            data: img.data[first_row * img.width * 3..last_row * img.width * 3].to_vec(),
+        }
+    };
+    if !down {
+        return mid;
+    }
+    let shifted: Vec<Taps> = vt
+        .into_iter()
+        .map(|t| Taps {
+            first: t.first - first_row,
+            weights: t.weights,
+        })
+        .collect();
+    // Down the columns: line = output column, index = row.
+    let cols = pass(mid.width, &shifted, |x, y, c| {
+        mid.data[(y * mid.width + x) * 3 + c]
+    });
+    // `cols` is column-major; turn it back into rows.
+    let mut data = vec![0u8; width * height * 3];
+    for x in 0..mid.width {
+        for y in 0..height {
+            let from = (x * height + y) * 3;
+            let to = (y * width + x) * 3;
+            data[to..to + 3].copy_from_slice(&cols[from..from + 3]);
+        }
+    }
+    RgbImage {
+        width,
+        height,
+        data,
+    }
+}
+
 /// Stretches `img` to `side` x `side`.
 #[must_use]
 pub fn square(img: &RgbImage, side: usize) -> RgbImage {
-    let f = (img.width / side).min(img.height / side).max(1);
-    let f = if f >= 2 { f } else { 1 };
-    resize(&box_shrink(img, f), side, side)
+    resize_like_pillow(img, side, side)
 }
 
 /// The model's input: `[3, side, side]` values in -1..1, red first.
@@ -146,14 +262,83 @@ mod tests {
         assert!(v[32..].iter().all(|&x| x.abs() < 0.01));
     }
 
+    /// The same pattern Pillow was given (see the hashes' source below).
+    fn pattern(w: usize, h: usize) -> RgbImage {
+        let mut img = RgbImage::filled(w, h, [0, 0, 0]);
+        for y in 0..h {
+            for x in 0..w {
+                img.set(
+                    x,
+                    y,
+                    [
+                        ((x * 37 + y * 11) % 256) as u8,
+                        ((x * x + y * 3) % 256) as u8,
+                        (((x ^ y) * 5) % 256) as u8,
+                    ],
+                );
+            }
+        }
+        img
+    }
+
+    /// SHA-256 of Pillow 13.0's `Image.resize((w, h), Image.BILINEAR)` of
+    /// [`pattern`], made with:
+    /// `hashlib.sha256(make(w, h).resize((ow, oh), Image.BILINEAR).tobytes())`.
     #[test]
-    fn box_shrink_averages_and_keeps_edges() {
-        let mut img = RgbImage::filled(5, 3, [0, 0, 0]);
-        img.set(0, 0, [200, 100, 40]);
-        let s = box_shrink(&img, 2);
-        assert_eq!((s.width, s.height), (3, 2));
-        assert_eq!(&s.data[..3], &[50, 25, 10]);
-        assert_eq!(box_shrink(&img, 1).data, img.data);
+    fn resize_gives_pillows_bytes() {
+        use bitcoin_hashes::{Hash, sha256};
+        for (w, h, ow, oh, want) in [
+            (
+                50,
+                37,
+                13,
+                9,
+                "523fa34a4409d0f281f45a7a2fc69499e7911c1247689e32097ee5907e5e4343",
+            ),
+            (
+                7,
+                5,
+                20,
+                11,
+                "e23a08f3cd6fc68b017336cf34e7062c66a24b9960b745b8f9e5467d6308d7b6",
+            ),
+            (
+                64,
+                48,
+                64,
+                20,
+                "18bab5fcb9df96fdf46e1920d539f936703204b6c6dd8a73b965e622921c0302",
+            ),
+            (
+                64,
+                48,
+                10,
+                48,
+                "b36b0134ed69377faad8c447cb6c0aa35d2f4743104e779ef88df109335fb5b8",
+            ),
+            (
+                1440,
+                1080,
+                224,
+                224,
+                "8d5ad98c7da1bf243781e759cf75f0dd2b2c5c34953cf78fc62b0c158012192e",
+            ),
+            (
+                1080,
+                1440,
+                256,
+                256,
+                "49674c9a4274195af2969675cc93704283ed55b3eade475b821b04bf0f7859b5",
+            ),
+        ] {
+            let out = resize_like_pillow(&pattern(w, h), ow, oh);
+            assert_eq!((out.width, out.height), (ow, oh));
+            assert_eq!(
+                sha256::Hash::hash(&out.data).to_string(),
+                want,
+                "{w}x{h} -> {ow}x{oh}"
+            );
+        }
     }
 
     #[test]

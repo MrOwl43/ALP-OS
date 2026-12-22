@@ -151,6 +151,7 @@ fn fail(code: &str, detail: &str) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    alp_core::hide::quiet_panics();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let limits = match limits() {
         Ok(l) => l,

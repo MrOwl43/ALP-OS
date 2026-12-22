@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Sound (ADR 0059): PipeWire for the whole computer, as a user of its own.
+# sound.target starts it (sound.target.wants/), and systemd reaches that
+# target only when the kernel found a sound card: a computer without one runs
+# none of this. alp-sound-policy (WirePlumber) finds the outputs,
+# alp-sound-pulse is the socket programs play through.
+[Unit]
+Description=ALP-OS: sound
+Wants=alp-sound-policy.service alp-sound-pulse.service
+
+[Service]
+ExecStart=/usr/bin/pipewire
+# 0750: alp-sound writes, the screen's user (alp-kiosk) may connect.
+RuntimeDirectory=alp-sound
+RuntimeDirectoryMode=0750
+# The sound's own timing: without it, video sound stutters under load.
+LimitRTPRIO=95
+LimitMEMLOCK=64M
+LimitNICE=-19
+DeviceAllow=char-alsa rw
+User=alp-sound
+# The screen's group: the folder below is how the screen reaches the socket.
+Group=alp-kiosk
+SupplementaryGroups=audio
+Environment=PIPEWIRE_RUNTIME_DIR=/run/alp-sound XDG_RUNTIME_DIR=/run/alp-sound HOME=/run/alp-sound
+Restart=on-failure
+RestartSec=2
+Slice=system.slice
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+DevicePolicy=closed
+MemoryMax=256M
+InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/lib/alp-store -/run/alp-kiosk

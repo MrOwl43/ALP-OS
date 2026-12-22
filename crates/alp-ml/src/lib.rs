@@ -11,12 +11,16 @@
 //! Without the `onnx` feature this crate has only the parts that need no
 //! model, so they can be tested anywhere.
 
+pub mod card;
+#[cfg(feature = "onnx")]
+pub mod cardcheck;
 #[cfg(feature = "onnx")]
 pub mod engine;
 pub mod http;
 pub mod immich_config;
 pub mod models;
 pub mod picture;
+pub mod prompt;
 pub mod protocol;
 pub mod server;
 pub mod switch;

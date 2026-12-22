@@ -310,7 +310,8 @@ pub fn import_picked(v: &Value) -> Result<Picked<import::Wish>, Fail> {
     picked(v, &wish)
 }
 
-fn key(k: &Key) -> Value {
+/// A file as the screen gets it and gives it back.
+pub fn key(k: &Key) -> Value {
     match k {
         Key::Gallery(id) => json!({"gallery": id}),
         Key::Archive(at) => match at.iter().map(|n| n.to_str()).collect::<Option<Vec<_>>>() {
@@ -492,16 +493,29 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
         .and_then(|p| serde_json::from_str::<Value>(&p).ok())
         .ok_or_else(no_view)
         .and_then(|v| place(&v))?;
+    archive_view(&at, small)
+}
+
+/// A picture of one file of the archive's list; never one of the Secret
+/// folder, whose files are on no list outside it.
+pub fn picture(k: &Key) -> Result<Response, Fail> {
+    match k {
+        Key::Gallery(id) => immich::asset_preview(id).map(|(ct, body)| send(ct, body)),
+        Key::Archive(_) => place(&key(k)["at"]).and_then(|at| archive_view(&at, false)),
+    }
+}
+
+fn archive_view(at: &Path, small: bool) -> Result<Response, Fail> {
     let name = at.file_name().unwrap_or_default().to_string_lossy();
     if !small
         && matches!(Kind::of(&name), Kind::Photo | Kind::Video)
-        && let Some(id) = gallery().id_of(&at)
+        && let Some(id) = gallery().id_of(at)
         && let Ok((ct, body)) = immich::asset_preview(&id)
     {
         return Ok(send(ct, body));
     }
     // Not in the gallery (yet).
-    show(Path::new(archive::FILES_MNT), &at, small)
+    show(Path::new(archive::FILES_MNT), at, small)
 }
 
 /// The place of a file from its names: only in the person's own folders,
