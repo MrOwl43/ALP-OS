@@ -88,15 +88,20 @@ each seen many times, so the system can make up much of the gap around the model
 1. **Comparison test** on public-domain photos (not the family's), to measure the gap and
    tune the thresholds in `family::Settings` and `detect::QualityLimits`. Needs Hugging Face
    access; can run on the owner's server. Owner has not decided.
-2. **Component review of the two model files:** download, pin SHA-256 in `model.rs`
-   (`ModelInfo::sha256`), keep their licence files, check AuraFace's input layout (RGB vs
-   BGR) and output size (512).
-3. **Runtime** (*needs owner yes*: new dependency): recommended a small ALP service with the
-   ONNX Runtime (`ort` crate plus the onnxruntime library, both to be pinned and reviewed)
-   that answers Immich's machine-learning request for faces, so Immich keeps storing faces
-   and showing People in the phone app. The alternative, Immich's own ML image with a
-   patched detector, ships about a gigabyte of Python. VERIFY Immich 3.3.3's ML request and
-   reply format before choosing.
+2. **Model files** (done 2026-12-22, first real download still to confirm):
+   `image/faces/models.lock` pins size and SHA-256 from Hugging Face's API for YuNet
+   (232589 bytes) and AuraFace `glintr100.onnx` (260694151 bytes); `image/faces/fetch.sh`
+   downloads and checks them; `alp-faces` checks again before loading. Still to check:
+   AuraFace's input layout (RGB like Immich's ArcFace loader is assumed), its output size
+   (512), and that the file differs from InsightFace's own `antelopev2/glintr100.onnx`.
+   The image build must call `fetch.sh` and install the files in `/usr/lib/alp/faces`.
+3. **Runtime** (decided 2026-12-22, owner: "build everything that is missing"): ONNX Runtime
+   through `ort` 2.0.0-rc.9 (MIT OR Apache-2.0, ONNX Runtime 1.20 API) with `load-dynamic`,
+   opening Debian trixie's `libonnxruntime1.21` (1.21.0+dfsg-1, MIT) at run time; no
+   download at build or run time. `alp-faces` is the only program that links it and must be
+   built for the glibc target (the musl static build cannot open a shared library). JPEG
+   previews are decoded with `zune-jpeg` 0.5.17. Tested only with stand-in models and the
+   pip build of ONNX Runtime 1.21.1.
 4. **Immich wiring:** read faces and embeddings, write the family layer's names back
    (people and faces API), delete a person's data, and "turn off" = remove all faces.
    VERIFY the endpoints on 3.3.3.

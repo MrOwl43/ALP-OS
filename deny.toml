@@ -18,7 +18,12 @@ confidence-threshold = 0.9
 # target-lexicon: a build-time helper of the GTK bindings' pkg-config lookup
 # (system-deps, alp-screen only); Apache-2.0 with the LLVM exception, which
 # only widens Apache-2.0.
-exceptions = [{ allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" }]
+# libloading (ISC, a permissive licence like MIT): `ort`'s way to open Debian's
+# ONNX Runtime library at run time for the face models (alp-faces, ADR 0052).
+exceptions = [
+    { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
+    { allow = ["ISC"], crate = "libloading" },
+]
 # Our own crates are unpublished (license: AGPL-3.0-or-later, see ADR 0002).
 private = { ignore = true }
 

@@ -2,10 +2,10 @@
 //! The two face models, the interface they run behind, and the input
 //! layouts they expect.
 //!
-//! The model files are not in the repository yet (ADR 0052, open item 2):
-//! they are downloaded, pinned by SHA-256 and licence-checked through the
-//! usual component review. Until then [`ModelInfo::sha256`] is `None` and
-//! nothing may load a model.
+//! The model files are not in the repository: `image/faces/fetch.sh`
+//! downloads them into the image, pinned by size and SHA-256
+//! (`image/faces/models.lock`, which must match [`YUNET`] and [`AURAFACE`]).
+//! A file is checked again against these values before it is loaded.
 
 use crate::align;
 use crate::detect::{self, Detection, Quality, QualityLimits};
@@ -24,9 +24,16 @@ pub struct ModelInfo {
     pub licence: &'static str,
     /// What is known about the data it was trained on.
     pub training_data: &'static str,
-    /// Pinned digest of the exact file; `None` until the component review.
-    pub sha256: Option<&'static str>,
+    /// File name on the box (in [`MODEL_DIR`]).
+    pub file: &'static str,
+    /// Size in bytes of the exact file.
+    pub size: u64,
+    /// SHA-256 of the exact file, lower-case hex.
+    pub sha256: &'static str,
 }
+
+/// Where the image puts the model files (read-only system image).
+pub const MODEL_DIR: &str = "/usr/lib/alp/faces";
 
 /// Face finder (ADR 0052).
 pub const YUNET: ModelInfo = ModelInfo {
@@ -35,7 +42,9 @@ pub const YUNET: ModelInfo = ModelInfo {
     source: "OpenCV Zoo, models/face_detection_yunet",
     licence: "MIT",
     training_data: "WIDER FACE (CC BY-NC-ND 4.0) per the libfacedetection.train project; VERIFY",
-    sha256: None,
+    file: "face_detection_yunet_2023mar.onnx",
+    size: 232_589,
+    sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
 };
 
 /// Face recogniser (ADR 0052).
@@ -46,7 +55,9 @@ pub const AURAFACE: ModelInfo = ModelInfo {
              detector and helper files, which are research-only and are not used",
     licence: "Apache-2.0",
     training_data: "\"a commercial dataset comprising face images from various sources\" (model card)",
-    sha256: None,
+    file: "auraface_glintr100.onnx",
+    size: 260_694_151,
+    sha256: "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60",
 };
 
 /// An 8-bit RGB picture, rows top to bottom.
@@ -200,9 +211,18 @@ mod tests {
     use crate::align::TEMPLATE;
 
     #[test]
-    fn no_model_is_pinned_yet() {
-        // Loading a model needs its digest; the component review sets it.
-        assert!(YUNET.sha256.is_none() && AURAFACE.sha256.is_none());
+    fn models_match_the_lock_file() {
+        let lock = include_str!("../../../image/faces/models.lock");
+        for m in [YUNET, AURAFACE] {
+            let line = lock
+                .lines()
+                .find(|l| l.split(' ').next() == Some(m.file))
+                .unwrap_or_else(|| panic!("{} missing from models.lock", m.file));
+            let f: Vec<&str> = line.split(' ').collect();
+            assert_eq!(f[1], m.size.to_string(), "{}", m.file);
+            assert_eq!(f[2], m.sha256, "{}", m.file);
+            assert_eq!(m.sha256.len(), 64);
+        }
         assert_eq!(YUNET.licence, "MIT");
         assert_eq!(AURAFACE.licence, "Apache-2.0");
     }
