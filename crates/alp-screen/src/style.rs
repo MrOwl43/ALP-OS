@@ -643,6 +643,13 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.files-side.on { background-color: @a_sel; font-weight: 700; }
 .alp button.files-side-title { font-size: 10pt; font-weight: 700; color: @a_sub; }
 .alp button.files-secret { border: 1.5px dashed @i_vio; color: @i_vio; font-weight: 600; margin-top: 2px; }
+.alp button.files-secret.on { background-color: alpha(#b026ff, 0.18); }
+/* The Secret folder's own colour, used nowhere else (ADR 0037): neon purple
+   with black diagonal stripes. No words stand on the stripes. */
+.secret-tape { min-height: 12px; border-radius: 6px;
+  background-image: repeating-linear-gradient(135deg, #b026ff 0px, #b026ff 14px, #0b0b0d 14px, #0b0b0d 28px); }
+.alp button.gallery-secret { border: 1.5px solid #b026ff; }
+.secret-band { border: 2px solid #b026ff; border-radius: 12px; padding: 10px; }
 .alp button.files-tool { min-height: 26px; padding: 4px 12px; background-color: @a_surf2; color: @a_txt; }
 .alp button.files-tool:hover { background-color: @a_hov; }
 .alp button.files-tool:checked { background-color: @a_acc; color: @a_acc_fg; }

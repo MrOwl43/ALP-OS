@@ -17,7 +17,8 @@ use crate::fail::{Fail, display_safe};
 use crate::import::{self, At, Facts, Folders, Found, Page, Places, Stop, Wish};
 use crate::layout::{Day, Source};
 use crate::pick::Picked;
-use crate::{archive, immich, index, media};
+use crate::secret::{self, Hold};
+use crate::{archive, immich, index, media, secret_move};
 
 /// Where the metadata program sees the disk.
 const SEEN: &str = "/run/alp-source";
@@ -64,6 +65,9 @@ struct Job {
     /// Where the new files are, as the Files page shows it: the first
     /// folder and how many.
     into: (Option<PathBuf>, usize),
+    /// It goes into the Secret folder: everything known about it, also in
+    /// this list, belongs to that folder.
+    secret: bool,
     /// Why it stopped: a key, and words for the screen.
     why: Option<(&'static str, String)>,
     started: Option<Instant>,
@@ -98,6 +102,24 @@ pub fn uses(media: &str) -> bool {
 /// Ask it to stop, without waiting.
 pub fn ask_stop() {
     CANCEL.store(true, Ordering::Relaxed);
+}
+
+/// An import into the Secret folder ends, because the folder is closing.
+pub fn stop_secret() {
+    if job().as_ref().is_some_and(|j| j.secret) {
+        ask_stop();
+    }
+}
+
+/// What is known about an import into the Secret folder goes when that is
+/// closed, once nothing works any more.
+pub fn forget_secret() {
+    let mut j = job();
+    if j.as_ref()
+        .is_some_and(|j| j.secret && !matches!(j.phase, Phase::Looking | Phase::Running))
+    {
+        *j = None;
+    }
 }
 
 /// Ask it to stop and wait for it (switching off, closing the archive).
@@ -153,22 +175,60 @@ fn ready() -> Result<(), Fail> {
             "Your archive is not ready. Check that all its disks are plugged in.",
         ));
     }
+    if secret_move::working() {
+        return Err(Fail::new(
+            "secret.move_busy",
+            "Files are being moved to the Secret folder. Wait until that is finished.",
+        ));
+    }
     Ok(())
 }
 
-fn places(root: &Path, same: &str) -> Places {
+fn places(root: &Path, same: &str, secret: bool) -> Places {
+    if secret {
+        return Places {
+            source: root.into(),
+            archive: secret::files(),
+            notes: secret::notes().join("import").join(same),
+            catalog: secret::catalog(),
+            owner: None,
+            settle,
+        };
+    }
     Places {
         source: root.into(),
         archive: archive::FILES_MNT.into(),
         notes: index::path("alp/import").join(same),
         catalog: index::path("alp/files.catalog"),
         owner: Some(archive::ARCHIVE_UID),
+        settle,
     }
 }
 
+/// [`archive::settle`] for [`Places`].
+pub(crate) fn settle() -> std::io::Result<()> {
+    archive::settle().map_err(std::io::Error::other)
+}
+
+/// Files left the archive for the Secret folder: the notes about the disks
+/// they came from lose their names. Nothing imports now.
+pub(crate) fn forget_names() -> std::io::Result<()> {
+    {
+        let mut j = job();
+        // Its list goes too, so what was found has to be looked for again.
+        if j.as_ref()
+            .is_some_and(|j| !j.secret && j.phase == Phase::Found)
+        {
+            *j = None;
+        }
+    }
+    import::forget_names(&index::path("alp/import"))
+}
+
 /// Look through the disk `media` (all of it, or the folders `only`). The
-/// answer is in [`json()`], phase `found`.
-pub fn look(media: &str, only: Vec<PathBuf>) -> Result<(), Fail> {
+/// answer is in [`json()`], phase `found`. `secret`: for the Secret folder,
+/// with the caller's way into it.
+pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(), Fail> {
     ready()?;
     let (label, same) = media::known_as(media)?;
     let m = media::mount_ro(media)?;
@@ -184,13 +244,19 @@ pub fn look(media: &str, only: Vec<PathBuf>) -> Result<(), Fail> {
             media: media.into(),
             label,
             same: same.clone(),
+            secret: secret.is_some(),
             started: Some(Instant::now()),
             ..Job::default()
         });
         CANCEL.store(false, Ordering::Relaxed);
     }
+    // One that began at the same moment: both write the archive's lists.
+    if let Err(f) = ready() {
+        *job() = None;
+        return Err(f);
+    }
     std::thread::spawn(move || {
-        let p = places(&m.root, &same);
+        let p = places(&m.root, &same, secret.is_some());
         let res = import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f));
         let folders = res.as_ref().map(|_| Folders::read(&p)).unwrap_or_default();
         update(|j| match &res {
@@ -204,12 +270,18 @@ pub fn look(media: &str, only: Vec<PathBuf>) -> Result<(), Fail> {
                 j.why = Some(why(s));
             }
         });
+        drop(secret);
     });
     Ok(())
 }
 
 fn busy() -> Fail {
     Fail::new("import.busy", "An import is running already.")
+}
+
+/// Is the import that waits one into the Secret folder?
+pub fn for_secret() -> bool {
+    job().as_ref().is_some_and(|j| j.secret)
 }
 
 /// What of a look's finds is imported.
@@ -223,19 +295,23 @@ pub enum Choice {
 }
 
 /// The list of the last look, while it waits for the person's choice.
-fn waiting() -> Result<(Places, Folders), Fail> {
+/// `secret`: as at [`look`].
+fn waiting(secret: Option<&Hold>) -> Result<(Places, Folders), Fail> {
     ready()?;
-    job()
-        .as_ref()
-        .filter(|j| j.phase == Phase::Found)
+    found(job().as_ref(), secret.is_some())
+        .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))
+}
+
+/// What was looked up for the Secret folder is told only to who is in it.
+fn found(j: Option<&Job>, secret: bool) -> Option<(Places, Folders)> {
+    j.filter(|j| j.phase == Phase::Found && j.secret == secret)
         // Only the notes are read, not the disk.
         .map(|j| {
             (
-                places(Path::new("/nonexistent"), &j.same),
+                places(Path::new("/nonexistent"), &j.same, j.secret),
                 j.folders.clone(),
             )
         })
-        .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))
 }
 
 fn known_folders(f: &Folders, w: &[Wish]) -> Result<(), Fail> {
@@ -248,16 +324,16 @@ fn known_folders(f: &Folders, w: &[Wish]) -> Result<(), Fail> {
 }
 
 /// One page of what the last look found, for the picker.
-pub fn list(w: &Wish, groups: &[Wish], offset: u64) -> Result<Page, Fail> {
-    let (p, f) = waiting()?;
+pub fn list(w: &Wish, groups: &[Wish], offset: u64, secret: Option<&Hold>) -> Result<Page, Fail> {
+    let (p, f) = waiting(secret)?;
     known_folders(&f, std::slice::from_ref(w))?;
     known_folders(&f, groups)?;
     Ok(f.page(&p, w, groups, offset))
 }
 
 /// How many photos and videos a choice is, and how much.
-pub fn sum(picked: &Picked<Wish>) -> Result<(u64, u64), Fail> {
-    let (p, f) = waiting()?;
+pub fn sum(picked: &Picked<Wish>, secret: Option<&Hold>) -> Result<(u64, u64), Fail> {
+    let (p, f) = waiting(secret)?;
     known_folders(&f, &picked.groups)?;
     Ok(f.sum(&p, picked))
 }
@@ -268,13 +344,14 @@ pub fn day_here(secs: i64, zone: i64) -> Day {
 }
 
 /// Import what [`look`] found: all of it, or only what was chosen.
-pub fn start(picked: Choice) -> Result<(), Fail> {
+/// `secret`: as at [`look`].
+pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
     ready()?;
     let (media, same, label, folders) = {
         let mut g = job();
         let j = g
             .as_mut()
-            .filter(|j| j.phase == Phase::Found)
+            .filter(|j| j.phase == Phase::Found && j.secret == secret.is_some())
             .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))?;
         match &picked {
             Choice::All => {}
@@ -306,6 +383,11 @@ pub fn start(picked: Choice) -> Result<(), Fail> {
             j.folders.clone(),
         )
     };
+    // A move that began at the same moment: both write the archive's lists.
+    if let Err(f) = ready() {
+        update(|j| j.phase = Phase::Found);
+        return Err(f);
+    }
     // The same disk, still plugged in, or nothing.
     let m = match media::known_as(&media)
         .and_then(|(_, now)| {
@@ -325,7 +407,7 @@ pub fn start(picked: Choice) -> Result<(), Fail> {
         }
     };
     std::thread::spawn(move || {
-        let p = places(&m.root, &same);
+        let p = places(&m.root, &same, secret.is_some());
         let kept = match &picked {
             Choice::All => Ok(()),
             Choice::Folders(n) => folders.pick(&p, n).map(|_| ()),
@@ -364,7 +446,8 @@ pub fn start(picked: Choice) -> Result<(), Fail> {
             Ok(a) | Err((_, a)) => *a,
         };
         eprintln!(
-            "alpd: import: {} photos, {} videos, {} there already, {} not read, {}",
+            "alpd: {}import: {} photos, {} videos, {} there already, {} not read, {}",
+            secret::log_word(secret.as_ref()),
             at.photos,
             at.videos,
             at.same,
@@ -372,7 +455,9 @@ pub fn start(picked: Choice) -> Result<(), Fail> {
             if res.is_ok() { "done" } else { "stopped" }
         );
         let into = import::added(&p.catalog, before);
-        if at.photos + at.videos > 0
+        // The gallery never hears of what is in the Secret folder.
+        if secret.is_none()
+            && at.photos + at.videos > 0
             && let Err(e) = immich::show_imports()
         {
             // The files are safe; the gallery finds them in its nightly look.
@@ -388,6 +473,7 @@ pub fn start(picked: Choice) -> Result<(), Fail> {
             };
             j.why = res.err().map(|(s, _)| why(&s));
         });
+        drop(secret);
     });
     Ok(())
 }
@@ -404,7 +490,7 @@ pub fn zone_seconds() -> i64 {
 
 /// The calendar day of a time (seconds since 1970, already in the zone).
 /// Outside the years a camera can have: the first day the layout knows.
-fn day_of(secs: i64) -> Day {
+pub(crate) fn day_of(secs: i64) -> Day {
     // Days to a date (Howard Hinnant's civil_from_days).
     let z = secs.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -628,6 +714,7 @@ pub fn json() -> Value {
         .map(|s| j.at.all_bytes.saturating_sub(j.at.bytes) / s);
     json!({
         "phase": j.phase.name(),
+        "secret": j.secret,
         "media": j.media,
         "label": j.label,
         "found": {"photos": j.found.photos, "videos": j.found.videos, "beside": j.found.beside, "bytes": j.found.bytes,
@@ -666,6 +753,20 @@ mod tests {
         assert_eq!(d(1_704_067_199), (2023, 12, 31));
         assert_eq!(d(0), (1971, 1, 1));
         assert_eq!(d(i64::MAX / 2), (1971, 1, 1));
+    }
+
+    #[test]
+    fn a_look_for_the_secret_folder_is_told_only_there() {
+        for secret in [true, false] {
+            let j = Job {
+                phase: Phase::Found,
+                secret,
+                ..Job::default()
+            };
+            assert!(found(Some(&j), secret).is_some());
+            assert!(found(Some(&j), !secret).is_none());
+        }
+        assert!(found(None, false).is_none());
     }
 
     #[test]

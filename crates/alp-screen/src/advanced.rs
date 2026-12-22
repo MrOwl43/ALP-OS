@@ -28,6 +28,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use alp_screen::restartplan;
+use alp_screen::secret_view::{Phase, secret_view};
 use alp_screen::set::{self, Account, ArchiveDisk};
 use alp_screen::termwindow::{self, Kind as TermKind};
 use alp_screen::webview::{Ended, Kind};
@@ -123,6 +124,7 @@ pub struct AdvancedUi {
     pub page: adw::PreferencesPage,
     files_row: adw::ActionRow,
     term_row: adw::ActionRow,
+    secret_row: adw::ActionRow,
     /// Settings > Advanced > Drivers and its rows, rebuilt when the state's
     /// list changes.
     drivers: adw::PreferencesGroup,
@@ -147,6 +149,8 @@ pub struct AdvancedUi {
     reboot: Rc<Reboot>,
     /// Advanced > People in photos; kept here so the page lives on.
     people: Rc<crate::people_page::PeoplePage>,
+    /// Advanced > Smart search; kept here like the People row.
+    search: Rc<crate::search_page::SmartSearchRow>,
 }
 
 fn esc(s: &str) -> String {
@@ -254,6 +258,11 @@ impl AdvancedUi {
         );
         immich_app.add_suffix(&style::Help::new(&risk, &risk).button);
         phones_group.add(&immich_app);
+        // Smart search (ADR 0056, docs/plans/0.3-smart-search.md part 3):
+        // the row hides itself where the computer cannot run it; it is
+        // also hidden where the image has no alp-ml (feature `smart_search`).
+        let search = crate::search_page::SmartSearchRow::new(ctx);
+        phones_group.add(search.row());
         // People in photos (ADR 0052, docs/plans/0.3-faces-screens.md):
         // shown only where the image has face recognition (feature `faces`).
         let people = crate::people_page::PeoplePage::new(ctx, {
@@ -374,6 +383,22 @@ impl AdvancedUi {
         page.add(&drivers);
 
         let danger_group = group("adv.g.reset");
+        // Only while there is one (ADR 0057).
+        let secret_row = row(
+            &ctx.t("secret.delete"),
+            &ctx.t("secret.delete.sub"),
+            "edit-delete-symbolic",
+            Tone::Bad,
+        );
+        let secret_btn = style::button(
+            "go-next-symbolic",
+            &ctx.t("secret.delete.btn"),
+            &["destructive-action"],
+        );
+        secret_btn.set_valign(gtk4::Align::Center);
+        secret_row.add_suffix(&secret_btn);
+        secret_row.set_visible(false);
+        danger_group.add(&secret_row);
         let reset_row = row(
             &ctx.t("admin.reset"),
             &ctx.t("admin.reset.d"),
@@ -395,6 +420,7 @@ impl AdvancedUi {
             page,
             files_row,
             term_row,
+            secret_row,
             immich_app: immich_app.clone(),
             drivers,
             driver_rows: RefCell::new(Vec::new()),
@@ -413,6 +439,7 @@ impl AdvancedUi {
             user_win: TermWin::new(ctx, TermKind::User),
             reboot,
             people,
+            search,
         });
         // The maintenance terminal opened: the orange message stays until
         // the signed-in owner closes it (ADR 0035, ADR 0043).
@@ -458,6 +485,10 @@ impl AdvancedUi {
                     m.immich_app_changed(row.is_active());
                 }
             });
+        }
+        {
+            let m = me.clone();
+            secret_btn.connect_clicked(move |_| m.secret_delete_ask());
         }
         {
             let m = me.clone();
@@ -524,8 +555,13 @@ impl AdvancedUi {
             .place
             .map(|p| format!(" ({p})"))
             .unwrap_or_default();
+        self.secret_row
+            .set_visible(secret_view(w).phase != Phase::None);
         self.files_row.set_visible(set::has(w, "media_files"));
         self.people.row().set_visible(set::has(w, "faces"));
+        if !set::has(w, "smart_search") {
+            self.search.row().set_visible(false);
+        }
         self.term_row
             .set_visible(set::has(w, "user_shell") || set::has(w, "terminal"));
         if set::has(w, "user_shell") {
@@ -570,6 +606,73 @@ impl AdvancedUi {
     pub fn close_windows(&self) {
         self.admin_win.close();
         self.user_win.close();
+    }
+
+    // -------------------------------------------------------- Secret folder
+
+    /// Deleting the Secret folder: the ALP-OS Password, not the folder's
+    /// own (owner, 2026-12-22), then the last question with the slide.
+    fn secret_delete_ask(self: &Rc<Self>) {
+        let me = self.clone();
+        let sure = move |pw: Zeroizing<String>| {
+            let me = me.clone();
+            me.ctx.clone().post(
+                "live/secret/delete/confirm",
+                json!({"password": pw.as_str()}),
+                move |r| match r {
+                    Ok(v) => {
+                        me.secret_delete(v["confirm"].as_str().unwrap_or_default().to_string());
+                    }
+                    Err(e) => me.ctx.fail(&e),
+                },
+            );
+        };
+        if self.protected.get() {
+            dialogs::ask_password(&self.ctx, &self.page, "secret.delete.last", sure);
+        } else {
+            sure(Zeroizing::default());
+        }
+    }
+
+    fn secret_delete(&self, confirm: String) {
+        let ctx = &self.ctx;
+        let (c1, c2) = (ctx.clone(), ctx.clone());
+        dialogs::danger(
+            ctx,
+            Danger {
+                step: None,
+                title: ctx.t("secret.delete.last"),
+                lead: ctx.t("secret.delete.last.sub"),
+                lose: vec![ctx.t("secret.delete.lose")],
+                keep: vec![ctx.t("secret.delete.keep")],
+                warn: None,
+                confirm: Confirm::Slide(ctx.t("secret.delete.slide")),
+                working: None,
+                on_cancel: Rc::new(move || c1.back_to("advanced")),
+                on_confirm: Rc::new(move |h| {
+                    let c = c2.clone();
+                    c2.post(
+                        "live/secret/delete",
+                        json!({"confirm": confirm}),
+                        move |r| match r {
+                            Ok(_) => {
+                                c.refresh();
+                                let c3 = c.clone();
+                                dialogs::done_page(
+                                    &c,
+                                    &c.t("secret.deleted"),
+                                    None,
+                                    None,
+                                    move || c3.back_to("advanced"),
+                                );
+                            }
+                            Err(e) => h.fail(&e),
+                        },
+                    );
+                }),
+                extra: None,
+            },
+        );
     }
 
     // -------------------------------------------------------------- drivers
@@ -955,7 +1058,7 @@ impl AdvancedUi {
         let child = crate::webproc::start(Kind::Terminal, url, None, move |how| {
             m.end_terminal();
             match how {
-                Ended::Home => m.ctx.back_to("advanced"),
+                Ended::Home | Ended::Secret => m.ctx.back_to("advanced"),
                 Ended::Stopped => {
                     let c = m.ctx.clone();
                     dialogs::done_page(

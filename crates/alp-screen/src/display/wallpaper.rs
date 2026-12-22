@@ -106,11 +106,7 @@ impl Wallpaper {
         self.seq.set(my);
         self.n.set(0);
         if b == Behind::Colour {
-            self.home.remove_css_class("photo");
-            self.veil.set_visible(false);
-            while let Some(c) = self.photos.first_child() {
-                self.photos.remove(&c);
-            }
+            self.colour();
             return;
         }
         self.read(0);
@@ -130,6 +126,14 @@ impl Wallpaper {
         }
     }
 
+    fn colour(&self) {
+        self.home.remove_css_class("photo");
+        self.veil.set_visible(false);
+        while let Some(c) = self.photos.first_child() {
+            self.photos.remove(&c);
+        }
+    }
+
     fn read(self: &Rc<Self>, n: u64) {
         let my = self.seq.get();
         let side = self.home.width().max(self.home.height()).max(1280);
@@ -141,11 +145,14 @@ impl Wallpaper {
                 picture(bytes, px)
             },
             move |t| {
-                // One that cannot be shown is left out; the next one comes.
-                if let Some(t) = t
-                    && me.seq.get() == my
-                {
-                    me.show(&t);
+                if me.seq.get() != my {
+                    return;
+                }
+                match t {
+                    Some(t) => me.show(&t),
+                    // It cannot be shown (any more), so nor can one from
+                    // before it: the colour stands there until the next.
+                    None => me.colour(),
                 }
             },
         );

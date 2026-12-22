@@ -42,6 +42,10 @@ fn main() {
     alp_core::live_admin_shell::end_leftover();
     // So does a Terminal session of the limited user (ADR 0047).
     alp_core::live_user_shell::end_leftover();
+    // Nobody has typed the Secret folder's password to this alpd (ADR 0037).
+    if let Err(e) = alp_live::secret::shut() {
+        eprintln!("alpd: the Secret folder is still open from before: {e}");
+    }
     let live = Live::new(alp_live::chain::Store::live());
     // Everything slow (hardware check, battery, TPM unlock) runs in the
     // background: the console answers at once (T28).

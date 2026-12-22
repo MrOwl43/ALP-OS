@@ -8,15 +8,13 @@
 //! the whole folder.
 
 use std::collections::BinaryHeap;
-use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::filelist::{self, Ask, File, Key, Kind};
-use alp_live::index;
+use alp_live::homephotos::{self, Choice, Kept};
+use alp_live::secret_move;
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
@@ -28,63 +26,35 @@ const MOST: usize = 500;
 /// A folder's photos are looked up again after this long.
 const AGAIN: Duration = Duration::from_secs(3600);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Wall {
-    Photo(Key),
-    Folder(Vec<String>),
-}
-
-fn at() -> PathBuf {
-    index::path("alp/home-photos.json")
-}
-
-/// A photo as the screen names it: the key of `files/list`.
-fn key_of(v: &Value) -> Option<Key> {
+/// A choice as the screen names it: a key of `files/list`, or a folder.
+fn read(b: &Value) -> Option<Choice> {
+    let v = &b["photo"];
     if let Some(id) = v["gallery"].as_str() {
         let plain = id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        return (plain && !id.is_empty()).then(|| Key::Gallery(id.into()));
+        return (plain && !id.is_empty()).then(|| Choice::Gallery(id.into()));
     }
-    let names = path_names(&v["at"]).ok()?;
-    (names.len() >= 2).then(|| Key::Archive(names.iter().collect()))
-}
-
-impl Wall {
-    fn read(v: &Value) -> Option<Self> {
-        if v["photo"].is_object() {
-            return key_of(&v["photo"]).map(Wall::Photo);
-        }
-        let names = path_names(&v["folder"]).ok()?;
-        (!names.is_empty()).then_some(Wall::Folder(names))
+    if v.is_object() {
+        return live_files::place(&v["at"]).ok().map(Choice::At);
     }
-
-    fn json(&self) -> Value {
-        match self {
-            Wall::Photo(k) => json!({"photo": live_files::key(k)}),
-            Wall::Folder(f) => json!({"folder": f}),
-        }
-    }
-}
-
-/// What is kept: the choice, how many photos take part, and a number that
-/// changes with every choice.
-fn kept() -> Option<(Wall, u64, u64)> {
-    let text = fs::read_to_string(at()).ok().filter(|t| t.len() <= 16384)?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    Some((
-        Wall::read(&v)?,
-        v["photos"].as_u64()?,
-        v["change"].as_u64()?,
-    ))
+    let names = path_names(&b["folder"]).ok()?;
+    (!names.is_empty()).then_some(Choice::Folder(names))
 }
 
 /// `state.home_photos`, only with the archive's index open and for a
 /// signed-in console.
 pub fn state() -> Value {
-    match kept() {
-        Some((w, photos, change)) => json!({
-            "kind": match w { Wall::Photo(_) => "photo", Wall::Folder(_) => "folder" },
-            "photos": photos, "change": change,
-        }),
+    shown(homephotos::here().kept(), secret_move::working())
+}
+
+/// `moving`: files go into the Secret folder now. Until that is done a
+/// folder's photos wait: one of them may be on its way there.
+fn shown(k: Option<Kept>, moving: bool) -> Value {
+    match k {
+        Some(k) if matches!(k.choice, Choice::Folder(_)) => match moving {
+            true => Value::Null,
+            false => json!({"kind": "folder", "photos": k.photos, "change": k.change}),
+        },
+        Some(k) => json!({"kind": "photo", "photos": k.photos, "change": k.change}),
         None => Value::Null,
     }
 }
@@ -115,6 +85,10 @@ fn seen() -> std::sync::MutexGuard<'static, Seen> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn none_there() -> Fail {
+    Fail::new("home.no_photos", "There are no photos in this folder.")
+}
+
 /// `POST home/background {photo: key}`, `{folder: [names]}` or `{}` (a
 /// colour again).
 pub fn set(b: &Value) -> Result<Response, Fail> {
@@ -125,47 +99,47 @@ pub fn set(b: &Value) -> Result<Response, Fail> {
     };
     if b.as_object().is_some_and(serde_json::Map::is_empty) {
         *seen() = None;
-        return match fs::remove_file(at()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e)),
-            _ => Ok(Response::json(200, &json!({"home_photos": null}))),
-        };
+        homephotos::here().clear().map_err(failed)?;
+        return Ok(Response::json(200, &json!({"home_photos": null})));
     }
-    let w = Wall::read(b).ok_or_else(wrong)?;
-    let change = kept().map_or(1, |k| k.2.wrapping_add(1) & 0xffff_ffff);
-    let photos = match &w {
-        Wall::Photo(k) => {
+    let c = read(b).ok_or_else(wrong)?;
+    let photo = match &c {
+        Choice::Folder(_) => None,
+        Choice::At(at) => Some(Key::Archive(at.clone())),
+        Choice::Gallery(id) => Some(Key::Gallery(id.clone())),
+    };
+    let keys = match &c {
+        Choice::Folder(f) => some_of(f, MOST, &mut |say| live_files::each(say)),
+        _ => Vec::new(),
+    };
+    // From here on no move into the Secret folder deletes an original
+    // before it has looked at the choice made here.
+    let here = homephotos::here();
+    if secret_move::working() {
+        return Err(Fail::new(
+            "secret.move_busy",
+            "Files are being moved now. Try again when that is done.",
+        ));
+    }
+    let photos = match photo {
+        Some(k) => {
             // One that cannot be shown is told now, not as an empty Home.
-            let r = live_files::picture(k)?;
+            let r = live_files::picture(&k)?;
             if !r.content_type.starts_with("image/") {
                 return Err(wrong());
             }
             1
         }
-        Wall::Folder(f) => {
-            let keys = some_of(f, MOST, &mut |say| live_files::each(say));
-            if keys.is_empty() {
-                return Err(Fail::new(
-                    "home.no_photos",
-                    "There are no photos in this folder.",
-                ));
-            }
-            let n = keys.len() as u64;
-            *seen() = Some((change, Instant::now(), keys));
-            n
-        }
+        None if keys.is_empty() => return Err(none_there()),
+        None => keys.len() as u64,
     };
-    let mut v = w.json();
-    v["photos"] = photos.into();
-    v["change"] = change.into();
-    let tmp = at().with_extension("json.tmp");
-    let write = || -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(v.to_string().as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, at())
-    };
-    write().map_err(failed)?;
-    Ok(Response::json(200, &json!({"home_photos": state()})))
+    let k = here.set(c, photos).map_err(failed)?;
+    drop(here);
+    *seen() = Some((k.change, Instant::now(), keys));
+    Ok(Response::json(
+        200,
+        &json!({"home_photos": shown(Some(k), false)}),
+    ))
 }
 
 /// `GET home/background/photo?n=<number>`: the photo, or the `n`th of the
@@ -177,28 +151,29 @@ pub fn photo(req: &Request) -> Result<Response, Fail> {
             "This request is only allowed from the ALPArchive screen.",
         ));
     }
-    let gone = || Fail::new("home.no_photos", "There are no photos in this folder.");
     let n = query_param(&req.query, "n")
         .and_then(|n| n.parse::<usize>().ok())
         .unwrap_or(0);
-    let (w, _, change) = kept().ok_or_else(gone)?;
-    let key = match w {
-        Wall::Photo(k) => k,
-        Wall::Folder(f) => {
+    let k = homephotos::here().kept().ok_or_else(none_there)?;
+    let key = match k.choice {
+        Choice::At(at) => Key::Archive(at),
+        Choice::Gallery(id) => Key::Gallery(id),
+        Choice::Folder(_) if secret_move::working() => return Err(none_there()),
+        Choice::Folder(f) => {
             let there = seen()
                 .as_ref()
-                .filter(|s| s.0 == change && s.1.elapsed() < AGAIN)
+                .filter(|s| s.0 == k.change && s.1.elapsed() < AGAIN)
                 .map(|s| s.2.get(n % s.2.len().max(1)).cloned());
             match there {
                 Some(k) => k,
                 None => {
                     let keys = some_of(&f, MOST, &mut |say| live_files::each(say));
-                    let k = keys.get(n % keys.len().max(1)).cloned();
-                    *seen() = Some((change, Instant::now(), keys));
-                    k
+                    let one = keys.get(n % keys.len().max(1)).cloned();
+                    *seen() = Some((k.change, Instant::now(), keys));
+                    one
                 }
             }
-            .ok_or_else(gone)?
+            .ok_or_else(none_there)?
         }
     };
     live_files::picture(&key)
@@ -210,25 +185,52 @@ mod tests {
 
     #[test]
     fn only_a_photo_or_a_folder_of_the_archive() {
-        let ok = json!({"photo": {"gallery": "0b1c-22"}});
-        assert_eq!(Wall::read(&ok).unwrap().json(), ok);
-        let ok = json!({"photo": {"at": ["Photos", "a.jpg"]}});
-        assert_eq!(Wall::read(&ok).unwrap().json(), ok);
-        let ok = json!({"folder": ["Photos", "Pixel 8"]});
-        assert_eq!(Wall::read(&ok).unwrap().json(), ok);
+        let ok = |v: Value| read(&v).unwrap();
+        assert_eq!(
+            ok(json!({"photo": {"gallery": "0b1c-22"}})),
+            Choice::Gallery("0b1c-22".into())
+        );
+        assert_eq!(
+            ok(json!({"photo": {"at": ["Cameras", "a.jpg"]}})),
+            Choice::At("Cameras/a.jpg".into())
+        );
+        assert_eq!(
+            ok(json!({"folder": ["Photos", "Pixel 8"]})),
+            Choice::Folder(vec!["Photos".into(), "Pixel 8".into()])
+        );
         for bad in [
             json!({"photo": {"gallery": "../x"}}),
             json!({"photo": {"gallery": ""}}),
             json!({"photo": {"at": ["..", "etc", "passwd"]}}),
-            json!({"photo": {"at": ["one"]}}),
+            json!({"photo": {"at": ["Cameras"]}}),
+            // The Secret folder and the photo service's store.
+            json!({"photo": {"at": [".alp-secret", "data", "a.jpg"]}}),
+            json!({"photo": {"at": ["run", "alp", "secret", "a.jpg"]}}),
+            json!({"photo": {"at": ["immich", "upload", "a.jpg"]}}),
             json!({"photo": "/etc/passwd"}),
             json!({"folder": []}),
             json!({"folder": ["Photos", ".."]}),
             json!({"folder": "Photos"}),
             json!([]),
         ] {
-            assert!(Wall::read(&bad).is_none(), "{bad}");
+            assert!(read(&bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_folder_waits_while_files_become_secret() {
+        let kept = |choice| Kept {
+            choice,
+            photos: 3,
+            change: 7,
+        };
+        let folder = Some(kept(Choice::Folder(vec!["Photos".into()])));
+        assert_eq!(shown(folder.clone(), true), Value::Null);
+        assert_eq!(shown(folder, false)["kind"], "folder");
+        // A photo that is on its way there is no choice any more by then.
+        let photo = Some(kept(Choice::Gallery("a".into())));
+        assert_eq!(shown(photo, true)["kind"], "photo");
+        assert_eq!(shown(None, false), Value::Null);
     }
 
     #[test]

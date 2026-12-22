@@ -8,6 +8,7 @@ version = "0.0.0"
 dependencies = [
  "alp-hw",
  "alp-live",
+ "alp-ml",
  "alp-network",
  "serde",
  "serde_json",
@@ -64,6 +65,7 @@ dependencies = [
  "bip39",
  "bitcoin_hashes",
  "qrcodegen",
+ "serde",
  "serde_json",
  "toml",
  "zeroize",

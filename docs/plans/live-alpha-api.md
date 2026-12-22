@@ -990,13 +990,30 @@ the archive's disk; allowed file systems only).
   numbers `folders` of `state.import.folders`, or the files `picked` (below). `POST media/import/stop` → 200:
   stop after the file being copied; a later look and start go on from there. `409 import.busy`,
   `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
-- `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
+- `state.import` (signed-in console only): `secret` (it goes into the Secret folder), `phase` `none`, `looking`, `found`, `running`, `done` or
   `stopped`; `media`, `label`; `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
   this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
   archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
   `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
   `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
   `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.
+- Secret folder (0.3, ADR 0057), all for the signed-in console on the screen's own socket:
+  - `state.secret` (else `null`): `phase` `none`, `locked`, `creating`, `opening`, `open`, `closing` (nobody can look, a copy is not
+    finished), `still_open` (could not be unmounted, tried again), `deleting`; `min_password`, `closes_in` (seconds). Only while `open`: `move {phase, files, all_files, bytes, all_bytes, failed,
+    seconds_left, returned, error}`; `returned`: moved photos the gallery has again. While it is not open, `state.import` and
+    `state.export` of the folder keep numbers only.
+  - `POST secret/create {password}`: the folder's own new password, the only way in (`422 secret.password_short`,
+    `secret.password_letters`, `secret.password_same`: it is the ALP-OS Password). `409 secret.exists`.
+  - `POST secret/unlock {password}`: `403 password.wrong` (counted with the sign-in's). `POST secret/password {password, new}`:
+    another password. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
+  - `POST secret/list`, `GET secret/view?at=…`, `POST secret/find`: as `files/list`, `files/view`, `files/export/find`. `POST secret/out {media, …}`
+    or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for
+    this session.
+  - `POST secret/move {key}` or `{path, search, kind, format, device}` (never without any) → 202: move files of the archive into it.
+    `POST secret/move/find`, asked the same: `{files, bytes}`, with what belongs to them. `POST secret/move/stop`, `POST secret/move/go-on`, `POST secret/returned/delete`.
+  - `POST secret/delete/confirm {password}` with the ALP-OS Password, not the folder's → `{confirm}`, for one
+    `POST secret/delete {confirm}`.
+  - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.
 - `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
   demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
   key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
@@ -1012,7 +1029,7 @@ the archive's disk; allowed file systems only).
   every file these find to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
   device, year, month and day. Nothing on the disk is changed; an export that stopped goes on when started again.
   `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
-- `state.export` (signed-in console only): `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
+- `state.export` (signed-in console only): `secret` (out of the Secret folder), `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
@@ -1022,6 +1039,8 @@ the archive's disk; allowed file systems only).
   `{folder: [names]}` or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background/photo?n=<number>` → the
   photo, or the `n`th of the folder (at most 500 take part; it starts again at the end). `state.home_photos` (signed-in console
   only): `{kind: "photo" | "folder", photos, change}` or `null`; `change` is another number after every choice.
+  Never a file of the Secret folder: a photo that moves there later is no choice any more before its original is deleted,
+  and a folder gives no photos while files are moving (`null`; `409 secret.move_busy` for a new choice).
 - **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
   photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
   `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
@@ -1032,7 +1051,8 @@ the archive's disk; allowed file systems only).
   `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
   `pictures: true` (photos and videos only), `dirs: true` (the menu of folders in `dirs`, at most 300), `groups`.
   `POST media/import/list {folder, format, search, offset, groups}` → the same for what the last look found (`folder`: a
-  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`.
+  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`; when that look was for the Secret folder, this,
+  `sum` and `start` answer `403 secret.locked` while the folder is not open.
 - **A choice** is `picked: {files: [id], groups: [filter], except: [[id, n]]}`: single files (at most 3000), everything a
   filter finds (at most 40 groups; a filter is what the list takes), and files taken out of the first `n` groups. `group` in
   a list is the last of the `groups` asked with that finds the file. `files/export/find {picked}` → `{files, bytes, chosen}`
@@ -1507,6 +1527,27 @@ reading it as a JSON object; anything else is `500 faces.failed`
 
 The screen asks the ALP-OS Password and the slide before `faces/off` and
 `faces/delete-person`, and sends the password with them.
+
+### Smart search (feature `smart_search`, ADR 0056, 2026-12-22)
+
+Announced only where the image has `/usr/bin/alp-ml` (installed profile). Signed-in console
+and an open index (`409 locked`). Code: `crates/alp-core/src/live_ml.rs`; the row:
+`crates/alp-screen/src/search_page.rs`.
+
+- `GET ml/status` → 200 `alp_ml::switch::Status`: `{"available", "model": "small"|"medium"|null,
+  "on", "phase": "off"|"waiting"|"starting"|"indexing"|"ready"|"failed", "wait", "done",
+  "total"}`. `available` is false below rating 4, with too little memory, before the hardware
+  check at start is done, and without `alp-ml`; the row then shows no switch.
+- `POST ml/on {}` → 202, the status: turns on in the background (`plan_on`: remember, write
+  `/run/alp/ml.env`, start `alp-ml.service`, settings, restart the photo service's server,
+  start its smart search job). Only while the photo service runs; otherwise the rest is done
+  when it runs. `409 ml.unavailable`, `404 ml.missing` (ALP-APP-103), `409 ml.busy` while a
+  switch is still working; a failed step shows as `phase: failed` (ALP-APP-102).
+- `POST ml/off {}` → 202, the status with `on: false`: the switch is forgotten at once; the
+  settings go back to off, the server restarts, `alp-ml.service` stops. Stored numbers stay.
+- No password: nothing is lost either way, and Advanced asked for it on the way in.
+- On by default once, at the first start where `available` (owner, 2026-12-22); a person's
+  choice is kept (`/var/lib/alp-index/alp/ml/chosen`).
 
 ## Other errors
 

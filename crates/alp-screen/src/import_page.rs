@@ -15,6 +15,7 @@ use libadwaita::prelude::*;
 use serde_json::{Value, json};
 
 use crate::dialogs::Ctx;
+use crate::export_page::menu_row;
 use crate::export_page::picker::{Picker, Start};
 use crate::style::{self, Tone};
 
@@ -22,7 +23,7 @@ use crate::style::{self, Tone};
 pub const PAGE: &str = "import3";
 
 type Hook = Rc<dyn Fn()>;
-type OpenFolder = Rc<dyn Fn(Vec<String>)>;
+type OpenFolder = Rc<dyn Fn(Vec<String>, bool)>;
 
 pub struct ImportUi {
     ctx: Ctx,
@@ -37,6 +38,8 @@ pub struct ImportUi {
     /// Asked alpd for something; its state does not show it yet.
     stopping: Cell<bool>,
     on_back: Hook,
+    /// The next look is for the Secret folder.
+    secret: Cell<bool>,
     on_folder: OpenFolder,
     /// "Open in Finder": files chosen one by one.
     picker: Rc<Picker>,
@@ -87,7 +90,7 @@ impl ImportUi {
     pub fn new(
         ctx: &Ctx,
         on_back: impl Fn() + 'static,
-        on_folder: impl Fn(Vec<String>) + 'static,
+        on_folder: impl Fn(Vec<String>, bool) + 'static,
     ) -> Rc<Self> {
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -118,6 +121,7 @@ impl ImportUi {
             ticks: Rc::default(),
             stopping: Cell::new(false),
             on_back: Rc::new(on_back),
+            secret: Cell::new(false),
             on_folder: Rc::new(on_folder),
         });
         let page = gtk4::Box::builder()
@@ -139,13 +143,21 @@ impl ImportUi {
     }
 
     /// Shows the page. With one disk plugged in, it is looked through at
-    /// once, as the demo does; reading changes nothing on it.
-    pub fn open(self: &Rc<Self>) {
+    /// once, as the demo does; reading changes nothing on it. `secret`: the
+    /// files go into the open Secret folder.
+    pub fn open(self: &Rc<Self>, secret: bool) {
         self.note.set("");
-        self.ctx.stack.set_visible_child_name(PAGE);
         let v = self.shown.borrow().clone();
+        if self.secret.replace(secret) != secret
+            && let Some(v) = &v
+        {
+            // "Save in" says where the files really go.
+            self.draw(v);
+        }
+        self.ctx.stack.set_visible_child_name(PAGE);
         if let Some(v) = v
-            && matches!(v.stage, Stage::Choose | Stage::Done { .. })
+            && (matches!(v.stage, Stage::Choose | Stage::Done { .. })
+                || (matches!(v.stage, Stage::Found { .. }) && v.secret != secret))
             && let [only] = &v.disks[..]
         {
             self.look(&only.id);
@@ -219,7 +231,11 @@ impl ImportUi {
     }
 
     fn look(self: &Rc<Self>, media: &str) {
-        self.ask("live/media/import/look", json!({"media": media}));
+        let into = self.secret.get().then_some("secret");
+        self.ask(
+            "live/media/import/look",
+            json!({"media": media, "into": into}),
+        );
     }
 
     /// A button of the footer or a row.
@@ -297,6 +313,9 @@ impl ImportUi {
             .upcast_ref()),
             Stage::Choose => {
                 add(self.choices(&v.disks).upcast_ref());
+                if let Some(r) = self.save_in(v, None) {
+                    add(boxed(&[r.upcast_ref()]).upcast_ref());
+                }
                 add(copied.upcast_ref());
                 add(sorts.upcast_ref());
             }
@@ -326,6 +345,7 @@ impl ImportUi {
                         }));
                     }
                     disks.extend(self.other_disks(&v.disks, &m.id));
+                    disks.extend(self.save_in(v, Some(&m.id)));
                     let rows: Vec<&gtk4::Widget> = disks.iter().map(|r| r.upcast_ref()).collect();
                     add(boxed(&rows).upcast_ref());
                 }
@@ -395,7 +415,12 @@ impl ImportUi {
                     None => {}
                 }
                 if *same > 0 {
-                    sub.push(count(&t, "import3.same", *same));
+                    let key = if v.secret {
+                        "secret.same"
+                    } else {
+                        "import3.same"
+                    };
+                    sub.push(count(&t, key, *same));
                 }
                 if *failed > 0 {
                     sub.push(count(&t, "import3.failed", *failed));
@@ -409,7 +434,11 @@ impl ImportUi {
                             .clone()
                             .unwrap_or_else(|| vec!["Imported".to_string()]),
                     );
-                    r.add_suffix(&self.button(&t.t("import3.open"), false, move || go(at.clone())));
+                    let secret = v.secret;
+                    // A closed Secret folder opens on its own page.
+                    r.add_suffix(
+                        &self.button(&t.t("import3.open"), false, move || go(at.clone(), secret)),
+                    );
                 }
                 add(boxed(&[r.upcast_ref()]).upcast_ref());
                 self.look_again(v, using, &t.t("import3.more"));
@@ -442,6 +471,30 @@ impl ImportUi {
         {
             b.grab_focus();
         }
+    }
+
+    /// "Save in", while the Secret folder is open. Another place means
+    /// another look: what is new depends on it, and the notes of the look
+    /// are kept where the files go.
+    fn save_in(self: &Rc<Self>, v: &ImportView, media: Option<&str>) -> Option<adw::ActionRow> {
+        if !v.secret_open {
+            return None;
+        }
+        let t = &self.ctx.texts;
+        let (r, d) = menu_row(
+            &t.t("secret.into"),
+            "",
+            &[t.t("secret.into.archive"), t.t("secret.into.secret")],
+            u32::from(self.secret.get()),
+        );
+        let (me, media) = (self.clone(), media.map(str::to_string));
+        d.connect_selected_notify(move |d| {
+            me.secret.set(d.selected() == 1);
+            if let Some(m) = &media {
+                me.look(m);
+            }
+        });
+        Some(r)
     }
 
     /// A button that looks through the same disk again; without that disk,
