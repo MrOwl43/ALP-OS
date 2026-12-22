@@ -1,0 +1,1152 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Move files of the archive into the open Secret folder ([`crate::secret`]).
+//!
+//! Every file is copied, made safe on the disk and read back before the
+//! original is deleted, also after a power cut: files are moved in lots, and
+//! the lot's list ([`Lot`]) is on the disk before the first original goes.
+//! What is left of a move goes on at the next opening. Its lists hold names,
+//! so they are in the folder itself, and the archive's own lists lose the
+//! names at the end.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::fail::Fail;
+use crate::filelist::{Each, File, Key};
+use crate::gallerylist::List;
+use crate::import::{self, Catalog, Copy, KEEP_FREE, Places, Stop, Taken, open_file, same_as};
+use crate::layout::{self, Day, clean_name};
+use crate::secret::{self, Hold};
+use crate::{archive, immich, importjob, index};
+
+/// Files moved before their originals are deleted.
+const LOT_FILES: usize = 500;
+const LOT_BYTES: u64 = 2 << 30;
+
+/// One file to move, as the plan keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Item {
+    /// In the archive's own folders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<PathBuf>,
+    /// In the photo service.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    name: String,
+    size: u64,
+    day: Option<String>,
+    device: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    store: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live: Option<String>,
+}
+
+impl Item {
+    fn of(f: File) -> Self {
+        let (at, id) = match f.key {
+            Key::Archive(at) => (Some(at), None),
+            Key::Gallery(id) => (None, Some(id)),
+        };
+        Self {
+            at,
+            id,
+            name: f.name,
+            size: f.size,
+            day: f.day.map(Day::day_folder),
+            device: f.device,
+            store: f.store,
+            live: f.live,
+        }
+    }
+
+    /// Its folder in the Secret folder: where the archive had it; the photo
+    /// service's own files by device and month.
+    fn folder(&self, day: Day) -> PathBuf {
+        match self.at.as_deref().and_then(Path::parent) {
+            Some(p) if p.components().count() > 1 => p.into(),
+            _ => Path::new(layout::PHONES)
+                .join(clean_name(&self.device, layout::UNKNOWN_DEVICE))
+                .join(day.year_folder())
+                .join(day.month_folder()),
+        }
+    }
+}
+
+/// An original and its copy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Pair {
+    /// The original in the archive's folders, and what it was when it was
+    /// copied (size, date): one that changed since is not deleted.
+    at: Option<PathBuf>,
+    was: (u64, i64, i64),
+    /// The original in the photo service, deleted by its id.
+    id: Option<String>,
+    /// Its copy.
+    copy: PathBuf,
+    size: u64,
+    sha256: String,
+}
+
+/// Copies that are safe, whose originals go now. `upto`: so much of the plan
+/// is done after it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Lot {
+    upto: usize,
+    at: At,
+    pairs: Vec<Pair>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct At {
+    files: u64,
+    all_files: u64,
+    bytes: u64,
+    all_bytes: u64,
+    /// Not moved: could not be read, or changed meanwhile. They stay where
+    /// they were.
+    failed: u64,
+}
+
+/// Our lists, in the folder.
+struct Lists {
+    dir: PathBuf,
+}
+
+impl Lists {
+    fn plan(&self) -> PathBuf {
+        self.dir.join("move.plan")
+    }
+    /// How far it is: a number of the plan's lines, and [`At`].
+    fn at(&self) -> PathBuf {
+        self.dir.join("move.at")
+    }
+    fn lot(&self) -> PathBuf {
+        self.dir.join("move.lot")
+    }
+    /// The person stopped it: only the last lot is brought to its end.
+    fn dropped(&self) -> PathBuf {
+        self.dir.join("move.stopped")
+    }
+    /// What the archive's own lists still name.
+    fn names(&self) -> PathBuf {
+        self.dir.join("move.names")
+    }
+    /// The SHA-1 of every photo that came from the photo service: a phone
+    /// that still has it may send it again.
+    fn sums(&self) -> PathBuf {
+        self.dir.join("moved.sums")
+    }
+
+    /// Whole on the disk, or as before.
+    fn write<T: Serialize>(&self, at: &Path, what: &T) -> std::io::Result<()> {
+        let new = at.with_extension("new");
+        let mut f = fs::File::create(&new)?;
+        f.write_all(&serde_json::to_vec(what)?)?;
+        f.sync_all()?;
+        fs::rename(&new, at)?;
+        fs::File::open(&self.dir)?.sync_all()
+    }
+
+    fn read<T: for<'a> Deserialize<'a>>(&self, at: &Path) -> Option<T> {
+        serde_json::from_slice(&fs::read(at).ok()?).ok()
+    }
+
+    fn append(&self, at: &Path, text: &str) -> std::io::Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(at)?;
+        f.write_all(b"\n")?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    }
+
+    fn remove(&self, at: &Path) -> std::io::Result<()> {
+        match fs::remove_file(at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => fs::File::open(&self.dir)?.sync_all(),
+        }
+    }
+}
+
+/// The archive's side.
+trait From {
+    /// The archive's folders and the photo service's store.
+    fn roots(&self) -> (&Path, &Path);
+    /// Name and place of the moving half of a live photo.
+    fn live(&self, id: &str) -> Option<(String, PathBuf)>;
+    /// The photo service's ids of these files of the archive's folders,
+    /// from a list that is fresh.
+    fn ids(&mut self, at: &HashSet<PathBuf>) -> Result<Vec<String>, String>;
+    /// Delete these for good.
+    fn delete(&mut self, ids: &[String]) -> Result<(), String>;
+    /// Take the names out of the archive's own lists.
+    fn forget(&mut self, at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()>;
+}
+
+/// Why a move ended before its end. The rest goes on later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum End {
+    Asked,
+    Full(u64),
+    /// The photo service did not delete: the copies are safe, some
+    /// originals are still there.
+    Gallery(String),
+    Disk(String),
+}
+
+fn io(e: std::io::Error) -> End {
+    match e.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => End::Full(0),
+        _ => End::Disk(e.to_string()),
+    }
+}
+
+/// Write the plan: every file `each` gives.
+fn plan(l: &Lists, each: Each) -> std::io::Result<At> {
+    let new = l.dir.join("move.plan.new");
+    let mut out = BufWriter::new(fs::File::create(&new)?);
+    let mut at = At::default();
+    let mut err = None;
+    each(&mut |f| {
+        if err.is_some() {
+            return;
+        }
+        at.all_files += 1;
+        at.all_bytes += f.size;
+        let line = serde_json::to_vec(&Item::of(f)).map_err(std::io::Error::from);
+        if let Err(e) = line.and_then(|l| {
+            out.write_all(&l)?;
+            out.write_all(b"\n")
+        }) {
+            err = Some(e);
+        }
+    });
+    if let Some(e) = err {
+        return Err(e);
+    }
+    out.flush()?;
+    out.get_ref().sync_all()?;
+    l.write(&l.at(), &(0usize, at))?;
+    fs::rename(&new, l.plan())?;
+    fs::File::open(&l.dir)?.sync_all()?;
+    Ok(at)
+}
+
+struct Work<'a> {
+    l: &'a Lists,
+    /// The Secret folder's side.
+    to: &'a Places,
+    from: &'a mut dyn From,
+    free: &'a dyn Fn() -> u64,
+    cancel: &'a AtomicBool,
+    say: &'a mut dyn FnMut(At),
+    at: At,
+}
+
+impl Work<'_> {
+    /// Go on with the plan from where it is, to its end.
+    fn run(&mut self) -> Result<(), End> {
+        let (mut done, at) = self.l.read::<(usize, At)>(&self.l.at()).unwrap_or_default();
+        self.at = at;
+        (self.say)(self.at);
+        // A lot whose originals were not all deleted when it ended.
+        if let Some(lot) = self.l.read::<Lot>(&self.l.lot()) {
+            if lot.upto > done {
+                done = lot.upto;
+                self.originals(&lot, true)?;
+            } else {
+                self.l.remove(&self.l.lot()).map_err(io)?;
+            }
+        }
+        if self.l.dropped().exists() {
+            return self.finish();
+        }
+        let mut catalog = Catalog::open(&self.to.catalog).map_err(io)?;
+        let mut lines = BufReader::new(fs::File::open(self.l.plan()).map_err(io)?)
+            .lines()
+            .skip(done);
+        loop {
+            let mut lot = Lot {
+                upto: done,
+                at: self.at,
+                pairs: Vec::new(),
+            };
+            let (mut bytes, mut sums, mut end) = (0u64, String::new(), Ok(()));
+            let mut last = false;
+            while lot.pairs.len() < LOT_FILES && bytes < LOT_BYTES {
+                let Some(line) = lines.next() else {
+                    last = true;
+                    break;
+                };
+                let i: Option<Item> = serde_json::from_str(&line.map_err(io)?).ok();
+                if let Some(i) = i {
+                    match self.one(&mut catalog, &i, &mut sums) {
+                        Ok(Some(p)) => {
+                            bytes += p.iter().map(|p| p.size).sum::<u64>();
+                            lot.pairs.extend(p);
+                        }
+                        Ok(None) => self.at.failed += 1,
+                        Err(e) => {
+                            end = Err(e);
+                            break;
+                        }
+                    }
+                    self.at.files += 1;
+                    (self.say)(self.at);
+                }
+                lot.upto += 1;
+                lot.at = self.at;
+            }
+            // What was copied whole before it had to stop counts all the
+            // same.
+            if lot.upto > done {
+                catalog.keep().map_err(io)?;
+                self.l.append(&self.l.sums(), &sums).map_err(io)?;
+                self.l.write(&self.l.lot(), &lot).map_err(io)?;
+                done = lot.upto;
+                self.originals(&lot, false)?;
+            }
+            end?;
+            if last {
+                break;
+            }
+        }
+        self.finish()
+    }
+
+    /// Copy one entry (a live photo is two files). `None`: it stays where it
+    /// is.
+    fn one(
+        &mut self,
+        catalog: &mut Catalog,
+        i: &Item,
+        sums: &mut String,
+    ) -> Result<Option<Vec<Pair>>, End> {
+        let (files, store) = self.from.roots();
+        let (root, rel) = match (&i.at, &i.store) {
+            (Some(at), _) => (files.to_path_buf(), at.clone()),
+            (None, Some(s)) => (store.to_path_buf(), s.clone()),
+            (None, None) => return Ok(None),
+        };
+        let mut parts = vec![(root, rel, i.name.clone())];
+        if let Some(id) = &i.live {
+            // Without its moving half it would lose something: it stays.
+            let Some((name, at)) = self.from.live(id) else {
+                return Ok(None);
+            };
+            let ext = crate::filelist::extension(&name);
+            let stem = i.name.rsplit_once('.').map_or(i.name.as_str(), |(s, _)| s);
+            let ext = if ext.is_empty() { "mov" } else { &ext };
+            parts.push((store.to_path_buf(), at, format!("{stem}.{ext}")));
+        }
+        let mut pairs = Vec::new();
+        for (root, rel, name) in parts {
+            let Ok(mut src) = open_file(&root, &rel) else {
+                return Ok(None);
+            };
+            let Ok(m) = src.metadata() else {
+                return Ok(None);
+            };
+            let free = (self.free)();
+            if free < m.len().saturating_add(KEEP_FREE) {
+                let rest = self.at.all_bytes.saturating_sub(self.at.bytes);
+                return Err(End::Full(
+                    rest.max(m.len()).saturating_add(KEEP_FREE) - free,
+                ));
+            }
+            let day = i
+                .day
+                .as_deref()
+                .and_then(Day::parse)
+                .unwrap_or_else(|| importjob::day_of(m.mtime()));
+            let mut at = self.at;
+            let say = &mut *self.say;
+            let took = import::take(
+                self.to,
+                catalog,
+                &mut src,
+                &i.folder(day),
+                &clean_name(&name, "file"),
+                day,
+                self.cancel,
+                &mut |n| {
+                    at.bytes += n;
+                    say(at);
+                },
+            );
+            self.at.bytes = at.bytes;
+            let Taken {
+                at: copy,
+                size,
+                sha256,
+                sha1,
+            } = match took {
+                Ok(t) => t,
+                Err(Copy::Unread) => return Ok(None),
+                Err(Copy::Stop(Stop::Asked)) => return Err(End::Asked),
+                Err(Copy::Stop(Stop::Full { more })) => return Err(End::Full(more)),
+                Err(Copy::Stop(s)) => return Err(End::Disk(format!("{s:?}"))),
+            };
+            if i.id.is_some() {
+                sums.push_str(&sha1);
+                sums.push('\n');
+            }
+            pairs.push(Pair {
+                at: i.at.clone(),
+                was: (m.len(), m.mtime(), m.mtime_nsec()),
+                // The moving half goes with its photo.
+                id: i.id.clone(),
+                copy,
+                size,
+                sha256,
+            });
+        }
+        Ok(Some(pairs))
+    }
+
+    /// Delete the originals of a lot. `again`: the lot is from before a
+    /// restart, so every copy is read once more first.
+    fn originals(&mut self, lot: &Lot, again: bool) -> Result<(), End> {
+        self.at = lot.at;
+        let mut keep: HashSet<String> = HashSet::new();
+        let mut paths = HashSet::new();
+        let mut ids = HashSet::new();
+        for p in &lot.pairs {
+            let safe = !again
+                || match same_as(&self.to.archive, &p.copy, p.size, &p.sha256, self.cancel) {
+                    Ok(ok) => ok,
+                    Err(_) => return Err(End::Asked),
+                };
+            match (&p.at, &p.id) {
+                (Some(at), _) if safe => {
+                    let root = self.from.roots().0;
+                    match remove(root, at, p.was) {
+                        Ok(true) => {
+                            paths.insert(at.clone());
+                        }
+                        Ok(false) => self.at.failed += 1,
+                        Err(e) => return Err(io(e)),
+                    }
+                }
+                (None, Some(id)) if safe => {
+                    ids.insert(id.clone());
+                }
+                (_, id) => {
+                    self.at.failed += 1;
+                    keep.extend(id.clone());
+                }
+            }
+        }
+        // One half of a live photo without a safe copy keeps both.
+        let mut ids: Vec<String> = ids.into_iter().filter(|i| !keep.contains(i)).collect();
+        let mut names = String::new();
+        for p in &paths {
+            names.push_str(&format!("at {}\n", import::word(p)));
+        }
+        if !paths.is_empty() {
+            ids.extend(self.from.ids(&paths).map_err(End::Gallery)?);
+        }
+        for i in &ids {
+            names.push_str(&format!("id {i}\n"));
+        }
+        self.l.append(&self.l.names(), &names).map_err(io)?;
+        if !ids.is_empty() {
+            self.from.delete(&ids).map_err(End::Gallery)?;
+        }
+        self.l
+            .write(&self.l.at(), &(lot.upto, self.at))
+            .map_err(io)?;
+        self.l.remove(&self.l.lot()).map_err(io)?;
+        (self.say)(self.at);
+        Ok(())
+    }
+
+    /// The archive's own lists lose the names, then the plan goes.
+    fn finish(&mut self) -> Result<(), End> {
+        let (mut paths, mut ids) = (HashSet::new(), HashSet::new());
+        if let Ok(f) = fs::File::open(self.l.names()) {
+            for l in BufReader::new(f).lines() {
+                let l = l.map_err(io)?;
+                if let Some(p) = l.strip_prefix("at ").and_then(import::unword) {
+                    paths.insert(p);
+                } else if let Some(i) = l.strip_prefix("id ") {
+                    ids.insert(i.to_string());
+                }
+            }
+        }
+        if !paths.is_empty() || !ids.is_empty() {
+            self.from.forget(&paths, &ids).map_err(io)?;
+        }
+        for p in [self.l.names(), self.l.plan(), self.l.at(), self.l.dropped()] {
+            self.l.remove(&p).map_err(io)?;
+        }
+        Ok(())
+    }
+}
+
+/// Delete `at` below `root` when it still is what was copied. `false`: it is
+/// another file by now, so it stays. Gone already: `true`.
+fn remove(root: &Path, at: &Path, was: (u64, i64, i64)) -> std::io::Result<bool> {
+    let f = match open_file(root, at) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // The file, not the whole archive.
+            return if fs::read_dir(root)?.next().is_some() {
+                Ok(true)
+            } else {
+                Err(std::io::Error::other("the archive is closed"))
+            };
+        }
+        Err(_) => return Ok(false),
+    };
+    let m = f.metadata()?;
+    if (m.len(), m.mtime(), m.mtime_nsec()) != was {
+        return Ok(false);
+    }
+    import::remove_file(root, at)?;
+    Ok(true)
+}
+
+// ------------------------------------------------------------------ alpd
+
+/// Gives every file to move to what it is called with.
+pub type Files = Box<dyn FnMut(&mut dyn FnMut(File)) + Send>;
+
+/// Brings the gallery's list up to date (the Files page's own reading).
+pub type Fresh = Box<dyn FnMut() -> Result<(), String> + Send>;
+
+struct Real {
+    fresh: Fresh,
+}
+
+impl Real {
+    fn list() -> List {
+        List::new(&index::path("alp"))
+    }
+}
+
+impl From for Real {
+    fn roots(&self) -> (&Path, &Path) {
+        (Path::new(archive::FILES_MNT), Path::new(immich::ORIGINALS))
+    }
+
+    fn live(&self, id: &str) -> Option<(String, PathBuf)> {
+        immich::asset_file(id)
+    }
+
+    fn ids(&mut self, at: &HashSet<PathBuf>) -> Result<Vec<String>, String> {
+        (self.fresh)()?;
+        Ok(Self::list().ids_of(at))
+    }
+
+    fn delete(&mut self, ids: &[String]) -> Result<(), String> {
+        immich::delete_assets(ids).map_err(|f| f.message)
+    }
+
+    fn forget(&mut self, at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()> {
+        if !at.is_empty() {
+            Catalog::without(&index::path("alp/files.catalog"), &|p| at.contains(p))?;
+        }
+        Self::list().without(ids)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Running,
+    Done,
+    Stopped,
+}
+
+#[derive(Debug)]
+struct Job {
+    phase: Phase,
+    at: At,
+    why: Option<(&'static str, String)>,
+    started: Instant,
+    /// Bytes that were moved before this start, for the time left.
+    before: u64,
+}
+
+static JOB: Mutex<Option<Job>> = Mutex::new(None);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+/// The person stopped it: the rest is not moved later either.
+static DROP: AtomicBool = AtomicBool::new(false);
+/// Photos a phone sent again after they were moved.
+static BACK: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
+    JOB.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn back() -> std::sync::MutexGuard<'static, Vec<String>> {
+    BACK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub fn working() -> bool {
+    job().as_ref().is_some_and(|j| j.phase == Phase::Running)
+}
+
+/// It ends at a safe point and goes on at the next opening.
+pub fn ask_stop() {
+    CANCEL.store(true, Ordering::Relaxed);
+}
+
+/// The person's Stop: what is moved stays moved, the rest stays where it is.
+pub fn stop() {
+    DROP.store(true, Ordering::Relaxed);
+    CANCEL.store(true, Ordering::Relaxed);
+}
+
+/// What the screen knew about the last move goes with the open folder.
+pub fn forget() {
+    if !working() {
+        *job() = None;
+    }
+    back().clear();
+}
+
+fn lists() -> Lists {
+    Lists {
+        dir: secret::notes(),
+    }
+}
+
+fn places() -> Places {
+    Places {
+        source: PathBuf::new(),
+        archive: secret::files(),
+        notes: secret::notes(),
+        catalog: secret::catalog(),
+        owner: None,
+    }
+}
+
+/// Move the files `each` gives. `hold`: the caller's way into the folder,
+/// kept until it ends.
+pub fn start(hold: Hold, mut each: Files, fresh: Fresh) -> Result<(), Fail> {
+    if importjob::working() {
+        return Err(Fail::new(
+            "import.busy",
+            "An import is running. Wait until it is finished.",
+        ));
+    }
+    let l = lists();
+    if l.plan().exists() && !working() {
+        return Err(Fail::new(
+            "secret.move_waits",
+            "An earlier move is not finished. It goes on first.",
+        ));
+    }
+    begin()?;
+    std::thread::spawn(move || {
+        let _hold = hold;
+        match plan(&l, &mut *each) {
+            Ok(at) if at.all_files > 0 => {
+                update(|j| j.at = at);
+                work(&l, fresh);
+            }
+            Ok(_) => {
+                let _ = l.remove(&l.plan());
+                end(Some((
+                    "secret.nothing",
+                    "No files were found to move.".into(),
+                )));
+            }
+            Err(e) => end(Some(why(&io(e)))),
+        }
+    });
+    Ok(())
+}
+
+/// Go on with a move that was not finished, once the folder is open.
+/// `false`: there is none.
+pub fn go_on(hold: Hold, fresh: Fresh) -> Result<bool, Fail> {
+    let l = lists();
+    if !l.plan().exists() || working() {
+        return Ok(false);
+    }
+    begin()?;
+    std::thread::spawn(move || {
+        let _hold = hold;
+        work(&l, fresh);
+    });
+    Ok(true)
+}
+
+fn begin() -> Result<(), Fail> {
+    let mut j = job();
+    if j.as_ref().is_some_and(|j| j.phase == Phase::Running) {
+        return Err(Fail::new(
+            "secret.move_busy",
+            "Files are being moved already.",
+        ));
+    }
+    *j = Some(Job {
+        phase: Phase::Running,
+        at: At::default(),
+        why: None,
+        started: Instant::now(),
+        before: 0,
+    });
+    CANCEL.store(false, Ordering::Relaxed);
+    DROP.store(false, Ordering::Relaxed);
+    Ok(())
+}
+
+fn update(f: impl FnOnce(&mut Job)) {
+    if let Some(j) = job().as_mut() {
+        f(j);
+    }
+}
+
+fn end(why: Option<(&'static str, String)>) {
+    update(|j| {
+        j.phase = if why.is_none() {
+            Phase::Done
+        } else {
+            Phase::Stopped
+        };
+        j.why = why;
+    });
+}
+
+fn work(l: &Lists, fresh: Fresh) {
+    let to = places();
+    let mut from = Real { fresh };
+    let first = l.read::<(usize, At)>(&l.at()).unwrap_or_default().1;
+    update(|j| {
+        j.at = first;
+        j.before = first.bytes;
+    });
+    let mut w = Work {
+        l,
+        to: &to,
+        from: &mut from,
+        // Never so far that the photo service would be paused.
+        free: &|| {
+            index::usage(archive::FILES_MNT)
+                .map_or(0, |(size, free)| free.saturating_sub(index::reserve(size)))
+        },
+        cancel: &CANCEL,
+        say: &mut |at| update(|j| j.at = at),
+        at: At::default(),
+    };
+    let mut res = w.run();
+    if res == Err(End::Asked) && DROP.load(Ordering::Relaxed) {
+        // Originals whose copies are safe still go; the rest of the plan is
+        // dropped.
+        let _ = l.write(&l.dropped(), &true);
+        if !l.lot().exists() {
+            res = w.finish().and(Err(End::Asked));
+        }
+    }
+    let at = w.at;
+    // Numbers only: this log is outside the folder.
+    eprintln!(
+        "alpd: secret folder: {} of {} files moved, {} not, {}",
+        at.files.saturating_sub(at.failed),
+        at.all_files,
+        at.failed,
+        if res.is_ok() { "done" } else { "stopped" }
+    );
+    end(res.as_ref().err().map(why));
+}
+
+fn why(e: &End) -> (&'static str, String) {
+    match e {
+        End::Asked => (
+            "secret.move_stopped",
+            "Stopped. The files that were not moved are still in your archive.".into(),
+        ),
+        End::Full(more) => (
+            "secret.move_full",
+            format!(
+                "Your archive needs {} GB more free room to move the rest.",
+                more.div_ceil(1_000_000_000).max(1)
+            ),
+        ),
+        End::Gallery(e) => {
+            eprintln!("alpd: secret folder: the photo service did not delete: {e}");
+            (
+                "secret.move_gallery",
+                "The copies are in the Secret folder, but the gallery still has some of the originals. They are deleted the next time you open the folder.".into(),
+            )
+        }
+        End::Disk(e) => {
+            eprintln!("alpd: secret folder: move: {e}");
+            (
+                "secret.move_failed",
+                "The archive could not be written. No file was lost: what was not moved is still in your archive.".into(),
+            )
+        }
+    }
+}
+
+/// Ask the gallery for moved photos that a phone sent again. In the
+/// background, with the folder open.
+pub fn look_for_returned(hold: Hold) {
+    std::thread::spawn(move || {
+        let _hold = hold;
+        let Ok(f) = fs::File::open(lists().sums()) else {
+            return;
+        };
+        let mut found = Vec::new();
+        let mut some = Vec::new();
+        let mut lines = BufReader::new(f.take(1 << 30))
+            .lines()
+            .map_while(Result::ok)
+            .filter(|l| l.len() == 40);
+        loop {
+            let l = lines.next();
+            let last = l.is_none();
+            some.extend(l);
+            if some.len() >= 500 || (last && !some.is_empty()) {
+                match immich::have(&some) {
+                    Ok(ids) => found.extend(ids),
+                    // It asks again at the next opening.
+                    Err(_) => return,
+                }
+                some.clear();
+            }
+            if last || CANCEL.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+        *back() = found;
+    });
+}
+
+/// Delete the photos that came back from the gallery, for good.
+pub fn delete_returned() -> Result<usize, Fail> {
+    let ids = back().clone();
+    immich::delete_assets(&ids)?;
+    let n = ids.len();
+    back().clear();
+    let gone: HashSet<String> = ids.into_iter().collect();
+    if let Err(e) = Real::list().without(&gone) {
+        eprintln!("alpd: secret folder: the gallery's list: {}", e.kind());
+    }
+    Ok(n)
+}
+
+/// `state.secret.move`, only while the folder is open.
+pub fn json() -> Value {
+    let returned = back().len();
+    let g = job();
+    let Some(j) = g.as_ref() else {
+        return json!({"phase": "none", "returned": returned});
+    };
+    let moved = j.at.bytes.saturating_sub(j.before);
+    let left = (j.phase == Phase::Running && moved > 0)
+        .then(|| moved / j.started.elapsed().as_secs().max(1))
+        .filter(|s| *s > 0)
+        .map(|s| j.at.all_bytes.saturating_sub(j.at.bytes) / s);
+    json!({
+        "phase": match j.phase {
+            Phase::Running => "running",
+            Phase::Done => "done",
+            Phase::Stopped => "stopped",
+        },
+        "files": j.at.files, "all_files": j.at.all_files,
+        "bytes": j.at.bytes, "all_bytes": j.at.all_bytes, "failed": j.at.failed,
+        "seconds_left": left,
+        "returned": returned,
+        "error": j.why.as_ref().map(|(k, m)| json!({"key": k, "message": m})),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filelist::Kind;
+
+    /// The archive's side, on folders of the test.
+    struct Fake {
+        files: PathBuf,
+        store: PathBuf,
+        /// Id and place in the store of what the photo service has.
+        has: Vec<(String, PathBuf)>,
+        /// Id of an imported file.
+        imported: Vec<(PathBuf, String)>,
+        broken: bool,
+        deleted: Vec<String>,
+        forgot: (usize, usize),
+    }
+
+    impl From for Fake {
+        fn roots(&self) -> (&Path, &Path) {
+            (&self.files, &self.store)
+        }
+        fn live(&self, id: &str) -> Option<(String, PathBuf)> {
+            (id == "half").then(|| ("X.MOV".into(), "upload/half.mov".into()))
+        }
+        fn ids(&mut self, at: &HashSet<PathBuf>) -> Result<Vec<String>, String> {
+            Ok(self
+                .imported
+                .iter()
+                .filter(|(p, _)| at.contains(p))
+                .map(|(_, i)| i.clone())
+                .collect())
+        }
+        fn delete(&mut self, ids: &[String]) -> Result<(), String> {
+            if self.broken {
+                return Err("no answer".into());
+            }
+            for i in ids {
+                for (_, p) in self.has.iter().filter(|(x, _)| x == i) {
+                    let _ = fs::remove_file(self.store.join(p));
+                }
+                self.deleted.push(i.clone());
+            }
+            Ok(())
+        }
+        fn forget(&mut self, at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()> {
+            self.forgot = (at.len(), ids.len());
+            Ok(())
+        }
+    }
+
+    struct Test {
+        d: PathBuf,
+        l: Lists,
+        to: Places,
+        from: Fake,
+        cancel: AtomicBool,
+        room: u64,
+    }
+
+    fn put(at: PathBuf, body: &str) {
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, body).unwrap();
+    }
+
+    impl Test {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("alp-move-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            let (files, store) = (d.join("archive"), d.join("store"));
+            put(files.join("Cameras/Canon/2024/2024-01/A.JPG"), "aaa");
+            put(files.join("Cameras/Canon/2024/2024-01/B.JPG"), "bbbb");
+            put(store.join("upload/c.heic"), "ccccc");
+            put(store.join("upload/half.mov"), "moving");
+            let to = Places {
+                source: PathBuf::new(),
+                archive: d.join("in/files"),
+                notes: d.join("in/alp"),
+                catalog: d.join("in/alp/files.catalog"),
+                owner: None,
+            };
+            fs::create_dir_all(&to.archive).unwrap();
+            fs::create_dir_all(&to.notes).unwrap();
+            Self {
+                l: Lists {
+                    dir: to.notes.clone(),
+                },
+                to,
+                from: Fake {
+                    files,
+                    store,
+                    has: vec![
+                        ("c".into(), "upload/c.heic".into()),
+                        ("c".into(), "upload/half.mov".into()),
+                    ],
+                    imported: vec![("Cameras/Canon/2024/2024-01/A.JPG".into(), "a-id".into())],
+                    broken: false,
+                    deleted: Vec::new(),
+                    forgot: (0, 0),
+                },
+                cancel: AtomicBool::new(false),
+                room: 1 << 40,
+                d,
+            }
+        }
+
+        fn plan(&self) -> At {
+            let f =
+                |key: Key, name: &str, size: u64, store: Option<&str>, live: Option<&str>| File {
+                    key,
+                    name: name.into(),
+                    kind: Kind::of(name),
+                    size,
+                    day: Day::parse("2024-01-05"),
+                    device: "Phone / one".into(),
+                    store: store.map(Into::into),
+                    live: live.map(Into::into),
+                };
+            let at = |n: &str| Key::Archive(Path::new("Cameras/Canon/2024/2024-01").join(n));
+            plan(&self.l, &mut |say| {
+                say(f(at("A.JPG"), "A.JPG", 3, None, None));
+                say(f(at("B.JPG"), "B.JPG", 4, None, None));
+                say(f(
+                    Key::Gallery("c".into()),
+                    "IMG_1.HEIC",
+                    5,
+                    Some("upload/c.heic"),
+                    Some("half"),
+                ));
+                say(f(at("GONE.JPG"), "GONE.JPG", 9, None, None));
+            })
+            .unwrap()
+        }
+
+        fn run(&mut self) -> (Result<(), End>, At) {
+            let room = self.room;
+            let mut w = Work {
+                l: &self.l,
+                to: &self.to,
+                from: &mut self.from,
+                free: &|| room,
+                cancel: &self.cancel,
+                say: &mut |_| {},
+                at: At::default(),
+            };
+            let r = w.run();
+            (r, w.at)
+        }
+
+        fn inside(&self, rel: &str) -> Option<String> {
+            fs::read_to_string(self.to.archive.join(rel)).ok()
+        }
+
+        fn outside(&self, n: &str) -> bool {
+            self.from
+                .files
+                .join("Cameras/Canon/2024/2024-01")
+                .join(n)
+                .exists()
+        }
+    }
+
+    impl Drop for Test {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.d);
+        }
+    }
+
+    const PHONE: &str = "Phones/Phone one/2024/2024-01";
+
+    #[test]
+    fn everything_goes_in_and_leaves_the_archive() {
+        let mut t = Test::new("all");
+        assert_eq!((t.plan().all_files, t.plan().all_bytes), (4, 21));
+        let (r, at) = t.run();
+        assert_eq!(r, Ok(()));
+        assert_eq!((at.files, at.failed), (4, 1), "one was not there");
+        let c = "Cameras/Canon/2024/2024-01";
+        assert_eq!(t.inside(&format!("{c}/A.JPG")).unwrap(), "aaa");
+        assert_eq!(t.inside(&format!("{c}/B.JPG")).unwrap(), "bbbb");
+        assert_eq!(t.inside(&format!("{PHONE}/IMG_1.HEIC")).unwrap(), "ccccc");
+        // The moving half beside its photo, under its name.
+        assert_eq!(t.inside(&format!("{PHONE}/IMG_1.mov")).unwrap(), "moving");
+        assert!(!t.outside("A.JPG") && !t.outside("B.JPG"));
+        assert!(!t.from.store.join("upload/c.heic").exists());
+        // The imported photo leaves the gallery too.
+        t.from.deleted.sort();
+        assert_eq!(t.from.deleted, ["a-id", "c"]);
+        assert_eq!(t.from.forgot, (2, 2));
+        // All four are on the folder's own list, and no plan is left.
+        assert_eq!(Catalog::open(&t.to.catalog).unwrap().len(), 4);
+        for p in [t.l.plan(), t.l.at(), t.l.lot(), t.l.names()] {
+            assert!(!p.exists(), "{}", p.display());
+        }
+        // SHA-1 only of what a phone could send again.
+        let sums = fs::read_to_string(t.l.sums()).unwrap();
+        assert_eq!(sums.lines().filter(|l| l.len() == 40).count(), 2);
+    }
+
+    #[test]
+    fn a_gallery_that_does_not_answer_loses_nothing_and_goes_on_later() {
+        let mut t = Test::new("broken");
+        t.plan();
+        t.from.broken = true;
+        assert!(matches!(t.run().0, Err(End::Gallery(_))));
+        assert!(t.from.store.join("upload/c.heic").exists());
+        assert!(t.inside(&format!("{PHONE}/IMG_1.HEIC")).is_some());
+        assert!(t.l.lot().exists() && t.l.plan().exists());
+        // The next time only the rest is done: the originals go.
+        t.from.broken = false;
+        let (r, at) = t.run();
+        assert_eq!((r, at.files), (Ok(()), 4));
+        assert!(!t.from.store.join("upload/c.heic").exists());
+        assert_eq!(Catalog::open(&t.to.catalog).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_copy_that_is_damaged_after_a_power_cut_keeps_its_original() {
+        let mut t = Test::new("cut");
+        t.plan();
+        t.from.broken = true;
+        let _ = t.run();
+        // The lot's list is safe, but this copy is not what was written.
+        put(t.to.archive.join(PHONE).join("IMG_1.mov"), "movinG");
+        t.from.broken = false;
+        let (r, at) = t.run();
+        assert_eq!(r, Ok(()));
+        assert_eq!(at.failed, 2);
+        // Both halves of the live photo stay.
+        assert!(t.from.store.join("upload/c.heic").exists());
+        assert!(!t.from.deleted.contains(&"c".to_string()));
+    }
+
+    #[test]
+    fn a_file_that_changed_after_it_was_copied_stays() {
+        let t = Test::new("changed");
+        let f = Path::new("Cameras/Canon/2024/2024-01/A.JPG");
+        let m = fs::metadata(t.from.files.join(f)).unwrap();
+        let was = (m.len(), m.mtime(), m.mtime_nsec());
+        assert!(!remove(&t.from.files, f, (4, was.1, was.2)).unwrap());
+        assert!(t.outside("A.JPG"));
+        assert!(remove(&t.from.files, f, was).unwrap());
+        assert!(!t.outside("A.JPG"));
+        // Again after a power cut: it is gone, and that is right.
+        assert!(remove(&t.from.files, f, was).unwrap());
+        // An archive that is not there says nothing about its files.
+        fs::remove_dir_all(&t.from.files).unwrap();
+        fs::create_dir_all(&t.from.files).unwrap();
+        assert!(remove(&t.from.files, f, was).is_err());
+    }
+
+    #[test]
+    fn a_full_archive_or_a_stop_leaves_the_rest_where_it_is() {
+        let mut t = Test::new("stop");
+        t.plan();
+        t.room = KEEP_FREE + 3;
+        let (r, at) = t.run();
+        assert!(matches!(r, Err(End::Full(_))), "{r:?}");
+        assert_eq!(at.files, 1);
+        assert!(!t.outside("A.JPG") && t.outside("B.JPG"));
+        t.cancel.store(true, Ordering::Relaxed);
+        t.room = 1 << 40;
+        assert_eq!(t.run().0, Err(End::Asked));
+        assert!(t.outside("B.JPG"));
+        // Stopped for good: the lists go, the files stay.
+        t.l.write(&t.l.dropped(), &true).unwrap();
+        assert_eq!(t.run().0, Ok(()));
+        assert!(t.outside("B.JPG") && !t.l.plan().exists() && !t.l.dropped().exists());
+    }
+
+    #[test]
+    fn a_link_in_the_archive_is_never_followed() {
+        let t = Test::new("link");
+        put(t.d.join("else/A.JPG"), "aaa");
+        std::os::unix::fs::symlink(t.d.join("else"), t.from.files.join("Cameras/Link")).unwrap();
+        let m = fs::metadata(t.d.join("else/A.JPG")).unwrap();
+        let was = (m.len(), m.mtime(), m.mtime_nsec());
+        let _ = remove(&t.from.files, Path::new("Cameras/Link/A.JPG"), was);
+        assert!(t.d.join("else/A.JPG").exists());
+    }
+}

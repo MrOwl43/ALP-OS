@@ -530,14 +530,23 @@ fn alive(root: &Path) -> bool {
     fs::read_dir(root).is_ok_and(|mut r| r.next().is_none_or(|e| e.is_ok()))
 }
 
+thread_local! {
+    /// The folder [`open_dir`] opened last on this thread.
+    static HELD: std::cell::RefCell<Vec<fs::File>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Closes the folder that was opened last on this thread, so that its disk
+/// can be unmounted.
+pub(crate) fn let_go() {
+    // Never fails a thread that is ending already.
+    let _ = HELD.try_with(|h| h.borrow_mut().clear());
+}
+
 /// Opens a folder of the disk one name at a time, never through a link.
 /// The answer is a path of the open folder itself.
 fn open_dir(root: &Path, rel: &Path) -> std::io::Result<PathBuf> {
     const O_DIRECTORY: i32 = 0o200_000;
     use std::os::fd::AsRawFd;
-    thread_local! {
-        static HELD: std::cell::RefCell<Vec<fs::File>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
     let open = |p: &Path| {
         fs::OpenOptions::new()
             .read(true)
@@ -575,6 +584,16 @@ pub fn open_file(root: &Path, rel: &Path) -> std::io::Result<fs::File> {
     } else {
         Err(std::io::Error::other("not a normal file"))
     }
+}
+
+/// Deletes a file, never one that a link leads to.
+pub(crate) fn remove_file(root: &Path, rel: &Path) -> std::io::Result<()> {
+    let name = rel
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("not a file of this disk"))?;
+    let dir = open_dir(root, rel.parent().unwrap_or(Path::new("")))?;
+    fs::remove_file(dir.join(name))?;
+    fs::File::open(dir)?.sync_all()
 }
 
 /// Every file the archive's folders hold, by its SHA-256: one line each
@@ -695,9 +714,173 @@ impl Catalog {
         Ok(())
     }
 
-    fn keep(&mut self) -> std::io::Result<()> {
+    pub(crate) fn keep(&mut self) -> std::io::Result<()> {
         self.list.flush()?;
         self.list.get_ref().sync_data()
+    }
+
+    /// Write the list again without the files `gone` names. Nobody may have
+    /// it open for writing.
+    pub(crate) fn without(at: &Path, gone: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
+        without(at, &|l| {
+            l.split(' ')
+                .nth(3)
+                .and_then(unword)
+                .is_some_and(|p| gone(&p))
+        })
+    }
+}
+
+/// Write the list `at` again without the lines `gone` names, whole or not at
+/// all.
+pub(crate) fn without(at: &Path, gone: &dyn Fn(&str) -> bool) -> std::io::Result<()> {
+    if !at.exists() {
+        return Ok(());
+    }
+    let mut new = at.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut out = BufWriter::new(fs::File::create(&new)?);
+    let mut r = BufReader::new(fs::File::open(at)?);
+    let mut l = Vec::new();
+    loop {
+        l.clear();
+        // A read error ends it: half a list must not replace the whole one.
+        if r.read_until(b'\n', &mut l)? == 0 {
+            break;
+        }
+        if !std::str::from_utf8(&l).is_ok_and(|l| gone(l.trim_end())) {
+            out.write_all(&l)?;
+        }
+    }
+    out.flush()?;
+    out.get_ref().sync_all()?;
+    drop(out);
+    fs::rename(&new, at)?;
+    fs::File::open(at.parent().unwrap_or(Path::new("/")))?.sync_all()
+}
+
+/// One file taken in by [`take`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Taken {
+    /// Its place in the archive.
+    pub at: PathBuf,
+    pub size: u64,
+    pub sha256: String,
+    /// What the photo service knows a file by.
+    pub sha1: String,
+}
+
+/// Unfinished copies of [`take`], in the archive.
+pub(crate) const TAKING: &str = ".alp-move";
+
+/// Copy the open file `src` into the archive of `p` as `folder`/`name`, with
+/// its date, on the disk and read back, before it counts. A file that is
+/// there already is not copied again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take(
+    p: &Places,
+    catalog: &mut Catalog,
+    src: &mut fs::File,
+    folder: &Path,
+    name: &str,
+    day: Day,
+    cancel: &AtomicBool,
+    moved: &mut dyn FnMut(u64),
+) -> Result<Taken, Copy> {
+    use bitcoin_hashes::sha1;
+    let m = src.metadata().map_err(|_| Copy::Unread)?;
+    let staging = p.archive.join(TAKING);
+    match fs::create_dir(&staging) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(Copy::written(e)),
+        _ => {}
+    }
+    let tmp = staging.join("copy");
+    let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
+    let (mut a, mut b) = (sha256::HashEngine::default(), sha1::HashEngine::default());
+    let mut buf = vec![0u8; BLOCK];
+    let mut size = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Copy::Stop(Stop::Asked));
+        }
+        let n = src.read(&mut buf).map_err(|_| Copy::Unread)?;
+        if n == 0 {
+            break;
+        }
+        a.input(&buf[..n]);
+        b.input(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(Copy::written)?;
+        size += n as u64;
+        moved(n as u64);
+    }
+    if size != m.len() {
+        return Err(Copy::Unread);
+    }
+    let sha256 = sha256::Hash::from_engine(a).to_string();
+    let sha1 = sha1::Hash::from_engine(b).to_string();
+    let done = |at: PathBuf| Taken {
+        at,
+        size,
+        sha256: sha256.clone(),
+        sha1: sha1.clone(),
+    };
+    if let Some(at) = catalog
+        .find(&p.archive, &sha256, size)
+        .map_err(Copy::written)?
+        && same_as(&p.archive, &at, size, &sha256, cancel)?
+    {
+        return Ok(done(at));
+    }
+    if let Ok(t) = m.modified() {
+        let _ = out.set_times(fs::FileTimes::new().set_modified(t));
+    }
+    if let Some(o) = p.owner {
+        std::os::unix::fs::fchown(&out, Some(o), Some(o)).map_err(Copy::written)?;
+    }
+    out.sync_all().map_err(Copy::written)?;
+    drop(out);
+    let mut again = fs::File::open(&tmp).map_err(Copy::written)?;
+    if pass(&mut again, None, cancel, &mut |_| {})? != (sha256.clone(), size) {
+        return Err(Copy::Stop(Stop::Archive(
+            "a copy did not read back as it was written".into(),
+        )));
+    }
+    make_folder(p, folder).map_err(Copy::written)?;
+    let to = p.archive.join(folder);
+    let new = (1..)
+        .map(|n| numbered(name, n))
+        .find(|n| fs::symlink_metadata(to.join(n)).is_err())
+        .unwrap_or_else(|| name.into());
+    fs::rename(&tmp, to.join(&new)).map_err(Copy::written)?;
+    // The folders made for it count too.
+    for d in folder.ancestors() {
+        fs::File::open(p.archive.join(d))
+            .and_then(|d| d.sync_all())
+            .map_err(Copy::written)?;
+    }
+    let at = folder.join(&new);
+    catalog
+        .add(&sha256, size, day, &at)
+        .map_err(Copy::written)?;
+    Ok(done(at))
+}
+
+/// Is the archive's file `at` still these bytes?
+pub(crate) fn same_as(
+    archive: &Path,
+    at: &Path,
+    size: u64,
+    sha256: &str,
+    cancel: &AtomicBool,
+) -> Result<bool, Copy> {
+    let Ok(mut f) = open_file(archive, at) else {
+        return Ok(false);
+    };
+    match pass(&mut f, None, cancel, &mut |_| {}) {
+        Ok(got) => Ok(got == (sha256.to_string(), size)),
+        Err(Copy::Unread) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -737,7 +920,7 @@ fn pass(
 }
 
 /// Why one file was not copied.
-enum Copy {
+pub(crate) enum Copy {
     /// This file cannot be read; the others may.
     Unread,
     Stop(Stop),

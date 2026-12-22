@@ -1340,6 +1340,9 @@ pub fn close() -> Result<(), String> {
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();
+    // The Secret folder is on it. In this order: whoever has a file open in
+    // there keeps the pool open too.
+    crate::secret::shut()?;
     // A damage check holds the pool: it ends first and keeps its place.
     crate::poolcheck::stop();
     // The photo service's processes and binds, whatever its units say.

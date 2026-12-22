@@ -12,7 +12,7 @@ use alp_live::fail::Fail;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
     importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
-    recovery, update, wifi, wifidriver,
+    recovery, secret, secret_move, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -21,6 +21,7 @@ use crate::live_admin_shell;
 use crate::live_files;
 use crate::live_install;
 use crate::live_media;
+use crate::live_secret;
 use crate::live_target;
 use crate::live_terminal;
 use crate::live_tunnel;
@@ -307,6 +308,8 @@ fn recovery_positions() -> Result<[usize; 3], Fail> {
 
 /// Key of the reset confirmation in [`format::Confirms`] (not a disk id).
 const RESET_CONFIRM_ID: &str = "reset:everything";
+/// The same for deleting the Secret folder.
+const SECRET_CONFIRM_ID: &str = "secret:delete";
 /// What a Start over token that keeps the archive is bound to: never the
 /// same as an erase (owner decision 2026-12-21).
 const RESET_KEEP_BINDING: &str = "reset:keep-archive";
@@ -517,6 +520,21 @@ fn status_for(key: &str) -> u16 {
         | "update.running"
         | "network.offline" => 409,
         "archive.refused" => 422,
+        "secret.none" | "request.not_found" => 404,
+        "secret.locked" => 403,
+        "secret.exists"
+        | "secret.busy"
+        | "secret.old_password"
+        | "secret.needs_own"
+        | "secret.move_busy"
+        | "secret.move_waits"
+        | "secret.no_words" => 409,
+        "secret.password_short"
+        | "secret.password_letters"
+        | "secret.password_same"
+        | "secret.word"
+        | "secret.words_wrong" => 422,
+        "secret.failed" | "secret.not_made" | "secret.not_deleted" | "secret.not_removed" => 500,
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
         "immich.starting" => 503,
         "locked" | "index.exists" | "state.not_ready" => 409,
@@ -1898,7 +1916,7 @@ impl Live {
         } else {
             index::check_password(&pw)?;
         }
-        if Job::running(&lock(&self.archive_job)) || importjob::working() || export::working() {
+        if Job::running(&lock(&self.archive_job)) || Self::copying() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
         let job = self.start_encrypt(pw);
@@ -2299,6 +2317,325 @@ impl Live {
         may
     }
 
+    /// Anything that copies files into or out of the archive.
+    fn copying() -> bool {
+        importjob::working() || export::working() || secret_move::working()
+    }
+
+    /// Background: the Secret folder closes when it was not used for a
+    /// while, or whoever opened it is not signed in any more; what is left
+    /// of a deleted one goes once the archive is open.
+    fn watch_secret(self: &Arc<Self>) {
+        if !self.require_index {
+            return;
+        }
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            let mut was_open = false;
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let open = archive::is_open();
+                if open && !was_open {
+                    std::thread::spawn(secret::tidy);
+                }
+                was_open = open;
+                secret::tick(&|by| me.console_session().as_deref() == by);
+            }
+        });
+    }
+
+    /// Who is signed in at the screen now: the session's own word, or
+    /// `None` where there is nothing to sign in with.
+    fn console_session(&self) -> Option<String> {
+        let idle = console_idle(self.idle_lock(), !archive::setup_done());
+        let c = lock(&self.console);
+        let fresh = c.last.is_some_and(|t| t.elapsed() < idle);
+        c.token
+            .as_ref()
+            .map(|t| if fresh { t.to_string() } else { String::new() })
+    }
+
+    /// Into the open Secret folder.
+    fn secret_enter(&self) -> Result<secret::Hold, Fail> {
+        self.need_open()?;
+        secret::enter(self.console_session().as_deref(), false)
+    }
+
+    /// `secret/…` (ADR 0037): only on the screen's own socket, and only for
+    /// a signed-in console (both checked before this).
+    fn secret_route(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
+        let ok = || Response::json(200, &json!({}));
+        self.need_open()?;
+        match route {
+            "secret/create" => self.secret_create(req),
+            "secret/unlock" => self.secret_unlock(req),
+            "secret/rewrap" => self.secret_rewrap(req),
+            "secret/password" => self.secret_password(req),
+            "secret/lock" => {
+                let b = body(req)?;
+                secret::lock(b["stop"] == true);
+                Ok(ok())
+            }
+            "secret/delete/confirm" => self.secret_delete_confirm(req),
+            "secret/delete" => {
+                let b = body(req)?;
+                let given = b["confirm"].as_str().unwrap_or_default().to_string();
+                if !lock(&self.confirms).take(SECRET_CONFIRM_ID, SECRET_CONFIRM_ID, &given) {
+                    return Err(Fail::new(
+                        "format.confirm_stale",
+                        "This took too long, or something changed. Type the password again.",
+                    ));
+                }
+                secret::delete()?;
+                eprintln!("alpd: the Secret folder was deleted");
+                Ok(ok())
+            }
+            "secret/list" => live_secret::list(&self.secret_enter()?, &body(req)?),
+            "secret/view" => live_secret::view(&self.secret_enter()?, req),
+            "secret/remove" => live_secret::remove(&self.secret_enter()?, &body(req)?),
+            "secret/out" => live_secret::out(self.secret_enter()?, &body(req)?),
+            "secret/move" => {
+                let b = body(req)?;
+                self.import_may()?;
+                live_secret::start_move(self.secret_enter()?, &b)
+            }
+            "secret/move/go-on" => {
+                body(req)?;
+                self.import_may()?;
+                live_secret::go_on(self.secret_enter()?)?;
+                Ok(ok())
+            }
+            "secret/move/stop" => {
+                body(req)?;
+                secret_move::stop();
+                Ok(ok())
+            }
+            "secret/returned/delete" => {
+                body(req)?;
+                self.not_critical()?;
+                let _way = self.secret_enter()?;
+                let n = secret_move::delete_returned()?;
+                Ok(Response::json(200, &json!({"deleted": n})))
+            }
+            _ => Err(Fail::new("request.not_found", "Not found.")),
+        }
+    }
+
+    /// `POST secret/create {password, own, words?, passphrase?}`. `own`: the
+    /// folder gets this new password of its own. Otherwise it is the ALP-OS
+    /// Password, and in an encrypted archive the recovery words are the
+    /// second way in, when the person types them now.
+    fn secret_create(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let pw = password_field(req)?;
+        let own = b["own"] == true;
+        self.import_may()?;
+        if secret::exists() {
+            return Err(Fail::new(
+                "secret.exists",
+                "There is a Secret folder already.",
+            ));
+        }
+        let mut words = None;
+        if own {
+            secret::check_new(&pw)?;
+            self.password_wait()?;
+            // The same word would open both: then it protects from nobody
+            // who knows the ALP-OS Password.
+            if index::protection() != "none" && (self.password_ok)(&pw).is_ok() {
+                return Err(Fail::new(
+                    "secret.password_same",
+                    "Choose a password that is not your ALP-OS Password.",
+                ));
+            }
+        } else {
+            if index::protection() == "none" {
+                return Err(Fail::new(
+                    "secret.needs_own",
+                    "This archive has no ALP-OS Password, so the Secret folder needs one of its own.",
+                ));
+            }
+            self.check_password(&pw)?;
+            let typed = zeroize::Zeroizing::new(b["words"].as_str().unwrap_or("").to_string());
+            if !typed.trim().is_empty() {
+                words = Some(self.secret_words(&b, &typed)?);
+            }
+        }
+        secret::create(
+            &pw,
+            words.as_ref().map(|w| w.as_str()),
+            own,
+            self.console_session(),
+        )?;
+        eprintln!("alpd: a Secret folder was made");
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// The typed recovery words' secret, when they are this archive's.
+    fn secret_words(&self, b: &Value, typed: &str) -> Result<zeroize::Zeroizing<String>, Fail> {
+        self.password_wait()?;
+        let passphrase =
+            zeroize::Zeroizing::new(b["passphrase"].as_str().unwrap_or("").to_string());
+        let wrong = || {
+            Fail::new(
+                "secret.words_wrong",
+                "These are not the recovery words of this archive. Please check them.",
+            )
+        };
+        let RecoveryInput::Secret(s) = recovery_input(typed, &passphrase)? else {
+            return Err(wrong());
+        };
+        match archive::check_recovery(&s) {
+            Ok(true) => Ok(s),
+            Ok(false) => {
+                lock(&self.tries).failed();
+                Err(wrong())
+            }
+            Err(e) => Err(recovery_fail(&e)),
+        }
+    }
+
+    /// `POST secret/unlock {password}`.
+    fn secret_unlock(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        let pw = password_field(req)?;
+        let Some(own) = secret::own_password() else {
+            return Err(Fail::new("secret.none", "There is no Secret folder."));
+        };
+        self.secret_open(own, &pw)?;
+        eprintln!("alpd: the Secret folder was opened");
+        // What a move left undone, and photos that a phone sent again.
+        let quiet = || secret::enter(self.console_session().as_deref(), true);
+        if self.import_may().is_ok()
+            && let Ok(way) = quiet()
+            && let Err(f) = live_secret::go_on(way)
+        {
+            eprintln!("alpd: secret folder: the move does not go on: {}", f.key);
+        }
+        if let Ok(way) = quiet() {
+            secret_move::look_for_returned(way);
+        }
+        Ok(Response::json(200, &json!({})))
+    }
+
+    fn secret_open(&self, own: bool, pw: &str) -> Result<(), Fail> {
+        if own {
+            // Wrong tries count with those of the sign-in. A right one does
+            // not take the others back: it says nothing about the ALP-OS
+            // Password.
+            self.password_wait()?;
+            return secret::open(pw, self.console_session()).inspect_err(|f| {
+                if f.key == "password.wrong" {
+                    lock(&self.tries).failed();
+                }
+            });
+        }
+        self.check_password(pw)?;
+        secret::open(pw, self.console_session()).map_err(|f| {
+            if f.key == "password.wrong" {
+                Fail::new(
+                    "secret.old_password",
+                    "Your ALP-OS Password was changed after this folder was made. Type the one from before, or your recovery words.",
+                )
+            } else {
+                f
+            }
+        })
+    }
+
+    /// `POST secret/rewrap {password, old | words, passphrase?}`: the folder
+    /// still has an earlier ALP-OS Password; from now on it has `password`,
+    /// the one of today.
+    fn secret_rewrap(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let pw = password_field(req)?;
+        if secret::own_password() != Some(false) {
+            return Err(Fail::new(
+                "secret.none",
+                "There is no Secret folder that opens with the ALP-OS Password.",
+            ));
+        }
+        self.check_password_keep_tries(&pw)?;
+        let typed = zeroize::Zeroizing::new(b["words"].as_str().unwrap_or("").to_string());
+        let old = zeroize::Zeroizing::new(b["old"].as_str().unwrap_or("").to_string());
+        let words = if typed.trim().is_empty() {
+            None
+        } else {
+            Some(self.secret_words(&b, &typed)?)
+        };
+        let how = match &words {
+            Some(w) => secret::Old::Words(w),
+            None => secret::Old::Password(&old),
+        };
+        secret::rewrap(&how, &pw).inspect_err(|f| {
+            if matches!(f.key, "password.wrong" | "secret.words_wrong") {
+                lock(&self.tries).failed();
+            }
+        })?;
+        eprintln!("alpd: the Secret folder has the ALP-OS Password of today");
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// `POST secret/password {password, new}`: another password for a folder
+    /// that has one of its own.
+    fn secret_password(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let pw = password_field(req)?;
+        let new = zeroize::Zeroizing::new(
+            field(&b, "new")?
+                .as_str()
+                .ok_or_else(|| Fail::new("request.json", "\"new\" must be text."))?
+                .to_string(),
+        );
+        if secret::own_password() != Some(true) {
+            return Err(Fail::new(
+                "secret.none",
+                "There is no Secret folder with a password of its own.",
+            ));
+        }
+        self.password_wait()?;
+        secret::rewrap(&secret::Old::Password(&pw), &new).inspect_err(|f| {
+            if f.key == "password.wrong" {
+                lock(&self.tries).failed();
+            }
+        })?;
+        eprintln!("alpd: the Secret folder has a new password");
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// `POST secret/delete/confirm {password}` or `{password, forgotten:
+    /// true, word: "DELETE"}` with the ALP-OS Password. The answer's
+    /// `confirm` is for one `secret/delete`.
+    fn secret_delete_confirm(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let pw = password_field(req)?;
+        let Some(own) = secret::own_password() else {
+            return Err(Fail::new("secret.none", "There is no Secret folder."));
+        };
+        if b["forgotten"] == true {
+            if b["word"] != "DELETE" {
+                return Err(Fail::new("secret.word", "Type DELETE to go on."));
+            }
+            // Without an ALP-OS Password whoever sits here may delete it,
+            // as they may delete the whole archive.
+            if index::protection() != "none" {
+                self.check_password(&pw)?;
+            }
+        } else if own {
+            self.password_wait()?;
+            secret::check(&pw).inspect_err(|f| {
+                if f.key == "password.wrong" {
+                    lock(&self.tries).failed();
+                }
+            })?;
+        } else {
+            self.check_password(&pw)?;
+        }
+        let token = lock(&self.confirms)
+            .issue(SECRET_CONFIRM_ID, SECRET_CONFIRM_ID.into())
+            .ok_or_else(|| Fail::new("internal", "The confirmation could not be prepared."))?;
+        Ok(Response::json(200, &json!({"confirm": token})))
+    }
+
     /// Background: the monthly damage check of the photo disks, only while
     /// nothing else works ([`poolcheck`]).
     fn watch_pool_check(self: &Arc<Self>) {
@@ -2311,10 +2648,7 @@ impl Live {
             loop {
                 std::thread::sleep(poolcheck::EVERY);
                 poolcheck::tick(
-                    me.archive_busy()
-                        || immich_restore::working()
-                        || importjob::working()
-                        || export::working(),
+                    me.archive_busy() || immich_restore::working() || Self::copying(),
                     days,
                 );
             }
@@ -2323,6 +2657,7 @@ impl Live {
 
     pub fn watch_space(self: &Arc<Self>) {
         self.watch_pool_check();
+        self.watch_secret();
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             loop {
@@ -2410,8 +2745,9 @@ impl Live {
         Ok(())
     }
 
-    /// `POST media/import/look {media, folders?}`: what is on the disk (or in
-    /// these folders, each a list of names) that the archive lacks.
+    /// `POST media/import/look {media, folders?, into?}`: what is on the disk
+    /// (or in these folders, each a list of names) that the archive lacks.
+    /// `into: "secret"`: that the open Secret folder lacks, for it.
     fn import_look(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let media = field(&b, "media")?
@@ -2431,7 +2767,12 @@ impl Live {
             .map(|f| live_media::path_names(f).map(|n| n.iter().collect()))
             .collect::<Result<Vec<PathBuf>, Fail>>()?;
         self.import_may()?;
-        importjob::look(&media, only)?;
+        let way = if b["into"] == "secret" {
+            Some(self.secret_enter()?)
+        } else {
+            None
+        };
+        importjob::look(&media, only, way)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -2454,7 +2795,10 @@ impl Live {
             ),
         };
         self.import_may()?;
-        importjob::start(picked.as_deref())?;
+        let way = importjob::for_secret()
+            .then(|| self.secret_enter())
+            .transpose()?;
+        importjob::start(picked.as_deref(), way)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -2720,6 +3064,9 @@ impl Live {
             "console/lock" if post => body(req).map(|_| {
                 *lock(&self.console) = Console::default();
                 lock(&self.confirms).clear();
+                // Nobody looks into the Secret folder any more; what is
+                // being copied into it goes to its end first.
+                secret::lock(false);
                 // The Terminal ends with the console (plan rule 5), and
                 // so does the maintenance terminal (ADR 0043).
                 live_terminal::stop();
@@ -2938,6 +3285,25 @@ impl Live {
                 export::ask_stop();
                 Ok(Response::json(200, &json!({})))
             }
+            "secret/view" if get => self.secret_route(route, req),
+            "secret/create"
+            | "secret/unlock"
+            | "secret/rewrap"
+            | "secret/password"
+            | "secret/lock"
+            | "secret/delete/confirm"
+            | "secret/delete"
+            | "secret/list"
+            | "secret/remove"
+            | "secret/out"
+            | "secret/move"
+            | "secret/move/go-on"
+            | "secret/move/stop"
+            | "secret/returned/delete"
+                if post =>
+            {
+                self.secret_route(route, req)
+            }
             // Import (ADR 0051): look through a disk, then copy.
             "media/import/look" if post => self.import_look(req),
             "media/import/start" if post => self.import_start(req),
@@ -3113,6 +3479,21 @@ impl Live {
             | "files/export/find"
             | "files/export/start"
             | "files/export/stop"
+            | "secret/view"
+            | "secret/create"
+            | "secret/unlock"
+            | "secret/rewrap"
+            | "secret/password"
+            | "secret/lock"
+            | "secret/delete/confirm"
+            | "secret/delete"
+            | "secret/list"
+            | "secret/remove"
+            | "secret/out"
+            | "secret/move"
+            | "secret/move/go-on"
+            | "secret/move/stop"
+            | "secret/returned/delete"
             | "media/import/look"
             | "media/import/start"
             | "media/import/stop"
@@ -3188,6 +3569,15 @@ impl Live {
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
         v["export"] = if open { export::json() } else { Value::Null };
+        v["secret"] = if open {
+            secret::json(self.console_session().as_deref())
+        } else {
+            Value::Null
+        };
+        if v["secret"]["phase"] != "open" {
+            live_secret::hide(&mut v["import"]);
+            live_secret::hide(&mut v["export"]);
+        }
         v
     }
 
@@ -5050,6 +5440,8 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
+                // First: it asks a move to stop too.
+                secret::shut().map_err(|e| job::End::failed(archive::CODE_RESET, "deleting", e))?;
                 if !importjob::stop(IMPORT_STOP) || !export::stop(IMPORT_STOP) {
                     return Err(job::End::failed(
                         archive::CODE_RESET,
@@ -5447,7 +5839,7 @@ impl Live {
             install: live_install::running() || live_target::active(),
             update: Job::running(&lock(&self.update).job),
             encrypting: index::encrypting(),
-            copying: importjob::working() || export::working() || immich_restore::working(),
+            copying: Self::copying() || immich_restore::working(),
             power: lock(&self.power_job).is_some(),
         }
     }
@@ -5569,6 +5961,9 @@ impl Live {
         }
         if !export::stop(IMPORT_STOP) {
             eprintln!("alpd: export: still copying at the end");
+        }
+        if let Err(e) = secret::shut() {
+            eprintln!("alpd: secret folder: still open at the end: {e}");
         }
         // Photos came in since the last backup of the gallery's database:
         // one more, so that a new stick can bring the gallery back.

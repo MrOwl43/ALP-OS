@@ -158,12 +158,29 @@ fn key(k: &Key) -> Value {
     }
 }
 
+/// Bring the gallery's list up to date now, for who needs it before going
+/// on (a move into the Secret folder).
+pub fn fresh() -> Result<(), String> {
+    if !immich::ping() {
+        return Err("the photo service is not running".into());
+    }
+    read_gallery()
+}
+
 /// `POST files/list {path, search, kind, format, device, sort, offset}`.
 pub fn list(b: &Value) -> Result<Response, Fail> {
     let a = ask(b)?;
     refresh();
-    let p = filelist::page(&a, &mut |say| each(say));
-    let root = Path::new(archive::FILES_MNT);
+    let mut v = page(&a, Path::new(archive::FILES_MNT), &mut |say| each(say));
+    let now = reading().now;
+    // The first reading of a gallery: the list is still growing.
+    v["reading"] = json!(now.filter(|_| !gallery().complete()));
+    Ok(Response::json(200, &v))
+}
+
+/// One page of the files `each` gives; those with a place are below `root`.
+pub fn page(a: &Ask, root: &Path, each: filelist::Each) -> Value {
+    let p = filelist::page(a, each);
     let files: Vec<Value> = p
         .files
         .iter()
@@ -178,24 +195,18 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
                 "key": key(&f.key)})
         })
         .collect();
-    let now = reading().now;
-    Ok(Response::json(
-        200,
-        &json!({
-            "folders": p.folders.iter().map(|(n, c)| json!({"name": n, "files": c})).collect::<Vec<_>>(),
-            "files": files, "all": p.all, "bytes": p.bytes, "more": p.more,
-            "offset": a.offset, "next": a.offset + p.files.len(),
-            "formats": p.formats, "devices": p.devices,
-            // The first reading of a gallery: the list is still growing.
-            "reading": now.filter(|_| !gallery().complete()),
-        }),
-    ))
+    json!({
+        "folders": p.folders.iter().map(|(n, c)| json!({"name": n, "files": c})).collect::<Vec<_>>(),
+        "files": files, "all": p.all, "bytes": p.bytes, "more": p.more,
+        "offset": a.offset, "next": a.offset + p.files.len(),
+        "formats": p.formats, "devices": p.devices,
+    })
 }
 
 /// How many files these find, and how much that is.
-fn sum(a: &Ask) -> (u64, u64) {
+pub fn sum(a: &Ask, each: filelist::Each) -> (u64, u64) {
     let (mut n, mut bytes) = (0u64, 0u64);
-    filelist::found(a, &mut |say| each(say), &mut |f| {
+    filelist::found(a, each, &mut |f| {
         // A live photo is two files.
         n += 1 + u64::from(f.live.is_some());
         bytes += f.size;
@@ -208,7 +219,7 @@ fn sum(a: &Ask) -> (u64, u64) {
 pub fn export_find(b: &Value) -> Result<Response, Fail> {
     let a = ask(b)?;
     refresh();
-    let (files, bytes) = sum(&a);
+    let (files, bytes) = sum(&a, &mut |say| each(say));
     let mut devices = std::collections::BTreeSet::new();
     each(&mut |f| {
         if devices.len() < 200 && !devices.contains(&f.device) {
@@ -230,13 +241,14 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
     let a = ask(b)?;
     export::start(
         &media,
-        sum(&a),
+        sum(&a, &mut |say| each(say)),
         Box::new(move |copy| {
             let mut go_on = true;
             filelist::found(&a, &mut |say| each(say), &mut |f| {
                 go_on = go_on && copy(f);
             });
         }),
+        None,
     )?;
     Ok(Response::json(202, &json!({})))
 }
@@ -270,20 +282,31 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
     let at = query_param(&req.query, "at")
         .and_then(|p| serde_json::from_str::<Value>(&p).ok())
         .ok_or_else(no_view)
-        .and_then(|v| path_names(&v))?;
-    // Only the person's own folders; never the photo service's store.
-    if at.len() < 2 || !layout::TOP_FOLDERS.contains(&at[0].as_str()) {
-        return Err(no_view());
-    }
-    let name = at[at.len() - 1].clone();
-    let at: PathBuf = at.iter().collect();
+        .and_then(|v| place(&v))?;
+    let name = at.file_name().unwrap_or_default().to_string_lossy();
     if matches!(Kind::of(&name), Kind::Photo | Kind::Video)
         && let Some(id) = gallery().id_of(&at)
         && let Ok((ct, body)) = immich::asset_preview(&id)
     {
         return Ok(send(ct, body));
     }
-    // Not in the gallery (yet): what the screen can show by itself.
+    // Not in the gallery (yet).
+    show(Path::new(archive::FILES_MNT), &at)
+}
+
+/// The place of a file from its names: only in the person's own folders,
+/// never the photo service's store.
+pub fn place(names: &Value) -> Result<PathBuf, Fail> {
+    let at = path_names(names)?;
+    if at.len() < 2 || !layout::TOP_FOLDERS.contains(&at[0].as_str()) {
+        return Err(no_view());
+    }
+    Ok(at.iter().collect())
+}
+
+/// The file `at` below `root`, when it is one the screen can show by itself.
+pub fn show(root: &Path, at: &Path) -> Result<Response, Fail> {
+    let name = at.file_name().unwrap_or_default().to_string_lossy();
     let ct = content_type(&name)
         .filter(|c| c.starts_with("image/") || c.starts_with("text/"))
         .ok_or_else(no_view)?;
@@ -291,7 +314,7 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
         eprintln!("alpd: files: not readable: {}", e.kind());
         Fail::new("media.unreadable", "This file could not be read.")
     };
-    let f = import::open_file(Path::new(archive::FILES_MNT), &at).map_err(unreadable)?;
+    let f = import::open_file(root, at).map_err(unreadable)?;
     let most = if ct.starts_with("text/") {
         TEXT_MAX
     } else if f.metadata().map_err(unreadable)?.len() <= PICTURE_MAX {

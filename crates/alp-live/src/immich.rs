@@ -1147,6 +1147,84 @@ pub fn trash_assets(ids: &[String]) -> Result<usize, Fail> {
     })
 }
 
+/// Delete these assets for good, not to the trash, with their pictures and
+/// everything the photo service knows about them (its jobs do that a moment
+/// later). Ids it does not know any more are no error.
+pub fn delete_assets(ids: &[String]) -> Result<(), Fail> {
+    let ids: Vec<&String> = ids
+        .iter()
+        .filter(|i| safe_id(&json!(i)).is_some())
+        .collect();
+    as_family(|auth| {
+        for some in ids.chunks(500) {
+            let r = call(
+                "DELETE",
+                "/assets",
+                auth,
+                Some(&json!({"ids": some, "force": true})),
+            )?;
+            if (200..300).contains(&r.status) {
+                continue;
+            }
+            // One id that is gone already makes it refuse them all.
+            for id in some {
+                let there = call("GET", &format!("/assets/{id}"), auth, None)?.status;
+                if there == 200 {
+                    let r = call(
+                        "DELETE",
+                        "/assets",
+                        auth,
+                        Some(&json!({"ids": [id], "force": true})),
+                    )?;
+                    if !(200..300).contains(&r.status) {
+                        return Err(failed(format!(
+                            "The photo service did not delete a photo (answer {}).",
+                            r.status
+                        )));
+                    }
+                } else if !(400..500).contains(&there) {
+                    return Err(failed(format!(
+                        "The photo service did not answer (answer {there})."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Which of these files (SHA-1, hex) the gallery has: their ids.
+pub fn have(sums: &[String]) -> Result<Vec<String>, Fail> {
+    as_family(|auth| {
+        let mut ids = Vec::new();
+        for some in sums.chunks(500) {
+            let ask: Vec<Value> = some
+                .iter()
+                .map(|s| json!({"id": s, "checksum": s}))
+                .collect();
+            let r = call(
+                "POST",
+                "/assets/bulk-upload-check",
+                auth,
+                Some(&json!({"assets": ask})),
+            )?;
+            let v = r
+                .json()
+                .filter(|_| (200..300).contains(&r.status))
+                .ok_or_else(|| failed("The photo service did not answer."))?;
+            ids.extend(
+                v["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|x| x["action"] == "reject" && x["isTrashed"] != true)
+                    .filter_map(|x| safe_id(&x["assetId"])),
+            );
+        }
+        Ok(ids)
+    })
+}
+
 /// Empty the family's trash for good.
 pub fn empty_trash() -> Result<(), Fail> {
     as_family(|auth| {

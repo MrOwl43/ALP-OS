@@ -2249,6 +2249,8 @@ pub fn encrypt_precheck() -> Result<(), String> {
 /// The caller stopped Immich; the index is encrypted already.
 pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> {
     let rec = record().ok_or("no archive set up yet")?;
+    // It is copied as it is on the disk, encrypted by its own key.
+    crate::secret::shut()?;
     let dir = Path::new(HOST_MNT).join(DIR);
     let plain = dir.join(PLAIN);
     let partial = dir.join(DATA_PARTIAL);
@@ -2942,6 +2944,7 @@ pub fn close() -> Result<(), String> {
 /// go of the disk; or an old archive's bind mount and Btrfs), close an old
 /// archive and detach our loop devices; the disk stays mounted.
 fn release() -> Result<(), String> {
+    crate::secret::shut()?;
     crate::vault::unmount(Path::new(FILES_MNT))?;
     if is_mounted(POOL_MNT) {
         run("umount", &[POOL_MNT])?;

@@ -262,8 +262,8 @@ pub struct Page {
 /// Gives every file to what it is called with.
 pub type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(File));
 
-/// Every file of the archive, one after the other.
-pub fn each(catalog: &Path, gallery: &List, say: &mut dyn FnMut(File)) {
+/// Every file on a catalog, one after the other.
+pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) {
     Catalog::each(catalog, &mut |size, day, at| {
         let Some(name) = at.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             return;
@@ -284,6 +284,11 @@ pub fn each(catalog: &Path, gallery: &List, say: &mut dyn FnMut(File)) {
             live: None,
         });
     });
+}
+
+/// Every file of the archive, one after the other.
+pub fn each(catalog: &Path, gallery: &List, say: &mut dyn FnMut(File)) {
+    cataloged(catalog, say);
     gallery.each(&mut |a| {
         // Imported files are in the catalog already.
         if a.at.is_none() {

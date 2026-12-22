@@ -64,6 +64,7 @@ dependencies = [
  "bip39",
  "bitcoin_hashes",
  "qrcodegen",
+ "serde",
  "serde_json",
  "toml",
  "zeroize",
