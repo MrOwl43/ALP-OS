@@ -1,5 +1,25 @@
 # Stream B notes: storage and keys
 
+## Plan: change the password with three recovery words (owner option A 2026-12-22, branch pwchange)
+
+ADR 0054. Files: `crates/alp-storage/src/{password_change,restart_unlock,lib}.rs` (cryptsetup steps, slot 29),
+`crates/alp-live/src/{wordcheck,index,archive,target,lib}.rs` (the word check file, the change in order, resume),
+`crates/alp-core/src/{live_api,live_target}.rs` (GET/POST `password/change`, check written at commit),
+`crates/alp-screen/src/account.rs`, `ui/live/{app,api,mock}.js`, `ui/live/i18n/en.json`,
+`errors/{catalog.toml,codes.lock}` (ALP-KEY-200), `docs/plans/live-alpha-api.md`. No new dependencies
+(bitcoin_hashes HMAC-SHA256 and zeroize are in the tree).
+
+1. Slot 29 of the index (the change slot): a random key kept in the index (`keys/change.key`), made like
+   slot 30 after a typed password opened the index (also with serious encryption). It (or slot 30's key)
+   is the proof for adding the new password slot and removing the old one, so the old password is not needed.
+2. Change order: marker in the index, add new slot (argon2id), test it, remove old password slots, remove
+   marker; then maintenance login, folder archive password file, pool members (password_sync). A cut
+   leaves both or the new one; the next typed password settles a left marker (the typed one wins).
+3. Word check `keys/words.check` (0600, in the index): per-archive salt, HMAC-SHA256 per word position.
+   Removed before a recovery commit, written after it (setup v3 helper and Settings).
+4. API: GET mode words / words_all / password (+ positions); POST checks with the shared back-off.
+5. Tests: mock cryptsetup for slot order and cut points, word check, API shapes, no secret in errors.
+
 ## Plan: Start over keeps the archive unless asked (owner decision 2026-12-21, branch M/f094-reset)
 
 Owner: Start over always resets ALP-OS and its settings; the person is asked whether to also erase the

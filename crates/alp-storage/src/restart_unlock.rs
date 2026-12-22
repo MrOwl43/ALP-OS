@@ -39,11 +39,11 @@ pub const CLOCK_SLACK_SECS: u64 = 120;
 
 const CODE: &str = "ALP-STO-005";
 /// The typed password and the restart keys only: never a token plugin.
-const NO_TOKENS: &str = "--disable-external-tokens";
+pub(crate) const NO_TOKENS: &str = "--disable-external-tokens";
 const MAGIC: &str = "alp-restart-unlock 1";
 /// Random 256-bit keys need no stretching (spec block 5: keyfile slots need
 /// no expensive KDF); cryptsetup's minimum for PBKDF2.
-const CHEAP_KDF: [&str; 4] = ["--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000"];
+pub(crate) const CHEAP_KDF: [&str; 4] = ["--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000"];
 
 /// This start: its boot id and the wall clock in seconds since 1970.
 #[derive(Debug, Clone)]
@@ -103,12 +103,12 @@ fn error(detail: impl Into<String>) -> HwError {
 
 /// A wiped buffer with room for `cap` bytes from the start: filling it up
 /// to `cap` never moves it (a move would leave an unwiped copy behind).
-fn secret_buf(cap: usize) -> Zeroizing<Vec<u8>> {
+pub(crate) fn secret_buf(cap: usize) -> Zeroizing<Vec<u8>> {
     Zeroizing::new(Vec::with_capacity(cap))
 }
 
 /// Append `key`'s text form (64 bytes) to `buf`, within its capacity.
-fn push_hex(buf: &mut Zeroizing<Vec<u8>>, key: &UnlockKey) {
+pub(crate) fn push_hex(buf: &mut Zeroizing<Vec<u8>>, key: &UnlockKey) {
     debug_assert!(
         buf.capacity() - buf.len() >= UNLOCK_KEY_HEX,
         "would reallocate"
@@ -117,7 +117,7 @@ fn push_hex(buf: &mut Zeroizing<Vec<u8>>, key: &UnlockKey) {
     let _ = key.write_hex(&mut **buf);
 }
 
-fn hex(key: &UnlockKey) -> Zeroizing<Vec<u8>> {
+pub(crate) fn hex(key: &UnlockKey) -> Zeroizing<Vec<u8>> {
     let mut buf = secret_buf(UNLOCK_KEY_HEX);
     push_hex(&mut buf, key);
     buf
@@ -125,7 +125,7 @@ fn hex(key: &UnlockKey) -> Zeroizing<Vec<u8>> {
 
 /// cryptsetup's exit code for "no key available with this passphrase"
 /// (the same test as `index::wrong_or`; never its English text).
-const WRONG_KEY: i32 = 2;
+pub(crate) const WRONG_KEY: i32 = 2;
 
 /// The LUKS UUID of `dev` (the ticket names the index it belongs to).
 fn luks_uuid(r: &mut dyn Run, dev: &str) -> Result<String> {
@@ -140,7 +140,7 @@ fn luks_uuid(r: &mut dyn Run, dev: &str) -> Result<String> {
 /// Does `key` open `slot` of `dev`? Nothing is opened. An empty slot is
 /// "no" without asking cryptsetup (it answers that with exit code 1, like
 /// a wrong parameter).
-fn opens(r: &mut dyn Run, dev: &str, slot: u8, key: &UnlockKey) -> Result<bool> {
+pub(crate) fn opens(r: &mut dyn Run, dev: &str, slot: u8, key: &UnlockKey) -> Result<bool> {
     if !keyslots(r, dev)?.contains(&slot) {
         return Ok(false);
     }

@@ -137,7 +137,10 @@
     recoveryDiscard: () => raw("POST", "live/recovery/discard", {}),
     setupProgress: (body) => raw("POST", "live/setup/progress", body),   // T09 (feature setup_progress)
     setupFinish: () => raw("POST", "live/setup/finish", {}),   // T09 without setup_progress: a restart does not start setup again
-    passwordChange: (password, new_password) => raw("POST", "live/password/change", { password, new_password }),
+    // ADR 0054: alpd says what a change asks for: { mode: "words" (positions: [i, j, k]) | "words_all" (words: 12, passphrase) | "password" }.
+    passwordChangeAsk: () => raw("GET", "live/password/change"),
+    // body: { words: { "<position>": "<word>" } | password, passphrase?, new_password, confirm }
+    passwordChange: (body) => raw("POST", "live/password/change", body),
     reportSave: () => raw("POST", "live/report/save", {}),
     setPrefs: (p) => raw("POST", "live/prefs", p),
     galleryRestore: (restore) => raw("POST", "live/gallery/restore", { restore: !!restore }),   // feature restore_ask: the answer when state.immich.restore_ask

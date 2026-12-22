@@ -63,6 +63,17 @@ fn pw_entry(ctx: &Ctx, label: &str) -> gtk4::PasswordEntry {
     e
 }
 
+/// Wipe every text in a JSON value (words and passwords of a request)
+/// before it is dropped.
+fn wipe_json(v: &mut Value) {
+    match v {
+        Value::String(s) => zeroize::Zeroize::zeroize(s),
+        Value::Array(a) => a.iter_mut().for_each(wipe_json),
+        Value::Object(o) => o.values_mut().for_each(wipe_json),
+        _ => {}
+    }
+}
+
 /// What was wrong with the last try goes once the person types again (walk
 /// of 0.2.94: "too short" stayed under a password long enough).
 fn clear_on_typing(note: &Rc<style::Note>, fields: &[&gtk4::PasswordEntry]) {
@@ -261,13 +272,161 @@ impl AccountUi {
     // ------------------------------------------------ change password
 
     fn change_password(self: &Rc<Self>, from: &gtk4::Button) {
+        // alpd says what the change asks for (ADR 0054): three words, all
+        // the words, or the current password.
+        let me = self.clone();
+        let from = from.clone();
+        self.ctx.run(
+            |c| c.get("live/password/change"),
+            move |r| match r {
+                Ok(v) => match v["mode"].as_str() {
+                    Some("words") => {
+                        let pos: Vec<usize> = v["positions"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_u64)
+                                    .filter_map(|p| usize::try_from(p).ok())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if pos.len() == 3 {
+                            me.words_page(&pos);
+                        } else {
+                            me.ctx.fail(&local_error("password.change_again"));
+                        }
+                    }
+                    Some("words_all") => {
+                        me.all_words_page(&from, v["passphrase"].as_bool().unwrap_or(false))
+                    }
+                    _ => me.password_proof(&from),
+                },
+                Err(e) => me.ctx.fail(&e),
+            },
+        );
+    }
+
+    /// The current password proves the change (not encrypted, or no words).
+    fn password_proof(self: &Rc<Self>, from: &gtk4::Button) {
         let me = self.clone();
         dialogs::ask_password(&self.ctx, from, "confirm.pwchange", move |cur| {
-            me.new_password_page(cur)
+            let cur = Rc::new(cur);
+            let sub = me.ctx.t("pwc.sub");
+            me.new_password_page(
+                &sub,
+                Vec::new(),
+                Rc::new(move || Ok(json!({"password": cur.as_str()}))),
+                Rc::new(|| {}),
+            );
         });
     }
 
-    fn new_password_page(self: &Rc<Self>, cur: Zeroizing<String>) {
+    /// Three words at the places alpd chose.
+    fn words_page(self: &Rc<Self>, pos: &[usize]) {
+        let ctx = &self.ctx;
+        let mut widgets: Vec<gtk4::Widget> = Vec::new();
+        let mut entries: Vec<(usize, gtk4::Entry)> = Vec::new();
+        for &p in pos {
+            let label = ctx.fill("pwc.word.n", &[("n", &p.to_string())]);
+            let e = gtk4::Entry::builder()
+                .hexpand(true)
+                .css_classes(["word-entry"])
+                .input_hints(gtk4::InputHints::NO_SPELLCHECK | gtk4::InputHints::LOWERCASE)
+                .build();
+            style::name(&e, &label);
+            widgets.push(style::field(&label, &e).upcast());
+            entries.push((p, e));
+        }
+        let entries = Rc::new(entries);
+        let (e1, e2) = (entries.clone(), entries.clone());
+        self.new_password_page(
+            &ctx.t("pwc.words.sub"),
+            widgets,
+            Rc::new(move || {
+                let mut m = serde_json::Map::new();
+                for (p, e) in e1.iter() {
+                    let w = Zeroizing::new(e.text().trim().to_lowercase());
+                    if w.is_empty() {
+                        return Err("pwc.words.missing");
+                    }
+                    m.insert(p.to_string(), Value::from(w.as_str()));
+                }
+                Ok(json!({ "words": m }))
+            }),
+            Rc::new(move || {
+                for (_, e) in e2.iter() {
+                    e.set_text("");
+                }
+            }),
+        );
+    }
+
+    /// An archive made before the words' check: all the words (and the
+    /// extra passphrase with serious encryption), or the current password.
+    fn all_words_page(self: &Rc<Self>, from: &gtk4::Button, passphrase: bool) {
+        let ctx = &self.ctx;
+        let (sheet, words) = crate::setup::word_sheet(&ctx.texts);
+        let pp = pw_entry(ctx, &ctx.t("where.reopen.pp"));
+        let use_pw = gtk4::Button::builder()
+            .label(ctx.t("pwc.all.use_password"))
+            .css_classes(["flat"])
+            .halign(gtk4::Align::Center)
+            .build();
+        let mut widgets: Vec<gtk4::Widget> = vec![sheet.upcast()];
+        if passphrase {
+            widgets.push(style::field(&ctx.t("where.reopen.pp"), &pp).upcast());
+        }
+        widgets.push(use_pw.clone().upcast());
+        {
+            let (me, from) = (self.clone(), from.clone());
+            use_pw.connect_clicked(move |_| me.password_proof(&from));
+        }
+        let words = Rc::new(words);
+        let (w1, w2, pp1, pp2) = (words.clone(), words, pp.clone(), pp);
+        self.new_password_page(
+            &ctx.t("pwc.all.sub"),
+            widgets,
+            Rc::new(move || {
+                // Only the shown entries (12, or 15 on an older paper).
+                let typed: Vec<Zeroizing<String>> = w1
+                    .iter()
+                    .filter(|e| gtk4::prelude::WidgetExt::is_visible(*e))
+                    .map(|e| Zeroizing::new(e.text().trim().to_lowercase()))
+                    .collect();
+                if typed.iter().any(|w| w.is_empty()) {
+                    return Err("pwc.words.missing");
+                }
+                let m: serde_json::Map<String, Value> = typed
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| ((i + 1).to_string(), Value::from(w.as_str())))
+                    .collect();
+                let pass = Zeroizing::new(pp1.text().to_string());
+                Ok(if passphrase && !pass.is_empty() {
+                    json!({"words": m, "passphrase": pass.as_str()})
+                } else {
+                    json!({ "words": m })
+                })
+            }),
+            Rc::new(move || {
+                for e in w2.iter() {
+                    e.set_text("");
+                }
+                pp2.set_text("");
+            }),
+        );
+    }
+
+    /// The proof (`proof`: the request's proof part, or the key of what is
+    /// missing), the new password twice, then the warning and the slide.
+    /// `forget` empties the proof's fields.
+    fn new_password_page(
+        self: &Rc<Self>,
+        sub: &str,
+        proof_widgets: Vec<gtk4::Widget>,
+        proof: Rc<dyn Fn() -> Result<Value, &'static str>>,
+        forget: Rc<dyn Fn()>,
+    ) {
         let ctx = &self.ctx;
         let (p1, p2) = (
             pw_entry(ctx, &ctx.t("pwc.new")),
@@ -289,32 +448,49 @@ impl AccountUi {
             style::field(&ctx.t("pwc.new"), &p1),
             style::field(&ctx.t("pw.again"), &p2),
         );
+        let mut rest: Vec<&gtk4::Widget> = proof_widgets.iter().collect();
+        let tail: [&gtk4::Widget; 5] = [
+            f1.upcast_ref(),
+            f2.upcast_ref(),
+            note.root.upcast_ref(),
+            go.upcast_ref(),
+            cancel.upcast_ref(),
+        ];
+        rest.extend(tail);
         form_page(
             ctx,
             "pwchange",
             "dialog-password-symbolic",
             Tone::Bad,
             &ctx.t("pwc.title"),
-            &ctx.t("pwc.sub"),
-            &[
-                f1.upcast_ref(),
-                f2.upcast_ref(),
-                note.root.upcast_ref(),
-                go.upcast_ref(),
-                cancel.upcast_ref(),
-            ],
+            sub,
+            &rest,
         );
-        p1.grab_focus();
+        if proof_widgets.is_empty() {
+            p1.grab_focus();
+        } else {
+            style::focus_next(&proof_widgets[0]);
+        }
         let (p1b, p2b) = (p1.clone(), p2.clone());
-        let cur = Rc::new(cur);
         let c = ctx.clone();
-        cancel.connect_clicked(move |_| c.back_to("password"));
+        let f = forget.clone();
+        cancel.connect_clicked(move |_| {
+            f();
+            c.back_to("password");
+        });
         clear_on_typing(&note, &[&p1, &p2]);
         let submit = {
-            let (me, p1, p2, note, cur) = (self.clone(), p1.clone(), p2.clone(), note, cur);
+            let (me, p1, p2, note) = (self.clone(), p1.clone(), p2.clone(), note);
             move || {
                 let a = Zeroizing::new(p1.text().to_string());
                 let b = Zeroizing::new(p2.text().to_string());
+                let body = match proof() {
+                    Ok(v) => v,
+                    Err(k) => {
+                        note.say("warn", &me.ctx.t(k));
+                        return;
+                    }
+                };
                 if a.chars().count() < 8 {
                     note.say("warn", &me.ctx.err_text(&local_error("password.too_short")));
                     return;
@@ -325,7 +501,15 @@ impl AccountUi {
                 }
                 p1.set_text("");
                 p2.set_text("");
-                me.change_danger(cur.clone(), a);
+                forget();
+                // Kept as wiped text until it is sent, not as a long-lived
+                // JSON value.
+                let mut body = body;
+                body["new_password"] = Value::from(a.as_str());
+                body["confirm"] = Value::from(a.as_str());
+                let text = Zeroizing::new(body.to_string());
+                wipe_json(&mut body);
+                me.change_danger(text);
             }
         };
         let submit = Rc::new(submit);
@@ -335,10 +519,12 @@ impl AccountUi {
         p1b.connect_activate(move |_| style::focus_next(&p2b));
     }
 
-    fn change_danger(self: &Rc<Self>, cur: Rc<Zeroizing<String>>, new: Zeroizing<String>) {
+    /// The warning and the slide; then alpd changes the password everywhere
+    /// in one step (ADR 0054). `proof`: the words or the current password.
+    fn change_danger(self: &Rc<Self>, body: Zeroizing<String>) {
         let ctx = &self.ctx;
         let (c1, c2) = (ctx.clone(), ctx.clone());
-        let new = Rc::new(new);
+        let body = Rc::new(body);
         dialogs::danger(
             ctx,
             Danger {
@@ -349,14 +535,18 @@ impl AccountUi {
                 keep: vec![ctx.t("danger.pwc.keep1"), ctx.t("danger.pwc.keep2")],
                 warn: None,
                 confirm: Confirm::Slide(ctx.t("danger.pwc.slide")),
-                working: None,
+                working: Some(ctx.t("danger.pwc.working")),
                 on_cancel: Rc::new(move || c1.back_to("password")),
                 on_confirm: Rc::new(move |h| {
                     let c = c2.clone();
-                    let (cur, new) = (cur.clone(), new.clone());
-                    c2.post(
-                        "live/password/change",
-                        json!({"password": cur.as_str(), "new_password": new.as_str()}),
+                    let body = (*body).clone();
+                    c2.run(
+                        move |cl| {
+                            let mut v: Value = serde_json::from_str(&body).unwrap_or_default();
+                            let r = cl.post_slow("live/password/change", &v);
+                            wipe_json(&mut v);
+                            r
+                        },
                         move |r| match r {
                             Ok(_) => {
                                 c.refresh();

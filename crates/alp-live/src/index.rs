@@ -1212,6 +1212,10 @@ pub fn reset(progress: crate::wipe::Progress) -> Result<String, String> {
         return Ok("no index was set up".into());
     };
     let was_plain = plain();
+    // The words' check goes first (ADR 0054); the erase destroys it anyway.
+    if let Err(e) = words_check_remove() {
+        eprintln!("ALP-OS Live: reset: the words' check stays until the erase: {e}");
+    }
     close()?;
     let (name, partuuid) = index_partition()?;
     let how = if was_plain {
@@ -1652,6 +1656,317 @@ fn take_opening<'a>(
         }
         Err(TryLockError::WouldBlock) => None,
     }
+}
+
+// ------------------------------------------- password change (ADR 0054)
+
+/// The change slot's key (slot 29), inside the index (never outside it).
+const CHANGE_KEY_REL: &str = "keys/change.key";
+/// The check of the recovery words (ADR 0054), inside the index.
+const WORDS_CHECK_REL: &str = "keys/words.check";
+/// Names the new password's slot while a change runs.
+const CHANGE_MARKER_REL: &str = "keys/password-change";
+const CHANGE_MARKER_MAGIC: &str = "alp-password-change 1";
+/// One password change step at a time (change, settle, change slot made).
+static CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn change_lock() -> std::sync::MutexGuard<'static, ()> {
+    CHANGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn kept_key(rel: &str) -> Option<alp_crypto::keys::UnlockKey> {
+    let text = zeroize::Zeroizing::new(fs::read_to_string(path(rel)).ok()?);
+    alp_crypto::keys::UnlockKey::from_hex(&text).ok()
+}
+
+fn store_key(rel: &str, key: &alp_crypto::keys::UnlockKey) -> Result<(), String> {
+    // 64 bytes, allocated once (never moved, see restart_unlock).
+    let mut text = zeroize::Zeroizing::new(Vec::with_capacity(alp_crypto::keys::UNLOCK_KEY_HEX));
+    key.write_hex(&mut *text).map_err(|e| e.to_string())?;
+    let text = std::str::from_utf8(&text).map_err(|e| e.to_string())?;
+    write_atomic(&path(rel), text)
+}
+
+fn remove_synced(p: &Path) -> Result<(), String> {
+    match fs::remove_file(p) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    }
+    fs::File::open(p.parent().unwrap_or(Path::new("/")))
+        .and_then(|d| d.sync_all())
+        .map_err(|e| e.to_string())
+}
+
+/// An encrypted index that is open and not being encrypted: the only one
+/// whose password can change through key slots.
+fn encrypted_open() -> bool {
+    configured().is_some() && !plain() && is_open() && !encrypting() && encrypt_step().is_none()
+}
+
+/// Keep the check of the recovery `words` (ADR 0054) inside the open
+/// encrypted index, with a new random salt. Called right after a code was
+/// committed. Nothing for an unprotected index (it has no words).
+pub fn words_check_write(words: &[String]) -> Result<(), String> {
+    if configured().is_none() || plain() || !is_open() {
+        return Ok(());
+    }
+    let mut salt = [0u8; crate::wordcheck::SALT_BYTES];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut salt))
+        .map_err(|e| format!("no random numbers: {e}"))?;
+    let archive = words_archive_id().ok_or("no archive is set up")?;
+    let check = crate::wordcheck::Check::make(&archive, words, salt);
+    zeroize::Zeroize::zeroize(&mut salt);
+    write_atomic(&path(WORDS_CHECK_REL), &check.render())
+}
+
+/// Remove the check (synced): before a recovery code is committed, and at
+/// Start over. Missing: nothing to do.
+pub fn words_check_remove() -> Result<(), String> {
+    if !is_open() {
+        return Ok(());
+    }
+    remove_synced(&path(WORDS_CHECK_REL))
+}
+
+/// The archive a words' check belongs to: the pool's file system, else the
+/// folder archive's file system and id. None: no archive set up.
+fn words_archive_id() -> Option<String> {
+    if let Some(r) = crate::pool::record() {
+        return Some(format!("pool:{}", r.fs_uuid));
+    }
+    crate::archive::record().map(|r| format!("folder:{}:{}", r.fs_uuid, r.id))
+}
+
+/// The check of the words, if the open index has a valid one for the
+/// archive set up now. A check of another archive (forgotten, replaced,
+/// restored) is removed and never counts.
+pub fn words_check() -> Option<crate::wordcheck::Check> {
+    if !is_open() {
+        return None;
+    }
+    let text = zeroize::Zeroizing::new(fs::read_to_string(path(WORDS_CHECK_REL)).ok()?);
+    let check = crate::wordcheck::Check::parse(&text)?;
+    if words_archive_id().as_deref() != Some(check.archive()) {
+        if let Err(e) = words_check_remove() {
+            eprintln!("ALP-OS Live: a words' check of another archive stays: {e}");
+        }
+        return None;
+    }
+    Some(check)
+}
+
+fn marker_read() -> Option<u8> {
+    let text = fs::read_to_string(path(CHANGE_MARKER_REL)).ok()?;
+    let mut l = text.lines();
+    if l.next()? != CHANGE_MARKER_MAGIC {
+        return None;
+    }
+    l.next()?.strip_prefix("slot ")?.trim().parse().ok()
+}
+
+fn marker_write(slot: Option<u8>) -> Result<(), String> {
+    match slot {
+        Some(n) => write_atomic(
+            &path(CHANGE_MARKER_REL),
+            &format!("{CHANGE_MARKER_MAGIC}\nslot {n}\n"),
+        ),
+        None => remove_synced(&path(CHANGE_MARKER_REL)),
+    }
+}
+
+/// After the typed password opened the index (sign-in, setup, unlock):
+/// make the change slot 29 once (ADR 0054), also with serious encryption.
+/// `Ok(true)`: made now. Never logs a secret.
+pub fn change_key_ensure(password: &str) -> Result<bool, String> {
+    let _one = change_lock();
+    if !encrypted_open() {
+        return Ok(false);
+    }
+    let (name, _) = index_partition()?;
+    let stored = kept_key(CHANGE_KEY_REL);
+    alp_storage::password_change::ensure_change_key(
+        &mut alp_storage::pool::System,
+        &format!("/dev/{name}"),
+        password,
+        stored.as_ref(),
+        &mut |key| store_key(CHANGE_KEY_REL, key),
+    )
+    .map_err(|e| e.detail)
+}
+
+pub use alp_storage::password_change::Settled as ChangeSettled;
+
+/// After the typed password opened the index: a change a power cut left is
+/// finished or undone; the typed password wins (ADR 0054). None: no change
+/// was left.
+pub fn password_change_settle(typed: &str) -> Result<Option<ChangeSettled>, String> {
+    let _one = change_lock();
+    if !encrypted_open() {
+        return Ok(None);
+    }
+    let Some(n) = marker_read() else {
+        // A damaged marker names nothing: it goes (the slots stay as they
+        // are; both passwords may open until the next change).
+        if path(CHANGE_MARKER_REL).exists() {
+            marker_write(None)?;
+        }
+        return Ok(None);
+    };
+    let (name, _) = index_partition()?;
+    let done = alp_storage::password_change::settle(
+        &mut alp_storage::pool::System,
+        &format!("/dev/{name}"),
+        n,
+        typed,
+    )
+    .map_err(|e| e.detail)?;
+    marker_write(None)?;
+    Ok(Some(done))
+}
+
+/// The kept key that proves a change now: the change slot's, else the
+/// restart slot's (ADR 0054).
+fn change_proof_key(dev: &str) -> Option<(u8, alp_crypto::keys::UnlockKey)> {
+    use alp_storage::password_change::{CHANGE_SLOT, Proof, proof_works};
+    let mut sys = alp_storage::pool::System;
+    [
+        (CHANGE_SLOT, CHANGE_KEY_REL),
+        (alp_storage::restart_unlock::AUTH_SLOT, RESTART_KEY_REL),
+    ]
+    .into_iter()
+    .find_map(|(slot, rel)| {
+        let key = kept_key(rel)?;
+        proof_works(&mut sys, dev, &Proof::Key { slot, key: &key })
+            .ok()?
+            .then_some((slot, key))
+    })
+}
+
+/// What a password change asks for (ADR 0054). alpd decides, never the
+/// client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeMode {
+    /// Three of the words, checked against the kept check.
+    Words,
+    /// All the words (checked against the archive's recovery slots) or the
+    /// current password: an archive made before the check existed.
+    WordsAll,
+    /// The current password.
+    Password,
+    /// Level "none": there is no password to change.
+    NoPassword,
+}
+
+impl ChangeMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            ChangeMode::Words => "words",
+            ChangeMode::WordsAll => "words_all",
+            ChangeMode::Password => "password",
+            ChangeMode::NoPassword => "none",
+        }
+    }
+}
+
+/// The mode now. `has_recovery`: the archive has committed recovery words.
+pub fn change_mode(has_recovery: bool) -> Result<ChangeMode, Fail> {
+    match protection() {
+        "none" => return Ok(ChangeMode::NoPassword),
+        "console" => return Ok(ChangeMode::Password),
+        _ => {}
+    }
+    if !is_open() {
+        return Err(Fail::new("locked", "Type your ALP-OS Password first."));
+    }
+    if encrypting() || encrypt_step().is_some() {
+        return Err(Fail::new(
+            "encrypt.running",
+            "ALPArchive is being encrypted. Please wait until it is done.",
+        ));
+    }
+    let (name, _) = index_partition()
+        .map_err(|e| Fail::new("index.missing", format!("The index was not found: {e}.")))?;
+    if !has_recovery || change_proof_key(&format!("/dev/{name}")).is_none() {
+        return Ok(ChangeMode::Password);
+    }
+    Ok(if words_check().is_some() {
+        ChangeMode::Words
+    } else {
+        ChangeMode::WordsAll
+    })
+}
+
+fn change_failed(e: impl std::fmt::Display) -> Fail {
+    Fail::new(
+        "password.change_failed",
+        format!(
+            "The password could not be changed: {e}. Your old password still works; if the change stopped half-way, the new one may work too, and the one you type at the next sign-in is the one kept."
+        ),
+    )
+    .with_code("ALP-KEY-200")
+}
+
+/// Replace the index's password with `new` (ADR 0054). The caller checked
+/// the words or `current` (the current password, when the mode asked for
+/// it) and the new password's rules. Encrypted: the new slot is added and
+/// tested before the old one goes, proven by the change key, the restart
+/// key or `current`. Console level: the new hash replaces the old one.
+/// Never logs a secret.
+pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
+    check_password(new)?;
+    let _one = change_lock();
+    match protection() {
+        "none" => {
+            return Err(Fail::new(
+                "password.change_none",
+                "This ALPArchive has no password to change.",
+            ));
+        }
+        "console" => {
+            let h = crypt(new, None).map_err(change_failed)?;
+            return write_atomic(&console_hash_path(), &format!("{}\n", h.trim()))
+                .map_err(change_failed);
+        }
+        _ => {}
+    }
+    if !encrypted_open() {
+        return Err(Fail::new("locked", "Type your ALP-OS Password first."));
+    }
+    if path(CHANGE_MARKER_REL).exists() {
+        return Err(Fail::new(
+            "password.change_pending",
+            "An earlier password change was interrupted. Lock the screen and sign in with the password you use now; then try again.",
+        ));
+    }
+    let (name, _) = index_partition().map_err(change_failed)?;
+    let dev = format!("/dev/{name}");
+    let key = change_proof_key(&dev);
+    use alp_storage::password_change::Proof;
+    let proof = match (&key, current) {
+        (Some((slot, k)), _) => Proof::Key {
+            slot: *slot,
+            key: k,
+        },
+        (None, Some(pw)) => Proof::Password(pw),
+        (None, None) => {
+            return Err(Fail::new(
+                "password.change_again",
+                "Please open this page again: your current password is needed this time.",
+            ));
+        }
+    };
+    alp_storage::password_change::change(
+        &mut alp_storage::pool::System,
+        &dev,
+        &proof,
+        new,
+        marker_read(),
+        &mut marker_write,
+    )
+    .map(drop)
+    .map_err(|e| change_failed(e.detail))
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
