@@ -292,6 +292,19 @@ impl Exec<'_> {
         }
     }
 
+    /// The same disk by its `/dev/disk/by-id` name: a disk plugged in after
+    /// the last check can take over `/dev/sdX`, never this one.
+    fn by_id(&self, disk: &str, confirmed: &[Identity]) -> Result<String, ExecError> {
+        self.dev(disk)?;
+        confirmed
+            .iter()
+            .find(|i| i.name == disk)
+            .map(|i| i.by_id.as_str())
+            .filter(|id| !id.is_empty() && !id.contains('/') && !id.starts_with('.'))
+            .map(|id| format!("/dev/disk/by-id/{id}"))
+            .ok_or_else(|| self.fail(CODE_NO_IDENTITY, format!("disk {disk} has no by-id name")))
+    }
+
     /// The disk now called `name` is the one the user confirmed.
     fn same_disk(
         &self,
@@ -400,8 +413,11 @@ pub fn execute(
                 // Again right before each disk is erased: writing the disk
                 // before it takes minutes, and a disk unplugged meanwhile
                 // hands its kernel name to the next one plugged in.
+                // Asked by the name the disk is written by below: two disks that
+                // say the same serial share one such name, and then this stops.
+                let sure = x.by_id(disk, confirmed)?;
                 let mut args = owned(LSBLK_ID_ARGS);
-                args.push(dev.clone());
+                args.push(sure.clone());
                 let now = x.run(CODE_CHANGED, "lsblk", &args, None)?;
                 let now = parse_identities(&now).map_err(|e| x.fail(CODE_CHANGED, e))?;
                 x.same_disk(disk, confirmed, &now)?;
@@ -421,7 +437,7 @@ pub fn execute(
                 for l in layouts {
                     args.push(format!("--definitions={}/{}", cfg.layout_dir, l.dir()));
                 }
-                args.push(dev.clone());
+                args.push(sure.clone());
                 x.run(CODE_PARTITION, "systemd-repart", &args, None)?;
                 x.run(
                     CODE_PARTITION,
@@ -462,7 +478,12 @@ pub fn execute(
                     x.run(
                         CODE_PARTITION,
                         "sfdisk",
-                        &owned(&["--part-label", &dev, &(n + 1).to_string(), UNFINISHED_LABEL]),
+                        &owned(&[
+                            "--part-label",
+                            &sure,
+                            &(n + 1).to_string(),
+                            UNFINISHED_LABEL,
+                        ]),
                         None,
                     )?;
                     // sfdisk makes the kernel and udev read the table again:
@@ -686,15 +707,11 @@ pub fn execute(
     // Everything is written: the ESP gets its contract label back.
     for (disk, got) in &parts {
         if let Some(n) = got.iter().position(|p| p.label == "esp") {
+            let sure = x.by_id(disk, confirmed)?;
             x.run(
                 CODE_SEED,
                 "sfdisk",
-                &owned(&[
-                    "--part-label",
-                    &format!("/dev/{disk}"),
-                    &(n + 1).to_string(),
-                    "esp",
-                ]),
+                &owned(&["--part-label", &sure, &(n + 1).to_string(), "esp"]),
                 None,
             )?;
         }
@@ -1204,8 +1221,9 @@ mod tests {
             .filter(|c| c.0 == "sfdisk")
             .map(|c| c.1.clone())
             .collect();
-        assert_eq!(sf[0], ["--part-label", "/dev/sda", "1", "alp-installing"]);
-        assert_eq!(sf[1], ["--part-label", "/dev/sda", "1", "esp"]);
+        let by_id = "/dev/disk/by-id/ata-DISK_sda";
+        assert_eq!(sf[0], ["--part-label", by_id, "1", "alp-installing"]);
+        assert_eq!(sf[1], ["--part-label", by_id, "1", "esp"]);
         let repart = &m.calls[3].1;
         assert_eq!(
             repart,
@@ -1215,9 +1233,11 @@ mod tests {
                 "--empty=force".into(),
                 "--seed=random".into(),
                 "--definitions=/usr/lib/alp/install-layout/system".into(),
-                "/dev/sda".into(),
+                by_id.into(),
             ]
         );
+        // Asked by that name right before it is written.
+        assert_eq!(m.calls[2].1.last().unwrap(), by_id);
         assert_eq!(
             m.calls[9].1[4],
             "--definitions=/usr/lib/alp/install-layout/data-disk"
@@ -1227,6 +1247,7 @@ mod tests {
             assert!(
                 ["/dev/sda", "/dev/sde", "/dev/sdd", "/dev/sdc1"].contains(&a.as_str())
                     || a.starts_with("/dev/disk/by-partuuid/")
+                    || a.starts_with("/dev/disk/by-id/ata-DISK_sd")
                     || a == "/dev/stdin",
                 "unexpected device argument {a}"
             );
@@ -1307,7 +1328,7 @@ mod tests {
                 "sync"
             ]
         );
-        assert_eq!(m.calls[3].1.last().unwrap(), "/dev/sdd");
+        assert_eq!(m.calls[3].1.last().unwrap(), "/dev/disk/by-id/ata-DISK_sdd");
         // Written beside the seed and renamed over it: never half a seed.
         assert_eq!(m.calls[6].1[3], "/var/lib/alp/firstboot-seed.toml.new");
         assert_eq!(
@@ -1435,7 +1456,7 @@ mod tests {
             .filter(|(p, _, _)| p == "systemd-repart")
             .map(|(_, a, _)| a.last().unwrap().clone())
             .collect();
-        assert_eq!(repart, ["/dev/sde"]);
+        assert_eq!(repart, ["/dev/disk/by-id/ata-DISK_sde"]);
         assert!(device_args(&m).iter().all(|a| !a.contains("sdc")));
         let seed = seed_written(&m);
         assert_eq!(seed.members.len(), 1);

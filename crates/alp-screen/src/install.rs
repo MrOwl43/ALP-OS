@@ -1110,6 +1110,11 @@ impl InstallUi {
             // The cards have the demo's heading of their own.
             self.title.set_visible(false);
             let c = match self.stick_way() {
+                Some(way) if self.stick_after_pw.get() => {
+                    let (kind, enc) = (self.stick_kind.get(), self.stick_enc.get());
+                    let fit = disk_cards::same_kind(&self.disks.borrow(), way, kind, enc);
+                    disk_cards::stick_cards(&fit, way)
+                }
                 Some(way) => disk_cards::stick_cards(&self.disks.borrow(), way),
                 None => disk_cards::cards_for(&self.disks.borrow(), page, system.as_deref()),
             };
@@ -1309,6 +1314,10 @@ impl InstallUi {
             let Some(way) = c["way"].as_str().and_then(Way::from_best) else {
                 continue;
             };
+            // Closed after a restart: its button would do nothing.
+            if way == Way::Full && self.full_closed() {
+                continue;
+            }
             let i = shown;
             shown += 1;
             let title = match way {
@@ -1366,7 +1375,6 @@ impl InstallUi {
             let u = self.clone();
             choose.connect_clicked(move |_| {
                 let check = match way {
-                    Way::Full if u.full_closed() => None,
                     Way::Full => Some(u.place_install.clone()),
                     Way::Live => Some(u.place_keep.clone()),
                     w => u

@@ -1250,6 +1250,10 @@ pub fn db_env(password: &str) -> String {
     format!("DB_PASSWORD={password}\nPOSTGRES_PASSWORD={password}\n")
 }
 
+/// open(2) flags (x86-64).
+const O_DIRECTORY: i32 = 0o200_000;
+const O_NOFOLLOW: i32 = 0o400_000;
+
 /// A folder with this mode, owned by `uid:gid` when it is new (or always,
 /// with `force_owner`). Existing folders keep the owner a container gave
 /// them (Postgres and valkey change their own data folder's owner).
@@ -1265,19 +1269,26 @@ fn ensure_dir(path: &Path, mode: u32, uid: u32, gid: u32, force_owner: bool) -> 
         fs::create_dir_all(path).map_err(io)?;
     }
     if new || force_owner {
-        let m = fs::metadata(path).map_err(io)?;
+        // Opened as a folder that is no link, and changed through that: the
+        // photo service's user could put a link in its place meanwhile.
+        let dir = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+            .open(path)
+            .map_err(io)?;
+        let m = dir.metadata().map_err(io)?;
         if (m.uid(), m.gid()) != (uid, gid) {
             // exFAT and NTFS have no per-file owners: the archive disk is
             // mounted with uid=50000 (ADR 0014), so a refused chown there
             // is fine as long as the folder already shows that owner.
-            if let Err(e) = std::os::unix::fs::chown(path, Some(uid), Some(gid))
+            if let Err(e) = std::os::unix::fs::fchown(&dir, Some(uid), Some(gid))
                 && m.uid() != uid
             {
                 return Err(io(e));
             }
         }
-        if fs::metadata(path).map_err(io)?.mode() & 0o7777 != mode {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        if dir.metadata().map_err(io)?.mode() & 0o7777 != mode {
+            let _ = dir.set_permissions(fs::Permissions::from_mode(mode));
         }
     }
     Ok(())
@@ -1318,8 +1329,17 @@ fn unbind(dst: &str) -> Result<(), String> {
     if ok(&[dst]) {
         return Ok(());
     }
-    // Something still holds a file (Immich was killed a moment ago):
-    // detach the bind; the archive's own close reports a real hold.
+    // Something still holds a file: a process killed a moment ago lets go
+    // within seconds.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(300));
+        if ok(&[dst]) {
+            return Ok(());
+        }
+    }
+    // Last resort: detach the bind. It is in no list any more but keeps the
+    // disk open until its holder ends; the pool's close ends the photo
+    // service's processes first ([`let_go`]).
     if ok(&["--lazy", dst]) {
         eprintln!("ALP-OS Live: {dst} was busy; detached");
         return Ok(());
@@ -1443,6 +1463,104 @@ pub fn prepare_store() -> Result<(), String> {
     Ok(())
 }
 
+/// Was this folder made without copy-on-write, so btrfs keeps no checksums
+/// of what is in it?
+fn no_checksums(dir: &Path) -> bool {
+    Command::new("lsattr")
+        .arg("-d")
+        .arg(dir)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.split_whitespace().next().map(|f| f.contains('C'))
+        })
+        .unwrap_or(false)
+}
+
+/// A real second copy (never shared blocks), on the disk before it returns.
+fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
+    let run = |cmd: &str, args: &[&std::ffi::OsStr]| -> Result<(), String> {
+        let o = Command::new(cmd)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{cmd}: {e}"))?;
+        if o.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{cmd}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ))
+        }
+    };
+    // The service has 180 s to start: a database too big for this keeps the
+    // way it was, and the gallery starts.
+    run(
+        "timeout",
+        &[
+            "100".as_ref(),
+            "cp".as_ref(),
+            "-a".as_ref(),
+            "--reflink=never".as_ref(),
+            "--".as_ref(),
+            from.as_os_str(),
+            to.as_os_str(),
+        ],
+    )?;
+    run("sync", &["-f".as_ref(), to.as_os_str()])
+}
+
+/// An archive that was on one disk, or on two before 0.3, has its database
+/// without checksums: after one disk dropped out for a while, nothing could
+/// tell its old pages from the new ones. The database is copied into a new
+/// folder that has them, before anything uses it. A cut at any point leaves
+/// one whole database, and this finds it. A copy that failed is not tried at
+/// every start again (`postgres.kept`).
+fn checksums_again(
+    data: &Path,
+    without: &dyn Fn(&Path) -> bool,
+    copy: &dyn Fn(&Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let (pg, new, old) = (
+        data.join("postgres"),
+        data.join("postgres.new"),
+        data.join("postgres.old"),
+    );
+    let said = |e: std::io::Error| format!("{}: {e}", pg.display());
+    let gone = |d: &Path| match fs::remove_dir_all(d) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(said(e)),
+        _ => Ok(()),
+    };
+    if !pg.exists() {
+        if !old.exists() {
+            return Ok(());
+        }
+        // Cut between the two names: the first one goes back.
+        fs::rename(&old, &pg).map_err(said)?;
+    }
+    gone(&new)?;
+    gone(&old)?;
+    let kept = data.join("postgres.kept");
+    if kept.exists() || is_link(&pg) || !without(&pg) {
+        return Ok(());
+    }
+    if let Err(e) = copy(&pg, &new) {
+        let _ = fs::write(&kept, "");
+        gone(&new)?;
+        return Err(e);
+    }
+    let sync = || fs::File::open(data).and_then(|d| d.sync_all());
+    fs::rename(&pg, &old).map_err(said)?;
+    if let Err(e) = fs::rename(&new, &pg) {
+        fs::rename(&old, &pg).map_err(said)?;
+        return Err(said(e));
+    }
+    sync().map_err(said)?;
+    gone(&old)
+}
+
 /// Everything Immich needs before its pod starts (run by
 /// `alp-immich.service` as root): [`prepare_store`], the originals
 /// folders on the archive bound at `ORIGINALS_BIND`, the database password
@@ -1465,12 +1583,17 @@ pub fn prepare() -> Result<(), String> {
     // Index: home, database, cache, thumbnails (btrfs, real owners).
     let data = Path::new(DATA);
     let pg = data.join("postgres");
+    let two_disks = crate::pool::record().is_some_and(|r| r.members.len() > 1);
+    if two_disks && let Err(e) = checksums_again(data, &no_checksums, &copy_folder) {
+        // The database stays as it was and works.
+        eprintln!("alp: the gallery's database keeps no checksums yet: {e}");
+    }
     let pg_new = !pg.exists();
     ensure_dir(&pg, 0o700, UID, UID, false)?;
     // A new index on an archive that already holds a gallery: its backup is
     // put back once the photo service runs (ADR 0025).
     let restore = pg_new;
-    if pg_new && !crate::pool::record().is_some_and(|r| r.members.len() > 1) {
+    if pg_new && !two_disks {
         // No copy-on-write for the database on btrfs (fewer writes on the
         // stick; Postgres has its own checksums). Best effort.
         // Never on a pool of two disks: without copy-on-write btrfs keeps no
@@ -1554,6 +1677,66 @@ pub fn cleanup() -> Result<(), String> {
     let b = unbind(HOME);
     let c = unbind(IMPORTS_BIND);
     a.and(b).and(c)
+}
+
+/// Container ids of the photo service's user (/etc/subuid).
+const SUB_IDS: std::ops::RangeInclusive<u32> = 50_001..=54_096;
+/// The photo service's user manager.
+pub const MANAGER: &str = "user@50000.service";
+
+/// Is this uid the photo service's or one of its containers'?
+fn is_ours(uid: u32) -> bool {
+    uid == UID || SUB_IDS.contains(&uid)
+}
+
+/// Before the pool closes: the photo service lets go of it, whatever state
+/// its units are in. Stopping them is not enough: a unit stopped while it is
+/// still starting skips its `ExecStop=`, so the user's manager stays; a unit
+/// whose start was skipped undoes nothing; and a command alpd runs in the
+/// server's container is not part of the manager at all. Each of these kept
+/// the photo disks open ("could not be closed", CI 2026-12-22). A bind that is
+/// still in use after that is an error with its name, never detached: a
+/// detached one keeps the disks open and nothing shows it.
+pub fn let_go() -> Result<(), String> {
+    let quiet = |cmd: &str, args: &[&str]| {
+        let _ = Command::new(cmd).args(args).output();
+    };
+    // Without this systemd starts the manager again.
+    quiet("loginctl", &["disable-linger", "immich"]);
+    quiet("systemctl", &["stop", MANAGER]);
+    let binds = [ORIGINALS_BIND, IMPORTS_BIND, HOME, STORE];
+    let mut last = Ok(());
+    for _ in 0..5 {
+        let left = crate::leftovers::kill(&is_ours);
+        if left > 0 {
+            eprintln!("alp-live: ended {left} leftover processes of the photo service");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        last = binds.iter().try_for_each(|at| {
+            if !is_mount_point(at) {
+                return Ok(());
+            }
+            let o = Command::new("umount")
+                .arg(at)
+                .output()
+                .map_err(|e| format!("umount: {e}"))?;
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "umount: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        });
+        if last.is_ok() && left == 0 {
+            return Ok(());
+        }
+        if last.is_err() {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    last
 }
 
 /// Show what was imported in the gallery: the family's external library over
@@ -2094,6 +2277,68 @@ mod tests {
     }
 
     #[test]
+    fn the_photo_services_ids_are_those_of_the_image() {
+        use super::{MANAGER, SUB_IDS, UID, is_ours};
+        assert_eq!(MANAGER, format!("user@{UID}.service"));
+        let (start, count) = (SUB_IDS.start(), SUB_IDS.end() - SUB_IDS.start() + 1);
+        for f in [
+            include_str!("../../../image/extra/etc/subuid"),
+            include_str!("../../../image/extra/etc/subgid"),
+        ] {
+            assert!(f.lines().any(|l| l == format!("immich:{start}:{count}")));
+        }
+        assert!(is_ours(50_000) && is_ours(50_001) && is_ours(54_096));
+        // Root, the Terminal's user and the image's other users never.
+        for other in [0, 1000, 49_999, 54_097, 58_415, 200_000] {
+            assert!(!is_ours(other), "{other}");
+        }
+    }
+
+    /// systemd.service(5): a oneshot unit stopped while it is still starting
+    /// skips `ExecStop=`; only `ExecStopPost=` runs. The user's manager must
+    /// go in both cases, before the store is unbound.
+    #[test]
+    fn a_stop_in_the_middle_of_the_start_ends_the_manager_too() {
+        let unit = include_str!("../../../image/units/alp-immich-images.service");
+        let post: Vec<&str> = unit
+            .lines()
+            .filter_map(|l| l.strip_prefix("ExecStopPost="))
+            .collect();
+        assert_eq!(
+            post,
+            [
+                "-/usr/bin/loginctl disable-linger immich",
+                "-/usr/bin/systemctl stop user@50000.service",
+                "/usr/bin/alpctl live immich cleanup-store",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_never_gets_an_owner_or_a_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let d = std::env::temp_dir().join(format!("alp-ensure-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        std::fs::set_permissions(d.join("real"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(d.join("real"), d.join("link")).unwrap();
+        let mode = |p: &str| std::fs::metadata(d.join(p)).unwrap().permissions().mode() & 0o7777;
+        let (uid, gid) = {
+            use std::os::unix::fs::MetadataExt;
+            let m = std::fs::metadata(&d).unwrap();
+            (m.uid(), m.gid())
+        };
+        assert!(super::ensure_dir(&d.join("link"), 0o700, uid, gid, true).is_err());
+        assert_eq!(mode("real"), 0o755);
+        super::ensure_dir(&d.join("real"), 0o700, uid, gid, true).unwrap();
+        assert_eq!(mode("real"), 0o700);
+        // New folders, also in a folder that is missing.
+        super::ensure_dir(&d.join("a/b"), 0o750, uid, gid, false).unwrap();
+        assert_eq!(mode("a/b"), 0o750);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn paths_follow_storage_v2() {
         assert_eq!(super::ORIGINALS, "/var/lib/alp-pool/files/immich");
         assert!(super::ORIGINALS.starts_with(super::ARCHIVE_FILES));
@@ -2343,5 +2588,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_database_gets_checksums_and_is_never_lost_on_the_way() {
+        use super::{Path, checksums_again, fs};
+        let d = std::env::temp_dir().join(format!("alp-pg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (pg, new, old) = (
+            d.join("postgres"),
+            d.join("postgres.new"),
+            d.join("postgres.old"),
+        );
+        let fill = |p: &Path, t: &str| {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("PG_VERSION"), t).unwrap();
+        };
+        let is = |t: &str| {
+            assert_eq!(fs::read_to_string(pg.join("PG_VERSION")).unwrap(), t);
+            assert!(!new.exists() && !old.exists());
+        };
+        let copy = |from: &Path, to: &Path| {
+            fs::create_dir_all(to).unwrap();
+            fs::copy(from.join("PG_VERSION"), to.join("PG_VERSION"))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        // Nothing there: nothing is made (a new gallery, or a restore).
+        fs::create_dir_all(&d).unwrap();
+        checksums_again(&d, &|_| true, &copy).unwrap();
+        assert!(!pg.exists());
+        // The copy failed (a full disk): the database stays.
+        fill(&pg, "a");
+        let full = |_: &Path, to: &Path| {
+            fs::create_dir_all(to).unwrap();
+            Err("no space".to_string())
+        };
+        assert!(checksums_again(&d, &|_| true, &full).is_err());
+        is("a");
+        checksums_again(&d, &|_| true, &full).unwrap();
+        fs::remove_file(d.join("postgres.kept")).unwrap();
+        checksums_again(&d, &|_| true, &copy).unwrap();
+        is("a");
+        // It has them already: not copied.
+        checksums_again(&d, &|_| false, &full).unwrap();
+        // Cut half way through the copy, then between the two names.
+        fill(&new, "half");
+        checksums_again(&d, &|_| false, &full).unwrap();
+        is("a");
+        fs::rename(&pg, &old).unwrap();
+        fill(&new, "a");
+        checksums_again(&d, &|_| false, &full).unwrap();
+        is("a");
+        let _ = fs::remove_dir_all(&d);
     }
 }

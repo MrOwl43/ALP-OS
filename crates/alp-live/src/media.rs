@@ -587,6 +587,45 @@ const WRITE_FS: [(&str, &str); 3] = [
     ("ntfs", "iocharset=utf8"),
 ];
 
+/// Why an export may not write to a disk because of its Windows (pure).
+/// `parts`: each NTFS or BitLocker partition of the disk, with its
+/// read-only look (`None`: ALP-OS cannot look inside). A Windows that sleeps
+/// or used Fast Startup resumes with its old view of every partition of the
+/// disk, not only its own, and writes that back over what was added
+/// meanwhile. Not known counts as asleep.
+pub fn windows_refusal(parts: &[(&Part, Option<Result<archive::Probe, String>>)]) -> Option<Fail> {
+    let refuse = |m: &str| Some(Fail::new("export.disk", m));
+    if let Some(why) = parts.iter().find_map(|(_, look)| match look {
+        Some(Ok(pr)) => archive::volume_refusal(pr),
+        _ => None,
+    }) {
+        return refuse(&why.reason);
+    }
+    if parts.iter().any(|(_, look)| !matches!(look, Some(Ok(_)))) {
+        return refuse(
+            "ALP-OS cannot check whether a Windows on this disk is asleep, so it writes nothing to it. Use another disk.",
+        );
+    }
+    None
+}
+
+/// Looks at the Windows partitions of the disk `p` is on, read-only, right
+/// before an export writes to `p` ([`windows_refusal`]).
+fn windows_asleep(p: &Part) -> Option<Fail> {
+    let parts = archive::partitions();
+    let looks: Vec<_> = parts
+        .iter()
+        .filter(|x| x.disk == p.disk && matches!(x.fs_type.as_str(), "ntfs" | "BitLocker"))
+        .map(|x| (x, (x.fs_type == "ntfs").then(|| archive::probe(x))))
+        .collect();
+    for (x, look) in &looks {
+        if let Some(Err(e)) = look {
+            eprintln!("ALP-OS Live: media: {} could not be looked at: {e}", x.name);
+        }
+    }
+    windows_refusal(&looks)
+}
+
 /// Where an export's disk is mounted for writing (one folder per id).
 const WRITE_ROOT: &str = "/run/alp/export";
 
@@ -652,6 +691,9 @@ pub fn mount_rw(id: &str) -> Result<Writable, Fail> {
         let _ = fs::remove_dir(&ro);
     }
     let_go_of_old();
+    if let Some(f) = windows_asleep(&p) {
+        return Err(f);
+    }
     let dev = format!("/dev/{}", p.name);
     let at = Path::new(WRITE_ROOT).join(id);
     fs::DirBuilder::new()
@@ -695,17 +737,31 @@ impl Writable {
         }
         self.done = true;
         let at = self.root.to_string_lossy().into_owned();
-        let res = if is_mounted(&self.root) {
-            run("umount", &[&at]).map(|_| ())
-        } else {
-            Ok(())
-        };
-        if res.is_err() {
-            // Unplugged, or still busy: nobody writes there any more.
-            let _ = run("umount", &["-l", &at]);
+        let mut res = Ok(());
+        if is_mounted(&self.root) {
+            // First everything goes to the disk, whatever the unmount says.
+            let sync = run("sync", &["--file-system", &at]).map(|_| ());
+            res = run("umount", &[&at]).map(|_| ());
+            // Busy for a moment (something still looks at it): again.
+            for _ in 0..5 {
+                if res.is_ok() || sync.is_err() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                res = run("umount", &[&at]).map(|_| ());
+            }
+            if res.is_err() {
+                // Unplugged, or still busy: nobody writes there any more.
+                let _ = run("umount", &["-l", &at]);
+            }
+            res = res.and(sync);
         }
         let _ = fs::remove_dir(&self.root);
-        let _ = run("blockdev", &["--setro", &self.dev]);
+        // Not under a file system that is still open somewhere: it could
+        // not finish writing, and the person's disk would be left damaged.
+        if res.is_ok() {
+            let _ = run("blockdev", &["--setro", &self.dev]);
+        }
         *written() = None;
         res
     }
@@ -873,6 +929,34 @@ mod tests {
             part_label: String::new(),
             size_bytes: 1,
             read_only: false,
+        }
+    }
+
+    #[test]
+    fn an_export_never_writes_beside_a_sleeping_windows() {
+        let awake = || Some(Ok(archive::Probe::default()));
+        let asleep = || {
+            Some(Ok(archive::Probe {
+                hibernated: true,
+                ..Default::default()
+            }))
+        };
+        let (c, d) = (part(true, "sdb", "ntfs"), part(true, "sdb", "ntfs"));
+        let bl = part(true, "sdb", "BitLocker");
+        // No Windows partition at all (exFAT, FAT32), or all of them awake.
+        assert!(windows_refusal(&[]).is_none());
+        assert!(windows_refusal(&[(&c, awake()), (&d, awake())]).is_none());
+        // The disk's other partition counts too.
+        let f = windows_refusal(&[(&c, awake()), (&d, asleep())]).unwrap();
+        assert_eq!(f.key, "export.disk");
+        assert!(f.message.contains("Fast Startup"), "{}", f.message);
+        // Known to sleep says so, also when another one is not known.
+        let f = windows_refusal(&[(&bl, None), (&d, asleep())]).unwrap();
+        assert!(f.message.contains("Fast Startup"));
+        // Not known is never "awake".
+        for unknown in [None, Some(Err("mount: no".to_string()))] {
+            let f = windows_refusal(&[(&c, awake()), (&bl, unknown)]).unwrap();
+            assert!(f.message.contains("cannot check"), "{}", f.message);
         }
     }
 

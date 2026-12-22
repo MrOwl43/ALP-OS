@@ -179,14 +179,34 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
-/// Copy one file: a temporary name, its own date, on the disk, then its real
-/// name.
-fn copy_one(j: &Job, f: &Path) -> std::io::Result<Seen> {
+/// The name a copy has until it is complete: one that nothing in the archive
+/// has, so a person's own file is never written over.
+fn free_name(j: &Job) -> String {
+    const FIRST: &str = ".alp-copy";
+    let taken: HashSet<&str> = j
+        .files
+        .iter()
+        .chain(j.dirs)
+        .filter_map(|f| f.file_name()?.to_str())
+        .filter(|n| n.starts_with(FIRST))
+        .collect();
+    let mut name = FIRST.to_string();
+    let mut n = 0u64;
+    while taken.contains(name.as_str()) {
+        n += 1;
+        name = format!("{FIRST}-{n}");
+    }
+    name
+}
+
+/// Copy one file: the temporary name `tmp`, its own date, on the disk, then
+/// its real name.
+fn copy_one(j: &Job, f: &Path, tmp: &str) -> std::io::Result<Seen> {
     let mut src = fs::File::open(j.plain.join(f))?;
     let m = src.metadata()?;
     let to = j.enc.join(f);
     let parent = to.parent().unwrap_or(j.enc);
-    let tmp = parent.join(".alp-copy");
+    let tmp = parent.join(tmp);
     let mut out = fs::File::create(&tmp)?;
     let (sha, size) = pass(&mut src, Some(&mut out))?;
     if size != m.len() {
@@ -237,6 +257,7 @@ pub fn run(j: &Job, fresh: &mut dyn FnMut(), say: &mut dyn FnMut(At)) -> Result<
             std::os::unix::fs::chown(&to, Some(o), Some(o)).map_err(|e| named(d, e))?;
         }
     }
+    let tmp = free_name(j);
     let known: HashSet<&Path> = j.files.iter().map(PathBuf::as_path).collect();
     remove_strays(j, Path::new(""), &known).map_err(|e| e.to_string())?;
 
@@ -264,7 +285,7 @@ pub fn run(j: &Job, fresh: &mut dyn FnMut(), say: &mut dyn FnMut(At)) -> Result<
         let done = copied.get(&name).is_some_and(|s| s.same_file(&m))
             && fs::metadata(j.enc.join(f)).is_ok_and(|c| c.is_file() && c.len() == m.len());
         if !done {
-            let s = copy_one(j, f).map_err(|e| named(f, e))?;
+            let s = copy_one(j, f, &tmp).map_err(|e| named(f, e))?;
             list.add(&s, &name)?;
             copied.insert(name, s);
         }
@@ -297,7 +318,7 @@ pub fn run(j: &Job, fresh: &mut dyn FnMut(), say: &mut dyn FnMut(At)) -> Result<
             let mut want = want;
             if back(f).ok().as_ref() != Some(&want.sha) {
                 // Once more; a disk that does it twice cannot be trusted.
-                want = copy_one(j, f).map_err(|e| named(f, e))?;
+                want = copy_one(j, f, &tmp).map_err(|e| named(f, e))?;
                 if back(f).map_err(|e| named(f, e))? != want.sha {
                     return Err(format!(
                         "{} differs after copying; nothing was deleted",

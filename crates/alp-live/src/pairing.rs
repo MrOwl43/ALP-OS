@@ -498,11 +498,20 @@ fn check_csr(csr: &str) -> Result<(), Fail> {
         csr,
     )
     .map_err(|_| bad("signature"))?;
+    // Only the key itself is read: the rest of the request is text the phone
+    // chooses, and could say "P-256" about any key.
     let text = run_in(
         "openssl",
-        &["req", "-in", "/dev/stdin", "-noout", "-text"],
+        &["req", "-in", "/dev/stdin", "-noout", "-pubkey"],
         csr,
     )
+    .and_then(|key| {
+        run_in(
+            "openssl",
+            &["pkey", "-pubin", "-in", "/dev/stdin", "-noout", "-text_pub"],
+            &key,
+        )
+    })
     .map_err(|_| bad("unreadable"))?;
     if !p256_key_text(&text) {
         return Err(bad("only P-256 keys"));
@@ -1014,6 +1023,53 @@ mod tests {
         assert!(!p256_key_text(
             "Public-Key: (384 bit)\nASN1 OID: secp384r1\n"
         ));
+    }
+
+    /// A key request as a phone sends it; `None` where openssl is missing.
+    fn request(key: &[&str], subject: &str) -> Option<String> {
+        let mut args = vec!["req", "-new", "-nodes", "-batch", "-keyout", "/dev/null"];
+        args.extend(key);
+        args.extend(["-subj", subject]);
+        let out = std::process::Command::new("openssl")
+            .args(args)
+            .output()
+            .ok()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).ok()
+    }
+
+    #[test]
+    fn a_request_cannot_talk_its_key_into_p256() {
+        let ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"];
+        let Some(good) = request(&ec, "/CN=phone") else {
+            return;
+        };
+        if let Err(e) = check_csr(&good) {
+            panic!("{}", e.message);
+        }
+        // A comment in the request (as hex: "\nPublic-Key: (256 bit)\nASN1 OID:
+        // prime256v1\n") prints the very lines a P-256 key prints.
+        let said = [
+            "-newkey",
+            "rsa:1024",
+            "-addext",
+            "2.16.840.1.113730.1.13=DER:162c0a5075626c69632d4b65793a202832\
+             353620626974290a41534e31204f49443a207072696d6532353676310a",
+        ];
+        let bad = request(&said, "/CN=phone").unwrap();
+        let all = run_in(
+            "openssl",
+            &["req", "-in", "/dev/stdin", "-noout", "-text"],
+            &bad,
+        );
+        assert!(p256_key_text(&all.unwrap()), "the trick itself");
+        assert!(check_csr(&bad).is_err());
+        let p384 = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-384"];
+        assert!(check_csr(&request(&p384, "/CN=phone").unwrap()).is_err());
     }
 
     #[test]

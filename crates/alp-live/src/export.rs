@@ -28,8 +28,10 @@ use crate::{archive, immich, index, media};
 
 /// The folder on the person's disk.
 pub const FOLDER: &str = "ALP-Archive files";
-/// A copy under way; also what a power cut leaves behind.
-const PART: &str = ".alp-copy.part";
+/// Copies that are not safely on the disk yet are in here, numbered, below
+/// [`FOLDER`]; a power cut leaves them here, never under a photo's name.
+const PARTS: &str = ".ALP-OS is copying";
+const PART_EXT: &str = "alp-part";
 const BLOCK: usize = 1 << 20;
 /// Room that stays free on the disk.
 const KEEP_FREE: u64 = 32 << 20;
@@ -146,13 +148,28 @@ enum Copied {
     Large,
 }
 
+/// A whole copy that waits for the disk to have it.
+struct Fresh {
+    part: PathBuf,
+    folder: PathBuf,
+    name: String,
+    line: String,
+}
+
 struct Work<'a> {
     t: &'a Target<'a>,
     cancel: &'a AtomicBool,
     known: HashSet<String>,
-    /// Copied since the last [`Work::keep`].
-    fresh: Vec<String>,
+    /// Copied since the last [`Work::keep`], still in [`PARTS`].
+    fresh: Vec<Fresh>,
     fresh_bytes: u64,
+    /// There already but not in our list: noted with the next ones.
+    found: Vec<String>,
+    /// Where those will be, in lower case (the person's disk may see
+    /// `IMG.JPG` and `img.jpg` as one).
+    fresh_at: HashSet<String>,
+    /// The next number in [`PARTS`].
+    next: u64,
     at: At,
 }
 
@@ -176,6 +193,9 @@ pub fn run(
         known,
         fresh: Vec::new(),
         fresh_bytes: 0,
+        found: Vec::new(),
+        fresh_at: HashSet::new(),
+        next: 0,
         at: At {
             all_files: all.0,
             all_bytes: all.1,
@@ -183,6 +203,7 @@ pub fn run(
         },
     };
     say(w.at);
+    clear_parts(&t.root.join(FOLDER).join(PARTS));
     let mut stop = None;
     each(&mut |i: Item| match w.one(&i, say) {
         Ok(c) => {
@@ -202,10 +223,40 @@ pub fn run(
         }
     });
     let kept = w.keep();
+    clear_parts(&t.root.join(FOLDER).join(PARTS));
     match (stop, kept) {
         (Some(s), _) | (None, Err(s)) => Err((s, w.at)),
         (None, Ok(())) => Ok(w.at),
     }
+}
+
+/// Removes our unfinished copies, and their folder when nothing else is in
+/// it. Only files named as we name them.
+fn clear_parts(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(PART_EXT)?.strip_suffix('.'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if ours && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+
+/// The first of a file's names in `folder` that is free.
+fn free_name(folder: &Path, name: &str) -> Result<PathBuf, Stop> {
+    for n in 1..10_000 {
+        let at = folder.join(numbered(name, n));
+        match fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(at),
+            Err(e) => return Err(disk(e)),
+            Ok(_) => {}
+        }
+    }
+    Err(Stop::Disk("no free name".into()))
 }
 
 fn disk(e: std::io::Error) -> Stop {
@@ -218,14 +269,27 @@ fn disk(e: std::io::Error) -> Stop {
 }
 
 impl Work<'_> {
-    /// Make what was copied safe, then note it: never the other way round.
+    /// Make what was copied safe, then give it its name, then note it:
+    /// never the other way round. A file under a photo's name is whole, also
+    /// after a power cut.
     fn keep(&mut self) -> Result<(), Stop> {
-        if self.fresh.is_empty() {
+        if self.fresh.is_empty() && self.found.is_empty() {
             return Ok(());
         }
         (self.t.keep)().map_err(Stop::Disk)?;
-        let mut text = self.fresh.join("\n");
-        text.push('\n');
+        let mut text = String::new();
+        for line in self.found.drain(..) {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        for f in std::mem::take(&mut self.fresh) {
+            fs::rename(&f.part, free_name(&f.folder, &f.name)?).map_err(disk)?;
+            text.push_str(&f.line);
+            text.push('\n');
+        }
+        self.fresh_at.clear();
+        self.fresh_bytes = 0;
+        (self.t.keep)().map_err(Stop::Disk)?;
         let note = || {
             if let Some(d) = self.t.done.parent() {
                 fs::create_dir_all(d)?;
@@ -242,8 +306,6 @@ impl Work<'_> {
             // Only a later export would copy these again.
             eprintln!("alpd: export: the list was not kept: {e}");
         }
-        self.fresh.clear();
-        self.fresh_bytes = 0;
         Ok(())
     }
 
@@ -289,31 +351,34 @@ impl Work<'_> {
                 more: rest.saturating_sub(free),
             });
         }
+        // One of this name waits for its own: it goes first, so that the
+        // look below sees it.
+        let key = i.folder.join(&i.name).to_string_lossy().to_lowercase();
+        if self.fresh_at.contains(&key) {
+            self.keep()?;
+        }
         fs::create_dir_all(&folder).map_err(disk)?;
-        // The first free name; the very same file under one is a file that
-        // an earlier export copied but could not note any more.
-        let mut to = None;
+        // The very same file under one of the names is a file that an
+        // earlier export copied but could not note any more.
         for n in 1..10_000 {
             let at = there(n);
             match fs::metadata(&at) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    to = Some(at);
-                    break;
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                 Err(e) => return Err(disk(e)),
                 Ok(t) if t.is_file() && t.len() == size => {
                     if self.equal(&mut src, &at)? {
-                        self.note(line, size);
+                        self.found.push(line);
                         self.at.bytes = before + size;
+                        if self.found.len() >= KEEP_FILES {
+                            self.keep()?;
+                        }
                         return Ok(Copied::Same);
                     }
                 }
                 Ok(_) => {}
             }
         }
-        let to = to.ok_or_else(|| Stop::Disk("no free name".into()))?;
-        let part = folder.join(PART);
-        let mut out = fs::File::create(&part).map_err(disk)?;
+        let (part, mut out) = self.part()?;
         let mut buf = vec![0u8; BLOCK];
         let mut all = 0u64;
         let mut read_ok = true;
@@ -346,18 +411,34 @@ impl Work<'_> {
             let _ = out.set_times(fs::FileTimes::new().set_modified(t));
         }
         drop(out);
-        fs::rename(&part, &to).map_err(disk)?;
         self.at.bytes = before + size;
-        self.note(line, size);
+        self.fresh.push(Fresh {
+            part,
+            folder,
+            name: i.name.clone(),
+            line,
+        });
+        self.fresh_at.insert(key);
+        self.fresh_bytes += size;
         if self.fresh.len() >= KEEP_FILES || self.fresh_bytes >= KEEP_BYTES {
             self.keep()?;
         }
         Ok(Copied::New)
     }
 
-    fn note(&mut self, line: String, size: u64) {
-        self.fresh.push(line);
-        self.fresh_bytes += size;
+    /// A new file for a copy; never one that is there already.
+    fn part(&mut self) -> Result<(PathBuf, fs::File), Stop> {
+        let dir = self.t.root.join(FOLDER).join(PARTS);
+        fs::create_dir_all(&dir).map_err(disk)?;
+        loop {
+            self.next += 1;
+            let at = dir.join(format!("{}.{PART_EXT}", self.next));
+            match fs::File::create_new(&at) {
+                Ok(f) => return Ok((at, f)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(disk(e)),
+            }
+        }
     }
 
     /// Is the file at `there` the same as `src`? Leaves `src` at its start.
@@ -727,6 +808,9 @@ mod tests {
         assert_eq!(t.run(&items, ROOM, &|| Ok(())).unwrap().same, 2);
         fs::remove_dir_all(t.d.join("notes")).unwrap();
         assert_eq!(t.run(&items, ROOM, &|| Ok(())).unwrap().same, 2);
+        // Found again, so noted again: the next time nothing is compared.
+        let notes = fs::read_to_string(t.d.join("notes/done")).unwrap();
+        assert_eq!(notes.lines().filter(|l| !l.is_empty()).count(), 2);
         assert_eq!(t.has(), two);
     }
 
@@ -739,12 +823,62 @@ mod tests {
             .unwrap_err();
         assert_eq!(s, Stop::Disk("unplugged".into()));
         assert!(!t.d.join("notes/done").exists());
-        // The copy was only half there after all: it is made again.
+        // Nothing has a photo's name that is not safely there.
+        assert!(t.has().is_empty());
+        // A file of the same size by that name is not ours: it stays.
         let at = t.d.join("disk").join(FOLDER).join("Pixel/2026/12/a.jpg");
         fs::write(&at, "o\0\0").unwrap();
         let done = t.run(&items, ROOM, &|| Ok(())).unwrap();
         assert_eq!(done.same, 0);
         assert_eq!(t.has()[0], ("a (2).jpg".into(), "one".into()));
+    }
+
+    #[test]
+    fn a_copy_gets_its_name_only_once_the_disk_has_it() {
+        let t = Two::new("named");
+        let items = [
+            t.item("a/x.jpg", Some("one")),
+            t.item("b/X.JPG", Some("one")),
+            t.item("c/x.jpg", Some("one")),
+        ];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let at = t
+            .run(&items, ROOM, &|| {
+                seen.borrow_mut().push(t.has().len());
+                Ok(())
+            })
+            .unwrap();
+        // Before each first sync the new copy has no name yet; the second and
+        // the third are the same photo by one name for the person's disk.
+        assert_eq!(seen.borrow()[0], 0);
+        assert_eq!(at.files, 3);
+        assert!(t.has().iter().all(|(_, b)| b == "one"));
+        assert!(!t.d.join("disk").join(FOLDER).join(PARTS).exists());
+    }
+
+    #[test]
+    fn a_persons_own_file_is_never_overwritten() {
+        let t = Two::new("own");
+        let dir = t.d.join("disk").join(FOLDER).join(PARTS);
+        fs::create_dir_all(&dir).unwrap();
+        // Left by a power cut: ours. The others are not.
+        for n in ["1.alp-part", "note.txt", "x.alp-part", ".alp-part"] {
+            fs::write(dir.join(n), "theirs").unwrap();
+        }
+        let old = t.d.join("disk").join(FOLDER).join("Pixel/2026/12");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join(".alp-copy.part"), "theirs").unwrap();
+        t.run(&[t.item("a.jpg", Some("one"))], ROOM, &|| Ok(()))
+            .unwrap();
+        assert!(!dir.join("1.alp-part").exists());
+        for n in ["note.txt", "x.alp-part", ".alp-part"] {
+            assert_eq!(fs::read_to_string(dir.join(n)).unwrap(), "theirs", "{n}");
+        }
+        assert_eq!(
+            fs::read_to_string(old.join(".alp-copy.part")).unwrap(),
+            "theirs"
+        );
+        assert!(t.has().contains(&("a.jpg".into(), "one".into())));
     }
 
     #[test]

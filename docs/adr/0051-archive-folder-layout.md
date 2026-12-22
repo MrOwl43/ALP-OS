@@ -65,3 +65,10 @@ Defaults chosen where the owner's words leave room (each can change before the s
 - The Files view (`alp_screen::files_view`) can show the real top folders from
   `layout::TOP_FOLDERS` once alpd lists the archive (T73).
 - Not wired yet: nothing writes files into this layout until the sorter exists.
+
+## Evidence
+
+- Dates and cameras are read with `libimage-exiftool-perl` (Debian trixie `main`, Perl, GPL-1+ or
+  Artistic; its version is fixed by the image's snapshot in `image/mkosi.conf`). **VERIFY** the exact
+  version in the next image's package list and write it here. It runs only in its own locked-down
+  unit (`alp-live` `importjob.rs`), because it reads files from other people's disks.

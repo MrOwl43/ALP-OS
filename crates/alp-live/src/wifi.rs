@@ -392,9 +392,11 @@ pub fn connect(
     progress: &dyn Fn(&str),
 ) -> Result<Option<String>, crate::fail::Fail> {
     let file = iwd_file_name(&net.ssid, "psk");
+    // It holds the password: wiped from memory afterwards.
     let kept = (net.security == "psk")
         .then(|| fs::read(Path::new(IWD_DIR).join(&file)).ok())
-        .flatten();
+        .flatten()
+        .map(zeroize::Zeroizing::new);
     let joined = join(dev, net, password, progress);
     if joined.is_err()
         && let Some(kept) = kept

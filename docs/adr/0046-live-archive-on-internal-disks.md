@@ -79,3 +79,11 @@ only class Live ever writes" rule of ADR 0022, for the archive and "Prepare this
 `archive::tests::the_archive_may_be_on_any_disk_but_the_system_disk` (the computer-wide rule) and the built-in cases
 in `which_disks_may_be_prepared`. Not run here: a VM scenario with a second virtual disk as the archive place (no
 `/dev/kvm` on the development Mac; CI).
+
+## Addendum 2026-12-22: hot-plug ports
+
+A SATA or NVMe disk on a hot-plug port counts as inside the computer, also when it stands in an eSATA
+box: the kernel says "hot-plug" for many ordinary internal ports, so that flag alone cannot tell.
+Only the removable flag, or another connection such as USB, makes a disk outside (`alp-hw`
+`inspect/blockdev.rs` `disk`). The effect is on the careful side: Live never offers such a disk as an
+outside one.

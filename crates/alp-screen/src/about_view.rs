@@ -56,6 +56,9 @@ pub struct AboutView {
     /// What the family calls the archive (`archive.name`); `None`: it has
     /// no name yet.
     pub archive_name: Option<String>,
+    /// What to say without a name: none was given, or (an encrypted archive
+    /// that is not open) nobody can know it now.
+    pub no_name: &'static str,
     /// Show the Installation card ("Install on this computer").
     pub offer_install: bool,
 }
@@ -110,6 +113,11 @@ pub fn about_view(w: &Value) -> AboutView {
         ),
         security: security(w),
         archive_name: archive_name(w),
+        no_name: if w["archive"]["state"].as_str() == Some("open") {
+            "about3.name.none"
+        } else {
+            "about3.name.closed"
+        },
         // The installer must be there to offer it (`install.available`).
         offer_install: stick && w["install"]["available"].as_bool() == Some(true),
     }
@@ -155,7 +163,10 @@ mod tests {
         assert!(a.password_set);
         assert_eq!(a.security.unwrap().chip, Chip::NotEncrypted);
         assert!(!a.offer_install);
-        assert_eq!(a.archive_name, None);
+        assert_eq!((a.archive_name, a.no_name), (None, "about3.name.none"));
+        let mut gone = w.clone();
+        gone["archive"]["state"] = json!("missing");
+        assert_eq!(about_view(&gone).no_name, "about3.name.closed");
         let mut w = w;
         w["archive"]["name"] = json!("Bill's ALP-Archive");
         let a = about_view(&w);

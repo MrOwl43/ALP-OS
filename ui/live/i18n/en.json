@@ -2087,5 +2087,7 @@
  "name3.pw": "Rename the archive",
  "about3.name.none": "No name yet. You can name it in Backup Disk.",
  "err.archive.name": "Choose a name of 1 to 40 characters.",
- "err.archive.name_failed": "The new name could not be saved. The archive keeps its name."
+ "err.archive.name_failed": "The new name could not be saved. The archive keeps its name.",
+ "about3.name.closed": "Shown once the archive is open.",
+ "install.reason.other_kind": "Your password is already saved for another kind of setup. To use this disk, start the setup again."
 }
