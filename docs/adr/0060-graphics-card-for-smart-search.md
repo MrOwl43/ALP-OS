@@ -88,8 +88,9 @@ stays int8 on the processor: a search text is short.
    out:** each of these states offers "Scan with the processor instead", and Home says when the
    card cannot be used. No card, a card that is not supported, or a card slower than the
    processor: the processor scans, as before.
-8. If the card stops answering during the scan, the model server uses the processor for that
-   photo and from then on, and the screen offers to try the card again.
+8. If the card stops answering during the scan, or gives numbers that are none, no photo is lost: the
+   processor does that one. Then the scan stops and waits as in 7, and Home says that the card
+   cannot be used, with "Try again" and the processor one press away.
 9. **Updates.** A new image can bring another driver version. ALP-OS then downloads the parts
    that go with it by itself, and asks for a restart. Until then the scan waits.
 10. **Files on the open partition are not trusted.** The list of the driver's files with their

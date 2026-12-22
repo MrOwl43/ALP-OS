@@ -318,11 +318,11 @@ pub fn main() -> i32 {
 pub fn stop() -> i32 {
     let dir = Path::new(DIR);
     let mut kept = Kept::load(dir);
-    if super::went_well(&mut kept, loaded(), false) {
-        if let Err(e) = kept.save(dir) {
-            eprintln!("alp-gpu: {e}");
-            return 1;
-        }
+    if super::went_well(&mut kept, loaded(), false)
+        && let Err(e) = kept.save(dir)
+    {
+        eprintln!("alp-gpu: {e}");
+        return 1;
     }
     0
 }

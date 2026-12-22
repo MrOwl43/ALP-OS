@@ -68,6 +68,7 @@ _stage:
         tools/build-screen.sh target/alp-screen && \
         install -D -m 0755 target/alp-screen/alp-screen target/alp-installed-tree/usr/lib/alp/alp-screen && \
         {{just_executable()}} _stage-faces && \
+        {{just_executable()}} _stage-ml && \
         {{just_executable()}} _stage-gpu; fi
     rm -rf target/alp-image-tree
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpctl target/alp-image-tree/usr/bin/alpctl
@@ -114,6 +115,20 @@ _stage-faces:
     install -D -m 0644 image/faces/alp-faces.sysusers.conf target/alp-installed-tree/usr/lib/sysusers.d/alp-faces.conf
     install -D -m 0644 image/faces/alp-faces-sync.service target/alp-installed-tree/usr/lib/systemd/system/alp-faces-sync.service
     install -D -m 0644 image/faces/alp-faces-sync.timer target/alp-installed-tree/usr/lib/systemd/system/alp-faces-sync.timer
+
+# Smart search (ADR 0056; installed profile only): alp-ml (built by
+# tools/build-screen.sh for glibc), both models checked against
+# image/ml/models.lock (cached in out/ml-models), its user and its unit (no
+# [Install]: alpd starts it). The two models' tokenizer.json are the same
+# file (pinned to one SHA-256): the medium one is a link to the small one's.
+_stage-ml:
+    install -D -m 0755 target/alp-screen/alp-ml target/alp-installed-tree/usr/bin/alp-ml
+    image/ml/fetch.sh {{out}}/ml-models all
+    rm -rf target/alp-installed-tree/usr/lib/alp/ml && install -d -m 0755 target/alp-installed-tree/usr/lib/alp/ml
+    grep -v '^\s*#' image/ml/models.lock | while read -r _ f _; do if [ -n "$f" ]; then install -D -m 0644 "{{out}}/ml-models/$f" "target/alp-installed-tree/usr/lib/alp/ml/$f"; fi; done
+    cd target/alp-installed-tree/usr/lib/alp/ml && if cmp -s siglip2-base-224/tokenizer.json siglip2-large-256/tokenizer.json; then ln -sf ../siglip2-base-224/tokenizer.json siglip2-large-256/tokenizer.json; fi
+    install -D -m 0644 image/ml/alp-ml.sysusers.conf target/alp-installed-tree/usr/lib/sysusers.d/alp-ml.conf
+    install -D -m 0644 image/ml/alp-ml.service target/alp-installed-tree/usr/lib/systemd/system/alp-ml.service
 
 # Graphics cards for smart search (ADR 0060): the program that gives a card
 # its driver at every start, NVIDIA's open kernel modules for the image's

@@ -1,0 +1,885 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Settings > Advanced > Smart search (ADR 0056; `docs/plans/0.3-smart-search.md`,
+//! part 3 and the wiring list): alpd's side of the switch.
+//!
+//! - **On by default** where the box can run it (owner, 2026-12-22; plan
+//!   part 3 item 5, wiring item 7): the first time the index is open on a
+//!   box with a hardware rating of 4 or more and enough memory, the switch
+//!   is turned on once ([`CHOSEN_PATH`] remembers that it was). Below that
+//!   there is no switch. The person can turn it off; it then stays off.
+//! - The model server (`alp-ml.service`) has no `[Install]`: alpd starts it
+//!   only while the switch is on and the photo service runs, and stops it
+//!   with the photo service or the switch.
+//! - The steps and their order come from [`alp_ml::switch`] (`plan_on`,
+//!   `plan_off`); this module carries them out. Before anything starts,
+//!   the start gate is asked ([`gate`]): while a graphics card is there and
+//!   cannot be used yet, smart search waits (ADR 0060, `live_api_gpu.rs`).
+//! - Turning on or off loses nothing (the numbers the photo service keeps
+//!   stay in the encrypted index), so neither asks for the password again;
+//!   Advanced asked for it on the way in.
+//! - Background work (the model server starting, the photo service going
+//!   through the photos) shows in `ml/status`; the live activity panel of
+//!   ADR 0061 should report it from there (TODO, see the plan).
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use alp_live::fail::Fail;
+use alp_live::{http, immich, index};
+use alp_ml::models::{self, Spec};
+use alp_ml::switch::{
+    self, ENABLED_PATH, ENV_PATH, Gate, MODEL_PATH, Phase, Plan, StartGate, Status, Step,
+};
+use serde_json::{Value, json};
+
+use crate::console::{Request, Response};
+
+/// The model server (image/ml, `just _stage-ml`, installed profile).
+pub const BIN: &str = "/usr/bin/alp-ml";
+pub const UNIT: &str = "alp-ml.service";
+/// Where it listens (only on loopback; `alp-ml serve`).
+const ADDR: &str = "127.0.0.1:3003";
+/// Written once the switch was set: by the default at the first start, or
+/// by the person. Its absence means "not decided yet" (in the index, next
+/// to [`ENABLED_PATH`]).
+pub const CHOSEN_PATH: &str = "/var/lib/alp-index/alp/ml/chosen";
+
+const CODE_FAILED: &str = "ALP-APP-102";
+const CODE_MISSING: &str = "ALP-APP-103";
+
+/// Why smart search waits for the graphics card (a text key), kept up to
+/// date by `live_api_gpu.rs`. `None`: it may start.
+static CARD_WAIT: Mutex<Option<&'static str>> = Mutex::new(None);
+
+struct CardGate;
+
+impl StartGate for CardGate {
+    fn check(&self) -> Gate {
+        match *lock(&CARD_WAIT) {
+            Some(key) => Gate::Wait { key: key.into() },
+            None => Gate::Go,
+        }
+    }
+}
+
+/// The one place the start gate is chosen: the graphics card's (ADR 0060).
+pub fn gate() -> &'static (dyn StartGate + Sync) {
+    &CardGate
+}
+
+/// The answer about the card, or what looks at the photos, changed: a
+/// running model server ends, and [`Ml::tick`] starts it again when it may.
+pub fn card_changed(wait: Option<&'static str>) {
+    *lock(&CARD_WAIT) = wait;
+    if unit_active(UNIT) {
+        eprintln!("alpd: smart search: the model server stops for the graphics card");
+        Real.stop_server();
+    }
+}
+
+/// Is smart search in this image?
+pub fn available() -> bool {
+    Path::new(BIN).is_file()
+}
+
+/// What the switch touches outside alpd: systemd, files, the photo
+/// service. Behind a trait so the order and the conditions are tested.
+pub trait Sys: Send + Sync {
+    fn photos_running(&self) -> bool;
+    /// The photo service answers its API (after a restart).
+    fn wait_photos_ready(&self) -> bool;
+    fn server_active(&self) -> bool;
+    fn server_failed(&self) -> bool;
+    fn start_server(&self) -> bool;
+    fn stop_server(&self);
+    fn ping(&self) -> bool;
+    fn restart_photos(&self) -> bool;
+    fn index(&self, all: bool) -> Result<(), String>;
+    fn indexing(&self) -> Option<bool>;
+    fn read(&self, path: &str) -> Option<String>;
+    fn write(&self, path: &str, text: &str, mode: u32) -> Result<(), String>;
+    fn remove(&self, path: &str);
+}
+
+/// The box: systemd, the photo service's API, the real files.
+pub struct Real;
+
+impl Sys for Real {
+    fn photos_running(&self) -> bool {
+        unit_active(immich::UNIT)
+    }
+    fn wait_photos_ready(&self) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(600) {
+            if immich::ping() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        false
+    }
+    fn server_active(&self) -> bool {
+        unit_active(UNIT)
+    }
+    fn server_failed(&self) -> bool {
+        systemctl_ok(&["is-failed", "--quiet", UNIT])
+    }
+    fn start_server(&self) -> bool {
+        systemctl_ok(&["reset-failed", UNIT]);
+        systemctl_ok(&["start", "--no-block", UNIT])
+    }
+    fn stop_server(&self) {
+        systemctl_ok(&["stop", "--no-block", UNIT]);
+    }
+    fn ping(&self) -> bool {
+        http::request_within(2, ADDR, "GET", "/ping", &[], None)
+            .is_ok_and(|r| r.status == 200 && r.body.starts_with(b"pong"))
+    }
+    fn restart_photos(&self) -> bool {
+        immich::restart_server()
+    }
+    fn index(&self, all: bool) -> Result<(), String> {
+        immich::start_smart_search(all).map_err(|f| f.message)
+    }
+    fn indexing(&self) -> Option<bool> {
+        immich::smart_search_busy()
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+    fn write(&self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+        write_atomic(Path::new(path), text, mode)
+    }
+    fn remove(&self, path: &str) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The switch's own state in alpd.
+pub struct Ml {
+    sys: Arc<dyn Sys>,
+    /// `ml/on`, `ml/off` or the tick is working (in the background).
+    working: Arc<AtomicBool>,
+    /// The last step that failed, until the next on or off.
+    failed: Arc<Mutex<Option<String>>>,
+}
+
+static LIVE: LazyLock<Ml> = LazyLock::new(|| Ml::new(Arc::new(Real)));
+
+impl Ml {
+    pub fn new(sys: Arc<dyn Sys>) -> Self {
+        Ml {
+            sys,
+            working: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn live() -> &'static Ml {
+        &LIVE
+    }
+
+    /// `ml/<route>`, signed in and with the index open (live_api).
+    /// `rating`: the hardware rating, `None` until the check at start is
+    /// done; `memory`: MemTotal in bytes.
+    pub fn handle(
+        &self,
+        route: &str,
+        req: &Request,
+        rating: Option<u8>,
+        memory: u64,
+        bin_present: bool,
+    ) -> Result<Response, Fail> {
+        let post = req.method == "POST";
+        let get = req.method == "GET";
+        let model = model_for(rating, memory, bin_present);
+        match route {
+            "status" if get => Ok(Response::json(200, &self.status_json(model.as_ref()))),
+            "on" | "off" if post => {
+                body_ok(req)?;
+                if !bin_present {
+                    return Err(missing());
+                }
+                let on = route == "on";
+                let (Some(r), Some(m)) = (rating, model) else {
+                    if on {
+                        return Err(unavailable());
+                    }
+                    // Off on a box that cannot run it: nothing runs; keep it off.
+                    self.sys.remove(ENABLED_PATH);
+                    let _ = self.sys.write(CHOSEN_PATH, "off\n", 0o600);
+                    return Ok(Response::json(200, &self.status_json(None)));
+                };
+                if self.working.swap(true, Ordering::SeqCst) {
+                    return Err(Fail::new(
+                        "ml.busy",
+                        "Smart search is being switched. Please wait a moment.",
+                    ));
+                }
+                *lock(&self.failed) = None;
+                // The person decided: the default never applies again.
+                let _ = ensure_parent(CHOSEN_PATH)
+                    .and_then(|()| self.sys.write(CHOSEN_PATH, &format!("{route}\n"), 0o600));
+                if on {
+                    eprintln!(
+                        "alpd: smart search: turned on from the screen ({})",
+                        switch::size_name(&m)
+                    );
+                    self.spawn(move |sys| run_on(sys, r, &m, gate()));
+                } else {
+                    eprintln!("alpd: smart search: turned off from the screen");
+                    // Forget first, so the answer and the tick see "off".
+                    self.sys.remove(ENABLED_PATH);
+                    self.spawn(|sys| run_off(sys).map(|()| Outcome::Done));
+                }
+                Ok(Response::json(202, &self.status_json(model.as_ref())))
+            }
+            "status" | "on" | "off" => Err(Fail::new("request.method", "Method not allowed.")),
+            _ => Err(Fail::new("request.not_found", "Not found.")),
+        }
+    }
+
+    /// Runs `f` in the background; `working` is set by the caller.
+    fn spawn(&self, f: impl FnOnce(&dyn Sys) -> Result<Outcome, String> + Send + 'static) {
+        let (sys, working, failed) = (self.sys.clone(), self.working.clone(), self.failed.clone());
+        std::thread::spawn(move || {
+            match f(sys.as_ref()) {
+                Ok(o) => eprintln!("alpd: smart search: {o:?}"),
+                Err(e) => {
+                    eprintln!("alpd: smart search: {CODE_FAILED}: {e}");
+                    *lock(&failed) = Some(e);
+                }
+            }
+            working.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Tests: wait for the background work.
+    #[cfg(test)]
+    fn settle(&self) {
+        let t = Instant::now();
+        while self.working.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// `ml/status`.
+    pub fn status(&self, model: Option<&Spec>) -> Status {
+        let on = self.sys.read(ENABLED_PATH).is_some();
+        let mut st = Status {
+            available: model.is_some(),
+            model: model.map(|m| switch::size_name(m).to_string()),
+            on,
+            phase: Phase::Off,
+            wait: None,
+            done: None,
+            total: None,
+        };
+        if !on || model.is_none() {
+            return st;
+        }
+        st.phase = if let Gate::Wait { key } = gate().check() {
+            st.wait = Some(key);
+            Phase::Waiting
+        } else if lock(&self.failed).is_some() || self.sys.server_failed() {
+            Phase::Failed
+        } else if !self.sys.ping() {
+            Phase::Starting
+        } else if self.sys.indexing() == Some(true) {
+            Phase::Indexing
+        } else {
+            Phase::Ready
+        };
+        st
+    }
+
+    fn status_json(&self, model: Option<&Spec>) -> Value {
+        serde_json::to_value(self.status(model)).unwrap_or_else(|_| json!({"available": false}))
+    }
+
+    /// Background, every 30 s, with the index open: the default at the first
+    /// start, the server following the switch and the photo service, and
+    /// "on" redone after a restart (`/run` is empty then).
+    pub fn tick(&self, rating: Option<u8>, memory: u64, bin_present: bool) {
+        if !bin_present || !index::is_open() || self.working.load(Ordering::SeqCst) {
+            return;
+        }
+        let model = model_for(rating, memory, bin_present);
+        // Only once the rating is known, so a slow hardware check never
+        // decides "no switch" for good.
+        if model.is_some() && self.default_on() {
+            eprintln!("alpd: smart search: on by default on this computer (first start)");
+        }
+        let on = self.sys.read(ENABLED_PATH).is_some();
+        // Waits for the graphics card: nothing to do, and nothing to write
+        // every time.
+        if on && matches!(gate().check(), Gate::Wait { .. }) {
+            return;
+        }
+        match next(
+            on,
+            model.is_some(),
+            self.sys.photos_running(),
+            self.sys.server_active(),
+        ) {
+            Tick::Nothing => {}
+            Tick::Stop => {
+                eprintln!(
+                    "alpd: smart search: stopping the model server (switch off or no photo service)"
+                );
+                self.sys.stop_server();
+            }
+            Tick::RedoOn => {
+                if lock(&self.failed).is_some() || self.working.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let (Some(r), Some(m)) = (rating, model) else {
+                    self.working.store(false, Ordering::SeqCst);
+                    return;
+                };
+                self.spawn(move |sys| run_on(sys, r, &m, gate()));
+            }
+        }
+    }
+
+    /// The owner's default: the first time a box that can run smart search
+    /// gets here, the switch goes on. `true` when it did now.
+    fn default_on(&self) -> bool {
+        if self.sys.read(CHOSEN_PATH).is_some() {
+            return false;
+        }
+        let r = ensure_parent(CHOSEN_PATH)
+            .and_then(|()| self.sys.write(ENABLED_PATH, "on\n", 0o600))
+            .and_then(|()| self.sys.write(CHOSEN_PATH, "default\n", 0o600));
+        if let Err(e) = r {
+            eprintln!("alpd: smart search: the default could not be kept: {e}");
+            return false;
+        }
+        true
+    }
+}
+
+/// The tick's rule.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Tick {
+    Nothing,
+    Stop,
+    RedoOn,
+}
+
+/// The switch (`on`) is the only thing that starts the server, and only
+/// while the photo service runs.
+pub fn next(on: bool, box_can: bool, photos: bool, server: bool) -> Tick {
+    match (on && box_can, photos, server) {
+        (true, true, false) => Tick::RedoOn,
+        (true, false, true) | (false, _, true) => Tick::Stop,
+        _ => Tick::Nothing,
+    }
+}
+
+/// How a run of "on" ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// The gate said wait; the switch is remembered.
+    Waiting(String),
+    /// The photo service does not run: the switch, the env file and the
+    /// settings are written; the tick finishes once it runs.
+    PhotosNotRunning,
+}
+
+/// The model for this box, `None` when it cannot run smart search (or
+/// the image has no `alp-ml`).
+pub fn model_for(rating: Option<u8>, memory: u64, bin_present: bool) -> Option<Spec> {
+    if !bin_present {
+        return None;
+    }
+    models::for_box(rating?, memory)
+}
+
+/// MemTotal of this computer, in bytes (0 when unreadable).
+pub fn memory() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| models::mem_total(&t))
+        .unwrap_or(0)
+}
+
+/// Carries out `plan_on`, step by step; stops at the first that fails.
+pub fn run_on(
+    sys: &dyn Sys,
+    rating: u8,
+    model: &Spec,
+    gate: &dyn StartGate,
+) -> Result<Outcome, String> {
+    let last = sys.read(MODEL_PATH).map(|s| s.trim().to_string());
+    let steps = match switch::plan_on(rating, Some(model), last.as_deref(), gate) {
+        Plan::Unavailable => return Err("this computer cannot run smart search".into()),
+        Plan::Wait { key } => {
+            ensure_parent(ENABLED_PATH)?;
+            sys.write(ENABLED_PATH, "on\n", 0o600)?;
+            return Ok(Outcome::Waiting(key));
+        }
+        Plan::Steps(s) => s,
+    };
+    let mut changed = false;
+    for step in steps {
+        match step {
+            Step::Remember => {
+                ensure_parent(ENABLED_PATH)?;
+                sys.write(ENABLED_PATH, "on\n", 0o600)?;
+            }
+            Step::WriteEnv(text) => sys.write(ENV_PATH, &text, 0o644)?,
+            Step::StartServer => {
+                if !sys.photos_running() {
+                    // Ready for the photo service's next start: it reads
+                    // the settings with smart search on.
+                    write_settings(sys, Some(model))?;
+                    return Ok(Outcome::PhotosNotRunning);
+                }
+                if !sys.start_server() {
+                    return Err("the model server was not started".into());
+                }
+            }
+            Step::PhotoSettings { on } => {
+                changed = write_settings(sys, on.then_some(model))?;
+            }
+            Step::RestartPhotoService => {
+                if changed && !sys.restart_photos() {
+                    return Err("the photo service was not restarted".into());
+                }
+            }
+            Step::Index { all } => {
+                if !sys.wait_photos_ready() {
+                    return Err("the photo service did not answer after its restart".into());
+                }
+                sys.index(all)?;
+            }
+            Step::RememberModel(name) => sys.write(MODEL_PATH, &format!("{name}\n"), 0o600)?,
+            Step::StopServer | Step::Forget => {}
+        }
+    }
+    Ok(Outcome::Done)
+}
+
+/// Carries out `plan_off`. The numbers already stored stay.
+pub fn run_off(sys: &dyn Sys) -> Result<(), String> {
+    let mut changed = false;
+    for step in switch::plan_off() {
+        match step {
+            Step::Forget => sys.remove(ENABLED_PATH),
+            Step::PhotoSettings { on: _ } => {
+                changed = write_settings(sys, None)?;
+            }
+            Step::RestartPhotoService => {
+                if changed && sys.photos_running() && !sys.restart_photos() {
+                    return Err("the photo service was not restarted".into());
+                }
+            }
+            Step::StopServer => {
+                sys.stop_server();
+                sys.remove(ENV_PATH);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Writes the photo service's settings with smart search on (`model`) or
+/// off; `true` when the file changed (then the server must restart).
+pub fn write_settings(sys: &dyn Sys, model: Option<&Spec>) -> Result<bool, String> {
+    let shipped = sys
+        .read(immich::SETTINGS_SHIPPED)
+        .ok_or("the photo service's settings are missing from the image")?;
+    let mut v: Value = serde_json::from_str(&shipped).map_err(|e| format!("settings: {e}"))?;
+    alp_ml::immich_config::apply(&mut v, model, alp_ml::immich_config::DEFAULT_URL)?;
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n";
+    if sys.read(immich::SETTINGS).as_deref() == Some(text.as_str()) {
+        return Ok(false);
+    }
+    sys.write(immich::SETTINGS, &text, 0o644)?;
+    Ok(true)
+}
+
+/// The index folder for the switch files (the real ones only; the tests'
+/// stand-in keeps no folders).
+fn ensure_parent(path: &str) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    if let Some(p) = Path::new(path).parent() {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(p)
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// Write `text` to `path` through a temporary file in the same folder.
+fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let io = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p).map_err(io)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)
+        .map_err(io)?;
+    f.write_all(text.as_bytes()).map_err(io)?;
+    f.sync_all().map_err(io)?;
+    std::fs::rename(&tmp, path).map_err(io)
+}
+
+fn body_ok(req: &Request) -> Result<(), Fail> {
+    serde_json::from_slice::<Value>(&req.body)
+        .ok()
+        .filter(Value::is_object)
+        .map(|_| ())
+        .ok_or_else(|| Fail::new("request.json", "The request is not valid JSON."))
+}
+
+fn unit_active(unit: &str) -> bool {
+    systemctl_ok(&["is-active", "--quiet", unit])
+}
+
+fn systemctl_ok(args: &[&str]) -> bool {
+    // Never the test machine's own systemd.
+    if cfg!(test) {
+        return false;
+    }
+    std::process::Command::new("systemctl")
+        .args(args)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn missing() -> Fail {
+    Fail::new(
+        "ml.missing",
+        "Smart search is not part of this version of ALP-OS.",
+    )
+    .with_code(CODE_MISSING)
+}
+
+fn unavailable() -> Fail {
+    Fail::new(
+        "ml.unavailable",
+        "This computer is not strong enough for smart search.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alp_ml::models::{MEDIUM, SMALL};
+    use alp_ml::switch::NoGate;
+    use std::collections::HashMap;
+
+    /// A box in memory: files, the photo service, the model server.
+    #[derive(Default)]
+    struct Fake {
+        files: Mutex<HashMap<String, String>>,
+        photos: AtomicBool,
+        server: AtomicBool,
+        log: Mutex<Vec<String>>,
+        index_fails: AtomicBool,
+    }
+
+    impl Fake {
+        fn did(&self, s: &str) {
+            lock(&self.log).push(s.to_string());
+        }
+        fn log(&self) -> Vec<String> {
+            lock(&self.log).clone()
+        }
+        fn has(&self, p: &str) -> bool {
+            lock(&self.files).contains_key(p)
+        }
+        fn new(photos: bool) -> Arc<Fake> {
+            let f = Fake::default();
+            f.photos.store(photos, Ordering::SeqCst);
+            lock(&f.files).insert(
+                immich::SETTINGS_SHIPPED.into(),
+                include_str!("../../../image/extra/usr/share/alp/immich/immich.json").into(),
+            );
+            Arc::new(f)
+        }
+    }
+
+    impl Sys for Fake {
+        fn photos_running(&self) -> bool {
+            self.photos.load(Ordering::SeqCst)
+        }
+        fn wait_photos_ready(&self) -> bool {
+            self.photos_running()
+        }
+        fn server_active(&self) -> bool {
+            self.server.load(Ordering::SeqCst)
+        }
+        fn server_failed(&self) -> bool {
+            false
+        }
+        fn start_server(&self) -> bool {
+            self.did("start");
+            self.server.store(true, Ordering::SeqCst);
+            true
+        }
+        fn stop_server(&self) {
+            self.did("stop");
+            self.server.store(false, Ordering::SeqCst);
+        }
+        fn ping(&self) -> bool {
+            self.server_active()
+        }
+        fn restart_photos(&self) -> bool {
+            self.did("restart");
+            true
+        }
+        fn index(&self, all: bool) -> Result<(), String> {
+            if self.index_fails.load(Ordering::SeqCst) {
+                return Err("no".into());
+            }
+            self.did(if all { "index all" } else { "index new" });
+            Ok(())
+        }
+        fn indexing(&self) -> Option<bool> {
+            Some(false)
+        }
+        fn read(&self, p: &str) -> Option<String> {
+            lock(&self.files).get(p).cloned()
+        }
+        fn write(&self, p: &str, t: &str, _: u32) -> Result<(), String> {
+            lock(&self.files).insert(p.into(), t.into());
+            Ok(())
+        }
+        fn remove(&self, p: &str) {
+            lock(&self.files).remove(p);
+        }
+    }
+
+    struct Waits;
+    impl StartGate for Waits {
+        fn check(&self) -> Gate {
+            Gate::Wait {
+                key: "search3.wait.gpu".into(),
+            }
+        }
+    }
+
+    fn settings(f: &Fake) -> Value {
+        serde_json::from_str(&f.read(immich::SETTINGS).unwrap()).unwrap()
+    }
+
+    const MEM: u64 = 16_000_000_000;
+
+    #[test]
+    fn on_starts_the_server_then_the_photo_service_uses_it() {
+        let f = Fake::new(true);
+        assert_eq!(run_on(f.as_ref(), 5, &SMALL, &NoGate), Ok(Outcome::Done));
+        assert_eq!(f.log(), ["start", "restart", "index new"]);
+        assert_eq!(f.read(ENV_PATH).unwrap(), "ALP_ML_RATING=5\n");
+        assert!(f.has(ENABLED_PATH));
+        assert_eq!(f.read(MODEL_PATH).unwrap().trim(), SMALL.immich_name);
+        let s = settings(&f);
+        assert_eq!(s["machineLearning"]["enabled"], true);
+        assert_eq!(s["machineLearning"]["clip"]["modelName"], SMALL.immich_name);
+        assert_eq!(s["machineLearning"]["urls"][0], "http://127.0.0.1:3003");
+        // Faces stay alp-faces' job.
+        assert_eq!(s["machineLearning"]["facialRecognition"]["enabled"], false);
+        // Again (a restart of alpd): same settings, no new restart of the
+        // photo service, only the photos not done yet.
+        lock(&f.log).clear();
+        run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
+        assert_eq!(f.log(), ["start", "index new"]);
+        // A new model (rating 8, enough memory): everything again.
+        lock(&f.log).clear();
+        run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
+        assert_eq!(f.log(), ["start", "restart", "index all"]);
+    }
+
+    #[test]
+    fn nothing_starts_without_the_photo_service_or_while_the_gate_waits() {
+        let f = Fake::new(false);
+        assert_eq!(
+            run_on(f.as_ref(), 5, &SMALL, &NoGate),
+            Ok(Outcome::PhotosNotRunning)
+        );
+        assert!(f.log().is_empty(), "{:?}", f.log());
+        // Ready for its next start.
+        assert!(f.has(ENABLED_PATH) && f.has(ENV_PATH));
+        assert_eq!(settings(&f)["machineLearning"]["enabled"], true);
+        let g = Fake::new(true);
+        assert_eq!(
+            run_on(g.as_ref(), 5, &SMALL, &Waits),
+            Ok(Outcome::Waiting("search3.wait.gpu".into()))
+        );
+        assert!(g.log().is_empty() && g.has(ENABLED_PATH) && !g.has(ENV_PATH));
+    }
+
+    #[test]
+    fn off_forgets_turns_the_photo_service_settings_off_and_stops() {
+        let f = Fake::new(true);
+        run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
+        lock(&f.log).clear();
+        run_off(f.as_ref()).unwrap();
+        assert_eq!(f.log(), ["restart", "stop"]);
+        assert!(!f.has(ENABLED_PATH) && !f.has(ENV_PATH));
+        assert_eq!(settings(&f)["machineLearning"]["enabled"], false);
+        assert_eq!(settings(&f)["machineLearning"]["clip"]["enabled"], false);
+        // The model is remembered, so turning on again indexes only new photos.
+        assert!(f.has(MODEL_PATH));
+    }
+
+    #[test]
+    fn the_tick_follows_the_switch_and_the_photo_service() {
+        assert_eq!(next(false, true, true, false), Tick::Nothing);
+        assert_eq!(next(true, true, true, false), Tick::RedoOn);
+        assert_eq!(next(true, true, true, true), Tick::Nothing);
+        // The photo service stopped, or the switch is off: stop the server.
+        assert_eq!(next(true, true, false, true), Tick::Stop);
+        assert_eq!(next(false, true, true, true), Tick::Stop);
+        // A weak box: never.
+        assert_eq!(next(true, false, true, false), Tick::Nothing);
+        assert_eq!(next(true, true, false, false), Tick::Nothing);
+    }
+
+    #[test]
+    fn on_by_default_once_where_the_box_can_and_off_stays_off() {
+        let f = Fake::new(true);
+        let ml = Ml::new(f.clone());
+        // Once: the first time.
+        assert!(ml.default_on());
+        assert!(f.has(ENABLED_PATH));
+        assert_eq!(f.read(CHOSEN_PATH).unwrap(), "default\n");
+        assert!(!ml.default_on());
+        // The person turns it off: the default never comes back.
+        ml.handle("off", &req("POST", "{}"), Some(5), MEM, true)
+            .unwrap();
+        ml.settle();
+        assert!(!f.has(ENABLED_PATH));
+        assert_eq!(f.read(CHOSEN_PATH).unwrap(), "off\n");
+        assert!(!ml.default_on() && !f.has(ENABLED_PATH));
+        // A weak box (rating 3) or an unknown rating never gets the default:
+        // the tick decides only with a model (checked in `tick`).
+        assert!(model_for(Some(3), MEM, true).is_none());
+        assert!(model_for(None, MEM, true).is_none());
+        assert!(model_for(Some(8), MEM, false).is_none());
+        assert!(model_for(Some(4), MEM, true).is_some());
+        // The source applies the default only with a model.
+        let src = include_str!("live_ml.rs");
+        assert!(src.contains("if model.is_some() && self.default_on()"));
+    }
+
+    fn req(method: &str, body: &str) -> Request {
+        Request {
+            method: method.into(),
+            body: body.as_bytes().to_vec(),
+            ..Request::default()
+        }
+    }
+
+    fn json_of(r: Response) -> Value {
+        serde_json::from_slice(&r.body).unwrap()
+    }
+
+    #[test]
+    fn status_on_and_off_through_the_calls() {
+        let f = Fake::new(true);
+        let ml = Ml::new(f.clone());
+        let st = |ml: &Ml| {
+            json_of(
+                ml.handle("status", &req("GET", ""), Some(5), MEM, true)
+                    .unwrap(),
+            )
+        };
+        let s = st(&ml);
+        assert_eq!(
+            (&s["available"], &s["on"], &s["phase"], &s["model"]),
+            (&json!(true), &json!(false), &json!("off"), &json!("small"))
+        );
+        let r = ml
+            .handle("on", &req("POST", "{}"), Some(5), MEM, true)
+            .unwrap();
+        assert_eq!(r.status, 202);
+        ml.settle();
+        let s = st(&ml);
+        assert_eq!((&s["on"], &s["phase"]), (&json!(true), &json!("ready")));
+        assert_eq!(f.read(CHOSEN_PATH).unwrap(), "on\n");
+        ml.handle("off", &req("POST", "{}"), Some(5), MEM, true)
+            .unwrap();
+        // Off at once in the answer, the rest in the background.
+        assert_eq!(st(&ml)["on"], false);
+        ml.settle();
+        assert!(!f.server_active());
+        // A failed step shows as failed until the next switch.
+        f.index_fails.store(true, Ordering::SeqCst);
+        ml.handle("on", &req("POST", "{}"), Some(5), MEM, true)
+            .unwrap();
+        ml.settle();
+        assert_eq!(st(&ml)["phase"], "failed");
+    }
+
+    #[test]
+    fn weak_boxes_and_images_without_alp_ml_get_no_switch() {
+        let f = Fake::new(true);
+        let ml = Ml::new(f.clone());
+        let ask = |route: &str, m: &str, rating: Option<u8>, mem: u64, bin: bool| {
+            ml.handle(route, &req(m, "{}"), rating, mem, bin)
+        };
+        for (rating, mem) in [(Some(3), MEM), (Some(8), 2_000_000_000), (None, MEM)] {
+            let st = json_of(ask("status", "GET", rating, mem, true).unwrap());
+            assert_eq!(st["available"], false, "{rating:?} {mem}");
+        }
+        assert_eq!(
+            ask("on", "POST", Some(3), MEM, true).unwrap_err().key,
+            "ml.unavailable"
+        );
+        let e = ask("on", "POST", Some(8), MEM, false).unwrap_err();
+        assert_eq!((e.key, e.code), ("ml.missing", Some(CODE_MISSING)));
+        assert_eq!(
+            ask("on", "GET", Some(8), MEM, true).unwrap_err().key,
+            "request.method"
+        );
+        assert_eq!(
+            ask("reindex", "POST", Some(8), MEM, true).unwrap_err().key,
+            "request.not_found"
+        );
+        assert_eq!(
+            ask("on", "POST", Some(8), MEM, true)
+                .map(|_| ())
+                .err()
+                .map(|e| e.key),
+            None
+        );
+        ml.settle();
+    }
+
+    #[test]
+    fn the_unit_has_no_install_section() {
+        let unit = include_str!("../../../image/ml/alp-ml.service");
+        assert!(!unit.lines().any(|l| l.trim() == "[Install]"));
+        assert!(unit.contains("ConditionPathExists=/run/alp/ml.env"));
+        assert!(unit.contains(&format!("ExecStart={BIN} serve")));
+        assert_eq!(ENV_PATH, "/run/alp/ml.env");
+        assert_eq!(
+            Path::new(CHOSEN_PATH).parent(),
+            Path::new(ENABLED_PATH).parent()
+        );
+    }
+}

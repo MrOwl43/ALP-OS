@@ -14,10 +14,9 @@
 //!
 //! `state.gpu` is `null` while there is no card.
 //!
-//! **Smart search** asks [`Live::card_gate`] before it starts (it is the
-//! `StartGate` of `alp_ml::switch`), calls [`Live::card_unit`] so the model
-//! server starts with or without the card, and is called back through
-//! [`Live::when_card_changes`] when the answer changed.
+//! **Smart search** (`live_ml.rs`) waits while [`Phase::wait_key`] says so.
+//! [`Live::card_sync`] tells it, and gives the model server's unit what it
+//! needs to use the card, or takes it away.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,12 +30,13 @@ use alp_live::gpu::{self, Checked, FILE_LIST, Kept, Now, Phase, boot};
 use alp_live::work::{self, Kind, Wait, Work};
 use alp_live::{index, live};
 use alp_ml::card::{CHECK_PATH, Check, STATUS_PATH, Status};
-use alp_ml::models::{self, Spec};
-use alp_ml::switch::{self, Gate, StartGate};
+use alp_ml::models::Spec;
+use alp_ml::switch;
 use serde_json::{Value, json};
 
 use super::{Live, body, lock, password_field, systemctl, systemctl_ok};
 use crate::console::{Request, Response};
+use crate::live_ml;
 
 /// Up for this long, a start went well (`alp_live::gpu::went_well`).
 const WENT_WELL: Duration = Duration::from_secs(3600);
@@ -62,19 +62,25 @@ type Installer = fn(
     &dyn Fn(&str) -> Result<(), Fail>,
     &mut dyn FnMut(Step),
 ) -> Result<(), Fail>;
-type Changed = Box<dyn Fn() + Send + Sync>;
 
 /// The card part of [`Live`].
 pub(super) struct Cards {
     sys: PathBuf,
     places: Places,
     list: PathBuf,
-    /// The search model for this computer (replaced in unit tests).
-    model: fn() -> Option<Model>,
+    /// The search model for this computer's rating (replaced in unit
+    /// tests).
+    model: fn(Option<u8>) -> Option<Model>,
+    /// The rating, once the check at start is done.
+    rating: Mutex<Option<u8>>,
     /// Installs (replaced in unit tests).
     install: Installer,
+    /// Writes the units' parts (replaced in unit tests).
+    parts: fn(Option<&Card>, u8),
+    /// Tells smart search why it waits (replaced in unit tests).
+    tell: fn(Option<&'static str>),
     /// Tries the card (replaced in unit tests).
-    check: fn(&Card) -> Check,
+    check: fn(&Card, u8) -> Check,
     status: PathBuf,
     /// Changes of what is kept, one at a time.
     change: Mutex<()>,
@@ -90,7 +96,9 @@ pub(super) struct Cards {
     refit: Mutex<Option<Instant>>,
     /// The line "waits for the graphics card" on the live panel.
     waiting: Mutex<Option<Work>>,
-    changed: Mutex<Option<Changed>>,
+    /// What smart search was told: why it waits, and whether the card is
+    /// used.
+    told: Mutex<Option<(Option<&'static str>, bool)>>,
 }
 
 /// The rating's search model as `alp_live` installs it.
@@ -107,23 +115,12 @@ fn install_model(s: &Spec) -> Model {
     }
 }
 
-/// The rating and the memory, computed once: neither changes while ALP-OS
-/// runs.
-fn this_computer() -> Option<(u8, u64)> {
-    static IT: std::sync::OnceLock<Option<(u8, u64)>> = std::sync::OnceLock::new();
-    *IT.get_or_init(|| {
-        let (r, _) = live::hardware().ok()?;
-        Some((alp_hw::rating::rate(&r).score, r.ram_bytes))
-    })
-}
-
-fn this_computers_model() -> Option<Model> {
-    let (rating, memory) = this_computer()?;
-    models::for_box(rating, memory).map(|s| install_model(&s))
+fn this_computers_model(rating: Option<u8>) -> Option<Model> {
+    live_ml::model_for(rating, live_ml::memory(), live_ml::available()).map(|s| install_model(&s))
 }
 
 /// The lines the units need for this card, from the image to `/run`.
-fn unit_parts(card: Option<&Card>) {
+fn unit_parts(card: Option<&Card>, rating: u8) {
     let part = card.map(|c| match c.needs {
         Needs::NvidiaDriver => "nvidia.conf",
         _ => "amd.conf",
@@ -133,7 +130,6 @@ fn unit_parts(card: Option<&Card>) {
         let _ = std::fs::remove_file(&to);
         if let Some(p) = part {
             // The check needs the rating also while smart search is off.
-            let rating = this_computer().map_or(0, |c| c.0);
             let r = std::fs::create_dir_all(d)
                 .and_then(|()| std::fs::read_to_string(Path::new(UNIT_PARTS).join(p)))
                 .and_then(|t| {
@@ -147,8 +143,8 @@ fn unit_parts(card: Option<&Card>) {
     systemctl(&["daemon-reload"]);
 }
 
-fn run_check(card: &Card) -> Check {
-    unit_parts(Some(card));
+fn run_check(card: &Card, rating: u8) -> Check {
+    unit_parts(Some(card), rating);
     let _ = std::fs::remove_file(CHECK_PATH);
     // Oneshot: this returns when the check is over (its own time limit).
     let ran = systemctl_ok(&["start", CHECK_UNIT]);
@@ -174,7 +170,10 @@ impl Cards {
             places: Places::default(),
             list: FILE_LIST.into(),
             model: this_computers_model,
+            rating: Mutex::new(None),
             install: install::install,
+            parts: unit_parts,
+            tell: live_ml::card_changed,
             check: run_check,
             status: STATUS_PATH.into(),
             change: Mutex::new(()),
@@ -184,8 +183,16 @@ impl Cards {
             error: Mutex::new(None),
             refit: Mutex::new(None),
             waiting: Mutex::new(None),
-            changed: Mutex::new(None),
+            told: Mutex::new(None),
         }
+    }
+
+    fn model(&self) -> Option<Model> {
+        (self.model)(*lock(&self.rating))
+    }
+
+    fn rating(&self) -> u8 {
+        lock(&self.rating).unwrap_or(0)
     }
 
     /// The card, unless smart search cannot run on this computer at all:
@@ -193,7 +200,7 @@ impl Cards {
     fn card(&self) -> Option<Card> {
         let cards = hw::cards(&self.sys);
         let card = hw::pick(&cards)?.clone();
-        (self.model)().map(|_| card)
+        self.model().map(|_| card)
     }
 
     fn now(&self, card: &Card) -> Now {
@@ -201,7 +208,7 @@ impl Cards {
             installing: lock(&self.step).is_some(),
             checking: self.checking.load(Ordering::SeqCst),
             driver_on: card.driver.as_deref() == Some("nvidia"),
-            model: (self.model)().map_or_else(String::new, |m| m.source.sha256),
+            model: self.model().map_or_else(String::new, |m| m.source.sha256),
             gave_up: std::fs::read_to_string(&self.status)
                 .ok()
                 .and_then(|t| Status::parse(&t))
@@ -251,7 +258,7 @@ impl Cards {
         } else {
             0
         };
-        driver + (self.model)().and_then(|m| m.source.size).unwrap_or(0)
+        driver + self.model().and_then(|m| m.source.size).unwrap_or(0)
     }
 
     fn json(&self) -> Value {
@@ -288,38 +295,28 @@ impl Cards {
     }
 }
 
-/// Asked by smart search before it starts.
-pub struct CardGate(Phase);
-
-impl StartGate for CardGate {
-    fn check(&self) -> Gate {
-        match self.0.wait_key() {
-            Some(key) => Gate::Wait { key: key.into() },
-            None => Gate::Go,
-        }
-    }
-}
-
 impl Live {
     pub(super) fn card_json(&self) -> Value {
         self.cards.json()
     }
 
-    /// May smart search start now?
-    pub fn card_gate(&self) -> CardGate {
-        CardGate(self.cards.look().2)
-    }
-
-    /// Before the model server starts: its unit uses the card, or not.
-    pub fn card_unit(&self) {
-        let (card, _, phase) = self.cards.look();
-        unit_parts(card.as_ref().filter(|_| phase == Phase::Ready));
-    }
-
-    /// `f` runs whenever the gate or what looks at the photos changed:
-    /// smart search then plans its start again (`switch::plan_on`).
-    pub fn when_card_changes(&self, f: impl Fn() + Send + Sync + 'static) {
-        *lock(&self.cards.changed) = Some(Box::new(f));
+    /// Tells smart search about the card when something changed. Called by
+    /// the watch, and by smart search before it looks whether it may start.
+    pub(super) fn card_sync(&self) -> Phase {
+        let c = &self.cards;
+        *lock(&c.rating) = self.rating();
+        let mut told = lock(&c.told);
+        let (card, _, phase) = c.look();
+        let now = (phase.wait_key(), phase == Phase::Ready);
+        if *told != Some(now) {
+            // The check writes the unit's parts for itself.
+            if !c.checking.load(Ordering::SeqCst) {
+                (c.parts)(card.as_ref().filter(|_| now.1), c.rating());
+            }
+            (c.tell)(now.0);
+            *told = Some(now);
+        }
+        phase
     }
 
     /// Somebody signed in at this computer's screen: they see its picture.
@@ -339,7 +336,6 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let up = Instant::now();
-            let mut last = None;
             let mut well = false;
             loop {
                 if !well && up.elapsed() >= WENT_WELL {
@@ -352,13 +348,7 @@ impl Live {
                         })
                         .is_ok();
                 }
-                let phase = me.card_step();
-                if last.is_some_and(|l| l != phase)
-                    && let Some(f) = lock(&me.cards.changed).as_ref()
-                {
-                    f();
-                }
-                last = Some(phase);
+                me.card_step();
                 std::thread::sleep(LOOK);
             }
         });
@@ -366,7 +356,8 @@ impl Live {
 
     /// One look of the watch. Returns the phase it leaves.
     fn card_step(self: &Arc<Self>) -> Phase {
-        let (card, _, phase) = self.cards.look();
+        let phase = self.card_sync();
+        let card = self.cards.card();
         let open = !self.require_index || index::is_open();
         self.card_line(phase, open && Path::new(switch::ENABLED_PATH).exists());
         let Some(card) = card else { return phase };
@@ -390,7 +381,7 @@ impl Live {
             Phase::Check => self.card_check(&card),
             _ => {}
         }
-        self.cards.look().2
+        self.card_sync()
     }
 
     /// The live panel says that the scan waits (ADR 0061).
@@ -446,7 +437,7 @@ impl Live {
             }
             Ok(()) => {
                 c.compared.store(true, Ordering::SeqCst);
-                let got = (c.check)(card);
+                let got = (c.check)(card, c.rating());
                 eprintln!(
                     "alpd: graphics card check: {}",
                     serde_json::to_string(&got).unwrap_or_default()
@@ -472,7 +463,7 @@ impl Live {
     /// Starts the install in the background.
     fn card_install(self: &Arc<Self>, card: Card) -> Result<(), Fail> {
         let c = &self.cards;
-        let model = (c.model)().ok_or_else(no_use)?;
+        let model = c.model().ok_or_else(no_use)?;
         {
             let mut s = lock(&c.step);
             if s.is_some() {
@@ -692,7 +683,7 @@ mod tests {
 
     const PW: &str = r#"{"password": "right password"}"#;
 
-    fn a_model() -> Option<Model> {
+    fn a_model(_: Option<u8>) -> Option<Model> {
         Some(Model {
             source: Source {
                 url: "http://127.0.0.1:1/never".into(),
@@ -734,7 +725,7 @@ mod tests {
         Ok(())
     }
 
-    fn works(_: &Card) -> Check {
+    fn works(_: &Card, _: u8) -> Check {
         Check {
             ok: true,
             ..Check::failed("", "")
@@ -747,7 +738,7 @@ mod tests {
         slot: PathBuf,
     }
 
-    fn a_box(tag: &str, device: &str, check: fn(&Card) -> Check) -> Box_ {
+    fn a_box(tag: &str, device: &str, check: fn(&Card, u8) -> Check) -> Box_ {
         let dir = std::env::temp_dir().join(format!("alpd-gpu-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let slot = dir.join("sys/bus/pci/devices/0000:01:00.0");
@@ -776,6 +767,8 @@ mod tests {
                 model: a_model,
                 install: fake_install,
                 check,
+                parts: |_, _| {},
+                tell: |_| {},
                 status: dir.join("status"),
                 ..Cards::new()
             },
@@ -816,8 +809,9 @@ mod tests {
             std::os::unix::fs::symlink("../../drivers/nvidia", self.slot.join("driver")).unwrap();
         }
 
-        fn gate(&self) -> Gate {
-            self.l.card_gate().check()
+        /// Why smart search waits.
+        fn gate(&self) -> Option<&'static str> {
+            self.l.cards.look().2.wait_key()
         }
     }
 
@@ -827,34 +821,30 @@ mod tests {
         }
     }
 
-    fn waits(key: &str) -> Gate {
-        Gate::Wait { key: key.into() }
-    }
-
     /// The whole way: found, installed, restarted, checked, used.
     #[test]
     fn the_scan_waits_until_the_card_can_be_used() {
         static TIMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let b = a_box("way", "0x2507", |c| {
+        let b = a_box("way", "0x2507", |c, r| {
             TIMES.fetch_add(1, Ordering::SeqCst);
-            works(c)
+            works(c, r)
         });
         let v = b.l.card_json();
         assert_eq!(v["name"], "NVIDIA GeForce RTX 3050");
         assert_eq!((&v["phase"], &v["note"]), (&json!("offer"), &json!(true)));
-        assert_eq!(b.gate(), waits("card3.wait.offer"));
+        assert_eq!(b.gate(), Some("card3.wait.offer"));
 
         b.installed();
         assert_eq!(b.phase(), "restart");
         assert_eq!(b.l.card_json()["note"], false);
-        assert_eq!(b.gate(), waits("card3.wait.restart"));
+        assert_eq!(b.gate(), Some("card3.wait.restart"));
         // Nothing is checked before the restart.
         assert_eq!(b.l.card_step(), Phase::Restart);
 
         b.restart();
-        assert_eq!(b.gate(), waits("card3.wait.check"));
+        assert_eq!(b.gate(), Some("card3.wait.check"));
         assert_eq!(b.l.card_step(), Phase::Ready);
-        assert_eq!(b.gate(), Gate::Go);
+        assert_eq!(b.gate(), None);
 
         // After the next start the files are compared again; the card is
         // not.
@@ -873,6 +863,31 @@ mod tests {
         assert_eq!(b.phase(), "failed");
         assert_eq!(b.post("gpu/retry", "{}").0, 200);
         assert_eq!(b.l.card_step(), Phase::Ready);
+    }
+
+    /// The model server's unit gets the card exactly while it is ready, and
+    /// smart search hears each change once.
+    #[test]
+    fn smart_search_is_told_about_every_change_once() {
+        static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let mut b = a_box("told", "0x2507", works);
+        let c = &mut Arc::get_mut(&mut b.l).unwrap().cards;
+        c.parts = |card, _| lock(&HEARD).push(format!("card {}", card.is_some()));
+        c.tell = |w| lock(&HEARD).push(w.unwrap_or("go").into());
+        let heard = || std::mem::take(&mut *lock(&HEARD));
+        b.l.card_sync();
+        b.l.card_sync();
+        assert_eq!(heard(), ["card false", "card3.wait.offer"]);
+        b.installed();
+        b.restart();
+        b.l.card_step();
+        assert_eq!(
+            heard(),
+            ["card false", "card3.wait.check", "card true", "go"]
+        );
+        assert_eq!(b.post("gpu/use", r#"{"processor": true}"#).0, 200);
+        b.l.card_sync();
+        assert_eq!(heard(), ["card false", "go"]);
     }
 
     #[test]
@@ -902,10 +917,10 @@ mod tests {
         assert_eq!(b.post("gpu/not-now", "{}").0, 200);
         let v = b.l.card_json();
         assert_eq!((&v["phase"], &v["note"]), (&json!("offer"), &json!(false)));
-        assert_eq!(b.gate(), waits("card3.wait.offer"));
+        assert_eq!(b.gate(), Some("card3.wait.offer"));
         assert_eq!(b.post("gpu/use", r#"{"processor": 1}"#).0, 400);
         assert_eq!(b.post("gpu/use", r#"{"processor": true}"#).0, 200);
-        assert_eq!(b.gate(), Gate::Go);
+        assert_eq!(b.gate(), None);
         assert_eq!(b.phase(), "processor");
         assert_eq!(b.post("gpu/use", r#"{"processor": false}"#).0, 200);
         assert_eq!(b.phase(), "offer");
@@ -913,7 +928,7 @@ mod tests {
 
     #[test]
     fn changed_driver_files_are_never_used() {
-        let b = a_box("changed", "0x2507", |_| panic!("not with these files"));
+        let b = a_box("changed", "0x2507", |_, _| panic!("not with these files"));
         b.installed();
         b.restart();
         fs::write(b.dir.join("gpu/nvidia/icd.json"), "other").unwrap();
@@ -932,17 +947,17 @@ mod tests {
 
     #[test]
     fn a_slow_card_leaves_the_scan_to_the_processor_and_a_broken_one_waits() {
-        let b = a_box("slow", "0x2507", |_| Check::failed("slower", ""));
+        let b = a_box("slow", "0x2507", |_, _| Check::failed("slower", ""));
         b.installed();
         b.restart();
         assert_eq!(b.l.card_step(), Phase::Slower);
-        assert_eq!(b.gate(), Gate::Go);
+        assert_eq!(b.gate(), None);
 
-        let b = a_box("broken", "0x2507", |_| Check::failed("wrong", ""));
+        let b = a_box("broken", "0x2507", |_, _| Check::failed("wrong", ""));
         b.installed();
         b.restart();
         assert_eq!(b.l.card_step(), Phase::Failed);
-        assert_eq!(b.gate(), waits("card3.wait.failed"));
+        assert_eq!(b.gate(), Some("card3.wait.failed"));
     }
 
     #[test]
@@ -965,7 +980,7 @@ mod tests {
         b.installed();
         assert_eq!(b.phase(), "refit");
         assert_eq!(b.l.card_json()["error"]["key"], "card.download");
-        assert_eq!(b.gate(), waits("card3.wait.refit"));
+        assert_eq!(b.gate(), Some("card3.wait.refit"));
         assert!(Kept::load(&b.dir.join("gpu")).screen);
         b.installed();
         assert_eq!(b.phase(), "restart");
@@ -982,15 +997,15 @@ mod tests {
     #[test]
     fn no_card_or_no_search_on_this_computer_says_nothing() {
         let mut b = a_box("none", "0x2507", works);
-        Arc::get_mut(&mut b.l).unwrap().cards.model = || None;
+        Arc::get_mut(&mut b.l).unwrap().cards.model = |_| None;
         assert!(b.l.card_json().is_null());
-        assert_eq!(b.gate(), Gate::Go);
+        assert_eq!(b.gate(), None);
         assert_eq!(b.post("gpu/install", PW).0, 400);
 
         // GTX 1060: named, and the processor scans as before.
         let b = a_box("old", "0x1c03", works);
         assert_eq!(b.phase(), "not_supported");
-        assert_eq!(b.gate(), Gate::Go);
+        assert_eq!(b.gate(), None);
         assert_eq!(b.post("gpu/install", PW).0, 400);
     }
 

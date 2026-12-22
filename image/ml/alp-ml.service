@@ -7,8 +7,11 @@
 # forward (VERIFY, see docs/plans/0.3-smart-search.md, wiring item 4).
 # Lowest CPU and disk priority, so backups and people using the box come
 # first; models are dropped from memory after 10 idle minutes.
-# Not installed yet: the image build copies this to /usr/lib/systemd/system
-# and the program to /usr/bin (wiring).
+# Installed (installed profile) by `just _stage-ml`. No [Install]: alpd
+# starts it only while the switch is on and the photo service runs, and
+# stops it with either (crates/alp-core/src/live_ml.rs). Only the photo
+# service (through pasta, uid 50000) and alpd may connect: the firewall's
+# output chain (image/extra/etc/nftables.conf).
 [Unit]
 Description=ALPArchive smart search model server
 After=network.target

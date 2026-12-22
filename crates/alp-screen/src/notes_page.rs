@@ -20,6 +20,8 @@ use crate::dialogs::Ctx;
 use crate::style;
 use crate::welcome::at;
 
+pub mod logsave;
+
 pub struct NotesPage {
     ctx: Ctx,
     pub root: gtk4::Box,
@@ -86,11 +88,14 @@ impl NotesPage {
             .label(ctx.t("notes3.history.view"))
             .css_classes(["pill", "flat"])
             .build();
+        let (save, saved) = logsave::button(ctx);
         acts.append(&history);
         acts.append(&clear);
+        acts.append(&save);
         acts.append(&gtk4::Box::builder().hexpand(true).build());
         acts.append(&log);
         root.append(&acts);
+        root.append(&saved);
         let heading = style::text(&ctx.t("notes3.history.heading"), &["heading"], false);
         heading.set_visible(false);
         root.append(&heading);
