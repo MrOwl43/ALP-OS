@@ -284,7 +284,7 @@ pub fn disk_name(by_id: &str, size_bytes: u64) -> String {
     }
 }
 
-fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -375,6 +375,11 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
 
 fn is_mounted(at: &str) -> bool {
     run("mountpoint", &["-q", at]).is_ok()
+}
+
+/// Is the pool's top level mounted ([`TOP_MNT`])?
+pub(crate) fn top_is_there() -> bool {
+    is_mounted(TOP_MNT)
 }
 
 /// `@archive` at [`FILES_MNT`] (owned by the archive user, as on Live).
@@ -1302,6 +1307,7 @@ pub fn password_changed() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     PASSWORD_SYNCED.store(false, std::sync::atomic::Ordering::SeqCst);
+    crate::sysbackup::password_changed();
 }
 
 /// ADR 0041 (owner 2026-12-22): give every member of an encrypted pool a
@@ -1372,6 +1378,8 @@ pub fn close() -> Result<(), String> {
     let Some(rec) = record() else {
         return Ok(());
     };
+    // The settings' backup is a file on the pool: none is open from here on.
+    let _backup = crate::sysbackup::hold();
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();

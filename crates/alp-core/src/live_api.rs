@@ -13,7 +13,7 @@ use alp_live::importjob::Choice;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
     importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
-    recovery, update, wifi, wifidriver,
+    recovery, sysbackup, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -353,6 +353,59 @@ fn apply_password_change(new: &str, current: Option<&str>) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The scheduled restart's timer, as these settings say (ADR 0053).
+fn set_reboot_schedule(p: &prefs::Prefs) {
+    let zone = p.time_zone.as_deref();
+    match reboot_schedule::apply(p.reboot.as_ref(), zone) {
+        Ok(()) => {
+            if let Some(s) = &p.reboot {
+                eprintln!("alpd: scheduled restart: {}", s.on_calendar(zone));
+            }
+        }
+        Err(e) => eprintln!("alpd: scheduled restart not set: {e}"),
+    }
+}
+
+/// alpd's settings as their backup on the archive reads them and takes
+/// them back (ADR 0041).
+struct KeptSettings {
+    prefs: Arc<Mutex<prefs::Prefs>>,
+    file: std::path::PathBuf,
+}
+
+impl KeptSettings {
+    fn with<R>(&self, f: impl FnOnce(&sysbackup::Settings) -> R) -> R {
+        f(&sysbackup::Settings {
+            now: &|| lock(&self.prefs).backup_json(),
+            take_back: &|kept| self.take_back(kept),
+        })
+    }
+
+    fn take_back(&self, kept: &Value) -> Result<(), String> {
+        let next = {
+            let mut p = lock(&self.prefs);
+            let mut next = p.clone();
+            next.take_back(kept);
+            if next == *p {
+                return Ok(());
+            }
+            next.save_to(&self.file)?;
+            *p = next.clone();
+            next
+        };
+        if next.reboot.is_some() {
+            set_reboot_schedule(&next);
+        }
+        Ok(())
+    }
+
+    fn password_typed(&self, pw: &str) {
+        if let Err(e) = self.with(|s| sysbackup::password_typed(pw, s)) {
+            eprintln!("alpd: settings' backup: {e}");
+        }
+    }
+}
+
 /// `POST install/words`: the words waiting to be written down (setup v3,
 /// encrypting only), in the shape of `recovery/create`'s answer.
 fn install_words() -> Result<Response, Fail> {
@@ -473,7 +526,7 @@ pub struct Live {
     /// Phone pairing (ADR 0017): window, token and waiting requests.
     pairing: Mutex<pairing::Pairing>,
     /// Console preferences (T56), kept in `prefs_file` on the stick.
-    prefs: Mutex<prefs::Prefs>,
+    prefs: Arc<Mutex<prefs::Prefs>>,
     prefs_file: std::path::PathBuf,
     /// Moves the system clock for `clock/base` (`clock::set_base`;
     /// replaced in unit tests).
@@ -1068,7 +1121,7 @@ impl Live {
             family: Arc::new(FamilySync::default()),
             power_job: Mutex::new(None),
             pairing: Mutex::new(pairing::Pairing::default()),
-            prefs: Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH))),
+            prefs: Arc::new(Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH)))),
             prefs_file: prefs::PATH.into(),
             clock_set: clock::set_base,
             display_pending: Mutex::new(None),
@@ -1140,20 +1193,46 @@ impl Live {
         if !self.require_index {
             return;
         }
-        let (sched, zone) = {
-            let p = lock(&self.prefs);
-            (p.reboot.clone(), p.time_zone.clone())
+        let p = lock(&self.prefs).clone();
+        set_reboot_schedule(&p);
+    }
+
+    /// The settings, for their backup on the archive (ADR 0041).
+    fn kept_settings(&self) -> KeptSettings {
+        KeptSettings {
+            prefs: Arc::clone(&self.prefs),
+            file: self.prefs_file.clone(),
+        }
+    }
+
+    /// `POST settings/earlier {password}` or `{leave: true}`: the settings
+    /// an earlier system kept on this archive come back with the ALP-OS
+    /// Password of then (an archive without encryption, opened by a system
+    /// with another password), or the person goes on without them.
+    fn settings_earlier(&self, req: &Request) -> Result<Response, Fail> {
+        let not_now = |e: String| {
+            eprintln!("alpd: earlier settings: {e}");
+            Fail::new(
+                "settings.earlier_failed",
+                "The settings could not be read. Please try again.",
+            )
         };
-        match reboot_schedule::apply(sched.as_ref(), zone.as_deref()) {
-            Ok(()) => {
-                if let Some(s) = &sched {
-                    eprintln!(
-                        "alpd: scheduled restart: {}",
-                        s.on_calendar(zone.as_deref())
-                    );
-                }
-            }
-            Err(e) => eprintln!("alpd: scheduled restart not set: {e}"),
+        if body(req)?.get("leave").and_then(Value::as_bool) == Some(true) {
+            sysbackup::leave_earlier().map_err(not_now)?;
+            return Ok(Response::json(200, &json!({})));
+        }
+        // Its own answer for a wrong one: this is not the sign-in's.
+        let pw = password_field(req)?;
+        match self
+            .kept_settings()
+            .with(|s| sysbackup::earlier_password(&pw, s))
+        {
+            Ok(true) => Ok(Response::json(200, &json!({}))),
+            Ok(false) => Err(Fail::new(
+                "settings.earlier_wrong",
+                "This is not the password from before.",
+            )),
+            Err(e) => Err(not_now(e)),
         }
     }
 
@@ -1380,6 +1459,7 @@ impl Live {
         // that planned restarts open the archive by themselves.
         let proof = zeroize::Zeroizing::new(pw.to_string());
         let maintenance = index::protection() != "none";
+        let settings = self.kept_settings();
         std::thread::spawn(move || {
             // Never next to a running password change (ADR 0054).
             let _change = lock(&PASSWORD_CHANGE);
@@ -1426,6 +1506,7 @@ impl Live {
             if let Err(e) = pool::password_sync(&proof, false) {
                 eprintln!("alpd: password key on the archive disks not set: {e}");
             }
+            settings.password_typed(&proof);
         });
         self.start_family_worker();
     }
@@ -1933,6 +2014,10 @@ impl Live {
         }
         let current = proven_by_password.then_some(current.as_str());
         (self.pwc.apply)(&new, current)?;
+        if self.require_index {
+            let settings = self.kept_settings();
+            std::thread::spawn(move || settings.password_typed(&new));
+        }
         *lock(&self.tries) = Tries::default();
         *lock(&self.change_ask) = None;
         Ok(Response::json(200, &json!({})))
@@ -2528,6 +2613,16 @@ impl Live {
         });
         let me = Arc::clone(self);
         work_list::watch(move || index::is_open() && lock(&me.immich).state["state"] == "ready");
+        // The settings kept on the archive (ADR 0041).
+        if self.require_index {
+            let settings = self.kept_settings();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                    settings.with(sysbackup::tick);
+                }
+            });
+        }
         // People in photos: the timer follows the person's switch and the
         // photo service (ADR 0052); never started otherwise.
         if self.require_index {
@@ -3188,6 +3283,7 @@ impl Live {
             }),
             "disks/eject" if post => self.disks_eject(req),
             "prefs" if post => self.prefs_set(req),
+            "settings/earlier" if post => self.settings_earlier(req),
             "clock/sync" if post => body(req).and_then(|_| {
                 clock::sync_now().map_err(|e| {
                     eprintln!("alpd: clock: {e}");
@@ -3496,6 +3592,7 @@ impl Live {
             | "log/save"
             | "disks/eject"
             | "prefs"
+            | "settings/earlier"
             | "clock/sync"
             | "clock/base"
             | "update/check"
@@ -4196,6 +4293,8 @@ impl Live {
                 "missing_disks": missing,
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
+                // Settings of an earlier system wait for its password.
+                "earlier_settings": sysbackup::waiting(),
                 "serious": (self.serious)(),
                 // The damage check of the photo disks (`null` without a
                 // pool): "running", "paused" (goes on when idle) or "none".
@@ -7497,7 +7596,7 @@ mod tests {
             wipe: |_, _, _| panic!("wipe must not run in this test"),
             format: |_, _| panic!("format must not run in this test"),
             serious: || false,
-            prefs: Mutex::new(prefs::Prefs::default()),
+            prefs: Arc::new(Mutex::new(prefs::Prefs::default())),
             prefs_file: std::env::temp_dir()
                 .join(format!("alpd-prefs-{name}-{}.json", std::process::id())),
             randr: fake_randr,

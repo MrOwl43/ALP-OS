@@ -1675,16 +1675,24 @@ fn change_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn kept_key(rel: &str) -> Option<alp_crypto::keys::UnlockKey> {
-    let text = zeroize::Zeroizing::new(fs::read_to_string(path(rel)).ok()?);
+    kept_key_at(&path(rel))
+}
+
+pub(crate) fn kept_key_at(at: &Path) -> Option<alp_crypto::keys::UnlockKey> {
+    let text = zeroize::Zeroizing::new(fs::read_to_string(at).ok()?);
     alp_crypto::keys::UnlockKey::from_hex(&text).ok()
 }
 
 fn store_key(rel: &str, key: &alp_crypto::keys::UnlockKey) -> Result<(), String> {
+    store_key_at(&path(rel), key)
+}
+
+pub(crate) fn store_key_at(at: &Path, key: &alp_crypto::keys::UnlockKey) -> Result<(), String> {
     // 64 bytes, allocated once (never moved, see restart_unlock).
     let mut text = zeroize::Zeroizing::new(Vec::with_capacity(alp_crypto::keys::UNLOCK_KEY_HEX));
     key.write_hex(&mut *text).map_err(|e| e.to_string())?;
     let text = std::str::from_utf8(&text).map_err(|e| e.to_string())?;
-    write_atomic(&path(rel), text)
+    write_atomic(at, text)
 }
 
 fn remove_synced(p: &Path) -> Result<(), String> {
@@ -1969,7 +1977,7 @@ pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
     .map_err(|e| change_failed(e.detail))
 }
 
-fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
     // A fresh state (the installed disk's, setup v3) has no live/ yet.
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

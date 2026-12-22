@@ -517,6 +517,7 @@ mod tests {
             ("phone", "phones"),
             ("recovery", "password"),
             ("pwreopen", "password"),
+            ("earlier", "password"),
             ("password", "password"),
         ] {
             assert_eq!(place_of(step), cat);

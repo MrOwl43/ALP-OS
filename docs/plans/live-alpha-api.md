@@ -1587,6 +1587,7 @@ the computer usually helps.").
 - **`POST live/display/mode/revert {}`** → `{}`: go back at once (the Revert button). Nothing waiting: `409 display.no_pending`.
 - **`POST live/display/mode/keep {}`** → `{}`. The mode is kept, and set again each time the kiosk starts, but only on the same screen (a hash of its EDID identity). Nothing waiting: `409 display.no_pending`.
 - `display_modes` is listed in `features` only when the image has `wlr-randr`.
+- **Settings from before (ADR 0041).** `state.archive.earlier_settings` is `true` while an archive without encryption keeps the settings of an earlier system with another ALP-OS Password. **`POST live/settings/earlier {password}`** brings them back with that password (`422 settings.earlier_wrong` when it is not the one); `{leave: true}` goes on without them. `settings.earlier_failed`: they could not be read.
 - **Lock after (feature `idle_lock_pref`).** `state.prefs.idle_lock_seconds` is 60, 300 (default), 900 or 1800, set through `POST live/prefs`. There is no "never" (Security, 2026-11-08); anything else gets `422 prefs.invalid`. alpd's own idle lock and `console.idle_lock_seconds` follow it.
 
 ## 0.2.7 (2026-11-15): the gallery on a new stick (ADR 0025)

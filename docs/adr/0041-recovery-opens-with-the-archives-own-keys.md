@@ -97,6 +97,32 @@ member). The owner chose on 2026-12-22 to give every member a key slot for the A
   disk, also a USB disk kept elsewhere; before, only the system disk exposed it. The words slots had
   the same exposure already, and the slots use the same argon2id cost as the index. The setup text
   keeps saying "use a password you do not use anywhere else".
-- **Still to build:** the backup container (settings, phone pairings, index header) inside the
-  pool, opened after the pool, and the restore screens (plan `docs/plans/0.3-restore-adr0041.md`).
+- **Still to build:** the paired phones in the backup (plan `docs/plans/0.3-restore-adr0041.md`).
+  The restore screens and the settings' backup are built (below).
   No marker yet records "the password opens this archive"; a later step adds one.
+
+## Amendment 2026-12-22: how the settings' backup is kept (`alp-live` `sysbackup.rs`)
+
+- **Encrypted archive:** `/.alp-system/settings.json` at the pool's top level, inside the archive's own
+  LUKS2 encryption. The amendment above lets the password, the words and the index's key each open every
+  disk, so each of them also reaches this file. No container of its own: it would add a key slot to guess
+  against and nothing else.
+- **Archive without encryption:** `/.alp-system/backup.luks`, the LUKS2 container of the design. Slot 0 is
+  a random key kept in the index, so the backup follows a changed setting without asking; slot 1 is the
+  ALP-OS Password (argon2id, 256 MiB). It is made when the password is typed, and made again, with a new
+  key, after a password change. A system without an ALP-OS Password keeps no backup: nothing is ever
+  written readable.
+- **Never in it:** the ALP-OS Password, the words, any key of the archive, Wi-Fi passwords, and anything
+  about the Secret folder or faces. Left out too: what belongs to one computer (screen size and mode,
+  its hardware clock).
+- **No index header and no database pointer:** the new index gets the archive's key by the restore path
+  above, and `immich_restore` finds the newest database backup by itself.
+- **Written** within a minute after a setting changed, to a new file that then takes the old one's name.
+  Reported on Home while it is written (ADR 0061).
+- **Whose backup it is:** the index notes that it made the backup or took it back. Without that note the
+  backup is from an earlier system and is never written over. It is taken back by itself on an encrypted
+  archive, and on one without encryption when the typed password opens it. With another password Home and
+  Settings > Password and recovery offer to bring the settings back with the password from before, or to
+  go on without them.
+- **Taking back:** each setting is checked like a request; one that was already chosen on the new system
+  stays as chosen there.
