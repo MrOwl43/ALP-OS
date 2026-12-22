@@ -797,8 +797,16 @@ impl DiskPage {
             .clone()
             .unwrap_or_else(|| self.root.clone());
         let host2 = host.clone();
+        let window = self.root.root();
+        let before = window.as_ref().and_then(|w| w.focus());
         let page = DeletePage::new(w, self.texts.clone(), move |ok| {
             host2.remove_overlay(&shade2);
+            // Back to the button that was pressed. Left alone, the keyboard
+            // went to the first button of the window, Power, and an Enter
+            // still held on Cancel pressed that.
+            if let Some(w) = &window {
+                w.set_focus(before.as_ref().filter(|b| b.is_mapped()));
+            }
             if ok {
                 (me.on_pick)(&disk, &action);
             }
@@ -806,6 +814,22 @@ impl DiskPage {
         page.root.set_hexpand(true);
         shade.append(&page.root);
         host.add_overlay(&shade);
+        // It lies over the whole window: when this page goes (the screen
+        // locks), it goes too, and nothing was confirmed.
+        let (host, shade) = (host.downgrade(), shade.downgrade());
+        let gone = Rc::new(std::cell::RefCell::new(None));
+        let gone2 = gone.clone();
+        let id = self.root.connect_unmap(move |page| {
+            if let (Some(h), Some(s)) = (host.upgrade(), shade.upgrade())
+                && s.parent().as_ref() == Some(h.upcast_ref())
+            {
+                h.remove_overlay(&s);
+            }
+            if let Some(id) = gone2.take() {
+                page.disconnect(id);
+            }
+        });
+        *gone.borrow_mut() = Some(id);
     }
 }
 
