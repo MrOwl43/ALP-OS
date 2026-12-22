@@ -2095,6 +2095,16 @@ pub fn drop_pending_recovery() {
     }
 }
 
+/// The ALP-OS Password was changed (ADR 0054): the next [`bind_password`]
+/// re-wraps the password file with the new one (from the archive key kept
+/// in the index; the old password is not needed).
+pub fn password_changed() {
+    let _one = CONF_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    PASSWORD_BOUND.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Level 3 (ADR 0016): make `password.conf` open the archive with the ALP
 /// password `pw` (already checked), unless it does already. Skipped for
 /// strong protection and unprotected archives. Called after the password
@@ -2110,6 +2120,33 @@ pub fn bind_password(pw: &str) -> Result<(), String> {
     // (the same facts end the "Needs you" step, `password_reopen`).
     if !is_open() || !password_bindable(&BindFacts::now()) {
         return Ok(());
+    }
+    bind_password_locked(pw, false)
+}
+
+/// [`bind_password`] from a sign-in's or a password change's background
+/// work (ADR 0054): under the same lock, the password must still open the
+/// index, so a late binding never brings back a password changed meanwhile.
+pub fn bind_password_if_current(pw: &str) -> Result<(), String> {
+    let _one = CONF_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if PASSWORD_BOUND.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
+    if !is_open() || !password_bindable(&BindFacts::now()) {
+        return Ok(());
+    }
+    bind_password_locked(pw, true)
+}
+
+/// The binding itself, under [`CONF_LOCK`].
+fn bind_password_locked(pw: &str, must_open_index: bool) -> Result<(), String> {
+    if must_open_index && let Err(e) = crate::index::check(pw) {
+        return Err(format!(
+            "not bound: the password does not open the index now ({})",
+            e.key
+        ));
     }
     let dir = Path::new(HOST_MNT).join(DIR);
     let data = dir.join(DATA);
@@ -3202,6 +3239,11 @@ pub fn forget(now: &str) -> Result<(), String> {
     }
     if record().is_none() {
         return Err("no archive is set up".into());
+    }
+    // The forgotten archive's words must not prove a password change any
+    // more (ADR 0054); the check is also bound to the archive's id.
+    if let Err(e) = crate::index::words_check_remove() {
+        eprintln!("ALP-OS Live: forget: the words' check stays (bound to the old archive): {e}");
     }
     let stamp: String = now.chars().filter(char::is_ascii_digit).collect();
     fs::rename(RECORD, format!("{RECORD}.forgotten-{stamp}")).map_err(|e| e.to_string())?;

@@ -1296,6 +1296,15 @@ pub fn password_sync(password: &str, strict: bool) -> Result<(), String> {
     if password.is_empty() || password.contains('\n') {
         return Err("the password must be one non-empty line".into());
     }
+    // A sign-in's sync that runs late must not bring back a password that
+    // was changed meanwhile (ADR 0054): the password must still open the
+    // index (cryptsetup, nothing opened).
+    if !strict && let Err(e) = crate::index::check(password) {
+        return Err(format!(
+            "not synced: the password does not open the index now ({})",
+            e.key
+        ));
+    }
     let devs = all_members(&rec)?;
     let key = pool_key(false)?;
     for d in &devs {
@@ -1696,6 +1705,11 @@ pub fn forget(say: crate::job::Progress) -> Result<Option<String>, String> {
         "{} reset: the photo disks are kept as they are (Start over without erasing)",
         crate::job::LOG_PREFIX
     );
+    // The forgotten pool's words must not prove a password change (ADR
+    // 0054); the index is erased right after anyway.
+    if let Err(e) = crate::index::words_check_remove() {
+        eprintln!("ALP-OS Live: reset: the words' check stays until the erase: {e}");
+    }
     forget_record()?;
     let names: Vec<String> = (0..rec.members.len()).map(|i| rec.name(i)).collect();
     Ok(Some(keep_words(&names, rec.encrypted)))

@@ -383,7 +383,14 @@ pub fn check(
     let (disk, pw) = words_call()?;
     let line = Zeroizing::new(format!("{}\n", pw.as_str()));
     if right {
-        helper(&["commit", &disk], &line, &mut |_| {}).map_err(fail_of)?;
+        // The words follow the password, so the helper keeps their check
+        // in the index (ADR 0054); stdin only, never the command line.
+        let mut input = Zeroizing::new(format!("{}\n", pw.as_str()));
+        if let Some(c) = session().as_ref().and_then(|s| s.code.as_ref()) {
+            input.push_str(&c.phrase());
+            input.push('\n');
+        }
+        helper(&["commit", &disk], &input, &mut |_| {}).map_err(fail_of)?;
         if let Some(s) = session().as_mut() {
             s.code = None;
             s.phase = Phase::Ready;

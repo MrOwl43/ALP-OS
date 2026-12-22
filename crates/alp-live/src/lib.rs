@@ -41,3 +41,4 @@ pub mod vault;
 pub mod wifi;
 pub mod wifidriver;
 pub mod wipe;
+pub mod wordcheck;

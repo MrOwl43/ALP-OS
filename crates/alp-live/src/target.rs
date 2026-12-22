@@ -608,11 +608,25 @@ pub fn bind(disk: &str, password: &str, secret: &str) -> Result<(), Failed> {
     closed_after(r, leave())
 }
 
-/// `commit`: the words were typed back; the pending code stays.
-pub fn commit(disk: &str, password: &str) -> Result<(), Failed> {
+/// `commit`: the words were typed back; the pending code stays. `words`
+/// (the code's words, space-separated, on stdin after the password): the
+/// check of the words is kept in the index for a later password change
+/// (ADR 0054). It is removed before the commit and written after it, so it
+/// never belongs to words that no longer open the archive.
+pub fn commit(disk: &str, password: &str, words: Option<&str>) -> Result<(), Failed> {
     enter(disk, false)?;
     let r = open_index(password).and_then(|()| {
-        crate::pool::recovery_commit().map_err(|e| failed(format!("the recovery code: {e}")))
+        crate::index::words_check_remove().map_err(|e| failed(format!("the words' check: {e}")))?;
+        crate::pool::recovery_commit().map_err(|e| failed(format!("the recovery code: {e}")))?;
+        if let Some(w) = words {
+            let w = Zeroizing::new(crate::recovery::split_words(w));
+            // Without the check a password change asks for all 12 words:
+            // never a reason to fail the commit that already happened.
+            if let Err(e) = crate::index::words_check_write(&w) {
+                eprintln!("ALP-OS Live: target: the words' check was not kept: {e}");
+            }
+        }
+        Ok(())
     });
     closed_after(r, leave())
 }
@@ -700,7 +714,10 @@ pub fn cli(args: &[&str]) -> i32 {
                 _ => Err(not_ready("bind needs the password and the code")),
             }
         }
-        ["commit", disk] => commit(disk, &split_secrets(&read_stdin()).0),
+        ["commit", disk] => {
+            let (pw, words) = split_secrets(&read_stdin());
+            commit(disk, &pw, words.as_deref().map(String::as_str))
+        }
         ["cancel", disk] => cancel(disk, &split_secrets(&read_stdin()).0),
         ["finish"] => finish(),
         _ => {

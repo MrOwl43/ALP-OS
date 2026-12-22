@@ -3048,27 +3048,74 @@
       slide: t("danger.strict.slide"), onCancel: () => openSettings("advanced"),
       onConfirm: async () => { await alp.pairStrict(false); await refresh(); dangerDone(t("danger.strict.ok"), () => openSettings("advanced")); } });
   }
-  // UX spec 7 (feature password_change): current password, the new one twice, a warning (every phone signs in
-  // again), a slide. The server changes everything in one step (security review 5).
+  // UX spec 7 + ADR 0054 (feature password_change): alpd says what the change asks for: 3 of the recovery words
+  // (encrypted), all of them (an archive made before the words' check) or the current password; then the new
+  // one twice, a warning, a slide. The server changes everything in one step (security review 5).
   async function changePassword() {
-    let cur = await confirmPassword("confirm.pwchange");
-    if (!cur) return;
+    let ask;
+    try { ask = await alp.passwordChangeAsk(); }
+    catch (e) {
+      show("pwchange", (card) => card.append(codeHero("alp"), h("h1", {}, t("pwc.title")), banner("bad", e),
+        h("div", { class: "actions" }, h("button", { class: "link", type: "button", "data-back": "", onclick: () => openSettings("password") }, t("common.cancel")))), { foot: "" });
+      return;
+    }
+    const wordField = (n) => {
+      const i = h("input", { type: "text", id: "pww" + n, autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: 16 });
+      return [i, h("div", { class: "field" }, h("label", { for: "pww" + n }, t("pwc.word.n", { n })), i)];
+    };
+    // `optional`: positions that may stay empty all together (13 to 15: only papers made before 0.3 have them).
+    const wordsProof = (inputs, pp, optional) => () => {
+      const words = {}, extra = inputs.filter(([n]) => optional.includes(n)), filled = extra.filter(([, i]) => i.value.trim()).length;
+      if (filled && filled !== extra.length) return null;
+      for (const [n, i] of inputs) { const w = i.value.trim().toLowerCase(); if (!w) { if (optional.includes(n)) continue; return null; } words[String(n)] = w; }
+      return pp && pp.value ? { words, passphrase: pp.value } : { words };
+    };
+    const byPassword = async () => {
+      const cur = await confirmPassword("confirm.pwchange");
+      if (cur) newPasswordPage(t("pwc.sub"), [], () => ({ password: cur }));
+    };
+    if (ask.mode === "words" || ask.mode === "words_all") {
+      const all = ask.mode === "words_all";
+      // All the words: 12, or 15 on a paper made before 0.3 (like the screen's word sheet).
+      const nums = all ? Array.from({ length: 15 }, (_, k) => k + 1) : (ask.positions || []);
+      if (!all && nums.length !== 3) {
+        show("pwchange", (card) => card.append(codeHero("alp"), h("h1", {}, t("pwc.title")), banner("bad", { key: "password.change_again" }),
+          h("div", { class: "actions" }, h("button", { class: "link", type: "button", "data-back": "", onclick: () => openSettings("password") }, t("common.cancel")))), { foot: "" });
+        return;
+      }
+      const inputs = [], fields = [];
+      for (const n of nums) { const [i, f] = wordField(n); inputs.push([n, i]); fields.push(f); }
+      let pp = null;
+      if (all && ask.passphrase) {
+        pp = h("input", { type: "password", id: "pwpp", autocomplete: "off", maxlength: 128 });
+        fields.push(h("div", { class: "field" }, h("label", { for: "pwpp" }, t("where.reopen.pp")), pp));
+      }
+      if (all) fields.push(h("button", { class: "link", type: "button", onclick: byPassword }, t("pwc.all.use_password")));
+      newPasswordPage(t(all ? "pwc.all.sub" : "pwc.words.sub"), fields, wordsProof(inputs, pp, all ? [13, 14, 15] : []));
+    } else await byPassword();
+  }
+  function newPasswordPage(sub, proofFields, proof) {
     show("pwchange", (card) => {
-      const p1 = h("input", { type: "password", id: "np1", autocomplete: "new-password", maxlength: 128, "data-focus": "" }), p2 = h("input", { type: "password", id: "np2", autocomplete: "new-password", maxlength: 128 });
+      const p1 = h("input", { type: "password", id: "np1", autocomplete: "new-password", maxlength: 128 }), p2 = h("input", { type: "password", id: "np2", autocomplete: "new-password", maxlength: 128 });
+      (proofFields.map((f) => f.querySelector && f.querySelector("input")).find(Boolean) || p1).setAttribute("data-focus", "");
       const res = h("div");
-      card.append(codeHero("alp"), h("h1", {}, t("pwc.title")), h("p", { class: "sub" }, t("pwc.sub")),
+      card.append(codeHero("alp"), h("h1", {}, t("pwc.title")), h("p", { class: "sub" }, sub),
         h("form", { onsubmit: (ev) => { ev.preventDefault();
+          let body = proof();
+          if (!body) return res.replaceChildren(banner("warn", null, t("pwc.words.missing")));
           if (p1.value.length < 8) return res.replaceChildren(banner("warn", { key: "password.too_short" }));
           if (p1.value !== p2.value) return res.replaceChildren(banner("warn", null, t("pw.mismatch")));
-          let nw = p1.value; p1.value = p2.value = "";
+          body.new_password = body.confirm = p1.value; p1.value = p2.value = "";
+          for (const f of proofFields) if (f.querySelectorAll) for (const i of f.querySelectorAll("input")) i.value = "";
           dangerScreen({ title: t("danger.pwc.title"), lead: t("danger.pwc.lead"), lose: [t("danger.pwc.lose")], keep: [t("danger.pwc.keep1"), t("danger.pwc.keep2")],
-            slide: t("danger.pwc.slide"), onCancel: () => { cur = nw = null; openSettings("password"); },
-            onConfirm: async () => { await alp.passwordChange(cur, nw); cur = nw = null; await refresh(); dangerDone(t("danger.pwc.ok"), () => openSettings("password")); } });
+            slide: t("danger.pwc.slide"), onCancel: () => { body = null; openSettings("password"); },
+            onConfirm: async () => { await alp.passwordChange(body); body = null; await refresh(); dangerDone(t("danger.pwc.ok"), () => openSettings("password")); } });
         } },
+          ...proofFields,
           h("div", { class: "field c-alp" }, codeLabel("alp", "np1", t("pwc.new")), h("div", { class: "input-row" }, p1, eyeBtn([p1, p2]))),
           h("div", { class: "field c-alp" }, codeLabel("alp", "np2", t("pw.again")), p2), res,
           h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, t("common.continue")),
-            h("button", { class: "link", type: "button", "data-back": "", onclick: () => { cur = null; openSettings("password"); } }, t("common.cancel")))));
+            h("button", { class: "link", type: "button", "data-back": "", onclick: () => openSettings("password") }, t("common.cancel")))));
     }, { foot: "" });
   }
 

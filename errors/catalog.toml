@@ -394,6 +394,12 @@ title = "Your server could not save its keys"
 action = "Restart the server. If this message comes back, write down this code and ask for help. Your photos are not affected."
 technician = "Writing a sealed blob to state failed (disk full, I/O error or permissions). Logs: journalctl -t alpd; df and smartctl for the system disk."
 
+[ALP-KEY-200]
+severity = "action"
+title = "The password could not be changed"
+action = "Your old password still works. Try again; if this message comes back, write down this code and ask for help. Your photos are not affected."
+technician = "password/change (ADR 0054, crates/alp-storage/src/password_change.rs): the index key slots were not changed in order: the proof key (slot 29 or 30) did not open, luksAddKey of the new slot failed, the new slot did not open with the new password (it is removed again), or luksKillSlot of an older password slot failed (both passwords open until the next sign-in, which settles keys/password-change). Secrets are never logged. Logs: journalctl -u alpd; cryptsetup luksDump on the index partition."
+
 # ----------------------------------------------------------------- NET
 
 [ALP-NET-001]

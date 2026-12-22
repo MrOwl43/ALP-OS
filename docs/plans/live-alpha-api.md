@@ -1101,6 +1101,33 @@ again before a warning screen. Needs a signed-in console. Same back-off as
 sign-in (shared counter). Errors: `403 password.wrong`,
 `429 password.wait`, `409 index.missing`, `400 request.json`.
 
+### `GET /api/v1/live/password/change` → 200 `{ "mode", "positions"?, "words", "passphrase" }`
+
+(New 2026-12-22, ADR 0054, feature `password_change`.) What a change of the ALP-OS Password asks for;
+alpd decides, never the client. Needs a signed-in console.
+- `mode: "words"`: an encrypted archive with the words' check: `positions` are three numbers (1 to 12)
+  chosen by alpd; the same positions come back until a change succeeds or 30 minutes pass unused (a wrong
+  answer keeps them).
+- `mode: "words_all"`: an encrypted archive made before the check: all `words` (12; 15 on an older
+  paper), with the extra passphrase when `passphrase` is true (serious encryption); or the current password.
+- `mode: "password"`: not encrypted (console password), or no recovery words, or no change key yet.
+Errors: `409 password.change_none` (no password at all), `409 locked`, `409 encrypt.running`.
+
+### `POST /api/v1/live/password/change` → 200 `{}`
+
+Body `{ "words": { "<position>": "<word>", … } | "password": "…", "passphrase"?: "…", "new_password": "…",
+"confirm": "…" }`. Mode `words`: the words at the three positions of the last GET (the old password is not
+needed). Mode `words_all`: all words, or `password`. Mode `password`: `password`. `confirm` must equal
+`new_password`; the new one has 8 to 128 characters, no control characters. Wrong words or a wrong
+password count in the same back-off as sign-in. The new password replaces the old one on the index (new
+key slot added and tested before the old one goes), the maintenance login, the folder archive's password
+file and every archive disk's password slot (in the background). Phones keep their own passwords.
+Errors: `400 password.mismatch`, `400 password.too_short`, `400 password.invalid`,
+`403 password.words_wrong`, `403 password.wrong`, `429 password.wait`, `409 password.change_again`
+(no positions: GET again), `409 password.change_busy`, `409 password.change_pending` (an interrupted change:
+sign in again first), `409 password.change_none`, `500 password.change_failed` (ALP-KEY-200; the
+old password still works), `400 recovery.word_unknown`, `400 recovery.checksum`, `400 request.json`.
+
 ### `POST /api/v1/live/reset` → 202 `{ "job": Job }`
 
 (Changed 2026-11-03: a job, because an unprotected stick is now erased for
