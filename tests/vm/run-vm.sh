@@ -7,7 +7,7 @@
 # Usage: tests/vm/run-vm.sh <disk-image> [timeout-seconds]
 # Env:   OVMF_CODE, OVMF_VARS  override firmware paths
 #        ALP_ALLOW_TCG=1       run without KVM (software emulation, very slow)
-#        ALP_RAM=<size>        guest memory (default 1G)
+#        ALP_RAM=<size>        guest memory (default 4G, the ALP-OS minimum)
 #        ALP_CPU=<model>       QEMU CPU model instead of the host's (e.g.
 #                              SandyBridge: an older laptop's processor)
 #        ALP_DISK_BUS=usb      attach the image as a USB stick (xHCI), as
@@ -52,8 +52,20 @@ fi
 image=${1:?usage: run-vm.sh <disk-image> [timeout-seconds]}
 timeout_s=${2:-180}
 marker='ALP-OS: alp-healthy.target reached'
-ovmf_code=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
-ovmf_vars=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+# macOS (Homebrew qemu): firmware ships with QEMU; no KVM, so x86 guests run in
+# software emulation (TCG) on Apple Silicon. Slow: see docs/streams/local-vm-macos.md.
+host_os=$(uname -s)
+if [[ $host_os == Darwin ]]; then
+    qemu_share=$(dirname "$(command -v qemu-system-x86_64)")/../share/qemu
+    ovmf_code=${OVMF_CODE:-$qemu_share/edk2-x86_64-code.fd}
+    ovmf_vars=${OVMF_VARS:-$qemu_share/edk2-i386-vars.fd}
+    ALP_ALLOW_TCG=${ALP_ALLOW_TCG:-1}
+    ALP_SETTLE_SKIP=${ALP_SETTLE_SKIP:-1}
+else
+    ovmf_code=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
+    ovmf_vars=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+fi
+b64() { base64 | tr -d '\n'; }
 expect_fail=${ALP_EXPECT_FAIL:-}
 probe=${ALP_PROBE:-}
 
@@ -62,7 +74,9 @@ for f in "$ovmf_code" "$ovmf_vars"; do
     [[ -f $f ]] || { echo "FAIL: OVMF firmware not found: $f" >&2; exit 2; }
 done
 
-if [[ -w /dev/kvm ]]; then
+if [[ $host_os == Darwin && $(uname -m) == x86_64 && ${ALP_ALLOW_TCG:-0} != force ]]; then
+    accel=(-accel hvf -cpu "${ALP_CPU:-host}")
+elif [[ -w /dev/kvm ]]; then
     accel=(-accel kvm -cpu "${ALP_CPU:-host}")
 elif [[ ${ALP_ALLOW_TCG:-0} == 1 ]]; then
     echo "WARNING: /dev/kvm unavailable, using slow software emulation" >&2
@@ -76,9 +90,9 @@ else
 fi
 
 ram_mib=1024
-# 2G: the initrd (~240 MB with the kiosk drivers) does not load in 1G
+# 4G is the ALP-OS minimum (owner, 2026-12-17). Older default 2G: the initrd (~240 MB with the kiosk drivers) does not load in 1G
 # ("EFI stub: Failed to load initrd: Out of resources").
-ram=${ALP_RAM:-2G}
+ram=${ALP_RAM:-4G}
 case $ram in *G) ram_mib=$(( ${ram%G} * 1024 )) ;; *M) ram_mib=${ram%M} ;; esac
 # Wait until the machine is calm: right after an image build the page cache and
 # build processes hold memory, and a VM started then can time out.
@@ -169,14 +183,14 @@ ExecStart=/bin/echo ALP-PROBE-BEGIN"
     cred=io.systemd.credential.binary
     # QEMU's SMBIOS tables hold 64 KiB in all: a bigger probe is dropped
     # without a word and the run only times out (T-TERM-01, CI 50215647086).
-    probe_b64=$(printf '%s\n' "$unit" | base64 -w0)
+    probe_b64=$(printf '%s\n' "$unit" | b64)
     if (( ${#probe_b64} > 56000 )); then
         echo "FAIL: the probe is too big for SMBIOS (${#probe_b64} bytes of base64; compress it)" >&2
         exit 2
     fi
     extra_args+=(
         -smbios "type=11,value=$cred:systemd.extra-unit.alp-test-probe.service=$probe_b64"
-        -smbios "type=11,value=$cred:systemd.unit-dropin.alp-healthy.target=$(printf '%s\n' "$dropin" | base64 -w0)"
+        -smbios "type=11,value=$cred:systemd.unit-dropin.alp-healthy.target=$(printf '%s\n' "$dropin" | b64)"
     )
 fi
 
@@ -205,6 +219,11 @@ peak_kib=0
 boot_start=$SECONDS
 sample_peak() {
     local v
+    if [[ $host_os == Darwin ]]; then
+        v=$(ps -o rss= -p "$qemu_pid" 2>/dev/null | tr -d ' ') || return 0
+        [[ -n $v ]] && (( v > peak_kib )) && peak_kib=$v
+        return 0
+    fi
     v=$(awk '/^VmHWM:/ {print $2}' "/proc/$qemu_pid/status" 2>/dev/null) || return 0
     [[ -n $v ]] && peak_kib=$v
     return 0

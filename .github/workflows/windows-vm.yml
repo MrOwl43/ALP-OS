@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The local test VM on a Windows host (tests/vm/run-local.py): boots the newest
+# test-build image headless in QEMU and walks the first setup screens
+# (tests/vm/t-local-screen.py). Hosted runners have no virtualization, so this
+# is QEMU's software emulation: slow, and only about the Windows path working.
+# Screenshots are kept as the windows-vm-screens artifact.
+name: Windows VM
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-vm.yml
+      - tests/vm/run-local.py
+      - tests/vm/t-local-screen.py
+      - tests/lib/vmctl.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # to download a test-build image from an earlier run
+
+jobs:
+  screen:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install QEMU (exact version)
+        run: choco install qemu --version=2026.12.11 --no-progress -y
+      - name: Download the newest test-build image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r run name < <(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" --jq \
+            '[.artifacts[] | select(.expired | not) | select(.name | test("^ALP-OS-alpha-.*-test$"))]
+             | sort_by(.created_at) | last | "\(.workflow_run.id) \(.name)"' | tr -d '\r')
+          echo "image: $name from run $run"
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D image
+          (cd image && sha256sum -c ./*.sha256)
+      - name: Boot and walk the first screens
+        shell: bash
+        run: python tests/vm/t-local-screen.py image/*.img.xz out/qa/local-screen
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-vm-screens
+          path: out/qa/local-screen/
