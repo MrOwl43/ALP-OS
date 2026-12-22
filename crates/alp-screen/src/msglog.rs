@@ -105,13 +105,13 @@ impl MsgLogUi {
     }
 
     /// Shows the page; Back leads to the page that was open.
-    pub fn open(&self) {
-        let now = self.ctx.stack.visible_child_name().unwrap_or_default();
+    pub fn open(&self, stack: &gtk4::Stack) {
+        let now = stack.visible_child_name().unwrap_or_default();
         if now != PAGE {
             *self.from.borrow_mut() = now.to_string();
         }
         self.draw();
-        self.ctx.stack.set_visible_child_name(PAGE);
+        stack.set_visible_child_name(PAGE);
     }
 
     /// The message list changed.

@@ -3805,7 +3805,7 @@ pub fn sfdisk_plan_for(dev: &str, disk_bytes: u64, linux: bool) -> (Vec<String>,
 /// The disk or one of its partitions is held by another block device (an
 /// open LUKS mapping, RAID or LVM): an open pool disk shows no mount of its
 /// own, only this (a mirror's second disk included).
-pub(crate) fn disk_held(disk: &str) -> bool {
+pub fn disk_held(disk: &str) -> bool {
     let base = Path::new("/sys/block").join(disk);
     let held = |dir: &Path| fs::read_dir(dir.join("holders")).is_ok_and(|mut r| r.next().is_some());
     held(&base)
@@ -3815,7 +3815,7 @@ pub(crate) fn disk_held(disk: &str) -> bool {
         })
 }
 
-pub(crate) fn disk_in_use(disk: &str) -> bool {
+pub fn disk_in_use(disk: &str) -> bool {
     let dev = format!("/dev/{disk}");
     fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
         m.lines().any(|l| {
@@ -4054,7 +4054,9 @@ pub fn cli(args: &[&str]) -> i32 {
         ["close"] => close(),
         ["state-mount"] => state_mount(),
         // Installed system: make the pool from the first-boot seed.
-        ["create-pool"] => crate::pool::create(&mut |m| println!("{m}")).map_err(|e| e.to_string()),
+        ["create-pool"] => crate::pool::create(false, &mut |m| println!("{m}")).map_err(|e| e.to_string()),
+        // `alp-pool-copy@.service`: files to a second disk (ADR 0058).
+        ["pool-copy", how] => crate::diskadd::copy_cli(how),
         _ => Err("usage: alpctl live archive candidates | create <PARTUUID> | create-pool | open | close | state-mount".into()),
     };
     match res {

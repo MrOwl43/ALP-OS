@@ -17,6 +17,8 @@ use crate::account::AccountUi;
 use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
+#[path = "add_disk.rs"]
+mod add_disk;
 mod files_check;
 mod health;
 use files_check::FilesCheck;
@@ -38,6 +40,8 @@ pub struct DiskUi {
     /// One disk or two, and what happens when one breaks.
     safety: adw::ActionRow,
     safety_group: adw::PreferencesGroup,
+    /// "Add a hard disk", and how far copying to it is.
+    second: Rc<add_disk::AddDisk>,
     /// "Rename archive" (demo 0.28); only while it is open.
     rename: gtk4::Button,
     /// The name shown, for the rename window.
@@ -119,6 +123,10 @@ impl DiskUi {
         top.add(&problem.root);
         top.add(&card);
         page.add(&top);
+        // A second hard disk: how far copying to it is, or the way to add it.
+        let second = add_disk::AddDisk::new(ctx);
+        page.add(&second.joining);
+        page.add(&second.offer);
 
         // One disk or two, and what a broken one would cost (ours: the demo
         // has no word about it).
@@ -151,6 +159,7 @@ impl DiskUi {
             safety,
             safety_group,
             rename: rename.clone(),
+            second,
             name: RefCell::new(None),
             enc_group,
             locks,
@@ -249,6 +258,7 @@ impl DiskUi {
 
     pub fn update(&self, w: &Value) {
         let t = &self.ctx;
+        self.second.update(w);
         self.check.update(w);
         // A disk that is not connected or has no room: said in words here too.
         let e = &w["archive"]["error"];
@@ -304,7 +314,8 @@ impl DiskUi {
                 .set_title(&glib_escape(&format!("{place} · {}", size(d.size))));
             // The health has its own line on the card; a worse one is said
             // here too, where nobody can miss it.
-            let mut line = match self.name.borrow().as_deref() {
+            let name = self.name.borrow().clone();
+            let mut line = match name.as_deref() {
                 Some(n) => t.fill("disk3.home", &[("name", n)]),
                 None => t.t("set.disk.home"),
             };

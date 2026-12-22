@@ -22,10 +22,11 @@ pub enum Scenario {
     Shared { disk: String },
     /// Installed; the archive on a disk of its own (or two).
     Apart { system: String, data: Vec<String> },
-    /// From the stick, the archive on this disk.
-    Live { disk: String },
-    /// From the stick, an old archive comes back from this disk.
-    Restore { disk: String },
+    /// From the stick, the archive on these disks.
+    Live { disks: Vec<String> },
+    /// From the stick, an old archive comes back from these disks; `lost`:
+    /// without one of them, only to look and to copy out.
+    Restore { disks: Vec<String>, lost: bool },
 }
 
 impl Scenario {
@@ -34,6 +35,7 @@ impl Scenario {
             Scenario::Shared { .. } => ["scene.shared", "scene.shared.d"],
             Scenario::Apart { .. } => ["scene.apart", "scene.apart.d"],
             Scenario::Live { .. } => ["scene.live", "scene.live.d"],
+            Scenario::Restore { lost: true, .. } => ["scene.left", "restored.without"],
             Scenario::Restore { .. } => ["scene.restore", "scene.restore.d"],
         }
     }
@@ -122,7 +124,7 @@ impl Page {
         // the photos (demo 0.28); from the stick both show how it starts.
         let laptop = motion::computer() == Computer::Laptop;
         let map = match s {
-            Scenario::Live { disk } => Some((None, disk)),
+            Scenario::Live { disks } => disks.first().map(|d| (None, d)),
             Scenario::Shared { disk } if laptop => Some((Some(disk), disk)),
             Scenario::Apart { system, data } if laptop => data.first().map(|d| (Some(system), d)),
             _ => None,
@@ -174,8 +176,9 @@ impl Page {
                 shown.push(system);
                 shown.extend(data.iter().map(String::as_str));
             }
-            Scenario::Live { disk } => shown.push(disk),
-            Scenario::Restore { disk: d } => {
+            Scenario::Live { disks } => shown.extend(disks.iter().map(String::as_str)),
+            Scenario::Restore { disks, .. } => {
+                let d = disks.first().map_or("", String::as_str);
                 self.stage.show(Picture::Flow {
                     stops: vec![
                         disk(d, "scene.old", "#f5c211"),
@@ -183,7 +186,7 @@ impl Page {
                     ],
                     back: true,
                 });
-                shown.push(d);
+                shown.extend(disks.iter().map(String::as_str));
             }
         }
         while let Some(c) = self.disks.first_child() {

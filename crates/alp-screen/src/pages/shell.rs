@@ -11,8 +11,11 @@ use libadwaita as adw;
 
 use crate::style::{self, Tone};
 
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 const SIDE: i32 = 240;
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 const PANE: i32 = 700;
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 const GAP: i32 = 16;
 
 thread_local! {
@@ -27,6 +30,7 @@ pub fn has_done() -> bool {
 }
 
 /// What stands over a tab's page: its name, or the demo's own words for it.
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 pub fn heading(texts: &Texts, id: &str, name: &str) -> String {
     match id {
         "time" => texts.t("set3.head.time"),
@@ -36,6 +40,7 @@ pub fn heading(texts: &Texts, id: &str, name: &str) -> String {
 }
 
 /// The icon of a tab and its colour (demo: `SETTABS` and `COL`).
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 pub fn tab_icon(id: &str) -> gtk4::Image {
     let (icon, tone) = match id {
         "display" => ("alp:sun", Tone::Blue),
@@ -57,6 +62,7 @@ pub fn tab_icon(id: &str) -> gtk4::Image {
 
 /// Puts the frame together. `head` is what stands over every page (its
 /// name, the message line); `done` leads back to Home.
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 pub fn frame(
     texts: &Texts,
     side: &gtk4::ScrolledWindow,

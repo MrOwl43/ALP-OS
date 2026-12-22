@@ -528,7 +528,8 @@ impl DisksUi {
                         Err(e) => {
                             r.set_visible(false);
                             me.ctx.fail(&e);
-                            if let Some(v) = me.view.borrow().as_ref() {
+                            let view = me.view.borrow().clone();
+                            if let Some(v) = view {
                                 v.note.say("bad", &me.ctx.err_text(&e));
                             }
                         }

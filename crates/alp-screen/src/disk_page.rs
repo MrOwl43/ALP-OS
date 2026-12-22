@@ -397,31 +397,37 @@ impl DiskPage {
             .hexpand(true)
             .valign(gtk4::Align::Center)
             .build();
-        words.append(&step_line(step));
-        let name = gtk4::Box::builder().spacing(style::px(10)).build();
-        let archive = matches!(page, Page::FullArchive | Page::LiveArchive);
-        if archive {
-            name.append(&style::glyph("alp:pics", style::Tone::Blue, 30));
+        // Settings' page for a second disk has its own words above.
+        let setup = page != Page::SecondDisk;
+        if setup {
+            words.append(&step_line(step));
+            let name = gtk4::Box::builder().spacing(style::px(10)).build();
+            let archive = matches!(page, Page::FullArchive | Page::LiveArchive);
+            if archive {
+                name.append(&style::glyph("alp:pics", style::Tone::Blue, 30));
+            }
+            let title = style::text(title, &["disk-title"], false);
+            title.set_max_width_chars(-1);
+            name.append(&title);
+            words.append(&name);
+            let about = gtk4::Box::builder().spacing(style::px(7)).build();
+            let lead = style::text(lead, &["dim-label"], false);
+            lead.set_max_width_chars(-1);
+            about.append(&lead);
+            if archive {
+                let tip = self.texts.t("disk.tip");
+                about.append(&style::Help::new(&tip, title.label().as_str()).button);
+            }
+            words.append(&about);
         }
-        let title = style::text(title, &["disk-title"], false);
-        title.set_max_width_chars(-1);
-        name.append(&title);
-        words.append(&name);
-        let about = gtk4::Box::builder().spacing(style::px(7)).build();
-        let lead = style::text(lead, &["dim-label"], false);
-        lead.set_max_width_chars(-1);
-        about.append(&lead);
-        if archive {
-            let tip = self.texts.t("disk.tip");
-            about.append(&style::Help::new(&tip, title.label().as_str()).button);
-        }
-        words.append(&about);
         let head = gtk4::Box::builder().spacing(style::px(20)).build();
         head.append(&words);
-        if page != Page::Restore {
+        if setup && page != Page::Restore {
             head.append(&path_map(&self.texts, page, None));
         }
-        self.list.append(&head);
+        if setup {
+            self.list.append(&head);
+        }
         let Cards {
             old_archives,
             disks: usable,

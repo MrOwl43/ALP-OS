@@ -153,12 +153,47 @@ pub fn ask_password(
     reason_key: &str,
     then: impl Fn(Zeroizing<String>) + 'static,
 ) {
+    let ask = AskPassword {
+        title: reason_key,
+        sub: "confirm.sub",
+        label: "pw.label",
+        path: "live/console/signin",
+    };
+    ask.show(ctx, parent, then);
+}
+
+/// A password asked in a dialog: its text keys and where alpd checks it.
+pub struct AskPassword<'a> {
+    pub title: &'a str,
+    pub sub: &'a str,
+    pub label: &'a str,
+    pub path: &'static str,
+}
+
+impl AskPassword<'_> {
+    pub fn show(
+        &self,
+        ctx: &Ctx,
+        parent: &impl IsA<gtk4::Widget>,
+        then: impl Fn(Zeroizing<String>) + 'static,
+    ) {
+        ask_password_with(self, ctx, parent, then);
+    }
+}
+
+fn ask_password_with(
+    ask: &AskPassword,
+    ctx: &Ctx,
+    parent: &impl IsA<gtk4::Widget>,
+    then: impl Fn(Zeroizing<String>) + 'static,
+) {
+    let path = ask.path;
     let entry = gtk4::PasswordEntry::builder()
         .show_peek_icon(true)
         .hexpand(true)
         .activates_default(true)
         .build();
-    style::name(&entry, &ctx.t("pw.label"));
+    style::name(&entry, &ctx.t(ask.label));
     let note = style::Note::new("bad", "");
     let go = style::button(
         "object-select-symbolic",
@@ -183,15 +218,15 @@ pub fn ask_password(
         .margin_start(style::px(24))
         .margin_end(style::px(24))
         .build();
-    col.append(&style::text(&ctx.t(reason_key), &["title-3"], false));
-    col.append(&style::text(&ctx.t("confirm.sub"), &[], false));
-    col.append(&style::field(&ctx.t("pw.label"), &entry));
+    col.append(&style::text(&ctx.t(ask.title), &["title-3"], false));
+    col.append(&style::text(&ctx.t(ask.sub), &[], false));
+    col.append(&style::field(&ctx.t(ask.label), &entry));
     // Which keyboard layout types here, from two on.
     col.append(&crate::display::keyboard::beside_password(&ctx.texts));
     col.append(&note.root);
     col.append(&buttons);
     let dialog = adw::Dialog::builder()
-        .title(ctx.t(reason_key))
+        .title(ctx.t(ask.title))
         .content_width(style::px(460))
         .child(&col)
         .default_widget(&go)
@@ -231,7 +266,7 @@ pub fn ask_password(
             );
             let typed = pw.clone();
             ctx.run(
-                move |c| c.post("live/console/signin", &json!({"password": typed.as_str()})),
+                move |c| c.post(path, &json!({"password": typed.as_str()})),
                 move |r| {
                     busy.set(false);
                     match r {

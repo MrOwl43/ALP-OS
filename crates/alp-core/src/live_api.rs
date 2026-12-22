@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::importjob::Choice;
 use alp_live::{
-    admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
-    importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
-    recovery, secret, secret_move, update, wifi, wifidriver,
+    admin, archive, chain, clock, diskadd, disks, display, events, export, format, immich,
+    immich_restore, importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck, prefs,
+    qr, reboot_schedule, recovery, secret, secret_move, sysbackup, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -355,6 +355,101 @@ fn apply_password_change(new: &str, current: Option<&str>) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The scheduled restart's timer, as these settings say (ADR 0053).
+fn set_reboot_schedule(p: &prefs::Prefs) {
+    let zone = p.time_zone.as_deref();
+    match reboot_schedule::apply(p.reboot.as_ref(), zone) {
+        Ok(()) => {
+            if let Some(s) = &p.reboot {
+                eprintln!("alpd: scheduled restart: {}", s.on_calendar(zone));
+            }
+        }
+        Err(e) => eprintln!("alpd: scheduled restart not set: {e}"),
+    }
+}
+
+/// alpd's settings as their backup on the archive reads them and takes
+/// them back (ADR 0041).
+struct KeptSettings {
+    prefs: Arc<Mutex<prefs::Prefs>>,
+    file: std::path::PathBuf,
+}
+
+impl KeptSettings {
+    fn with<R>(&self, f: impl FnOnce(&sysbackup::Settings) -> R) -> R {
+        f(&sysbackup::Settings {
+            now: &|| lock(&self.prefs).backup_json(),
+            take_back: &|kept| self.take_back(kept),
+            phones: &|| phonekeys::kept(lock(&self.prefs).remote_access),
+            phones_back: &|kept| self.phones_back(kept),
+        })
+    }
+
+    /// Phones paired before go on without pairing again. Whatever fails
+    /// here is only logged: they can be paired again.
+    fn phones_back(&self, kept: &Value) {
+        let back = match phonekeys::take_back(kept) {
+            Ok(Some(b)) => b,
+            Ok(None) => {
+                eprintln!("alpd: phones are paired with this system; those from before stay out");
+                return;
+            }
+            Err(e) => {
+                eprintln!("alpd: the phones from before must be paired again: {e}");
+                return;
+            }
+        };
+        eprintln!("alpd: phones paired before can connect again");
+        if let Some(relay) = back.remote.filter(|_| live_tunnel::available()) {
+            let mut p = lock(&self.prefs);
+            let mut next = p.clone();
+            next.remote_access = true;
+            next.remote_relay = relay;
+            match next.save_to(&self.file) {
+                Ok(()) => *p = next,
+                Err(e) => eprintln!("alpd: remote access stays off: {e}"),
+            }
+        }
+        // The certificate, nginx and the tunnel take the keys; slow, and
+        // the backup's lock is held here.
+        std::thread::spawn(|| {
+            if live_tunnel::available() {
+                // `watch_tunnel` starts it again with the key from before.
+                live_tunnel::stop();
+            }
+            let _ = immich::certificate_for(&live::addresses(&live::ports()));
+            if let Err(e) = pairing::write_map() {
+                eprintln!("alpd: device allowlist: {}", e.message);
+            }
+            systemctl(&["try-reload-or-restart", "nginx.service"]);
+        });
+    }
+
+    fn take_back(&self, kept: &Value) -> Result<(), String> {
+        let next = {
+            let mut p = lock(&self.prefs);
+            let mut next = p.clone();
+            next.take_back(kept);
+            if next == *p {
+                return Ok(());
+            }
+            next.save_to(&self.file)?;
+            *p = next.clone();
+            next
+        };
+        if next.reboot.is_some() {
+            set_reboot_schedule(&next);
+        }
+        Ok(())
+    }
+
+    fn password_typed(&self, pw: &str) {
+        if let Err(e) = self.with(|s| sysbackup::password_typed(pw, s)) {
+            eprintln!("alpd: settings' backup: {e}");
+        }
+    }
+}
+
 /// `POST install/words`: the words waiting to be written down (setup v3,
 /// encrypting only), in the shape of `recovery/create`'s answer.
 fn install_words() -> Result<Response, Fail> {
@@ -481,7 +576,7 @@ pub struct Live {
     /// Phone pairing (ADR 0017): window, token and waiting requests.
     pairing: Mutex<pairing::Pairing>,
     /// Console preferences (T56), kept in `prefs_file` on the stick.
-    prefs: Mutex<prefs::Prefs>,
+    prefs: Arc<Mutex<prefs::Prefs>>,
     prefs_file: std::path::PathBuf,
     /// Moves the system clock for `clock/base` (`clock::set_base`;
     /// replaced in unit tests).
@@ -1121,7 +1216,7 @@ impl Live {
             family: Arc::new(FamilySync::default()),
             power_job: Mutex::new(None),
             pairing: Mutex::new(pairing::Pairing::default()),
-            prefs: Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH))),
+            prefs: Arc::new(Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH)))),
             prefs_file: prefs::PATH.into(),
             clock_set: clock::set_base,
             display_pending: Mutex::new(None),
@@ -1196,20 +1291,46 @@ impl Live {
         if !self.require_index {
             return;
         }
-        let (sched, zone) = {
-            let p = lock(&self.prefs);
-            (p.reboot.clone(), p.time_zone.clone())
+        let p = lock(&self.prefs).clone();
+        set_reboot_schedule(&p);
+    }
+
+    /// The settings, for their backup on the archive (ADR 0041).
+    fn kept_settings(&self) -> KeptSettings {
+        KeptSettings {
+            prefs: Arc::clone(&self.prefs),
+            file: self.prefs_file.clone(),
+        }
+    }
+
+    /// `POST settings/earlier {password}` or `{leave: true}`: the settings
+    /// an earlier system kept on this archive come back with the ALP-OS
+    /// Password of then (an archive without encryption, opened by a system
+    /// with another password), or the person goes on without them.
+    fn settings_earlier(&self, req: &Request) -> Result<Response, Fail> {
+        let not_now = |e: String| {
+            eprintln!("alpd: earlier settings: {e}");
+            Fail::new(
+                "settings.earlier_failed",
+                "The settings could not be read. Please try again.",
+            )
         };
-        match reboot_schedule::apply(sched.as_ref(), zone.as_deref()) {
-            Ok(()) => {
-                if let Some(s) = &sched {
-                    eprintln!(
-                        "alpd: scheduled restart: {}",
-                        s.on_calendar(zone.as_deref())
-                    );
-                }
-            }
-            Err(e) => eprintln!("alpd: scheduled restart not set: {e}"),
+        if body(req)?.get("leave").and_then(Value::as_bool) == Some(true) {
+            sysbackup::leave_earlier().map_err(not_now)?;
+            return Ok(Response::json(200, &json!({})));
+        }
+        // Its own answer for a wrong one: this is not the sign-in's.
+        let pw = password_field(req)?;
+        match self
+            .kept_settings()
+            .with(|s| sysbackup::earlier_password(&pw, s))
+        {
+            Ok(true) => Ok(Response::json(200, &json!({}))),
+            Ok(false) => Err(Fail::new(
+                "settings.earlier_wrong",
+                "This is not the password from before.",
+            )),
+            Err(e) => Err(not_now(e)),
         }
     }
 
@@ -1438,6 +1559,7 @@ impl Live {
         // that planned restarts open the archive by themselves.
         let proof = zeroize::Zeroizing::new(pw.to_string());
         let maintenance = index::protection() != "none";
+        let settings = self.kept_settings();
         std::thread::spawn(move || {
             // Never next to a running password change (ADR 0054).
             let _change = lock(&PASSWORD_CHANGE);
@@ -1484,6 +1606,7 @@ impl Live {
             if let Err(e) = pool::password_sync(&proof, false) {
                 eprintln!("alpd: password key on the archive disks not set: {e}");
             }
+            settings.password_typed(&proof);
         });
         self.start_family_worker();
     }
@@ -2002,6 +2125,10 @@ impl Live {
         }
         let current = proven_by_password.then_some(current.as_str());
         (self.pwc.apply)(&new, current)?;
+        if self.require_index {
+            let settings = self.kept_settings();
+            std::thread::spawn(move || settings.password_typed(&new));
+        }
         *lock(&self.tries) = Tries::default();
         *lock(&self.change_ask) = None;
         Ok(Response::json(200, &json!({})))
@@ -2562,6 +2689,9 @@ impl Live {
                     }
                     last_idle = Some(Instant::now());
                 }
+                if index::is_open() && immich::state() == immich::State::Ready {
+                    immich::sign_out_removed();
+                }
                 if index::is_open() {
                     // Failures are logged by tls::ensure; the phone screen shows them.
                     let _ = immich::certificate_for(&live::addresses(&live::ports()));
@@ -2597,6 +2727,16 @@ impl Live {
         });
         let me = Arc::clone(self);
         work_list::watch(move || index::is_open() && lock(&me.immich).state["state"] == "ready");
+        // The settings kept on the archive (ADR 0041).
+        if self.require_index {
+            let settings = self.kept_settings();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                    settings.with(sysbackup::tick);
+                }
+            });
+        }
         // People in photos: the timer follows the person's switch and the
         // photo service (ADR 0052); never started otherwise.
         if self.require_index {
@@ -3059,6 +3199,7 @@ impl Live {
 
     pub fn watch_space(self: &Arc<Self>) {
         self.watch_pool_check();
+        self.watch_disk_add();
         self.watch_secret();
         let me = Arc::clone(self);
         std::thread::spawn(move || {
@@ -3546,7 +3687,7 @@ impl Live {
                 Ok(Response::json(200, &candidates()))
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
-            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
+            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool(req)),
             "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
             // "Check all files for damage" (demo 0.28 Backup Disk).
             "archive/check" if post => self
@@ -3560,8 +3701,16 @@ impl Live {
                 Response::json(200, &json!({}))
             }),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
+            // A secret is only tried before this system has a password;
+            // without one it only says which disks belong together.
             "archive/test-old" if post => self
                 .need_stick_setup()
+                .or_else(|e| match body(req) {
+                    Ok(b) if b.get("words").is_none() && b.get("password").is_none() => {
+                        self.need_open()
+                    }
+                    _ => Err(e),
+                })
                 .and_then(|()| self.archive_test_old(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
@@ -3574,6 +3723,7 @@ impl Live {
             }),
             "disks/eject" if post => self.disks_eject(req),
             "prefs" if post => self.prefs_set(req),
+            "settings/earlier" if post => self.settings_earlier(req),
             "clock/sync" if post => body(req).and_then(|_| {
                 clock::sync_now().map_err(|e| {
                     eprintln!("alpd: clock: {e}");
@@ -3637,6 +3787,16 @@ impl Live {
                 self.need_open().and_then(|()| self.disks_format_estimate(req))
             }
             "disks/format" if post => self.need_open().and_then(|()| self.disks_format(req)),
+            // A second disk for the archive (ADR 0058, live_api_disk_add.rs).
+            "archive/disk/add" if get => self.need_open().and_then(|()| self.disk_add_look()),
+            "archive/disk/add/check" if post => {
+                self.need_open().and_then(|()| self.disk_add_check(req))
+            }
+            "archive/disk/add" if post => self.need_open().and_then(|()| self.disk_add(req)),
+            "archive/disk/add/retry" if post => self.need_open().and_then(|()| disk_add::retry()),
+            "archive/disk/add/leave" if post => {
+                self.need_open().and_then(|()| self.disk_add_leave(req))
+            }
             // Installing from the start stick (0.2.8): signed in, or first start
             // before a password (`need_install`); the
             // installer program checks the disks again before writing.
@@ -3925,6 +4085,7 @@ impl Live {
             | "log/save"
             | "disks/eject"
             | "prefs"
+            | "settings/earlier"
             | "clock/sync"
             | "clock/base"
             | "update/check"
@@ -3944,6 +4105,10 @@ impl Live {
             | "disks/check"
             | "disks/rename"
             | "disks/prepare"
+            | "archive/disk/add"
+            | "archive/disk/add/check"
+            | "archive/disk/add/retry"
+            | "archive/disk/add/leave"
             | "disks/format/estimate"
             | "disks/format"
             | "install/disks"
@@ -4633,7 +4798,8 @@ impl Live {
                    "job": job.as_ref().map(Job::json), "error": error, "recovery": "none",
                    "serious": index::is_open() && (self.serious)()})
         };
-        if Job::running(&job) {
+        // A second disk joins or leaves an archive that stays in use.
+        if Job::running(&job) && !job.as_ref().is_some_and(|j| disk_add::keeps_open(j.id)) {
             // Preparing a disk holds the shared job slot; no archive yet.
             // Nor while "Delete everything" runs (it deletes the archive
             // first, then erases the stick and waits for its restart).
@@ -4657,7 +4823,7 @@ impl Live {
                 "state": "open",
                 // What the family calls it (name.rs); `null`: no name yet.
                 "name": name::of_open(),
-                "place": place_json(place.as_ref(), &pool::disk_names()),
+                "place": place_json(place.as_ref(), &disk_add::holds_all(pool::record().as_ref())),
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
                 "disks": pool::disk_names(),
@@ -4670,17 +4836,27 @@ impl Live {
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
-                "error": disk_missing_fail(&missing, pool::is_degraded()).as_ref().map(fail_json),
+                "error": disk_add::missing_fail(pool::record().as_ref(), &missing, pool::is_degraded())
+                    .unwrap_or_else(|| disk_missing_fail(&missing, pool::is_degraded(), pool::look_only()))
+                    .as_ref().map(fail_json),
                 "missing_disks": missing,
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
+                // Settings of an earlier system wait for its password.
+                "earlier_settings": sysbackup::waiting(),
                 "serious": (self.serious)(),
                 // The damage check of the photo disks (`null` without a
                 // pool): "running", "paused" (goes on when idle) or "none".
                 "check": poolcheck::json(),
+                // A second disk that is joining (`null`: none), and why none
+                // can be added now (`null`: it can).
+                "adding": diskadd::json(pool::record().as_ref()),
+                "add_disk_refused": diskadd::refusal_now(),
                 // One disk or two, and whether damage can be repaired from
                 // a second copy (`null` without a pool: a folder on a disk).
-                "safety": pool::record().map(|r| {
+                // Nothing to say either while a disk of it is lost: that is
+                // `error`, and a second disk cannot be added to it.
+                "safety": pool::record().filter(|r| r.lost == 0).map(|r| {
                     let (disks, repairs) = r.safety();
                     json!({"disks": disks, "repairs": repairs})
                 }),
@@ -5025,7 +5201,11 @@ impl Live {
     /// encrypted pool on the disks the user confirmed in the installer.
     /// No body: the installer's seed says which disks; nothing else is
     /// ever touched. Runs as the `archive.create` job.
-    fn archive_create_pool(self: &Arc<Self>) -> Result<Response, Fail> {
+    ///
+    /// `{without_lost: true}`: see `archive/reopen-pool` (an old archive
+    /// without encryption).
+    fn archive_create_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        let without_lost = body(req)?["without_lost"] == true;
         if self.require_index && !pool::seed_waiting() {
             return Err(Fail::new(
                 "archive.no_pool_plan",
@@ -5078,12 +5258,13 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let res = me.drive("archive.create", |say| {
-                pool::create(&mut |m| say(&job::Update::step("creating", m, 50))).map_err(|e| {
-                    job::End::Failed {
-                        code: e.code,
-                        step: "creating",
-                        message: e.detail,
-                    }
+                pool::create(without_lost, &mut |m| {
+                    say(&job::Update::step("creating", m, 50))
+                })
+                .map_err(|e| job::End::Failed {
+                    code: e.code,
+                    step: "creating",
+                    message: e.detail,
                 })
             });
             if res.is_ok() {
@@ -5105,8 +5286,12 @@ impl Live {
     /// ALP-OS Password from before opens the disks' password slots; it
     /// must be the password this system was just set up with (checked as
     /// sign-in, with its back-off), so nothing new is asked.
+    ///
+    /// `{without_lost: true}` beside either: a disk of that archive is lost
+    /// for good; it opens only to look and to copy out (ADR 0041).
     fn archive_reopen_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        let without_lost = b["without_lost"] == true;
         if b.get("words").is_none()
             && let Some(p) = b.get("password")
         {
@@ -5124,7 +5309,7 @@ impl Live {
             self.check_password_keep_tries(&pw)?;
             return self.reopen_pool_job(
                 "Checking your password…",
-                Box::new(move |say| pool::reopen_with_password(&pw, say)),
+                Box::new(move |say| pool::reopen_with_password(&pw, without_lost, say)),
                 archive::PASSWORD_WRONG,
             );
         }
@@ -5169,7 +5354,7 @@ impl Live {
         self.reopen_pool_job(
             "Checking your recovery words…",
             Box::new(move |say| {
-                pool::reopen(&secret, say)?;
+                pool::reopen(&secret, without_lost, say)?;
                 if let Some(pw) = new_pw {
                     sync_after_reopen(&pw);
                 }
@@ -5186,7 +5371,10 @@ impl Live {
     /// archive on `disk`? Read only (`pool::test_old`, only disks that are
     /// an old ALP-Archive); one check at a time; a wrong answer counts
     /// like a wrong password, a right one resets the count.
-    /// `{"opens": bool}`.
+    /// `{disk}` alone: an old archive without encryption.
+    /// `{"opens": bool, "disks": [names], "missing": n}`: `disks` are all
+    /// the connected disks of that archive ([`pool::whole_old`]), `missing`
+    /// how many of its disks are not connected.
     fn archive_test_old(&self, req: &Request) -> Result<Response, Fail> {
         // One check at a time: guesses sent at once would all pass the
         // wait before the first failure counts (review of 75d3f3c, item 2).
@@ -5221,7 +5409,14 @@ impl Live {
                     "This is an old 64-letter key; this archive opens with its recovery words.",
                 ));
             };
-            pool::test_old(&disk, pool::OldSecret::Words(&secret))
+            old_disks(&disk, pool::OldSecret::Words(&secret))
+        } else if b.get("password").is_none() {
+            // No secret, so nothing to guess: no wait and no count.
+            return match pool::whole_old(&disk, None) {
+                Ok(Some(w)) => Ok(whole_json(&w)),
+                Ok(None) => Ok(Response::json(200, &json!({"opens": false}))),
+                Err(e) => Err(old_failed(e)),
+            };
         } else {
             let pw = zeroize::Zeroizing::new(
                 field(&b, "password")?
@@ -5230,19 +5425,18 @@ impl Live {
                     .to_string(),
             );
             self.password_wait()?;
-            pool::test_old(&disk, pool::OldSecret::Password(&pw))
+            old_disks(&disk, pool::OldSecret::Password(&pw))
         };
         match res {
-            Ok(true) => {
+            Ok(Some(w)) => {
                 *lock(&self.tries) = Tries::default();
-                Ok(Response::json(200, &json!({"opens": true})))
+                Ok(whole_json(&w))
             }
-            Ok(false) => {
+            Ok(None) => {
                 lock(&self.tries).failed();
                 Ok(Response::json(200, &json!({"opens": false})))
             }
-            Err(e) if e == pool::NO_PASSWORD_SLOT => Err(Fail::new("restore.no_password_slot", e)),
-            Err(e) => Err(Fail::new("archive.failed", e)),
+            Err(e) => Err(old_failed(e)),
         }
     }
 
@@ -5894,6 +6088,17 @@ impl Live {
                         )
                     } else if j.id == "archive.reopen" && message == pool::NO_PASSWORD_SLOT {
                         Fail::new("restore.no_password_slot", pool::NO_PASSWORD_SLOT)
+                    } else if message == pool::ONE_MISSING {
+                        // The screen offers to open it without that disk.
+                        Fail::new(
+                            "restore.one_missing",
+                            "This archive is on more than one disk, and one of them is not connected. Nothing was changed.",
+                        )
+                    } else if message == pool::NOT_ALL_LEFT {
+                        Fail::new(
+                            "restore.not_all_left",
+                            "The missing disk held files that are on no other disk, so this archive cannot be opened without it. Nothing was changed.",
+                        )
                     } else if j.id == "archive.reopen" {
                         Fail::new(
                             "archive.failed",
@@ -5906,6 +6111,8 @@ impl Live {
                             "disk.failed",
                             format!("ALPArchive could not prepare this disk ({message})."),
                         )
+                    } else if disk_add::keeps_open(j.id) {
+                        disk_add::failed(j.id, message)
                     } else if j.id == "disk.format" {
                         Fail::new(
                             "disk.format_failed",
@@ -7553,7 +7760,18 @@ fn list_names(names: &[String]) -> String {
 /// until they are back (alp_storage::pool::Opened::Degraded). A disk
 /// connected again leaves the pool read-only until the next start
 /// (`degraded`), so the alert stays, saying to restart.
-fn disk_missing_fail(missing: &[String], degraded: bool) -> Option<Fail> {
+///
+/// `lost`: the archive was restored without a disk that is lost for good.
+fn disk_missing_fail(missing: &[String], degraded: bool, lost: bool) -> Option<Fail> {
+    if lost && missing.is_empty() {
+        return Some(
+            Fail::new(
+                "archive.look_only",
+                "A disk of this archive is lost. You can look at your files and copy them to another disk, but nothing new is saved here. When you have copied everything, choose Start over to set up a new archive.",
+            )
+            .with_code("ALP-STO-001"),
+        );
+    }
     if missing.is_empty() {
         return degraded.then(|| {
             Fail::new(
@@ -7625,6 +7843,7 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             Some("ALP-BOOT-002"),
         ));
     }
+    v.extend(disk_add::alert_of(&st["archive"]["adding"]));
     if st["archive"]["check"]["lost"]
         .as_u64()
         .is_some_and(|n| n > 0)
@@ -8016,6 +8235,33 @@ fn clock_json() -> Value {
     })
 }
 
+/// Does `secret` open the encrypted old archive on `disk`, and which
+/// disks is it on? Read only; the disks are looked for only once it opens.
+fn old_disks(disk: &str, secret: pool::OldSecret) -> Result<Option<pool::WholeOld>, String> {
+    if pool::test_old(disk, secret)? {
+        pool::whole_old(disk, Some(secret))
+    } else {
+        Ok(None)
+    }
+}
+
+fn whole_json(w: &pool::WholeOld) -> Response {
+    Response::json(
+        200,
+        &json!({"opens": true, "disks": w.disks, "missing": w.missing}),
+    )
+}
+
+fn old_failed(e: String) -> Fail {
+    let key = match e.as_str() {
+        pool::NO_PASSWORD_SLOT => "restore.no_password_slot",
+        pool::OLD_COPIES => "restore.copies",
+        pool::LEFT_IT => "restore.left_it",
+        _ => "archive.failed",
+    };
+    Fail::new(key, e)
+}
+
 /// Opens the old pool for the `archive.reopen` job, with its progress.
 type ReopenFn = Box<dyn FnOnce(&mut dyn FnMut(&str)) -> Result<(), String> + Send>;
 
@@ -8094,7 +8340,7 @@ mod tests {
             wipe: |_, _, _| panic!("wipe must not run in this test"),
             format: |_, _| panic!("format must not run in this test"),
             serious: || false,
-            prefs: Mutex::new(prefs::Prefs::default()),
+            prefs: Arc::new(Mutex::new(prefs::Prefs::default())),
             prefs_file: std::env::temp_dir()
                 .join(format!("alpd-prefs-{name}-{}.json", std::process::id())),
             randr: fake_randr,
@@ -8596,6 +8842,53 @@ mod tests {
         let f = l.state(true)["features"].clone();
         assert!(f.as_array().unwrap().contains(&json!("gallery_session")));
         assert_eq!(l.state(true)["immich"]["gallery_url"], Value::Null);
+    }
+
+    /// ADR 0058: nothing happens to a disk without a sign-in, the password
+    /// and a confirmation of this very disk.
+    #[test]
+    fn a_second_disk_needs_an_archive_the_password_and_the_confirm() {
+        let l = live("disk-add");
+        let (s, v) = call(&l, "GET", "archive/disk/add", "");
+        assert_eq!((s, v["can"].as_bool()), (200, Some(false)));
+        assert_eq!(v["why"]["key"], "disk_add.folder");
+        assert!(l.state(true)["archive"]["adding"].is_null());
+        let b = |pw: &str| {
+            json!({"disk_id": "sdb-7", "partuuids": ["u"], "confirm": "0".repeat(32),
+                   "password": pw, "erase": true, "os_erase": true})
+            .to_string()
+        };
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add", &b("no"))).1,
+            Some("password.wrong")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add", &b("right password"))).1,
+            Some("format.confirm_stale")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add/check", &b(""))).1,
+            Some("disk_add.folder")
+        );
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "archive/disk/add/leave",
+                r#"{"password": "right password"}"#
+            ))
+            .1,
+            Some("disk_add.none")
+        );
+        assert_eq!(call(&l, "GET", "archive/disk/add/leave", "").0, 405);
+        assert!(lock(&l.archive_job).is_none(), "no job was started");
+        let locked = Live::new(chain::Store::new(
+            std::env::temp_dir().join("alpd-add-locked"),
+        ));
+        assert_eq!(
+            key(&call(&locked, "GET", "archive/disk/add", "")).1,
+            Some("locked")
+        );
     }
 
     #[test]
@@ -9845,14 +10138,14 @@ mod tests {
 
     #[test]
     fn a_missing_pool_disk_is_named() {
-        assert!(disk_missing_fail(&[], false).is_none());
-        let back = disk_missing_fail(&[], true).unwrap();
+        assert!(disk_missing_fail(&[], false, false).is_none());
+        let back = disk_missing_fail(&[], true, false).unwrap();
         assert!(
             back.message.contains("restart the server"),
             "{}",
             back.message
         );
-        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true).unwrap();
+        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true, false).unwrap();
         assert_eq!(
             (f.key, f.code, f.level()),
             ("archive.disk_missing", Some("ALP-STO-001"), "now")
@@ -9864,7 +10157,7 @@ mod tests {
             f.message
         );
         assert!(f.message.contains("until it is back"), "{}", f.message);
-        let two = disk_missing_fail(&["A".into(), "B".into()], true).unwrap();
+        let two = disk_missing_fail(&["A".into(), "B".into()], true, false).unwrap();
         assert!(
             two.message
                 .starts_with("Disks of your archive are missing: A and B."),
@@ -9878,6 +10171,11 @@ mod tests {
         // It reaches the home screen as an alert.
         let st = json!({"archive": {"error": fail_json(&f)}});
         assert_eq!(alerts(&st, None)[0]["code"], "ALP-STO-001");
+        let f = disk_missing_fail(&[], true, true).unwrap();
+        assert_eq!(f.key, "archive.look_only");
+        // The disk that is left is not connected: that comes first.
+        let f = disk_missing_fail(&["A".into()], false, true).unwrap();
+        assert_eq!(f.key, "archive.disk_missing");
     }
 
     #[test]
@@ -11209,6 +11507,8 @@ mod live_api_random_hex_tests;
 #[path = "live_api_network.rs"]
 mod network;
 
+#[path = "live_api_disk_add.rs"]
+mod disk_add;
 #[path = "live_api_keyboard.rs"]
 mod keyboard;
 #[path = "live_api_sound.rs"]

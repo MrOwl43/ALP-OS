@@ -272,7 +272,7 @@ impl PowerUi {
         };
         let restart_btn = words("set.power.restart", "restart");
         restart_btn.set_valign(gtk4::Align::Center);
-        let off_btn = words("set.power.turnoff", "destructive-action");
+        let off_btn = words("set.power.off", "destructive-action");
         off_btn.set_valign(gtk4::Align::Center);
         both.add_suffix(&restart_btn);
         both.add_suffix(&off_btn);

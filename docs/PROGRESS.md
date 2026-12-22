@@ -172,6 +172,10 @@ Windows in `.github/workflows/windows-vm.yml`
 In 0.3 (branch claude/0.3-m-sync): the walk's points are for the 0.3 screens, and the findings'
 state is in that file. Open: what held the pool at Start over is fixed in three places, not proven in a VM (`docs/streams/start-over-pool-hold.md`).
 
+Add a hard disk in Settings (2026-12-22, ADR 0058, branch claude/0.3-add-backup-disk): an archive on one disk gets a second
+one that keeps a full copy, in the background, over restarts and power cuts. Proven on real btrfs with files as disks; the
+encrypted way and real disks are in `docs/qa/0.3-add-disk-tests.md`.
+
 Live panel (2026-12-22, ADR 0061): everything that runs in the background is one list in alpd
 (`alp_live::work`, `state.work`) and a small panel under Home. Wiring for main.rs: `docs/plans/0.3-live-panel-main.patch`; open
 checks and the list of background work: `docs/plans/0.3-live-panel.md`; tests: `docs/qa/0.3-live-panel-tests.md`.

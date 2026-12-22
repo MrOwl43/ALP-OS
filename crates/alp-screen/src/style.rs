@@ -1617,6 +1617,7 @@ pub fn hero_large(name: &str, tone: Tone) -> gtk4::Image {
 }
 
 /// The status on a disc: Home and the lock screen (52 px).
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 pub fn hero_ring(name: &str, tone: Tone) -> gtk4::Image {
     let i = drawn_or_theme(name, 30, tone);
     for c in ["hero-badge", "ring"] {
@@ -1707,6 +1708,7 @@ pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
 
 /// The bottom bar's main button with a drawing before its words and the
 /// arrow after them (demo 0.28: Lock on Home).
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 pub fn forward_button(icon_name: &str, text: &str) -> gtk4::Button {
     let b = button(icon_name, text, &["suggested-action", "pill"]);
     if let Some(row) = b.child().and_downcast::<gtk4::Box>() {
@@ -2529,7 +2531,7 @@ mod tests {
                 let v = v.trim();
                 seen += 1;
                 assert!(
-                    ["@a_acc_fg", "#ffffff"]
+                    ["@a_acc_fg", "@a_dis_fg", "#ffffff"]
                         .iter()
                         .any(|w| v == *w || v == format!("alpha({w}, 0.75)")),
                     "{} has the text colour {v}",
@@ -2538,6 +2540,11 @@ mod tests {
             }
         }
         assert!(seen >= 6, "the rules were not found: {seen}");
+        // The words of a button that cannot be pressed yet are the same
+        // white, only weaker.
+        for look in [super::DARK, super::LIGHT] {
+            assert!(look.contains("@define-color a_dis_fg alpha(@a_acc_fg,"));
+        }
         for kind in ["suggested-action", "destructive-action"] {
             assert!(css.contains(&format!(".alp button.{kind}.{kind} label,")));
         }

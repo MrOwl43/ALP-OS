@@ -427,14 +427,15 @@ pub mod install {
     }
 
     /// The restore picked on a stick's card starts without asking again
-    /// only when the fresh plan erases nothing and opens exactly that old
-    /// archive disk again; anything else is refused (nothing is shown for
-    /// confirming: a restore never erases).
-    pub fn reopen_starts_unasked(p: &Plan, disk: &str) -> bool {
+    /// only when the fresh plan erases nothing and opens exactly the disks
+    /// of that old archive again (any order); anything else is refused
+    /// (nothing is shown for confirming: a restore never erases).
+    pub fn reopen_starts_unasked(p: &Plan, disks: &[String]) -> bool {
         p.erases.is_empty()
             && p.erase_ids.is_empty()
-            && p.reopen.len() == 1
-            && p.reopen[0] == disk
+            && !disks.is_empty()
+            && p.reopen.len() == disks.len()
+            && disks.iter().all(|d| p.reopen.contains(d))
             && !p.confirm_token.is_empty()
     }
 
@@ -553,6 +554,8 @@ pub mod setup {
             message: String,
             /// Why it stopped; a retry resumes (alpd's error message).
             failed: Option<String>,
+            /// It stopped because a disk of the old archive is missing.
+            one_missing: bool,
             /// alpd can still stop it (`archive/cancel`): a plain folder
             /// being made on the stick. Making the encrypted pool cannot
             /// be stopped (alpd runs it to the end).
@@ -833,6 +836,9 @@ pub mod setup {
                             && w["pool"].as_str() == Some("waiting"),
                         percent: job["percent"].as_u64().unwrap_or(0).min(100) as u8,
                         message: job["message"].as_str().unwrap_or_default().to_string(),
+                        one_missing: failed.is_some()
+                            && job["error"]["key"].as_str()
+                                == Some(crate::restore_view::ONE_MISSING),
                         failed,
                         stoppable: folder
                             && job["id"].as_str() == Some("archive.create")
@@ -852,6 +858,8 @@ pub mod setup {
             && a["recovery"].as_str() != Some("set")
             && !skipped("recovery")
             && locked_files(w)
+            // New words would be written to the disk that is left.
+            && a["error"]["key"].as_str() != Some("archive.look_only")
         {
             return Some(Step::Recovery);
         }
@@ -2810,15 +2818,15 @@ mod tests {
     fn a_stick_restore_starts_only_when_it_erases_nothing() {
         use super::install::{plan, reopen_starts_unasked};
         let ok = plan(&json!({"erases": [], "reopen": ["sdd"], "confirm_token": "ab"}));
-        assert!(reopen_starts_unasked(&ok, "sdd"));
-        assert!(!reopen_starts_unasked(&ok, "sde"));
+        assert!(reopen_starts_unasked(&ok, &["sdd".to_string()]));
+        assert!(!reopen_starts_unasked(&ok, &["sde".to_string()]));
         let no_token = plan(&json!({"erases": [], "reopen": ["sdd"]}));
-        assert!(!reopen_starts_unasked(&no_token, "sdd"));
+        assert!(!reopen_starts_unasked(&no_token, &["sdd".to_string()]));
         let erases = plan(&json!({"erases": [{"disk": "sdd", "model": "X",
             "size": "2 TB", "contents": []}], "reopen": ["sdd"], "confirm_token": "ab"}));
-        assert!(!reopen_starts_unasked(&erases, "sdd"));
+        assert!(!reopen_starts_unasked(&erases, &["sdd".to_string()]));
         let two = plan(&json!({"erases": [], "reopen": ["sdd", "sde"], "confirm_token": "ab"}));
-        assert!(!reopen_starts_unasked(&two, "sdd"));
+        assert!(!reopen_starts_unasked(&two, &["sdd".to_string()]));
     }
 
     #[test]
@@ -3103,6 +3111,7 @@ mod tests {
             percent: 10,
             message: String::new(),
             failed: None,
+            one_missing: false,
             stoppable,
         };
         // Pages before "Set up ALP-OS" send nothing: Back is always free.
@@ -3233,6 +3242,7 @@ mod tests {
                 percent: 30,
                 message: "Checking the disk".into(),
                 failed: None,
+                one_missing: false,
                 stoppable: true
             })
         );
@@ -3587,6 +3597,7 @@ mod tests {
                 percent: 50,
                 message: "Locking".into(),
                 failed: None,
+                one_missing: false,
                 stoppable: false
             })
         );
@@ -3596,6 +3607,17 @@ mod tests {
         assert!(
             matches!(step(&w), Some(Step::Pool { start: false, failed: Some(ref f), .. }) if f == "A disk changed.")
         );
+        // A disk of the old archive is missing: the page offers a way on.
+        let w = open(json!({"pool": "waiting", "archive": {"state": "failed",
+            "job": {"id": "archive.create", "state": "failed",
+                    "error": {"key": "restore.one_missing", "message": "m"}}}}));
+        assert!(matches!(
+            step(&w),
+            Some(Step::Pool {
+                one_missing: true,
+                ..
+            })
+        ));
         // Made: the recovery code, unless skipped; then the phone.
         assert_eq!(step(&open(json!({}))), Some(Step::Recovery));
         assert_eq!(

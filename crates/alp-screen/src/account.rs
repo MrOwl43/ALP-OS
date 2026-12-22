@@ -27,6 +27,7 @@ pub struct AccountUi {
     pub page: adw::PreferencesPage,
     pw_row: adw::ActionRow,
     rec_row: adw::ActionRow,
+    earlier_row: adw::ActionRow,
     rec_check: gtk4::Button,
     rec_replace: gtk4::Button,
     rec_make: gtk4::Button,
@@ -137,6 +138,20 @@ impl AccountUi {
         pw_row.add_suffix(&pw_btn);
         group.add(&pw_row);
 
+        // Only while an earlier system's settings wait (ADR 0041).
+        let earlier_row = crate::icon_row(
+            &ctx.t("set.earlier"),
+            "document-revert-symbolic",
+            Tone::Teal,
+        );
+        earlier_row.set_subtitle(&ctx.t("set.earlier.d"));
+        let earlier_go = suffix(&ctx.t("set.earlier.go"), "go-next-symbolic");
+        let earlier_leave = suffix(&ctx.t("set.earlier.skip"), "window-close-symbolic");
+        earlier_row.add_suffix(&earlier_go);
+        earlier_row.add_suffix(&earlier_leave);
+        earlier_row.set_visible(false);
+        group.add(&earlier_row);
+
         let rec_row = crate::icon_row(
             &ctx.t("set.recovery"),
             "channel-secure-symbolic",
@@ -199,6 +214,7 @@ impl AccountUi {
             page,
             pw_row,
             rec_row,
+            earlier_row,
             rec_check: rec_check.clone(),
             rec_replace: rec_replace.clone(),
             rec_make: rec_make.clone(),
@@ -216,6 +232,10 @@ impl AccountUi {
         {
             let u = ui.clone();
             pw_btn.connect_clicked(move |b| u.change_password(b));
+            let u = ui.clone();
+            earlier_go.connect_clicked(move |b| u.earlier_settings(b));
+            let u = ui.clone();
+            earlier_leave.connect_clicked(move |b| u.leave_earlier(b));
             let u = ui.clone();
             rec_check.connect_clicked(move |b| u.check_recovery(b));
             let u = ui.clone();
@@ -254,6 +274,7 @@ impl AccountUi {
         let t = &self.ctx;
         let plain = a.protection.as_deref().is_none_or(|p| p == "none");
         self.pw_row.set_visible(change && !plain);
+        self.earlier_row.set_visible(a.earlier);
         self.rec_row.set_visible(a.encrypted());
         self.rec_check.set_visible(a.recovery_set);
         self.rec_replace.set_visible(a.recovery_set && commit);
@@ -286,6 +307,46 @@ impl AccountUi {
         (if locked { Tone::Blue } else { Tone::Lime }).apply(&self.enc_chip);
         self.enc_btn.set_visible(a.can_encrypt_later());
         *self.last.borrow_mut() = Some(key);
+    }
+
+    // ------------------------------------------------ earlier settings
+
+    /// The settings of the system that used this archive before come back
+    /// with its ALP-OS Password.
+    fn earlier_settings(self: &Rc<Self>, from: &gtk4::Button) {
+        let ctx = self.ctx.clone();
+        let ask = dialogs::AskPassword {
+            title: "set.earlier.ask",
+            sub: "set.earlier.ask.d",
+            label: "set.earlier.label",
+            path: "live/settings/earlier",
+        };
+        ask.show(&self.ctx, from, move |_| {
+            ctx.note.say("ok", &ctx.t("set.earlier.done"));
+            ctx.refresh();
+        });
+    }
+
+    fn leave_earlier(self: &Rc<Self>, from: &gtk4::Button) {
+        let (t, ctx) = (&self.ctx, self.ctx.clone());
+        crate::pages::confirm(
+            t,
+            from,
+            &t.t("set.earlier.leave.title"),
+            &t.t("set.earlier.leave.d"),
+            &t.t("set.earlier.leave"),
+            move || {
+                let c = ctx.clone();
+                ctx.post(
+                    "live/settings/earlier",
+                    json!({"leave": true}),
+                    move |r| match r {
+                        Ok(_) => c.refresh(),
+                        Err(e) => c.fail(&e),
+                    },
+                );
+            },
+        );
     }
 
     // ------------------------------------------------ change password

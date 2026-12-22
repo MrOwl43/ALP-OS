@@ -381,6 +381,8 @@ pub struct SetupUi {
     words_go: gtk4::Button,
     /// The restored page's "Where ALP-OS runs now", on the stick only.
     restored_where: gtk4::Box,
+    restored_phones: gtk4::Box,
+    home_more: gtk4::Label,
     words_note: style::Note,
     /// An `archive/reopen-pool` call is out.
     words_busy: Cell<bool>,
@@ -649,7 +651,7 @@ pub(crate) fn app_note(t: &Texts) -> String {
     t.fill("phone.app.note", &[("app", &t.t("phone.app.name"))])
 }
 
-fn error_text(t: &Texts, e: &ApiError) -> String {
+pub(crate) fn error_text(t: &Texts, e: &ApiError) -> String {
     t.err(&e.key, &e.message)
 }
 
@@ -1180,6 +1182,7 @@ impl SetupUi {
                 &[
                     ms.root.upcast_ref(),
                     pool_line.root.upcast_ref(),
+                    restore.without_go[2].upcast_ref(),
                     pool_retry.upcast_ref(),
                     pool_cancel.upcast_ref(),
                     pool_why.upcast_ref(),
@@ -1268,6 +1271,7 @@ impl SetupUi {
                     restore.steps.upcast_ref(),
                     words_form.upcast_ref(),
                     words_note.root.upcast_ref(),
+                    restore.without_go[0].upcast_ref(),
                     words_foot.root.upcast_ref(),
                     restore.why.get().expect("set above"),
                     foot(Some(&restore.back), &[&words_go]).upcast_ref(),
@@ -1342,6 +1346,7 @@ impl SetupUi {
                 &text(t, "restorefail.sub", "Nothing was deleted."),
                 &[
                     restore.fail_line.root.upcast_ref(),
+                    restore.without_go[1].upcast_ref(),
                     fail_check.upcast_ref(),
                     foot(None, &[&restore.fail_retry]).upcast_ref(),
                 ],
@@ -1716,6 +1721,8 @@ impl SetupUi {
             pp,
             words_go,
             restored_where: done_where,
+            restored_phones: done_phones,
+            home_more,
             words_note,
             words_busy: Cell::new(false),
             words_answered: Cell::new(false),
@@ -2008,7 +2015,29 @@ impl SetupUi {
                 u.restore.done_go.set_sensitive(false);
             });
             let u = ui.clone();
+            ui.restore.without_go[0].connect_clicked(move |_| {
+                let held = u.restore.without_held.borrow_mut().take();
+                u.restore.no_offer();
+                u.restore.without_lost.set(true);
+                if let Some((answer, tab, pw)) = held {
+                    u.words_note.set("");
+                    u.tested_old(Ok(answer), tab, pw);
+                }
+            });
+            let u = ui.clone();
+            ui.restore.without_go[1].connect_clicked(move |_| {
+                u.restore.without_lost.set(true);
+                u.restore.fail_retry.emit_clicked();
+            });
+            let u = ui.clone();
+            ui.restore.without_go[2].connect_clicked(move |_| {
+                u.restore.no_offer();
+                u.restore.without_lost.set(true);
+                u.pool_retry.emit_clicked();
+            });
+            let u = ui.clone();
             ui.restore.fail_retry.connect_clicked(move |_| {
+                u.restore.no_offer();
                 u.words_answered.set(true);
                 u.show_restore_form(true);
                 u.stack.set_visible_child_name(PAGES[6]);
@@ -2394,6 +2423,8 @@ impl SetupUi {
         self.restore.auto.set(false);
         self.restore.kept_old.set(false);
         self.restore.lost.set(false);
+        self.restore.no_offer();
+        self.restore.without_lost.set(false);
         self.restore.back.set_visible(false);
         if let Some(w) = self.restore.why.get() {
             w.set_visible(true);
@@ -2675,6 +2706,7 @@ impl SetupUi {
         }
         let pre = p.reopen && p.encrypted;
         let disk = p.disk.disk.clone();
+        self.restore.without_lost.set(p.without_lost);
         *self.chosen.borrow_mut() = Some(Pick::Card(p));
         if pre {
             // Demo 0.28 order (owner 2026-12-22): the old password or the
@@ -2991,7 +3023,13 @@ impl SetupUi {
         let will = || (t.t("summary.deleted"), Tone::Warn);
         let blank = || (t.t("summary.prepared"), Tone::Ok);
         let kept = || (t.t("summary.kept"), Tone::Ok);
-        let restored = || (t.t("summary.restored"), Tone::Ok);
+        let restored = || {
+            if self.without_lost() {
+                (t.t("summary.without"), Tone::Warn)
+            } else {
+                (t.t("summary.restored"), Tone::Ok)
+            }
+        };
         let archive = match &chosen {
             Some(Pick::Folder(_, label, _)) => Some((label.clone(), Some(kept()))),
             Some(Pick::Erase(e, label)) => Some((
@@ -3018,7 +3056,7 @@ impl SetupUi {
             )),
             // A stick card: any delete was confirmed in the wizard; here
             // it is only named (owner 2026-12-15: nothing after Ready).
-            Some(Pick::Card(c)) if c.reopen => Some((c.title.clone(), Some(restored()))),
+            Some(Pick::Card(c)) if c.reopen => Some((c.titles(), Some(restored()))),
             Some(Pick::Card(c)) => Some((
                 c.titles(),
                 Some(if c.disk.holds_files() || c.delete_os {
@@ -3291,9 +3329,15 @@ impl SetupUi {
         self.show_saving(false);
     }
 
+    /// A disk of the old archive is lost, and it is opened without it.
+    fn without_lost(&self) -> bool {
+        self.restore.without_lost.get()
+    }
+
     fn start_pool(&self) {
         self.pool_asked.set(true);
-        self.call(|c| SetupMsg::PoolStarted(c.post("live/archive/create-pool", &json!({}))));
+        let body = json!({"without_lost": self.without_lost()});
+        self.call(move |c| SetupMsg::PoolStarted(c.post("live/archive/create-pool", &body)));
     }
 
     /// Restore page (ADR 0041): opens the old archive with the tab's
@@ -3311,6 +3355,8 @@ impl SetupUi {
         for e in &self.words {
             e.remove_css_class("error");
         }
+        self.restore.no_offer();
+        let without_lost = self.without_lost();
         let tab = self.restore.tab.get();
         let held = self.setup_pw.borrow().clone();
         let mut words = Zeroizing::new(String::new());
@@ -3397,6 +3443,7 @@ impl SetupUi {
         self.call(move |c| {
             let mut body =
                 restore_view::body(tab, &words, &pp, password.as_deref().map(|p| p.as_str()));
+            body["without_lost"] = without_lost.into();
             let r = c.post_slow("live/archive/reopen-pool", &body);
             // The body held the secrets: overwrite them before it is dropped.
             for k in ["words", "passphrase", "password"] {
@@ -3441,6 +3488,28 @@ impl SetupUi {
         });
     }
 
+    /// Every disk of the old archive that the secret opened is kept with
+    /// the pick; `false` when one is missing (or the disks changed).
+    fn all_old_disks(&self, answer: &Value) -> bool {
+        let old = alp_screen::restore_view::old_disks(answer);
+        let mut chosen = self.chosen.borrow_mut();
+        let Some(Pick::Card(c)) = chosen.as_ref() else {
+            return true;
+        };
+        // An answer without disks: this disk alone, as before.
+        if old.missing > 0 && !self.restore.without_lost.get() {
+            return false;
+        }
+        if old.disks.is_empty() {
+            return true;
+        }
+        let Some(with) = c.clone().with_old(&old.disks) else {
+            return false;
+        };
+        *chosen = Some(Pick::Card(with));
+        true
+    }
+
     /// `archive/test-old` answered for the restore page.
     fn tested_old(
         &self,
@@ -3463,6 +3532,17 @@ impl SetupUi {
             self.stack.set_visible_child_name(PAGES[6]);
         };
         match r {
+            Ok(v) if opens(&v) && !self.all_old_disks(&v) => {
+                wrong(
+                    "restore.missing",
+                    "This archive is on more than one disk, and not all of them could be opened. Connect every disk of the archive and try again, or use the 12 recovery words. Is a disk lost for good? Without it you can look at your files and copy them to another disk, but nothing new is saved.",
+                    tab,
+                );
+                if alp_screen::restore_view::old_disks(&v).missing > 0 {
+                    *self.restore.without_held.borrow_mut() = Some((v, tab, pw));
+                    self.restore.without_go[0].set_visible(true);
+                }
+            }
             Ok(v) if opens(&v) => match tab {
                 // The old password opens it: it becomes this computer's
                 // password too; on to opening the archive.
@@ -3737,15 +3817,28 @@ impl SetupUi {
         matches!(&*self.chosen.borrow(), Some(Pick::Card(c)) if c.reopen)
     }
 
+    /// A disk of the old archive is not connected.
+    fn one_missing(&self) -> String {
+        text(
+            &self.texts,
+            "restore.missing.one",
+            "This archive is on more than one disk, and one of them is not connected. Connect it, then click Try again. Is it lost for good? Without it you can look at your files and copy them to another disk, but nothing new is saved.",
+        )
+    }
+
     /// The restored page's password line, and its Continue ready.
     fn show_restored(&self) {
         use alp_screen::restore_view::password_line;
         let (by, _) = self.restore.sent.get();
-        let (key, fallback) = password_line(by, self.restore.kept_old.get());
+        let (key, fallback) = password_line(by, self.restore.kept_old.get(), self.without_lost());
         if let Some(l) = style::find_class(self.restore.done_pw.upcast_ref(), "row-line")
             .and_downcast::<gtk4::Label>()
         {
             l.set_label(&text(&self.texts, key, fallback));
+        }
+        if self.without_lost() {
+            self.say_look_only(PAGES[9]);
+            self.restored_phones.set_visible(false);
         }
         let stick = self.kept_stick.get() || self.place.get();
         self.restored_where.set_visible(stick);
@@ -3828,8 +3921,24 @@ impl SetupUi {
         self.stack.set_visible_child_name(page);
     }
 
+    /// The lead of `page` says what an archive without its lost disk is for.
+    fn say_look_only(&self, page: &str) {
+        let lead = self
+            .stack
+            .child_by_name(page)
+            .and_then(|p| style::find_class(&p, "lead").and_downcast::<gtk4::Label>());
+        if let Some(l) = lead {
+            l.set_label(&self.texts.t("restored.without"));
+        }
+    }
+
     /// WELCOME HOME!, the last page of the setup.
     fn welcome_home(&self) {
+        if self.without_lost() {
+            self.say_look_only(PAGES[12]);
+            self.home_more.set_visible(false);
+            self.home_gallery.set_visible(false);
+        }
         self.home_go.set_sensitive(true);
         self.home_note.set("");
         self.open(PAGES[12]);
@@ -4165,8 +4274,10 @@ impl SetupUi {
                 start,
                 percent,
                 failed,
+                one_missing,
                 ..
             } => {
+                self.restore.without_go[2].set_visible(*one_missing);
                 self.sync_pool_leave(step, failed.is_some());
                 // ALP-OS runs already: only the disk and the archive.
                 self.ms.show_row(1, false);
@@ -4176,6 +4287,10 @@ impl SetupUi {
                 self.ms
                     .percent((*percent > 0 && failed.is_none()).then_some(*percent));
                 match failed {
+                    Some(_) if *one_missing => {
+                        self.pool_line.say("bad", &self.one_missing());
+                        self.pool_retry.set_visible(true);
+                    }
                     Some(why) => {
                         self.pool_line.say("bad", why);
                         self.pool_retry.set_visible(true);
@@ -4241,7 +4356,10 @@ impl SetupUi {
                         self.words_note.say("bad", &text(&self.texts, k, fallback));
                         PAGES[6]
                     } else {
-                        self.restore.fail_line.say("bad", why);
+                        let one = key == alp_screen::restore_view::ONE_MISSING;
+                        self.restore.without_go[1].set_visible(one);
+                        let why = if one { self.one_missing() } else { why.clone() };
+                        self.restore.fail_line.say("bad", &why);
                         PAGES[10]
                     }
                 } else if !self.words_busy.get() && self.restore.auto.replace(false) {
@@ -4272,6 +4390,10 @@ impl SetupUi {
                 self.wipe_words();
                 // WELCOME HOME! stays until Open Home.
                 if visible.as_deref() == Some(PAGES[12]) {
+                    PAGES[12]
+                } else if self.without_lost() {
+                    // No phone can back up to it.
+                    self.welcome_home();
                     PAGES[12]
                 } else {
                     PAGES[4]

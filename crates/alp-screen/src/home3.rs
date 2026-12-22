@@ -144,7 +144,7 @@ impl Home3 {
         // CPU 6%", "Wi-Fi · 38 MB/s now".
         let begins = moving.as_ref().and_then(|_| {
             let l = t.lines.iter().find(still)?;
-            Some(l.text(tx)).filter(|_| l.key != "home3.system.disk")
+            (l.key != "home3.system.disk").then(|| l.text(tx))
         });
         if let Some((what, key, name)) = moving.clone() {
             let (tx, b) = (self.texts.clone(), begins.clone());

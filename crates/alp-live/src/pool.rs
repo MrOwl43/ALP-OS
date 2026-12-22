@@ -20,12 +20,15 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use alp_hw::firstboot::FirstbootSeed;
 use alp_hw::{HwError, inspect};
+use alp_storage::look;
 use alp_storage::pool::{self, Opened, System};
 use alp_storage::seed_check;
+use alp_storage::whole;
+pub use alp_storage::whole::COPIES as OLD_COPIES;
 
 use crate::archive::{ARCHIVE_UID, FILES_MNT, KeepCheck, POOL_MNT, STATE_DIR};
 
@@ -55,6 +58,75 @@ pub struct Record {
     /// `none` or `console`; owner decision 2026-11-29). Written to the
     /// record only when `false`, so an encrypted record is unchanged.
     pub encrypted: bool,
+    /// Disks lost for good: the archive is open only to look and to copy
+    /// out ([`look`]), and `members` are the disks that are left. Written
+    /// only when there are any.
+    pub lost: usize,
+    /// A second disk is joining, or leaving again (ADR 0058). An ALP-OS
+    /// from before that does not know this and opens the same members.
+    pub adding: Option<Adding>,
+}
+
+/// Where adding a second disk stands. Written before the pool changes, so
+/// every start knows what it may find.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adding {
+    /// The new disk's partition UUID, lower case.
+    pub part: String,
+    /// What to call the new disk on screen.
+    pub name: String,
+    pub step: AddStep,
+    /// The new disk was away, or did not take a write, while files were
+    /// copied: everything is read again before it counts as a second copy.
+    pub missed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddStep {
+    /// In the pool (or about to be), and not everything is on it yet.
+    Copy,
+    /// Everything was copied; it is read again ([`Adding::missed`]).
+    Check,
+    /// The person went back to one disk. The new one is no member any more.
+    Leave,
+}
+
+impl AddStep {
+    fn name(self) -> &'static str {
+        match self {
+            AddStep::Copy => "copy",
+            AddStep::Check => "check",
+            AddStep::Leave => "leave",
+        }
+    }
+}
+
+impl Adding {
+    fn to_toml(&self) -> toml::Table {
+        let mut t = toml::Table::new();
+        t.insert("part".into(), self.part.clone().into());
+        t.insert("name".into(), self.name.clone().into());
+        t.insert("step".into(), self.step.name().into());
+        t.insert("missed".into(), self.missed.into());
+        t
+    }
+
+    fn from_toml(t: &toml::Value) -> Option<Self> {
+        let text = |k: &str| Some(t.get(k)?.as_str()?.to_string());
+        let step = [AddStep::Copy, AddStep::Check, AddStep::Leave]
+            .into_iter()
+            .find(|s| Some(s.name()) == t.get("step").and_then(toml::Value::as_str))?;
+        Some(Self {
+            part: text("part")?,
+            name: text("name").unwrap_or_default(),
+            step,
+            // Not said: be careful, read everything again.
+            missed: t
+                .get("missed")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(true),
+        })
+    }
 }
 
 impl Record {
@@ -75,6 +147,13 @@ impl Record {
         }
         if !self.encrypted {
             t.insert("encrypted".into(), false.into());
+        }
+        if self.lost > 0 {
+            let n = i64::try_from(self.lost).unwrap_or(i64::MAX);
+            t.insert("lost".into(), n.into());
+        }
+        if let Some(a) = &self.adding {
+            t.insert("adding".into(), toml::Value::Table(a.to_toml()));
         }
         t.to_string()
     }
@@ -111,8 +190,15 @@ impl Record {
             None => true,
             Some(v) => v.as_bool()?,
         };
+        // Never taken for a whole archive when this cannot be read.
+        let lost = match t.get("lost") {
+            None => 0,
+            Some(v) => usize::try_from(v.as_integer()?).ok()?,
+        };
         Some(Self {
             encrypted,
+            lost,
+            adding: t.get("adding").and_then(Adding::from_toml),
             fs_uuid: t.get("fs_uuid")?.as_str()?.to_string(),
             data_profile: t.get("data_profile")?.as_str()?.to_string(),
             members,
@@ -145,6 +231,8 @@ impl Record {
     /// archive on one disk from before ADR 0055 still does.
     pub fn safety(&self) -> (&'static str, bool) {
         let place = match (self.can_lose(), self.members.len()) {
+            // Until the new disk has everything, there is one full copy.
+            _ if self.adding.is_some() => "one_disk",
             (1.., _) => "mirror",
             (0, 0 | 1) => "one_disk",
             (0, _) => "all_space",
@@ -240,12 +328,28 @@ fn retry_due(last_error: &str, missing_now: &[String]) -> bool {
     last_error.contains(pool::DISKS_MISSING) && missing_now.is_empty()
 }
 
+/// Is the archive open only to look and to copy out: a disk of it is lost
+/// for good ([`Record::lost`])?
+pub fn look_only() -> bool {
+    record().is_some_and(|r| r.lost > 0)
+}
+
 /// Is the pool mounted read-only or `degraded` (a disk was missing at
 /// start)? Stays true until the next start even when the disk comes back,
 /// because the mount does not change by itself.
+///
+/// A pool that goes back to one disk (ADR 0058) is mounted `degraded` and
+/// writable on purpose: nothing is missing from it.
 pub fn is_degraded() -> bool {
-    record().is_some()
-        && fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| mountinfo_degraded(&m, TOP_MNT))
+    record().is_some_and(|r| {
+        fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
+            let m = match r.adding {
+                Some(a) if a.step == AddStep::Leave => m.replace(",degraded", ""),
+                _ => m,
+            };
+            mountinfo_degraded(&m, TOP_MNT)
+        })
+    })
 }
 
 fn mountinfo_degraded(mountinfo: &str, at: &str) -> bool {
@@ -284,7 +388,7 @@ pub fn disk_name(by_id: &str, size_bytes: u64) -> String {
     }
 }
 
-fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -308,7 +412,7 @@ fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
 /// The pool key from the unlocked index. Only the first start (`make`,
 /// from [`create`]) may make it; an existing pool whose key file is gone
 /// never gets a new one written in its place.
-fn pool_key(make: bool) -> Result<alp_crypto::keys::PoolKey, String> {
+pub(crate) fn pool_key(make: bool) -> Result<alp_crypto::keys::PoolKey, String> {
     if !crate::index::is_open() {
         return Err("the archive is locked; type your password first".into());
     }
@@ -353,7 +457,7 @@ fn wait_until(mut done: impl FnMut() -> bool, tries: u32, mut nap: impl FnMut())
     done()
 }
 
-fn by_partuuid(uuid: &str) -> Option<String> {
+pub(crate) fn by_partuuid(uuid: &str) -> Option<String> {
     let target = fs::canonicalize(Path::new("/dev/disk/by-partuuid").join(uuid)).ok()?;
     Some(target.to_string_lossy().into_owned())
 }
@@ -375,6 +479,11 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
 
 fn is_mounted(at: &str) -> bool {
     run("mountpoint", &["-q", at]).is_ok()
+}
+
+/// Is the pool's top level mounted ([`TOP_MNT`])?
+pub(crate) fn top_is_there() -> bool {
+    is_mounted(TOP_MNT)
 }
 
 /// `@archive` at [`FILES_MNT`] (owned by the archive user, as on Live).
@@ -424,7 +533,10 @@ fn fail(detail: String) -> HwError {
 /// First start: make the pool from the seed. `say` gets progress text.
 /// The error carries its catalog code: `ALP-INST-005` when the disks are
 /// not the ones confirmed, `ALP-STO-008` for anything else.
-pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
+///
+/// `without_lost`: the person said that the missing disk of an old archive
+/// is lost ([`look`]).
+pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     if record().is_some() {
         return open().map(drop).map_err(fail);
     }
@@ -439,7 +551,7 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     if seed.reopen {
         return match seed_members(&text, &seed) {
             // An unencrypted archive opens without words: mounted as it is.
-            SeedMembers::Plain => reopen_plain(&seed, say).map_err(fail),
+            SeedMembers::Plain => reopen_plain(&seed, without_lost, say).map_err(fail),
             // These disks hold an archive: they are opened with the
             // recovery words (`reopen`), never made into a new pool.
             SeedMembers::Encrypted => Err(fail(
@@ -498,6 +610,8 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
             .map(|m| disk_name(&m.by_id, m.size_bytes))
             .collect(),
         encrypted,
+        lost: 0,
+        adding: None,
     };
     fs::create_dir_all(STATE_DIR).map_err(|e| fail(e.to_string()))?;
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644).map_err(fail)?;
@@ -689,11 +803,13 @@ fn total_devices(show: &str) -> Option<usize> {
 /// nothing. Each member gets the new index's pool key in slot 0
 /// (`pool::rekey_with_recovery`); the recovery slots stay, so the same
 /// words keep working. Safe to run again after a power cut.
-pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
-    reopen_with(secret, ReopenBy::Words, say)
+/// `without_lost`: as for [`create`].
+pub fn reopen(secret: &str, without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    reopen_with(secret, ReopenBy::Words, without_lost, say)
 }
 
 /// What [`test_old`] checks against an old archive's disks.
+#[derive(Clone, Copy)]
 pub enum OldSecret<'a> {
     /// The recovery words' unlock secret.
     Words(&'a str),
@@ -734,38 +850,259 @@ pub fn test_old(disk: &str, secret: OldSecret) -> Result<bool, String> {
 /// other LUKS disk (say the owner's own encrypted USB disk) is refused, so
 /// guesses are never tried against it (review of 75d3f3c, item 3).
 fn old_members(disk: &str) -> Result<Vec<String>, String> {
-    if disk.is_empty() || !disk.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("not a disk name".into());
+    let d = listed(Some(disk))?
+        .into_iter()
+        .find(|d| d.name == disk)
+        .ok_or_else(|| "that disk is not connected".to_string())?;
+    if !inspect::blockdev::reopenable_encrypted(&d) {
+        return Err("that disk does not hold an encrypted ALP-Archive".into());
     }
+    Ok(partitions(&d))
+}
+
+fn partitions(d: &inspect::blockdev::Disk) -> Vec<String> {
+    d.partitions
+        .iter()
+        .map(|p| format!("/dev/{}", p.name))
+        .collect()
+}
+
+/// `disk` (a kernel name, letters and digits only) or every disk, as the
+/// installer lists them.
+fn listed(disk: Option<&str>) -> Result<Vec<inspect::blockdev::Disk>, String> {
+    let dev = match disk {
+        Some(d) if d.is_empty() || !d.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            return Err("not a disk name".into());
+        }
+        d => d.map(|d| format!("/dev/{d}")),
+    };
     let _ = run("udevadm", &["settle", "--timeout=30"]);
-    // The installer's own lsblk columns (alp-installer LSBLK_LIST_ARGS),
-    // for this one disk.
-    let dev = format!("/dev/{disk}");
-    let json = output(
-        "lsblk",
-        &[
-            "--json",
-            "--bytes",
-            "--tree",
-            "--output",
-            "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
-            &dev,
-        ],
-    )
-    .map_err(|_| "that disk is not connected".to_string())?;
-    let disks = inspect::blockdev::parse_lsblk(&json)
-        .map_err(|_| "that disk could not be read".to_string())?;
-    let d = disks
+    // The installer's own lsblk columns (alp-installer LSBLK_LIST_ARGS).
+    let mut args = vec![
+        "--json",
+        "--bytes",
+        "--tree",
+        "--output",
+        "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
+    ];
+    args.extend(dev.as_deref());
+    let json = output("lsblk", &args).map_err(|_| "that disk is not connected".to_string())?;
+    inspect::blockdev::parse_lsblk(&json).map_err(|_| "that disk could not be read".to_string())
+}
+
+/// The disks of the old archive that `disk` is one of, and how many of them
+/// are not connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeOld {
+    pub disks: Vec<String>,
+    pub missing: usize,
+}
+
+/// Which connected disks make up the old archive on `disk`? Read only
+/// ([`whole`]): an encrypted archive's disks are found with `secret`, tried
+/// only on disks that hold an encrypted ALP-Archive. `None`: `secret` does
+/// not open `disk`.
+pub fn whole_old(disk: &str, secret: Option<OldSecret>) -> Result<Option<WholeOld>, String> {
+    let all = listed(None)?;
+    let d = all
         .iter()
         .find(|d| d.name == disk)
         .ok_or_else(|| "that disk is not connected".to_string())?;
-    if !inspect::blockdev::reopenable_encrypted(d) {
-        return Err("that disk does not hold an encrypted ALP-Archive".into());
+    if !inspect::blockdev::reopenable(d) {
+        return Err("that disk does not hold an ALP-Archive".into());
     }
-    Ok(d.partitions
+    let encrypted = inspect::blockdev::reopenable_encrypted(d);
+    if encrypted != secret.is_some() {
+        return Err("an encrypted archive opens with its password or words only".into());
+    }
+    let read = |d: &inspect::blockdev::Disk| -> Result<Option<Vec<whole::Member>>, String> {
+        partitions(d)
+            .iter()
+            .map(|p| old_member(p, secret))
+            .collect()
+    };
+    let Some(ours) = read(d)? else {
+        return Ok(None);
+    };
+    let Some(first) = ours.first().cloned() else {
+        return Ok(None);
+    };
+    let mut found: Vec<(String, whole::Member)> =
+        ours.into_iter().map(|m| (d.name.clone(), m)).collect();
+    for other in all.iter().filter(|o| o.name != d.name) {
+        if !inspect::blockdev::reopenable(other)
+            || inspect::blockdev::reopenable_encrypted(other) != encrypted
+        {
+            continue;
+        }
+        // A disk that cannot be read is not one of ours as far as we can
+        // tell; if it is, one is missing and nothing starts.
+        if let Ok(Some(members)) = read(other) {
+            found.extend(members.into_iter().map(|m| (other.name.clone(), m)));
+        }
+    }
+    let (mut disks, missing) = whole::of_archive(&first.archive, &found)?;
+    disks.dedup();
+    if !disks.iter().any(|n| n == disk) {
+        return Err(LEFT_IT.into());
+    }
+    Ok(Some(WholeOld { disks, missing }))
+}
+
+/// The chosen disk was taken out of its archive (ADR 0058), which is on
+/// another connected disk.
+pub const LEFT_IT: &str = "this disk is no part of its archive any more";
+
+/// What the member `dev` says about its archive; `None`: `secret` does not
+/// open it.
+fn old_member(dev: &str, secret: Option<OldSecret>) -> Result<Option<whole::Member>, String> {
+    let r = &mut System;
+    match secret {
+        None => whole::member(r, dev).map(Some),
+        Some(OldSecret::Words(s)) => whole::member_inside(r, dev, whole::Secret::Words(s)),
+        Some(OldSecret::Password(s)) => whole::member_inside(r, dev, whole::Secret::Password(s)),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Before anything of an old archive is changed or mounted: are `devs` all
+/// of one archive, each a different disk of it, and none missing? A member
+/// this start has open already is read where it is open.
+fn prove_whole(devs: &[String], secret: Option<OldSecret>) -> Result<(), String> {
+    match missing_beside(devs, secret)? {
+        0 => Ok(()),
+        _ => Err(ONE_MISSING.into()),
+    }
+}
+
+/// How many disks of their archive are missing beside `devs`; an error when
+/// they are not different disks of one archive.
+fn missing_beside(devs: &[String], secret: Option<OldSecret>) -> Result<usize, String> {
+    let mut members = Vec::with_capacity(devs.len());
+    for (i, d) in devs.iter().enumerate() {
+        let open = format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX);
+        let m = if secret.is_some() && Path::new(&open).exists() {
+            old_member(&open, None)?
+        } else {
+            old_member(d, secret)?
+        };
+        members.push(m.ok_or("a disk could not be opened to check it")?);
+    }
+    whole::missing(&members).ok_or_else(|| {
+        format!(
+            "the chosen disks are not one archive ({} chosen)",
+            devs.len()
+        )
+    })
+}
+
+/// A disk of the old archive is not connected; nothing was changed. The
+/// person connects it, or says that it is lost ([`look`]).
+pub const ONE_MISSING: &str = "a disk of this archive is not connected";
+/// What is left does not hold every file.
+pub const NOT_ALL_LEFT: &str = "the missing disk held files that are on no other disk";
+
+/// The volume key of the disk `i` that is left, inside the index.
+fn left_key(i: usize) -> PathBuf {
+    crate::index::path(&format!("keys/left-{i}.key"))
+}
+
+/// The disks of an archive that is open only to look, as they are now.
+fn left_disks(rec: &Record) -> Result<Vec<look::Left>, String> {
+    rec.members
         .iter()
-        .map(|p| format!("/dev/{}", p.name))
-        .collect())
+        .enumerate()
+        .map(|(i, u)| {
+            Ok(look::Left {
+                dev: by_partuuid(u)
+                    .ok_or_else(|| format!("1 of {} {}", rec.members.len(), pool::DISKS_MISSING))?,
+                key: rec.encrypted.then(|| left_key(i)),
+            })
+        })
+        .collect()
+}
+
+/// An old archive with a disk lost for good (ADR 0041): opened to look and
+/// to copy out. Nothing is written to the disks that are left, no key slot
+/// either; see [`alp_storage::look`].
+fn open_left(
+    seed: &FirstbootSeed,
+    devs: &[String],
+    secret: Option<OldSecret>,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let lost = missing_beside(devs, secret)?;
+    if lost == 0 {
+        return Err("every disk of this archive is connected now; open it as usual".into());
+    }
+    if let Some(s) = secret {
+        let s = match s {
+            OldSecret::Words(s) => whole::Secret::Words(s),
+            OldSecret::Password(s) => whole::Secret::Password(s),
+        };
+        for (i, d) in devs.iter().enumerate() {
+            keep_left_key(d, s, &left_key(i))?;
+        }
+    }
+    say("Opening your archive…");
+    let mut rec = adopted_record(seed, String::new(), String::new(), secret.is_some());
+    rec.lost = lost;
+    let left = left_disks(&rec)?;
+    look::open(&left, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    let seen = (|| {
+        let df = output("btrfs", &["filesystem", "df", TOP_MNT])?;
+        if !look::all_here(TOP_MNT, lost, &mut System).map_err(|e| e.to_string())? {
+            return Err(NOT_ALL_LEFT.to_string());
+        }
+        rec.data_profile = data_profile_of(&df).ok_or("the archive could not be read")?;
+        rec.fs_uuid = output("findmnt", &["-no", "UUID", TOP_MNT])?
+            .trim()
+            .to_string();
+        show_left()?;
+        fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;
+        write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)
+    })();
+    if let Err(e) = seen {
+        // Without a record nothing would close it again.
+        for at in [crate::immich::DATA, FILES_MNT] {
+            if is_mounted(at) {
+                let _ = run("umount", &[at]);
+            }
+        }
+        if let Err(e) = pool::close(rec.members.len(), TOP_MNT, &mut System) {
+            eprintln!("ALP-OS: {e}");
+        }
+        look::release(&left, &mut System);
+        return Err(e);
+    }
+    fs::remove_file(SEED).map_err(|e| e.to_string())
+}
+
+/// The files, and the gallery's small pictures where there are any.
+fn show_left() -> Result<(), String> {
+    show_archive(false)?;
+    if let Err(e) = show_immich() {
+        eprintln!("ALP-OS: the gallery's folder is not shown: {e}");
+    }
+    Ok(())
+}
+
+/// On the disk before the archive is said to be open: the next start needs it.
+fn keep_left_key(dev: &str, secret: whole::Secret, to: &Path) -> Result<(), String> {
+    let new = to.with_extension("new");
+    let _ = fs::remove_file(&new);
+    if let Some(dir) = to.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    }
+    if !look::keep_key(&mut System, dev, secret, &new).map_err(|e| e.to_string())? {
+        return Err("a disk could not be opened to read its key".into());
+    }
+    fs::File::open(&new)
+        .and_then(|f| f.sync_all())
+        .and_then(|()| fs::rename(&new, to))
+        .map_err(|e| e.to_string())?;
+    sync_parent(to)
 }
 
 /// [`reopen`] with the ALP-OS Password instead of the words (ADR 0041,
@@ -773,8 +1110,12 @@ fn old_members(disk: &str) -> Result<Vec<String>, String> {
 /// `password` opens; a wrong password (or an archive made before 0.3,
 /// with no password slot yet) answers [`crate::archive::PASSWORD_WRONG`]
 /// and changes nothing. The password and recovery slots stay.
-pub fn reopen_with_password(password: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
-    reopen_with(password, ReopenBy::Password, say)
+pub fn reopen_with_password(
+    password: &str,
+    without_lost: bool,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    reopen_with(password, ReopenBy::Password, without_lost, say)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -783,7 +1124,12 @@ enum ReopenBy {
     Password,
 }
 
-fn reopen_with(secret: &str, by: ReopenBy, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn reopen_with(
+    secret: &str,
+    by: ReopenBy,
+    without_lost: bool,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     if record().is_some() {
         return open().map(drop);
     }
@@ -840,6 +1186,16 @@ fn reopen_with(secret: &str, by: ReopenBy, say: &mut dyn FnMut(&str)) -> Result<
             }
         }
     }
+    // Then all of them together, before the first change: a disk of another
+    // archive, or one of two, would only show once the keys were replaced.
+    let old = Some(match by {
+        ReopenBy::Words => OldSecret::Words(secret),
+        ReopenBy::Password => OldSecret::Password(secret),
+    });
+    if without_lost {
+        return open_left(&seed, &devs, old, say);
+    }
+    prove_whole(&devs, old)?;
     let key = pool_key(true)?;
     say("Giving your disks this computer's key…");
     let tmp = Path::new("/run/alp");
@@ -860,7 +1216,11 @@ fn reopen_with(secret: &str, by: ReopenBy, say: &mut dyn FnMut(&str)) -> Result<
 /// First start after losing the system disk, unencrypted archive: its
 /// members hold our Btrfs directly, so they are mounted as they are (no
 /// words, nothing written to the partitions) and recorded.
-fn reopen_plain(seed: &FirstbootSeed, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn reopen_plain(
+    seed: &FirstbootSeed,
+    without_lost: bool,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     say("Checking your disks…");
     let _ = run("udevadm", &["settle", "--timeout=30"]);
     let disks = inspect::inspect(&inspect::Roots::system()).disks;
@@ -870,6 +1230,10 @@ fn reopen_plain(seed: &FirstbootSeed, say: &mut dyn FnMut(&str)) -> Result<(), S
         .iter()
         .map(|f| format!("/dev/{}", f.partition))
         .collect();
+    if without_lost {
+        return open_left(seed, &devs, None, say);
+    }
+    prove_whole(&devs, None)?;
     say("Opening your archive…");
     let members: Vec<(String, bool)> = devs.iter().map(|d| (d.clone(), true)).collect();
     pool::open_plain(&members, 0, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
@@ -889,8 +1253,8 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
     let fs_uuid = output("findmnt", &["-no", "UUID", TOP_MNT])?
         .trim()
         .to_string();
-    let data_profile = data_profile_of(&output("btrfs", &["filesystem", "df", TOP_MNT])?)
-        .ok_or("the archive's protection could not be read")?;
+    let df = output("btrfs", &["filesystem", "df", TOP_MNT])?;
+    let data_profile = data_profile_of(&df).ok_or("the archive's protection could not be read")?;
     // The gallery's database password was in the lost index: the old
     // database is set aside (kept), so the photo service starts a new one
     // and puts the newest backup from the archive back (ADR 0025,
@@ -915,10 +1279,58 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
     show_archive(false)?;
     show_immich()?;
     crate::userhome::show(TOP_MNT);
-    let rec = adopted_record(seed, fs_uuid, data_profile, encrypted);
+    let mut rec = adopted_record(seed, fs_uuid, data_profile, encrypted);
+    // Right after the disk joined nothing is on both yet, but the copying is
+    // under way: two disks used as one large space have none.
+    let copying = || {
+        matches!(
+            alp_storage::grow::balance(TOP_MNT, &mut System),
+            Some(b) if b != alp_storage::grow::Balance::None
+        )
+    };
+    if half_copied(&df) || (devs.len() == 2 && rec.data_profile != "raid1" && copying()) {
+        go_on_copying(&mut rec, devs)?;
+    }
     fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
     fs::remove_file(SEED).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `btrfs filesystem df`: some files are on both disks and some are not,
+/// so the system disk was lost while a second disk was being added.
+fn half_copied(df: &str) -> bool {
+    let data: Vec<bool> = df
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("Data, "))
+        .map(|l| l.starts_with("RAID1:"))
+        .collect();
+    data.contains(&true) && data.contains(&false)
+}
+
+/// Such an archive goes on where it was: the disk btrfs counted first has
+/// everything (ADR 0058), the other one is still being filled.
+fn go_on_copying(rec: &mut Record, devs: &[String]) -> Result<(), String> {
+    let list = alp_storage::grow::devices(TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    let first = list
+        .iter()
+        .min_by_key(|d| d.id)
+        .and_then(|d| d.path.as_deref())
+        .ok_or("the archive's first disk was not found")?;
+    let at = (0..devs.len())
+        .find(|i| devs[*i] == first || first == format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX))
+        .filter(|_| devs.len() == 2)
+        .ok_or("the archive's first disk was not found")?;
+    if at == 1 {
+        rec.members.swap(0, 1);
+        rec.names.swap(0, 1);
+    }
+    rec.adding = Some(Adding {
+        part: rec.members[1].clone(),
+        name: rec.name(1),
+        step: AddStep::Copy,
+        missed: true,
+    });
     Ok(())
 }
 
@@ -945,12 +1357,17 @@ fn adopted_record(
             .map(|m| disk_name(&m.by_id, m.size_bytes))
             .collect(),
         encrypted,
+        lost: 0,
+        adding: None,
     }
 }
 
 /// Every start: open the pool (read-only if a mirrored disk is missing).
 pub fn open() -> Result<Opened, String> {
     let rec = record().ok_or("no pool set up yet")?;
+    if let Some(a) = rec.adding.clone().filter(|a| a.step != AddStep::Check) {
+        return open_changing(&rec, &a);
+    }
     // Field report 0.2.89: on a real computer a USB photos disk shows up
     // seconds after the internal disk, after alpd had already asked for
     // the archive. Opening then failed ("1 of 1 disks missing"; a mirror
@@ -961,6 +1378,13 @@ pub fn open() -> Result<Opened, String> {
         MEMBER_WAIT_SECS,
         || std::thread::sleep(std::time::Duration::from_secs(1)),
     );
+    if rec.lost > 0 {
+        look::open(&left_disks(&rec)?, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+        show_left()?;
+        return Ok(Opened::Degraded {
+            missing: Vec::new(),
+        });
+    }
     let members: Vec<(String, bool)> = rec
         .members
         .iter()
@@ -976,6 +1400,67 @@ pub fn open() -> Result<Opened, String> {
         pool::open_plain(&members, rec.can_lose(), TOP_MNT, &mut System)
     }
     .map_err(|e| e.to_string())?;
+    show_opened(&opened)?;
+    Ok(opened)
+}
+
+/// Every start while a second disk joins or leaves (ADR 0058). The first
+/// disk has everything, so only that one is waited for in full; a new disk
+/// that is away, slow or broken never keeps the archive closed.
+fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
+    let first = rec.members.first().ok_or("no disk in the pool's record")?;
+    let nap = || std::thread::sleep(std::time::Duration::from_secs(1));
+    wait_until(|| by_partuuid(first).is_some(), MEMBER_WAIT_SECS, nap);
+    let dev = by_partuuid(first).ok_or(format!(
+        "{}: 1 of 1 {}",
+        pool::CODE_OPEN,
+        pool::DISKS_MISSING
+    ))?;
+    let key = rec.encrypted.then(|| pool_key(false)).transpose()?;
+    let opened = if a.step == AddStep::Leave {
+        let left = by_partuuid(&a.part);
+        let left = left.as_deref().filter(|_| !rec.encrypted);
+        pool::open_without(&dev, left, key.as_ref(), TOP_MNT, &mut System)
+            .map_err(|e| e.to_string())?;
+        if let Some(left) = left {
+            forget_left(left)?;
+        }
+        Opened::Full
+    } else {
+        wait_until(|| by_partuuid(&a.part).is_some(), NEW_DISK_WAIT_SECS, nap);
+        let new = by_partuuid(&a.part);
+        pool::open_joining(&dev, new.as_deref(), key.as_ref(), TOP_MNT, &mut System)
+            .map_err(|e| e.to_string())?
+    };
+    crate::diskadd::opened(a, matches!(opened, Opened::Full));
+    show_opened(&opened)?;
+    Ok(opened)
+}
+
+/// Seconds a joining disk is waited for; the archive opens without it then.
+const NEW_DISK_WAIT_SECS: u32 = 20;
+
+/// The leaving partition `dev` of an unencrypted pool loses our mark, so it
+/// never joins again by itself. Only while the pool really works without
+/// it: a disk that got in between (udev looks at every new disk) would be
+/// unmarked in use.
+fn forget_left(dev: &str) -> Result<(), String> {
+    let without = alp_storage::grow::devices(TOP_MNT, &mut System)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .all(|d| d.path.as_deref() != Some(dev));
+    if !without {
+        let _ = pool::close(1, TOP_MNT, &mut System);
+        return Err("the disk that leaves the archive is still part of it; try again".into());
+    }
+    if let Err(e) = alp_storage::grow::unmark(dev, &mut System) {
+        eprintln!("ALP-OS: the disk that left keeps its mark: {e}");
+    }
+    Ok(())
+}
+
+/// The opened pool's folders where the rest of the system looks for them.
+fn show_opened(opened: &Opened) -> Result<(), String> {
     show_archive(false)?;
     show_immich()?;
     // The Terminal user's home (ADR 0047): only on a writable pool (a
@@ -989,7 +1474,7 @@ pub fn open() -> Result<Opened, String> {
     {
         eprintln!("alp-live: recovery code step not finished: {e}");
     }
-    Ok(opened)
+    Ok(())
 }
 
 /// Recovery code on the pool (ADR 0013, plan `0.2.8-first-start.md`): a
@@ -1061,6 +1546,9 @@ fn other_slot(n: u8) -> u8 {
 /// Every member's device; refused while one is missing, so a code always
 /// opens every disk.
 fn all_members(rec: &Record) -> Result<Vec<String>, String> {
+    if rec.lost > 0 {
+        return Err("a disk of this archive is lost, so nothing is written to the others".into());
+    }
     let missing = rec.missing(&|u| by_partuuid(u).is_some());
     if !missing.is_empty() {
         return Err(format!(
@@ -1173,6 +1661,31 @@ fn keep_check(
     } else {
         KeepCheck::Never
     }
+}
+
+/// The slot of the committed recovery code that `secret` opens on `dev`;
+/// `None`: these are not the archive's words. The same slot is used on a
+/// disk that joins, so that a new code later replaces the old one on both.
+pub(crate) fn recovery_slot_of(dev: &str, secret: &str) -> Result<Option<u8>, String> {
+    let used = pool::keyslots(&mut System, dev).map_err(|e| e.to_string())?;
+    for s in pool::RECOVERY_SLOTS {
+        if used.contains(&s)
+            && pool::test_recovery(&mut System, dev, secret, s).map_err(|e| e.to_string())?
+        {
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
+}
+
+/// A new recovery code is waiting for its words to be typed back.
+pub(crate) fn recovery_pending() -> bool {
+    recovery_state().is_some()
+}
+
+/// Write the pool's record (atomically, and on the disk when it returns).
+pub(crate) fn save_record(rec: &Record) -> Result<(), String> {
+    write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)
 }
 
 /// First step of a new code: add `secret` to the free recovery slot of
@@ -1302,6 +1815,7 @@ pub fn password_changed() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     PASSWORD_SYNCED.store(false, std::sync::atomic::Ordering::SeqCst);
+    crate::sysbackup::password_changed();
 }
 
 /// ADR 0041 (owner 2026-12-22): give every member of an encrypted pool a
@@ -1322,7 +1836,8 @@ pub fn password_sync(password: &str, strict: bool) -> Result<(), String> {
     if PASSWORD_SYNCED.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let Some(rec) = record().filter(|r| r.encrypted) else {
+    // An archive that is open only to look keeps the password it had.
+    let Some(rec) = record().filter(|r| r.encrypted && r.lost == 0) else {
         return Ok(());
     };
     if !crate::archive::is_open() {
@@ -1372,6 +1887,8 @@ pub fn close() -> Result<(), String> {
     let Some(rec) = record() else {
         return Ok(());
     };
+    // The settings' backup is a file on the pool: none is open from here on.
+    let _backup = crate::sysbackup::hold();
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();
@@ -1380,6 +1897,8 @@ pub fn close() -> Result<(), String> {
     crate::secret::shut()?;
     // A damage check holds the pool: it ends first and keeps its place.
     crate::poolcheck::stop();
+    // So does copying to a second disk.
+    crate::diskadd::stop();
     // The photo service's processes and binds, whatever its units say.
     crate::immich::let_go()?;
     for at in [crate::immich::DATA, FILES_MNT] {
@@ -1387,7 +1906,14 @@ pub fn close() -> Result<(), String> {
             run("umount", &[at])?;
         }
     }
-    pool::close(rec.members.len(), TOP_MNT, &mut System).map_err(|e| e.to_string())
+    // Both mappings, also while a disk leaves (it is no member then).
+    pool::close(rec.members.len().max(2), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    if rec.lost > 0
+        && let Ok(left) = left_disks(&rec)
+    {
+        look::release(&left, &mut System);
+    }
+    Ok(())
 }
 
 /// One member disk of the pool at Start over ([`reset_plan`]).
@@ -1420,6 +1946,12 @@ pub fn reset_plan(
     key: &dyn Fn(&str) -> String,
     system: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<MemberAt>, String> {
+    if rec.lost > 0 {
+        return Err(
+            "this disk may hold the only copy of your files, so it is not erased; choose to keep it"
+                .into(),
+        );
+    }
     let ours = |u: &str| rec.members.iter().any(|m| m.eq_ignore_ascii_case(u));
     let mut plan: Vec<MemberAt> = Vec::new();
     for (i, member) in rec.members.iter().enumerate() {
@@ -1673,7 +2205,8 @@ pub fn start_over(
 fn still_open(rec: &Record) -> bool {
     is_mounted(TOP_MNT)
         || is_mounted(FILES_MNT)
-        || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
+        || (0..rec.members.len().max(2))
+            .any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
 }
 
 /// Remove any seed and the pool record, durably; the open error goes too.
@@ -1779,7 +2312,26 @@ mod tests {
             data_profile: "raid1".into(),
             names: vec!["WDC (500 GB)".into(), "SanDisk (31 GB)".into()],
             encrypted: true,
+            lost: 0,
+            adding: None,
         }
+    }
+
+    #[test]
+    fn an_archive_without_its_lost_disk_is_never_written_to() {
+        let mut rec = mirror();
+        rec.lost = 1;
+        assert_eq!(Record::from_toml(&rec.to_toml()), Some(rec.clone()));
+        assert!(!mirror().to_toml().contains("lost"));
+        // Unreadable: no record at all, never a whole archive.
+        for bad in ["\"1\"", "-1"] {
+            let t = rec.to_toml().replace("lost = 1", &format!("lost = {bad}"));
+            assert_eq!(Record::from_toml(&t), None);
+        }
+        // New words and a new password need every disk; Start over keeps it.
+        assert!(all_members(&rec).is_err());
+        let plan = reset_plan(&rec, &[], &|d| d.into(), &|_| false);
+        assert!(plan.unwrap_err().contains("not erased"));
     }
 
     /// Owner report 0.2.93: Start over with a two-disk copy erases both
@@ -2124,6 +2676,8 @@ mod tests {
             data_profile: "raid1".into(),
             names: vec!["Disk A (2.0 TB)".into(), "Disk B (2.0 TB)".into()],
             encrypted: true,
+            lost: 0,
+            adding: None,
         };
         assert_eq!(Record::from_toml(&r.to_toml()), Some(r.clone()));
         // Without names (or with a list of the wrong length): still read.
@@ -2183,6 +2737,8 @@ mod tests {
             data_profile: "dup".into(),
             names: vec![],
             encrypted: true,
+            lost: 0,
+            adding: None,
         };
         assert_eq!(
             enc.to_toml(),
@@ -2192,6 +2748,7 @@ mod tests {
         assert!(Record::from_toml(&enc.to_toml()).unwrap().encrypted);
         let plain = Record {
             encrypted: false,
+            lost: 0,
             ..enc.clone()
         };
         assert!(plain.to_toml().contains("encrypted = false"));
@@ -2211,6 +2768,8 @@ mod tests {
             data_profile: "raid1".into(),
             names: vec!["Disk A (2.0 TB)".into(), "Disk B (2.0 TB)".into()],
             encrypted: true,
+            lost: 0,
+            adding: None,
         };
         assert!(r.missing(&|_| true).is_empty());
         assert_eq!(r.missing(&|u| u == "u1"), ["Disk B (2.0 TB)"]);

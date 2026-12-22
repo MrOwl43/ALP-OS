@@ -58,6 +58,8 @@ pub enum InstallMsg {
     Disks(Result<Value, ApiError>),
     Plan(Result<Value, ApiError>),
     Started(Result<Value, ApiError>),
+    /// `archive/test-old` said which disks an old archive is on.
+    Old(Result<Value, ApiError>),
 }
 
 /// The user's choice, as alpd's `install/plan` takes it.
@@ -249,7 +251,16 @@ pub struct InstallUi {
     /// The restore picked on a stick card, planned again right after the
     /// password is sent and started when the plan erases nothing
     /// ([`InstallUi::reopen_picked`]).
-    pending_reopen: RefCell<Option<String>>,
+    pending_reopen: RefCell<Option<Vec<String>>>,
+    /// The disks of the encrypted archive that was opened last: after a
+    /// failure its disks are not looked for again (the secret is gone).
+    old_group: RefCell<Vec<String>>,
+    /// A restore whose archive's disks are being looked for.
+    pending_old: RefCell<Option<StickPick>>,
+    /// An old archive with a disk missing, and its disks that are there,
+    /// until the person says that the missing one is lost.
+    without: RefCell<Option<(StickPick, Vec<String>)>>,
+    without_go: gtk4::Button,
     /// A stick card's pick being checked with a plan before it is kept
     /// ([`disk_cards::stick_plan_check`]).
     pending_card: RefCell<Option<StickPick>>,
@@ -714,6 +725,13 @@ impl InstallUi {
                 h.set_opacity(if n.label().is_empty() { 1.0 } else { 0.0 });
             });
         }
+        // Shown when a disk of the old archive is missing (ADR 0041).
+        let without_go = style::button(
+            "folder-open-symbolic",
+            &text(t, "restore.without", "Open without that disk"),
+            &["pill"],
+        );
+        without_go.set_visible(false);
         // Cancel or Back: at the left end of the bottom bar (demo 0.28).
         let cancel = style::button(
             "go-previous-symbolic",
@@ -744,6 +762,7 @@ impl InstallUi {
                 refresh.upcast_ref(),
                 choose_note.upcast_ref(),
                 pick_hint.upcast_ref(),
+                without_go.upcast_ref(),
                 next.upcast_ref(),
             ],
         );
@@ -869,6 +888,10 @@ impl InstallUi {
             stick_after_pw: std::cell::Cell::new(false),
             card_erase: std::cell::Cell::new(false),
             pending_reopen: RefCell::new(None),
+            old_group: RefCell::new(Vec::new()),
+            pending_old: RefCell::new(None),
+            without: RefCell::new(None),
+            without_go,
             pending_card: RefCell::new(None),
             stick_first: RefCell::new(None),
             two: two.clone(),
@@ -1183,7 +1206,66 @@ impl InstallUi {
     /// very pick (the card's delete included).
     fn check_card(self: &Rc<Self>, p: StickPick) {
         self.choose_note.set_label("");
+        self.without_go.set_visible(false);
         self.next.set_sensitive(false);
+        // Without encryption the disks say themselves which archive they
+        // hold; an encrypted one says it once its secret is typed.
+        if p.reopen && !p.encrypted {
+            let body = json!({"disk": p.disk.disk});
+            *self.pending_old.borrow_mut() = Some(p);
+            self.call(move |c| InstallMsg::Old(c.post("live/archive/test-old", &body)));
+            return;
+        }
+        let known = self.old_group.borrow().clone();
+        let p = match self.stick_after_pw.get() {
+            true => p.clone().with_old(&known).unwrap_or(p),
+            false => p,
+        };
+        self.plan_card(p);
+    }
+
+    /// The disks of an old archive without encryption were found: all of
+    /// them go into the plan, or the person connects the missing one.
+    fn old_found(self: &Rc<Self>, p: StickPick, r: Result<Value, ApiError>) {
+        let old = match r {
+            Ok(v) => alp_screen::restore_view::old_disks(&v),
+            Err(e) => {
+                self.sync_next();
+                self.choose_note
+                    .set_label(&crate::setup::error_text(&self.texts, &e));
+                return;
+            }
+        };
+        if old.missing > 0 {
+            self.sync_next();
+            self.choose_note.set_label(&text(
+                &self.texts,
+                "restore.missing.plain",
+                "This archive is on more than one disk. Connect its other disk too, then check again. Is it lost for good? Without it you can look at your files and copy them to another disk, but nothing new is saved.",
+            ));
+            *self.without.borrow_mut() = Some((p, old.disks));
+            self.without_go.set_visible(true);
+            return;
+        }
+        self.plan_old(p, old.disks);
+    }
+
+    /// The old archive `p` with its connected `disks` goes into the plan.
+    fn plan_old(self: &Rc<Self>, p: StickPick, disks: Vec<String>) {
+        match p.with_old(&disks) {
+            Some(p) => self.plan_card(p),
+            None => {
+                self.choose_note.set_label(&text(
+                    &self.texts,
+                    "install.stick.changed",
+                    "The disks changed. Choose again.",
+                ));
+                self.reload();
+            }
+        }
+    }
+
+    fn plan_card(self: &Rc<Self>, p: StickPick) {
         let body = disk_cards::stick_plan_body(&p);
         *self.pending_card.borrow_mut() = Some(p);
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
@@ -1641,6 +1723,16 @@ impl InstallUi {
             let u = ui.clone();
             refresh.connect_clicked(move |_| u.reload());
             let u = ui.clone();
+            ui.without_go.connect_clicked(move |b| {
+                b.set_visible(false);
+                let waiting = u.without.borrow_mut().take();
+                if let Some((mut p, disks)) = waiting {
+                    p.without_lost = true;
+                    u.choose_note.set_label("");
+                    u.plan_old(p, disks);
+                }
+            });
+            let u = ui.clone();
             place_install.connect_toggled(move |c| {
                 if c.is_active() {
                     u.way.set(Way::Full);
@@ -1839,20 +1931,26 @@ impl InstallUi {
 
     /// The restore picked on a stick card, after the password was sent:
     /// planned again, then started when the plan erases nothing and opens
-    /// that disk ([`install::reopen_starts_unasked`]); else refused.
-    pub fn reopen_picked(self: &Rc<Self>, disk: &str, encrypted: bool) {
+    /// that archive ([`install::reopen_starts_unasked`]); else refused.
+    pub fn reopen_picked(self: &Rc<Self>, p: &StickPick) {
+        let disks = p.old_names();
+        self.old_group.replace(if p.encrypted {
+            disks.clone()
+        } else {
+            Vec::new()
+        });
         // Only stick cards reopen: a failure shows the cards again.
         self.card_erase.set(true);
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
         *self.choice.borrow_mut() = Choice {
-            reopen: vec![disk.to_string()],
+            reopen: disks.clone(),
             ..Choice::default()
         };
-        *self.pending_reopen.borrow_mut() = Some(disk.to_string());
+        *self.pending_reopen.borrow_mut() = Some(disks);
         self.stick_kind.set(Some(true));
-        self.stick_enc.set(Some(encrypted));
+        self.stick_enc.set(Some(p.encrypted));
         let body = self.body();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
@@ -1862,7 +1960,7 @@ impl InstallUi {
     fn stick_checked(self: &Rc<Self>, p: StickPick) {
         if self.stick_after_pw.get() {
             if p.reopen {
-                self.reopen_picked(&p.disk.disk, p.encrypted);
+                self.reopen_picked(&p);
             } else {
                 self.ask_erase(&p);
             }
@@ -1899,8 +1997,13 @@ impl InstallUi {
     fn scenario_title(&self) -> String {
         let after = self.after_scenario.borrow().clone();
         let s = match after {
-            Some(After::Stick(p)) if p.reopen => Scenario::Restore { disk: p.disk.disk },
-            Some(After::Stick(p)) => Scenario::Live { disk: p.disk.disk },
+            Some(After::Stick(p)) if p.reopen => Scenario::Restore {
+                disks: p.disk_names(),
+                lost: p.without_lost,
+            },
+            Some(After::Stick(p)) => Scenario::Live {
+                disks: p.disk_names(),
+            },
             _ => {
                 let ch = self.choice.borrow();
                 let system = ch.system.clone().unwrap_or_default();
@@ -2332,6 +2435,12 @@ impl InstallUi {
                 self.show_disks(&[]);
                 self.choose_note.set_label(&err(e));
             }
+            InstallMsg::Old(r) => {
+                let waiting = self.pending_old.borrow_mut().take();
+                if let Some(p) = waiting {
+                    self.old_found(p, r);
+                }
+            }
             InstallMsg::Plan(Ok(w)) if self.pending_card.borrow().is_some() => {
                 let p = install::plan(&w);
                 let Some(card) = self.pending_card.borrow_mut().take() else {
@@ -2356,8 +2465,8 @@ impl InstallUi {
             }
             InstallMsg::Plan(Ok(w)) if self.pending_reopen.borrow().is_some() => {
                 let p = install::plan(&w);
-                let disk = self.pending_reopen.borrow_mut().take().unwrap_or_default();
-                if install::reopen_starts_unasked(&p, &disk) {
+                let disks = self.pending_reopen.borrow_mut().take().unwrap_or_default();
+                if install::reopen_starts_unasked(&p, &disks) {
                     *self.token.borrow_mut() = p.confirm_token.clone();
                     self.shown.borrow_mut().clear();
                     let mut body = self.body();

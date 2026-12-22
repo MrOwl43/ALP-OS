@@ -226,6 +226,9 @@ pub struct Account {
     /// Strong protection with an extra passphrase.
     pub serious: bool,
     pub password_reopen: bool,
+    /// Settings an earlier system kept on the archive wait for the
+    /// password of then (ADR 0041).
+    pub earlier: bool,
     /// alpd's `archive.encrypted` for an open archive: an installed pool
     /// says itself whether its files are locked (owner 2026-11-29).
     pub locked: Option<bool>,
@@ -243,6 +246,7 @@ impl Account {
             recovery_made: s(&w["archive"]["recovery_made"]),
             serious: w["archive"]["serious"].as_bool().unwrap_or(false),
             password_reopen: w["archive"]["password_reopen"].as_bool().unwrap_or(true),
+            earlier: w["archive"]["earlier_settings"].as_bool().unwrap_or(false),
             locked: w["archive"]["encrypted"].as_bool(),
             on_pool: w["pool"].as_str() == Some("made"),
         }
@@ -313,7 +317,9 @@ impl ArchiveDisk {
             size: a["size_bytes"].as_u64().unwrap_or(0),
             free: a["free_bytes"].as_u64().unwrap_or(0),
             health: t.health,
-            safety: s(&a["safety"]["disks"]),
+            // While a second disk is joining, its own lines say how many
+            // copies there are (`add_disk_view`).
+            safety: s(&a["safety"]["disks"]).filter(|_| a["adding"].is_null()),
         }
     }
 
@@ -543,6 +549,9 @@ fn all_reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
     }
     if open && acc.protection.as_deref() == Some("password") && !acc.password_reopen {
         r.push(("pwreopen", "rem.pwreopen"));
+    }
+    if open && acc.earlier {
+        r.push(("earlier", "rem.earlier"));
     }
     r
 }
@@ -1153,6 +1162,12 @@ impl ErrLog {
             m.key = s(&e["key"]).or_else(|| s(&e["kind"]));
             m.step = s(&e["step"]);
             m.detail = s(&e["detail"]);
+            // Keep any detail supplied by the event.
+            if let Some((title, text)) = m.key.as_deref().and_then(crate::msgkind::event_text_keys)
+            {
+                m.text = t(title);
+                m.detail.get_or_insert_with(|| t(text));
+            }
             changed |= put(self, m);
             if e["resolved"].as_bool().unwrap_or(false) {
                 changed |= self.resolve(&id);
@@ -2039,6 +2054,12 @@ mod tests {
             "archive": {"state": "open", "password_reopen": false},
             "phone": {"paired": true}
         });
+        let earlier = json!({
+            "network": {"online": true}, "lock": {"protection": "none"},
+            "archive": {"state": "open", "encrypted": false, "earlier_settings": true},
+            "phone": {"paired": true}
+        });
+        assert_eq!(reminders(&earlier), [("earlier", "rem.earlier")]);
         // No words yet on an encrypted archive: recovery first, then this.
         let r: Vec<&str> = reminders(&reopen).iter().map(|x| x.0).collect();
         assert_eq!(r, ["recovery", "pwreopen"]);
@@ -2928,6 +2949,27 @@ mod tests {
         assert!(lst.entries.is_empty());
         assert!(!lst.truncated);
         assert_eq!(lst.skipped, 0);
+    }
+
+    #[test]
+    fn pool_check_event_shows_its_own_title() {
+        let en: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        let state = serde_json::json!({"events": [
+            {"id": "p1", "kind": "pool.check", "level": "info", "result": "done"},
+            {"id": "r1", "kind": "recovery.replace", "level": "info", "message": "Recovery words replaced"}
+        ]});
+        let mut log = super::ErrLog::default();
+        log.sync(&state, 100, &|key| {
+            en[key].as_str().unwrap_or(key).to_owned()
+        });
+
+        let pool = log.list.iter().find(|m| m.id == "sv:p1").unwrap();
+        assert_eq!(pool.text, "Photo disk check");
+        assert_eq!(pool.detail.as_deref(), Some("The photo disks were checked"));
+        let recovery = log.list.iter().find(|m| m.id == "sv:r1").unwrap();
+        assert_eq!(recovery.text, "Recovery words replaced");
+        assert_eq!(recovery.detail, None);
     }
 
     #[test]

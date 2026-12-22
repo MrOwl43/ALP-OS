@@ -79,6 +79,14 @@ pub struct RestoreUi {
     /// The failed page's reason and its Try again.
     pub fail_line: style::Note,
     pub fail_retry: gtk4::Button,
+    /// "Open without that disk" (ADR 0041): on the restore page, the failed
+    /// page and the page of an archive without encryption; shown only when
+    /// a disk of the archive is not connected.
+    pub without_go: [gtk4::Button; 3],
+    /// The person said that this disk is lost for good.
+    pub without_lost: Cell<bool>,
+    /// What was right although a disk is missing, until they say so.
+    pub without_held: std::cell::RefCell<Option<Held>>,
     /// "Do you remember your ALP-OS Password?" (`None`: not asked).
     pub remembers: Cell<Option<bool>>,
     /// The tab shown.
@@ -93,6 +101,9 @@ pub struct RestoreUi {
     /// The restore page's "Lost the words?" line, hidden while it opens.
     pub foot: std::cell::OnceCell<gtk4::Widget>,
 }
+
+/// `archive/test-old`'s answer, the tab and the typed password.
+pub type Held = (serde_json::Value, Tab, zeroize::Zeroizing<String>);
 
 fn toggle(label: &str, icon: &str) -> gtk4::ToggleButton {
     let b = gtk4::ToggleButton::builder()
@@ -244,7 +255,20 @@ impl RestoreUi {
             &t.t("common.tryagain"),
             &["suggested-action", "pill"],
         );
+        let without_go = std::array::from_fn(|_| {
+            let b = style::button(
+                "folder-open-symbolic",
+                &text(t, "restore.without", "Open without that disk"),
+                &["pill"],
+            );
+            b.set_halign(gtk4::Align::Center);
+            b.set_visible(false);
+            b
+        });
         RestoreUi {
+            without_go,
+            without_lost: Cell::new(false),
+            without_held: std::cell::RefCell::new(None),
             remember,
             remember_yes,
             remember_no,
@@ -284,6 +308,14 @@ impl RestoreUi {
             acked: Cell::new(false),
             foot: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Hides "Open without that disk", and what was kept for it.
+    pub fn no_offer(&self) {
+        for b in &self.without_go {
+            b.set_visible(false);
+        }
+        self.without_held.borrow_mut().take();
     }
 
     /// The three steps: those before `at` ticked, `at` working.
