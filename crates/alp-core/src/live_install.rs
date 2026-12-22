@@ -28,7 +28,6 @@
 //! line (letters and digits only), and the installer only uses names from
 //! its own fresh discovery.
 
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -424,7 +423,7 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
         let err = std::thread::spawn(move || {
             let mut last = String::new();
             if let Some(e) = stderr {
-                for l in BufReader::new(e).lines().map_while(Result::ok) {
+                for l in alp_live::fail::program_lines(e) {
                     eprintln!("alpd: installer: {l}");
                     if !l.trim().is_empty() {
                         last = l;
@@ -434,7 +433,7 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
             last
         });
         if let Some(o) = stdout {
-            for l in BufReader::new(o).lines().map_while(Result::ok) {
+            for l in alp_live::fail::program_lines(o) {
                 if let Some(j) = job().as_mut() {
                     apply_line(j, &l);
                 }

@@ -95,6 +95,18 @@ impl fmt::Display for Fail {
 
 impl std::error::Error for Fail {}
 
+/// The lines a program writes, to its end. Bytes that are not text become
+/// `\u{FFFD}`: a reader that stopped at them would close the pipe, and the
+/// program (an install writing disks) would die at its next message.
+pub fn program_lines(out: impl std::io::Read) -> impl Iterator<Item = String> {
+    std::io::BufRead::split(std::io::BufReader::new(out), b'\n')
+        .map_while(Result::ok)
+        .map(|l| {
+            let l = l.strip_suffix(b"\r").unwrap_or(&l);
+            String::from_utf8_lossy(l).into_owned()
+        })
+}
+
 /// Text from devices or the air (Wi-Fi names, disk models, labels) made
 /// safe for the screen (review S12): control characters (C0, C1), bidi
 /// overrides and zero-width characters become `?`; at most `max` chars.
@@ -111,6 +123,13 @@ pub fn display_safe(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_is_not_text_does_not_end_the_reading() {
+        let out = b"one\r\ndisk \xff\xfe\nRESULT ok";
+        let l: Vec<String> = program_lines(&out[..]).collect();
+        assert_eq!(l, ["one", "disk \u{fffd}\u{fffd}", "RESULT ok"]);
+    }
 
     #[test]
     fn display_safe_removes_tricks() {
