@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0037 — Secret folder: always encrypted, optional own password
 
-- **Status:** Proposed 2026-12-12 (design only; no code until accepted and the VERIFY items are done).
+- **Status:** Requirements accepted. How it is built was settled on 2026-12-22 in ADR 0057 (gocryptfs, files on the Files page), which
+  replaces the options and the build rules below.
 - **Spec reference:** 0.2.89 spec 3.7; owner decisions 2026-12-12 (double encryption; default key and optional own password, 13:21-13:22).
 
 ## Requirements (owner)

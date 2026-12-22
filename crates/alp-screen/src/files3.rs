@@ -58,6 +58,8 @@ pub struct FilesUi {
     band: gtk4::Box,
     band_lines: gtk4::Box,
     band_change: gtk4::Button,
+    /// What the page shows and the gallery does not.
+    about: gtk4::Label,
     move_folder: gtk4::Button,
     title: gtk4::Label,
     query: RefCell<Query>,
@@ -427,6 +429,7 @@ impl FilesUi {
             crumbs.set_hexpand(true);
             crumb_row.append(&crumbs);
             crumb_row.append(&move_folder);
+            let about = style::text(&ctx.t("files3.note"), &["caption", "dim-label"], false);
             let right = col(10);
             right.set_hexpand(true);
             for w in [
@@ -438,7 +441,7 @@ impl FilesUi {
                 reading.upcast_ref(),
                 main.upcast_ref(),
                 more.upcast_ref(),
-                style::text(&ctx.t("files3.note"), &["caption", "dim-label"], false).upcast_ref(),
+                about.upcast_ref(),
             ] {
                 right.append(w);
             }
@@ -528,6 +531,7 @@ impl FilesUi {
                 band,
                 band_lines,
                 band_change,
+                about,
                 move_folder,
                 title,
                 query: RefCell::default(),
@@ -560,6 +564,12 @@ impl FilesUi {
         self.leave_secret();
         self.ctx.stack.set_visible_child_name(PAGE);
         self.load(true);
+    }
+
+    /// The Secret folder, from the gallery's own button too.
+    pub fn open_secret(&self) {
+        self.to_move.take();
+        self.secret.open();
     }
 
     /// Back from Import or Export: to where the person came from.
@@ -628,6 +638,7 @@ impl FilesUi {
         let inside = self.inside.get();
         let v = self.secret.view();
         self.band.set_visible(inside);
+        self.about.set_visible(!inside);
         self.band_change.set_visible(v.own);
         self.title.set_label(&self.ctx.t(if inside {
             "secret.title"
@@ -668,14 +679,28 @@ impl FilesUi {
                     .build();
                 let me = self.clone();
                 go.connect_clicked(move |b| {
-                    b.set_sensitive(false);
-                    let me2 = me.clone();
-                    me.ctx.post(path, json!({}), move |r| {
-                        me2.ctx.refresh();
-                        if let Err(e) = r {
-                            me2.note.say("bad", &me2.ctx.err_text(&e));
-                        }
-                    });
+                    let (me2, b) = (me.clone(), b.clone());
+                    let send = move || {
+                        b.set_sensitive(false);
+                        let me3 = me2.clone();
+                        me2.ctx.post(path, json!({}), move |r| {
+                            me3.ctx.refresh();
+                            if let Err(e) = r {
+                                me3.note.say("bad", &me3.ctx.err_text(&e));
+                            }
+                        });
+                    };
+                    if path == "live/secret/returned/delete" {
+                        let t = &me.ctx.texts;
+                        me.confirm(
+                            &t.t("secret.returned.ask"),
+                            &t.t("secret.returned.sub"),
+                            "secret.returned.go",
+                            send,
+                        );
+                    } else {
+                        send();
+                    }
                 });
                 b.append(&go);
             }
@@ -789,7 +814,11 @@ impl FilesUi {
         if self.inside.get() && v.phase != Phase::Open {
             // Locked meanwhile: nothing of it stays to be seen.
             self.leave_secret();
-            if self.ctx.stack.visible_child_name().as_deref() == Some(PAGE) {
+            // Export names its devices too.
+            if matches!(
+                self.ctx.stack.visible_child_name().as_deref(),
+                Some(PAGE | crate::export_page::PAGE)
+            ) {
                 self.secret.open();
             }
             return;
@@ -1037,10 +1066,7 @@ impl FilesUi {
         if inside {
             secret.add_css_class("on");
         }
-        secret.connect_clicked(move |_| {
-            me.to_move.take();
-            me.secret.open();
-        });
+        secret.connect_clicked(move |_| me.open_secret());
         self.side.append(&secret);
     }
 
@@ -1124,6 +1150,7 @@ impl FilesUi {
         back.connect_clicked(move |_| {
             me.seq.set(me.seq.get() + 1);
             me.main.set_visible_child_name("files");
+            me.move_folder.set_visible(!me.inside.get());
             clear(&me.view);
             me.more.set_visible(me.shown.borrow().more);
             me.more.set_sensitive(true);
@@ -1169,6 +1196,7 @@ impl FilesUi {
         });
         self.view.append(&top);
         self.main.set_visible_child_name("view");
+        self.move_folder.set_visible(false);
         self.more.set_visible(false);
         back.grab_focus();
         let wait = gtk4::Spinner::builder()

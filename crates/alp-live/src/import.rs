@@ -668,7 +668,12 @@ impl Catalog {
     }
 
     /// Where the archive has this file, if it still is there.
-    fn find(&mut self, archive: &Path, sha: &str, size: u64) -> std::io::Result<Option<PathBuf>> {
+    pub(crate) fn find(
+        &mut self,
+        archive: &Path,
+        sha: &str,
+        size: u64,
+    ) -> std::io::Result<Option<PathBuf>> {
         let Some(k) = half(sha.as_bytes().get(..16).unwrap_or_default()) else {
             return Ok(None);
         };

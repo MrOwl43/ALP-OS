@@ -2147,6 +2147,8 @@
  "secret.returned": "{n} photos you moved here are in the gallery again. A phone sent them once more.",
  "secret.returned.one": "1 photo you moved here is in the gallery again. A phone sent it once more.",
  "secret.returned.go": "Delete from the gallery",
+ "secret.returned.ask": "Delete these photos from the gallery?",
+ "secret.returned.sub": "They stay in the Secret folder. In the gallery they are deleted for good. If the phone still has them, delete them there too, or it sends them again.",
  "secret.remove": "Delete for good",
  "secret.remove.ask": "Delete \"{name}\" for good?",
  "secret.remove.sub": "It is in no trash and cannot be brought back.",

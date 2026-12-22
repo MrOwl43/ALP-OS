@@ -1193,8 +1193,8 @@ pub fn delete_assets(ids: &[String]) -> Result<(), Fail> {
     })
 }
 
-/// Which of these files (SHA-1, hex) the gallery has: their ids.
-pub fn have(sums: &[String]) -> Result<Vec<String>, Fail> {
+/// Which of these files (SHA-1, hex) the gallery has: the sum and the id.
+pub fn have(sums: &[String]) -> Result<Vec<(String, String)>, Fail> {
     as_family(|auth| {
         let mut ids = Vec::new();
         for some in sums.chunks(500) {
@@ -1218,7 +1218,7 @@ pub fn have(sums: &[String]) -> Result<Vec<String>, Fail> {
                     .into_iter()
                     .flatten()
                     .filter(|x| x["action"] == "reject" && x["isTrashed"] != true)
-                    .filter_map(|x| safe_id(&x["assetId"])),
+                    .filter_map(|x| Some((x["id"].as_str()?.to_string(), safe_id(&x["assetId"])?))),
             );
         }
         Ok(ids)

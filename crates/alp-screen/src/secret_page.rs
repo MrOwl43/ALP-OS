@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::secret_view::{Form, Phase, SecretView, secret_view};
+use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -46,6 +47,8 @@ pub struct SecretUi {
     note: Rc<style::Note>,
     view: RefCell<SecretView>,
     show: Cell<Show>,
+    /// What to show when the page comes up; else what fits the state.
+    coming: Cell<Option<Show>>,
     /// What was drawn last: a page with typed words is not drawn again for
     /// nothing.
     drawn: Cell<Option<(Show, Phase, bool, bool)>>,
@@ -137,6 +140,7 @@ impl SecretUi {
             note,
             view: RefCell::default(),
             show: Cell::new(Show::State),
+            coming: Cell::new(None),
             drawn: Cell::new(None),
             busy: Cell::new(false),
             on_back: Rc::new(on_back),
@@ -146,7 +150,7 @@ impl SecretUi {
         let w = Rc::downgrade(&me);
         page.connect_map(move |_| {
             if let Some(me) = w.upgrade() {
-                me.show.set(Show::State);
+                me.show.set(me.coming.take().unwrap_or(Show::State));
                 me.draw(true);
             }
         });
@@ -175,14 +179,18 @@ impl SecretUi {
         }
     }
 
-    pub fn open_delete(self: &Rc<Self>) {
-        self.ctx.stack.set_visible_child_name(PAGE);
-        self.go(Show::Delete { forgotten: false });
+    pub fn open_delete(&self) {
+        self.come(Show::Delete { forgotten: false });
     }
 
-    pub fn open_change(self: &Rc<Self>) {
+    pub fn open_change(&self) {
+        self.come(Show::Change);
+    }
+
+    /// To the page, which draws itself when it shows.
+    fn come(&self, s: Show) {
+        self.coming.set(Some(s));
         self.ctx.stack.set_visible_child_name(PAGE);
-        self.go(Show::Change);
     }
 
     fn visible(&self) -> bool {
@@ -439,6 +447,7 @@ impl SecretUi {
         own.1.connect_toggled(move |_| l());
         let l = look;
         words.connect_changed(move |_| l());
+        let tick2 = tick.clone();
         let enter = [of_main.clone(), words.clone(), twice.clone()];
         let (me, v) = (self.clone(), v.clone());
         let send = Rc::new(move |go: &gtk4::Button| {
@@ -448,6 +457,11 @@ impl SecretUi {
                     "warn",
                     &me.ctx.fill(k, &[("n", &v.min_password.to_string())]),
                 );
+                if k == "secret.need.understood" {
+                    // It can be below the fold.
+                    tick2.grab_focus();
+                    style::reveal(&tick2);
+                }
                 return;
             }
             let pw = take(if f.own { &new } else { &of_main });
@@ -521,7 +535,11 @@ impl SecretUi {
         go.connect_clicked(move |b| s(b));
         let g = go.clone();
         pw.connect_activate(move |_| send(&g));
-        pw.grab_focus();
+        // Once the page is really there; before that the focus would go to
+        // whatever comes first.
+        glib::idle_add_local_once(move || {
+            pw.grab_focus();
+        });
     }
 
     fn draw_old(self: &Rc<Self>) {

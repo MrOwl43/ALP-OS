@@ -8,7 +8,7 @@
 //! so they are in the folder itself, and the archive's own lists lose the
 //! names at the end.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -141,8 +141,8 @@ impl Lists {
     fn names(&self) -> PathBuf {
         self.dir.join("move.names")
     }
-    /// The SHA-1 of every photo that came from the photo service: a phone
-    /// that still has it may send it again.
+    /// Every file that came from the photo service, `<SHA-1> <SHA-256>
+    /// <size>`: a phone that still has it may send it again.
     fn sums(&self) -> PathBuf {
         self.dir.join("moved.sums")
     }
@@ -399,8 +399,7 @@ impl Work<'_> {
                 Err(Copy::Stop(s)) => return Err(End::Disk(format!("{s:?}"))),
             };
             if i.id.is_some() {
-                sums.push_str(&sha1);
-                sums.push('\n');
+                sums.push_str(&format!("{sha1} {sha256} {size}\n"));
             }
             pairs.push(Pair {
                 at: i.at.clone(),
@@ -583,15 +582,25 @@ static JOB: Mutex<Option<Job>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 /// The person stopped it: the rest is not moved later either.
 static DROP: AtomicBool = AtomicBool::new(false);
+/// The look for photos that came back ends too.
+static CANCEL_LOOK: AtomicBool = AtomicBool::new(false);
 /// Photos a phone sent again after they were moved.
-static BACK: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static BACK: Mutex<Vec<Back>> = Mutex::new(Vec::new());
+
+/// Its id in the gallery, and what it is in the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Back {
+    id: String,
+    sha256: String,
+    size: u64,
+}
 
 fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn back() -> std::sync::MutexGuard<'static, Vec<String>> {
+fn back() -> std::sync::MutexGuard<'static, Vec<Back>> {
     BACK.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -602,6 +611,7 @@ pub fn working() -> bool {
 
 /// It ends at a safe point and goes on at the next opening.
 pub fn ask_stop() {
+    CANCEL_LOOK.store(true, Ordering::Relaxed);
     CANCEL.store(true, Ordering::Relaxed);
 }
 
@@ -799,43 +809,101 @@ fn why(e: &End) -> (&'static str, String) {
 /// Ask the gallery for moved photos that a phone sent again. In the
 /// background, with the folder open.
 pub fn look_for_returned(hold: Hold) {
+    CANCEL_LOOK.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let _hold = hold;
-        let Ok(f) = fs::File::open(lists().sums()) else {
-            return;
-        };
-        let mut found = Vec::new();
-        let mut some = Vec::new();
-        let mut lines = BufReader::new(f.take(1 << 30))
-            .lines()
-            .map_while(Result::ok)
-            .filter(|l| l.len() == 40);
-        loop {
-            let l = lines.next();
-            let last = l.is_none();
-            some.extend(l);
-            if some.len() >= 500 || (last && !some.is_empty()) {
-                match immich::have(&some) {
-                    Ok(ids) => found.extend(ids),
-                    // It asks again at the next opening.
-                    Err(_) => return,
-                }
-                some.clear();
-            }
-            if last || CANCEL.load(Ordering::Relaxed) {
-                break;
-            }
+        match returned(&lists().sums(), &places(), &mut |s| {
+            immich::have(s).map_err(|f| f.message)
+        }) {
+            Ok(found) => *back() = found,
+            // It asks again at the next opening.
+            Err(e) => eprintln!("alpd: secret folder: the gallery was not asked: {e}"),
         }
-        *back() = found;
     });
 }
 
-/// Delete the photos that came back from the gallery, for good.
-pub fn delete_returned() -> Result<usize, Fail> {
-    let ids = back().clone();
-    immich::delete_assets(&ids)?;
+/// Asks the gallery which of these it has ([`immich::have`]).
+type Have<'a> = &'a mut dyn FnMut(&[String]) -> Result<Vec<(String, String)>, String>;
+
+/// The files of the list `sums` that the gallery has again, and that are
+/// still in the folder: one that was deleted or lost there since is no
+/// second copy, but the only one.
+fn returned(sums: &Path, p: &Places, have: Have) -> Result<Vec<Back>, String> {
+    let Ok(f) = fs::File::open(sums) else {
+        return Ok(Vec::new());
+    };
+    let mut catalog = Catalog::open(&p.catalog).map_err(|e| e.to_string())?;
+    let mut lines = BufReader::new(f.take(1 << 30))
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|l| {
+            let mut w = l.split(' ');
+            let (a, b, n) = (w.next()?, w.next()?, w.next()?.parse::<u64>().ok()?);
+            (a.len() == 40 && b.len() == 64).then(|| (a.to_string(), (b.to_string(), n)))
+        });
+    let mut found = Vec::new();
+    loop {
+        let some: HashMap<String, (String, u64)> = lines.by_ref().take(500).collect();
+        if some.is_empty() || CANCEL_LOOK.load(Ordering::Relaxed) {
+            return Ok(found);
+        }
+        let ask: Vec<String> = some.keys().cloned().collect();
+        for (sum, id) in have(&ask)? {
+            if let Some((sha256, size)) = some.get(&sum)
+                && catalog
+                    .find(&p.archive, sha256, *size)
+                    .is_ok_and(|at| at.is_some())
+            {
+                found.push(Back {
+                    id,
+                    sha256: sha256.clone(),
+                    size: *size,
+                });
+            }
+        }
+    }
+}
+
+/// Delete the photos that came back from the gallery, for good, beside. When
+/// it fails, they show again.
+pub fn delete_returned(hold: Hold) {
+    std::thread::spawn(move || {
+        let _hold = hold;
+        match delete_those() {
+            Ok(n) => eprintln!("alpd: secret folder: {n} photos that came back were deleted"),
+            Err(f) => eprintln!("alpd: secret folder: they were not deleted: {}", f.message),
+        }
+    });
+}
+
+/// Every one is read in the folder first.
+fn delete_those() -> Result<usize, Fail> {
+    let all = std::mem::take(&mut *back());
+    let p = places();
+    let mut catalog = Catalog::open(&p.catalog)
+        .map_err(|_| Fail::new("secret.failed", "The Secret folder could not be read."))?;
+    let never = AtomicBool::new(false);
+    let ids: Vec<String> = all
+        .iter()
+        .filter(|b| {
+            catalog
+                .find(&p.archive, &b.sha256, b.size)
+                .ok()
+                .flatten()
+                .is_some_and(|at| {
+                    matches!(
+                        same_as(&p.archive, &at, b.size, &b.sha256, &never),
+                        Ok(true)
+                    )
+                })
+        })
+        .map(|b| b.id.clone())
+        .collect();
+    if let Err(f) = immich::delete_assets(&ids) {
+        *back() = all;
+        return Err(f);
+    }
     let n = ids.len();
-    back().clear();
     let gone: HashSet<String> = ids.into_iter().collect();
     if let Err(e) = Real::list().without(&gone) {
         eprintln!("alpd: secret folder: the gallery's list: {}", e.kind());
@@ -1065,7 +1133,7 @@ mod tests {
         }
         // SHA-1 only of what a phone could send again.
         let sums = fs::read_to_string(t.l.sums()).unwrap();
-        assert_eq!(sums.lines().filter(|l| l.len() == 40).count(), 2);
+        assert_eq!(sums.lines().filter(|l| l.len() > 100).count(), 2);
     }
 
     #[test]
@@ -1148,5 +1216,21 @@ mod tests {
         let was = (m.len(), m.mtime(), m.mtime_nsec());
         let _ = remove(&t.from.files, Path::new("Cameras/Link/A.JPG"), was);
         assert!(t.d.join("else/A.JPG").exists());
+    }
+    #[test]
+    fn a_photo_that_came_back_is_a_copy_only_while_ours_is_there() {
+        let mut t = Test::new("back");
+        t.plan();
+        t.run().0.unwrap();
+        // The gallery has everything it is asked for.
+        let mut all = |s: &[String]| Ok(s.iter().map(|x| (x.clone(), format!("id-{x}"))).collect());
+        CANCEL_LOOK.store(false, Ordering::Relaxed);
+        assert_eq!(returned(&t.l.sums(), &t.to, &mut all).unwrap().len(), 2);
+        // Deleted in the folder since: the gallery's is the only one now.
+        fs::remove_file(t.to.archive.join(PHONE).join("IMG_1.HEIC")).unwrap();
+        let left = returned(&t.l.sums(), &t.to, &mut all).unwrap();
+        assert_eq!((left.len(), left[0].size), (1, 6));
+        let mut none = |_: &[String]| Err("no answer".to_string());
+        assert!(returned(&t.l.sums(), &t.to, &mut none).is_err());
     }
 }

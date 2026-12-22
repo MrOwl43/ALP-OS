@@ -2414,9 +2414,8 @@ impl Live {
             "secret/returned/delete" => {
                 body(req)?;
                 self.not_critical()?;
-                let _way = self.secret_enter()?;
-                let n = secret_move::delete_returned()?;
-                Ok(Response::json(200, &json!({"deleted": n})))
+                secret_move::delete_returned(self.secret_enter()?);
+                Ok(Response::json(202, &json!({})))
             }
             _ => Err(Fail::new("request.not_found", "Not found.")),
         }
@@ -9637,6 +9636,65 @@ mod tests {
         assert_eq!(s, 202);
         wait(&l);
         assert_eq!(ERASE.load(Ordering::SeqCst), 1, "erased");
+    }
+
+    /// ADR 0057: every route needs the signed-in console, and the folder
+    /// itself needs its own password on top.
+    #[test]
+    fn the_secret_folder_is_for_the_signed_in_console_only() {
+        const ROUTES: [&str; 15] = [
+            "create",
+            "unlock",
+            "rewrap",
+            "password",
+            "lock",
+            "delete/confirm",
+            "delete",
+            "list",
+            "find",
+            "remove",
+            "out",
+            "move",
+            "move/go-on",
+            "move/stop",
+            "returned/delete",
+        ];
+        // Not signed in (the index is not open here): nothing answers.
+        let shut = Live::new(chain::Store::new(
+            std::env::temp_dir().join(format!("alpd-secret-{}", std::process::id())),
+        ));
+        for r in ROUTES {
+            let (s, v) = call(&shut, "POST", &format!("secret/{r}"), "{}");
+            assert!(matches!(s, 401 | 409), "{r}: {s} {v}");
+        }
+        assert_eq!(shut.state(false)["secret"], Value::Null);
+        let l = live("secret");
+        for r in ROUTES {
+            assert_eq!(call(&l, "GET", &format!("secret/{r}"), "").0, 405, "{r}");
+        }
+        // Signed in, but nobody typed the folder's password.
+        for r in ["list", "find", "remove", "out"] {
+            let v = call(
+                &l,
+                "POST",
+                &format!("secret/{r}"),
+                r#"{"media": "x", "at": ["Cameras", "a", "b.jpg"]}"#,
+            );
+            assert_eq!(key(&v), (403, Some("secret.locked")), "{r}");
+        }
+        assert_eq!(call(&l, "GET", "secret/view", "").0, 403);
+        assert_eq!(call(&l, "POST", "secret/view", "{}").0, 405);
+        // Deleting needs a confirmation that was given for it, once.
+        let v = call(&l, "POST", "secret/delete", r#"{"confirm": "x"}"#);
+        assert_eq!(key(&v), (409, Some("format.confirm_stale")));
+        // An import into it does not start as one into the archive.
+        let v = call(
+            &l,
+            "POST",
+            "media/import/look",
+            r#"{"media": "x", "into": "secret"}"#,
+        );
+        assert_ne!(v.0, 202);
     }
 
     #[test]

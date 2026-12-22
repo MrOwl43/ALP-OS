@@ -225,6 +225,8 @@ pub const KEYS: &[&str] = &[
     "secret.returned",
     "secret.returned.one",
     "secret.returned.go",
+    "secret.returned.ask",
+    "secret.returned.sub",
     "secret.remove",
     "secret.remove.ask",
     "secret.remove.sub",

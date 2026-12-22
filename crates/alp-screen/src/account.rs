@@ -145,7 +145,7 @@ impl AccountUi {
         // Offered here and on the Files page, never in setup (ADR 0037).
         let secret_row = crate::icon_row(&ctx.t("secret.title"), "alp:lockC", Tone::Violet);
         secret_row.set_subtitle(&ctx.t("secret.settings.sub"));
-        let secret_btn = suffix(&ctx.t("common.open"), "go-next-symbolic");
+        let secret_btn = suffix(&ctx.t("secret.open"), "go-next-symbolic");
         secret_row.add_suffix(&secret_btn);
         group.add(&secret_row);
         page.add(&group);

@@ -172,6 +172,9 @@ state is in that file. Open: what held the pool at Start over is fixed in three 
 One disk keeps one copy (2026-12-22, ADR 0055, branch claude/0.3-one-copy): a new archive on one disk has the whole disk as room,
 setup recommends a second disk, Backup Disk and the damage alert say what one disk means. Not run in a VM yet (`t-inst-04` expects it).
 
+Secret folder (2026-12-22, ADR 0057, branch claude/0.3-secret-folder): an encrypted folder of its own in every archive, on the Files page,
+in Settings and from the gallery's window. Unit tests run the real gocryptfs; not run in a VM or on a real computer yet.
+
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 
 - The photos' disk list (`archive/candidates`) answers before the password is saved (it was

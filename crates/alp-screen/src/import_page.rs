@@ -132,9 +132,14 @@ impl ImportUi {
     /// files go into the open Secret folder.
     pub fn open(self: &Rc<Self>, secret: bool) {
         self.note.set("");
-        self.secret.set(secret);
-        self.ctx.stack.set_visible_child_name(PAGE);
         let v = self.shown.borrow().clone();
+        if self.secret.replace(secret) != secret
+            && let Some(v) = &v
+        {
+            // "Save in" says where the files really go.
+            self.draw(v);
+        }
+        self.ctx.stack.set_visible_child_name(PAGE);
         if let Some(v) = v
             && (matches!(v.stage, Stage::Choose | Stage::Done { .. })
                 || (matches!(v.stage, Stage::Found { .. }) && v.secret != secret))
