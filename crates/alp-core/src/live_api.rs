@@ -294,6 +294,9 @@ const SYSTEM_PASSWORD_CHANGE: PasswordChange = PasswordChange {
     apply: apply_password_change,
 };
 
+/// Held by a password change and by a sign-in's key work (ADR 0054).
+static PASSWORD_CHANGE: Mutex<()> = Mutex::new(());
+
 /// How long the three positions of a password change stay the same
 /// without use (ADR 0054). A wrong answer keeps them.
 const CHANGE_POSITIONS_FOR: Duration = Duration::from_secs(30 * 60);
@@ -304,6 +307,18 @@ const CHANGE_POSITIONS_FOR: Duration = Duration::from_secs(30 * 60);
 /// archive's password file and the archive disks' password slots. Never
 /// logs a secret.
 fn apply_password_change(new: &str, current: Option<&str>) -> Result<(), Fail> {
+    // One change at a time, never next to a sign-in's key work; a second
+    // change waits for nobody: it is refused.
+    let _change = match PASSWORD_CHANGE.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err(Fail::new(
+                "password.change_busy",
+                "The password is being changed already. Please wait a moment.",
+            ));
+        }
+    };
     index::change_password(new, current)?;
     eprintln!("alpd: the ALP-OS Password was changed");
     if let Err(e) = admin::set_password(new) {
@@ -313,7 +328,7 @@ fn apply_password_change(new: &str, current: Option<&str>) -> Result<(), Fail> {
     pool::password_changed();
     let typed = zeroize::Zeroizing::new(new.to_string());
     std::thread::spawn(move || {
-        if let Err(e) = archive::bind_password(&typed) {
+        if let Err(e) = archive::bind_password_if_current(&typed) {
             eprintln!("alpd: password reopening not changed yet: {e}");
         }
         // ADR 0041: every disk's password slot follows (added and tested
@@ -508,6 +523,16 @@ impl Tries {
     }
 }
 
+/// "Too many tries": wait `wait` seconds (every password check).
+fn wait_fail(wait: u64) -> Fail {
+    let mut f = Fail::new(
+        "password.wait",
+        format!("Too many tries. Please wait {wait} seconds, then try again."),
+    );
+    f.retry_after = Some(wait);
+    f
+}
+
 fn no_archive_for_phones() -> Fail {
     Fail::new(
         "pair.no_archive",
@@ -594,7 +619,10 @@ fn status_for(key: &str) -> u16 {
         "immich.starting" => 503,
         "locked" | "index.exists" | "state.not_ready" => 409,
         "password.wrong" | "recovery.wrong" | "disk.locked" | "password.words_wrong" => 403,
-        "password.change_none" | "password.change_again" => 409,
+        "password.change_none"
+        | "password.change_again"
+        | "password.change_busy"
+        | "password.change_pending" => 409,
         "password.change_failed" => 500,
         "disk.open" => 409,
         "prefs.invalid" | "setup.invalid" | "archive.name" => 422,
@@ -1201,12 +1229,7 @@ impl Live {
     fn password_wait(&self) -> Result<(), Fail> {
         let wait = lock(&self.tries).wait();
         if wait > 0 {
-            let mut f = Fail::new(
-                "password.wait",
-                format!("Too many tries. Please wait {wait} seconds, then try again."),
-            );
-            f.retry_after = Some(wait);
-            return Err(f);
+            return Err(wait_fail(wait));
         }
         Ok(())
     }
@@ -1330,18 +1353,26 @@ impl Live {
         // ADR 0053: the restart slot, made once with the typed password, so
         // that planned restarts open the archive by themselves.
         let proof = zeroize::Zeroizing::new(pw.to_string());
+        let maintenance = index::protection() != "none";
         std::thread::spawn(move || {
-            // ADR 0054: a password change a power cut left is settled by
-            // the password just typed (it wins), then the change slot.
+            // Never next to a running password change (ADR 0054).
+            let _change = lock(&PASSWORD_CHANGE);
+            // A password change a power cut left is settled by the
+            // password just typed (it wins); the disks and the folder
+            // archive's password file then follow it (below).
             match index::password_change_settle(&proof) {
                 Ok(Some(done)) => {
                     eprintln!("alpd: an interrupted password change was settled ({done:?})");
-                    if let Err(e) = admin::set_password(&proof) {
-                        eprintln!("alpd: maintenance login not set: {e}");
-                    }
+                    archive::password_changed();
+                    pool::password_changed();
                 }
                 Ok(None) => {}
                 Err(e) => eprintln!("alpd: an interrupted password change is not settled: {e}"),
+            }
+            // The maintenance login follows every right typed password, so
+            // a change cut before it (or a failed mkpasswd) heals here.
+            if maintenance && let Err(e) = admin::set_password(&proof) {
+                eprintln!("alpd: maintenance login not set: {e}");
             }
             if let Err(e) = index::change_key_ensure(&proof) {
                 eprintln!("alpd: password change key not prepared: {e}");
@@ -1353,19 +1384,20 @@ impl Live {
                 Ok(false) => {}
                 Err(e) => eprintln!("alpd: planned-restart unlock not prepared: {e}"),
             }
-        });
-        let typed = zeroize::Zeroizing::new(pw.to_string());
-        std::thread::spawn(move || {
+            drop(_change);
+            // The archive opens a moment after an unlock: wait for it.
             let t = Instant::now();
             while !archive::is_open() && t.elapsed() < Duration::from_secs(300) {
                 std::thread::sleep(Duration::from_secs(5));
             }
-            if let Err(e) = archive::bind_password(&typed) {
+            // Both check that the password still opens the index, so a
+            // late run never brings back a changed password (ADR 0054).
+            if let Err(e) = archive::bind_password_if_current(&proof) {
                 eprintln!("alpd: password reopening not set: {e}");
             }
             // ADR 0041: the password's key slot on every disk of an
             // encrypted pool (archives made before 0.3 get it here).
-            if let Err(e) = pool::password_sync(&typed, false) {
+            if let Err(e) = pool::password_sync(&proof, false) {
                 eprintln!("alpd: password key on the archive disks not set: {e}");
             }
         });
@@ -1818,8 +1850,19 @@ impl Live {
                         (p, w)
                     })
                     .collect();
+                // The wait, the check and a wrong try under one lock, so
+                // parallel answers cannot slip past the back-off.
+                let mut tries = lock(&self.tries);
+                let wait = tries.wait();
+                if wait > 0 {
+                    return Err(wait_fail(wait));
+                }
                 if !(self.pwc.words)(&pairs) {
-                    return Err(words_wrong());
+                    tries.failed();
+                    return Err(Fail::new(
+                        "password.words_wrong",
+                        "These words are not right. Please check them against your paper.",
+                    ));
                 }
                 false
             }
@@ -7995,7 +8038,7 @@ mod tests {
 
     fn words_check(typed: &[(usize, &str)]) -> bool {
         let words: Vec<String> = CHANGE_WORDS.iter().map(|w| w.to_string()).collect();
-        alp_live::wordcheck::Check::make(&words, [9; 32]).verify(typed)
+        alp_live::wordcheck::Check::make("pool:t", &words, [9; 32]).verify(typed)
     }
 
     /// The body never carries a secret that was sent.

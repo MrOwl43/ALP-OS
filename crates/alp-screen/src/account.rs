@@ -63,6 +63,17 @@ fn pw_entry(ctx: &Ctx, label: &str) -> gtk4::PasswordEntry {
     e
 }
 
+/// Wipe every text in a JSON value (words and passwords of a request)
+/// before it is dropped.
+fn wipe_json(v: &mut Value) {
+    match v {
+        Value::String(s) => zeroize::Zeroize::zeroize(s),
+        Value::Array(a) => a.iter_mut().for_each(wipe_json),
+        Value::Object(o) => o.values_mut().for_each(wipe_json),
+        _ => {}
+    }
+}
+
 /// What was wrong with the last try goes once the person types again (walk
 /// of 0.2.94: "too short" stayed under a password long enough).
 fn clear_on_typing(note: &Rc<style::Note>, fields: &[&gtk4::PasswordEntry]) {
@@ -269,7 +280,11 @@ impl AccountUi {
                                     .collect()
                             })
                             .unwrap_or_default();
-                        me.words_page(&pos);
+                        if pos.len() == 3 {
+                            me.words_page(&pos);
+                        } else {
+                            me.ctx.fail(&local_error("password.change_again"));
+                        }
                     }
                     Some("words_all") => {
                         me.all_words_page(&from, v["passphrase"].as_bool().unwrap_or(false))
@@ -477,7 +492,14 @@ impl AccountUi {
                 p1.set_text("");
                 p2.set_text("");
                 forget();
-                me.change_danger(body, a);
+                // Kept as wiped text until it is sent, not as a long-lived
+                // JSON value.
+                let mut body = body;
+                body["new_password"] = Value::from(a.as_str());
+                body["confirm"] = Value::from(a.as_str());
+                let text = Zeroizing::new(body.to_string());
+                wipe_json(&mut body);
+                me.change_danger(text);
             }
         };
         let submit = Rc::new(submit);
@@ -489,12 +511,9 @@ impl AccountUi {
 
     /// The warning and the slide; then alpd changes the password everywhere
     /// in one step (ADR 0054). `proof`: the words or the current password.
-    fn change_danger(self: &Rc<Self>, proof: Value, new: Zeroizing<String>) {
+    fn change_danger(self: &Rc<Self>, body: Zeroizing<String>) {
         let ctx = &self.ctx;
         let (c1, c2) = (ctx.clone(), ctx.clone());
-        let mut body = proof;
-        body["new_password"] = Value::from(new.as_str());
-        body["confirm"] = Value::from(new.as_str());
         let body = Rc::new(body);
         dialogs::danger(
             ctx,
@@ -512,7 +531,12 @@ impl AccountUi {
                     let c = c2.clone();
                     let body = (*body).clone();
                     c2.run(
-                        move |cl| cl.post_slow("live/password/change", &body),
+                        move |cl| {
+                            let mut v: Value = serde_json::from_str(&body).unwrap_or_default();
+                            let r = cl.post_slow("live/password/change", &v);
+                            wipe_json(&mut v);
+                            r
+                        },
                         move |r| match r {
                             Ok(_) => {
                                 c.refresh();

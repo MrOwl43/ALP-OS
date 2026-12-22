@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0054 — Change the ALP-OS Password with three recovery words
 
-- **Status:** Accepted by the owner 2026-12-22 (option A). Amends ADR 0013 ("the words are never stored": a
+- **Status:** Accepted by the owner 2026-12-22 (option A). **Unverified on real cryptsetup** until the
+  owner's test list `docs/qa/0.3-password-change-tests.md` passes on a real computer (only command mocks
+  have run; VM runs are not used for this). Amends ADR 0013 ("the words are never stored": a
   check of them is now kept inside the encrypted index) and builds on ADRs 0041, 0048 and 0053.
 - **Date:** 2026-12-22
 
@@ -46,6 +48,10 @@ readable only while it is open, rate-limited like password tries.
   which opens every archive disk by itself. No other design with three random positions does much
   better: any check of three words is a check of 33 bits, which a fast hash cannot protect. With serious
   encryption the words alone still do not open anything (the extra passphrase is not in the check).
+- **Bound to the archive:** the file names the archive it belongs to (`archive pool:<fs uuid>`, or
+  `archive folder:<fs uuid>:<id>`). A check of another archive (forgotten with "choose again", a reset that
+  keeps the disks, a restore or adoption that replaced the record) never counts and is removed when read;
+  forgetting an archive or a pool also removes it.
 - **Kept in step with the words:** the check is removed (synced) **before** a recovery code is committed
   and written **after** the commit succeeded: in Settings ("Get new words", `recovery/commit`) and in
   setup v3 (`install/words/commit`, whose helper receives the words on stdin next to the password).
@@ -66,7 +72,10 @@ readable only while it is open, rate-limited like password tries.
 The three positions are drawn by alpd from kernel randomness (as for `recovery/commit`), kept in alpd's
 memory and returned again by every `GET` until a change succeeds or 30 minutes pass without use; a
 wrong answer does not draw new ones (so a person who knows only some words cannot wait for "their"
-positions). alpd restarting forgets them. In `words_all` the 12 words are checked against the archive's
+positions). alpd restarting forgets them, and so does 30 minutes without use: a person who knows only
+some of the words could then hope for other positions, at most once per restart or half hour, and every
+wrong answer still counts in the back-off. Accepted (keeping positions across restarts would put them on
+disk for little gain). In `words_all` the 12 words are checked against the archive's
 real recovery slots (`archive::check_recovery`, cryptsetup), the same check as "Check my words".
 
 ### 3. The authority to add a key slot without the old password
@@ -76,7 +85,10 @@ A **dedicated index key slot, slot 29 (the change slot)**: a random 256-bit key 
 ADR 0053: after the typed password opened the index (sign-in, setup, unlock), with that password as the
 proof (`luksAddKey`, both secrets on stdin, PBKDF2 with 1000 iterations because the key is random).
 Unlike slot 30 it is also made with serious encryption: it never leaves the index and never opens
-anything by itself at start (no ticket), so it does not weaken "password at every start".
+anything by itself at start (no ticket), so it does not weaken "password at every start". With serious
+encryption, 3 words **without** the extra passphrase can set a new password on a system that is open and
+signed in; the passphrase protects the words' own key slots, not this console step. Accepted by the owner's
+choice of option A (the same person could already use the open archive).
 If slot 29 is not there yet (nobody typed the password since this version and the index was opened by
 a planned restart), slot 30's kept key is used as the proof instead. If neither works, the mode is
 `password` and the typed current password is the proof.
@@ -95,11 +107,16 @@ keys; unchanged), serious mode (its flag and its passphrase are separate; unchan
 
 Encrypted index, one change at a time, refused while "Encrypt later" runs or was cut off:
 
+0. Refused while a marker of an interrupted change exists (`password.change_pending`): the next typed
+   sign-in settles it first. Refused while another change runs (`password.change_busy`); one lock covers
+   the whole change, including the follow-up work below, and a sign-in's key work.
 1. Write the marker `keys/password-change` (`alp-password-change 1`, `slot N`) inside the index.
    N = the lowest free slot from 0 to 28.
 2. `cryptsetup luksAddKey --batch-mode --force-password --disable-external-tokens --key-file=-
    --keyfile-size=<proof length> --key-slot=<29|30> --new-key-slot=N --pbkdf argon2id --pbkdf-memory 262144
    <dev>`; stdin = the proof key's 64 hex bytes, then the new password and a newline.
+   If luksAddKey fails, the header is read again: a slot N that is there anyway is removed with the
+   proof; the marker goes only when slot N is known to be gone (else the next sign-in settles it).
 3. `cryptsetup open --test-passphrase --disable-external-tokens --key-slot=N --key-file=- <dev>` with the
    new password. If it does not open: slot N is removed again (proof as below), the marker goes, and the
    old password still works.
@@ -136,6 +153,9 @@ the old one atomically, then the maintenance login. Level "none" has no password
   no control characters). Error keys: `password.wait`, `password.wrong`, `password.words_wrong`,
   `password.mismatch`, `password.change_none`, `password.change_again`, `password.change_failed`
   (catalog code ALP-KEY-200).
+- The maintenance login follows every right typed password (also after a settled change), so a change
+  cut before step 6, or a failed `mkpasswd`, heals at the next sign-in. A settled change also resets the
+  disks' and the folder archive's "in step" flags, so they follow the password that won.
 - Never logged: words, passwords, keys. They are held in `Zeroizing` buffers; error texts never contain
   them (tested).
 
@@ -156,8 +176,8 @@ the old one atomically, then the maintenance login. Level "none" has no password
     or 30 allows removing slot k only while slot 29/30 stays.
   - `open --test-passphrase` verifies without activating; exit code 2 means "no key available" (as
     already used by ADRs 0053 and the index code).
-- Still to run on real hardware (VM harness, when VM runs are allowed): one change on a real LUKS2 index
-  with cryptsetup 2.7.5, including a power cut after step 2.
+- Still to run on a real computer (owner's list `docs/qa/0.3-password-change-tests.md`): changes on a real
+  LUKS2 index with cryptsetup 2.7.5, including a power cut after step 2. Until then this is unverified.
 
 ## Consequences
 
@@ -167,6 +187,7 @@ the old one atomically, then the maintenance login. Level "none" has no password
 - Anyone who can read the open index can read the words. Before, only the pool key was there; both give
   full access to the archive, so the exposure of the data does not change, but ADR 0013's "never
   stored" no longer holds for the index's contents. A future copy of the index's files (the ADR 0041
-  backup container) must not carry `keys/words.check` unless it is opened only by the words.
+  backup container) must not carry `keys/words.check` unless it is opened only by the words, and must
+  never carry `keys/change.key` (it opens the index; a backup opened with the password would hand it out).
 - One more reserved index slot (29). Start over's `cryptsetup erase` destroys it with the rest.
 - Needs a crypto review before it reaches users (word check, slot handling, the resume rule).

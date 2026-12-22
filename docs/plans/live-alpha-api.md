@@ -1124,7 +1124,8 @@ key slot added and tested before the old one goes), the maintenance login, the f
 file and every archive disk's password slot (in the background). Phones keep their own passwords.
 Errors: `400 password.mismatch`, `400 password.too_short`, `400 password.invalid`,
 `403 password.words_wrong`, `403 password.wrong`, `429 password.wait`, `409 password.change_again`
-(no positions: GET again), `409 password.change_none`, `500 password.change_failed` (ALP-KEY-200; the
+(no positions: GET again), `409 password.change_busy`, `409 password.change_pending` (an interrupted change:
+sign in again first), `409 password.change_none`, `500 password.change_failed` (ALP-KEY-200; the
 old password still works), `400 recovery.word_unknown`, `400 recovery.checksum`, `400 request.json`.
 
 ### `POST /api/v1/live/reset` → 202 `{ "job": Job }`

@@ -19,8 +19,12 @@ const MAGIC: &str = "alp-words-check 1";
 const DOMAIN: &[u8] = b"alp-words-check-v1";
 pub const SALT_BYTES: usize = 32;
 
-/// A parsed check: the salt and one tag per position (1-based in the API).
+/// A parsed check: the archive it belongs to, the salt and one tag per
+/// position (1-based in the API).
 pub struct Check {
+    /// The archive whose words these are (pool or folder id): a check
+    /// left from a forgotten or replaced archive never counts.
+    archive: String,
     salt: Zeroizing<[u8; SALT_BYTES]>,
     tags: Zeroizing<Vec<[u8; 32]>>,
 }
@@ -46,17 +50,23 @@ fn tag(salt: &[u8], pos: usize, word: &str) -> [u8; 32] {
 }
 
 impl Check {
-    /// The check of `words` (in order) with `salt`.
-    pub fn make(words: &[String], salt: [u8; SALT_BYTES]) -> Self {
+    /// The check of `words` (in order) of `archive` with `salt`.
+    pub fn make(archive: &str, words: &[String], salt: [u8; SALT_BYTES]) -> Self {
         let tags = words
             .iter()
             .enumerate()
             .map(|(i, w)| tag(&salt, i + 1, w))
             .collect();
         Check {
+            archive: archive.to_string(),
             salt: Zeroizing::new(salt),
             tags: Zeroizing::new(tags),
         }
+    }
+
+    /// The archive these words belong to.
+    pub fn archive(&self) -> &str {
+        &self.archive
     }
 
     /// How many words the code has.
@@ -93,9 +103,11 @@ impl Check {
     /// The file's text.
     pub fn render(&self) -> Zeroizing<String> {
         let mut s = Zeroizing::new(String::with_capacity(
-            MAGIC.len() + 72 + self.tags.len() * 65,
+            MAGIC.len() + self.archive.len() + 82 + self.tags.len() * 65,
         ));
         s.push_str(MAGIC);
+        s.push_str("\narchive ");
+        s.push_str(&self.archive);
         s.push_str("\nsalt ");
         push_hex(&mut s, &self.salt[..]);
         s.push('\n');
@@ -112,6 +124,10 @@ impl Check {
         if lines.next()? != MAGIC {
             return None;
         }
+        let archive = lines.next()?.strip_prefix("archive ")?.trim().to_string();
+        if archive.is_empty() {
+            return None;
+        }
         let salt: [u8; SALT_BYTES] = unhex(lines.next()?.strip_prefix("salt ")?)?;
         let mut tags = Zeroizing::new(Vec::new());
         for l in lines.filter(|l| !l.is_empty()) {
@@ -121,6 +137,7 @@ impl Check {
             return None;
         }
         Some(Check {
+            archive,
             salt: Zeroizing::new(salt),
             tags,
         })
@@ -175,7 +192,7 @@ mod tests {
 
     #[test]
     fn right_wrong_and_wrong_position() {
-        let c = Check::make(&words(), [7; 32]);
+        let c = Check::make("pool:f1", &words(), [7; 32]);
         assert!(c.verify(&[(3, "thank"), (7, "worth"), (12, "yellow")]));
         // Typed with spaces and capitals, as people do.
         assert!(c.verify(&[(3, " Thank "), (7, "WORTH"), (12, "yellow")]));
@@ -193,13 +210,14 @@ mod tests {
 
     #[test]
     fn the_file_round_trips_and_holds_no_word() {
-        let c = Check::make(&words(), [0xab; 32]);
+        let c = Check::make("pool:f1", &words(), [0xab; 32]);
         let text = c.render();
         for w in words() {
             assert!(!text.contains(&w), "a word in the file: {w}");
         }
         let back = Check::parse(&text).unwrap();
         assert_eq!(back.words(), 12);
+        assert_eq!(back.archive(), "pool:f1");
         assert!(back.verify(&[(1, "legal"), (5, "wave"), (12, "yellow")]));
         assert_eq!(
             format!("{back:?}"),
@@ -209,8 +227,8 @@ mod tests {
 
     #[test]
     fn the_salt_changes_every_tag() {
-        let a = Check::make(&words(), [1; 32]).render();
-        let b = Check::make(&words(), [2; 32]).render();
+        let a = Check::make("pool:f1", &words(), [1; 32]).render();
+        let b = Check::make("pool:f1", &words(), [2; 32]).render();
         let shared = a
             .lines()
             .skip(2)
@@ -221,8 +239,9 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_no_check() {
-        let text = Check::make(&words(), [3; 32]).render();
+        let text = Check::make("pool:f1", &words(), [3; 32]).render();
         assert!(Check::parse("").is_none());
+        assert!(Check::parse(&text.replace("archive pool:f1", "archive ")).is_none());
         assert!(Check::parse(&text.replace("alp-words-check 1", "alp-words-check 2")).is_none());
         // Cut short (a torn write cannot happen with the atomic rename, but
         // a damaged file must never count).

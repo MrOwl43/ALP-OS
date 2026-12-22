@@ -1705,6 +1705,11 @@ pub fn forget(say: crate::job::Progress) -> Result<Option<String>, String> {
         "{} reset: the photo disks are kept as they are (Start over without erasing)",
         crate::job::LOG_PREFIX
     );
+    // The forgotten pool's words must not prove a password change (ADR
+    // 0054); the index is erased right after anyway.
+    if let Err(e) = crate::index::words_check_remove() {
+        eprintln!("ALP-OS Live: reset: the words' check stays until the erase: {e}");
+    }
     forget_record()?;
     let names: Vec<String> = (0..rec.members.len()).map(|i| rec.name(i)).collect();
     Ok(Some(keep_words(&names, rec.encrypted)))

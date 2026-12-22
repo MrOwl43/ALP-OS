@@ -267,14 +267,22 @@ pub fn ensure_change_key(
 /// marker, new slot (argon2id), test it, remove every other password slot
 /// with the new password as proof, remove the marker. If the new slot does
 /// not open, it is removed again and the old password still works.
+/// `left`: the slot a marker of an interrupted change still names; then
+/// nothing is done ([`settle`] it first, with a typed password).
 /// Returns the new slot.
 pub fn change(
     r: &mut dyn Run,
     dev: &str,
     proof: &Proof,
     new_password: &str,
+    left: Option<u8>,
     marker: &mut dyn FnMut(Option<u8>) -> std::result::Result<(), String>,
 ) -> Result<u8> {
+    if let Some(n) = left {
+        return Err(error(format!(
+            "an interrupted change (slot {n}) must be settled by a sign-in first"
+        )));
+    }
     proof.check()?;
     one_line(new_password)?;
     if !proof_works(r, dev, proof)? {
@@ -308,9 +316,18 @@ pub fn change(
     drop(input);
     if !out.ok {
         let e = fail(&format!("luksAddKey {dev} slot {n}"), &out);
-        // Nothing was added (cryptsetup writes the slot last): the old
-        // password stays; the marker goes.
-        let _ = marker(None);
+        // cryptsetup may have written the slot before it failed: look. A
+        // slot n that is there goes again with the original proof; only
+        // when the header says it is gone does the marker go too (else the
+        // next sign-in settles it).
+        let gone = match keyslots(r, dev) {
+            Ok(used) if !used.contains(&n) => true,
+            Ok(_) => kill(r, dev, proof, n).is_ok(),
+            Err(_) => false,
+        };
+        if gone {
+            let _ = marker(None);
+        }
         return Err(e);
     }
     let tested = password_opens(r, dev, new_password, Some(n));
@@ -400,6 +417,8 @@ mod tests {
         /// luksAddKey "succeeds" but stores another secret (a slot that
         /// does not open with the new password).
         add_corrupts: bool,
+        /// luksAddKey writes the slot, then fails (a cut write reported).
+        add_writes_then_fails: bool,
     }
 
     impl Luks {
@@ -412,6 +431,7 @@ mod tests {
                 calls: Vec::new(),
                 fail_on: None,
                 add_corrupts: false,
+                add_writes_then_fails: false,
             }
         }
 
@@ -519,6 +539,9 @@ mod tests {
                         stored.push(b'!');
                     }
                     self.slots.insert(slot, stored);
+                    if self.add_writes_then_fails {
+                        return no(1, "Failed to write the header.");
+                    }
                     let kdf = args
                         .iter()
                         .position(|a| a == "--pbkdf")
@@ -581,6 +604,7 @@ mod tests {
                 key: &key,
             },
             NEW,
+            None,
             &mut |m| {
                 seen.push(m);
                 Ok(())
@@ -619,6 +643,7 @@ mod tests {
                 key: &key,
             },
             NEW,
+            None,
             &mut any_marker(),
         )
         .unwrap();
@@ -627,7 +652,15 @@ mod tests {
         assert!(l.slots.contains_key(&30));
 
         let mut l = Luks::new();
-        change(&mut l, DEV, &Proof::Password(OLD), NEW, &mut any_marker()).unwrap();
+        change(
+            &mut l,
+            DEV,
+            &Proof::Password(OLD),
+            NEW,
+            None,
+            &mut any_marker(),
+        )
+        .unwrap();
         assert_eq!(l.opens(NEW), [1]);
         assert!(l.opens(OLD).is_empty());
     }
@@ -645,6 +678,7 @@ mod tests {
                 key: &other,
             },
             NEW,
+            None,
             &mut |_| panic!("no marker for a refused change"),
         )
         .unwrap_err();
@@ -655,6 +689,7 @@ mod tests {
             DEV,
             &Proof::Password("not it"),
             NEW,
+            None,
             &mut any_marker(),
         )
         .unwrap_err();
@@ -673,6 +708,7 @@ mod tests {
                 DEV,
                 &Proof::Key { slot: 0, key: &key },
                 NEW,
+                None,
                 &mut any_marker()
             )
             .is_err()
@@ -694,6 +730,7 @@ mod tests {
                 key: &key,
             },
             NEW,
+            None,
             &mut |m| {
                 seen.push(m);
                 Ok(())
@@ -719,6 +756,7 @@ mod tests {
                 key: &key,
             },
             NEW,
+            None,
             &mut any_marker(),
         )
         .unwrap_err();
@@ -743,6 +781,7 @@ mod tests {
                 key: &key,
             },
             NEW,
+            None,
             &mut |m| {
                 seen.push(m);
                 Ok(())
@@ -776,6 +815,7 @@ mod tests {
                 key: &key,
             },
             NEW,
+            None,
             &mut any_marker(),
         )
         .unwrap();
@@ -831,6 +871,7 @@ mod tests {
                 DEV,
                 &Proof::Password(OLD),
                 "two\nlines",
+                None,
                 &mut any_marker()
             )
             .is_err()
@@ -840,6 +881,57 @@ mod tests {
             format!("{:?}", Proof::Password(OLD)),
             "Proof::Password(<redacted>)"
         );
+    }
+
+    #[test]
+    fn a_left_marker_is_settled_first() {
+        let key = UnlockKey::generate().unwrap();
+        let mut l = Luks::new().with_key(CHANGE_SLOT, &key);
+        let proof = Proof::Key {
+            slot: CHANGE_SLOT,
+            key: &key,
+        };
+        let e = change(&mut l, DEV, &proof, NEW, Some(1), &mut |_| {
+            panic!("the marker stays as it is")
+        })
+        .unwrap_err();
+        assert!(e.detail.contains("settled"), "{}", e.detail);
+        assert!(l.calls.is_empty());
+    }
+
+    #[test]
+    fn an_add_that_wrote_the_slot_and_failed_is_removed_again() {
+        let key = UnlockKey::generate().unwrap();
+        let mut l = Luks::new().with_key(CHANGE_SLOT, &key);
+        l.add_writes_then_fails = true;
+        let mut seen = Vec::new();
+        let proof = Proof::Key {
+            slot: CHANGE_SLOT,
+            key: &key,
+        };
+        let e = change(&mut l, DEV, &proof, NEW, None, &mut |m| {
+            seen.push(m);
+            Ok(())
+        })
+        .unwrap_err();
+        no_secret(&e);
+        assert_eq!(seen, [Some(1), None]);
+        assert!(!l.slots.contains_key(&1));
+        assert_eq!(l.opens(OLD), [0]);
+        // The removal itself fails: the marker stays for the next sign-in.
+        let mut l = Luks::new().with_key(CHANGE_SLOT, &key);
+        l.add_writes_then_fails = true;
+        l.fail_on = Some(("luksKillSlot", 1));
+        let mut seen = Vec::new();
+        assert!(
+            change(&mut l, DEV, &proof, NEW, None, &mut |m| {
+                seen.push(m);
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(seen, [Some(1)]);
+        assert_eq!(l.opens(OLD), [0]);
     }
 
     #[test]

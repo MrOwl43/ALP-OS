@@ -3063,9 +3063,11 @@
       const i = h("input", { type: "text", id: "pww" + n, autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: 16 });
       return [i, h("div", { class: "field" }, h("label", { for: "pww" + n }, t("pwc.word.n", { n })), i)];
     };
-    const wordsProof = (inputs, pp) => () => {
-      const words = {};
-      for (const [n, i] of inputs) { const w = i.value.trim().toLowerCase(); if (!w) return null; words[String(n)] = w; }
+    // `optional`: positions that may stay empty all together (13 to 15: only papers made before 0.3 have them).
+    const wordsProof = (inputs, pp, optional) => () => {
+      const words = {}, extra = inputs.filter(([n]) => optional.includes(n)), filled = extra.filter(([, i]) => i.value.trim()).length;
+      if (filled && filled !== extra.length) return null;
+      for (const [n, i] of inputs) { const w = i.value.trim().toLowerCase(); if (!w) { if (optional.includes(n)) continue; return null; } words[String(n)] = w; }
       return pp && pp.value ? { words, passphrase: pp.value } : { words };
     };
     const byPassword = async () => {
@@ -3074,7 +3076,13 @@
     };
     if (ask.mode === "words" || ask.mode === "words_all") {
       const all = ask.mode === "words_all";
-      const nums = all ? Array.from({ length: ask.words || 12 }, (_, k) => k + 1) : (ask.positions || []);
+      // All the words: 12, or 15 on a paper made before 0.3 (like the screen's word sheet).
+      const nums = all ? Array.from({ length: 15 }, (_, k) => k + 1) : (ask.positions || []);
+      if (!all && nums.length !== 3) {
+        show("pwchange", (card) => card.append(codeHero("alp"), h("h1", {}, t("pwc.title")), banner("bad", { key: "password.change_again" }),
+          h("div", { class: "actions" }, h("button", { class: "link", type: "button", "data-back": "", onclick: () => openSettings("password") }, t("common.cancel")))), { foot: "" });
+        return;
+      }
       const inputs = [], fields = [];
       for (const n of nums) { const [i, f] = wordField(n); inputs.push([n, i]); fields.push(f); }
       let pp = null;
@@ -3083,7 +3091,7 @@
         fields.push(h("div", { class: "field" }, h("label", { for: "pwpp" }, t("where.reopen.pp")), pp));
       }
       if (all) fields.push(h("button", { class: "link", type: "button", onclick: byPassword }, t("pwc.all.use_password")));
-      newPasswordPage(t(all ? "pwc.all.sub" : "pwc.words.sub"), fields, wordsProof(inputs, pp));
+      newPasswordPage(t(all ? "pwc.all.sub" : "pwc.words.sub"), fields, wordsProof(inputs, pp, all ? [13, 14, 15] : []));
     } else await byPassword();
   }
   function newPasswordPage(sub, proofFields, proof) {

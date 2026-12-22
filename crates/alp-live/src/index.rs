@@ -1715,7 +1715,8 @@ pub fn words_check_write(words: &[String]) -> Result<(), String> {
     fs::File::open("/dev/urandom")
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut salt))
         .map_err(|e| format!("no random numbers: {e}"))?;
-    let check = crate::wordcheck::Check::make(words, salt);
+    let archive = words_archive_id().ok_or("no archive is set up")?;
+    let check = crate::wordcheck::Check::make(&archive, words, salt);
     zeroize::Zeroize::zeroize(&mut salt);
     write_atomic(&path(WORDS_CHECK_REL), &check.render())
 }
@@ -1729,13 +1730,31 @@ pub fn words_check_remove() -> Result<(), String> {
     remove_synced(&path(WORDS_CHECK_REL))
 }
 
-/// The check of the words, if the open index has a valid one.
+/// The archive a words' check belongs to: the pool's file system, else the
+/// folder archive's file system and id. None: no archive set up.
+fn words_archive_id() -> Option<String> {
+    if let Some(r) = crate::pool::record() {
+        return Some(format!("pool:{}", r.fs_uuid));
+    }
+    crate::archive::record().map(|r| format!("folder:{}:{}", r.fs_uuid, r.id))
+}
+
+/// The check of the words, if the open index has a valid one for the
+/// archive set up now. A check of another archive (forgotten, replaced,
+/// restored) is removed and never counts.
 pub fn words_check() -> Option<crate::wordcheck::Check> {
     if !is_open() {
         return None;
     }
     let text = zeroize::Zeroizing::new(fs::read_to_string(path(WORDS_CHECK_REL)).ok()?);
-    crate::wordcheck::Check::parse(&text)
+    let check = crate::wordcheck::Check::parse(&text)?;
+    if words_archive_id().as_deref() != Some(check.archive()) {
+        if let Err(e) = words_check_remove() {
+            eprintln!("ALP-OS Live: a words' check of another archive stays: {e}");
+        }
+        return None;
+    }
+    Some(check)
 }
 
 fn marker_read() -> Option<u8> {
@@ -1882,7 +1901,9 @@ pub fn change_mode(has_recovery: bool) -> Result<ChangeMode, Fail> {
 fn change_failed(e: impl std::fmt::Display) -> Fail {
     Fail::new(
         "password.change_failed",
-        format!("The password could not be changed: {e}. Your old password still works."),
+        format!(
+            "The password could not be changed: {e}. Your old password still works; if the change stopped half-way, the new one may work too, and the one you type at the next sign-in is the one kept."
+        ),
     )
     .with_code("ALP-KEY-200")
 }
@@ -1913,6 +1934,12 @@ pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
     if !encrypted_open() {
         return Err(Fail::new("locked", "Type your ALP-OS Password first."));
     }
+    if path(CHANGE_MARKER_REL).exists() {
+        return Err(Fail::new(
+            "password.change_pending",
+            "An earlier password change was interrupted. Lock the screen and sign in with the password you use now; then try again.",
+        ));
+    }
     let (name, _) = index_partition().map_err(change_failed)?;
     let dev = format!("/dev/{name}");
     let key = change_proof_key(&dev);
@@ -1935,6 +1962,7 @@ pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
         &dev,
         &proof,
         new,
+        marker_read(),
         &mut marker_write,
     )
     .map(drop)
