@@ -1770,8 +1770,11 @@ impl SetupUi {
             {
                 // The slide only counts at the very end.
                 let u = ui.clone();
-                summary_slide
-                    .connect_value_changed(move |s| u.summary_go.set_sensitive(s.value() >= 100.0));
+                summary_slide.connect_value_changed(move |s| {
+                    let done = s.value() >= 100.0;
+                    u.summary_go.set_sensitive(done);
+                    u.summary_why.set_visible(!done);
+                });
             }
             {
                 let u = ui.clone();
@@ -1839,6 +1842,28 @@ impl SetupUi {
             style::mark_guarded(&ui.summary_go);
             let p2 = ui.pw2.clone();
             ui.pw1.connect_activate(move |_| style::focus_next(&p2));
+            // What was wrong with the last try (Enter in a field also tries)
+            // goes once the person types again: walk of 0.2.94.
+            for e in [&ui.pw1, &ui.pw2] {
+                let u = ui.clone();
+                e.connect_changed(move |e| {
+                    if !e.text().is_empty() {
+                        u.pw_note.set("");
+                    }
+                });
+            }
+            for e in [
+                &ui.restore.rpw_old,
+                &ui.restore.rpw_new1,
+                &ui.restore.rpw_new2,
+            ] {
+                let u = ui.clone();
+                e.connect_changed(move |e| {
+                    if !e.text().is_empty() {
+                        u.restore.rpw_note.set("");
+                    }
+                });
+            }
             let u = ui.clone();
             ui.pool_retry.connect_clicked(move |_| {
                 u.pool_retry.set_visible(false);
@@ -3100,7 +3125,14 @@ impl SetupUi {
         self.summary_slide_hint.set_visible(strong);
         self.summary_go.set_sensitive(!strong);
         style::cancel_role(&self.summary_back, strong, t);
-        self.summary_why.set_visible(!strong);
+        // What is still missing, next to the button in the fixed bottom bar:
+        // on a small screen the slide can be below the fold.
+        self.summary_why.set_label(&if strong {
+            text(t, "summary.slide", "Slide to the end to erase these disks.")
+        } else {
+            t.t("summary.why")
+        });
+        self.summary_why.set_visible(true);
         // With the slide on this page the button says what it does.
         style::set_button_icon_text(
             &self.summary_go,

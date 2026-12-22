@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The screen's memory ceiling on its logind session scope (see
+# /usr/lib/alp/alp-screen-limits). alp-screen.service pulls this in on every
+# start and restart (Wants=); it runs once the screen's main process exists.
+#
+# Its own unit, not an ExecStartPost= of alp-screen.service: systemd resets
+# the unit's TTY for every command it runs (exec-invoke.c v257 calls
+# exec_context_tty_reset() unconditionally), so an ExecStartPost= hung up
+# /dev/tty1 (TTYVHangup=) and switched it to text mode (TTYReset=) just as
+# cage took it. The hangup's SIGHUP ended cage before its PAM session, the
+# unit counted that as a clean exit, and after a few such starts the start
+# limit handed tty1 to the text screen (T-SCREEN-01/02, CI run 50951670027).
+# This unit has no TTY settings, so it never touches the screen's terminal.
+[Unit]
+Description=ALP-OS: memory ceiling for the screen on this computer
+After=alp-screen.service
+Requisite=alp-screen.service
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/lib/alp/alp-screen-limits

@@ -63,6 +63,20 @@ fn pw_entry(ctx: &Ctx, label: &str) -> gtk4::PasswordEntry {
     e
 }
 
+/// What was wrong with the last try goes once the person types again (walk
+/// of 0.2.94: "too short" stayed under a password long enough).
+fn clear_on_typing(note: &Rc<style::Note>, fields: &[&gtk4::PasswordEntry]) {
+    for f in fields {
+        let n = note.clone();
+        // Not when the page empties the fields itself.
+        f.connect_changed(move |f| {
+            if !f.text().is_empty() {
+                n.set("");
+            }
+        });
+    }
+}
+
 /// A page with a big icon, a title, a line and the given content.
 fn form_page(
     ctx: &Ctx,
@@ -285,6 +299,7 @@ impl AccountUi {
         let cur = Rc::new(cur);
         let c = ctx.clone();
         cancel.connect_clicked(move |_| c.back_to("password"));
+        clear_on_typing(&note, &[&p1, &p2]);
         let submit = {
             let (me, p1, p2, note, cur) = (self.clone(), p1.clone(), p2.clone(), note, cur);
             move || {
@@ -617,6 +632,7 @@ impl AccountUi {
         let (p1b, p2b) = (p1.clone(), p2.clone());
         let c = ctx.clone();
         cancel.connect_clicked(move |_| c.back_to("password"));
+        clear_on_typing(&note, &[&p1, &p2]);
         let submit = {
             let me = self.clone();
             move || {

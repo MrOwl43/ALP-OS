@@ -1308,9 +1308,42 @@ mod tests {
         assert!(conflicts.contains("alp-live-screen.service"), "{conflicts}");
         // The memory ceiling goes on the logind session scope, where
         // pam_systemd moves the screen (the unit's own cgroup is empty).
+        // It runs in its own unit: systemd resets the screen's TTY for
+        // every command of this unit, and an ExecStartPost= hung up tty1
+        // under cage (CI run 50951670027). Only ExecStartPre=, ExecStart=
+        // and ExecStopPost= may run here.
+        for l in unit.lines() {
+            assert!(
+                !l.starts_with("ExecStartPost=")
+                    && !l.starts_with("ExecReload=")
+                    && !l.starts_with("ExecStop="),
+                "a command that would reset tty1 under cage: {l}"
+            );
+        }
+        assert!(unit.lines().any(|l| {
+            l.starts_with("Wants=")
+                && l.split_whitespace()
+                    .any(|w| w.ends_with("alp-screen-limits.service"))
+        }));
+        // The device wait opens no PAM session of its own ("!").
         assert!(
             unit.lines()
-                .any(|l| l == "ExecStartPost=-+/usr/lib/alp/alp-screen-limits")
+                .any(|l| l.starts_with("ExecStartPre=!/bin/sh "))
+        );
+        let limits_unit = include_str!(
+            "../../../image/mkosi.profiles/installed/extra/usr/lib/systemd/system/alp-screen-limits.service"
+        );
+        assert!(
+            limits_unit
+                .lines()
+                .any(|l| l == "ExecStart=-/usr/lib/alp/alp-screen-limits")
+        );
+        assert!(limits_unit.lines().any(|l| l == "After=alp-screen.service"));
+        assert!(
+            !limits_unit
+                .lines()
+                .any(|l| l.starts_with("TTY") || l.starts_with("Standard")),
+            "the limits unit must never touch the screen's terminal"
         );
         let helper = include_str!(
             "../../../image/mkosi.profiles/installed/extra/usr/lib/alp/alp-screen-limits"
