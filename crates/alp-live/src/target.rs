@@ -583,7 +583,8 @@ fn prepare_inside(
         // ADR 0041: the password alone also opens an encrypted archive
         // (nothing to do for an unencrypted one).
         say("Adding your password to the archive disks…");
-        crate::pool::password_sync(password, true).map_err(|e| failed(format!("the password key: {e}")))?;
+        crate::pool::password_sync(password, true)
+            .map_err(|e| failed(format!("the password key: {e}")))?;
     }
     Ok(())
 }

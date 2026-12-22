@@ -208,6 +208,11 @@ pub struct InstallUi {
     /// (`true`) or a disk prepared (`false`). After a failure only a pick
     /// of the same kind applies (the protection answer was given for it).
     stick_kind: std::cell::Cell<Option<bool>>,
+    /// With a restore: was that old archive encrypted? The saved index is
+    /// encrypted only for an encrypted one, so after a failure an encrypted
+    /// archive never follows a plain one (review B2: its key would lie
+    /// readable on the stick), nor the other way round.
+    stick_enc: std::cell::Cell<Option<bool>>,
     /// The first start's answer before the password is sent (`None`:
     /// Back to the password page). Wired in main.rs to setup.rs.
     pub on_first_pick: RefCell<Option<FirstPickHook>>,
@@ -900,6 +905,7 @@ impl InstallUi {
             pending_reopen: RefCell::new(None),
             pending_card: RefCell::new(None),
             stick_kind: std::cell::Cell::new(None),
+            stick_enc: std::cell::Cell::new(None),
             auto_start: std::cell::Cell::new(false),
             on_erase_failed: RefCell::new(None),
             on_erase_started: RefCell::new(None),
@@ -1104,7 +1110,9 @@ impl InstallUi {
                 self.reload();
                 return;
             };
-            if self.stick_after_pw.get() && self.stick_kind.get().is_some_and(|k| k != p.reopen) {
+            let other_kind = self.stick_kind.get().is_some_and(|k| k != p.reopen)
+                || (p.reopen && self.stick_enc.get().is_some_and(|e| e != p.encrypted));
+            if self.stick_after_pw.get() && other_kind {
                 self.choose_note.set_label(&text(
                     &self.texts,
                     "install.stick.samekind",
@@ -1556,7 +1564,7 @@ impl InstallUi {
     /// The restore picked on a stick card, after the password was sent:
     /// planned again, then started when the plan erases nothing and opens
     /// that disk ([`install::reopen_starts_unasked`]); else refused.
-    pub fn reopen_picked(self: &Rc<Self>, disk: &str) {
+    pub fn reopen_picked(self: &Rc<Self>, disk: &str, encrypted: bool) {
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
@@ -1566,6 +1574,7 @@ impl InstallUi {
         };
         *self.pending_reopen.borrow_mut() = Some(disk.to_string());
         self.stick_kind.set(Some(true));
+        self.stick_enc.set(Some(encrypted));
         let body = self.choice.borrow().json();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
@@ -1575,7 +1584,7 @@ impl InstallUi {
     fn stick_checked(self: &Rc<Self>, p: StickPick) {
         if self.stick_after_pw.get() {
             if p.reopen {
-                self.reopen_picked(&p.disk.disk);
+                self.reopen_picked(&p.disk.disk, p.encrypted);
             } else {
                 self.erase_picked(std::slice::from_ref(&p.disk), p.delete_os);
             }
@@ -1778,6 +1787,7 @@ impl InstallUi {
         }
         self.stick_after_pw.set(false);
         self.stick_kind.set(None);
+        self.stick_enc.set(None);
         self.cards_on.set(false);
         self.sync_way_rows();
         self.way.set(Way::Full);

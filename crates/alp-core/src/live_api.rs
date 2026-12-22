@@ -1132,6 +1132,28 @@ impl Live {
         }
     }
 
+    /// [`Self::check_password`] for the restore paths (`archive/reopen-pool`):
+    /// a right password does not reset the tries, so sending it with each
+    /// wrong recovery code never cancels the back-off (review of the 0.3
+    /// restore screens, S1). The tries reset once the archive opened.
+    fn check_password_keep_tries(&self, pw: &str) -> Result<(), Fail> {
+        self.password_wait()?;
+        match (self.password_ok)(pw) {
+            Ok(()) => {
+                if index::protection() != "none" {
+                    self.main_password_typed(pw);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if e.key == "password.wrong" {
+                    lock(&self.tries).failed();
+                }
+                Err(e)
+            }
+        }
+    }
+
     /// The main password was typed and is right: the disk binding is made
     /// and the family account gets its own random phone password once Immich
     /// answers (nothing when it has it already). The typed password is not
@@ -3875,7 +3897,7 @@ impl Live {
                     "There is no old archive from the installation to open.",
                 ));
             }
-            self.check_password(&pw)?;
+            self.check_password_keep_tries(&pw)?;
             return self.reopen_pool_job(
                 "Checking your password…",
                 Box::new(move |say| pool::reopen_with_password(&pw, say)),
@@ -3918,7 +3940,7 @@ impl Live {
             ));
         };
         if let Some(pw) = &new_pw {
-            self.check_password(pw)?;
+            self.check_password_keep_tries(pw)?;
         }
         self.reopen_pool_job(
             "Checking your recovery words…",

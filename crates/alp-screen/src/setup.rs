@@ -1412,7 +1412,7 @@ impl SetupUi {
                 &text(
                     t,
                     "restored.sub",
-                    "Everything came back: your photos and your settings.",
+                    "Everything came back: your photos and your files.",
                 ),
                 &[
                     restore.done_pw.root.upcast_ref(),
@@ -1892,6 +1892,14 @@ impl SetupUi {
             {
                 let u = ui.clone();
                 summary_back.connect_clicked(move |_| {
+                    // A restore picked on the stick's cards has no encrypt
+                    // question: its answer comes from the old archive and
+                    // must stay (review B1: a plain index would keep an
+                    // encrypted archive's key readable on the stick).
+                    if u.restore_card() {
+                        u.show_page(PwPage::Password);
+                        return;
+                    }
                     // One question back: encrypt or keep open, asked again.
                     u.encrypt.set(None);
                     u.show_page(PwPage::Protect);
@@ -2358,6 +2366,7 @@ impl SetupUi {
         self.chosen.borrow_mut().take();
         self.encrypt.set(None);
         self.no_pw.set(false);
+        self.restore.remembers.set(None);
         let forget = self.on_forget.borrow_mut().take();
         if let Some(f) = &forget {
             f();
@@ -3267,6 +3276,10 @@ impl SetupUi {
 
     /// An encrypted old archive was picked on the stick's cards: the
     /// password page asks "Do you remember your ALP-OS Password?" first.
+    fn restore_card(&self) -> bool {
+        matches!(&*self.chosen.borrow(), Some(Pick::Card(c)) if c.reopen)
+    }
+
     fn restore_asks_pw(&self) -> bool {
         matches!(&*self.chosen.borrow(), Some(Pick::Card(c)) if c.reopen && c.encrypted)
     }
@@ -3310,6 +3323,19 @@ impl SetupUi {
         }
         if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
             l.set_label(&lead);
+        }
+    }
+
+    /// The restored page's password line, and its Continue ready.
+    fn show_restored(&self) {
+        use alp_screen::restore_view::password_line;
+        let (by, _) = self.restore.sent.get();
+        let (key, fallback) = password_line(by);
+        self.restore
+            .done_pw
+            .say("ok", &text(&self.texts, key, fallback));
+        if self.stack.visible_child_name().as_deref() != Some(PAGES[9]) {
+            self.restore.done_go.set_sensitive(true);
         }
     }
 
@@ -3507,6 +3533,15 @@ impl SetupUi {
         ) {
             self.setup_pw.borrow_mut().take();
         }
+        // Restored, and setup has nothing more to ask: the restored page
+        // first, until Continue.
+        if step.is_none() && self.restore.ran.get() && !self.restore.acked.get() {
+            self.show_restored();
+            if visible.as_deref() != Some(PAGES[9]) {
+                self.stack.set_visible_child_name(PAGES[9]);
+            }
+            return true;
+        }
         let Some(step) = step else {
             if on_setup {
                 self.wipe_words();
@@ -3644,15 +3679,7 @@ impl SetupUi {
                 PAGES[1]
             }
             _ if self.restored_due(step) => {
-                use alp_screen::restore_view::password_line;
-                let (by, sent) = self.restore.sent.get();
-                let (key, fallback) = password_line(by, sent);
-                self.restore
-                    .done_pw
-                    .say("ok", &text(&self.texts, key, fallback));
-                if visible.as_deref() != Some(PAGES[9]) {
-                    self.restore.done_go.set_sensitive(true);
-                }
+                self.show_restored();
                 PAGES[9]
             }
             Step::Words {
@@ -3678,6 +3705,9 @@ impl SetupUi {
                 {
                     let f = failure(key, why);
                     if f.stays() {
+                        // Once: the person may then pick the other tab
+                        // (review S3); a new try shows the next answer.
+                        self.words_answered.set(true);
                         self.restore.tab.set(f.tab(self.restore.tab.get()));
                         self.show_restore_form(true);
                         let (k, fallback) = match f {
@@ -3868,7 +3898,12 @@ impl SetupUi {
                 self.words_busy.set(false);
                 match r {
                     // The job runs; the state shows its progress.
-                    Ok(_) => {}
+                    // The restored page follows even when the job ends
+                    // between two state reads (review S4).
+                    Ok(_) => {
+                        self.restore.ran.set(true);
+                        self.restore.acked.set(false);
+                    }
                     Err(e) => {
                         self.words_answered.set(true);
                         self.show_restore_form(true);

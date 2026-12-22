@@ -38,7 +38,7 @@ pub fn tabs(remembers: Option<bool>) -> &'static [Tab] {
 /// The three steps the restoring page shows (demo `restoring`).
 pub const MILESTONES: [(&str, &str); 3] = [
     ("restore.ms.open", "Opening your archive"),
-    ("restore.ms.settings", "Restoring ALP-OS settings"),
+    ("restore.ms.keys", "Connecting your disks to this computer"),
     ("restore.ms.files", "Checking your files"),
 ];
 
@@ -115,15 +115,18 @@ pub fn body(tab: Tab, words: &str, passphrase: &str, password: Option<&str>) -> 
     }
 }
 
-/// The restored page's password line (demo `restored`): opened with the
-/// words while a new password was set, the new one replaced the old one.
-pub fn password_line(by: Tab, sent_password: bool) -> (&'static str, &'static str) {
-    match (by, sent_password) {
-        (Tab::Words, true) => (
+/// The restored page's password line (demo `restored`). Opened with the
+/// words, the password chosen in this setup is the one: it signs in to
+/// this computer, and alpd moves the disks' password slots to it (with the
+/// words, or at the next sign-in). Opened with the password, it is the one
+/// from before (review S2: never name a password that no longer signs in).
+pub fn password_line(by: Tab) -> (&'static str, &'static str) {
+    match by {
+        Tab::Words => (
             "restored.pw.new",
-            "Your ALP-OS Password from this setup now opens the restored archive.",
+            "Use the ALP-OS Password you chose in this setup. It now opens your archive too.",
         ),
-        _ => (
+        Tab::Password => (
             "restored.pw.old",
             "Use the ALP-OS Password you used before.",
         ),
@@ -195,8 +198,7 @@ mod tests {
 
     #[test]
     fn the_password_line_says_which_password_opens_it() {
-        assert_eq!(password_line(Tab::Words, true).0, "restored.pw.new");
-        assert_eq!(password_line(Tab::Words, false).0, "restored.pw.old");
-        assert_eq!(password_line(Tab::Password, true).0, "restored.pw.old");
+        assert_eq!(password_line(Tab::Words).0, "restored.pw.new");
+        assert_eq!(password_line(Tab::Password).0, "restored.pw.old");
     }
 }

@@ -598,6 +598,15 @@ fn reopen_refusal(tags: &[Option<(String, String)>]) -> Option<String> {
     }
 }
 
+/// An encrypted archive is never opened into a plain index (`none` or
+/// `console`, ADR 0016): its pool key would then lie readable on the stick
+/// or system disk, and anyone holding it could open the archive.
+fn plain_index_refusal(protection: &str) -> Option<&'static str> {
+    matches!(protection, "none" | "console").then_some(
+        "this computer's settings are not encrypted, so an encrypted archive cannot be opened here; set up again and choose an ALP-OS Password",
+    )
+}
+
 fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
     let out = std::process::Command::new(cmd)
         .args(args)
@@ -680,6 +689,11 @@ fn reopen_with(secret: &str, by: ReopenBy, say: &mut dyn FnMut(&str)) -> Result<
     let tags: Vec<Option<(String, String)>> = devs.iter().map(|d| member_tags(d)).collect();
     if let Some(why) = reopen_refusal(&tags) {
         return Err(why);
+    }
+    // The members are encrypted: their key goes into this system's index,
+    // which must be encrypted too (review of the 0.3 restore screens, B1).
+    if let Some(why) = plain_index_refusal(crate::index::protection()) {
+        return Err(why.into());
     }
     // Every member first: a wrong code or password never changes any disk.
     match by {
@@ -1104,7 +1118,9 @@ static PASSWORD_SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The ALP-OS Password was changed: the next [`password_sync`] brings the
 /// disks' password slots in step again.
 pub fn password_changed() {
-    let _one = PASSWORD_SYNC.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = PASSWORD_SYNC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     PASSWORD_SYNCED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -1120,7 +1136,9 @@ pub fn password_changed() {
 /// the password's slots. Otherwise (sign-in) it waits for a later typing.
 pub fn password_sync(password: &str, strict: bool) -> Result<(), String> {
     use std::sync::atomic::Ordering;
-    let _one = PASSWORD_SYNC.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = PASSWORD_SYNC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if PASSWORD_SYNCED.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -1643,6 +1661,14 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn an_encrypted_archive_never_opens_into_a_plain_index() {
+        assert!(plain_index_refusal("none").is_some());
+        assert!(plain_index_refusal("console").is_some());
+        assert_eq!(plain_index_refusal("password"), None);
+        assert_eq!(plain_index_refusal("strong"), None);
+    }
+
     fn tags(list: &[Option<(&str, &str)>]) -> Vec<Option<(String, String)>> {
         list.iter()
             .map(|t| t.map(|(a, b)| (a.to_string(), b.to_string())))
@@ -1843,28 +1869,45 @@ mod tests {
         assert_eq!(password_plan(&[0, 1, 3], Some(3)), PasswordPlan::default());
         assert_eq!(
             password_plan(&[0, 1, 3, 4], Some(4)),
-            PasswordPlan { kill_after: Some(3), ..Default::default() }
+            PasswordPlan {
+                kill_after: Some(3),
+                ..Default::default()
+            }
         );
         // Not there: the free slot first, then the old one.
         assert_eq!(
             password_plan(&[0, 1], None),
-            PasswordPlan { add: Some(3), ..Default::default() }
+            PasswordPlan {
+                add: Some(3),
+                ..Default::default()
+            }
         );
         assert_eq!(
             password_plan(&[0, 1, 3], None),
-            PasswordPlan { kill_before: None, add: Some(4), kill_after: Some(3) }
+            PasswordPlan {
+                kill_before: None,
+                add: Some(4),
+                kill_after: Some(3)
+            }
         );
         // Both taken by other passwords (a cut during an earlier change).
         assert_eq!(
             password_plan(&[0, 1, 3, 4], None),
-            PasswordPlan { kill_before: Some(4), add: Some(4), kill_after: Some(3) }
+            PasswordPlan {
+                kill_before: Some(4),
+                add: Some(4),
+                kill_after: Some(3)
+            }
         );
         // Slot 0 and the recovery slots are never named.
         for used in [&[0u8, 1, 2][..], &[0, 2, 3], &[0, 1, 2, 3, 4]] {
             for opens in [None, Some(3), Some(4)] {
                 let p = password_plan(used, opens);
                 for s in [p.kill_before, p.add, p.kill_after].into_iter().flatten() {
-                    assert!(pool::PASSWORD_SLOTS.contains(&s), "{used:?} {opens:?} {p:?}");
+                    assert!(
+                        pool::PASSWORD_SLOTS.contains(&s),
+                        "{used:?} {opens:?} {p:?}"
+                    );
                 }
                 assert!(p.add.is_none() || p.add != p.kill_after);
             }
