@@ -10,6 +10,7 @@ use std::time::Duration;
 use alp_screen::export_view::{Choice, Stage, disks, stage};
 use alp_screen::files_view::FileType;
 use alp_screen::import_view::{self, count};
+use alp_screen::picker_view::Mode;
 use alp_screen::set::Media;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -20,6 +21,9 @@ use serde_json::{Value, json};
 use crate::dialogs::Ctx;
 use crate::import_page::{boxed, row};
 use crate::style::{self, Tone};
+use picker::{Picker, Start};
+
+pub mod picker;
 
 /// The page's name in the stack.
 pub const PAGE: &str = "export3";
@@ -46,6 +50,8 @@ pub struct ExportUi {
     /// The person wants to choose again after an export.
     again: Cell<bool>,
     on_back: Rc<dyn Fn()>,
+    /// Finder and Gallery: files chosen one by one.
+    picker: Rc<Picker>,
 }
 
 fn clear(b: &gtk4::Box) {
@@ -92,7 +98,7 @@ impl ExportUi {
             .build();
         page.append(&style::panel_pinned(
             &[
-                style::hero("alp:exp", Tone::Blue).upcast_ref(),
+                style::hero("alp:up", Tone::Blue).upcast_ref(),
                 style::text(&ctx.t("export3.title"), &["title-1"], true).upcast_ref(),
                 style::text(&ctx.t("export3.sub"), &["lead"], true).upcast_ref(),
                 note.root.upcast_ref(),
@@ -102,7 +108,18 @@ impl ExportUi {
             760,
         ));
         ctx.stack.add_named(&page, Some(PAGE));
-        Rc::new(ExportUi {
+        Rc::new_cyclic(|weak: &std::rc::Weak<Self>| ExportUi {
+            picker: {
+                let back = |done: bool| {
+                    let w = weak.clone();
+                    move || {
+                        if let Some(me) = w.upgrade() {
+                            me.back_from_picker(done);
+                        }
+                    }
+                };
+                Picker::new(ctx, "export3-picker", back(false), back(true))
+            },
             ctx: ctx.clone(),
             list,
             foot,
@@ -138,6 +155,45 @@ impl ExportUi {
         self.ctx.stack.set_visible_child_name(PAGE);
     }
 
+    fn pick(self: &Rc<Self>, mode: Mode) {
+        self.picker.set_disks(self.disk_words());
+        self.picker.open(Start {
+            mode,
+            source: None,
+            from: None,
+            folders: Vec::new(),
+            to: self.choice.borrow().media.clone(),
+        });
+    }
+
+    /// `done`: the copy of what was chosen began.
+    fn back_from_picker(self: &Rc<Self>, done: bool) {
+        if let Some(d) = self.picker.disk() {
+            self.choice.borrow_mut().media = Some(d);
+        }
+        self.again.set(!done);
+        self.note.set("");
+        self.draw();
+        self.ctx.stack.set_visible_child_name(PAGE);
+    }
+
+    /// The disks to copy to, each with its words.
+    fn disk_words(&self) -> Vec<picker::Disk> {
+        let t = &self.ctx.texts;
+        self.disks
+            .borrow()
+            .iter()
+            .map(|m| {
+                let name = m.label.clone().unwrap_or_else(|| t.t("import3.disk"));
+                let words = match m.size_bytes.filter(|b| *b > 0) {
+                    Some(b) => format!("{name} · {}", import_view::size(b)),
+                    None => name,
+                };
+                (m.id.clone(), words)
+            })
+            .collect()
+    }
+
     /// alpd's state changed (every few seconds).
     pub fn update(self: &Rc<Self>, state: &Value) {
         let now = disks(state);
@@ -148,6 +204,7 @@ impl ExportUi {
                 c.media = now.first().map(|m| m.id.clone());
             }
             *self.disks.borrow_mut() = now;
+            self.picker.set_disks(self.disk_words());
         }
         let s = stage(state, &self.ctx.texts);
         let old = self.stage.replace(Some(s.clone()));
@@ -284,6 +341,30 @@ impl ExportUi {
         let t = self.ctx.texts.clone();
         let c = self.choice.borrow().clone();
         let mut rows: Vec<gtk4::Widget> = Vec::new();
+        // Files one by one, or the filters below.
+        let two = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .homogeneous(true)
+            .build();
+        for (icon, key, mode) in [
+            ("alp:folder", "picker.finder", Mode::Finder),
+            ("alp:pics", "picker.gallery", Mode::Gallery),
+        ] {
+            let inside = gtk4::Box::builder()
+                .spacing(style::px(8))
+                .halign(gtk4::Align::Center)
+                .build();
+            inside.append(&style::glyph(icon, Tone::Blue, 19));
+            inside.append(&gtk4::Label::new(Some(&t.t(key))));
+            let b = gtk4::Button::builder()
+                .child(&inside)
+                .css_classes(["pill"])
+                .build();
+            let me = self.clone();
+            b.connect_clicked(move |_| me.pick(mode));
+            two.append(&b);
+        }
+        self.list.append(&two);
         if !c.path.is_empty() {
             let r = row(
                 "folder-symbolic",
@@ -361,16 +442,7 @@ impl ExportUi {
         let words: Vec<String> = if disks.is_empty() {
             vec![t.t("export3.to.none")]
         } else {
-            disks
-                .iter()
-                .map(|m| {
-                    let name = m.label.clone().unwrap_or_else(|| t.t("import3.disk"));
-                    match m.size_bytes.filter(|b| *b > 0) {
-                        Some(b) => format!("{name} · {}", import_view::size(b)),
-                        None => name,
-                    }
-                })
-                .collect()
+            self.disk_words().into_iter().map(|d| d.1).collect()
         };
         let on = disks
             .iter()

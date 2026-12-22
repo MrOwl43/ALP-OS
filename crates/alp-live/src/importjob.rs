@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::fail::{Fail, display_safe};
-use crate::import::{self, At, Facts, Folders, Found, Places, Stop};
+use crate::import::{self, At, Facts, Folders, Found, Page, Places, Stop, Wish};
 use crate::layout::{Day, Source};
+use crate::pick::Picked;
 use crate::{archive, immich, index, media};
 
 /// Where the metadata program sees the disk.
@@ -211,9 +212,63 @@ fn busy() -> Fail {
     Fail::new("import.busy", "An import is running already.")
 }
 
-/// Import what [`look`] found: all of it, or only the folders `picked` (by
-/// their place in `state.import.folders`).
-pub fn start(picked: Option<&[usize]>) -> Result<(), Fail> {
+/// What of a look's finds is imported.
+#[derive(Debug, Clone)]
+pub enum Choice {
+    All,
+    /// By their place in `state.import.folders`.
+    Folders(Vec<usize>),
+    /// Chosen one by one, or by the picker's filters.
+    Files(Picked<Wish>),
+}
+
+/// The list of the last look, while it waits for the person's choice.
+fn waiting() -> Result<(Places, Folders), Fail> {
+    ready()?;
+    job()
+        .as_ref()
+        .filter(|j| j.phase == Phase::Found)
+        // Only the notes are read, not the disk.
+        .map(|j| {
+            (
+                places(Path::new("/nonexistent"), &j.same),
+                j.folders.clone(),
+            )
+        })
+        .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))
+}
+
+fn known_folders(f: &Folders, w: &[Wish]) -> Result<(), Fail> {
+    if w.iter()
+        .any(|w| w.folder.is_some_and(|n| n >= f.list.len()))
+    {
+        return Err(Fail::new("request.json", "\"folder\" is not known."));
+    }
+    Ok(())
+}
+
+/// One page of what the last look found, for the picker.
+pub fn list(w: &Wish, groups: &[Wish], offset: u64) -> Result<Page, Fail> {
+    let (p, f) = waiting()?;
+    known_folders(&f, std::slice::from_ref(w))?;
+    known_folders(&f, groups)?;
+    Ok(f.page(&p, w, groups, offset))
+}
+
+/// How many photos and videos a choice is, and how much.
+pub fn sum(picked: &Picked<Wish>) -> Result<(u64, u64), Fail> {
+    let (p, f) = waiting()?;
+    known_folders(&f, &picked.groups)?;
+    Ok(f.sum(&p, picked))
+}
+
+/// The calendar day of a file's date on a disk.
+pub fn day_here(secs: i64, zone: i64) -> Day {
+    day_of(secs.saturating_add(zone))
+}
+
+/// Import what [`look`] found: all of it, or only what was chosen.
+pub fn start(picked: Choice) -> Result<(), Fail> {
     ready()?;
     let (media, same, label, folders) = {
         let mut g = job();
@@ -221,11 +276,25 @@ pub fn start(picked: Option<&[usize]>) -> Result<(), Fail> {
             .as_mut()
             .filter(|j| j.phase == Phase::Found)
             .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))?;
-        if picked.is_some_and(|p| p.is_empty() || p.iter().any(|n| *n >= j.folders.list.len())) {
-            return Err(Fail::new(
-                "import.nothing",
-                "Choose at least one folder to import.",
-            ));
+        match &picked {
+            Choice::All => {}
+            Choice::Folders(p) => {
+                if p.is_empty() || p.iter().any(|n| *n >= j.folders.list.len()) {
+                    return Err(Fail::new(
+                        "import.nothing",
+                        "Choose at least one folder to import.",
+                    ));
+                }
+            }
+            Choice::Files(p) => {
+                known_folders(&j.folders, &p.groups)?;
+                if p.is_empty() {
+                    return Err(Fail::new(
+                        "import.nothing",
+                        "Choose at least one file to import.",
+                    ));
+                }
+            }
         }
         j.phase = Phase::Running;
         j.started = Some(Instant::now());
@@ -255,12 +324,14 @@ pub fn start(picked: Option<&[usize]>) -> Result<(), Fail> {
             return Err(f);
         }
     };
-    let picked = picked.map(<[usize]>::to_vec);
     std::thread::spawn(move || {
         let p = places(&m.root, &same);
-        if let Some(n) = picked
-            && let Err(e) = folders.pick(&p, &n)
-        {
+        let kept = match &picked {
+            Choice::All => Ok(()),
+            Choice::Folders(n) => folders.pick(&p, n).map(|_| ()),
+            Choice::Files(f) => folders.pick_files(&p, f).map(|_| ()),
+        };
+        if let Err(e) = kept {
             update(|j| {
                 j.phase = Phase::Stopped;
                 j.why = Some(why(&Stop::Archive(e.to_string())));
@@ -322,7 +393,7 @@ pub fn start(picked: Option<&[usize]>) -> Result<(), Fail> {
 }
 
 /// Seconds to add to UTC for the server's time zone now.
-fn zone_seconds() -> i64 {
+pub fn zone_seconds() -> i64 {
     Command::new("date")
         .arg("+%z")
         .output()

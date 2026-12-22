@@ -17,6 +17,8 @@ use gtk4::prelude::*;
 
 use crate::style::{self, Tone};
 
+pub mod live;
+
 /// Seconds of history in a graph.
 const HISTORY: usize = 60;
 /// At most this many disks are shown (the rest are left out).

@@ -58,6 +58,35 @@ impl Texts {
         self.map.get(key).cloned()
     }
 
+    /// The key of a text shown on the screen, also of one that was filled
+    /// in: the one with the most words of its own. `None`: not one of ours.
+    pub fn key_of(&self, shown: &str) -> Option<&str> {
+        let fits = |t: &str| -> Option<usize> {
+            let mut own = 0;
+            let mut rest = shown;
+            let mut parts = t.split('{').enumerate().peekable();
+            while let Some((n, p)) = parts.next() {
+                let words = if n == 0 { p } else { p.split_once('}')?.1 };
+                own += words.chars().filter(|c| c.is_alphabetic()).count();
+                let last = parts.peek().is_none();
+                rest = match (n, last) {
+                    (0, true) => return (rest == words).then_some(own),
+                    (0, false) => rest.strip_prefix(words)?,
+                    (_, true) => return rest.ends_with(words).then_some(own),
+                    _ if words.is_empty() => rest,
+                    _ => rest.split_once(words)?.1,
+                };
+            }
+            None
+        };
+        self.map
+            .iter()
+            .filter_map(|(k, t)| fits(t).filter(|own| *own >= 6).map(|own| (own, k)))
+            // Among equal texts always the same one.
+            .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(a.1)))
+            .map(|(_, k)| k.as_str())
+    }
+
     /// The text for `key`, else the text of `fallback`, so a value alpd
     /// adds later never shows up as a raw key.
     pub fn t_or(&self, key: &str, fallback: &str) -> String {
@@ -107,6 +136,22 @@ pub fn is_rtl(lang: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_text_is_found_again() {
+        let t = Texts::from_json(
+            r#"{"a": "Connected to {name}", "b": "Connected to {name} again", "c": "{n}",
+                "d": "The disk is full", "e": "The disk is full", "f": "{a} is on {b} now"}"#,
+        )
+        .unwrap();
+        assert_eq!(t.key_of("Connected to Home"), Some("a"));
+        assert_eq!(t.key_of("Connected to Home again"), Some("b"));
+        assert_eq!(t.key_of("The disk is full"), Some("d"));
+        assert_eq!(t.key_of("Photo is on SanDisk now"), Some("f"));
+        for no in ["hunter2", "", "The disk is full.", "Connected"] {
+            assert_eq!(t.key_of(no), None, "{no}");
+        }
+    }
 
     #[test]
     fn right_to_left_languages() {
