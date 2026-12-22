@@ -13,12 +13,12 @@ above that section. Sources and pinned commits: [PROVENANCE.md](PROVENANCE.md).
 | `verification-before-completion` | Nothing is "done" without real `just check` / `just test-vm` output. |
 | `systematic-debugging` | Root cause before fix. Boot, storage and update failures. |
 | `requesting-code-review` | Uses the repo's `code-reviewer` agent. One round per PR. |
-| `receiving-code-review` | Handling findings. Big decisions go to the owner. |
+| `receiving-code-review` | Handling findings. Product decisions are not made by an agent. |
 | `finishing-a-development-branch` | Branch, PR and merge rules. Never push to `main`. |
 | `using-git-worktrees` | Only when two writers would touch the same files. |
 
 Not installed on purpose: `subagent-driven-development`, `dispatching-parallel-agents`
-(the owner limits us to one or two workstreams at a time to save usage).
+(the project runs one workstream at a time, two at most; see `CLAUDE.md`).
 
 ## Security lens (what we audit)
 

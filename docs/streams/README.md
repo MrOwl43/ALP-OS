@@ -1,18 +1,18 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Workstreams (NEXT_TASK step 1)
+# Workstreams
 
 Each stream works in its own git worktree and branch and keeps its notes in
-`docs/streams/<stream>.md`. The lead reviews plans, resolves conflicts and
-merges.
+`docs/streams/<stream>.md` (made with the stream's first plan). The lead
+reviews plans, resolves conflicts and merges.
 
 | Stream | Scope | Spec blocks | Notes file |
 |---|---|---|---|
-| A — Image and updates | reproducible build, EROFS + verity, A/B, boot counting, rollback; images per ADR 0006: **ALP-OS Live first (hardware-test image)**, ALP-OS Installer (hybrid ISO) later | 1, 2 | `a-image.md` |
+| A — Image and updates | reproducible build, EROFS + verity, A/B, boot counting, rollback; one image that starts from a USB stick and installs itself (ADR 0028); the older Live image is frozen at 0.2.7 | 1, 2 | `a-image.md` |
 | B — Storage and keys | state partition, Btrfs on LUKS, snapshots, scrub, sealing, recovery key | 3, 4, 5 | `b-storage-keys.md` |
 | C — Core | `alpd`, API, ledger, health aggregation, error catalog tooling | 6, 10, parts of 8 | `c-core.md` |
-| D — Installer | installer library, hardware check, disk plan, kiosk session | 7 | `d-installer.md` |
+| D — Installer | installer library, hardware check, disk plan | 7 | `d-installer.md` |
 | E — Photos | Immich Quadlet units, pinned digests, migration/rollback, beta phone connection | 8 | `e-photos.md` |
-| F — UI | shared web UI: installer screens, status, devices, console lock screen, RTL-ready | 2.2, 8 | `f-ui.md` |
+| F — UI | native screen (`crates/alp-screen`, ADR 0028): setup, home, settings, lock screen; the frozen Live image's web UI (`ui/live`); all screen texts, RTL-ready | 2.2, 8 | `f-ui.md` |
 | G — Network | nftables, networkd, mDNS, local CA and TLS | 9 | `g-network.md` |
 
 ## Rules for every stream
@@ -20,7 +20,7 @@ merges.
 1. **Read first (only what you need):** `CLAUDE.md`, `docs/PROGRESS.md`,
    `docs/spec/overview.md`, `docs/spec/rules.md`, the `docs/spec/` files of
    your blocks, `docs/contracts/README.md` and the contracts your scope
-   touches, ADRs 0003–0006. Do not read the whole spec.
+   touches, ADRs 0003–0006 and 0028. Do not read the whole spec.
 2. **Plan first:** before code, write the plan at the top of your notes
    file: files, crates (one-line justification each, pinned, license
    checked), tests, and the VERIFY items you must research.
@@ -38,10 +38,11 @@ merges.
    cargo builds) via `tests/lib/locks.sh`. Never run mkosi, QEMU or heavy
    cargo builds around them.
 7. **Safety:** destructive commands only against virtual disks inside the
-   test harness, never the dev VM's own disks. No secrets in logs or
+   test harness, never the build machine's own disks. No secrets in logs or
    commits.
 8. **Commits and PRs:** small commits; identity `ALP-OS
-   <noreply@alparchive.local>` (already set in the repo); PR to `main` with
+   <noreply@alparchive.local>` as author and committer, times in UTC, no
+   co-author lines (`tests/ci/check-commit-messages.sh`); PR to `main` with
    a one-line justification per new dependency. Do not merge: the lead
    merges after CI is green and, for encryption, keys, updates, rollback,
    storage, pairing or firewall, after one independent review round (a
@@ -53,9 +54,9 @@ merges.
     packages, settings and trees in your own drop-in,
     `image/mkosi.conf.d/<stream letter>-<topic>.conf` (e.g.
     `g-network.conf`), and your units under unique names in `image/units/`.
-11. **Programs that run in the image** are built on this Ubuntu 26.04 VM
+11. **Programs that run in the image** are built on Ubuntu 26.04
     but run on Debian 13 trixie, whose system C library (glibc 2.41) is
-    older than the VM's. A binary linked against the VM's glibc will not
+    older than Ubuntu's. A binary linked against Ubuntu's glibc will not
     start in the image. Before shipping one, VERIFY and record the build
     environment (for example a static `x86_64-unknown-linux-musl` build, or
     building inside Debian trixie) and test that the binary runs in the

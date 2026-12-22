@@ -22,13 +22,13 @@ Specialists the lead (the main session) hands one task at a time. They map to th
 - **The lead is the orchestrator.** Subagents cannot start other subagents, so the main session
   picks the next task from `docs/PROGRESS.md`, hands it to one agent, reviews the plan, and
   collects the report.
-- **One stream at a time, two at most** (owner's usage rule in `CLAUDE.md`). Defining many agents
+- **One stream at a time, two at most** (usage rule in `CLAUDE.md`). Defining many agents
   costs nothing until they run.
-- **Models follow the owner's rule:** opus for encryption, keys, updates, rollback and storage
+- **Models follow the rule in `CLAUDE.md`:** opus for encryption, keys, updates, rollback and storage
   (and the installer, because it partitions disks); sonnet elsewhere. Change a model in the agent's
-  frontmatter if the owner decides otherwise.
+  frontmatter if that rule changes.
 - **Review gate:** changes to encryption, keys, updates, rollback, storage, pairing or the firewall
   go through `code-reviewer` once before the lead merges.
-- **Owner decisions:** agents never decide product questions. They describe options in plain
+- **Product decisions:** agents never decide product questions. They describe options in plain
   English and stop.
 - **Skills** live in `.claude/skills/` (see its README). Agents load them on demand.
