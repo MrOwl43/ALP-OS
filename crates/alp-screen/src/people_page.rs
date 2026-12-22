@@ -369,7 +369,8 @@ impl PeoplePage {
             let me = self.clone();
             b.connect_clicked(move |_| {
                 me.all_groups.set(true);
-                if let Some(s) = me.state.borrow_mut().take() {
+                let taken = me.state.borrow_mut().take();
+                if let Some(s) = taken {
                     me.draw(s);
                 }
             });
@@ -548,8 +549,9 @@ impl PeoplePage {
                 }
             }
         };
-        if let Some(t) = self.pictures.borrow().get(&asset) {
-            show(t);
+        let known = self.pictures.borrow().get(&asset).cloned();
+        if let Some(t) = known {
+            show(&t);
             return frame.upcast();
         }
         let (me, key) = (self.clone(), asset.clone());
