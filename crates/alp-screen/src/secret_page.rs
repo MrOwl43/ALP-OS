@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The pages in front of the Secret folder (ADR 0037), drawn from the pure
 //! model [`alp_screen::secret_view`]: making it, its password, closing,
-//! another password and deleting it. What is in it shows on the Files page.
+//! and another password. Deleting it is in Settings, Advanced. What is in it shows on the Files page.
 //!
 //! A typed password leaves its field as soon as it is sent and is wiped
 //! after use; nothing here keeps one.
@@ -12,13 +12,10 @@ use std::rc::Rc;
 use alp_screen::secret_view::{Form, Phase, SecretView, secret_view};
 use gtk4::glib;
 use gtk4::prelude::*;
-use libadwaita as adw;
-use libadwaita::prelude::*;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::dialogs::{self, Confirm, Ctx, Danger};
-use crate::import_page::{boxed, row};
+use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
 /// The page's name in the stack.
@@ -29,12 +26,6 @@ pub const PAGE: &str = "secret";
 enum Show {
     /// What fits the state: make it, open it, closing.
     State,
-    /// The folder still has an earlier ALP-OS Password.
-    Old,
-    /// Delete it, with its password or without.
-    Delete {
-        forgotten: bool,
-    },
     Change,
 }
 
@@ -51,7 +42,7 @@ pub struct SecretUi {
     coming: Cell<Option<Show>>,
     /// What was drawn last: a page with typed words is not drawn again for
     /// nothing.
-    drawn: Cell<Option<(Show, Phase, bool, bool)>>,
+    drawn: Cell<Option<(Show, Phase, bool)>>,
     /// A question of ours is not answered yet: the page waits for that, not
     /// for the state.
     busy: Cell<bool>,
@@ -179,17 +170,9 @@ impl SecretUi {
         }
     }
 
-    pub fn open_delete(&self) {
-        self.come(Show::Delete { forgotten: false });
-    }
-
+    /// To the page for another password; it draws itself when it shows.
     pub fn open_change(&self) {
-        self.come(Show::Change);
-    }
-
-    /// To the page, which draws itself when it shows.
-    fn come(&self, s: Show) {
-        self.coming.set(Some(s));
+        self.coming.set(Some(Show::Change));
         self.ctx.stack.set_visible_child_name(PAGE);
     }
 
@@ -212,7 +195,7 @@ impl SecretUi {
 
     fn draw(self: &Rc<Self>, again: bool) {
         let v = self.view.borrow().clone();
-        let now = (self.show.get(), v.phase, v.own, v.ready);
+        let now = (self.show.get(), v.phase, v.ready);
         if !again && self.drawn.get() == Some(now) {
             return;
         }
@@ -233,23 +216,8 @@ impl SecretUi {
             self.lead.set_label(&self.ctx.t(lead));
         };
         match self.show.get() {
-            Show::Old => {
-                say("secret.old", "secret.old.sub");
-                self.draw_old();
-            }
-            Show::Delete { forgotten } => {
-                say(
-                    "secret.delete",
-                    if forgotten {
-                        "secret.delete.forgot"
-                    } else {
-                        "secret.delete.sub"
-                    },
-                );
-                self.draw_delete(&v, forgotten);
-            }
             Show::Change => {
-                say("secret.change", "secret.with.own.sub");
+                say("secret.change", "secret.first.sub");
                 self.draw_change(&v);
             }
             Show::State => match v.phase {
@@ -259,15 +227,8 @@ impl SecretUi {
                     self.draw_make(&v);
                 }
                 Phase::Locked => {
-                    say(
-                        "secret.locked",
-                        if v.own {
-                            "secret.locked.own"
-                        } else {
-                            "secret.locked.main"
-                        },
-                    );
-                    self.draw_unlock(&v);
+                    say("secret.locked", "secret.locked.sub");
+                    self.draw_unlock();
                 }
                 Phase::Closing => {
                     say("secret.closing", "secret.closing.sub");
@@ -279,7 +240,7 @@ impl SecretUi {
                     });
                     self.foot.append(&stop);
                     // Still open for its copy: the password opens it again.
-                    self.draw_unlock(&v);
+                    self.draw_unlock();
                 }
                 Phase::StillOpen => say("secret.stillopen", "secret.stillopen.sub"),
                 Phase::Working | Phase::Open => {
@@ -333,62 +294,21 @@ impl SecretUi {
         e
     }
 
+    /// The first time: a password for this folder alone.
     fn draw_make(self: &Rc<Self>, v: &SecretView) {
         let t = self.ctx.texts.clone();
-        let choice = |title: &str, sub: &str, group: Option<&gtk4::CheckButton>| {
-            let c = gtk4::CheckButton::builder()
-                .valign(gtk4::Align::Center)
-                .build();
-            c.set_group(group);
-            let r = adw::ActionRow::builder()
-                .use_markup(false)
-                .title(t.t(title))
-                .subtitle(t.t(sub))
-                .activatable_widget(&c)
-                .build();
-            r.add_prefix(&c);
-            (r, c)
-        };
-        let main = choice(
-            "secret.with.main",
-            if v.encrypted {
-                "secret.with.main.words"
-            } else {
-                "secret.with.main.plain"
-            },
-            None,
-        );
-        let own = choice("secret.with.own", "secret.with.own.sub", Some(&main.1));
         self.list
-            .append(&style::text(&t.t("secret.with"), &["title-3"], false));
-        if v.has_password {
-            main.1.set_active(true);
-            self.list
-                .append(&boxed(&[main.0.upcast_ref(), own.0.upcast_ref()]));
-        } else {
-            own.1.set_active(true);
-            self.list.append(&boxed(&[own.0.upcast_ref()]));
-        }
-        let of_main = self.field("secret.password.main");
-        let words = password(&t.t("secret.words"));
-        let words_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(4))
-            .build();
-        words_box.append(&style::field(&t.t("secret.words"), &words));
-        words_box.append(&style::text(
-            &t.t("secret.words.sub"),
-            &["dim-label"],
-            false,
-        ));
-        self.list.append(&words_box);
+            .append(&style::text(&t.t("secret.first"), &["title-3"], false));
+        self.list
+            .append(&style::text(&t.t("secret.first.sub"), &[], false));
         let label = t.fill("secret.password.new", &[("n", &v.min_password.to_string())]);
         let new = password(&label);
-        let new_box = style::field(&label, &new);
-        self.list.append(&new_box);
-        let twice = password(&t.t("secret.password.again"));
-        let twice_box = style::field(&t.t("secret.password.again"), &twice);
-        self.list.append(&twice_box);
+        self.list.append(&style::field(&label, &new));
+        let twice = self.field("secret.password.again");
+        let tick = gtk4::CheckButton::builder()
+            .label(t.t("secret.understood"))
+            .build();
+        self.list.append(&tick);
         let mut know = vec!["secret.know.seen"];
         if !v.encrypted {
             know.push("secret.know.traces");
@@ -399,59 +319,16 @@ impl SecretUi {
         for k in know {
             self.list.append(&style::text(&t.t(k), &[], false));
         }
-        let tick = gtk4::CheckButton::builder()
-            .label(t.t("secret.understood"))
-            .build();
-        self.list.append(&tick);
         let go = button(&t.t("secret.make"), true);
         self.foot.append(&go);
 
-        let form = {
-            let (own, of_main, new, twice, words, tick) = (
-                own.1.clone(),
-                of_main.clone(),
-                new.clone(),
-                twice.clone(),
-                words.clone(),
-                tick.clone(),
-            );
-            move || {
-                let is_own = own.is_active();
-                Form {
-                    own: is_own,
-                    letters: if is_own { &new } else { &of_main }.text().chars().count(),
-                    same: new.text() == twice.text(),
-                    words: !words.text().trim().is_empty(),
-                    understood: tick.is_active(),
-                }
-            }
-        };
-        let main_box = of_main.parent();
-        let look = {
-            let (v, form, tick) = (v.clone(), form.clone(), tick.clone());
-            let (words_box, new_box, twice_box) =
-                (words_box.clone(), new_box.clone(), twice_box.clone());
-            Rc::new(move || {
-                let f = form();
-                if let Some(b) = &main_box {
-                    b.set_visible(!f.own);
-                }
-                words_box.set_visible(!f.own && v.encrypted);
-                new_box.set_visible(f.own);
-                twice_box.set_visible(f.own);
-                tick.set_visible(v.must_understand(&f));
-            })
-        };
-        look();
-        let l = look.clone();
-        own.1.connect_toggled(move |_| l());
-        let l = look;
-        words.connect_changed(move |_| l());
-        let tick2 = tick.clone();
-        let enter = [of_main.clone(), words.clone(), twice.clone()];
-        let (me, v) = (self.clone(), v.clone());
+        let (me, v, twice2) = (self.clone(), v.clone(), twice.clone());
         let send = Rc::new(move |go: &gtk4::Button| {
-            let f = form();
+            let f = Form {
+                letters: new.text().chars().count(),
+                same: new.text() == twice2.text(),
+                understood: tick.is_active(),
+            };
             if let Some(k) = v.needs(&f) {
                 me.note.say(
                     "warn",
@@ -459,43 +336,37 @@ impl SecretUi {
                 );
                 if k == "secret.need.understood" {
                     // It can be below the fold.
-                    tick2.grab_focus();
-                    style::reveal(&tick2);
+                    tick.grab_focus();
+                    style::reveal(&tick);
                 }
                 return;
             }
-            let pw = take(if f.own { &new } else { &of_main });
-            let _ = take(&twice);
-            let w = take(&words);
-            let body = if f.own {
-                json!({"password": pw.as_str(), "own": true})
-            } else {
-                json!({"password": pw.as_str(), "own": false, "words": w.as_str()})
-            };
+            if !go.is_sensitive() {
+                return;
+            }
+            let pw = take(&new);
+            let _ = take(&twice2);
             go.set_sensitive(false);
             me.note.say("", &me.ctx.t("secret.making"));
             let (me2, go) = (me.clone(), go.clone());
-            me.send("live/secret/create", body, move |r| {
-                go.set_sensitive(true);
-                if r.is_ok() {
-                    (me2.on_open)();
-                }
-            });
+            me.send(
+                "live/secret/create",
+                json!({"password": pw.as_str()}),
+                move |r| {
+                    go.set_sensitive(true);
+                    if r.is_ok() {
+                        (me2.on_open)();
+                    }
+                },
+            );
         });
         let s = send.clone();
         go.connect_clicked(move |b| s(b));
-        for e in enter {
-            let (s, go) = (send.clone(), go.clone());
-            e.connect_activate(move |_| s(&go));
-        }
+        twice.connect_activate(move |_| send(&go));
     }
 
-    fn draw_unlock(self: &Rc<Self>, v: &SecretView) {
-        let pw = self.field(if v.own {
-            "secret.password.own"
-        } else {
-            "secret.password.main"
-        });
+    fn draw_unlock(self: &Rc<Self>) {
+        let pw = self.field("secret.password.own");
         let forgot = gtk4::Button::builder()
             .label(self.ctx.t("secret.forgot"))
             .css_classes(["flat"])
@@ -503,7 +374,7 @@ impl SecretUi {
             .build();
         self.list.append(&forgot);
         let me = self.clone();
-        forgot.connect_clicked(move |_| me.go(Show::Delete { forgotten: true }));
+        forgot.connect_clicked(move |_| me.note.say("warn", &me.ctx.t("secret.forgot.sub")));
         let go = button(&self.ctx.t("secret.open"), true);
         self.foot.append(&go);
         let me = self.clone();
@@ -523,7 +394,6 @@ impl SecretUi {
                     go.set_sensitive(true);
                     match r {
                         Ok(_) => (me2.on_open)(),
-                        Err(k) if k == "secret.old_password" => me2.go(Show::Old),
                         Err(_) => {
                             e.grab_focus();
                         }
@@ -539,42 +409,6 @@ impl SecretUi {
         // whatever comes first.
         glib::idle_add_local_once(move || {
             pw.grab_focus();
-        });
-    }
-
-    fn draw_old(self: &Rc<Self>) {
-        let now = self.field("secret.password.main");
-        let old = self.field("secret.old.password");
-        let words = self.field("secret.old.words");
-        let go = button(&self.ctx.t("secret.old.go"), true);
-        self.foot.append(&go);
-        let me = self.clone();
-        go.connect_clicked(move |b| {
-            let (now, old, words) = (take(&now), take(&old), take(&words));
-            if now.is_empty() || (old.is_empty() && words.trim().is_empty()) {
-                me.note.say("warn", &me.ctx.t("secret.need.password"));
-                return;
-            }
-            b.set_sensitive(false);
-            me.note.say("", &me.ctx.t("secret.opening"));
-            let (me2, b) = (me.clone(), b.clone());
-            let body = json!({"password": now.as_str(), "old": old.as_str(),
-                "words": words.as_str()});
-            me.send("live/secret/rewrap", body, move |r| {
-                b.set_sensitive(true);
-                if r.is_ok() {
-                    // The password of today opens it now.
-                    let me3 = me2.clone();
-                    me2.send(
-                        "live/secret/unlock",
-                        json!({"password": now.as_str()}),
-                        move |r| match r {
-                            Ok(_) => (me3.on_open)(),
-                            Err(_) => me3.go(Show::State),
-                        },
-                    );
-                }
-            });
         });
     }
 
@@ -620,108 +454,5 @@ impl SecretUi {
                 },
             );
         });
-    }
-
-    fn draw_delete(self: &Rc<Self>, v: &SecretView, forgotten: bool) {
-        // Forgotten: the ALP-OS Password says who asks, where there is one.
-        let ask = !forgotten || v.has_password;
-        let pw = ask.then(|| {
-            self.field(if v.own && !forgotten {
-                "secret.password.own"
-            } else {
-                "secret.password.main"
-            })
-        });
-        let word = forgotten.then(|| {
-            let e = gtk4::Entry::builder().hexpand(true).build();
-            let l = self.ctx.t("secret.delete.type");
-            style::name(&e, &l);
-            self.list.append(&style::field(&l, &e));
-            e
-        });
-        if !forgotten && v.own {
-            let b = gtk4::Button::builder()
-                .label(self.ctx.t("secret.forgot"))
-                .css_classes(["flat"])
-                .halign(gtk4::Align::Start)
-                .build();
-            let me = self.clone();
-            b.connect_clicked(move |_| me.go(Show::Delete { forgotten: true }));
-            self.list.append(&b);
-        }
-        self.list.append(&boxed(&[row(
-            "dialog-warning-symbolic",
-            Tone::Bad,
-            &self.ctx.t("secret.delete.lead"),
-            "",
-        )
-        .upcast_ref()]));
-        let next = button(&self.ctx.t("secret.delete.next"), false);
-        next.add_css_class("destructive-action");
-        self.foot.append(&next);
-        let me = self.clone();
-        next.connect_clicked(move |b| {
-            let typed = pw.as_ref().map(take).unwrap_or_default();
-            if pw.is_some() && typed.is_empty() {
-                me.note.say("warn", &me.ctx.t("secret.need.password"));
-                return;
-            }
-            let body = json!({"password": typed.as_str(), "forgotten": forgotten,
-                "word": word.as_ref().map(|w| w.text().trim().to_string())});
-            b.set_sensitive(false);
-            let (me2, b) = (me.clone(), b.clone());
-            me.send("live/secret/delete/confirm", body, move |r| {
-                b.set_sensitive(true);
-                if let Ok(v) = r {
-                    me2.last_chance(v["confirm"].as_str().unwrap_or_default().to_string());
-                }
-            });
-        });
-    }
-
-    fn last_chance(self: &Rc<Self>, confirm: String) {
-        let ctx = &self.ctx;
-        let back = {
-            let me = self.clone();
-            move || {
-                me.ctx.stack.set_visible_child_name(PAGE);
-                me.go(Show::State);
-            }
-        };
-        let b2 = back.clone();
-        let me = self.clone();
-        dialogs::danger(
-            ctx,
-            Danger {
-                step: None,
-                title: ctx.t("secret.delete.last"),
-                lead: ctx.t("secret.delete.last.sub"),
-                lose: vec![ctx.t("secret.delete.lose")],
-                keep: vec![ctx.t("secret.delete.keep")],
-                warn: None,
-                confirm: Confirm::Slide(ctx.t("secret.delete.slide")),
-                working: None,
-                on_cancel: Rc::new(back),
-                on_confirm: Rc::new(move |h| {
-                    let (me, b2) = (me.clone(), b2.clone());
-                    me.ctx.clone().post(
-                        "live/secret/delete",
-                        json!({"confirm": confirm}),
-                        move |r| {
-                            me.ctx.refresh();
-                            match r {
-                                Ok(_) => {
-                                    me.view.borrow_mut().phase = Phase::None;
-                                    b2();
-                                    me.note.say("ok", &me.ctx.t("secret.deleted"));
-                                }
-                                Err(e) => h.fail(&e),
-                            }
-                        },
-                    );
-                }),
-                extra: None,
-            },
-        );
     }
 }

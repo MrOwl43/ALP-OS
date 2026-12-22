@@ -2,7 +2,8 @@
 # 0037 — Secret folder: always encrypted, optional own password
 
 - **Status:** Requirements accepted. How it is built was settled on 2026-12-22 in ADR 0057 (gocryptfs, files on the Files page), which
-  replaces the options and the build rules below.
+  replaces the options and the build rules below, and requirement 2's default: the folder always has its own password, which
+  nothing else opens; it is deleted with the ALP-OS Password in Settings, Advanced (owner, 2026-12-22).
 - **Spec reference:** 0.2.89 spec 3.7; owner decisions 2026-12-12 (double encryption; default key and optional own password, 13:21-13:22).
 
 ## Requirements (owner)

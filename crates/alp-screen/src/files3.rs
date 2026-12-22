@@ -57,7 +57,6 @@ pub struct FilesUi {
     /// The Secret folder's band, its lines, and "Move this folder".
     band: gtk4::Box,
     band_lines: gtk4::Box,
-    band_change: gtk4::Button,
     /// What the page shows and the gallery does not.
     about: gtk4::Label,
     move_folder: gtk4::Button,
@@ -406,9 +405,8 @@ impl FilesUi {
                     .build()
             };
             let band_change = flat("secret.change");
-            let band_delete = flat("secret.delete");
             let band_lock = flat("secret.lock");
-            for b in [&band_change, &band_delete, &band_lock] {
+            for b in [&band_change, &band_lock] {
                 band_row.append(b);
             }
             band.append(&band_row);
@@ -417,8 +415,6 @@ impl FilesUi {
             {
                 let s = secret.clone();
                 band_change.connect_clicked(move |_| s.open_change());
-                let s = secret.clone();
-                band_delete.connect_clicked(move |_| s.open_delete());
                 let f = go(|me| me.lock_secret());
                 band_lock.connect_clicked(move |_| f());
             }
@@ -530,7 +526,6 @@ impl FilesUi {
                 asking: RefCell::new(None),
                 band,
                 band_lines,
-                band_change,
                 about,
                 move_folder,
                 title,
@@ -614,7 +609,8 @@ impl FilesUi {
     fn leave_secret(self: &Rc<Self>) {
         if self.inside.replace(false) {
             // A question that names one of its files.
-            if let Some(d) = self.asking.borrow_mut().take().and_then(|d| d.upgrade()) {
+            let asking = self.asking.borrow_mut().take();
+            if let Some(d) = asking.and_then(|d| d.upgrade()) {
                 d.force_close();
             }
             self.wipe();
@@ -639,7 +635,6 @@ impl FilesUi {
         let v = self.secret.view();
         self.band.set_visible(inside);
         self.about.set_visible(!inside);
-        self.band_change.set_visible(v.own);
         self.title.set_label(&self.ctx.t(if inside {
             "secret.title"
         } else {

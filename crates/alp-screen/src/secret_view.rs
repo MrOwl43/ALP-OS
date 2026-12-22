@@ -45,18 +45,12 @@ pub enum Moving {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SecretView {
     pub phase: Phase,
-    /// It has a password of its own.
-    pub own: bool,
-    /// The recovery words open it too.
-    pub words: bool,
     pub min_password: usize,
     pub moving: Option<Moving>,
     /// Moved photos that a phone sent again.
     pub returned: u64,
     /// The archive is open, so there can be a folder.
     pub ready: bool,
-    /// The archive has an ALP-OS Password, and it is encrypted.
-    pub has_password: bool,
     pub encrypted: bool,
 }
 
@@ -64,7 +58,6 @@ pub fn secret_view(state: &Value) -> SecretView {
     let s = &state["secret"];
     let m = &s["move"];
     let n = |v: &Value| v.as_u64().unwrap_or(0);
-    let protection = state["lock"]["protection"].as_str();
     SecretView {
         phase: match s["phase"].as_str() {
             Some("locked") => Phase::Locked,
@@ -74,8 +67,6 @@ pub fn secret_view(state: &Value) -> SecretView {
             Some("creating" | "opening" | "deleting") => Phase::Working,
             _ => Phase::None,
         },
-        own: s["own_password"] == true,
-        words: s["words"] == true,
         min_password: usize::try_from(n(&s["min_password"])).unwrap_or(0).max(12),
         moving: match m["phase"].as_str() {
             Some("running") => Some(Moving::Running {
@@ -95,7 +86,6 @@ pub fn secret_view(state: &Value) -> SecretView {
         },
         returned: n(&m["returned"]),
         ready: state["archive"]["state"] == "open",
-        has_password: !matches!(protection, None | Some("none")),
         encrypted: state["archive"]["encrypted"] == true,
     }
 }
@@ -103,33 +93,27 @@ pub fn secret_view(state: &Value) -> SecretView {
 /// The form of a new folder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Form {
-    pub own: bool,
     /// Letters typed, and whether the second time was the same.
     pub letters: usize,
     pub same: bool,
-    pub words: bool,
+    /// Whoever loses the password loses the folder: the person has to say
+    /// that they know.
     pub understood: bool,
 }
 
 impl SecretView {
-    /// Whoever loses the password loses the folder: the person has to say
-    /// that they know.
-    pub fn must_understand(&self, f: &Form) -> bool {
-        f.own || !self.encrypted || !f.words
-    }
-
     /// What the form still needs, as a text key; `None`: it can be sent.
     pub fn needs(&self, f: &Form) -> Option<&'static str> {
         if f.letters == 0 {
             return Some("secret.need.password");
         }
-        if f.own && f.letters < self.min_password {
+        if f.letters < self.min_password {
             return Some("secret.need.longer");
         }
-        if f.own && !f.same {
+        if !f.same {
             return Some("secret.need.same");
         }
-        (self.must_understand(f) && !f.understood).then_some("secret.need.understood")
+        (!f.understood).then_some("secret.need.understood")
     }
 
     /// The line about a move.
@@ -165,18 +149,11 @@ impl SecretView {
 pub const KEYS: &[&str] = &[
     "secret.title",
     "secret.lead",
-    "secret.with",
-    "secret.with.main",
-    "secret.with.main.words",
-    "secret.with.main.plain",
-    "secret.with.own",
-    "secret.with.own.sub",
-    "secret.password.main",
+    "secret.first",
+    "secret.first.sub",
     "secret.password.own",
     "secret.password.new",
     "secret.password.again",
-    "secret.words",
-    "secret.words.sub",
     "secret.know",
     "secret.know.seen",
     "secret.know.traces",
@@ -190,16 +167,11 @@ pub const KEYS: &[&str] = &[
     "secret.need.same",
     "secret.need.understood",
     "secret.locked",
-    "secret.locked.own",
-    "secret.locked.main",
+    "secret.locked.sub",
     "secret.open",
     "secret.opening",
     "secret.forgot",
-    "secret.old",
-    "secret.old.sub",
-    "secret.old.password",
-    "secret.old.words",
-    "secret.old.go",
+    "secret.forgot.sub",
     "secret.closing",
     "secret.closing.sub",
     "secret.closing.now",
@@ -232,10 +204,7 @@ pub const KEYS: &[&str] = &[
     "secret.remove.sub",
     "secret.delete",
     "secret.delete.sub",
-    "secret.delete.forgot",
-    "secret.delete.lead",
-    "secret.delete.type",
-    "secret.delete.next",
+    "secret.delete.btn",
     "secret.delete.last",
     "secret.delete.last.sub",
     "secret.delete.lose",
@@ -264,12 +233,12 @@ mod tests {
     fn what_alpd_says() {
         assert_eq!(secret_view(&json!({})).phase, Phase::None);
         let v = secret_view(&json!({
-            "lock": {"protection": "strong"}, "archive": {"encrypted": true, "state": "open"},
-            "secret": {"phase": "open", "own_password": true, "min_password": 12,
+            "archive": {"encrypted": true, "state": "open"},
+            "secret": {"phase": "open", "min_password": 12,
                 "move": {"phase": "running", "files": 3, "all_files": 9, "returned": 2}}
         }));
-        assert_eq!((v.phase, v.own, v.returned), (Phase::Open, true, 2));
-        assert!(v.has_password && v.encrypted && v.ready);
+        assert_eq!((v.phase, v.returned), (Phase::Open, 2));
+        assert!(v.encrypted && v.ready);
         assert_eq!(
             v.moving,
             Some(Moving::Running {
@@ -285,26 +254,12 @@ mod tests {
     #[test]
     fn a_form_goes_only_when_it_is_whole() {
         let v = SecretView {
-            encrypted: true,
-            has_password: true,
             min_password: 12,
             ..SecretView::default()
         };
         let mut f = Form::default();
         assert_eq!(v.needs(&f), Some("secret.need.password"));
         f.letters = 4;
-        // The ALP-OS Password has its own rules, so its length is not
-        // looked at; without the words a lost one is the end.
-        assert_eq!(v.needs(&f), Some("secret.need.understood"));
-        f.words = true;
-        assert_eq!(v.needs(&f), None);
-        // In an archive without recovery words nothing helps.
-        let plain = SecretView {
-            encrypted: false,
-            ..v.clone()
-        };
-        assert_eq!(plain.needs(&f), Some("secret.need.understood"));
-        f.own = true;
         assert_eq!(v.needs(&f), Some("secret.need.longer"));
         f.letters = 12;
         assert_eq!(v.needs(&f), Some("secret.need.same"));

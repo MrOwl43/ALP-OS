@@ -123,7 +123,7 @@ fn key_shaped_literals_exist() {
                     });
                 let fam = part.split('.').next().unwrap_or("");
                 // Names that alpd sends (errors, job ids) are not texts.
-                const ALPD_NAMES: [&str; 14] = [
+                const ALPD_NAMES: [&str; 15] = [
                     "chain.recovery_code",
                     "disk.check",
                     "disk.format",
@@ -139,6 +139,7 @@ fn key_shaped_literals_exist() {
                     "disk.wipe",
                     "pair.request",
                     "recovery.replace",
+                    "secret.move_stopped",
                 ];
                 if ALPD_NAMES.contains(&part) {
                     continue;

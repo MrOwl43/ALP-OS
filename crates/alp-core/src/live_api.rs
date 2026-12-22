@@ -620,18 +620,9 @@ fn status_for(key: &str) -> u16 {
         "archive.refused" => 422,
         "secret.none" | "request.not_found" => 404,
         "secret.locked" => 403,
-        "secret.exists"
-        | "secret.busy"
-        | "secret.old_password"
-        | "secret.needs_own"
-        | "secret.move_busy"
-        | "secret.move_waits"
-        | "secret.no_words" => 409,
-        "secret.password_short"
-        | "secret.password_letters"
-        | "secret.password_same"
-        | "secret.word"
-        | "secret.words_wrong" => 422,
+        "secret.exists" | "secret.busy" | "secret.nothing" | "secret.move_busy"
+        | "secret.move_waits" => 409,
+        "secret.password_short" | "secret.password_letters" | "secret.password_same" => 422,
         "secret.failed" | "secret.not_made" | "secret.not_deleted" | "secret.not_removed" => 500,
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
         "immich.starting" => 503,
@@ -2681,7 +2672,6 @@ impl Live {
         match route {
             "secret/create" => self.secret_create(req),
             "secret/unlock" => self.secret_unlock(req),
-            "secret/rewrap" => self.secret_rewrap(req),
             "secret/password" => self.secret_password(req),
             "secret/lock" => {
                 let b = body(req)?;
@@ -2733,14 +2723,10 @@ impl Live {
         }
     }
 
-    /// `POST secret/create {password, own, words?, passphrase?}`. `own`: the
-    /// folder gets this new password of its own. Otherwise it is the ALP-OS
-    /// Password, and in an encrypted archive the recovery words are the
-    /// second way in, when the person types them now.
+    /// `POST secret/create {password}`: the folder's own new password. There
+    /// is no other way in (owner, 2026-12-22).
     fn secret_create(&self, req: &Request) -> Result<Response, Fail> {
-        let b = body(req)?;
         let pw = password_field(req)?;
-        let own = b["own"] == true;
         self.import_may()?;
         if secret::exists() {
             return Err(Fail::new(
@@ -2748,72 +2734,38 @@ impl Live {
                 "There is a Secret folder already.",
             ));
         }
-        let mut words = None;
-        if own {
-            secret::check_new(&pw)?;
-            self.password_wait()?;
-            // The same word would open both: then it protects from nobody
-            // who knows the ALP-OS Password.
-            if index::protection() != "none" && (self.password_ok)(&pw).is_ok() {
-                return Err(Fail::new(
-                    "secret.password_same",
-                    "Choose a password that is not your ALP-OS Password.",
-                ));
-            }
-        } else {
-            if index::protection() == "none" {
-                return Err(Fail::new(
-                    "secret.needs_own",
-                    "This archive has no ALP-OS Password, so the Secret folder needs one of its own.",
-                ));
-            }
-            self.check_password(&pw)?;
-            let typed = zeroize::Zeroizing::new(b["words"].as_str().unwrap_or("").to_string());
-            if !typed.trim().is_empty() {
-                words = Some(self.secret_words(&b, &typed)?);
-            }
-        }
-        secret::create(
-            &pw,
-            words.as_ref().map(|w| w.as_str()),
-            own,
-            self.console_session(),
-        )?;
+        self.secret_new_password(&pw)?;
+        secret::create(&pw, self.console_session())?;
         eprintln!("alpd: a Secret folder was made");
         Ok(Response::json(200, &json!({})))
     }
 
-    /// The typed recovery words' secret, when they are this archive's.
-    fn secret_words(&self, b: &Value, typed: &str) -> Result<zeroize::Zeroizing<String>, Fail> {
+    /// May this be the folder's password? The ALP-OS Password may not: then
+    /// it would protect from nobody who knows that one.
+    fn secret_new_password(&self, pw: &str) -> Result<(), Fail> {
+        secret::check_new(pw)?;
         self.password_wait()?;
-        let passphrase =
-            zeroize::Zeroizing::new(b["passphrase"].as_str().unwrap_or("").to_string());
-        let wrong = || {
-            Fail::new(
-                "secret.words_wrong",
-                "These are not the recovery words of this archive. Please check them.",
-            )
-        };
-        let RecoveryInput::Secret(s) = recovery_input(typed, &passphrase)? else {
-            return Err(wrong());
-        };
-        match archive::check_recovery(&s) {
-            Ok(true) => Ok(s),
-            Ok(false) => {
-                lock(&self.tries).failed();
-                Err(wrong())
-            }
-            Err(e) => Err(recovery_fail(&e)),
+        if index::protection() == "none" {
+            return Ok(());
+        }
+        match (self.password_ok)(pw) {
+            Ok(()) => Err(Fail::new(
+                "secret.password_same",
+                "Choose a password that is not your ALP-OS Password.",
+            )),
+            Err(e) if e.key == "password.wrong" => Ok(()),
+            // Not known is not "another one".
+            Err(e) => Err(e),
         }
     }
 
     /// `POST secret/unlock {password}`.
     fn secret_unlock(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let pw = password_field(req)?;
-        let Some(own) = secret::own_password() else {
-            return Err(Fail::new("secret.none", "There is no Secret folder."));
-        };
-        self.secret_open(own, &pw)?;
+        // Wrong tries count with those of the sign-in. A right one does not
+        // take the others back: it says nothing about the ALP-OS Password.
+        self.password_wait()?;
+        secret::open(&pw, self.console_session()).inspect_err(|f| self.secret_tried(f))?;
         eprintln!("alpd: the Secret folder was opened");
         // What a move left undone, and photos that a phone sent again.
         let quiet = || secret::enter(self.console_session().as_deref(), true);
@@ -2829,66 +2781,13 @@ impl Live {
         Ok(Response::json(200, &json!({})))
     }
 
-    fn secret_open(&self, own: bool, pw: &str) -> Result<(), Fail> {
-        if own {
-            // Wrong tries count with those of the sign-in. A right one does
-            // not take the others back: it says nothing about the ALP-OS
-            // Password.
-            self.password_wait()?;
-            return secret::open(pw, self.console_session()).inspect_err(|f| {
-                if f.key == "password.wrong" {
-                    lock(&self.tries).failed();
-                }
-            });
+    fn secret_tried(&self, f: &Fail) {
+        if f.key == "password.wrong" {
+            lock(&self.tries).failed();
         }
-        self.check_password(pw)?;
-        secret::open(pw, self.console_session()).map_err(|f| {
-            if f.key == "password.wrong" {
-                Fail::new(
-                    "secret.old_password",
-                    "Your ALP-OS Password was changed after this folder was made. Type the one from before, or your recovery words.",
-                )
-            } else {
-                f
-            }
-        })
     }
 
-    /// `POST secret/rewrap {password, old | words, passphrase?}`: the folder
-    /// still has an earlier ALP-OS Password; from now on it has `password`,
-    /// the one of today.
-    fn secret_rewrap(&self, req: &Request) -> Result<Response, Fail> {
-        let b = body(req)?;
-        let pw = password_field(req)?;
-        if secret::own_password() != Some(false) {
-            return Err(Fail::new(
-                "secret.none",
-                "There is no Secret folder that opens with the ALP-OS Password.",
-            ));
-        }
-        self.check_password_keep_tries(&pw)?;
-        let typed = zeroize::Zeroizing::new(b["words"].as_str().unwrap_or("").to_string());
-        let old = zeroize::Zeroizing::new(b["old"].as_str().unwrap_or("").to_string());
-        let words = if typed.trim().is_empty() {
-            None
-        } else {
-            Some(self.secret_words(&b, &typed)?)
-        };
-        let how = match &words {
-            Some(w) => secret::Old::Words(w),
-            None => secret::Old::Password(&old),
-        };
-        secret::rewrap(&how, &pw).inspect_err(|f| {
-            if matches!(f.key, "password.wrong" | "secret.words_wrong") {
-                lock(&self.tries).failed();
-            }
-        })?;
-        eprintln!("alpd: the Secret folder has the ALP-OS Password of today");
-        Ok(Response::json(200, &json!({})))
-    }
-
-    /// `POST secret/password {password, new}`: another password for a folder
-    /// that has one of its own.
+    /// `POST secret/password {password, new}`: another password for it.
     fn secret_password(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let pw = password_field(req)?;
@@ -2898,48 +2797,27 @@ impl Live {
                 .ok_or_else(|| Fail::new("request.json", "\"new\" must be text."))?
                 .to_string(),
         );
-        if secret::own_password() != Some(true) {
-            return Err(Fail::new(
-                "secret.none",
-                "There is no Secret folder with a password of its own.",
-            ));
-        }
+        secret::check_new(&new)?;
         self.password_wait()?;
-        secret::rewrap(&secret::Old::Password(&pw), &new).inspect_err(|f| {
-            if f.key == "password.wrong" {
-                lock(&self.tries).failed();
-            }
-        })?;
+        // The old one first: else the word about the new one would tell
+        // anybody whether a guess is the ALP-OS Password.
+        secret::check(&pw).inspect_err(|f| self.secret_tried(f))?;
+        self.secret_new_password(&new)?;
+        secret::change(&pw, &new).inspect_err(|f| self.secret_tried(f))?;
         eprintln!("alpd: the Secret folder has a new password");
         Ok(Response::json(200, &json!({})))
     }
 
-    /// `POST secret/delete/confirm {password}` or `{password, forgotten:
-    /// true, word: "DELETE"}` with the ALP-OS Password. The answer's
-    /// `confirm` is for one `secret/delete`.
+    /// `POST secret/delete/confirm {password}`, from Settings, Advanced: the
+    /// ALP-OS Password, not the folder's own (owner, 2026-12-22). The
+    /// answer's `confirm` is for one `secret/delete`. An archive without a
+    /// password lets whoever sits here delete it, as it does the archive.
     fn secret_delete_confirm(&self, req: &Request) -> Result<Response, Fail> {
-        let b = body(req)?;
         let pw = password_field(req)?;
-        let Some(own) = secret::own_password() else {
+        if !secret::exists() {
             return Err(Fail::new("secret.none", "There is no Secret folder."));
-        };
-        if b["forgotten"] == true {
-            if b["word"] != "DELETE" {
-                return Err(Fail::new("secret.word", "Type DELETE to go on."));
-            }
-            // Without an ALP-OS Password whoever sits here may delete it,
-            // as they may delete the whole archive.
-            if index::protection() != "none" {
-                self.check_password(&pw)?;
-            }
-        } else if own {
-            self.password_wait()?;
-            secret::check(&pw).inspect_err(|f| {
-                if f.key == "password.wrong" {
-                    lock(&self.tries).failed();
-                }
-            })?;
-        } else {
+        }
+        if index::protection() != "none" {
             self.check_password(&pw)?;
         }
         let token = lock(&self.confirms)
@@ -3600,7 +3478,6 @@ impl Live {
             "secret/view" if get => self.secret_route(route, req),
             "secret/create"
             | "secret/unlock"
-            | "secret/rewrap"
             | "secret/password"
             | "secret/lock"
             | "secret/delete/confirm"
@@ -3797,7 +3674,6 @@ impl Live {
             | "secret/view"
             | "secret/create"
             | "secret/unlock"
-            | "secret/rewrap"
             | "secret/password"
             | "secret/lock"
             | "secret/delete/confirm"
@@ -10318,10 +10194,9 @@ mod tests {
     /// itself needs its own password on top.
     #[test]
     fn the_secret_folder_is_for_the_signed_in_console_only() {
-        const ROUTES: [&str; 15] = [
+        const ROUTES: [&str; 14] = [
             "create",
             "unlock",
-            "rewrap",
             "password",
             "lock",
             "delete/confirm",

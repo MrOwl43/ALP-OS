@@ -2,12 +2,15 @@
 # 0057: The Secret folder is an encrypted folder of its own, opened only on the computer's screen
 
 - **Status:** Accepted 2026-12-22 (owner: build it in 0.3 inside Files; reachable from the gallery's window too). Settles
-  the open choices of ADR 0037, whose requirements stay.
+  the open choices of ADR 0037, whose requirements stay, but for its default mode: the folder always has a password of its own
+  (owner, 2026-12-22).
 - **Date:** 2026-12-22
 
 ## Context
 
-ADR 0037 asked for a folder that is encrypted in every archive, with the ALP-OS Password or a password of its own. It
+ADR 0037 asked for a folder that is encrypted in every archive, with the ALP-OS Password or a password of its own. The owner
+then chose the second only: "the first opening asks for a password made for the Secret folder; that password has no backup; the folder can
+be deleted with the administrator's password in the advanced settings". It
 left open how it is encrypted and where its files show. A photo that shows in the photo service is not secret: the
 service keeps names, places, thumbnails, faces and search data in its own database. So the files show on the Files page
 only. The gallery's window on this computer has a button that opens the same folder on the main screen.
@@ -17,10 +20,10 @@ only. The gallery's window on this computer has a button that opens the same fol
 1. **gocryptfs, not a LUKS container.** `.alp-secret/data` in the archive's top folder. It is in the image already, grows
    with its files, keeps Btrfs' checksums and works on exFAT and NTFS. Its cost: the number, the rough sizes and the dates of
    the files can be seen on the disk. The page says so.
-2. **Keys.** A new random master key for every folder. `password.conf` wraps it with the password (scrypt 2^18). With the
-   ALP-OS Password in an encrypted archive, `words.conf` wraps it once more with the recovery words, when the person types them
-   while making the folder. A password of its own (at least 12 characters, not the ALP-OS Password) has the only wrapper.
-   Nothing about the key is in the index, a log or the settings backup.
+2. **One key, one way in.** A new random master key for every folder, wrapped by the folder's own password (`password.conf`,
+   scrypt 2^18, at least 12 characters, not the ALP-OS Password). The person chooses it at the first opening and ticks that they
+   know what losing it means. There is no other wrapper: not the ALP-OS Password, not the recovery words, no reset. Nothing about
+   the key is in the index, a log or the settings backup. Changing the ALP-OS Password does not touch the folder.
 3. **Open means mounted for root alone** at `/run/alp/secret`: no `allow_other`, `nosuid,nodev,noexec`, in a systemd scope of its
    own. The photo service, the phones, the Terminal and the web server do not see it. The API is on the screen's own
    socket only, for the console session that typed the password, for 5 minutes after its last use.
@@ -34,10 +37,11 @@ only. The gallery's window on this computer has a button that opens the same fol
    move goes on at the next opening. An original that changed after it was copied stays. At the end the archive's own lists
    lose the names. A photo that a phone sends again is found by its checksum at the next opening; deleting it is offered
    only while the folder still has it.
-7. **Changing from the ALP-OS Password to a password of its own is not offered.** Swapping the wrapper is not enough:
-   Btrfs and SSDs keep old blocks, so the old wrapper could be found again. Copy the files out, delete the folder and make a new one.
-8. **When the ALP-OS Password changes,** the folder follows (`secret::password_changed`). If it could not, it asks once for the
-   earlier password or the recovery words.
+7. **Deleting it** is in Settings, Advanced, with the ALP-OS Password and not the folder's, then the last question with the slide.
+   A forgotten password must not leave a folder that nobody can remove. The wrapped key goes first, then the files. An archive
+   without an ALP-OS Password asks for none here, as for deleting the archive itself.
+8. **Another password** needs the one before. The old wrapper can stay in old blocks of Btrfs or an SSD: when somebody else knows the
+   old password, copy the files out, delete the folder and make a new one.
 
 ## What it does not promise
 

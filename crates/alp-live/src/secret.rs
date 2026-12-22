@@ -4,10 +4,10 @@
 //! until its password is typed on this computer's own screen.
 //!
 //! On the disk it is `.alp-secret` in the archive's top folder: gocryptfs'
-//! encrypted files in `data`, and its master key wrapped by the password
-//! (`password.conf`), for the ALP-OS Password also by the recovery words
-//! (`words.conf`). A folder with a password of its own has only the one
-//! wrapper: nothing else opens it, and nothing here can bring it back.
+//! encrypted files in `data`, and its master key wrapped by the folder's own
+//! password (`password.conf`). That is the only wrapper: not the ALP-OS
+//! Password, not the recovery words, and nothing here can bring it back
+//! (owner, 2026-12-22).
 //!
 //! - **Open** means mounted at [`MNT`], for root alone. The photo service,
 //!   the search, the phones and the Terminal never see it.
@@ -78,23 +78,9 @@ impl Folder {
         self.at.join("password.conf")
     }
 
-    fn words(&self) -> PathBuf {
-        self.at.join("words.conf")
-    }
-
-    /// It has a password of its own.
-    pub fn own_password(&self) -> bool {
-        self.at.join("own-password").exists()
-    }
-
-    pub fn has_words(&self) -> bool {
-        self.words().is_file()
-    }
-
-    /// Make it, locked with `password`. `words`: the recovery words' secret,
-    /// a second way in. It gets its name only when it is whole, so a power
-    /// cut leaves no half-made folder that looks like one.
-    fn make(files: &Path, password: &str, words: Option<&str>, own: bool) -> Result<Self, Error> {
+    /// Make it, locked with `password`. It gets its name only when it is
+    /// whole, so a power cut leaves no half-made folder that looks like one.
+    fn make(files: &Path, password: &str) -> Result<Self, Error> {
         let io = |e: std::io::Error| Error::Failed(format!("the Secret folder: {e}"));
         let new = Self {
             at: files.join(NEW),
@@ -110,12 +96,6 @@ impl Folder {
         vault::init_n(&new.data(), password, SCRYPTN)?;
         // Not beside the files it opens, and not under gocryptfs' own name.
         fs::rename(new.data().join("gocryptfs.conf"), new.conf()).map_err(io)?;
-        if let Some(w) = words.filter(|_| !own) {
-            vault::copy_rewrapped(&new.conf(), &new.words(), &new.data(), password, w)?;
-        }
-        if own {
-            fs::write(new.at.join("own-password"), b"1\n").map_err(io)?;
-        }
         for f in fs::read_dir(&new.at).map_err(io)?.flatten() {
             fs::File::open(f.path())
                 .and_then(|f| f.sync_all())
@@ -128,10 +108,9 @@ impl Folder {
         Ok(real)
     }
 
-    /// Does `secret` open it (`words`: by the recovery words' wrapper)? A
-    /// copy of the wrapper in memory is wrapped again and thrown away.
-    fn opens(&self, words: bool, secret: &str) -> Result<bool, Error> {
-        let from = if words { self.words() } else { self.conf() };
+    /// Does `password` open it? A copy of the wrapper in memory is wrapped
+    /// again and thrown away.
+    fn opens(&self, password: &str) -> Result<bool, Error> {
         static ONE: AtomicU64 = AtomicU64::new(0);
         let dir = Path::new("/run/alp").join(format!(
             "secret-check-{}-{}",
@@ -144,7 +123,13 @@ impl Folder {
         private_dir(&dir).map_err(io)?;
         // The new wrapper is thrown away, but it exists for a moment: with
         // the password it already had, it tells nobody anything new.
-        let res = vault::copy_rewrapped(&from, &dir.join("conf"), &self.data(), secret, secret);
+        let res = vault::copy_rewrapped(
+            &self.conf(),
+            &dir.join("conf"),
+            &self.data(),
+            password,
+            password,
+        );
         let _ = fs::remove_dir_all(&dir);
         match res {
             Ok(()) => Ok(true),
@@ -153,11 +138,10 @@ impl Folder {
         }
     }
 
-    /// Its password is `new` from now on. `old`: the one before, or with
-    /// `words` the recovery words' secret.
-    fn rewrap(&self, words: bool, old: &str, new: &str) -> Result<(), Error> {
-        let from = if words { self.words() } else { self.conf() };
-        vault::copy_rewrapped_n(&from, &self.conf(), &self.data(), old, new, Some(SCRYPTN))
+    /// Its password is `new` from now on, instead of `old`.
+    fn rewrap(&self, old: &str, new: &str) -> Result<(), Error> {
+        let at = self.conf();
+        vault::copy_rewrapped_n(&at, &at, &self.data(), old, new, Some(SCRYPTN))
     }
 
     /// First the wrapped keys, so that nothing opens it from then on, then
@@ -328,11 +312,6 @@ pub fn exists() -> bool {
     archive::is_open() && folder().exists()
 }
 
-/// `None`: there is none.
-pub fn own_password() -> Option<bool> {
-    exists().then(|| folder().own_password())
-}
-
 /// One of the slow steps at a time; ends when dropped.
 struct Step;
 
@@ -416,7 +395,7 @@ fn let_in(by: Option<String>) {
     });
 }
 
-/// Why this is no password for a folder of its own.
+/// Why this is no password for the folder.
 pub fn check_new(password: &str) -> Result<(), Fail> {
     if password.chars().count() < MIN_PASSWORD {
         return Err(Fail::new(
@@ -433,18 +412,10 @@ pub fn check_new(password: &str) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Make the folder and open it for `by`. The caller has checked the
-/// password (the ALP-OS Password, or with `own` a new one) and the words.
-pub fn create(
-    password: &str,
-    words: Option<&str>,
-    own: bool,
-    by: Option<String>,
-) -> Result<(), Fail> {
+/// Make the folder with its new password and open it for `by`.
+pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
     usable()?;
-    if own {
-        check_new(password)?;
-    }
+    check_new(password)?;
     let _step = Step::begin("creating")?;
     if exists() || mounted() {
         return Err(Fail::new(
@@ -457,7 +428,7 @@ pub fn create(
         Fail::new("secret.not_made", "The Secret folder could not be made.")
     };
     let root = Path::new(archive::FILES_MNT);
-    let f = Folder::make(root, password, words, own).map_err(not_made)?;
+    let f = Folder::make(root, password).map_err(not_made)?;
     // Opened with the password as the person typed it, before anything can
     // go in: a folder that does not open is no folder.
     if let Err(e) = mount(password) {
@@ -480,7 +451,7 @@ pub fn open(password: &str, by: Option<String>) -> Result<(), Fail> {
         // Still open for a copy that is not finished: the password is asked
         // all the same.
         folder()
-            .opens(false, password)
+            .opens(password)
             .and_then(|ok| ok.then_some(()).ok_or(Error::WrongPassword))
     } else {
         mount(password)
@@ -501,62 +472,23 @@ pub fn check(password: &str) -> Result<(), Fail> {
     if !exists() {
         return Err(none());
     }
-    match folder().opens(false, password) {
+    match folder().opens(password) {
         Ok(true) => Ok(()),
         Ok(false) => Err(wrong()),
         Err(e) => Err(say(&e, wrong())),
     }
 }
 
-/// How [`rewrap`] gets in.
-pub enum Old<'a> {
-    Password(&'a str),
-    /// The recovery words' secret.
-    Words(&'a str),
-}
-
-/// Give it the password `new`. For a folder that opens with the ALP-OS
-/// Password after that was changed, or a folder with its own.
-pub fn rewrap(old: &Old, new: &str) -> Result<(), Fail> {
+/// Another password instead of `old`.
+pub fn change(old: &str, new: &str) -> Result<(), Fail> {
     usable()?;
+    check_new(new)?;
     let _step = Step::begin("checking")?;
     let f = folder();
     if !f.exists() {
         return Err(none());
     }
-    if f.own_password() {
-        check_new(new)?;
-    }
-    let (words, old) = match old {
-        Old::Password(p) => (false, *p),
-        Old::Words(_) if !f.has_words() => {
-            return Err(Fail::new(
-                "secret.no_words",
-                "The 12 words do not open this Secret folder.",
-            ));
-        }
-        Old::Words(w) => (true, *w),
-    };
-    let not_right = if words {
-        Fail::new(
-            "secret.words_wrong",
-            "These words do not open the Secret folder.",
-        )
-    } else {
-        wrong()
-    };
-    f.rewrap(words, old, new).map_err(|e| say(&e, not_right))
-}
-
-/// The ALP-OS Password changes from `old` to `new`: the folder follows, when
-/// it is one that opens with it. For whoever changes that password, after
-/// the change. `Ok(false)`: nothing to do, or it is not open now (then the
-/// screen asks for the old password at the next opening).
-pub fn password_changed(old: &str, new: &str) -> Result<bool, Fail> {
-    if !exists() || folder().own_password() {
-        return Ok(false);
-    }
-    rewrap(&Old::Password(old), new).map(|()| true)
+    f.rewrap(old, new).map_err(|e| say(&e, wrong()))
 }
 
 /// Nobody may look into it any more; what is being copied ends at a safe
@@ -738,8 +670,6 @@ pub fn json(by: Option<&str>) -> Value {
     };
     let mut v = json!({
         "phase": phase,
-        "own_password": there && folder().own_password(),
-        "words": there && folder().has_words(),
         "min_password": MIN_PASSWORD,
         "closes_in": open.filter(|_| phase == "open"),
     });
@@ -789,8 +719,8 @@ mod tests {
         // What a power cut left while it was made is replaced.
         fs::create_dir_all(d.join(NEW).join("data")).unwrap();
         fs::write(d.join(NEW).join("data/gocryptfs.conf"), "half").unwrap();
-        let f = Folder::make(&d, PW, Some("the words"), false).unwrap();
-        assert!(f.exists() && f.has_words() && !f.own_password());
+        let f = Folder::make(&d, PW).unwrap();
+        assert!(f.exists());
         assert!(!d.join(NEW).exists());
         // The key is not beside the files it opens.
         assert!(!f.data().join("gocryptfs.conf").exists());
@@ -798,30 +728,18 @@ mod tests {
             let mode = fs::metadata(at).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         }
-        assert!(f.opens(false, PW).unwrap());
-        assert!(!f.opens(false, "another password").unwrap());
-        assert!(!f.opens(false, "the words").unwrap());
-        assert!(f.opens(true, "the words").unwrap());
-        // Never a second one over the first.
-        assert!(Folder::make(&d, PW, None, false).is_err());
-        let _ = fs::remove_dir_all(d);
-    }
-
-    #[test]
-    fn its_own_password_is_the_only_way_in() {
-        if !there("gocryptfs") {
-            return;
-        }
-        let d = dir("own");
-        // Words are never written for it, even when given.
-        let f = Folder::make(&d, PW, Some("the words"), true).unwrap();
-        assert!(f.own_password() && !f.has_words());
-        let names: Vec<_> = fs::read_dir(&f.at)
+        assert!(f.opens(PW).unwrap());
+        assert!(!f.opens("another password").unwrap());
+        // One wrapper: nothing but its password opens it.
+        let mut names: Vec<_> = fs::read_dir(&f.at)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names.len(), 3, "{names:?}");
+        names.sort();
+        assert_eq!(names, ["data", "password.conf"]);
+        // Never a second one over the first.
+        assert!(Folder::make(&d, PW).is_err());
         let _ = fs::remove_dir_all(d);
     }
 
@@ -831,19 +749,15 @@ mod tests {
             return;
         }
         let d = dir("rewrap");
-        let f = Folder::make(&d, PW, Some("the words"), false).unwrap();
+        let f = Folder::make(&d, PW).unwrap();
         assert_eq!(
-            f.rewrap(false, "not the one", "new password"),
+            f.rewrap("not the one", "new password"),
             Err(Error::WrongPassword)
         );
-        assert!(f.opens(false, PW).unwrap(), "unchanged");
-        f.rewrap(false, PW, "new password").unwrap();
-        assert!(!f.opens(false, PW).unwrap());
-        assert!(f.opens(false, "new password").unwrap());
-        // The words still open it, and give it a password again.
-        f.rewrap(true, "the words", "third password").unwrap();
-        assert!(f.opens(false, "third password").unwrap());
-        assert!(f.opens(true, "the words").unwrap());
+        assert!(f.opens(PW).unwrap(), "unchanged");
+        f.rewrap(PW, "new password").unwrap();
+        assert!(!f.opens(PW).unwrap());
+        assert!(f.opens("new password").unwrap());
         let _ = fs::remove_dir_all(d);
     }
 
@@ -855,15 +769,15 @@ mod tests {
         let d = dir("forget");
         fs::create_dir_all(d.join("Cameras")).unwrap();
         fs::create_dir_all(d.join(".alp-secret.gone-not-ours")).unwrap();
-        let f = Folder::make(&d, PW, Some("the words"), false).unwrap();
+        let f = Folder::make(&d, PW).unwrap();
         fs::write(f.data().join("abc"), "encrypted").unwrap();
         f.forget(&d).unwrap();
         assert!(!f.exists());
         let gone = d.join(format!("{GONE}0"));
         assert!(gone.join("data/abc").exists());
-        assert!(!gone.join("password.conf").exists() && !gone.join("words.conf").exists());
+        assert!(!gone.join("password.conf").exists());
         // A new one can be made while the old files go.
-        Folder::make(&d, PW, None, false).unwrap();
+        Folder::make(&d, PW).unwrap();
         clear_gone(&d);
         assert!(!gone.exists());
         assert!(d.join("Cameras").exists() && d.join(".alp-secret.gone-not-ours").exists());
@@ -879,7 +793,7 @@ mod tests {
             return;
         }
         let d = dir("mount");
-        let f = Folder::make(&d, PW, None, true).unwrap();
+        let f = Folder::make(&d, PW).unwrap();
         let at = d.join("seen");
         private_dir(&at).unwrap();
         let args = vault::secret_mount_args(&f.conf(), &f.data(), &at);

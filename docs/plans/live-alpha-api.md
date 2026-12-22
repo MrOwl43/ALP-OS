@@ -993,22 +993,19 @@ the archive's disk; allowed file systems only).
   `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.
 - Secret folder (0.3, ADR 0057), all for the signed-in console on the screen's own socket:
   - `state.secret` (else `null`): `phase` `none`, `locked`, `creating`, `opening`, `open`, `closing` (nobody can look, a copy is not
-    finished), `still_open` (could not be unmounted, tried again), `deleting`; `own_password`, `words` (the recovery words open it
-    too), `min_password`, `closes_in` (seconds). Only while `open`: `move {phase, files, all_files, bytes, all_bytes, failed,
+    finished), `still_open` (could not be unmounted, tried again), `deleting`; `min_password`, `closes_in` (seconds). Only while `open`: `move {phase, files, all_files, bytes, all_bytes, failed,
     seconds_left, returned, error}`; `returned`: moved photos the gallery has again. While it is not open, `state.import` and
     `state.export` of the folder keep numbers only.
-  - `POST secret/create {password, own, words?, passphrase?}`. `own: true`: a new password of its own (`422 secret.password_short`,
-    `secret.password_letters`, `secret.password_same`); else the ALP-OS Password (`409 secret.needs_own` without one) and, when given,
-    the archive's recovery words (`422 secret.words_wrong`). `409 secret.exists`.
-  - `POST secret/unlock {password}`: `403 password.wrong` (counted with the sign-in's), `409 secret.old_password`: the ALP-OS Password
-    was changed since; then `POST secret/rewrap {password, old}` or `{password, words, passphrase?}`. `POST secret/password {password, new}`
-    changes a password of its own. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
+  - `POST secret/create {password}`: the folder's own new password, the only way in (`422 secret.password_short`,
+    `secret.password_letters`, `secret.password_same`: it is the ALP-OS Password). `409 secret.exists`.
+  - `POST secret/unlock {password}`: `403 password.wrong` (counted with the sign-in's). `POST secret/password {password, new}`:
+    another password. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
   - `POST secret/list`, `GET secret/view?at=…`, `POST secret/find`: as `files/list`, `files/view`, `files/export/find`. `POST secret/out {media, …}`
     or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for
     this session.
   - `POST secret/move {key}` or `{path, search, kind, format, device}` (never without any) → 202: move files of the archive into it.
     `POST secret/move/stop`, `POST secret/move/go-on`, `POST secret/returned/delete`.
-  - `POST secret/delete/confirm {password}` or `{password, forgotten: true, word: "DELETE"}` with the ALP-OS Password → `{confirm}`, for one
+  - `POST secret/delete/confirm {password}` with the ALP-OS Password, not the folder's → `{confirm}`, for one
     `POST secret/delete {confirm}`.
   - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.
 - `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,

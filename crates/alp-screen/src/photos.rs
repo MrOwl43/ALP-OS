@@ -32,7 +32,7 @@ pub struct PhotosUi {
     child: RefCell<Option<WebChild>>,
     last: RefCell<Option<(String, Arc<Client>)>>,
     /// Goes to the Secret folder (set by main.rs).
-    on_secret: RefCell<Option<Box<dyn Fn()>>>,
+    on_secret: RefCell<Option<Rc<dyn Fn()>>>,
     /// Goes to Home (set by main.rs).
     on_home: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -114,7 +114,7 @@ impl PhotosUi {
     }
 
     pub fn set_on_secret(&self, f: impl Fn() + 'static) {
-        *self.on_secret.borrow_mut() = Some(Box::new(f));
+        *self.on_secret.borrow_mut() = Some(Rc::new(f));
     }
 
     pub fn set_on_home(&self, f: impl Fn() + 'static) {
@@ -143,7 +143,8 @@ impl PhotosUi {
                         }
                     }
                     Ended::Secret => {
-                        if let Some(f) = u.on_secret.borrow().as_ref() {
+                        let f = u.on_secret.borrow().clone();
+                        if let Some(f) = f {
                             f();
                         }
                     }
