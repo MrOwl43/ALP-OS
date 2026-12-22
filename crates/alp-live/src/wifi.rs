@@ -381,9 +381,32 @@ setting the router to WPA2/WPA3 (mixed), or using a network cable, will help.";
 /// this computer's Wi-Fi driver (some drivers say they can do WPA3 but do
 /// not finish its sign-in; iwd then uses WPA2 on a mixed network), or with
 /// an earlier switch-off undone. The way that joins is kept on the stick;
-/// if neither joins, the earlier setting is put back. `progress` gets a
-/// message for the screen. Ok carries a note when WPA3 was switched off.
+/// if neither joins, the earlier setting is put back, and so is the password
+/// that was kept for this network: a mistyped one never replaces the one
+/// that works. `progress` gets a message for the screen. Ok carries a note
+/// when WPA3 was switched off.
 pub fn connect(
+    dev: &str,
+    net: &Network,
+    password: &str,
+    progress: &dyn Fn(&str),
+) -> Result<Option<String>, crate::fail::Fail> {
+    let file = iwd_file_name(&net.ssid, "psk");
+    let kept = (net.security == "psk")
+        .then(|| fs::read(Path::new(IWD_DIR).join(&file)).ok())
+        .flatten();
+    let joined = join(dev, net, password, progress);
+    if joined.is_err()
+        && let Some(kept) = kept
+        && let Err(e) = put_network(Path::new(IWD_DIR), &file, &kept)
+    {
+        eprintln!("alp: Wi-Fi: the earlier password could not be put back ({e})");
+    }
+    joined
+}
+
+/// [`connect`] without putting the earlier password back.
+fn join(
     dev: &str,
     net: &Network,
     password: &str,
@@ -544,26 +567,53 @@ fn write_psk(ssid: &str, pass: &str) -> std::io::Result<()> {
     if pass.contains(['\n', '\r']) {
         return Err(std::io::Error::other("invalid character"));
     }
-    // Only onto the stick (review B2), atomically (review S14).
+    // Only onto the stick (review B2).
     crate::archive::state_ready().map_err(std::io::Error::other)?;
     fs::create_dir_all(IWD_DIR)?;
-    let path = Path::new(IWD_DIR).join(iwd_file_name(ssid, "psk"));
-    let tmp = Path::new(IWD_DIR).join(".alp-psk.tmp");
+    put_network(
+        Path::new(IWD_DIR),
+        &iwd_file_name(ssid, "psk"),
+        psk_body(pass).as_bytes(),
+    )
+}
+
+/// Write one of iwd's network files, atomically (review S14).
+fn put_network(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
+    let tmp = dir.join(".alp-psk.tmp");
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    f.write_all(psk_body(pass).as_bytes())?;
+    f.write_all(body)?;
     f.sync_all()?;
-    fs::rename(&tmp, &path)?;
-    fs::File::open(IWD_DIR)?.sync_all()
+    fs::rename(&tmp, dir.join(name))?;
+    fs::File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_earlier_network_file_is_put_back_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("alp-wifi-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let name = iwd_file_name("Home", "psk");
+        // iwd adds lines of its own; they come back too.
+        let kept = b"[Security]\nPassphrase=right one\nPreSharedKey=00\n";
+        put_network(&dir, &name, kept).unwrap();
+        put_network(&dir, &name, psk_body("wrong one").as_bytes()).unwrap();
+        put_network(&dir, &name, kept).unwrap();
+        assert_eq!(fs::read(dir.join(&name)).unwrap(), kept);
+        let mode = fs::metadata(dir.join(&name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_iwctl_networks() {

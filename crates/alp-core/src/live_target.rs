@@ -18,7 +18,7 @@
 //! helper reopens the installed index for the words) and is wiped by
 //! `finish`; it never goes to argv, the environment, a file or a log.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -196,7 +196,7 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
     let err = std::thread::spawn(move || {
         let mut last = String::new();
         if let Some(e) = stderr {
-            for l in BufReader::new(e).lines().map_while(Result::ok) {
+            for l in alp_live::fail::program_lines(e) {
                 eprintln!("alpd: target: {l}");
                 if !l.trim().is_empty() {
                     last = l;
@@ -207,7 +207,7 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
     });
     let mut result = None;
     if let Some(o) = child.stdout.take() {
-        for l in BufReader::new(o).lines().map_while(Result::ok) {
+        for l in alp_live::fail::program_lines(o) {
             match helper_line(&l) {
                 (Some(p), _) => say(p),
                 (_, Some(r)) => result = Some(r.to_string()),

@@ -63,8 +63,8 @@ technician = "lsblk --json output was missing or not lsblk's JSON (alp_hw::inspe
 [ALP-INST-401]
 severity = "action"
 title = "The disks changed before installing"
-action = "A disk was connected, removed or changed after you confirmed. Nothing was written. Leave the disks as they are and choose again."
-technician = "InstallPlan::recheck: a fresh lsblk discovery differs from the confirmed one (disk added or removed, size, partitions, contents, mounts or verdict changed), or re-planning gave a different plan. Logs: journalctl -b -t alp-installer (the detail names the disk)."
+action = "A disk was connected, removed or changed after you confirmed. The changed disk was not touched. Leave the disks as they are and choose again."
+technician = "InstallPlan::recheck: a fresh lsblk discovery differs from the confirmed one (disk added or removed, size, partitions, contents, mounts or verdict changed), or re-planning gave a different plan; or, at a later step, the disk about to be erased has another identity than the confirmed one (disks written before it are already erased). Logs: journalctl -b -t alp-installer (the detail names the disk)."
 
 [ALP-INST-402]
 severity = "action"
