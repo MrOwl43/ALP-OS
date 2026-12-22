@@ -142,7 +142,7 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   // the archive disk: viewable, Format locked
   await page.click("button.dm-item:has-text('WD Elements')");
   await page.waitForSelector(".dm-locked:has-text('Start over')");
-  if (!(await page.locator(".dm-rows:has-text('Healthy')").count())) page.errors.push("health row missing");
+  if (!(await page.locator(".dm-rows:has-text('Good')").count())) page.errors.push("health row missing");
   await page.screenshot({ path: path.join(out, "disks-archive-locked.png") });
   await page.click("button.dm-item:has-text('Ultra')");
   await page.waitForSelector(".pbar .pt-free");
@@ -439,7 +439,7 @@ for (const q of ["", "&features=recovery_commit,events"]) {
 {
   const page = await open("&screen=settings");
   await page.click(".setcat:has-text('About')"); await page.waitForTimeout(250);
-  await page.click(".setrow:has-text('Updates') button:has-text('Look for updates')");
+  await page.click(".setrow:has-text('Updates') button:has-text('Check for updates')");
   await page.waitForSelector("button:has-text('Install version 0.2.8')", { timeout: 8000 });
   await page.screenshot({ path: path.join(out, "update-available.png") });
   await page.click("button:has-text('Install version 0.2.8')");

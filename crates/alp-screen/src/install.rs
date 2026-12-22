@@ -559,6 +559,12 @@ fn disk_icon(usb: bool) -> gtk4::Image {
 }
 
 impl InstallUi {
+    /// The delete wizard's shade covers `over`: the whole window, top bar
+    /// included (demo 0.28).
+    pub fn cover_all(&self, over: &gtk4::Overlay) {
+        self.cards.set_host(over);
+    }
+
     /// VM tests only (main.rs `setup_press`): Next or Back, only when a
     /// person could press it.
     pub fn test_press(&self, next: bool) -> bool {
@@ -872,7 +878,8 @@ impl InstallUi {
             ],
             crate::style::SETUP_W,
         ));
-        // The delete wizard covers the whole page, not only the cards.
+        // The delete wizard covers the whole page, not only the cards; main.rs
+        // moves it over the top bar too ([`InstallUi::cover_all`]).
         let choose_host = gtk4::Overlay::builder().child(&choose_box).build();
         cards.set_host(&choose_host);
         stack.add_named(&choose_host, Some("install"));
