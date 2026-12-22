@@ -2,7 +2,8 @@
 # Face recognition (ADR 0052): a run every 15 minutes while the box is up.
 # Each run works for up to 30 minutes and saves progress every 25 photos,
 # so a large archive is worked through over many runs and a restart or power
-# cut loses little. Started by alpd with the photo service (wiring).
+# cut loses little. No [Install]: started only by alpd, while the person turned
+# faces on and the photo service runs; stops with the photo service.
 [Unit]
 Description=ALPArchive face recognition timer
 PartOf=alp-immich.service
