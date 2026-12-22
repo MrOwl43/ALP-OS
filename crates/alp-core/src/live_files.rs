@@ -90,6 +90,13 @@ fn refresh() {
     });
 }
 
+/// The gallery's list is being read for the first time (long for a large
+/// one). Later looks only read what changed.
+pub fn reading_first() -> bool {
+    let now = reading().now.is_some();
+    now && !gallery().complete()
+}
+
 fn read_gallery() -> Result<(), String> {
     let l = gallery();
     let now = live::rfc3339_ago(OVERLAP);
