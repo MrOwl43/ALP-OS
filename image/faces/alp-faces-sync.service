@@ -3,8 +3,9 @@
 # the family turned face recognition on (the "enabled" file in the index).
 # Runs only while the index and the photo service are up, with the lowest
 # CPU and disk priority, so backups and people using the box come first.
-# Not installed yet: the image build copies this and the timer to
-# /usr/lib/systemd/system and the program to /usr/bin (wiring, ADR 0052).
+# Installed (installed profile) by `just _stage-faces` with the timer and
+# the program; no [Install]: alpd starts the timer only while the person
+# turned faces on and the photo service runs (crates/alp-core/src/live_faces.rs).
 [Unit]
 Description=ALPArchive face recognition (one run)
 After=alp-immich.service
@@ -62,7 +63,8 @@ UMask=0077
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 SystemCallArchitectures=native
-# Only the photo service on 127.0.0.1:2283.
+# Only the photo service on 127.0.0.1:2283 (the firewall's output chain,
+# image/extra/etc/nftables.conf, allows this user no other local port).
 RestrictAddressFamilies=AF_UNIX AF_INET
 IPAddressDeny=any
 IPAddressAllow=localhost

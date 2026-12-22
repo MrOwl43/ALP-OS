@@ -70,6 +70,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "alp-ml"
+version = "0.0.0"
+dependencies = [
+ "alp-faces",
+ "bitcoin_hashes",
+ "ort",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "alp-network"
 version = "0.0.0"
 dependencies = [
