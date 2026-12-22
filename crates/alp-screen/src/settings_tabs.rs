@@ -7,9 +7,8 @@
 //! Tab ids are the page names the Settings window already uses
 //! (`phones`, `password`, `disk`, `network`, `display`, `time`, `power`,
 //! `about`, `advanced`), so the existing pages stay where they are. Three
-//! tabs are new in the demo: `sound`, `notes` (Notifications and logs, today
-//! the message log window from the top bar) and `disks` (All disks, today
-//! Advanced > Disks); [`Tab::page_today`] says what shows them until they
+//! tabs are new in the demo: `sound`, `notes` (Notifications and logs, its
+//! own page since 0.3 S17) and `disks` (All disks, today Advanced > Disks); [`Tab::page_today`] says what shows them until they
 //! get their own page. The Family Chain page stays out of the list (owner
 //! 2026-12-12: hidden until the feature is ready).
 
@@ -28,12 +27,10 @@ pub struct Tab {
 
 impl Tab {
     /// What shows this tab today: its own Settings page, or, for a tab the
-    /// demo added, where its contents are now: `msglog` (the message log
-    /// window) and `advanced/disks` (Advanced > Disks, behind the
+    /// demo added, where its contents are now: `advanced/disks` (Advanced > Disks, behind the
     /// password). `None`: nothing yet, the page says "Coming soon".
     pub fn page_today(&self) -> Option<&'static str> {
         match self.id {
-            "notes" => Some("msglog"),
             "disks" => Some("advanced/disks"),
             "sound" => None,
             id => Some(id),
@@ -208,7 +205,7 @@ mod tests {
 
     #[test]
     fn todays_pages_cover_the_new_tabs() {
-        assert_eq!(find("notes").unwrap().page_today(), Some("msglog"));
+        assert_eq!(find("notes").unwrap().page_today(), Some("notes"));
         assert_eq!(find("disks").unwrap().page_today(), Some("advanced/disks"));
         assert_eq!(find("sound").unwrap().page_today(), None);
         assert_eq!(find("about").unwrap().page_today(), Some("about"));
