@@ -621,7 +621,7 @@ fn status_for(key: &str) -> u16 {
         | "update.running"
         | "network.offline" => 409,
         "archive.refused" => 422,
-        "secret.none" | "request.not_found" => 404,
+        "secret.none" => 404,
         "secret.locked" => 403,
         "secret.exists" | "secret.damaged" | "secret.busy" | "secret.nothing"
         | "secret.move_busy" | "secret.move_waits" => 409,
