@@ -34,7 +34,7 @@ RestartSec=30
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=idle
-IOWeight=idle
+IOWeight=1
 # One model is loaded, chosen by the rating: the small one (ratings 4 to
 # 6) takes roughly 1 GB with both sides loaded, the medium one (7 to 10)
 # roughly 2 GB. These limits fit the medium one, which alp-ml only picks
