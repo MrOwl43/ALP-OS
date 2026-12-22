@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The monthly damage check of the photo disks (spec block 4, ADR 0028:
+//! built for tens of terabytes): when it runs, where its place is kept and
+//! what it found. What `btrfs` says is read in [`alp_storage::scrub`].
+//!
+//! Owner's rule: work that nobody waits for runs only while the computer is
+//! idle. A check of a full archive takes hours to days, so it is stopped
+//! for anything else and goes on later from the same place. `btrfs` keeps
+//! that place in [`BTRFS_NOTES`], which a restart empties, so it is copied
+//! to the state partition and put back before the check goes on.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use alp_storage::pool::System;
+use alp_storage::scrub::{self, Facts, Phase, Step};
+use serde_json::{Value, json};
+
+use crate::events::{self, Event};
+use crate::pool::{self, TOP_MNT};
+
+/// Where `btrfs` keeps the place of a check.
+const BTRFS_NOTES: &str = "/var/lib/btrfs";
+/// Our copy of it, and our own notes ([`Notes`]).
+const PLACE: &str = "/var/lib/alp/pool-check.place";
+const NOTES: &str = "/var/lib/alp/pool-check";
+/// One unit per way to run it: `start` or `resume`.
+const UNITS: &str = "alp-pool-check@*.service";
+/// Damage without a good copy.
+pub const CODE: &str = "ALP-STO-127";
+
+/// How often [`tick`] is called.
+pub const EVERY: Duration = Duration::from_secs(60);
+/// Idle this many looks in a row before a check begins or goes on.
+const IDLE_LOOKS: u32 = 10;
+/// Busy this many looks in a row before it stops: one short burst does not.
+const BUSY_LOOKS: u32 = 2;
+/// A start that did not work is not repeated at once.
+const START_AGAIN: Duration = Duration::from_secs(3600);
+/// More than this over the network is somebody uploading or watching.
+const NET_BUSY: u64 = 200 * 1024;
+/// Programs use more than this share of the processor, in percent. Only
+/// programs: the check itself and the disks' encryption run in the kernel,
+/// and must not stop the check.
+const CPU_BUSY: u64 = 30;
+
+/// What is kept over a restart, one `name=value` per line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Notes {
+    /// The file system these are about: another pool starts afresh.
+    pool: String,
+    /// A check was started and its end is not noted yet.
+    open: bool,
+    /// The last finished check: when, and what it found.
+    last: Option<u64>,
+    repaired: u64,
+    lost: u64,
+}
+
+impl Notes {
+    fn read(text: &str, pool: &str) -> Self {
+        let mut n = Self::default();
+        for (name, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            match name {
+                "pool" => n.pool = value.into(),
+                "open" => n.open = value == "1",
+                "last" => n.last = value.parse().ok(),
+                "repaired" => n.repaired = value.parse().unwrap_or(0),
+                "lost" => n.lost = value.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+        if n.pool == pool {
+            n
+        } else {
+            Self {
+                pool: pool.into(),
+                ..Self::default()
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        let last = self
+            .last
+            .map_or_else(String::new, |t| format!("last={t}\n"));
+        format!(
+            "pool={}\nopen={}\n{last}repaired={}\nlost={}\n",
+            self.pool,
+            u8::from(self.open),
+            self.repaired,
+            self.lost
+        )
+    }
+}
+
+/// Processor time in ticks and network bytes since the start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Load {
+    programs: u64,
+    all: u64,
+    net: u64,
+}
+
+impl Load {
+    /// From `/proc/stat` and `/proc/net/dev`.
+    fn read(stat: &str, net: &str) -> Option<Self> {
+        let cpu: Vec<u64> = stat
+            .lines()
+            .find_map(|l| l.strip_prefix("cpu "))?
+            .split_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        // user nice system idle iowait irq softirq steal; the rest is
+        // counted in the first two already.
+        if cpu.len() < 4 {
+            return None;
+        }
+        let net = net
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(name, _)| name.trim() != "lo")
+            .map(|(_, v)| {
+                let v: Vec<u64> = v
+                    .split_whitespace()
+                    .map(|x| x.parse().unwrap_or(0))
+                    .collect();
+                v.first().unwrap_or(&0) + v.get(8).unwrap_or(&0)
+            })
+            .sum();
+        Some(Self {
+            programs: cpu[0] + cpu[1],
+            all: cpu.iter().take(8).sum(),
+            net,
+        })
+    }
+
+    /// Did programs or people keep the computer busy since `before`?
+    /// Counters that went back (a network card unplugged) count as quiet.
+    fn busy_since(&self, before: &Self, secs: u64) -> bool {
+        let all = self.all.saturating_sub(before.all).max(1);
+        let programs = self.programs.saturating_sub(before.programs);
+        programs * 100 / all >= CPU_BUSY
+            || self.net.saturating_sub(before.net) / secs.max(1) >= NET_BUSY
+    }
+}
+
+#[derive(Debug, Default)]
+struct Watch {
+    before: Option<(Load, Instant)>,
+    idle: u32,
+    busy: u32,
+    started: Option<Instant>,
+    /// For the state: percent while a check is open.
+    percent: Option<u8>,
+    running: bool,
+    notes: Notes,
+}
+
+static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+
+fn watch() -> std::sync::MutexGuard<'static, Option<Watch>> {
+    WATCH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn btrfs_note(uuid: &str) -> PathBuf {
+    Path::new(BTRFS_NOTES).join(format!("scrub.status.{uuid}"))
+}
+
+/// Written beside and renamed, so a power cut leaves the old or the new.
+fn write_whole(at: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut new = at.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    let mut f = fs::File::create(&new)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(&new, at)
+}
+
+/// Copies the place of a check when it changed.
+fn copy_place(from: &Path, to: &Path) {
+    let Ok(now) = fs::read(from) else {
+        return;
+    };
+    if fs::read(to).is_ok_and(|old| old == now) {
+        return;
+    }
+    if let Some(dir) = to.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if let Err(e) = write_whole(to, &now) {
+        eprintln!("alpd: damage check: its place was not kept: {}", e.kind());
+    }
+}
+
+fn systemctl(args: &[&str]) -> bool {
+    Command::new("systemctl")
+        .args(args)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Called by alpd every [`EVERY`]. `working`: something of ours uses the
+/// disks (a job, a restore, an encryption, switching off).
+pub fn tick(working: bool, every_days: u32) {
+    let Some(rec) = pool::record() else {
+        *watch() = None;
+        return;
+    };
+    // Not on a pool that lost a disk: every disk that is left is needed for
+    // the rebuild first, and a read-only pool cannot repair anything.
+    if !crate::archive::is_open() || pool::is_degraded() {
+        return;
+    }
+    let here = btrfs_note(&rec.fs_uuid);
+    let mut guard = watch();
+    let w = guard.get_or_insert_with(|| Watch {
+        notes: Notes::read(&fs::read_to_string(NOTES).unwrap_or_default(), &rec.fs_uuid),
+        ..Watch::default()
+    });
+    if w.notes.pool != rec.fs_uuid {
+        w.notes = Notes::read("", &rec.fs_uuid);
+    }
+    // After a restart: put the place back before anything is asked.
+    if w.notes.open && !here.exists() {
+        copy_place(Path::new(PLACE), &here);
+    }
+    let Some(status) = scrub::status(TOP_MNT, &mut System) else {
+        return;
+    };
+
+    let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
+    let now = Load::read(&read("/proc/stat"), &read("/proc/net/dev"));
+    let busy = working
+        || match (now, w.before) {
+            (Some(n), Some((b, at))) => n.busy_since(&b, at.elapsed().as_secs()),
+            // The first look has nothing to compare with.
+            _ => true,
+        };
+    w.before = now.map(|n| (n, Instant::now()));
+    (w.idle, w.busy) = if busy {
+        (0, w.busy.saturating_add(1))
+    } else {
+        (w.idle.saturating_add(1), 0)
+    };
+
+    let step = scrub::next(Facts {
+        status,
+        open: w.notes.open,
+        last: w.notes.last,
+        now: events::now(),
+        every_days,
+        idle: w.idle >= IDLE_LOOKS && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
+        busy: working || w.busy >= BUSY_LOOKS,
+    });
+    w.running = status.phase == Phase::Running;
+    w.percent = w.notes.open.then(|| status.percent());
+    match step {
+        Step::Wait => {
+            if w.running {
+                // It works, so the next stop may go on without the wait.
+                w.started = None;
+            }
+        }
+        Step::Start => {
+            // The old result must not be read as the new one's.
+            let _ = fs::remove_file(&here);
+            let _ = fs::remove_file(PLACE);
+            w.notes.open = true;
+            if !keep(&w.notes) {
+                w.notes.open = false;
+                return;
+            }
+            begin(w, "start");
+        }
+        Step::Resume => begin(w, "resume"),
+        Step::Stop => {
+            eprintln!(
+                "alpd: damage check: stopped at {}%, other work first",
+                status.percent()
+            );
+            stop();
+            w.running = false;
+        }
+        Step::Note => {
+            w.notes.open = false;
+            w.notes.last = Some(events::now());
+            w.notes.repaired = status.repaired;
+            w.notes.lost = status.lost;
+            w.percent = None;
+            keep(&w.notes);
+            let _ = fs::remove_file(PLACE);
+            eprintln!(
+                "alpd: damage check: finished, {} repaired, {} without a good copy",
+                status.repaired, status.lost
+            );
+            events::record(Event {
+                at: events::now(),
+                kind: "pool.check",
+                disk: String::new(),
+                size_bytes: status.total_bytes,
+                mode: None,
+                fs: Some("btrfs"),
+                result: if status.lost == 0 { "done" } else { "failed" },
+                code: (status.lost > 0).then(|| CODE.into()),
+            });
+        }
+    }
+    if w.notes.open {
+        copy_place(&here, Path::new(PLACE));
+    }
+}
+
+fn begin(w: &mut Watch, how: &str) {
+    w.started = Some(Instant::now());
+    let unit = format!("alp-pool-check@{how}.service");
+    let ok = systemctl(&["start", "--no-block", &unit]);
+    eprintln!(
+        "alpd: damage check: {how}{}",
+        if ok { "" } else { " did not work" }
+    );
+}
+
+fn keep(notes: &Notes) -> bool {
+    match write_whole(Path::new(NOTES), notes.text().as_bytes()) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("alpd: damage check: notes not kept: {}", e.kind());
+            false
+        }
+    }
+}
+
+/// End a running check and keep its place: before the pool closes (it
+/// cannot be unmounted under a check) and when other work begins. Waits
+/// until it has ended; nothing to do when none runs.
+pub fn stop() {
+    if !systemctl(&["stop", UNITS]) {
+        eprintln!("ALP-OS: the damage check could not be stopped");
+    }
+    if let Some(rec) = pool::record()
+        && Notes::read(&fs::read_to_string(NOTES).unwrap_or_default(), &rec.fs_uuid).open
+    {
+        copy_place(&btrfs_note(&rec.fs_uuid), Path::new(PLACE));
+    }
+}
+
+/// For the state: `null` without a pool. Never a file name.
+pub fn json() -> Value {
+    match watch().as_ref() {
+        None => Value::Null,
+        Some(w) => json!({
+            "state": if w.running { "running" } else if w.notes.open { "paused" } else { "none" },
+            "percent": w.percent,
+            "last": w.notes.last,
+            "repaired": w.notes.repaired,
+            "lost": w.notes.lost,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_come_back_only_for_the_same_pool() {
+        let n = Notes {
+            pool: "aa".into(),
+            open: true,
+            last: Some(1_700_000_000),
+            repaired: 3,
+            lost: 1,
+        };
+        assert_eq!(Notes::read(&n.text(), "aa"), n);
+        let other = Notes::read(&n.text(), "bb");
+        assert_eq!((other.open, other.last, other.lost), (false, None, 0));
+        assert_eq!(other.pool, "bb");
+        let new = Notes::read("", "aa");
+        assert_eq!(Notes::read(&new.text(), "aa"), new);
+    }
+
+    const NET: &str = "Inter-|   Receive  |  Transmit\n face |bytes packets|bytes packets\n\
+    lo: 900000000 1 0 0 0 0 0 0 900000000 1 0 0 0 0 0 0\n\
+  enp1s0: 1000 1 0 0 0 0 0 0 500 1 0 0 0 0 0 0\n";
+
+    #[test]
+    fn the_check_itself_is_not_other_work() {
+        let a = Load::read("cpu  100 0 100 1000 0 0 0 0 0 0\ncpu0 1 1 1 1\n", NET).unwrap();
+        assert_eq!((a.programs, a.all, a.net), (100, 1200, 1500));
+        // The kernel and the disks work hard: the check, not a person.
+        let check = Load::read("cpu  110 0 700 1000 390 0 0 0 0 0\n", NET).unwrap();
+        assert!(!check.busy_since(&a, 60));
+        // A program (face recognition, a film converted).
+        let program = Load::read("cpu  500 0 100 1600 0 0 0 0 0 0\n", NET).unwrap();
+        assert!(program.busy_since(&a, 60));
+        // A phone uploads; what stays inside the computer does not count.
+        let upload = Load {
+            net: a.net + 60 * NET_BUSY,
+            all: a.all + 6000,
+            ..a
+        };
+        assert!(upload.busy_since(&a, 60));
+        // The network card was unplugged: its counters are gone.
+        assert!(
+            !Load {
+                net: 0,
+                all: a.all + 6000,
+                ..a
+            }
+            .busy_since(&a, 60)
+        );
+        assert_eq!(Load::read("", NET), None);
+    }
+
+    #[test]
+    fn the_place_is_copied_whole() {
+        let dir = std::env::temp_dir().join(format!("alp-pool-check-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("scrub.status.aa"), dir.join("kept/place"));
+        copy_place(&from, &to);
+        assert!(!to.exists());
+        fs::write(&from, "scrub status:1\naa:1|last_physical:5\n").unwrap();
+        copy_place(&from, &to);
+        assert_eq!(fs::read(&from).unwrap(), fs::read(&to).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

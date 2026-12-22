@@ -702,6 +702,12 @@ fn asked() -> std::sync::MutexGuard<'static, Asked> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// A restore runs or a database backup is on its way: work that is not
+/// done only because the computer is idle has the disks.
+pub fn working() -> bool {
+    pending() || RUNNING.load(Ordering::SeqCst) || asked().waiting.is_some()
+}
+
 /// Called by alpd every few seconds; looks once a minute. After photos or
 /// videos came in (or went) and the count stood still for a minute (not in
 /// the middle of a phone's backup), ask for a new backup, one at a time and
