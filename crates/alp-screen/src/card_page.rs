@@ -129,7 +129,7 @@ impl CardNote {
             .css_classes(["boxed-list"])
             .visible(false)
             .build();
-        style::name(&list, &ctx.t("card3.title"));
+        list.update_property(&[gtk4::accessible::Property::Label(&ctx.t("card3.title"))]);
         Rc::new(CardNote {
             list,
             ctx: ctx.clone(),

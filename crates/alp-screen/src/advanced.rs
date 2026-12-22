@@ -188,6 +188,9 @@ impl AdvancedUi {
         let group = |key: &str| adw::PreferencesGroup::builder().title(ctx.t(key)).build();
         let phones_group = group("adv.g.phones");
         page.add(&phones_group);
+        // The graphics card for smart search (ADR 0060).
+        let card = CardRows::new(ctx);
+        page.add(&card.group);
         let tools = group("adv.g.disks");
         let system = group("adv.g.system");
         let disks_row = row(
@@ -374,9 +377,6 @@ impl AdvancedUi {
             .visible(false)
             .build();
         page.add(&drivers);
-        // The graphics card for smart search (ADR 0060).
-        let card = CardRows::new(ctx);
-        page.add(&card.group);
 
         let danger_group = group("adv.g.reset");
         let reset_row = row(
