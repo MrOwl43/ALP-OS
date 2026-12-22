@@ -20,6 +20,9 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   `alp-installer disks`); screen model reads the offers. Review round done, fixes applied.
 - Owner decided 2026-12-21: Settings > disk format deletes Windows/macOS only through the same
   three screens. Waits for the demo; today it is still one red warning (`os_erase`).
+- No secret in a log (ADR 0062, branch claude/0.3-no-secrets-in-logs): terminals, sudo and nginx
+  closed; `hide`, `quiet_panics`; T-NOLOG-01/02 and a source check in CI. Test tasks:
+  `docs/qa/0.3-no-secrets-in-logs-tests.md`.
 - Next: put the wizard and offers into the 0.3 disk pages (S6/S7) once the demo is approved; then
   the other screens in plan order.
 

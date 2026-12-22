@@ -179,8 +179,23 @@ async fn check_relay() -> ! {
     std::process::exit(1)
 }
 
+/// A panic logs its place, and its message only when that is a fixed text: a
+/// made-up one can hold a key (ADR 0062; as `alp_crypto::hide::quiet_panics`,
+/// which this workspace of its own does not have).
+fn quiet_panics() {
+    std::panic::set_hook(Box::new(|p| {
+        let fixed = p.payload().downcast_ref::<&'static str>();
+        eprintln!(
+            "alp-tunnel: panicked at {}: {}",
+            p.location().map(ToString::to_string).unwrap_or_default(),
+            fixed.unwrap_or(&"(its message is not logged)")
+        );
+    }));
+}
+
 #[tokio::main]
 async fn main() {
+    quiet_panics();
     if std::env::args().nth(1).as_deref() == Some("--check-relay") {
         check_relay().await;
     }

@@ -29,7 +29,7 @@ pub const MAX_BODY: usize = 64 << 10;
 /// port: that would pass by the delete guard.
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src http://127.0.0.1:8412 http://127.0.0.1:8413";
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Request {
     pub method: String,
     /// Path without the query string.
@@ -49,7 +49,6 @@ impl Request {
     }
 }
 
-#[derive(Debug)]
 pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
@@ -73,6 +72,28 @@ impl Response {
             status,
             &serde_json::json!({"error": {"key": key, "message": message, "code": null}}),
         )
+    }
+}
+
+/// Never what it says: passwords come in the body, the session in a header
+/// (ADR 0062). Neither the query, which may hold what a person searched.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Request({} {}, {} bytes)",
+            self.method,
+            self.path,
+            self.body.len()
+        )
+    }
+}
+
+/// Never what it says: recovery words, a phone's password and the session
+/// go out in one (ADR 0062).
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Response({}, {} bytes)", self.status, self.body.len())
     }
 }
 

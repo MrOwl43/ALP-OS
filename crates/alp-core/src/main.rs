@@ -16,6 +16,7 @@ use alp_core::sockets;
 const UI_DIR: &str = "/usr/share/alp/ui";
 
 fn main() {
+    alp_live::hide::quiet_panics();
     let bind = |path: &str, group: &str| {
         sockets::bind_group(path, group).unwrap_or_else(|e| {
             eprintln!("alpd: cannot listen on {path}: {e}");
