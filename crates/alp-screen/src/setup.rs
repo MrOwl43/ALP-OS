@@ -381,6 +381,8 @@ pub struct SetupUi {
     words_go: gtk4::Button,
     /// The restored page's "Where ALP-OS runs now", on the stick only.
     restored_where: gtk4::Box,
+    restored_phones: gtk4::Box,
+    home_more: gtk4::Label,
     words_note: style::Note,
     /// An `archive/reopen-pool` call is out.
     words_busy: Cell<bool>,
@@ -398,7 +400,7 @@ pub struct SetupUi {
     /// The sheet with the recovery words, and its word labels (shown once).
     rec_paper: gtk4::Box,
     rec_words: Vec<gtk4::Label>,
-    rec_keep: style::Note,
+    rec_keep: style::Pill,
     rec_saved: gtk4::Button,
     rec_note: style::Note,
     /// Why there is no Back from the words (first setup only).
@@ -433,7 +435,7 @@ pub struct SetupUi {
     phone_later: gtk4::Button,
     /// WELCOME HOME!: "Open Home" ends the setup.
     home_go: gtk4::Button,
-    home_enc: gtk4::Label,
+    home_enc: style::LockPill,
     home_gallery: gtk4::Label,
     home_note: style::Note,
     /// "Advanced" on the phone step: remote access, so phones paired now
@@ -490,7 +492,10 @@ pub(crate) fn page_at(
         .build();
     // No icon (page one, which must fit 1366 x 768): no hero tile.
     if !icon.is_empty() {
-        head.append(&style::hero(icon, tone));
+        head.append(&match icon {
+            "alp:lockO" | "alp:lockC" => style::hero_large(icon, tone),
+            _ => style::hero(icon, tone),
+        });
     }
     head.append(&style::text(title, &["title-1"], true));
     if !lead.is_empty() {
@@ -505,11 +510,13 @@ pub(crate) fn page_at(
     let pins: Vec<&gtk4::Widget> = rest.iter().copied().filter(is_pin).collect();
     let mut all: Vec<&gtk4::Widget> = vec![steps.upcast_ref(), head.upcast_ref()];
     all.extend(rest.iter().copied().filter(|w| !pins.contains(w)));
-    match pins.as_slice() {
+    let page: gtk4::Widget = match pins.as_slice() {
         [] => style::scroll(&style::panel(&all, width)).upcast(),
         [one] => style::panel_pinned(&all, one, width).upcast(),
         many => style::panel_pinned(&all, style::foot_row(many).upcast_ref(), width).upcast(),
-    }
+    };
+    style::motion::comes_in(&page);
+    page
 }
 
 /// One line of facts: an icon tile, a title and a sentence.
@@ -530,6 +537,21 @@ pub(crate) fn answer_row(icon: &str, tone: Tone, title: &str, line: &str) -> gtk
     }
     words.append(&style::text(line, &["row-line"], false));
     b.append(&words);
+    b
+}
+
+/// Rows close together in a column narrower than the page, as the demo's
+/// lists are.
+fn narrow(rows: &[&gtk4::Box], width: i32) -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(8))
+        .margin_start(style::px((style::SETUP_W - width) / 2))
+        .margin_end(style::px((style::SETUP_W - width) / 2))
+        .build();
+    for r in rows {
+        b.append(*r);
+    }
     b
 }
 
@@ -580,7 +602,7 @@ impl Tick {
             .spacing(style::px(8))
             .css_classes(["tick"])
             .build();
-        let icon = style::icon("radio-symbolic", 16);
+        let icon = style::icon("radio-symbolic", 13);
         icon.add_css_class("dim-label");
         root.append(&icon);
         root.append(&style::text(s, &["dim-label"], false));
@@ -629,7 +651,7 @@ pub(crate) fn app_note(t: &Texts) -> String {
     t.fill("phone.app.note", &[("app", &t.t("phone.app.name"))])
 }
 
-fn error_text(t: &Texts, e: &ApiError) -> String {
+pub(crate) fn error_text(t: &Texts, e: &ApiError) -> String {
     t.err(&e.key, &e.message)
 }
 
@@ -668,7 +690,7 @@ fn paper(t: &Texts) -> (gtk4::Box, Vec<gtk4::Label>) {
 fn word_cell(i: usize) -> gtk4::Box {
     let cell = gtk4::Box::builder()
         .spacing(style::px(10))
-        .width_request(style::px(260))
+        .width_request(style::px(280))
         .css_classes(["word-cell"])
         .build();
     cell.append(
@@ -838,7 +860,7 @@ impl SetupUi {
         let pw_same = Tick::new(&text(t, "pw.tick.match", "Both match"));
         let ticks = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(4))
+            .spacing(style::px(2))
             .build();
         ticks.append(&pw_len.root);
         ticks.append(&pw_same.root);
@@ -861,6 +883,9 @@ impl SetupUi {
                 len.set(c.long_enough);
                 same.set(c.both_match);
                 go.set_sensitive(c.ok());
+                if let Some(k) = c.why_key() {
+                    why.set_label(&t2.t(k));
+                }
                 why.set_visible(!c.ok());
                 word.set_visible(c.strength.is_some());
                 if let Some(st) = c.strength {
@@ -1003,6 +1028,9 @@ impl SetupUi {
                 why.set_label(&t2.t(if typed { "name3.next" } else { "name3.why" }));
             });
         }
+        let name_later = gtk4::Box::builder().spacing(style::px(8)).build();
+        name_later.append(&style::text(&t.t("name3.later"), &[], false));
+        name_later.append(&style::Help::new(&t.t("name3.help"), &t.t("name3.help")).button);
         stack.add_named(
             &page(
                 t,
@@ -1012,7 +1040,7 @@ impl SetupUi {
                 &t.t("name3.sub"),
                 &[
                     style::field(&t.t("name3.label"), &name).upcast_ref(),
-                    style::text(&t.t("name3.later"), &["dim-label"], false).upcast_ref(),
+                    name_later.upcast_ref(),
                     name_nav.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
@@ -1071,7 +1099,7 @@ impl SetupUi {
         // answer in words, nothing written or erased before its button.
         let summary_rows = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(6))
+            .spacing(style::px(5))
             .build();
         let summary_go = main_button("go-next-symbolic", &t.t("common.continue"));
         let summary_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
@@ -1097,7 +1125,7 @@ impl SetupUi {
         summary_why.set_valign(gtk4::Align::Center);
         summary_nav.append(&summary_why);
         summary_nav.append(&summary_go);
-        let summary_ready = summary::chip(&format!("✓ {}", t.t("summary.ready")), Tone::Ok);
+        let summary_ready = summary::ready(t, 16);
         summary_ready.add_css_class("ready-big");
         summary_ready.set_halign(gtk4::Align::Center);
         stack.add_named(
@@ -1126,6 +1154,10 @@ impl SetupUi {
             .and_downcast::<gtk4::Box>()
         {
             head.prepend(&summary_ready);
+            if let Some(l) = style::find_class(head.upcast_ref(), "lead") {
+                l.add_css_class("hl");
+                l.set_halign(gtk4::Align::Center);
+            }
         }
 
         // 2. Archive being made.
@@ -1153,6 +1185,7 @@ impl SetupUi {
                 &[
                     ms.root.upcast_ref(),
                     pool_line.root.upcast_ref(),
+                    restore.without_go[2].upcast_ref(),
                     pool_retry.upcast_ref(),
                     pool_cancel.upcast_ref(),
                     pool_why.upcast_ref(),
@@ -1241,6 +1274,7 @@ impl SetupUi {
                     restore.steps.upcast_ref(),
                     words_form.upcast_ref(),
                     words_note.root.upcast_ref(),
+                    restore.without_go[0].upcast_ref(),
                     words_foot.root.upcast_ref(),
                     restore.why.get().expect("set above"),
                     foot(Some(&restore.back), &[&words_go]).upcast_ref(),
@@ -1249,6 +1283,13 @@ impl SetupUi {
             ),
             Some(PAGES[6]),
         );
+
+        if let Some(h) = stack
+            .child_by_name(PAGES[6])
+            .and_then(|p| style::find_class(&p, "hero-badge"))
+        {
+            h.add_css_class("gold");
+        }
 
         // 2c. Restored, and 2d. could not be restored (demo 0.28).
         let done_phones = answer_row(
@@ -1275,34 +1316,41 @@ impl SetupUi {
                     "Everything came back: your photos and your files.",
                 ),
                 &[
-                    restore.done_pw.upcast_ref(),
-                    done_phones.upcast_ref(),
-                    done_where.upcast_ref(),
+                    narrow(&[&restore.done_pw, &done_phones, &done_where], 640).upcast_ref(),
                     foot(None, &[&restore.done_go]).upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
             Some(PAGES[9]),
         );
+        let fail_check = summary::chip(
+            &text(
+                t,
+                "restorefail.check",
+                "Check that the hard disk's cable is firmly plugged in, then click Try again.",
+            ),
+            Tone::Bad,
+        );
+        fail_check.set_accessible_role(gtk4::AccessibleRole::Label);
+        fail_check.set_halign(gtk4::Align::Center);
+        fail_check.set_wrap(true);
+        fail_check.set_justify(gtk4::Justification::Center);
+        fail_check.set_margin_top(style::px(4));
         stack.add_named(
             &page(
                 t,
                 2,
                 ("alp:warn", Tone::Bad),
-                &text(t, "restorefail.title", "We couldn't restore your ALP-Archive"),
+                &text(
+                    t,
+                    "restorefail.title",
+                    "We couldn't restore your ALP-Archive",
+                ),
                 &text(t, "restorefail.sub", "Nothing was deleted."),
                 &[
                     restore.fail_line.root.upcast_ref(),
-                    style::Note::new(
-                        "",
-                        &text(
-                            t,
-                            "restorefail.check",
-                            "Check that the hard disk's cable is firmly plugged in, then click Try again.",
-                        ),
-                    )
-                    .root
-                    .upcast_ref(),
+                    restore.without_go[1].upcast_ref(),
+                    fail_check.upcast_ref(),
                     foot(None, &[&restore.fail_retry]).upcast_ref(),
                 ],
                 crate::style::SETUP_W,
@@ -1349,7 +1397,9 @@ impl SetupUi {
         let rec_what = style::Note::new("", &t.t("recovery.what"));
         let (rec_paper, rec_words) = paper(t);
         rec_paper.set_visible(false);
-        let rec_keep = style::Note::new("warn", &t.t("words.keep"));
+        let rec_keep = style::pill("alp:warn", &t.t("words.keep"), Tone::Warn);
+        rec_keep.root.set_halign(gtk4::Align::Center);
+        rec_keep.root.add_css_class("words-keep");
         rec_keep.root.set_visible(false);
         let rec_saved = main_button("go-next-symbolic", &t.t("words.saved"));
         rec_saved.set_visible(false);
@@ -1502,7 +1552,7 @@ impl SetupUi {
                 &t.t("phone.step.title"),
                 &t.t("phone.step.sub"),
                 &[
-                    phone_row.upcast_ref(),
+                    narrow(&[&phone_row], 600).upcast_ref(),
                     phone_ok.root.upcast_ref(),
                     why_line(
                         t,
@@ -1522,9 +1572,10 @@ impl SetupUi {
         let home_nav = gtk4::Box::builder().css_classes(["pin"]).build();
         home_nav.append(&gtk4::Box::builder().hexpand(true).build());
         home_nav.append(&home_go);
-        let home_more = style::text(&t.t("welcomehome.more"), &["heading"], true);
-        let home_enc = summary::chip("", Tone::Lime);
-        home_enc.set_halign(gtk4::Align::Center);
+        let home_more = style::text(&t.t("welcomehome.more"), &["heading", "home-more"], true);
+        let home_enc = style::LockPill::new(t);
+        home_enc.root.set_halign(gtk4::Align::Center);
+        home_enc.root.set_margin_top(style::px(14));
         let home_gallery = summary::chip(&t.t("welcomehome.gallery"), Tone::Warn);
         home_gallery.set_halign(gtk4::Align::Center);
         let home_note = style::Note::new("bad", "");
@@ -1537,7 +1588,7 @@ impl SetupUi {
                 &t.t("welcomehome.sub"),
                 &[
                     home_more.upcast_ref(),
-                    home_enc.upcast_ref(),
+                    home_enc.root.upcast_ref(),
                     home_gallery.upcast_ref(),
                     home_note.root.upcast_ref(),
                     home_nav.upcast_ref(),
@@ -1548,14 +1599,17 @@ impl SetupUi {
         );
         // A round picture on the pages that say something is done, and the
         // large words of the last two.
-        for (name, large) in [(PAGES[4], true), (PAGES[12], true), (PAGES[9], false)] {
+        for (name, whole) in [(PAGES[4], 110), (PAGES[12], 120), (PAGES[9], 100)] {
             let Some(p) = stack.child_by_name(name) else {
                 continue;
             };
-            if let Some(i) = style::find_class(&p, "hero-badge") {
+            if let Some(i) = style::find_class(&p, "hero-badge").and_downcast::<gtk4::Image>() {
                 i.add_css_class("round");
+                style::hero_resize(&i, whole * 3 / 5, whole);
             }
-            if large && let Some(l) = style::find_class(&p, "title-1") {
+            if whole > 100
+                && let Some(l) = style::find_class(&p, "title-1")
+            {
                 l.add_css_class("welcome-big");
             }
         }
@@ -1670,6 +1724,8 @@ impl SetupUi {
             pp,
             words_go,
             restored_where: done_where,
+            restored_phones: done_phones,
+            home_more,
             words_note,
             words_busy: Cell::new(false),
             words_answered: Cell::new(false),
@@ -1790,29 +1846,10 @@ impl SetupUi {
                     u.set_lock_view(prev);
                     return;
                 }
-                // One question back: the photos' place, else the step
-                // before.
+                // One question back: the photos' place as it was asked (the
+                // stick's cards, the install pages), else the step before.
                 u.encrypt.set(None);
-                // Setup v3, installing: the install pages' photos question.
-                if u.system.borrow().is_some() {
-                    u.chosen.borrow_mut().take();
-                    u.next_question();
-                    return;
-                }
-                if u.place.get() {
-                    u.chosen.borrow_mut().take();
-                    let hook = u.show_where_pre.borrow().clone();
-                    if let Some(f) = hook {
-                        f(u.no_pw.get());
-                    }
-                } else if u.choose.get() {
-                    u.chosen.borrow_mut().take();
-                    if let Some(f) = u.show_disks.borrow().as_ref() {
-                        f(true);
-                    }
-                } else {
-                    u.back_before_place();
-                }
+                u.back_to_place();
             });
             {
                 let u = ui.clone();
@@ -1937,6 +1974,14 @@ impl SetupUi {
                     }
                 };
                 let t2 = tick.clone();
+                {
+                    let u = ui.clone();
+                    ui.restore.rpw_old.connect_changed(move |e| {
+                        if u.restore.remembers.get() != Some(false) && !u.words_busy.get() {
+                            u.restore.rpw_go.set_sensitive(!e.text().is_empty());
+                        }
+                    });
+                }
                 ui.restore.rpw_new1.connect_changed(move |_| tick());
                 ui.restore.rpw_new2.connect_changed(move |_| t2());
             }
@@ -1973,7 +2018,29 @@ impl SetupUi {
                 u.restore.done_go.set_sensitive(false);
             });
             let u = ui.clone();
+            ui.restore.without_go[0].connect_clicked(move |_| {
+                let held = u.restore.without_held.borrow_mut().take();
+                u.restore.no_offer();
+                u.restore.without_lost.set(true);
+                if let Some((answer, tab, pw)) = held {
+                    u.words_note.set("");
+                    u.tested_old(Ok(answer), tab, pw);
+                }
+            });
+            let u = ui.clone();
+            ui.restore.without_go[1].connect_clicked(move |_| {
+                u.restore.without_lost.set(true);
+                u.restore.fail_retry.emit_clicked();
+            });
+            let u = ui.clone();
+            ui.restore.without_go[2].connect_clicked(move |_| {
+                u.restore.no_offer();
+                u.restore.without_lost.set(true);
+                u.pool_retry.emit_clicked();
+            });
+            let u = ui.clone();
             ui.restore.fail_retry.connect_clicked(move |_| {
+                u.restore.no_offer();
                 u.words_answered.set(true);
                 u.show_restore_form(true);
                 u.stack.set_visible_child_name(PAGES[6]);
@@ -2100,7 +2167,12 @@ impl SetupUi {
     /// Back to where the archive goes (asked again, its plan must be
     /// fresh); without that question, the step before.
     fn back_to_place(&self) {
-        if self.asks_place() {
+        if self.stick_cards.get() {
+            // Picked on a card: the picture of it, then the cards.
+            self.chosen.borrow_mut().take();
+            self.pw_note.set("");
+            self.stack.set_visible_child_name("install");
+        } else if self.asks_place() {
             self.chosen.borrow_mut().take();
             self.pw_note.set("");
             self.show_page(PwPage::Where);
@@ -2354,6 +2426,8 @@ impl SetupUi {
         self.restore.auto.set(false);
         self.restore.kept_old.set(false);
         self.restore.lost.set(false);
+        self.restore.no_offer();
+        self.restore.without_lost.set(false);
         self.restore.back.set_visible(false);
         if let Some(w) = self.restore.why.get() {
             w.set_visible(true);
@@ -2635,6 +2709,7 @@ impl SetupUi {
         }
         let pre = p.reopen && p.encrypted;
         let disk = p.disk.disk.clone();
+        self.restore.without_lost.set(p.without_lost);
         *self.chosen.borrow_mut() = Some(Pick::Card(p));
         if pre {
             // Demo 0.28 order (owner 2026-12-22): the old password or the
@@ -2923,7 +2998,7 @@ impl SetupUi {
                 Change::System,
                 Line {
                     icon: "alp:disk",
-                    tone: Tone::Warn,
+                    tone: Tone::Orange,
                     title: t.t("summary.osdisk"),
                     value: match (&system, &chosen) {
                         (Some(_), Some(Pick::Disks(d))) if !d.system_name.is_empty() => {
@@ -2951,7 +3026,13 @@ impl SetupUi {
         let will = || (t.t("summary.deleted"), Tone::Warn);
         let blank = || (t.t("summary.prepared"), Tone::Ok);
         let kept = || (t.t("summary.kept"), Tone::Ok);
-        let restored = || (t.t("summary.restored"), Tone::Ok);
+        let restored = || {
+            if self.without_lost() {
+                (t.t("summary.without"), Tone::Warn)
+            } else {
+                (t.t("summary.restored"), Tone::Ok)
+            }
+        };
         let archive = match &chosen {
             Some(Pick::Folder(_, label, _)) => Some((label.clone(), Some(kept()))),
             Some(Pick::Erase(e, label)) => Some((
@@ -2978,9 +3059,9 @@ impl SetupUi {
             )),
             // A stick card: any delete was confirmed in the wizard; here
             // it is only named (owner 2026-12-15: nothing after Ready).
-            Some(Pick::Card(c)) if c.reopen => Some((c.title.clone(), Some(restored()))),
+            Some(Pick::Card(c)) if c.reopen => Some((c.titles(), Some(restored()))),
             Some(Pick::Card(c)) => Some((
-                c.title.clone(),
+                c.titles(),
                 Some(if c.disk.holds_files() || c.delete_os {
                     will()
                 } else {
@@ -3147,7 +3228,7 @@ impl SetupUi {
         let one = match &chosen {
             Some(Pick::Erase(e, _)) => e.len() == 1,
             Some(Pick::Disks(d)) => d.choice.get("reopen").is_none() && d.data_names.len() == 1,
-            Some(Pick::Card(c)) => !c.reopen,
+            Some(Pick::Card(c)) => !c.reopen && c.second.is_none(),
             _ => false,
         };
         if one {
@@ -3251,9 +3332,15 @@ impl SetupUi {
         self.show_saving(false);
     }
 
+    /// A disk of the old archive is lost, and it is opened without it.
+    fn without_lost(&self) -> bool {
+        self.restore.without_lost.get()
+    }
+
     fn start_pool(&self) {
         self.pool_asked.set(true);
-        self.call(|c| SetupMsg::PoolStarted(c.post("live/archive/create-pool", &json!({}))));
+        let body = json!({"without_lost": self.without_lost()});
+        self.call(move |c| SetupMsg::PoolStarted(c.post("live/archive/create-pool", &body)));
     }
 
     /// Restore page (ADR 0041): opens the old archive with the tab's
@@ -3271,6 +3358,8 @@ impl SetupUi {
         for e in &self.words {
             e.remove_css_class("error");
         }
+        self.restore.no_offer();
+        let without_lost = self.without_lost();
         let tab = self.restore.tab.get();
         let held = self.setup_pw.borrow().clone();
         let mut words = Zeroizing::new(String::new());
@@ -3357,6 +3446,7 @@ impl SetupUi {
         self.call(move |c| {
             let mut body =
                 restore_view::body(tab, &words, &pp, password.as_deref().map(|p| p.as_str()));
+            body["without_lost"] = without_lost.into();
             let r = c.post_slow("live/archive/reopen-pool", &body);
             // The body held the secrets: overwrite them before it is dropped.
             for k in ["words", "passphrase", "password"] {
@@ -3401,6 +3491,28 @@ impl SetupUi {
         });
     }
 
+    /// Every disk of the old archive that the secret opened is kept with
+    /// the pick; `false` when one is missing (or the disks changed).
+    fn all_old_disks(&self, answer: &Value) -> bool {
+        let old = alp_screen::restore_view::old_disks(answer);
+        let mut chosen = self.chosen.borrow_mut();
+        let Some(Pick::Card(c)) = chosen.as_ref() else {
+            return true;
+        };
+        // An answer without disks: this disk alone, as before.
+        if old.missing > 0 && !self.restore.without_lost.get() {
+            return false;
+        }
+        if old.disks.is_empty() {
+            return true;
+        }
+        let Some(with) = c.clone().with_old(&old.disks) else {
+            return false;
+        };
+        *chosen = Some(Pick::Card(with));
+        true
+    }
+
     /// `archive/test-old` answered for the restore page.
     fn tested_old(
         &self,
@@ -3423,6 +3535,17 @@ impl SetupUi {
             self.stack.set_visible_child_name(PAGES[6]);
         };
         match r {
+            Ok(v) if opens(&v) && !self.all_old_disks(&v) => {
+                wrong(
+                    "restore.missing",
+                    "This archive is on more than one disk, and not all of them could be opened. Connect every disk of the archive and try again, or use the 12 recovery words. Is a disk lost for good? Without it you can look at your files and copy them to another disk, but nothing new is saved.",
+                    tab,
+                );
+                if alp_screen::restore_view::old_disks(&v).missing > 0 {
+                    *self.restore.without_held.borrow_mut() = Some((v, tab, pw));
+                    self.restore.without_go[0].set_visible(true);
+                }
+            }
             Ok(v) if opens(&v) => match tab {
                 // The old password opens it: it becomes this computer's
                 // password too; on to opening the archive.
@@ -3490,7 +3613,8 @@ impl SetupUi {
         self.restore.rpw_new_box.set_visible(new);
         self.restore.rpw_note.set("");
         self.restore.wipe_rpw();
-        self.restore.rpw_go.set_sensitive(!new);
+        // Not before there is a password to try (demo).
+        self.restore.rpw_go.set_sensitive(false);
         if self.stack.visible_child_name().as_deref() == Some(PAGES[11]) {
             if new {
                 self.restore.rpw_new1.grab_focus();
@@ -3556,7 +3680,9 @@ impl SetupUi {
     /// The old password was checked on the rpw page.
     fn rpw_checked(&self, r: Result<Value, ApiError>, pw: Zeroizing<String>) {
         self.words_busy.set(false);
-        self.restore.rpw_go.set_sensitive(true);
+        self.restore
+            .rpw_go
+            .set_sensitive(!self.restore.rpw_old.text().is_empty());
         if !self.restore.pre.get() {
             return;
         }
@@ -3694,18 +3820,40 @@ impl SetupUi {
         matches!(&*self.chosen.borrow(), Some(Pick::Card(c)) if c.reopen)
     }
 
+    /// A disk of the old archive is not connected.
+    fn one_missing(&self) -> String {
+        text(
+            &self.texts,
+            "restore.missing.one",
+            "This archive is on more than one disk, and one of them is not connected. Connect it, then click Try again. Is it lost for good? Without it you can look at your files and copy them to another disk, but nothing new is saved.",
+        )
+    }
+
     /// The restored page's password line, and its Continue ready.
     fn show_restored(&self) {
         use alp_screen::restore_view::password_line;
         let (by, _) = self.restore.sent.get();
-        let (key, fallback) = password_line(by, self.restore.kept_old.get());
+        let (key, fallback) = password_line(by, self.restore.kept_old.get(), self.without_lost());
         if let Some(l) = style::find_class(self.restore.done_pw.upcast_ref(), "row-line")
             .and_downcast::<gtk4::Label>()
         {
             l.set_label(&text(&self.texts, key, fallback));
         }
-        self.restored_where
-            .set_visible(self.kept_stick.get() || self.place.get());
+        if self.without_lost() {
+            self.say_look_only(PAGES[9]);
+            self.restored_phones.set_visible(false);
+        }
+        let stick = self.kept_stick.get() || self.place.get();
+        self.restored_where.set_visible(stick);
+        // Going on is keeping the stick (demo 0.28).
+        style::set_button_text(
+            &self.restore.done_go,
+            &self.texts.t(if stick {
+                "restored.keep"
+            } else {
+                "common.continue"
+            }),
+        );
         if self.stack.visible_child_name().as_deref() != Some(PAGES[9]) {
             self.restore.done_go.set_sensitive(true);
         }
@@ -3776,8 +3924,24 @@ impl SetupUi {
         self.stack.set_visible_child_name(page);
     }
 
+    /// The lead of `page` says what an archive without its lost disk is for.
+    fn say_look_only(&self, page: &str) {
+        let lead = self
+            .stack
+            .child_by_name(page)
+            .and_then(|p| style::find_class(&p, "lead").and_downcast::<gtk4::Label>());
+        if let Some(l) = lead {
+            l.set_label(&self.texts.t("restored.without"));
+        }
+    }
+
     /// WELCOME HOME!, the last page of the setup.
     fn welcome_home(&self) {
+        if self.without_lost() {
+            self.say_look_only(PAGES[12]);
+            self.home_more.set_visible(false);
+            self.home_gallery.set_visible(false);
+        }
         self.home_go.set_sensitive(true);
         self.home_note.set("");
         self.open(PAGES[12]);
@@ -4113,8 +4277,10 @@ impl SetupUi {
                 start,
                 percent,
                 failed,
+                one_missing,
                 ..
             } => {
+                self.restore.without_go[2].set_visible(*one_missing);
                 self.sync_pool_leave(step, failed.is_some());
                 // ALP-OS runs already: only the disk and the archive.
                 self.ms.show_row(1, false);
@@ -4124,6 +4290,10 @@ impl SetupUi {
                 self.ms
                     .percent((*percent > 0 && failed.is_none()).then_some(*percent));
                 match failed {
+                    Some(_) if *one_missing => {
+                        self.pool_line.say("bad", &self.one_missing());
+                        self.pool_retry.set_visible(true);
+                    }
                     Some(why) => {
                         self.pool_line.say("bad", why);
                         self.pool_retry.set_visible(true);
@@ -4189,7 +4359,10 @@ impl SetupUi {
                         self.words_note.say("bad", &text(&self.texts, k, fallback));
                         PAGES[6]
                     } else {
-                        self.restore.fail_line.say("bad", why);
+                        let one = key == alp_screen::restore_view::ONE_MISSING;
+                        self.restore.without_go[1].set_visible(one);
+                        let why = if one { self.one_missing() } else { why.clone() };
+                        self.restore.fail_line.say("bad", &why);
                         PAGES[10]
                     }
                 } else if !self.words_busy.get() && self.restore.auto.replace(false) {
@@ -4220,6 +4393,10 @@ impl SetupUi {
                 self.wipe_words();
                 // WELCOME HOME! stays until Open Home.
                 if visible.as_deref() == Some(PAGES[12]) {
+                    PAGES[12]
+                } else if self.without_lost() {
+                    // No phone can back up to it.
+                    self.welcome_home();
                     PAGES[12]
                 } else {
                     PAGES[4]
@@ -4314,12 +4491,7 @@ impl SetupUi {
             }
         };
         let enc = w["archive"]["encrypted"].as_bool() == Some(true);
-        self.home_enc.set_label(&self.texts.t(if enc {
-            "summary.encrypted"
-        } else {
-            "summary.open"
-        }));
-        (if enc { Tone::Blue } else { Tone::Lime }).apply(&self.home_enc);
+        self.home_enc.show(Some(enc));
         self.home_gallery
             .set_visible(w["immich"]["state"].as_str() == Some("starting"));
         // A phone paired on the pairing pages and signed in to the photos

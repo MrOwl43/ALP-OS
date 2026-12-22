@@ -196,7 +196,7 @@ pub fn log_save(
         .filter(|l| l.len() <= logsave::MOST)
         .ok_or_else(|| Fail::new("request.json", "\"messages\" must be a list."))?
         .iter()
-        .map(|m| logsave::Message::read(m, known))
+        .filter_map(|m| logsave::Message::read(m, known))
         .collect();
     // The offset is asked once for every day there is.
     let days = std::cell::RefCell::new(std::collections::HashMap::new());
@@ -559,7 +559,7 @@ mod tests {
             headers: d
                 .map(|d| vec![("sec-fetch-dest".to_string(), d.to_string())])
                 .unwrap_or_default(),
-            body: vec![],
+            body: zeroize::Zeroizing::default(),
         };
         for ok in [None, Some("image"), Some("video"), Some("empty")] {
             assert!(dest_ok(&req(ok)), "{ok:?}");

@@ -11,23 +11,25 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::importjob::Choice;
 use alp_live::{
-    admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
-    importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
-    recovery, update, wifi, wifidriver,
+    admin, archive, chain, clock, diskadd, disks, display, events, export, format, immich,
+    immich_restore, importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck, prefs,
+    qr, reboot_schedule, recovery, secret, secret_move, sysbackup, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
-use crate::console::{Request, Response};
+use crate::console::{Body, Request, Response};
 use crate::live_admin_shell;
 use crate::live_faces;
 use crate::live_files;
 use crate::live_install;
 use crate::live_media;
 use crate::live_ml;
+use crate::live_secret;
 use crate::live_target;
 use crate::live_terminal;
 use crate::live_tunnel;
 use crate::live_user_shell;
+use crate::live_wall;
 
 const PREFIX: &str = "/api/v1/live/";
 /// Seconds an Immich answer is reused by `GET state` (it is polled often).
@@ -353,6 +355,101 @@ fn apply_password_change(new: &str, current: Option<&str>) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The scheduled restart's timer, as these settings say (ADR 0053).
+fn set_reboot_schedule(p: &prefs::Prefs) {
+    let zone = p.time_zone.as_deref();
+    match reboot_schedule::apply(p.reboot.as_ref(), zone) {
+        Ok(()) => {
+            if let Some(s) = &p.reboot {
+                eprintln!("alpd: scheduled restart: {}", s.on_calendar(zone));
+            }
+        }
+        Err(e) => eprintln!("alpd: scheduled restart not set: {e}"),
+    }
+}
+
+/// alpd's settings as their backup on the archive reads them and takes
+/// them back (ADR 0041).
+struct KeptSettings {
+    prefs: Arc<Mutex<prefs::Prefs>>,
+    file: std::path::PathBuf,
+}
+
+impl KeptSettings {
+    fn with<R>(&self, f: impl FnOnce(&sysbackup::Settings) -> R) -> R {
+        f(&sysbackup::Settings {
+            now: &|| lock(&self.prefs).backup_json(),
+            take_back: &|kept| self.take_back(kept),
+            phones: &|| phonekeys::kept(lock(&self.prefs).remote_access),
+            phones_back: &|kept| self.phones_back(kept),
+        })
+    }
+
+    /// Phones paired before go on without pairing again. Whatever fails
+    /// here is only logged: they can be paired again.
+    fn phones_back(&self, kept: &Value) {
+        let back = match phonekeys::take_back(kept) {
+            Ok(Some(b)) => b,
+            Ok(None) => {
+                eprintln!("alpd: phones are paired with this system; those from before stay out");
+                return;
+            }
+            Err(e) => {
+                eprintln!("alpd: the phones from before must be paired again: {e}");
+                return;
+            }
+        };
+        eprintln!("alpd: phones paired before can connect again");
+        if let Some(relay) = back.remote.filter(|_| live_tunnel::available()) {
+            let mut p = lock(&self.prefs);
+            let mut next = p.clone();
+            next.remote_access = true;
+            next.remote_relay = relay;
+            match next.save_to(&self.file) {
+                Ok(()) => *p = next,
+                Err(e) => eprintln!("alpd: remote access stays off: {e}"),
+            }
+        }
+        // The certificate, nginx and the tunnel take the keys; slow, and
+        // the backup's lock is held here.
+        std::thread::spawn(|| {
+            if live_tunnel::available() {
+                // `watch_tunnel` starts it again with the key from before.
+                live_tunnel::stop();
+            }
+            let _ = immich::certificate_for(&live::addresses(&live::ports()));
+            if let Err(e) = pairing::write_map() {
+                eprintln!("alpd: device allowlist: {}", e.message);
+            }
+            systemctl(&["try-reload-or-restart", "nginx.service"]);
+        });
+    }
+
+    fn take_back(&self, kept: &Value) -> Result<(), String> {
+        let next = {
+            let mut p = lock(&self.prefs);
+            let mut next = p.clone();
+            next.take_back(kept);
+            if next == *p {
+                return Ok(());
+            }
+            next.save_to(&self.file)?;
+            *p = next.clone();
+            next
+        };
+        if next.reboot.is_some() {
+            set_reboot_schedule(&next);
+        }
+        Ok(())
+    }
+
+    fn password_typed(&self, pw: &str) {
+        if let Err(e) = self.with(|s| sysbackup::password_typed(pw, s)) {
+            eprintln!("alpd: settings' backup: {e}");
+        }
+    }
+}
+
 /// `POST install/words`: the words waiting to be written down (setup v3,
 /// encrypting only), in the shape of `recovery/create`'s answer.
 fn install_words() -> Result<Response, Fail> {
@@ -393,6 +490,8 @@ fn recovery_positions() -> Result<[usize; 3], Fail> {
 
 /// Key of the reset confirmation in [`format::Confirms`] (not a disk id).
 const RESET_CONFIRM_ID: &str = "reset:everything";
+/// The same for deleting the Secret folder.
+const SECRET_CONFIRM_ID: &str = "secret:delete";
 /// What a Start over token that keeps the archive is bound to: never the
 /// same as an erase (owner decision 2026-12-21).
 const RESET_KEEP_BINDING: &str = "reset:keep-archive";
@@ -411,6 +510,8 @@ pub struct Live {
     wifi_job: Mutex<Option<Job>>,
     /// Installing or removing a Wi-Fi driver (ADR 0042).
     driver_job: Mutex<Option<Job>>,
+    /// The graphics card for smart search (ADR 0060).
+    cards: cards::Cards,
     archive_job: Mutex<Option<Job>>,
     /// Updates in place (ADR 0026): what the last check found, and the job
     /// of a check or of writing a new version.
@@ -418,6 +519,8 @@ pub struct Live {
     networks: Mutex<Vec<wifi::Network>>,
     immich: Mutex<ImmichCache>,
     tries: Mutex<Tries>,
+    /// Wrong tries of the Secret folder's own password.
+    secret_tries: Mutex<Tries>,
     /// Wrong chain codes (owner decision 2026-10-24: joins are rate-limited).
     join_tries: Mutex<Tries>,
     /// Immich stopped because the index or the archive is full.
@@ -473,7 +576,7 @@ pub struct Live {
     /// Phone pairing (ADR 0017): window, token and waiting requests.
     pairing: Mutex<pairing::Pairing>,
     /// Console preferences (T56), kept in `prefs_file` on the stick.
-    prefs: Mutex<prefs::Prefs>,
+    prefs: Arc<Mutex<prefs::Prefs>>,
     prefs_file: std::path::PathBuf,
     /// Moves the system clock for `clock/base` (`clock::set_base`;
     /// replaced in unit tests).
@@ -486,6 +589,12 @@ pub struct Live {
     revert_after: Duration,
     /// Settings > Network (ADR 0045): kept settings and a waiting change.
     net: network::Net,
+    /// The built-in screen's brightness (ADR 0059).
+    panel: screen::Panel,
+    /// Keyboard layouts and a change being tried (ADR 0059).
+    keyboard: keyboard::Keyboard,
+    /// The volume and where the sound plays (ADR 0059).
+    speakers: speakers::Speakers,
 }
 
 /// A screen mode change waiting for `display/mode/keep`.
@@ -509,6 +618,16 @@ struct Tries {
 }
 
 impl Tries {
+    /// As after `failures` wrong ones in a row, with the wait of the last.
+    fn after(failures: u32) -> Self {
+        let mut t = Tries::default();
+        if failures > 0 {
+            t.failures = failures - 1;
+            t.failed();
+        }
+        t
+    }
+
     /// Seconds to wait before the next try is allowed.
     fn wait(&self) -> u64 {
         self.wait_until
@@ -524,6 +643,26 @@ impl Tries {
             self.wait_until = Some(Instant::now() + Duration::from_secs(secs));
         }
     }
+}
+
+/// The Secret folder answers on the screen's own socket only (ADR 0057):
+/// any program on this computer can connect to a TCP port.
+fn screen_only() -> Result<(), Fail> {
+    if crate::console::on_tcp() {
+        return Err(Fail::new("request.not_found", "Not found."));
+    }
+    Ok(())
+}
+
+/// Root's own terminal could read the open folder (ADR 0043): never both.
+fn no_maintenance() -> Result<(), Fail> {
+    if live_admin_shell::active() || live_admin_shell::at_a_console() {
+        return Err(Fail::new(
+            "secret.maintenance",
+            "Close the maintenance terminal, or sign out of the maintenance login, first. It could read the open Secret folder.",
+        ));
+    }
+    Ok(())
 }
 
 /// "Too many tries": wait `wait` seconds (every password check).
@@ -618,6 +757,12 @@ fn status_for(key: &str) -> u16 {
         | "update.running"
         | "network.offline" => 409,
         "archive.refused" => 422,
+        "secret.none" => 404,
+        "secret.locked" => 403,
+        "secret.exists" | "secret.damaged" | "secret.look_only" | "secret.maintenance"
+        | "secret.busy" | "secret.nothing" | "secret.move_busy" | "secret.move_waits" => 409,
+        "secret.password_short" | "secret.password_letters" | "secret.password_same" => 422,
+        "secret.failed" | "secret.not_made" | "secret.not_deleted" | "secret.not_removed" => 500,
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
         "immich.starting" => 503,
         "locked" | "index.exists" | "state.not_ready" => 409,
@@ -635,7 +780,8 @@ fn status_for(key: &str) -> u16 {
         "display.not_found" => 404,
         "display.unavailable" => 503,
         "display.failed" => 500,
-        "disk.eject_failed" => 500,
+        "disk.eject_failed" | "disk.rename_failed" => 500,
+        "disk.rename_kind" | "disk.rename_name" => 422,
         "console.locked" => 401,
         "recovery.failed" => 500,
         "password.wait" | "chain.wait" => 429,
@@ -650,7 +796,7 @@ fn status_for(key: &str) -> u16 {
         "disk.refused" => 422,
         "media.not_found" => 404,
         "media.not_open" | "media.busy" => 409,
-        "media.refused" | "media.type" | "export.disk" => 422,
+        "media.refused" | "media.type" | "export.disk" | "home.no_photos" => 422,
         "media.too_large" => 413,
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
@@ -757,10 +903,8 @@ fn setup_progress(b: &Value) -> Result<Response, Fail> {
     Ok(Response::json(200, &json!({"setup": setup_json()})))
 }
 
-fn body(req: &Request) -> Result<Value, Fail> {
-    serde_json::from_slice::<Value>(&req.body)
-        .ok()
-        .filter(Value::is_object)
+fn body(req: &Request) -> Result<Body, Fail> {
+    req.json()
         .ok_or_else(|| Fail::new("request.json", "The request is not valid JSON."))
 }
 
@@ -1041,11 +1185,13 @@ impl Live {
             chain,
             wifi_job: Mutex::new(None),
             driver_job: Mutex::new(None),
+            cards: cards::Cards::new(),
             archive_job: Mutex::new(None),
             update: Mutex::new(UpdateCache::default()),
             networks: Mutex::new(Vec::new()),
             immich: Mutex::new(ImmichCache::default()),
             tries: Mutex::new(Tries::default()),
+            secret_tries: Mutex::new(Tries::default()),
             join_tries: Mutex::new(Tries::default()),
             paused: Mutex::new(false),
             low_percent: live::capacity_low_percent(),
@@ -1068,13 +1214,16 @@ impl Live {
             family: Arc::new(FamilySync::default()),
             power_job: Mutex::new(None),
             pairing: Mutex::new(pairing::Pairing::default()),
-            prefs: Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH))),
+            prefs: Arc::new(Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH)))),
             prefs_file: prefs::PATH.into(),
             clock_set: clock::set_base,
             display_pending: Mutex::new(None),
             randr: display::randr,
             revert_after: Duration::from_secs(15),
             net: network::Net::new(),
+            panel: screen::Panel::new(),
+            keyboard: keyboard::Keyboard::new(),
+            speakers: speakers::Speakers::new(),
         })
     }
 
@@ -1140,20 +1289,46 @@ impl Live {
         if !self.require_index {
             return;
         }
-        let (sched, zone) = {
-            let p = lock(&self.prefs);
-            (p.reboot.clone(), p.time_zone.clone())
+        let p = lock(&self.prefs).clone();
+        set_reboot_schedule(&p);
+    }
+
+    /// The settings, for their backup on the archive (ADR 0041).
+    fn kept_settings(&self) -> KeptSettings {
+        KeptSettings {
+            prefs: Arc::clone(&self.prefs),
+            file: self.prefs_file.clone(),
+        }
+    }
+
+    /// `POST settings/earlier {password}` or `{leave: true}`: the settings
+    /// an earlier system kept on this archive come back with the ALP-OS
+    /// Password of then (an archive without encryption, opened by a system
+    /// with another password), or the person goes on without them.
+    fn settings_earlier(&self, req: &Request) -> Result<Response, Fail> {
+        let not_now = |e: String| {
+            eprintln!("alpd: earlier settings: {e}");
+            Fail::new(
+                "settings.earlier_failed",
+                "The settings could not be read. Please try again.",
+            )
         };
-        match reboot_schedule::apply(sched.as_ref(), zone.as_deref()) {
-            Ok(()) => {
-                if let Some(s) = &sched {
-                    eprintln!(
-                        "alpd: scheduled restart: {}",
-                        s.on_calendar(zone.as_deref())
-                    );
-                }
-            }
-            Err(e) => eprintln!("alpd: scheduled restart not set: {e}"),
+        if body(req)?.get("leave").and_then(Value::as_bool) == Some(true) {
+            sysbackup::leave_earlier().map_err(not_now)?;
+            return Ok(Response::json(200, &json!({})));
+        }
+        // Its own answer for a wrong one: this is not the sign-in's.
+        let pw = password_field(req)?;
+        match self
+            .kept_settings()
+            .with(|s| sysbackup::earlier_password(&pw, s))
+        {
+            Ok(true) => Ok(Response::json(200, &json!({}))),
+            Ok(false) => Err(Fail::new(
+                "settings.earlier_wrong",
+                "This is not the password from before.",
+            )),
+            Err(e) => Err(not_now(e)),
         }
     }
 
@@ -1248,6 +1423,8 @@ impl Live {
         if !again {
             lock(&self.confirms).clear();
         }
+        drop(c);
+        self.card_seen();
         r
     }
 
@@ -1308,7 +1485,13 @@ impl Live {
                 }
             };
             let say = |m: &str| set(&|j| j.message = m.to_string());
-            match wifidriver::install(&pci_id, &say) {
+            let r = job::caught(|| wifidriver::install(&pci_id, &say));
+            match r.unwrap_or_else(|| {
+                Err(Fail::new(
+                    "driver.failed",
+                    "The driver could not be installed. Please try again.",
+                ))
+            }) {
                 Ok(()) => set(&|j| {
                     j.state = "done";
                     j.message = "Wi-Fi works now.".into();
@@ -1380,6 +1563,7 @@ impl Live {
         // that planned restarts open the archive by themselves.
         let proof = zeroize::Zeroizing::new(pw.to_string());
         let maintenance = index::protection() != "none";
+        let settings = self.kept_settings();
         std::thread::spawn(move || {
             // Never next to a running password change (ADR 0054).
             let _change = lock(&PASSWORD_CHANGE);
@@ -1394,6 +1578,11 @@ impl Live {
                 }
                 Ok(None) => {}
                 Err(e) => eprintln!("alpd: an interrupted password change is not settled: {e}"),
+            }
+            // Typed just before a change that ran meanwhile: an old password
+            // is written nowhere again.
+            if index::check(&proof).is_err() {
+                return;
             }
             // The maintenance login follows every right typed password, so
             // a change cut before it (or a failed mkpasswd) heals here.
@@ -1426,6 +1615,7 @@ impl Live {
             if let Err(e) = pool::password_sync(&proof, false) {
                 eprintln!("alpd: password key on the archive disks not set: {e}");
             }
+            settings.password_typed(&proof);
         });
         self.start_family_worker();
     }
@@ -1667,6 +1857,17 @@ impl Live {
             && let Err(e) = admin::set_password(&pw)
         {
             eprintln!("alpd: admin shell: sudo password not refreshed: {e}");
+        }
+        // The other way round it is the same: it closes for the terminal.
+        let _shut = secret::keep_shut();
+        if self.require_index
+            && let Err(e) = secret::shut()
+        {
+            eprintln!("alpd: admin shell: not opened: {e}");
+            return Err(Fail::new(
+                "secret.busy",
+                "The Secret folder is still in use. Wait until it is closed, then try again.",
+            ));
         }
         let (a, b, c) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
         live_admin_shell::start(
@@ -1933,6 +2134,10 @@ impl Live {
         }
         let current = proven_by_password.then_some(current.as_str());
         (self.pwc.apply)(&new, current)?;
+        if self.require_index {
+            let settings = self.kept_settings();
+            std::thread::spawn(move || settings.password_typed(&new));
+        }
         *lock(&self.tries) = Tries::default();
         *lock(&self.change_ask) = None;
         Ok(Response::json(200, &json!({})))
@@ -2227,7 +2432,7 @@ impl Live {
         } else {
             index::check_password(&pw)?;
         }
-        if Job::running(&lock(&self.archive_job)) || importjob::working() || export::working() {
+        if Job::running(&lock(&self.archive_job)) || Self::copying() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
         let job = self.start_encrypt(pw);
@@ -2493,6 +2698,9 @@ impl Live {
                     }
                     last_idle = Some(Instant::now());
                 }
+                if index::is_open() && immich::state() == immich::State::Ready {
+                    immich::sign_out_removed();
+                }
                 if index::is_open() {
                     // Failures are logged by tls::ensure; the phone screen shows them.
                     let _ = immich::certificate_for(&live::addresses(&live::ports()));
@@ -2528,6 +2736,16 @@ impl Live {
         });
         let me = Arc::clone(self);
         work_list::watch(move || index::is_open() && lock(&me.immich).state["state"] == "ready");
+        // The settings kept on the archive (ADR 0041).
+        if self.require_index {
+            let settings = self.kept_settings();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                    settings.with(sysbackup::tick);
+                }
+            });
+        }
         // People in photos: the timer follows the person's switch and the
         // photo service (ADR 0052); never started otherwise.
         if self.require_index {
@@ -2537,12 +2755,15 @@ impl Live {
                     live_faces::Faces::live().tick();
                 }
             });
+            // The graphics card for smart search (ADR 0060).
+            self.watch_card();
             // Smart search: on by default once where the box can run it,
             // and the model server follows the switch and the photo service.
             let me = Arc::clone(self);
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(30));
+                    me.card_sync();
                     live_ml::Ml::live().tick(me.rating(), live_ml::memory(), live_ml::available());
                 }
             });
@@ -2649,6 +2870,320 @@ impl Live {
         may
     }
 
+    /// Anything that copies files into or out of the archive.
+    fn copying() -> bool {
+        importjob::working() || export::working() || secret_move::working()
+    }
+
+    /// Background: the Secret folder closes when it was not used for a
+    /// while, or whoever opened it is not signed in any more; what is left
+    /// of a deleted one goes once the archive is open.
+    fn watch_secret(self: &Arc<Self>) {
+        if !self.require_index {
+            return;
+        }
+        let me = Arc::clone(self);
+        std::thread::spawn(move || {
+            let mut was_open = false;
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let open = archive::is_open();
+                if open && !was_open {
+                    std::thread::spawn(secret::tidy);
+                    importjob::list_cut(None);
+                }
+                was_open = open;
+                if secret::is_mounted() && live_admin_shell::at_a_console() {
+                    secret::lock(true);
+                }
+                secret::tick(&|by| me.console_session().as_deref() == by);
+            }
+        });
+    }
+
+    /// Who is signed in at the screen now: the session's own word, or
+    /// `None` where there is nothing to sign in with.
+    fn console_session(&self) -> Option<String> {
+        let idle = console_idle(self.idle_lock(), !archive::setup_done());
+        let c = lock(&self.console);
+        let fresh = c.last.is_some_and(|t| t.elapsed() < idle);
+        c.token
+            .as_ref()
+            .map(|t| if fresh { t.to_string() } else { String::new() })
+    }
+
+    /// Into the open Secret folder.
+    fn secret_enter(&self) -> Result<secret::Hold, Fail> {
+        screen_only()?;
+        self.need_open()?;
+        secret::enter(self.console_session().as_deref(), false)
+    }
+
+    /// For what a look found: when that goes into the Secret folder, only
+    /// while the folder is open for this screen.
+    fn import_way(&self) -> Result<Option<secret::Hold>, Fail> {
+        self.need_open()?;
+        importjob::for_secret()
+            .then(|| self.secret_enter())
+            .transpose()
+    }
+
+    /// `secret/…` (ADR 0037): only on the screen's own socket, and only for
+    /// a signed-in console (both checked before this).
+    fn secret_route(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
+        let ok = || Response::json(200, &json!({}));
+        screen_only()?;
+        self.need_open()?;
+        // Encrypt later copies the whole archive for hours, Start over
+        // deletes it: nobody opens or changes the folder then.
+        // (Looking into it is refused by `enter`.)
+        let looks = matches!(
+            route,
+            "secret/lock"
+                | "secret/move/stop"
+                | "secret/list"
+                | "secret/find"
+                | "secret/view"
+                | "secret/move/find"
+        );
+        if !looks && self.archive_busy() {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+        if matches!(
+            route,
+            "secret/move" | "secret/move/go-on" | "secret/remove" | "secret/returned/delete"
+        ) {
+            secret::may_change()?;
+        }
+        match route {
+            "secret/create" => self.secret_create(req),
+            "secret/unlock" => self.secret_unlock(req),
+            "secret/password" => self.secret_password(req),
+            "secret/lock" => {
+                let b = body(req)?;
+                secret::lock(b["stop"] == true);
+                Ok(ok())
+            }
+            "secret/delete/confirm" => self.secret_delete_confirm(req),
+            "secret/delete" => {
+                let b = body(req)?;
+                let given = b["confirm"].as_str().unwrap_or_default().to_string();
+                if !lock(&self.confirms).take(SECRET_CONFIRM_ID, SECRET_CONFIRM_ID, &given) {
+                    return Err(Fail::new(
+                        "format.confirm_stale",
+                        "This took too long, or something changed. Type the password again.",
+                    ));
+                }
+                secret::delete()?;
+                eprintln!("alpd: the Secret folder was deleted");
+                Ok(ok())
+            }
+            "secret/list" => live_secret::list(&self.secret_enter()?, &*body(req)?),
+            "secret/find" => live_secret::find(&self.secret_enter()?, &*body(req)?),
+            "secret/view" => live_secret::view(&self.secret_enter()?, req),
+            "secret/remove" => live_secret::remove(&self.secret_enter()?, &*body(req)?),
+            "secret/out" => live_secret::out(self.secret_enter()?, &*body(req)?),
+            "secret/move" => {
+                let b = body(req)?;
+                self.import_may()?;
+                live_secret::start_move(self.secret_enter()?, &b)
+            }
+            "secret/move/find" => live_secret::find_move(&self.secret_enter()?, &*body(req)?),
+            "secret/move/go-on" => {
+                body(req)?;
+                self.import_may()?;
+                live_secret::go_on(self.secret_enter()?)?;
+                Ok(ok())
+            }
+            "secret/move/stop" => {
+                body(req)?;
+                secret_move::stop();
+                Ok(ok())
+            }
+            "secret/returned/delete" => {
+                body(req)?;
+                self.not_critical()?;
+                secret_move::delete_returned(self.secret_enter()?);
+                Ok(Response::json(202, &json!({})))
+            }
+            _ => Err(Fail::new("request.not_found", "Not found.")),
+        }
+    }
+
+    /// `POST secret/create {password}`: the folder's own new password. There
+    /// is no other way in (owner, 2026-12-22).
+    fn secret_create(&self, req: &Request) -> Result<Response, Fail> {
+        let pw = password_field(req)?;
+        no_maintenance()?;
+        self.import_may()?;
+        if secret::exists() {
+            return Err(Fail::new(
+                "secret.exists",
+                "There is a Secret folder already.",
+            ));
+        }
+        let by = self.secret_session()?;
+        self.secret_new_password(&pw)?;
+        secret::create(&pw, by.clone())?;
+        self.secret_right();
+        self.secret_still(&by)?;
+        eprintln!("alpd: a Secret folder was made");
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// May this be the folder's password? The ALP-OS Password may not: then
+    /// it would protect from nobody who knows that one.
+    fn secret_new_password(&self, pw: &str) -> Result<(), Fail> {
+        secret::check_new(pw)?;
+        self.password_wait()?;
+        if index::protection() == "none" {
+            return Ok(());
+        }
+        match (self.password_ok)(pw) {
+            Ok(()) => Err(Fail::new(
+                "secret.password_same",
+                "Choose a password that is not your ALP-OS Password.",
+            )),
+            // Counted: else anybody could try the ALP-OS Password here
+            // without end. The next sign-in takes it back.
+            Err(e) if e.key == "password.wrong" => {
+                lock(&self.tries).failed();
+                Ok(())
+            }
+            // Not known is not "another one".
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `POST secret/unlock {password}`.
+    fn secret_unlock(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        let pw = password_field(req)?;
+        no_maintenance()?;
+        let by = self.secret_session()?;
+        self.secret_try(|| {
+            // Asked again: a wrong try before this one can take a while.
+            no_maintenance()?;
+            secret::open(&pw, by.clone())
+        })?;
+        self.secret_right();
+        self.secret_still(&by)?;
+        eprintln!("alpd: the Secret folder was opened");
+        // What a move left undone, and photos that a phone sent again.
+        let quiet = || {
+            secret::may_change()?;
+            secret::enter(self.console_session().as_deref(), true)
+        };
+        if self.import_may().is_ok()
+            && let Ok(way) = quiet()
+            && let Err(f) = live_secret::go_on(way)
+        {
+            eprintln!("alpd: secret folder: the move does not go on: {}", f.key);
+        }
+        if let Ok(way) = quiet() {
+            importjob::list_cut(Some(way));
+        }
+        if let Ok(way) = quiet() {
+            secret_move::look_for_returned(way);
+        }
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// The folder's own count of wrong tries: whoever knows the ALP-OS
+    /// Password, which takes the other one back, is who it has to resist.
+    /// It outlives a restart, and a try counts before it is known to be
+    /// wrong: pulling the plug at the right moment takes none back.
+    fn secret_try(&self, f: impl FnOnce() -> Result<(), Fail>) -> Result<(), Fail> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = lock(&ONE);
+        {
+            let mut t = lock(&self.secret_tries);
+            if t.failures == 0 && self.require_index {
+                *t = Tries::after(secret::kept_tries());
+            }
+            match t.wait() {
+                0 => {}
+                wait => return Err(wait_fail(wait)),
+            }
+            if self.require_index {
+                secret::keep_tries(t.failures.saturating_add(1));
+            }
+        }
+        f().inspect_err(|f| {
+            let mut t = lock(&self.secret_tries);
+            if f.key == "password.wrong" {
+                t.failed();
+            } else if self.require_index {
+                secret::keep_tries(t.failures);
+            }
+        })
+    }
+
+    /// The folder's password was typed: the count starts again.
+    fn secret_right(&self) {
+        *lock(&self.secret_tries) = Tries::default();
+        if self.require_index {
+            secret::keep_tries(0);
+        }
+    }
+
+    /// Who opens the folder: the session that is signed in now, or nobody
+    /// where there is nothing to sign in with.
+    fn secret_session(&self) -> Result<Option<String>, Fail> {
+        let by = self.console_session();
+        if by.as_deref().unwrap_or_default().is_empty() && index::protection() != "none" {
+            return Err(Fail::new("console.locked", "Sign in first."));
+        }
+        Ok(by)
+    }
+
+    /// The screen was locked while the folder was being opened: it closes.
+    fn secret_still(&self, by: &Option<String>) -> Result<(), Fail> {
+        if self.console_session() == *by {
+            return Ok(());
+        }
+        secret::lock(false);
+        Err(Fail::new("console.locked", "Sign in first."))
+    }
+
+    /// `POST secret/password {password, new}`: another password for it.
+    fn secret_password(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let pw = password_field(req)?;
+        let new = zeroize::Zeroizing::new(
+            field(&b, "new")?
+                .as_str()
+                .ok_or_else(|| Fail::new("request.json", "\"new\" must be text."))?
+                .to_string(),
+        );
+        secret::check_new(&new)?;
+        // The old one first: else the word about the new one would tell
+        // anybody whether a guess is the ALP-OS Password.
+        self.secret_try(|| secret::check(&pw))?;
+        self.secret_right();
+        self.secret_new_password(&new)?;
+        secret::change(&pw, &new)?;
+        eprintln!("alpd: the Secret folder has a new password");
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// `POST secret/delete/confirm {password}`, from Settings, Advanced: the
+    /// ALP-OS Password, not the folder's own (owner, 2026-12-22). The
+    /// answer's `confirm` is for one `secret/delete`. An archive without a
+    /// password lets whoever sits here delete it, as it does the archive.
+    fn secret_delete_confirm(&self, req: &Request) -> Result<Response, Fail> {
+        let pw = password_field(req)?;
+        if !secret::exists() {
+            return Err(Fail::new("secret.none", "There is no Secret folder."));
+        }
+        if index::protection() != "none" {
+            self.check_password(&pw)?;
+        }
+        let token = lock(&self.confirms)
+            .issue(SECRET_CONFIRM_ID, SECRET_CONFIRM_ID.into())
+            .ok_or_else(|| Fail::new("internal", "The confirmation could not be prepared."))?;
+        Ok(Response::json(200, &json!({"confirm": token})))
+    }
+
     /// Background: the monthly damage check of the photo disks, only while
     /// nothing else works ([`poolcheck`]).
     fn watch_pool_check(self: &Arc<Self>) {
@@ -2666,16 +3201,15 @@ impl Live {
 
     fn pool_check_look(&self) {
         poolcheck::tick(
-            self.archive_busy()
-                || immich_restore::working()
-                || importjob::working()
-                || export::working(),
+            self.archive_busy() || immich_restore::working() || Self::copying(),
             live::pool_check_days(),
         );
     }
 
     pub fn watch_space(self: &Arc<Self>) {
         self.watch_pool_check();
+        self.watch_disk_add();
+        self.watch_secret();
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             loop {
@@ -2763,8 +3297,9 @@ impl Live {
         Ok(())
     }
 
-    /// `POST media/import/look {media, folders?}`: what is on the disk (or in
-    /// these folders, each a list of names) that the archive lacks.
+    /// `POST media/import/look {media, folders?, into?}`: what is on the disk
+    /// (or in these folders, each a list of names) that the archive lacks.
+    /// `into: "secret"`: that the open Secret folder lacks, for it.
     fn import_look(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let media = field(&b, "media")?
@@ -2784,7 +3319,13 @@ impl Live {
             .map(|f| live_media::path_names(f).map(|n| n.iter().collect()))
             .collect::<Result<Vec<PathBuf>, Fail>>()?;
         self.import_may()?;
-        importjob::look(&media, only)?;
+        let way = if b["into"] == "secret" {
+            secret::may_change()?;
+            Some(self.secret_enter()?)
+        } else {
+            None
+        };
+        importjob::look(&media, only, way)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -2809,7 +3350,11 @@ impl Live {
             ),
         };
         self.import_may()?;
-        importjob::start(picked)?;
+        let way = self.import_way()?;
+        if way.is_some() {
+            secret::may_change()?;
+        }
+        importjob::start(picked, way)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -2870,14 +3415,14 @@ impl Live {
 
     fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
         let r = self.password_set_up(req)?;
-        keep_new_name(&body(req)?);
+        keep_new_name(&*body(req)?);
         Ok(r)
     }
 
     /// `POST archive/name {name, password}` (feature `archive_name`):
     /// "Rename archive" (demo 0.28, Backup Disk).
     fn archive_name(&self, req: &Request) -> Result<Response, Fail> {
-        let name = new_name(&body(req)?, "name")?
+        let name = new_name(&*body(req)?, "name")?
             .flatten()
             .ok_or_else(name_refused)?;
         let pw = password_field(req)?;
@@ -3049,20 +3594,7 @@ impl Live {
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
         }
-        let free = matches!(
-            route,
-            "state"
-                | "unlock"
-                | "password/setup"
-                | "console/signin"
-                | "console/lock"
-                // The maintenance login's own password is asked on tty2.
-                | "console/tty2"
-                | "power/off"
-                // A phone that is pairing (ADR 0017): its token is the credential.
-                | "pair/v1/request"
-                | "pair/v1/status"
-        );
+        let free = free_route(route);
         if !free && !self.console_open(req, true) {
             return err(&Fail::new("console.locked", "Sign in first."));
         }
@@ -3075,6 +3607,9 @@ impl Live {
             "console/lock" if post => body(req).map(|_| {
                 *lock(&self.console) = Console::default();
                 lock(&self.confirms).clear();
+                // Nobody looks into the Secret folder any more; what is
+                // being copied into it goes to its end first.
+                secret::lock(false);
                 // The Terminal ends with the console (plan rule 5), and
                 // so does the maintenance terminal (ADR 0043).
                 live_terminal::stop();
@@ -3137,6 +3672,7 @@ impl Live {
             "network/settings/revert" if post => self.net_revert(req),
             "drivers/install" if post => self.driver(req, true),
             "drivers/remove" if post => self.driver(req, false),
+            p if post && p.starts_with("gpu/") => self.card_route(p, req),
             // A reset erasing the stick, or the restart after it: a new
             // setup or install would race the erase or be cut by the
             // restart (review S1).
@@ -3160,7 +3696,7 @@ impl Live {
                 Ok(Response::json(200, &candidates()))
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
-            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
+            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool(req)),
             "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
             // "Check all files for damage" (demo 0.28 Backup Disk).
             "archive/check" if post => self
@@ -3174,8 +3710,16 @@ impl Live {
                 Response::json(200, &json!({}))
             }),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
+            // A secret is only tried before this system has a password;
+            // without one it only says which disks belong together.
             "archive/test-old" if post => self
                 .need_stick_setup()
+                .or_else(|e| match body(req) {
+                    Ok(b) if b.get("words").is_none() && b.get("password").is_none() => {
+                        self.need_open()
+                    }
+                    _ => Err(e),
+                })
                 .and_then(|()| self.archive_test_old(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
@@ -3188,6 +3732,7 @@ impl Live {
             }),
             "disks/eject" if post => self.disks_eject(req),
             "prefs" if post => self.prefs_set(req),
+            "settings/earlier" if post => self.settings_earlier(req),
             "clock/sync" if post => body(req).and_then(|_| {
                 clock::sync_now().map_err(|e| {
                     eprintln!("alpd: clock: {e}");
@@ -3235,12 +3780,32 @@ impl Live {
             "display/mode" if post => self.display_mode(req),
             "display/mode/keep" if post => self.display_keep(req),
             "display/mode/revert" if post => self.display_revert(req),
+            "display/brightness" if post => self.brightness_set(req),
+            "keyboard" if get => self.keyboard_choices(),
+            "keyboard" if post => self.keyboard_set(req),
+            "keyboard/keep" if post => self.keyboard_keep(req),
+            "keyboard/revert" if post => self.keyboard_revert(req),
+            "keyboard/next" if post => self.keyboard_next(req),
+            "network/speed" if post => self.speed_test(req),
+            "sound" if post => self.sound_set(req),
+            "sound/test" if post => self.sound_test(req),
+            "disks/rename" if post => self.need_open().and_then(|()| self.disks_rename(req)),
             "disks/check" if post => self.disks_check(req),
             "disks/prepare" if post => self.need_open().and_then(|()| self.disks_prepare(req)),
             "disks/format/estimate" if post => {
                 self.need_open().and_then(|()| self.disks_format_estimate(req))
             }
             "disks/format" if post => self.need_open().and_then(|()| self.disks_format(req)),
+            // A second disk for the archive (ADR 0058, live_api_disk_add.rs).
+            "archive/disk/add" if get => self.need_open().and_then(|()| self.disk_add_look()),
+            "archive/disk/add/check" if post => {
+                self.need_open().and_then(|()| self.disk_add_check(req))
+            }
+            "archive/disk/add" if post => self.need_open().and_then(|()| self.disk_add(req)),
+            "archive/disk/add/retry" if post => self.need_open().and_then(|()| disk_add::retry()),
+            "archive/disk/add/leave" if post => {
+                self.need_open().and_then(|()| self.disk_add_leave(req))
+            }
             // Installing from the start stick (0.2.8): signed in, or first start
             // before a password (`need_install`); the
             // installer program checks the disks again before writing.
@@ -3295,6 +3860,14 @@ impl Live {
             "files/view" if req.method == "GET" => {
                 self.need_open().and_then(|()| live_files::view(req))
             }
+            // The person's own photos behind Home (demo 0.28 Display).
+            "home/background" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_wall::set(&b)),
+            "home/background/photo" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_wall::photo(req))
+            }
             // Export (demo 0.28): copy what a search finds to a disk.
             "files/export/find" if post => self
                 .need_open()
@@ -3313,18 +3886,36 @@ impl Live {
                 export::ask_stop();
                 Ok(Response::json(200, &json!({})))
             }
+            "secret/view" if get => self.secret_route(route, req),
+            "secret/create"
+            | "secret/unlock"
+            | "secret/password"
+            | "secret/lock"
+            | "secret/delete/confirm"
+            | "secret/delete"
+            | "secret/list"
+            | "secret/find"
+            | "secret/remove"
+            | "secret/out"
+            | "secret/move"
+            | "secret/move/find"
+            | "secret/move/go-on"
+            | "secret/move/stop"
+            | "secret/returned/delete"
+                if post =>
+            {
+                self.secret_route(route, req)
+            }
             // Import (ADR 0051): look through a disk, then copy.
             "media/import/look" if post => self.import_look(req),
             "media/import/start" if post => self.import_start(req),
             // The picker: single files of what the look found.
             "media/import/list" if post => self
-                .need_open()
-                .and_then(|()| body(req))
-                .and_then(|b| live_files::import_list(&b)),
+                .import_way()
+                .and_then(|way| live_files::import_list(way.as_ref(), &*body(req)?)),
             "media/import/sum" if post => self
-                .need_open()
-                .and_then(|()| body(req))
-                .and_then(|b| live_files::import_sum(&b)),
+                .import_way()
+                .and_then(|way| live_files::import_sum(way.as_ref(), &*body(req)?)),
             "media/import/stop" if post => {
                 importjob::ask_stop();
                 Ok(Response::json(200, &json!({})))
@@ -3349,6 +3940,7 @@ impl Live {
             // Smart search (ADR 0056; docs/plans/0.3-smart-search.md):
             // signed in (not in `free`), with the index open.
             p if p.starts_with("ml/") => self.need_open().and_then(|()| {
+                self.card_sync();
                 live_ml::Ml::live().handle(
                     &p["ml/".len()..],
                     req,
@@ -3483,6 +4075,12 @@ impl Live {
             | "wifi/connect"
             | "drivers/install"
             | "drivers/remove"
+            | "gpu/install"
+            | "gpu/remove"
+            | "gpu/not-now"
+            | "gpu/use"
+            | "gpu/retry"
+            | "gpu/picture-ok"
             | "archive/candidates"
             | "archive/create"
             | "archive/create-pool"
@@ -3496,6 +4094,7 @@ impl Live {
             | "log/save"
             | "disks/eject"
             | "prefs"
+            | "settings/earlier"
             | "clock/sync"
             | "clock/base"
             | "update/check"
@@ -3504,8 +4103,21 @@ impl Live {
             | "display/mode"
             | "display/mode/keep"
             | "display/mode/revert"
+            | "display/brightness"
+            | "keyboard"
+            | "keyboard/keep"
+            | "keyboard/revert"
+            | "keyboard/next"
+            | "network/speed"
+            | "sound"
+            | "sound/test"
             | "disks/check"
+            | "disks/rename"
             | "disks/prepare"
+            | "archive/disk/add"
+            | "archive/disk/add/check"
+            | "archive/disk/add/retry"
+            | "archive/disk/add/leave"
             | "disks/format/estimate"
             | "disks/format"
             | "install/disks"
@@ -3521,9 +4133,27 @@ impl Live {
             | "media/eject"
             | "files/list"
             | "files/view"
+            | "home/background"
+            | "home/background/photo"
             | "files/export/find"
             | "files/export/start"
             | "files/export/stop"
+            | "secret/view"
+            | "secret/create"
+            | "secret/unlock"
+            | "secret/password"
+            | "secret/lock"
+            | "secret/delete/confirm"
+            | "secret/delete"
+            | "secret/list"
+            | "secret/find"
+            | "secret/remove"
+            | "secret/out"
+            | "secret/move"
+            | "secret/move/find"
+            | "secret/move/go-on"
+            | "secret/move/stop"
+            | "secret/returned/delete"
             | "media/import/look"
             | "media/import/start"
             | "media/import/list"
@@ -3591,6 +4221,10 @@ impl Live {
         let mut v = self.full_state();
         v["setup"]["place"] = setup_place(&v).into();
         v["system"]["temperature_c"] = temperature_c(Path::new("/sys")).into();
+        if !open {
+            // Before the alerts: some name a disk.
+            mask_disks(&mut v["archive"]);
+        }
         let list = alerts(&v, *lock(&self.archive_health));
         v["status"] = status_of(&list);
         v["alerts"] = Value::Array(list);
@@ -3599,9 +4233,23 @@ impl Live {
         }
         // External disks for Files (stage F): only for a signed-in console.
         v["media"] = if open { live_media::state() } else { json!([]) };
+        if !open {
+            // It names the monitor.
+            v["sound"] = Value::Null;
+            v["speed_test"] = Value::Null;
+        }
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
         v["export"] = if open { export::json() } else { Value::Null };
+        v["secret"] = if open && !crate::console::on_tcp() {
+            secret::json(self.console_session().as_deref())
+        } else {
+            Value::Null
+        };
+        if v["secret"]["phase"] != "open" {
+            live_secret::hide(&mut v["import"]);
+            live_secret::hide(&mut v["export"]);
+        }
         // What runs in the background (ADR 0061): nothing of it is told to
         // a locked screen.
         v["work"] = if open {
@@ -3682,18 +4330,20 @@ impl Live {
     fn update_check(self: &Arc<Self>) -> Result<Response, Fail> {
         let job = self.update_start("update.check", "Looking for a new version…")?;
         let me = Arc::clone(self);
-        std::thread::spawn(move || match update::check() {
-            Ok(status) => {
-                {
-                    let mut u = lock(&me.update);
-                    u.checked = true;
-                    u.newer = status.newer;
+        std::thread::spawn(move || {
+            match job::caught(update::check).unwrap_or_else(|| Err(update_fell())) {
+                Ok(status) => {
+                    {
+                        let mut u = lock(&me.update);
+                        u.checked = true;
+                        u.newer = status.newer;
+                    }
+                    me.update_end(Ok("Checked."));
                 }
-                me.update_end(Ok("Checked."));
-            }
-            Err(e) => {
-                eprintln!("alpd: update check: {}", e.message);
-                me.update_end(Err(e));
+                Err(e) => {
+                    eprintln!("alpd: update check: {}", e.message);
+                    me.update_end(Err(e));
+                }
             }
         });
         Ok(Response::json(202, &json!({"job": job.json()})))
@@ -3717,13 +4367,15 @@ impl Live {
         let job = self.update_start("update.apply", &format!("Downloading version {shown}…"))?;
         let me = Arc::clone(self);
         std::thread::spawn(move || {
-            let r = update::apply(&version, &mut |percent| {
-                if let Some(j) = lock(&me.update).job.as_mut() {
-                    j.percent = Some(percent);
-                    j.moved = Instant::now();
-                }
+            let r = job::caught(|| {
+                update::apply(&version, &mut |percent| {
+                    if let Some(j) = lock(&me.update).job.as_mut() {
+                        j.percent = Some(percent);
+                        j.moved = Instant::now();
+                    }
+                })
             });
-            match r {
+            match r.unwrap_or_else(|| Err(update_fell())) {
                 Ok(()) => {
                     if let Some(n) = lock(&me.update).newer.as_mut() {
                         n.state = update::NewerState::Installed;
@@ -3972,6 +4624,9 @@ impl Live {
     /// alpd restart, and set the kept mode each time the kiosk (cage)
     /// starts, when the same screen is connected.
     pub fn watch_display(self: &Arc<Self>) {
+        self.restore_brightness();
+        self.restore_keyboard();
+        self.watch_sound();
         if !display::modes_supported() {
             return;
         }
@@ -4095,6 +4750,7 @@ impl Live {
                 .collect::<Vec<_>>(),
                 "drivers_job": lock(&self.driver_job).as_ref().map(Job::json),
             },
+            "gpu": self.card_json(),
             "system": {"battery": lock(&self.battery).clone(), "release": release(), "build": build()},
             "pairing": pairing_v,
             "power": match lock(&self.power_job).as_ref() {
@@ -4110,10 +4766,14 @@ impl Live {
             // only the flows it has: two-step recovery code (T42).
             "features": features(),
             "prefs": lock(&self.prefs).json(),
+            "home_photos": if index::is_open() { live_wall::state() } else { Value::Null },
             "clock": clock_json(),
             "update": self.update_json(),
             "install": live_install::state_json(),
             "display": display::state_json(),
+            "keyboard": self.keyboard_state(),
+            "sound": self.sound_state(),
+            "speed_test": alp_live::speedtest::state_json(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
@@ -4155,7 +4815,8 @@ impl Live {
                    "job": job.as_ref().map(Job::json), "error": error, "recovery": "none",
                    "serious": index::is_open() && (self.serious)()})
         };
-        if Job::running(&job) {
+        // A second disk joins or leaves an archive that stays in use.
+        if Job::running(&job) && !job.as_ref().is_some_and(|j| disk_add::keeps_open(j.id)) {
             // Preparing a disk holds the shared job slot; no archive yet.
             // Nor while "Delete everything" runs (it deletes the archive
             // first, then erases the stick and waits for its restart).
@@ -4179,7 +4840,7 @@ impl Live {
                 "state": "open",
                 // What the family calls it (name.rs); `null`: no name yet.
                 "name": name::of_open(),
-                "place": place_json(place.as_ref(), &pool::disk_names()),
+                "place": place_json(place.as_ref(), &disk_add::holds_all(pool::record().as_ref())),
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
                 "disks": pool::disk_names(),
@@ -4192,17 +4853,27 @@ impl Live {
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
-                "error": disk_missing_fail(&missing, pool::is_degraded()).as_ref().map(fail_json),
+                "error": disk_add::missing_fail(pool::record().as_ref(), &missing, pool::is_degraded())
+                    .unwrap_or_else(|| disk_missing_fail(&missing, pool::is_degraded(), pool::look_only()))
+                    .as_ref().map(fail_json),
                 "missing_disks": missing,
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
+                // Settings of an earlier system wait for its password.
+                "earlier_settings": sysbackup::waiting(),
                 "serious": (self.serious)(),
                 // The damage check of the photo disks (`null` without a
                 // pool): "running", "paused" (goes on when idle) or "none".
                 "check": poolcheck::json(),
+                // A second disk that is joining (`null`: none), and why none
+                // can be added now (`null`: it can).
+                "adding": diskadd::json(pool::record().as_ref()),
+                "add_disk_refused": diskadd::refusal_now(),
                 // One disk or two, and whether damage can be repaired from
                 // a second copy (`null` without a pool: a folder on a disk).
-                "safety": pool::record().map(|r| {
+                // Nothing to say either while a disk of it is lost: that is
+                // `error`, and a second disk cannot be added to it.
+                "safety": pool::record().filter(|r| r.lost == 0).map(|r| {
                     let (disks, repairs) = r.safety();
                     json!({"disks": disks, "repairs": repairs})
                 }),
@@ -4496,7 +5167,13 @@ impl Live {
                 }
             };
             let progress = |m: &str| set(&|j| j.message = m.to_string());
-            let note = match wifi::connect(&dev, &net, &password, &progress) {
+            let r = job::caught(|| wifi::connect(&dev, &net, &password, &progress));
+            let note = match r.unwrap_or_else(|| {
+                Err(Fail::new(
+                    "wifi.failed",
+                    "ALPArchive could not join this network. Please try again.",
+                ))
+            }) {
                 Ok(n) => n,
                 Err(e) => {
                     set(&|j| {
@@ -4547,7 +5224,11 @@ impl Live {
     /// encrypted pool on the disks the user confirmed in the installer.
     /// No body: the installer's seed says which disks; nothing else is
     /// ever touched. Runs as the `archive.create` job.
-    fn archive_create_pool(self: &Arc<Self>) -> Result<Response, Fail> {
+    ///
+    /// `{without_lost: true}`: see `archive/reopen-pool` (an old archive
+    /// without encryption).
+    fn archive_create_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        let without_lost = body(req)?["without_lost"] == true;
         if self.require_index && !pool::seed_waiting() {
             return Err(Fail::new(
                 "archive.no_pool_plan",
@@ -4600,12 +5281,13 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let res = me.drive("archive.create", |say| {
-                pool::create(&mut |m| say(&job::Update::step("creating", m, 50))).map_err(|e| {
-                    job::End::Failed {
-                        code: e.code,
-                        step: "creating",
-                        message: e.detail,
-                    }
+                pool::create(without_lost, &mut |m| {
+                    say(&job::Update::step("creating", m, 50))
+                })
+                .map_err(|e| job::End::Failed {
+                    code: e.code,
+                    step: "creating",
+                    message: e.detail,
                 })
             });
             if res.is_ok() {
@@ -4627,8 +5309,12 @@ impl Live {
     /// ALP-OS Password from before opens the disks' password slots; it
     /// must be the password this system was just set up with (checked as
     /// sign-in, with its back-off), so nothing new is asked.
+    ///
+    /// `{without_lost: true}` beside either: a disk of that archive is lost
+    /// for good; it opens only to look and to copy out (ADR 0041).
     fn archive_reopen_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        let without_lost = b["without_lost"] == true;
         if b.get("words").is_none()
             && let Some(p) = b.get("password")
         {
@@ -4646,7 +5332,7 @@ impl Live {
             self.check_password_keep_tries(&pw)?;
             return self.reopen_pool_job(
                 "Checking your password…",
-                Box::new(move |say| pool::reopen_with_password(&pw, say)),
+                Box::new(move |say| pool::reopen_with_password(&pw, without_lost, say)),
                 archive::PASSWORD_WRONG,
             );
         }
@@ -4691,7 +5377,7 @@ impl Live {
         self.reopen_pool_job(
             "Checking your recovery words…",
             Box::new(move |say| {
-                pool::reopen(&secret, say)?;
+                pool::reopen(&secret, without_lost, say)?;
                 if let Some(pw) = new_pw {
                     sync_after_reopen(&pw);
                 }
@@ -4708,7 +5394,10 @@ impl Live {
     /// archive on `disk`? Read only (`pool::test_old`, only disks that are
     /// an old ALP-Archive); one check at a time; a wrong answer counts
     /// like a wrong password, a right one resets the count.
-    /// `{"opens": bool}`.
+    /// `{disk}` alone: an old archive without encryption.
+    /// `{"opens": bool, "disks": [names], "missing": n}`: `disks` are all
+    /// the connected disks of that archive ([`pool::whole_old`]), `missing`
+    /// how many of its disks are not connected.
     fn archive_test_old(&self, req: &Request) -> Result<Response, Fail> {
         // One check at a time: guesses sent at once would all pass the
         // wait before the first failure counts (review of 75d3f3c, item 2).
@@ -4743,7 +5432,14 @@ impl Live {
                     "This is an old 64-letter key; this archive opens with its recovery words.",
                 ));
             };
-            pool::test_old(&disk, pool::OldSecret::Words(&secret))
+            old_disks(&disk, pool::OldSecret::Words(&secret))
+        } else if b.get("password").is_none() {
+            // No secret, so nothing to guess: no wait and no count.
+            return match pool::whole_old(&disk, None) {
+                Ok(Some(w)) => Ok(whole_json(&w)),
+                Ok(None) => Ok(Response::json(200, &json!({"opens": false}))),
+                Err(e) => Err(old_failed(e)),
+            };
         } else {
             let pw = zeroize::Zeroizing::new(
                 field(&b, "password")?
@@ -4752,19 +5448,18 @@ impl Live {
                     .to_string(),
             );
             self.password_wait()?;
-            pool::test_old(&disk, pool::OldSecret::Password(&pw))
+            old_disks(&disk, pool::OldSecret::Password(&pw))
         };
         match res {
-            Ok(true) => {
+            Ok(Some(w)) => {
                 *lock(&self.tries) = Tries::default();
-                Ok(Response::json(200, &json!({"opens": true})))
+                Ok(whole_json(&w))
             }
-            Ok(false) => {
+            Ok(None) => {
                 lock(&self.tries).failed();
                 Ok(Response::json(200, &json!({"opens": false})))
             }
-            Err(e) if e == pool::NO_PASSWORD_SLOT => Err(Fail::new("restore.no_password_slot", e)),
-            Err(e) => Err(Fail::new("archive.failed", e)),
+            Err(e) => Err(old_failed(e)),
         }
     }
 
@@ -5005,6 +5700,76 @@ impl Live {
             result: "done",
             code: None,
         });
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// `POST disks/rename` (demo 0.28): the name of one partition of an
+    /// external disk that is not open. Asks for the ALP-OS Password, and
+    /// holds the job slot while it writes. The name is never logged.
+    fn disks_rename(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let (disk_id, shown) = disk_and_parts(&b)?;
+        let part = text_field(&b, "partuuid")?;
+        let name = text_field(&b, "name")?;
+        self.external_disk(&disk_id)?;
+        let pw = zeroize::Zeroizing::new(
+            field(&b, "password")?
+                .as_str()
+                .ok_or_else(|| Fail::new("request.json", "\"password\" must be text."))?
+                .to_string(),
+        );
+        self.check_password(&pw)?;
+        let bad_name = || {
+            Fail::new(
+                "disk.rename_name",
+                "This name cannot be used on this disk. Use a shorter one, with letters A to Z, digits, spaces, - or _.",
+            )
+        };
+        // The longest any of them takes; the disk's own rule comes later.
+        disks::new_name(&name, "ntfs").ok_or_else(bad_name)?;
+        {
+            let mut j = lock(&self.archive_job);
+            if Job::running(&j) {
+                return Err(busy());
+            }
+            *j = Some(Job::start(
+                "disk.rename",
+                "writing",
+                "Writing the new name…",
+                None,
+            ));
+        }
+        let (model, size_bytes) = disk_facts(&disk_id);
+        let res = if self.require_index {
+            disks::rename(&disk_id, &shown, &part, &name)
+        } else {
+            Ok(())
+        };
+        // Only the slot was needed; the answer says how it went.
+        *lock(&self.archive_job) = None;
+        events::record(events::Event {
+            at: events::now(),
+            kind: "disk.rename",
+            disk: model,
+            size_bytes,
+            mode: None,
+            fs: None,
+            result: if res.is_ok() { "done" } else { "failed" },
+            code: None,
+        });
+        res.map_err(|why| match why {
+            disks::RenameRefusal::Disk(r) => format_refusal(r),
+            disks::RenameRefusal::Locked => disk_locked(),
+            disks::RenameRefusal::Kind => Fail::new(
+                "disk.rename_kind",
+                "This kind of disk cannot be renamed here.",
+            ),
+            disks::RenameRefusal::Name => bad_name(),
+            disks::RenameRefusal::Failed => Fail::new(
+                "disk.rename_failed",
+                "The disk could not be renamed. Your files on it were not touched. Unplug it, plug it in again and try once more.",
+            ),
+        })?;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -5293,20 +6058,33 @@ impl Live {
     ) -> Result<(), job::End> {
         let started = Instant::now();
         let mut gate = job::LogGate::default();
-        let res = work(&mut |u| {
-            let text = {
-                let mut g = lock(&self.archive_job);
-                let Some(j) = g.as_mut() else { return };
-                j.apply(u);
-                gate.pass(started.elapsed(), u.step, Duration::from_secs(15))
-                    .then(|| j.text())
-            };
-            if let Some(t) = text {
-                eprintln!("{}", job::log_line(id, u));
-                if self.require_index {
-                    job::save_last(&t);
+        // A bug in the work ends the job in words: the slot is free again,
+        // and what the caller does after a failure still runs.
+        let res = job::caught(|| {
+            work(&mut |u| {
+                let text = {
+                    let mut g = lock(&self.archive_job);
+                    let Some(j) = g.as_mut() else { return };
+                    j.apply(u);
+                    gate.pass(started.elapsed(), u.step, Duration::from_secs(15))
+                        .then(|| j.text())
+                };
+                if let Some(t) = text {
+                    eprintln!("{}", job::log_line(id, u));
+                    if self.require_index {
+                        job::save_last(&t);
+                    }
                 }
-            }
+            })
+        })
+        .unwrap_or_else(|| {
+            // Start over shows its message as it is.
+            let says = if id == "reset" {
+                "Start over stopped because of an error in ALP-OS. Please try again."
+            } else {
+                FELL
+            };
+            Err(job::End::failed(fell_code(id), "", says))
         });
         eprintln!("{}", job::end_line(id, &res, started.elapsed().as_secs()));
         res
@@ -5346,6 +6124,17 @@ impl Live {
                         )
                     } else if j.id == "archive.reopen" && message == pool::NO_PASSWORD_SLOT {
                         Fail::new("restore.no_password_slot", pool::NO_PASSWORD_SLOT)
+                    } else if message == pool::ONE_MISSING {
+                        // The screen offers to open it without that disk.
+                        Fail::new(
+                            "restore.one_missing",
+                            "This archive is on more than one disk, and one of them is not connected. Nothing was changed.",
+                        )
+                    } else if message == pool::NOT_ALL_LEFT {
+                        Fail::new(
+                            "restore.not_all_left",
+                            "The missing disk held files that are on no other disk, so this archive cannot be opened without it. Nothing was changed.",
+                        )
                     } else if j.id == "archive.reopen" {
                         Fail::new(
                             "archive.failed",
@@ -5358,6 +6147,8 @@ impl Live {
                             "disk.failed",
                             format!("ALPArchive could not prepare this disk ({message})."),
                         )
+                    } else if disk_add::keeps_open(j.id) {
+                        disk_add::failed(j.id, message)
                     } else if j.id == "disk.format" {
                         Fail::new(
                             "disk.format_failed",
@@ -5448,7 +6239,7 @@ impl Live {
         if self.require_reset_confirm {
             // The password was checked in this same request; the format also
             // needs the single-use "last chance" token (review S1).
-            let given = field(&body(req)?, "confirm")
+            let given = field(&*body(req)?, "confirm")
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
@@ -5478,6 +6269,8 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
+                // First: it asks a move to stop too.
+                secret::shut().map_err(|e| job::End::failed(archive::CODE_RESET, "deleting", e))?;
                 if !importjob::stop(IMPORT_STOP) || !export::stop(IMPORT_STOP) {
                     return Err(job::End::failed(
                         archive::CODE_RESET,
@@ -5635,13 +6428,14 @@ impl Live {
                     j.apply(u);
                 }
             };
-            let res = match &key {
+            let res = job::caught(|| match &key {
                 RecoveryInput::Legacy(k) => archive::recover(&partuuid, k, &mut say),
                 RecoveryInput::Secret(s) => recovery::open(&partuuid, s, &mut say),
                 RecoveryInput::Password(p) => {
                     archive::recover_with_password(&partuuid, p, &mut say)
                 }
-            };
+            })
+            .unwrap_or_else(|| Err(FELL.into()));
             if res.is_ok() {
                 // Not under the job lock: `GET state` must never wait.
                 systemctl(&["start", "alp-live-archive.service"]);
@@ -5875,7 +6669,7 @@ impl Live {
             install: live_install::running() || live_target::active(),
             update: Job::running(&lock(&self.update).job),
             encrypting: index::encrypting(),
-            copying: importjob::working() || export::working() || immich_restore::working(),
+            copying: Self::copying() || immich_restore::working(),
             power: lock(&self.power_job).is_some(),
         }
     }
@@ -5997,6 +6791,9 @@ impl Live {
         }
         if !export::stop(IMPORT_STOP) {
             eprintln!("alpd: export: still copying at the end");
+        }
+        if let Err(e) = secret::shut() {
+            eprintln!("alpd: secret folder: still open at the end: {e}");
         }
         // Photos came in since the last backup of the gallery's database:
         // one more, so that a new stick can bring the gallery back.
@@ -6608,6 +7405,27 @@ fn setup_busy() -> Fail {
     )
 }
 
+/// What a locked screen may ask for. Every other route needs the console's
+/// sign-in, so a new one is closed unless it is added here.
+fn free_route(route: &str) -> bool {
+    matches!(
+        route,
+        "state"
+            | "unlock"
+            | "password/setup"
+            | "console/signin"
+            | "console/lock"
+            // The maintenance login's own password is asked on tty2.
+            | "console/tty2"
+            // The layout switch, where the password is typed (ADR 0059).
+            | "keyboard/next"
+            | "power/off"
+            // A phone that is pairing (ADR 0017): its token is the credential.
+            | "pair/v1/request"
+            | "pair/v1/status"
+    )
+}
+
 /// Server capabilities announced in the state (`features`).
 const FEATURES: &[&str] = &[
     "connection_check",
@@ -6618,6 +7436,7 @@ const FEATURES: &[&str] = &[
     "log_save",
     "disk_check",
     "disk_eject",
+    "disk_rename",
     "status_levels",
     "prefs",
     "idle_lock_pref",
@@ -6628,6 +7447,8 @@ const FEATURES: &[&str] = &[
     "pick_files",
     "archive_name",
     "archive_check",
+    "colors",
+    "home_photos",
     "clock",
     "gallery_session",
     "clock_sync",
@@ -6638,6 +7459,8 @@ const FEATURES: &[&str] = &[
     "restore_ask",
     "network_settings",
     "password_change",
+    "screen_brightness",
+    "speed_test",
 ];
 
 /// [`FEATURES`], plus `display_modes` when the image has `wlr-randr` and
@@ -6646,6 +7469,15 @@ fn features() -> Vec<&'static str> {
     let mut f = FEATURES.to_vec();
     if display::modes_supported() {
         f.push("display_modes");
+    }
+    if std::path::Path::new("/usr/share/X11/xkb/rules/alp").exists() {
+        f.push("keyboard_layouts");
+    }
+    if alp_live::sound::supported() {
+        f.push("sound");
+    }
+    if display::off_supported() {
+        f.push("screen_off");
     }
     if live_terminal::available() {
         f.push("terminal");
@@ -6739,7 +7571,7 @@ fn signin_falls_back(key: &str) -> bool {
 
 /// `pts` of a terminal start: the number of the screen's pty (ADR 0047).
 fn pts_field(req: &Request) -> Result<u32, Fail> {
-    crate::live_pty::pts_of(&body(req)?).ok_or_else(|| {
+    crate::live_pty::pts_of(&*body(req)?).ok_or_else(|| {
         Fail::new(
             "request.json",
             "\"pts\" must be the number of the terminal window's pty.",
@@ -6829,6 +7661,30 @@ fn random_hex() -> zeroize::Zeroizing<String> {
         return zeroize::Zeroizing::new(String::new());
     }
     zeroize::Zeroizing::new(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// What a job that ended by a bug says.
+const FELL: &str = "the work stopped because of an error in ALP-OS";
+
+/// Its code: the one the job's own failures have.
+fn fell_code(id: &str) -> &'static str {
+    match id {
+        "archive.encrypt" => archive::CODE_ENCRYPT,
+        "archive.reopen" => pool::CODE_REOPEN,
+        "disk.check" => archive::CODE_TEST,
+        "disk.prepare" => archive::CODE_PREPARE_DISK,
+        "disk.format" => alp_live::format::CODE_FORMAT_FAILED,
+        "reset" => archive::CODE_RESET,
+        _ if disk_add::keeps_open(id) => diskadd::CODE,
+        _ => archive::CODE_PREPARE,
+    }
+}
+
+fn update_fell() -> Fail {
+    Fail::new(
+        "update.failed",
+        "The update stopped because of an error. Please try again.",
+    )
 }
 
 /// First character, then `•` (at most 8): names on the lock screen.
@@ -6965,7 +7821,18 @@ fn list_names(names: &[String]) -> String {
 /// until they are back (alp_storage::pool::Opened::Degraded). A disk
 /// connected again leaves the pool read-only until the next start
 /// (`degraded`), so the alert stays, saying to restart.
-fn disk_missing_fail(missing: &[String], degraded: bool) -> Option<Fail> {
+///
+/// `lost`: the archive was restored without a disk that is lost for good.
+fn disk_missing_fail(missing: &[String], degraded: bool, lost: bool) -> Option<Fail> {
+    if lost && missing.is_empty() {
+        return Some(
+            Fail::new(
+                "archive.look_only",
+                "A disk of this archive is lost. You can look at your files and copy them to another disk, but nothing new is saved here. When you have copied everything, choose Start over to set up a new archive.",
+            )
+            .with_code("ALP-STO-001"),
+        );
+    }
     if missing.is_empty() {
         return degraded.then(|| {
             Fail::new(
@@ -7037,6 +7904,7 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             Some("ALP-BOOT-002"),
         ));
     }
+    v.extend(disk_add::alert_of(&st["archive"]["adding"]));
     if st["archive"]["check"]["lost"]
         .as_u64()
         .is_some_and(|n| n > 0)
@@ -7279,6 +8147,34 @@ fn link_phones(pairing: &mut Value, phone: &mut Value) {
     }
 }
 
+/// The archive's disks by their first letter only, in its own words too.
+fn mask_disks(archive: &mut Value) {
+    let mut said = Vec::new();
+    for k in ["disks", "missing_disks"] {
+        let list = archive.get_mut(k).and_then(Value::as_array_mut);
+        for d in list.into_iter().flatten() {
+            if let Some(s) = d.as_str().map(mask) {
+                said.push((d.as_str().unwrap_or_default().to_string(), s.clone()));
+                *d = s.into();
+            }
+        }
+    }
+    if archive["adding"].is_object() {
+        for k in ["disk", "first"] {
+            if let Some(s) = archive["adding"][k].as_str().map(mask) {
+                archive["adding"][k] = s.into();
+            }
+        }
+    }
+    if let Some(m) = archive["error"]["message"].as_str() {
+        let mut m = m.to_string();
+        for (name, short) in said.iter().filter(|(n, _)| !n.is_empty()) {
+            m = m.replace(name, short);
+        }
+        archive["error"]["message"] = m.into();
+    }
+}
+
 fn locked_view(v: &mut Value, hide: &[&str]) {
     v["console"]["state"] = "locked".into();
     v["console"]["hidden"] = json!(hide);
@@ -7318,14 +8214,9 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
             }
         }
     }
+    v["home_photos"] = Value::Null;
     v["archive"]["devices"] = json!([]);
-    if let Some(disks) = v["archive"]["disks"].as_array_mut() {
-        for d in disks {
-            if let Some(s) = d.as_str().map(mask) {
-                *d = s.into();
-            }
-        }
-    }
+    mask_disks(&mut v["archive"]);
     if let Some(ports) = v["network"]["ports"].as_array_mut() {
         for p in ports {
             if let Some(s) = p["ssid"].as_str().map(mask) {
@@ -7427,6 +8318,33 @@ fn clock_json() -> Value {
     })
 }
 
+/// Does `secret` open the encrypted old archive on `disk`, and which
+/// disks is it on? Read only; the disks are looked for only once it opens.
+fn old_disks(disk: &str, secret: pool::OldSecret) -> Result<Option<pool::WholeOld>, String> {
+    if pool::test_old(disk, secret)? {
+        pool::whole_old(disk, Some(secret))
+    } else {
+        Ok(None)
+    }
+}
+
+fn whole_json(w: &pool::WholeOld) -> Response {
+    Response::json(
+        200,
+        &json!({"opens": true, "disks": w.disks, "missing": w.missing}),
+    )
+}
+
+fn old_failed(e: String) -> Fail {
+    let key = match e.as_str() {
+        pool::NO_PASSWORD_SLOT => "restore.no_password_slot",
+        pool::OLD_COPIES => "restore.copies",
+        pool::LEFT_IT => "restore.left_it",
+        _ => "archive.failed",
+    };
+    Fail::new(key, e)
+}
+
 /// Opens the old pool for the `archive.reopen` job, with its progress.
 type ReopenFn = Box<dyn FnOnce(&mut dyn FnMut(&str)) -> Result<(), String> + Send>;
 
@@ -7480,6 +8398,14 @@ mod tests {
 
     use super::*;
 
+    /// A [`live`] with some of its parts replaced, for the tests of the
+    /// modules beside this file.
+    pub(super) fn live_with(name: &str, change: impl FnOnce(&mut Live)) -> Arc<Live> {
+        let mut l = Arc::try_unwrap(live(name)).ok().unwrap();
+        change(&mut l);
+        Arc::new(l)
+    }
+
     fn live(name: &str) -> Arc<Live> {
         let d = std::env::temp_dir().join(format!("alpd-chain-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -7497,13 +8423,15 @@ mod tests {
             wipe: |_, _, _| panic!("wipe must not run in this test"),
             format: |_, _| panic!("format must not run in this test"),
             serious: || false,
-            prefs: Mutex::new(prefs::Prefs::default()),
+            prefs: Arc::new(Mutex::new(prefs::Prefs::default())),
             prefs_file: std::env::temp_dir()
                 .join(format!("alpd-prefs-{name}-{}.json", std::process::id())),
             randr: fake_randr,
             clock_set: fake_clock_set,
             revert_after: Duration::from_millis(300),
             net: network::Net::for_test(name, network::test_ports),
+            keyboard: keyboard::Keyboard::for_test(name),
+            speakers: speakers::Speakers::new(),
             ..Arc::try_unwrap(l).ok().unwrap()
         })
     }
@@ -7716,11 +8644,11 @@ mod tests {
         assert_eq!(cookie(&r, COOKIE), Some("xyz"));
     }
 
-    fn call(l: &Arc<Live>, method: &str, path: &str, body: &str) -> (u16, Value) {
+    pub(super) fn call(l: &Arc<Live>, method: &str, path: &str, body: &str) -> (u16, Value) {
         let r = l.handle(&Request {
             method: method.into(),
             path: format!("{PREFIX}{path}"),
-            body: body.as_bytes().to_vec(),
+            body: body.as_bytes().to_vec().into(),
             ..Request::default()
         });
         (r.status, serde_json::from_slice(&r.body).unwrap())
@@ -7735,7 +8663,7 @@ mod tests {
         let r = l.handle(&Request {
             method: "POST".into(),
             path: format!("{PREFIX}console/signin"),
-            body: br#"{"password": "right password"}"#.to_vec(),
+            body: br#"{"password": "right password"}"#.to_vec().into(),
             headers,
             ..Request::default()
         });
@@ -7800,7 +8728,7 @@ mod tests {
         Request {
             method: "POST".into(),
             path: format!("{PREFIX}console/signin"),
-            body: format!(r#"{{"password": "{pw}"}}"#).into_bytes(),
+            body: format!(r#"{{"password": "{pw}"}}"#).into_bytes().into(),
             ..Request::default()
         }
     }
@@ -7913,7 +8841,7 @@ mod tests {
         let req = |body: &str| Request {
             method: "POST".into(),
             path: format!("{PREFIX}install/words/commit"),
-            body: body.as_bytes().to_vec(),
+            body: body.as_bytes().to_vec().into(),
             ..Request::default()
         };
         let e = l
@@ -7999,6 +8927,53 @@ mod tests {
         assert_eq!(l.state(true)["immich"]["gallery_url"], Value::Null);
     }
 
+    /// ADR 0058: nothing happens to a disk without a sign-in, the password
+    /// and a confirmation of this very disk.
+    #[test]
+    fn a_second_disk_needs_an_archive_the_password_and_the_confirm() {
+        let l = live("disk-add");
+        let (s, v) = call(&l, "GET", "archive/disk/add", "");
+        assert_eq!((s, v["can"].as_bool()), (200, Some(false)));
+        assert_eq!(v["why"]["key"], "disk_add.folder");
+        assert!(l.state(true)["archive"]["adding"].is_null());
+        let b = |pw: &str| {
+            json!({"disk_id": "sdb-7", "partuuids": ["u"], "confirm": "0".repeat(32),
+                   "password": pw, "erase": true, "os_erase": true})
+            .to_string()
+        };
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add", &b("no"))).1,
+            Some("password.wrong")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add", &b("right password"))).1,
+            Some("format.confirm_stale")
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/add/check", &b(""))).1,
+            Some("disk_add.folder")
+        );
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "archive/disk/add/leave",
+                r#"{"password": "right password"}"#
+            ))
+            .1,
+            Some("disk_add.none")
+        );
+        assert_eq!(call(&l, "GET", "archive/disk/add/leave", "").0, 405);
+        assert!(lock(&l.archive_job).is_none(), "no job was started");
+        let locked = Live::new(chain::Store::new(
+            std::env::temp_dir().join("alpd-add-locked"),
+        ));
+        assert_eq!(
+            key(&call(&locked, "GET", "archive/disk/add", "")).1,
+            Some("locked")
+        );
+    }
+
     #[test]
     fn chain_round_trip_and_errors() {
         let l = live("a");
@@ -8026,7 +9001,7 @@ mod tests {
     const RECOVERY15: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address";
     const CHAIN8: &str = "abandon abandon abandon abandon abandon abandon abandon ability";
 
-    fn key(v: &(u16, Value)) -> (u16, Option<&str>) {
+    pub(super) fn key(v: &(u16, Value)) -> (u16, Option<&str>) {
         (v.0, v.1["error"]["key"].as_str())
     }
 
@@ -9246,14 +10221,14 @@ mod tests {
 
     #[test]
     fn a_missing_pool_disk_is_named() {
-        assert!(disk_missing_fail(&[], false).is_none());
-        let back = disk_missing_fail(&[], true).unwrap();
+        assert!(disk_missing_fail(&[], false, false).is_none());
+        let back = disk_missing_fail(&[], true, false).unwrap();
         assert!(
             back.message.contains("restart the server"),
             "{}",
             back.message
         );
-        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true).unwrap();
+        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true, false).unwrap();
         assert_eq!(
             (f.key, f.code, f.level()),
             ("archive.disk_missing", Some("ALP-STO-001"), "now")
@@ -9265,7 +10240,7 @@ mod tests {
             f.message
         );
         assert!(f.message.contains("until it is back"), "{}", f.message);
-        let two = disk_missing_fail(&["A".into(), "B".into()], true).unwrap();
+        let two = disk_missing_fail(&["A".into(), "B".into()], true, false).unwrap();
         assert!(
             two.message
                 .starts_with("Disks of your archive are missing: A and B."),
@@ -9279,6 +10254,11 @@ mod tests {
         // It reaches the home screen as an alert.
         let st = json!({"archive": {"error": fail_json(&f)}});
         assert_eq!(alerts(&st, None)[0]["code"], "ALP-STO-001");
+        let f = disk_missing_fail(&[], true, true).unwrap();
+        assert_eq!(f.key, "archive.look_only");
+        // The disk that is left is not connected: that comes first.
+        let f = disk_missing_fail(&["A".into()], false, true).unwrap();
+        assert_eq!(f.key, "archive.disk_missing");
     }
 
     #[test]
@@ -9546,6 +10526,42 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_is_renamed_only_with_the_password() {
+        let l = live("rename");
+        let ask = |pw: &str, name: &str| {
+            json!({"disk_id": "sdy-3", "partuuids": ["p1"], "partuuid": "p1",
+                   "name": name, "password": pw})
+            .to_string()
+        };
+        assert_eq!(
+            key(&call(&l, "POST", "disks/rename", "{}")),
+            (400, Some("request.json"))
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "disks/rename", &ask("wrong", "Holiday"))),
+            (403, Some("password.wrong"))
+        );
+        let pw = "right password";
+        for bad in ["", "-L", "a;b", &"x".repeat(33)] {
+            assert_eq!(
+                key(&call(&l, "POST", "disks/rename", &ask(pw, bad))),
+                (422, Some("disk.rename_name")),
+                "{bad}"
+            );
+        }
+        assert_eq!(call(&l, "POST", "disks/rename", &ask(pw, "Holiday")).0, 200);
+        assert_eq!(call(&l, "GET", "disks/rename", "").0, 405);
+        assert!(!free_route("disks/rename"));
+        // The slot is free again, and the name is in no event.
+        assert!(!Job::running(&lock(&l.archive_job)));
+        *lock(&l.archive_job) = Some(Job::start("disk.check", "checking", "x", None));
+        assert_eq!(
+            key(&call(&l, "POST", "disks/rename", &ask(pw, "Holiday"))),
+            (409, Some("archive.busy"))
+        );
+    }
+
+    #[test]
     fn disk_prepare_checks_password_and_disk() {
         let l = live("prepare");
         let body = |pw: &str, id: &str| {
@@ -9788,7 +10804,7 @@ mod tests {
         let req = |b: &str| Request {
             method: "POST".into(),
             path: format!("{PREFIX}reset"),
-            body: b.as_bytes().to_vec(),
+            body: b.as_bytes().to_vec().into(),
             ..Request::default()
         };
         for b in [
@@ -10071,13 +11087,115 @@ mod tests {
         assert_eq!(ERASE.load(Ordering::SeqCst), 1, "erased");
     }
 
+    /// The person's files, photos and messages: nobody gets at them, or
+    /// changes them, without the ALP-OS Password.
+    #[test]
+    fn files_photos_and_the_log_wait_for_the_password() {
+        for route in [
+            "home/background",
+            "home/background/photo",
+            "archive/check",
+            "archive/check/stop",
+            "log/save",
+            "files/list",
+            "files/view",
+            "files/export/find",
+            "files/export/start",
+            "media/import/list",
+        ] {
+            assert!(!free_route(route), "{route}");
+        }
+        assert!(free_route("console/signin"));
+    }
+
+    /// ADR 0057: every route needs the signed-in console, and the folder
+    /// itself needs its own password on top.
+    #[test]
+    fn the_secret_folder_is_for_the_signed_in_console_only() {
+        const ROUTES: [&str; 15] = [
+            "create",
+            "unlock",
+            "password",
+            "lock",
+            "delete/confirm",
+            "delete",
+            "list",
+            "find",
+            "remove",
+            "out",
+            "move",
+            "move/find",
+            "move/go-on",
+            "move/stop",
+            "returned/delete",
+        ];
+        // Not signed in (the index is not open here): nothing answers.
+        let shut = Live::new(chain::Store::new(
+            std::env::temp_dir().join(format!("alpd-secret-{}", std::process::id())),
+        ));
+        for r in ROUTES {
+            let (s, v) = call(&shut, "POST", &format!("secret/{r}"), "{}");
+            assert!(matches!(s, 401 | 409), "{r}: {s} {v}");
+        }
+        assert_eq!(shut.state(false)["secret"], Value::Null);
+        let l = live("secret");
+        for r in ROUTES {
+            assert_eq!(call(&l, "GET", &format!("secret/{r}"), "").0, 405, "{r}");
+        }
+        // Signed in, but nobody typed the folder's password.
+        for r in ["list", "find", "remove", "out"] {
+            let v = call(
+                &l,
+                "POST",
+                &format!("secret/{r}"),
+                r#"{"media": "x", "at": ["Cameras", "a", "b.jpg"]}"#,
+            );
+            assert_eq!(key(&v), (403, Some("secret.locked")), "{r}");
+        }
+        assert_eq!(call(&l, "GET", "secret/view", "").0, 403);
+        assert_eq!(call(&l, "POST", "secret/view", "{}").0, 405);
+        // Over TCP, where any program of this computer can ask, there is no
+        // such thing at all.
+        crate::console::as_tcp(|| {
+            for r in ROUTES {
+                let v = call(&l, "POST", &format!("secret/{r}"), "{}");
+                assert_eq!(key(&v), (404, Some("request.not_found")), "{r}");
+            }
+            assert_eq!(call(&l, "GET", "secret/view", "").0, 404);
+            assert_eq!(l.state(true)["secret"], Value::Null);
+        });
+        assert_ne!(l.state(true)["secret"], Value::Null);
+        // Deleting needs a confirmation that was given for it, once.
+        let v = call(&l, "POST", "secret/delete", r#"{"confirm": "x"}"#);
+        assert_eq!(key(&v), (409, Some("format.confirm_stale")));
+        // An import into it does not start as one into the archive.
+        let v = call(
+            &l,
+            "POST",
+            "media/import/look",
+            r#"{"media": "x", "into": "secret"}"#,
+        );
+        assert_ne!(v.0, 202);
+    }
+
+    #[test]
+    fn wrong_tries_are_waited_for_again_after_a_restart() {
+        assert_eq!(Tries::after(0).wait(), 0);
+        assert_eq!(Tries::after(4).wait(), 0);
+        for (n, secs) in [(5, 30), (6, 60), (40, 3600)] {
+            let t = Tries::after(n);
+            assert_eq!(t.failures, n);
+            assert!((secs - 1..=secs).contains(&t.wait()), "{n}: {}", t.wait());
+        }
+    }
+
     #[test]
     fn password_check_does_not_sign_in() {
         let l = live("pwcheck");
         let r = l.handle(&Request {
             method: "POST".into(),
             path: format!("{PREFIX}password/check"),
-            body: br#"{"password": "right password"}"#.to_vec(),
+            body: br#"{"password": "right password"}"#.to_vec().into(),
             ..Request::default()
         });
         assert_eq!(r.status, 200);
@@ -10155,10 +11273,9 @@ mod tests {
         );
         assert_eq!(key(&call(&l, "POST", "faces/review", "{}")).0, 405);
         // The gate: every faces/ call needs the signed-in console.
-        let src = include_str!("live_api.rs");
-        let free = &src[src.find("let free = matches!(").unwrap()..];
-        let free = &free[..free.find(");").unwrap()];
-        assert!(!free.contains("faces"));
+        for r in ["faces/review", "faces/on", "faces/sync"] {
+            assert!(!free_route(r), "{r}");
+        }
     }
 
     /// `clock/base`: the answer about the hardware clock moves the clock
@@ -10201,6 +11318,41 @@ mod tests {
             vec![Some("Etc/GMT-7".to_string()), None]
         );
         let _ = std::fs::remove_file(&l.prefs_file);
+    }
+
+    /// The names of the archive's disks are not sent to a locked console,
+    /// not inside a sentence either.
+    #[test]
+    fn a_locked_console_gets_no_disk_names() {
+        let mut a = json!({
+            "disks": ["WDC Red (2.0 TB)"], "missing_disks": ["WDC Red (2.0 TB)"],
+            "adding": {"state": "away", "disk": "Seagate (4.0 TB)", "first": "WDC Red (2.0 TB)"},
+            "error": {"message": "The archive could not be opened because WDC Red (2.0 TB) is not connected."}});
+        mask_disks(&mut a);
+        let said = format!("{a} {:?}", disk_add::alert_of(&a["adding"]));
+        assert!(!said.contains("Red") && !said.contains("Seagate"), "{said}");
+        assert!(
+            said.contains("because W•••••••• is not connected"),
+            "{said}"
+        );
+        // Nothing there: nothing made up.
+        let mut none = json!({"state": "none", "disks": [], "adding": null, "error": null});
+        let before = none.clone();
+        mask_disks(&mut none);
+        assert_eq!(none, before);
+    }
+
+    /// A job whose work falls (a bug) is not "running" for ever.
+    #[test]
+    fn a_job_that_falls_fails() {
+        let l = live("job-falls");
+        *lock(&l.archive_job) = Some(Job::start("disk.format", "erase", "Erasing", Some(0)));
+        let res = l.drive("disk.format", |_| panic!("a bug"));
+        assert!(
+            matches!(&res, Err(job::End::Failed { code, .. }) if *code == alp_live::format::CODE_FORMAT_FAILED)
+        );
+        l.finish(&res);
+        assert!(!Job::running(&lock(&l.archive_job)));
     }
 
     /// What the person chose to hide on the lock screen is not sent to a
@@ -10472,6 +11624,19 @@ mod live_api_random_hex_tests;
 
 #[path = "live_api_network.rs"]
 mod network;
+
+#[path = "live_api_disk_add.rs"]
+mod disk_add;
+#[path = "live_api_keyboard.rs"]
+mod keyboard;
+#[path = "live_api_sound.rs"]
+mod speakers;
+
+#[path = "live_api_screen.rs"]
+mod screen;
+
+#[path = "live_api_gpu.rs"]
+mod cards;
 
 #[path = "live_api_work.rs"]
 mod work_list;

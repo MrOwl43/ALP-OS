@@ -1,0 +1,4 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; shift
+exec "$@"

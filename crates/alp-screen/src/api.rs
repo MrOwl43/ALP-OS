@@ -188,13 +188,20 @@ impl Client {
 
     /// A picture or the beginning of a text of the archive itself
     /// (`live/files/view`); `key` as `live/files/list` gave it.
-    pub fn view_file(&self, key: &Value, max: usize) -> Result<(String, Vec<u8>), ApiError> {
+    /// `secret`: a file in the open Secret folder.
+    pub fn view_file(
+        &self,
+        key: &Value,
+        max: usize,
+        secret: bool,
+    ) -> Result<(String, Vec<u8>), ApiError> {
+        let at = if secret { "secret" } else { "files" };
         let (k, v) = match (key["gallery"].as_str(), &key["at"]) {
             (Some(id), _) => ("gallery", id.to_string()),
             (None, at) => ("at", at.to_string()),
         };
         self.get_raw(
-            &format!("live/files/view?{k}={}", percent_encode(&v)),
+            &format!("live/{at}/view?{k}={}", percent_encode(&v)),
             max,
             "media.unreadable",
         )
@@ -223,6 +230,15 @@ impl Client {
             _ => return Err(ApiError::unreachable()),
         };
         self.get_raw(&format!("{q}&small=1"), max, "media.unreadable")
+    }
+
+    /// The person's own photo behind Home, or the `n`th of their folder.
+    pub fn home_photo(&self, n: u64, max: usize) -> Result<(String, Vec<u8>), ApiError> {
+        self.get_raw(
+            &format!("live/home/background/photo?n={n}"),
+            max,
+            "media.unreadable",
+        )
     }
 
     /// One face picture for Settings > People (`faces/face`): the photo

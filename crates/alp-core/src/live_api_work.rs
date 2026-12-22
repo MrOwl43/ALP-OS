@@ -48,7 +48,8 @@ static ARRIVALS: Mutex<Arrivals> = Mutex::new(Arrivals {
 /// "Delete everything"), or an answer the person waits for (joining Wi-Fi).
 fn kind_of(job: &str) -> Option<Kind> {
     Some(match job {
-        "archive.create" | "disk.prepare" | "disk.format" => Kind::PrepareDisk,
+        "archive.create" | "disk.prepare" | "disk.format" | "disk.add" => Kind::PrepareDisk,
+        "disk.leave" => Kind::OneDisk,
         "archive.reopen" | "archive.recover" => Kind::OpenArchive,
         "archive.encrypt" => Kind::Encrypt,
         "disk.check" => Kind::CheckDisk,

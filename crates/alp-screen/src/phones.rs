@@ -96,7 +96,7 @@ impl PhonesUi {
         let add = crate::icon_row(
             &crate::setup::text(&ctx.texts, "set.addphone.title", "What a phone needs"),
             "phone-symbolic",
-            Tone::Violet,
+            Tone::Blue,
         );
         add.set_subtitle(&glib::markup_escape_text(&crate::setup::app_note(
             &ctx.texts,
@@ -107,7 +107,8 @@ impl PhonesUi {
         page.add(&top);
 
         let list = adw::PreferencesGroup::new();
-        let empty = crate::icon_row(&ctx.t("dev.none"), "phone-symbolic", Tone::Violet);
+        let empty = crate::icon_row(&ctx.t("dev.none"), "phone-symbolic", Tone::Blue);
+        empty.set_subtitle(&ctx.t("dev.none.d"));
         list.add(&empty);
         page.add(&list);
 

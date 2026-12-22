@@ -46,6 +46,9 @@ pub const ARCHIVE_FILES: &str = "/var/lib/alp-pool/files";
 /// Immich's originals (upload, library, database dumps) on the archive
 /// (`archive::immich_originals_dir()` in ADR 0014).
 pub const ORIGINALS: &str = "/var/lib/alp-pool/files/immich";
+/// The small pictures and lighter videos it makes (`/data` in its
+/// container), on the system disk.
+pub const PICTURES: &str = "/var/lib/immich/data";
 /// Runtime folder: the database password file and the originals bind.
 pub const RUN: &str = "/run/alp/immich";
 /// `ORIGINALS` bind-mounted here (`/var/lib/alp-pool` is root-only).
@@ -109,6 +112,10 @@ fn ready_now(pong: bool, last: &mut Option<Instant>, now: Instant, grace: Durati
     last.is_some_and(|t| now.duration_since(t) < grace)
 }
 
+/// Why the photo service stays off while a disk of the archive is missing.
+const READ_ONLY: &str =
+    "The gallery needs every disk of your archive, and one is missing. Your photos are in Files.";
+
 pub fn state() -> State {
     // Never held across the ping or a command: the console's state answer
     // comes through here from several threads.
@@ -120,6 +127,11 @@ pub fn state() -> State {
     if !crate::index::is_open() || !crate::archive::is_open() {
         *last() = None;
         return State::Off;
+    }
+    // Its database is on the archive, which nothing is written to now.
+    if crate::pool::is_degraded() {
+        *last() = None;
+        return State::Failed(READ_ONLY.into());
     }
     // The gallery is being brought back from the archive's own backup:
     // nothing may use the photo service until that ended.
@@ -542,7 +554,10 @@ pub fn remove_device(id: &str) -> Result<(), Fail> {
     as_family(|auth| {
         let r = call("DELETE", &format!("/sessions/{id}"), auth, None)?;
         match r.status {
-            200..=299 => Ok(()),
+            200..=299 => {
+                crate::immich_restore::backup_again();
+                Ok(())
+            }
             400 | 404 => Err(Fail::new(
                 "phone.device_unknown",
                 "This device is not known.",
@@ -798,7 +813,20 @@ fn ensure_phone_password() -> Result<Zeroizing<String>, Fail> {
 pub fn new_phone_password() -> Result<(), Fail> {
     let _ = fs::remove_file(family_phone_marker());
     let _ = fs::remove_file(phone_password_file());
-    set_family_password()
+    set_family_password()?;
+    // A new password does not end the sessions of phones signed in with
+    // the old one: end them all (alpd's key is no session).
+    as_family(|auth| {
+        let r = call("DELETE", "/sessions", auth, None)?;
+        match r.status {
+            200..=299 => Ok(()),
+            s => Err(failed(format!(
+                "The photo service did not sign the phones out (answer {s})."
+            ))),
+        }
+    })?;
+    crate::immich_restore::backup_again();
+    Ok(())
 }
 
 /// Sign in as `email`, run `f` with the bearer header, sign out.
@@ -822,8 +850,9 @@ fn signed_in<T>(email: &str, pw: &str, f: impl FnOnce(&str) -> Result<T, Fail>) 
 
 /// Make the family account, or give it the phone password. Then keep only
 /// a key of the family account for alpd's own calls, never the password.
-/// When the account already existed its phones are signed out (they sign
-/// in again with the phone password). The ALP-OS Password is not an
+/// When the account already existed (the gallery came back on a new system,
+/// ADR 0025) its phones stay signed in: they go on without pairing again
+/// (ADR 0041). The ALP-OS Password is not an
 /// argument on purpose: it never reaches the photo service.
 pub fn set_family_password() -> Result<(), Fail> {
     let main = ensure_phone_password()?;
@@ -831,7 +860,6 @@ pub fn set_family_password() -> Result<(), Fail> {
     let key = admin_key()?;
     let auth = api_key_header(&key);
     let id = family_id(&key)?;
-    let existed = id.is_some();
     let r = match id {
         Some(id) => call(
             "PUT",
@@ -879,11 +907,6 @@ pub fn set_family_password() -> Result<(), Fail> {
             .ok_or_else(|| failed(key_refused(r.status, r.json().as_ref())))
     })?;
     write_secret(&family_key_path(), &family_key)?;
-    if existed {
-        // A new password does not end the sessions of phones signed in with
-        // the old one: end them all (the new key is no session).
-        let _ = call("DELETE", "/sessions", &api_key_header(&family_key), None);
-    }
     write_secret(&family_phone_marker(), "1\n")?;
     let _ = fs::remove_file(family_password_path());
     Ok(())
@@ -1147,6 +1170,152 @@ pub fn trash_assets(ids: &[String]) -> Result<usize, Fail> {
     })
 }
 
+/// What the photo service has of one asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    /// Its SHA-1, hex.
+    pub sum: String,
+    /// The id of the moving half of a live photo.
+    pub live: Option<String>,
+}
+
+/// `Ok(None)`: it does not have it (any more).
+pub fn asset(id: &str) -> Result<Option<Asset>, Fail> {
+    let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
+    as_family(|auth| {
+        let r = call("GET", &format!("/assets/{id}"), auth, None)?;
+        if not_there(&r) {
+            return Ok(None);
+        }
+        let v = r
+            .json()
+            .filter(|_| r.status == 200)
+            .ok_or_else(|| failed(format!("The photo service did not answer ({}).", r.status)))?;
+        // An id it has but we cannot read is not "no moving half".
+        let live = match &v["livePhotoVideoId"] {
+            Value::Null => None,
+            l => Some(safe_id(l).ok_or_else(|| failed("not an id"))?),
+        };
+        Ok(Some(Asset {
+            sum: v["checksum"].as_str().and_then(hex_of).unwrap_or_default(),
+            live,
+        }))
+    })
+}
+
+/// The hex of a checksum in Base64.
+fn hex_of(b: &str) -> Option<String> {
+    let (mut out, mut bits, mut n) = (String::new(), 0u32, 0);
+    for c in b.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(v);
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push_str(&format!("{:02x}", bits >> n & 0xff));
+        }
+    }
+    Some(out)
+}
+
+/// The photo service's own word that it has no such asset: 404, or its 400
+/// for an id it has no access to. Not a refused sign-in or too many asks.
+fn not_there(r: &http::Response) -> bool {
+    r.status == 404
+        || (r.status == 400
+            && r.json().is_some_and(|v| {
+                v["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("Not found or no asset"))
+            }))
+}
+
+/// Delete these assets for good, not to the trash, with their pictures and
+/// everything the photo service knows about them (its jobs do that a moment
+/// later). Ids it does not know any more are no error.
+pub fn delete_assets(ids: &[String]) -> Result<(), Fail> {
+    let ids: Vec<&String> = ids
+        .iter()
+        .filter(|i| safe_id(&json!(i)).is_some())
+        .collect();
+    as_family(|auth| {
+        for some in ids.chunks(500) {
+            let r = call(
+                "DELETE",
+                "/assets",
+                auth,
+                Some(&json!({"ids": some, "force": true})),
+            )?;
+            if (200..300).contains(&r.status) {
+                continue;
+            }
+            // One id that is gone already makes it refuse them all.
+            for id in some {
+                let there = call("GET", &format!("/assets/{id}"), auth, None)?;
+                if there.status == 200 {
+                    let r = call(
+                        "DELETE",
+                        "/assets",
+                        auth,
+                        Some(&json!({"ids": [id], "force": true})),
+                    )?;
+                    if !(200..300).contains(&r.status) {
+                        return Err(failed(format!(
+                            "The photo service did not delete a photo (answer {}).",
+                            r.status
+                        )));
+                    }
+                } else if !not_there(&there) {
+                    return Err(failed(format!(
+                        "The photo service did not answer (answer {}).",
+                        there.status
+                    )));
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Which of these files (SHA-1, hex) the gallery has: the sum and the id.
+pub fn have(sums: &[String]) -> Result<Vec<(String, String)>, Fail> {
+    as_family(|auth| {
+        let mut ids = Vec::new();
+        for some in sums.chunks(500) {
+            let ask: Vec<Value> = some
+                .iter()
+                .map(|s| json!({"id": s, "checksum": s}))
+                .collect();
+            let r = call(
+                "POST",
+                "/assets/bulk-upload-check",
+                auth,
+                Some(&json!({"assets": ask})),
+            )?;
+            let v = r
+                .json()
+                .filter(|_| (200..300).contains(&r.status))
+                .ok_or_else(|| failed("The photo service did not answer."))?;
+            ids.extend(
+                v["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|x| x["action"] == "reject" && x["isTrashed"] != true)
+                    .filter_map(|x| Some((x["id"].as_str()?.to_string(), safe_id(&x["assetId"])?))),
+            );
+        }
+        Ok(ids)
+    })
+}
+
 /// Empty the family's trash for good.
 pub fn empty_trash() -> Result<(), Fail> {
     as_family(|auth| {
@@ -1189,6 +1358,10 @@ fn family_devices(id: &str, auth: &str) -> Option<Vec<Device>> {
 /// already: a sign-in that stays (photo service down) is only a row the
 /// owner can remove by hand.
 pub fn sign_out_pairing(serial: &str) {
+    sign_out_pairings(&[serial]);
+}
+
+fn sign_out_pairings(serials: &[&str]) {
     let Ok(k) = fs::read_to_string(key_path()).map(|k| Zeroizing::new(k.trim().to_string())) else {
         return;
     };
@@ -1198,7 +1371,7 @@ pub fn sign_out_pairing(serial: &str) {
     let mine = family_devices(&id, &api_key_header(&k))
         .unwrap_or_default()
         .into_iter()
-        .filter(|d| d.pairing.as_deref() == Some(serial));
+        .filter(|d| d.pairing.as_deref().is_some_and(|p| serials.contains(&p)));
     for d in mine {
         if let Err(e) = remove_device(&d.id) {
             eprintln!(
@@ -1206,6 +1379,21 @@ pub fn sign_out_pairing(serial: &str) {
                 e.key
             );
         }
+    }
+}
+
+/// Signs out what a phone that was removed is still signed in with: the
+/// gallery's database may have come back from a backup made before the
+/// phone was removed (ADR 0041).
+pub fn sign_out_removed() {
+    let all = crate::pairing::devices();
+    let gone: Vec<&str> = all
+        .iter()
+        .filter(|d| d.revoked)
+        .map(|d| d.serial.as_str())
+        .collect();
+    if !gone.is_empty() {
+        sign_out_pairings(&gone);
     }
 }
 
@@ -1571,6 +1759,9 @@ pub fn prepare() -> Result<(), String> {
     }
     if !is_mount_point(ARCHIVE_FILES) {
         return Err("the archive is not open".into());
+    }
+    if crate::pool::is_degraded() {
+        return Err(READ_ONLY.into());
     }
     prepare_store()?;
     // Nothing of the photo service's data before the pool's `@immich` is

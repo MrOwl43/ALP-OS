@@ -43,6 +43,31 @@ pub fn checks(w: &Value) -> (Vec<Check>, bool) {
     (list, hw["pending"].as_bool().unwrap_or(false))
 }
 
+/// The line under "Computer" on Welcome (demo 0.28): its model, memory and
+/// rating, as far as they are known; "Details" before that.
+pub fn computer_line(w: &Value, t: &crate::i18n::Texts) -> String {
+    let hw = &w["hardware"];
+    let mut parts = Vec::new();
+    if let Some(m) = hw["machine"].as_str().map(str::trim)
+        && !m.is_empty()
+    {
+        parts.push(m.to_string());
+    }
+    if let Some(b) = hw["specs"]["memory_bytes"].as_u64().filter(|b| *b > 0) {
+        // What was sold as 16 GB reports a little less.
+        let gb = (b as f64 / 1_073_741_824.0).ceil() as u64;
+        parts.push(t.fill("welcome.memory", &[("n", &gb.to_string())]));
+    }
+    if let Some(r) = rating(w) {
+        parts.push(t.fill("welcome.rating", &[("n", &r.score.to_string())]));
+    }
+    if parts.is_empty() {
+        t.t("welcome.details")
+    } else {
+        parts.join(" · ")
+    }
+}
+
 /// A check that gets a row of its own on Welcome (UX review 0.2.86, P1
 /// setup 4): a failure, or a warning a person can act on. No security
 /// chip or Secure Boot off is normal for many home computers: it stays in
@@ -133,6 +158,52 @@ pub fn net(w: &Value) -> Net {
     }
     Net::None {
         wifi_present: n["wifi_present"].as_bool().unwrap_or(false),
+    }
+}
+
+/// A known Wi-Fi chip whose driver is not installed (`network.drivers`).
+pub fn driver_missing(w: &Value) -> bool {
+    w["network"]["drivers"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|d| d["installed"] == false))
+}
+
+/// Internet from a phone on a cable, for the Wi-Fi driver: where the person
+/// is with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhoneNet {
+    /// Which phone?
+    Choose,
+    /// An iPhone needs a program for its cable that ALP-OS does not have.
+    Apple,
+    /// What to do on an Android phone; waits until it is online.
+    Guide,
+    Online {
+        /// There is a driver to install.
+        driver: bool,
+    },
+    Installing(String),
+    Failed(String),
+    Done,
+}
+
+/// `apple`: the phone picked.
+pub fn phone_net(w: &Value, apple: Option<bool>) -> PhoneNet {
+    let n = &w["network"];
+    let job = &n["drivers_job"];
+    let said = || job["message"].as_str().unwrap_or_default().to_string();
+    let driver = driver_missing(w);
+    match job["state"].as_str() {
+        Some("running") => return PhoneNet::Installing(said()),
+        Some("done") if !driver => return PhoneNet::Done,
+        Some("failed") if driver && n["online"] == true => return PhoneNet::Failed(said()),
+        _ => {}
+    }
+    match apple {
+        _ if n["online"] == true => PhoneNet::Online { driver },
+        None => PhoneNet::Choose,
+        Some(true) => PhoneNet::Apple,
+        Some(false) => PhoneNet::Guide,
     }
 }
 
@@ -480,6 +551,23 @@ mod rating_tests {
     use serde_json::json;
 
     #[test]
+    fn the_computer_line_says_what_is_known() {
+        let t = crate::i18n::Texts::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/live/i18n"),
+            "en",
+        );
+        let w = json!({"hardware": {"machine": "Lenovo ThinkPad",
+            "specs": {"memory_bytes": 16_500_000_000_u64},
+            "rating": {"score": 7, "label": "rating.excellent",
+                "search": "rating.search.medium", "not_recommended": false}}});
+        assert_eq!(
+            computer_line(&w, &t),
+            "Lenovo ThinkPad · 16 GB memory · rating 7 / 10"
+        );
+        assert_eq!(computer_line(&json!({}), &t), "Details");
+    }
+
+    #[test]
     fn the_rating_is_read_and_checked() {
         let w = json!({"hardware": {"rating": {"score": 7, "label": "rating.excellent",
             "search": "rating.search.medium", "not_recommended": false}}});
@@ -494,5 +582,36 @@ mod rating_tests {
         assert_eq!(rating(&bad), None);
         let bad = json!({"hardware": {"rating": {"score": 3, "label": "x", "search": "rating.search.none"}}});
         assert_eq!(rating(&bad), None);
+    }
+
+    #[test]
+    fn a_phone_on_a_cable_leads_to_the_driver() {
+        let w = |online: bool, installed: bool, state: &str| {
+            json!({"network": {"online": online, "drivers": [{"installed": installed}],
+                "drivers_job": {"state": state, "message": "m"}}})
+        };
+        let off = w(false, false, "none");
+        assert_eq!(phone_net(&off, None), PhoneNet::Choose);
+        assert_eq!(phone_net(&off, Some(true)), PhoneNet::Apple);
+        assert_eq!(phone_net(&off, Some(false)), PhoneNet::Guide);
+        // Goes on by itself, whatever was picked.
+        for apple in [None, Some(false), Some(true)] {
+            let on = phone_net(&w(true, false, "none"), apple);
+            assert_eq!(on, PhoneNet::Online { driver: true });
+        }
+        let run = phone_net(&w(true, false, "running"), Some(false));
+        assert_eq!(run, PhoneNet::Installing("m".into()));
+        let bad = phone_net(&w(true, false, "failed"), Some(false));
+        assert_eq!(bad, PhoneNet::Failed("m".into()));
+        // The phone was pulled out: the steps again, not the old error.
+        let gone = phone_net(&w(false, false, "failed"), Some(false));
+        assert_eq!(gone, PhoneNet::Guide);
+        assert_eq!(
+            phone_net(&w(false, true, "done"), Some(false)),
+            PhoneNet::Done
+        );
+        // No driver to install: only the internet.
+        let only = json!({"network": {"online": true}});
+        assert_eq!(phone_net(&only, None), PhoneNet::Online { driver: false });
     }
 }

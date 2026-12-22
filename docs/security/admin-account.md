@@ -3,8 +3,13 @@
 
 Owner stance (ADR 0009 #5): a simple password for the Linux admin user,
 local console only, no network login. What this protects: casual use of the
-computer's keyboard. What it does not: anyone with the stick (Secure Boot
-off, key file on the stick).
+computer's keyboard. What it does not: anyone with the stick while the archive
+is not encrypted (Secure Boot off).
+
+The file is outside the encrypted part of the disk, and its password is the
+one that opens the archive. So the hash must not be a cheap way to guess that
+password on a stolen disk: it is made to cost about what the disk's own lock
+costs (below).
 
 ## Account
 
@@ -19,7 +24,9 @@ off, key file on the stick).
 - PAM checks it with `pam_pwdfile` (Debian `libpam-pwdfile` 2.0-1+b1, uses
   libxcrypt `crypt_r`; VERIFIED in the pinned snapshot). Never use its
   `debug` option: it logs the hash.
-- Hash made with `mkpasswd --method=yescrypt --stdin` (Debian `whois`
+- Hash made with `mkpasswd --method=yescrypt --rounds=9 --stdin` (`$y$jD…`:
+  256 MB and about a third of a second for each guess, near the disk lock's
+  argon2id with 256 MB; the default takes 16 MB and 20 ms) (Debian `whois`
   5.6.3, VERIFIED: yescrypt supported, password read from stdin). The
   password goes only to its stdin: never argv, environment, a file or a log.
   Write the file atomically (temp 0600, fsync, rename, fsync dir). Refuse if
@@ -48,9 +55,11 @@ admin on local terminals). Off when no ALP-OS Password exists
 (`409 admin_shell.no_password`). It ends on `exit`, when its window
 closes, with the console lock, after the "Lock after" time without typing,
 and after one hour. Each start and end is an
-alpd event and a journal line under `alp-admin-shell`; command lines go to
-the journal (not a line whose first word is no command, nor one starting
-with a space); the screen shows an orange "important change" message.
+alpd event and a journal line under `alp-admin-shell`; nothing
+typed is logged, and neither are sudo's uses (ADR 0062). Failed tries are
+counted by `pam_faillock` (`faillock --user admin`). The login on tty2 has
+no way to the system log either; a disk mounted there is mounted for that
+login only (`sudo nsenter -t 1 -m` for the whole system). The screen shows an orange "important change" message.
 Only a start alpd asked for runs (one-time ticket in
 `/run/alp/admin-shell.ok`); alpd refreshes `admin.pwd` from the checked
 password before each start. Every opening and closing is also a line in

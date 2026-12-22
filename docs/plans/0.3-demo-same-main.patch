@@ -1,0 +1,294 @@
+diff --git a/crates/alp-screen/src/main.rs b/crates/alp-screen/src/main.rs
+index db254f7..ca374cf 100644
+--- a/crates/alp-screen/src/main.rs
++++ b/crates/alp-screen/src/main.rs
+@@ -269,8 +269,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+     top.append(&date);
+ 
+     // The middle: the status disc and words, then the facts.
+-    let badge = style::hero("object-select-symbolic", Tone::Ok);
+-    badge.add_css_class("ring");
++    let badge = style::hero_ring("object-select-symbolic", Tone::Ok);
+     let status = style::text("", &["title-2", "lock-status"], true);
+     status.set_wrap(false);
+     let tiles = LockTiles {
+@@ -295,7 +294,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+         .css_classes(["lock-facts"])
+         .halign(gtk4::Align::Center)
+         .valign(gtk4::Align::Start)
+-        .margin_top(style::px(18))
++        .margin_top(style::px(4))
+         .build();
+     for t in [&tiles.disks, &tiles.phones] {
+         t.frame.set_width_request(style::px(220));
+@@ -338,7 +337,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+         .build();
+ 
+     // The bottom: sign in.
+-    let avatar = style::icon("system-lock-screen-symbolic", 22);
++    let avatar = style::icon("system-lock-screen-symbolic", 18);
+     avatar.add_css_class("avatar");
+     let user = gtk4::Label::builder()
+         .label(texts.t("lock.user"))
+@@ -346,7 +345,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+         .build();
+     let password = gtk4::PasswordEntry::builder()
+         .show_peek_icon(true)
+-        .width_request(style::px(300))
++        .width_request(style::px(260))
+         .placeholder_text(texts.t("pw.label"))
+         .css_classes(["login-field"])
+         .valign(gtk4::Align::Center)
+@@ -359,7 +358,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+         .build();
+     style::name(&sign_in, &texts.t("lock.signin"));
+     let bar = gtk4::Box::builder()
+-        .spacing(style::px(12))
++        .spacing(style::px(10))
+         .halign(gtk4::Align::Center)
+         .css_classes(["login-bar"])
+         .build();
+@@ -372,7 +371,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+     let bottom = gtk4::Box::builder()
+         .orientation(gtk4::Orientation::Vertical)
+         .spacing(style::px(10))
+-        .margin_bottom(style::px(28))
++        .margin_bottom(style::px(20))
+         .margin_top(style::px(12))
+         .css_classes(["login"])
+         .build();
+@@ -396,6 +395,8 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
+         .build();
+     page.append(&style::scroll(&upper));
+     page.append(&bottom);
++    // The bottom bar of every page, with nothing to press here.
++    page.append(&style::foot_bar(gtk4::Box::default().upcast_ref()));
+     page.add_css_class("lock-page");
+     let ui = LockUi {
+         clock,
+@@ -463,7 +464,7 @@ fn build(app: &adw::Application) {
+ 
+     // Home page.
+     let home = HomeUi {
+-        badge: style::hero("object-select-symbolic", Tone::Ok),
++        badge: style::hero_ring("object-select-symbolic", Tone::Ok),
+         title: style::text("", &["title-2"], false),
+         line: style::text("", &["dim-label"], false),
+         photos_btn: style::button(
+@@ -472,12 +473,7 @@ fn build(app: &adw::Application) {
+             &["suggested-action", "pill", "light-btn"],
+         ),
+     };
+-    home.badge.add_css_class("ring");
+-    let lock_btn = style::button(
+-        "system-lock-screen-symbolic",
+-        &texts.t("home.lock"),
+-        &["suggested-action", "pill"],
+-    );
++    let lock_btn = style::forward_button("alp:lockC", &texts.t("home.lock"));
+     let settings_btn = style::button(
+         "alp-settings-symbolic",
+         &texts.t("home.settings"),
+@@ -518,13 +514,7 @@ fn build(app: &adw::Application) {
+     let lock_alert = lockalert::LockAlert::new(&ctx);
+     lock.alert_slot.append(lock_alert.widget());
+     let home_alert = lockalert::LockAlert::new(&ctx);
+-    let home_page = home_layout(
+-        &home,
+-        &[&lock_btn],
+-        home_alert.widget(),
+-        &reminders.root,
+-        &tiles,
+-    );
++    let home_page = home_layout(&home, home_alert.widget(), &reminders.root, &tiles);
+     let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+     let (settings_page, set) = settings_page(&ctx, &setup_ui);
+     let inst = install::InstallUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+@@ -565,7 +555,14 @@ fn build(app: &adw::Application) {
+     // The panel of running work stands under it (ADR 0061).
+     // The person's own photo goes behind both.
+     let home_all = work_panel::under(&home_scroll, &texts);
+-    stack.add_named(&display::wallpaper::behind(&ctx, &home_all), Some("home"));
++    let home_bars = gtk4::Box::builder()
++        .orientation(gtk4::Orientation::Vertical)
++        .build();
++    let behind = display::wallpaper::behind(&ctx, &home_all);
++    behind.set_vexpand(true);
++    home_bars.append(&behind);
++    home_bars.append(&style::foot_bar(lock_btn.upcast_ref()));
++    stack.add_named(&home_bars, Some("home"));
+     stack.add_named(&settings_page, Some("settings"));
+     let gallery = photos::PhotosUi::new(&texts);
+     stack.add_named(&gallery.page, Some("gallery"));
+@@ -825,11 +822,11 @@ fn build(app: &adw::Application) {
+         });
+         // The bell (demo 0.28): Settings > Notifications and logs once
+         // signed in after setup; else the message list over the page.
+-        let (u, c) = (ui.clone(), ctx.clone());
++        let u = ui.clone();
+         ui.bar.errors.connect_clicked(move |b| {
+             if u.open.get() && !u.in_setup.get() {
+                 u.gallery.close();
+-                c.back_to("notes");
++                u.set.notes.open();
+             } else {
+                 u.msgs.toggle(b);
+             }
+@@ -1652,19 +1649,6 @@ fn first_tab(l: &gtk4::ListBox) -> Option<gtk4::ListBoxRow> {
+         .find(|r| r.widget_name() == alp_screen::settings_tabs::FIRST)
+ }
+ 
+-/// The colour of a Settings tab's icon (as the 0.2.9 list had them).
+-fn tone_of_tab(id: &str) -> Tone {
+-    match id {
+-        "phones" | "display" => Tone::Violet,
+-        "password" => Tone::Bad,
+-        "disk" | "disks" => Tone::Ok,
+-        "network" | "about" | "notes" => Tone::Blue,
+-        "time" => Tone::Teal,
+-        "power" => Tone::Warn,
+-        _ => Tone::Grey,
+-    }
+-}
+-
+ /// The settings page: About, date and time, updates, phones, power. The
+ /// way back is the top bar's Home button.
+ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, SettingsUi) {
+@@ -1768,10 +1752,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+         .selection_mode(gtk4::SelectionMode::Single)
+         .build();
+     list.update_property(&[gtk4::accessible::Property::Label(&texts.t("home.settings"))]);
+-    let heading = style::text("", &["title-2"], false);
+-    heading.set_margin_start(12);
+-    heading.set_margin_top(style::px(24));
+-    heading.set_margin_bottom(style::px(4));
++    let heading = style::text("", &["title-set"], false);
+     // The tab demo 0.28 added that has no page of its own yet
+     // (`settings_tabs::Tab::page_today`): All disks opens Advanced > Disks
+     // (behind the password).
+@@ -1807,9 +1788,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+         row.add_suffix(&b);
+         row.set_activatable_widget(Some(&b));
+         // Every disk connected (demo 0.28), then its own page.
+-        let every = adw::PreferencesGroup::builder()
+-            .title(texts.t("alldisks.title"))
+-            .build();
++        let every = adw::PreferencesGroup::new();
+         every.add(&disks::all::AllDisks::new(ctx).root);
+         all_disks_page.add(&every);
+         let g = adw::PreferencesGroup::new();
+@@ -1858,8 +1837,8 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+             let Some(p) = page_of(tab.id) else { continue };
+             let name = texts.t(tab.label_key);
+             pages.add_named(p, Some(tab.id));
+-            let line = gtk4::Box::builder().spacing(style::px(12)).build();
+-            line.append(&style::chip(tab.icon, tone_of_tab(tab.id), 16));
++            let line = gtk4::Box::builder().spacing(style::px(10)).build();
++            line.append(&pages::shell::tab_icon(tab.id));
+             line.append(&gtk4::Label::builder().label(&name).xalign(0.0).build());
+             let row = gtk4::ListBoxRow::builder()
+                 .child(&line)
+@@ -1868,7 +1847,8 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+             row.update_property(&[gtk4::accessible::Property::Label(&name)]);
+             list.append(&row);
+             cat_rows.push((tab.id.to_string(), row.clone()));
+-            names.push((tab.id.to_string(), name));
++            let head = pages::shell::heading(texts, tab.id, &name);
++            names.push((tab.id.to_string(), head));
+         }
+     }
+     {
+@@ -1935,39 +1915,17 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+         .hscrollbar_policy(gtk4::PolicyType::Never)
+         .child(&list)
+         .css_classes(["cat-side"])
+-        .width_request(style::px(250))
+         .build();
+ 
+     let note = ctx.note.clone();
+-    note.root.set_margin_start(12);
+-    note.root.set_margin_end(12);
+-    note.root.set_margin_top(style::px(12));
+-    let main = gtk4::Box::builder()
+-        .orientation(gtk4::Orientation::Vertical)
+-        .hexpand(true)
+-        .build();
+-    // The heading and the message line over the page's own column.
+-    let head_col = gtk4::Box::builder()
+-        .orientation(gtk4::Orientation::Vertical)
+-        .build();
+-    head_col.append(&heading);
+-    head_col.append(&note.root);
+-    let head = adw::Clamp::builder()
+-        .unit(adw::LengthUnit::Sp)
+-        .maximum_size(600)
+-        .tightening_threshold(400)
+-        .child(&head_col)
+-        .build();
+-    main.append(&head);
+-    main.append(&pages);
+-    let both = gtk4::Box::builder().vexpand(true).build();
+-    both.append(&side);
+-    both.append(&main);
+-    // Settings in a white window over the wallpaper.
+-    let b = gtk4::Box::builder()
+-        .orientation(gtk4::Orientation::Vertical)
+-        .build();
+-    b.append(&style::window(&both, 1000));
++    let home = ctx.stack.clone();
++    let b = pages::shell::frame(
++        texts,
++        &side,
++        &[heading.upcast_ref(), note.root.upcast_ref()],
++        &pages,
++        move || home.set_visible_child_name("home"),
++    );
+     let ui = SettingsUi {
+         notes,
+         about,
+@@ -2123,20 +2081,19 @@ impl Tile {
+ /// using the whole screen.
+ fn home_layout(
+     home: &HomeUi,
+-    buttons: &[&gtk4::Button],
+     alert: &gtk4::Box,
+     reminders: &gtk4::Box,
+     tiles: &home3::Home3,
+ ) -> gtk4::ScrolledWindow {
+     // Demo 0.28: the status disc with the words beside it, four tiles, the
+-    // system row, Lock at the end on the right.
++    // system row (Lock stands in the bottom bar).
+     let words = gtk4::Box::builder()
+         .orientation(gtk4::Orientation::Vertical)
+         .valign(gtk4::Align::Center)
+         .build();
+-    // Short words: on one line each while there is room.
++    // Short words: on one line each while there is room, and the card
++    // only as wide as they are.
+     home.line.set_max_width_chars(-1);
+-    home.line.set_width_chars(24);
+     words.append(&home.title);
+     words.append(&home.line);
+     let head = gtk4::Box::builder()
+@@ -2146,13 +2103,6 @@ fn home_layout(
+         .build();
+     head.append(&home.badge);
+     head.append(&words);
+-    let actions = gtk4::Box::builder()
+-        .spacing(style::px(12))
+-        .halign(gtk4::Align::End)
+-        .build();
+-    for b in buttons {
+-        actions.append(*b);
+-    }
+     let page = gtk4::Box::builder()
+         .orientation(gtk4::Orientation::Vertical)
+         .spacing(style::px(12))
+@@ -2166,7 +2116,6 @@ fn home_layout(
+     page.append(reminders);
+     page.append(&tiles.tiles);
+     page.append(&tiles.info);
+-    page.append(&actions);
+     style::scroll(
+         // sp: follows the screen scale by itself (see the lock page).
+         &adw::Clamp::builder()

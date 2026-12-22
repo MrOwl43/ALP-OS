@@ -22,10 +22,21 @@ pub const SCALES: [u16; 7] = [50, 75, 100, 125, 150, 175, 200];
 pub const IDLE_LOCKS: [u32; 4] = [60, 300, 900, 1800];
 pub const IDLE_LOCK_DEFAULT: u32 = 300;
 
+/// "Turn the screen off after" choices in seconds; 0: never (demo 0.28,
+/// Settings > Power; ADR 0059).
+pub const SCREEN_OFFS: [u32; 4] = [300, 600, 1800, 0];
+pub const SCREEN_OFF_DEFAULT: u32 = 300;
+
 /// The home screen backgrounds. Only names of images shipped in the image,
 /// never a URL (review, T56).
 pub const BACKGROUNDS: [&str; 1] = ["blue"];
 
+/// The colour of buttons and switches (demo 0.28 Display).
+pub const ACCENTS: [&str; 6] = ["blue", "green", "violet", "pink", "teal", "grey"];
+
+/// The colours of Home and of the lock screen. The screen knows how each
+/// looks in dark and in light.
+pub const PAPERS: [&str; 5] = ["sky", "lavender", "mint", "rose", "slate"];
 /// Does Home show the panel of running work when nobody chose (ADR 0061)?
 /// On in 0.3; the owner turns it off later, and this is the one place.
 pub const WORK_PANEL_DEFAULT: bool = true;
@@ -88,6 +99,26 @@ pub struct Prefs {
     /// Dark look (the top bar's light/dark switch); on by default, as the
     /// demo (0.28) starts.
     pub ui_dark: bool,
+    /// Pictures stand still and pages are simply there.
+    pub less_motion: bool,
+    /// Seconds without use before the screen turns off, from
+    /// [`SCREEN_OFFS`]; 0: never.
+    pub screen_off_seconds: u32,
+    /// The built-in screen's brightness the person chose, in percent; None:
+    /// as the computer starts. Set only through `POST display/brightness`.
+    pub brightness: Option<u8>,
+    /// The keyboard layouts and the keys that switch them. Set only through
+    /// `POST keyboard`, which asks before a layout goes.
+    pub keyboard: crate::keyboard::Settings,
+    /// The volume in percent and the output the person chose (its id; None:
+    /// the system picks). Set only through `POST sound`.
+    pub volume: u8,
+    pub sound_output: Option<String>,
+    /// One of [`ACCENTS`].
+    pub accent: &'static str,
+    /// Two of [`PAPERS`]; as the demo starts.
+    pub home_color: &'static str,
+    pub lock_color: &'static str,
     /// The panel of running work on Home; None: nobody chose, so it goes
     /// by [`WORK_PANEL_DEFAULT`], also when a later version changes that.
     pub work_panel: Option<bool>,
@@ -109,6 +140,15 @@ impl Default for Prefs {
             home_hide: Vec::new(),
             reboot: None,
             ui_dark: true,
+            less_motion: false,
+            screen_off_seconds: SCREEN_OFF_DEFAULT,
+            brightness: None,
+            keyboard: crate::keyboard::Settings::default(),
+            volume: crate::sound::VOLUME,
+            sound_output: None,
+            accent: ACCENTS[0],
+            home_color: PAPERS[0],
+            lock_color: PAPERS[1],
             work_panel: None,
         }
     }
@@ -196,9 +236,19 @@ fn idle_lock_of(v: &Value) -> Option<u32> {
     IDLE_LOCKS.contains(&n).then_some(n)
 }
 
+fn screen_off_of(v: &Value) -> Option<u32> {
+    let n = u32::try_from(v.as_u64()?).ok()?;
+    SCREEN_OFFS.contains(&n).then_some(n)
+}
+
 fn background_of(v: &Value) -> Option<&'static str> {
+    one_of(v, &BACKGROUNDS)
+}
+
+/// A name from `allowed`.
+fn one_of(v: &Value, allowed: &[&'static str]) -> Option<&'static str> {
     let s = v.as_str()?;
-    BACKGROUNDS.iter().find(|b| **b == s).copied()
+    allowed.iter().find(|a| **a == s).copied()
 }
 
 fn mode_of(v: &Value) -> Option<(Mode, String)> {
@@ -269,6 +319,32 @@ impl Prefs {
                 .get("ui_dark")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.ui_dark),
+            less_motion: v["less_motion"].as_bool().unwrap_or(d.less_motion),
+            screen_off_seconds: v
+                .get("screen_off_seconds")
+                .and_then(screen_off_of)
+                .unwrap_or(d.screen_off_seconds),
+            brightness: v
+                .get("brightness")
+                .and_then(Value::as_u64)
+                .and_then(crate::backlight::percent_ok),
+            keyboard: v
+                .get("keyboard")
+                .and_then(|k| crate::keyboard::Settings::from_json(k).ok())
+                .unwrap_or(d.keyboard),
+            volume: v
+                .get("volume")
+                .and_then(Value::as_u64)
+                .and_then(crate::sound::volume_ok)
+                .unwrap_or(d.volume),
+            sound_output: v
+                .get("sound_output")
+                .and_then(Value::as_str)
+                .filter(|s| s.len() <= 500)
+                .map(str::to_string),
+            accent: one_of(&v["accent"], &ACCENTS).unwrap_or(d.accent),
+            home_color: one_of(&v["home_color"], &PAPERS).unwrap_or(d.home_color),
+            lock_color: one_of(&v["lock_color"], &PAPERS).unwrap_or(d.lock_color),
             work_panel: v.get("work_panel").and_then(Value::as_bool),
         }
     }
@@ -286,6 +362,11 @@ impl Prefs {
             "home_hide": self.home_hide,
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
             "ui_dark": self.ui_dark,
+            "less_motion": self.less_motion,
+            "screen_off_seconds": self.screen_off_seconds,
+            "accent": self.accent,
+            "home_color": self.home_color,
+            "lock_color": self.lock_color,
             "work_panel": self.work_panel.unwrap_or(WORK_PANEL_DEFAULT),
         })
     }
@@ -301,8 +382,41 @@ impl Prefs {
         // Only a real choice is kept.
         v["work_panel"] = self.work_panel.into();
         v["remote_access"] = self.remote_access.into();
+        v["brightness"] = self.brightness.into();
+        v["keyboard"] = self.keyboard.json();
+        v["volume"] = self.volume.into();
+        v["sound_output"] = self.sound_output.clone().into();
         v["remote_relay"] = self.remote_relay.clone().into();
         v
+    }
+
+    /// What the archive keeps of the settings (`sysbackup`): not what
+    /// belongs to this computer's screen, clock or network.
+    pub fn backup_json(&self) -> Value {
+        let mut v = self.json();
+        if let Some(m) = v.as_object_mut() {
+            for k in ["ui_scale", "clock_local"] {
+                m.remove(k);
+            }
+        }
+        // Only a real choice is kept.
+        v["work_panel"] = self.work_panel.into();
+        v
+    }
+
+    /// Settings kept on an archive come back: each one on its own, so one
+    /// this version does not know changes nothing else. What was already
+    /// chosen on this system stays.
+    pub fn take_back(&mut self, kept: &Value) {
+        let fresh = Self::default().backup_json();
+        let now = self.backup_json();
+        for (k, v) in kept.as_object().into_iter().flatten() {
+            if !v.is_null() && fresh.get(k).is_some() && now[k] == fresh[k] {
+                let mut one = serde_json::Map::new();
+                one.insert(k.clone(), v.clone());
+                let _ = self.apply(&Value::Object(one));
+            }
+        }
     }
 
     /// `POST prefs`: any subset of the known keys. Everything is checked
@@ -329,6 +443,10 @@ impl Prefs {
                     next.idle_lock_seconds = idle_lock_of(v)
                         .ok_or("\"idle_lock_seconds\" must be 60, 300, 900 or 1800.")?;
                 }
+                "screen_off_seconds" => {
+                    next.screen_off_seconds = screen_off_of(v)
+                        .ok_or("\"screen_off_seconds\" must be 300, 600, 1800 or 0 (never).")?;
+                }
                 "time_zone" => {
                     next.time_zone =
                         time_zone_of(v).ok_or("\"time_zone\" must be a time zone name or null.")?;
@@ -339,6 +457,23 @@ impl Prefs {
                 }
                 "ui_dark" => {
                     next.ui_dark = v.as_bool().ok_or("\"ui_dark\" must be true or false.")?;
+                }
+                "less_motion" => {
+                    next.less_motion = v
+                        .as_bool()
+                        .ok_or("\"less_motion\" must be true or false.")?;
+                }
+                "accent" => {
+                    next.accent =
+                        one_of(v, &ACCENTS).ok_or("\"accent\" is not one of the colours.")?;
+                }
+                "home_color" => {
+                    next.home_color =
+                        one_of(v, &PAPERS).ok_or("\"home_color\" is not one of the colours.")?;
+                }
+                "lock_color" => {
+                    next.lock_color =
+                        one_of(v, &PAPERS).ok_or("\"lock_color\" is not one of the colours.")?;
                 }
                 "work_panel" => {
                     next.work_panel =
@@ -412,6 +547,82 @@ mod tests {
     }
 
     #[test]
+    fn kept_settings_come_back_where_nothing_was_chosen() {
+        let mut old = Prefs {
+            ui_scale: Some(150),
+            clock_local: true,
+            remote_access: true,
+            remote_relay: "https://relay.example.org/".into(),
+            ..Prefs::default()
+        };
+        old.apply(
+            &json!({"time_zone": "Etc/GMT-2", "ui_dark": false, "idle_lock_seconds": 900,
+                "lock_hide": ["phones"], "work_panel": false}),
+        )
+        .unwrap();
+        let mut kept = old.backup_json();
+        for no in [
+            "ui_scale",
+            "clock_local",
+            "mode",
+            "remote_relay",
+            "remote_access",
+        ] {
+            assert!(kept.get(no).is_none(), "{no}");
+        }
+        // One of a later version, and one that is no longer allowed.
+        kept["later"] = json!({"a": 1});
+        kept["home_background"] = json!("green");
+        let mut new = Prefs::default();
+        new.apply(&json!({"time_zone": "Etc/GMT-1"})).unwrap();
+        new.take_back(&kept);
+        assert_eq!(new.time_zone.as_deref(), Some("Etc/GMT-1"), "just chosen");
+        assert_eq!((new.ui_dark, new.idle_lock_seconds), (false, 900));
+        assert_eq!(
+            (new.lock_hide.clone(), new.work_panel),
+            (vec!["phones"], Some(false))
+        );
+        assert_eq!(
+            (new.ui_scale, new.clock_local, new.remote_access),
+            (None, false, false)
+        );
+        assert_eq!(new.home_background, "blue");
+        let same = new.clone();
+        for odd in [json!(null), json!([1]), json!("x")] {
+            new.take_back(&odd);
+        }
+        assert_eq!(new, same);
+    }
+
+    #[test]
+    fn colours_are_names_from_the_list_and_kept() {
+        let mut p = Prefs::default();
+        assert_eq!(
+            (p.accent, p.home_color, p.lock_color),
+            ("blue", "sky", "lavender")
+        );
+        p.apply(&json!({"accent": "teal", "home_color": "mint", "lock_color": "slate"}))
+            .unwrap();
+        let q = Prefs::parse(&p.file_json().to_string());
+        assert_eq!(
+            (q.accent, q.home_color, q.lock_color),
+            ("teal", "mint", "slate")
+        );
+        for bad in [
+            json!({"accent": "#ff0000"}),
+            json!({"accent": "blue; }"}),
+            json!({"home_color": "blue"}),
+            json!({"lock_color": 1}),
+        ] {
+            assert!(p.apply(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            Prefs::parse(r#"{"accent": "url(x)"}"#).accent,
+            Prefs::default().accent
+        );
+    }
+
+    #[test]
     fn only_a_choice_about_the_work_panel_is_kept() {
         let mut p = Prefs::default();
         assert_eq!(p.json()["work_panel"], json!(WORK_PANEL_DEFAULT));
@@ -465,6 +676,73 @@ mod tests {
     }
 
     #[test]
+    fn less_motion_is_off_by_default_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["less_motion"], false);
+        p.apply(&json!({"less_motion": true})).unwrap();
+        assert!(Prefs::parse(&p.file_json().to_string()).less_motion, "kept");
+        assert!(p.apply(&json!({"less_motion": 1})).is_err());
+    }
+
+    #[test]
+    fn the_screen_off_time_and_brightness_are_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["screen_off_seconds"], 300);
+        for good in SCREEN_OFFS {
+            p.apply(&json!({ "screen_off_seconds": good })).unwrap();
+            assert_eq!(
+                Prefs::parse(&p.file_json().to_string()).screen_off_seconds,
+                good
+            );
+        }
+        for bad in [json!(1), json!(-5), json!("never"), json!(null)] {
+            assert!(p.apply(&json!({ "screen_off_seconds": bad })).is_err());
+        }
+        assert_eq!(p.screen_off_seconds, 0, "a wrong value changes nothing");
+        // The brightness has its own route: it moves the screen.
+        assert!(p.apply(&json!({"brightness": 50})).is_err());
+        p.brightness = Some(40);
+        assert_eq!(
+            Prefs::parse(&p.file_json().to_string()).brightness,
+            Some(40)
+        );
+        // A hand-edited file cannot make the screen black.
+        for bad in ["0", "3", "101", "\"x\"", "null"] {
+            let q = Prefs::parse(&format!(r#"{{"brightness": {bad}}}"#));
+            assert_eq!(q.brightness, None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_sound_is_kept_and_a_damaged_one_is_the_first_setting() {
+        let mut p = Prefs::default();
+        assert_eq!((p.volume, &p.sound_output), (60, &None));
+        p.volume = 0;
+        p.sound_output = Some("card|speaker".into());
+        let q = Prefs::parse(&p.file_json().to_string());
+        assert_eq!((q.volume, q.sound_output), (0, p.sound_output.clone()));
+        // The sound has its own route: it moves the speakers.
+        assert!(p.apply(&json!({"volume": 50})).is_err());
+        let q = Prefs::parse(r#"{"volume": 300, "sound_output": 7}"#);
+        assert_eq!((q.volume, q.sound_output), (60, None));
+    }
+
+    #[test]
+    fn the_keyboard_is_kept_and_a_damaged_one_is_english() {
+        let mut p = Prefs::default();
+        assert_eq!(p.keyboard.layouts, ["us"]);
+        p.keyboard.layouts = vec!["us", "il"];
+        assert_eq!(
+            Prefs::parse(&p.file_json().to_string()).keyboard,
+            p.keyboard
+        );
+        assert!(p.apply(&json!({"keyboard": {"layouts": ["de"]}})).is_err());
+        // A file that would leave no letters a to z.
+        let q = Prefs::parse(r#"{"keyboard": {"layouts": ["il"], "switch": "alt_shift"}}"#);
+        assert_eq!(q.keyboard.layouts, ["us"]);
+    }
+
+    #[test]
     fn only_https_relays_with_plain_characters() {
         assert!(relay_ok("https://relay.example.org:8443"));
         assert!(!relay_ok("https://"));
@@ -503,7 +781,8 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true, "work_panel": true})
+                   "ui_dark": true, "less_motion": false, "screen_off_seconds": 300, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
+                   "work_panel": true})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

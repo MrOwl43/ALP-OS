@@ -1,198 +1,164 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Activity log dialog for the GTK4 (gtk4-rs + libadwaita) application.
+//! "Log history" (demo 0.28 `history24`): every message of this screen,
+//! newest first, on a page of its own, with Save log to USB.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use alp_screen::msgkind::{FILTERS, Filter, kind_of, log_rows};
+use alp_screen::msgkind::{FILTERS, Filter, log_rows};
+use alp_screen::notes_view::category;
 use alp_screen::set::Msg;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::dialogs::Ctx;
+use crate::notes_page::{logsave, tile};
 use crate::style;
 use crate::welcome::at;
 
-/// UI for the activity log dialog.
+/// The page's name in the window's stack.
+const PAGE: &str = "log";
+
 pub struct MsgLogUi {
     ctx: Ctx,
-    dialog: RefCell<Option<adw::Dialog>>,
-    body: gtk4::Box,
+    list: gtk4::Box,
     filter: Cell<Filter>,
     zone: RefCell<Option<String>>,
-    /// "Save log to USB", and what came of it.
-    save: (gtk4::Button, gtk4::Box),
+    /// Where Back leads.
+    from: RefCell<String>,
 }
 
 impl MsgLogUi {
-    /// Create a new instance.
     pub fn new(ctx: &Ctx) -> Rc<Self> {
-        let body = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(12))
-            .margin_start(style::px(12))
-            .margin_end(style::px(12))
-            .margin_top(style::px(12))
-            .margin_bottom(style::px(12))
+        let col = |space: i32| {
+            gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(space))
+                .build()
+        };
+        let body = col(12);
+        body.append(&style::text(&ctx.t("msg.log.title"), &["title-set"], false));
+        let line = gtk4::Box::builder().spacing(style::px(8)).build();
+        style::wrap(&line, 8);
+        let (save, saved) = logsave::button(ctx);
+        save.add_css_class("small-btn");
+        let mut toggles = Vec::new();
+        for f in FILTERS {
+            let b = gtk4::ToggleButton::builder()
+                .label(ctx.t(f.text_key()))
+                .css_classes(["pill", "small-btn"])
+                .build();
+            if let Some((_, first)) = toggles.first() {
+                b.set_group(Some(first));
+            } else {
+                b.set_active(true);
+            }
+            line.append(&b);
+            toggles.push((f, b));
+        }
+        line.append(&save);
+        body.append(&line);
+        body.append(&saved);
+        let list = col(8);
+        let sc = style::scroll(&list);
+        sc.set_vexpand(true);
+        body.append(&sc);
+        let back = gtk4::Button::builder()
+            .label(ctx.t("common.back"))
+            .css_classes(["pill"])
+            .halign(gtk4::Align::End)
             .build();
-
-        Rc::new(Self {
+        let page = col(0);
+        let window = style::window(&body, 960);
+        window.set_margin_top(style::px(18));
+        window.set_margin_bottom(style::px(10));
+        page.append(&window);
+        page.append(&style::foot_bar(back.upcast_ref()));
+        ctx.stack.add_named(&page, Some(PAGE));
+        let me = Rc::new(Self {
             ctx: ctx.clone(),
-            dialog: RefCell::new(None),
-            body,
+            list,
             filter: Cell::new(Filter::All),
             zone: RefCell::new(None),
-            save: {
-                let s = crate::notes_page::logsave::button(ctx);
-                s.0.set_halign(gtk4::Align::Start);
-                s
-            },
-        })
+            from: RefCell::new("home".into()),
+        });
+        for (f, b) in toggles {
+            let me = me.clone();
+            b.connect_toggled(move |b| {
+                if b.is_active() && me.filter.replace(f) != f {
+                    me.draw();
+                }
+            });
+        }
+        let m = me.clone();
+        back.connect_clicked(move |_| {
+            let from = m.from.borrow().clone();
+            m.ctx.stack.set_visible_child_name(&from);
+        });
+        me
     }
 
-    /// Set the time zone to use when formatting timestamps.
+    /// The time zone of the dates and times.
     pub fn set_zone(&self, zone: Option<String>) {
         *self.zone.borrow_mut() = zone;
     }
 
-    /// Open the dialog if it is not already open.
-    pub fn open(self: &Rc<Self>, parent: &impl IsA<gtk4::Widget>) {
-        let title = adw::WindowTitle::builder()
-            .title(self.ctx.t("msg.log.title"))
-            .build();
-
-        let header = adw::HeaderBar::builder().title_widget(&title).build();
-
-        let tv = adw::ToolbarView::new();
-        tv.add_top_bar(&header);
-
-        let sc = style::scroll(&self.body);
-        sc.set_propagate_natural_height(true);
-        sc.set_max_content_height(style::px(620));
-        tv.set_content(Some(&sc));
-
-        let d = adw::Dialog::builder()
-            .title(self.ctx.t("msg.log.title"))
-            .content_width(style::px(560))
-            .child(&tv)
-            .build();
-
-        let me = self.clone();
-        d.connect_closed(move |_| {
-            *me.dialog.borrow_mut() = None;
-        });
-
-        *self.dialog.borrow_mut() = Some(d.clone());
+    /// Shows the page; Back leads to the page that was open.
+    pub fn open(&self, stack: &gtk4::Stack) {
+        let now = stack.visible_child_name().unwrap_or_default();
+        if now != PAGE {
+            *self.from.borrow_mut() = now.to_string();
+        }
         self.draw();
-        d.present(Some(parent));
+        stack.set_visible_child_name(PAGE);
     }
 
-    /// Redraw the dialog if it is open.
-    pub fn changed(self: &Rc<Self>) {
-        if self.dialog.borrow().is_some() {
+    /// The message list changed.
+    pub fn changed(&self) {
+        if self.ctx.stack.visible_child_name().as_deref() == Some(PAGE) {
             self.draw();
         }
     }
 
-    /// Draw the dialog contents.
-    fn draw(self: &Rc<Self>) {
-        // Remove all existing widgets from the body.
-        while let Some(c) = self.body.first_child() {
-            self.body.remove(&c);
+    fn draw(&self) {
+        while let Some(c) = self.list.first_child() {
+            self.list.remove(&c);
         }
-
-        // --- Filter bar ----------------------------------------------------
-        let filter_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let mut first_toggle: Option<gtk4::ToggleButton> = None;
-        let current_filter = self.filter.get();
-
-        for f in FILTERS.iter() {
-            let toggle = gtk4::ToggleButton::builder()
-                .label(self.ctx.t(f.text_key()))
-                .build();
-
-            if *f == current_filter {
-                toggle.set_active(true);
-            } else {
-                toggle.set_active(false);
-            }
-
-            if let Some(ref first) = first_toggle {
-                toggle.set_group(Some(first));
-            } else {
-                first_toggle = Some(toggle.clone());
-            }
-
-            let me = self.clone();
-            let ff = *f;
-            toggle.connect_toggled(move |t| {
-                if t.is_active() && me.filter.get() != ff {
-                    me.filter.set(ff);
-                    // Redraw after the signal: the draw replaces this button.
-                    let me = me.clone();
-                    gtk4::glib::idle_add_local_once(move || me.draw());
-                }
-            });
-
-            filter_row.append(&toggle);
-        }
-        self.body.append(&filter_row);
-        self.body.append(&self.save.0);
-        self.body.append(&self.save.1);
-
-        // --- Message list --------------------------------------------------
-        let listbox = gtk4::ListBox::new();
-        listbox.add_css_class("boxed-list");
-        listbox.set_selection_mode(gtk4::SelectionMode::None);
-
-        // Clone the message list once.
-        let list: Vec<Msg> = {
-            let e = self.ctx.errs.borrow();
-            e.list.clone()
-        };
-
+        let list: Vec<Msg> = self.ctx.errs.borrow().list.clone();
         let rows = log_rows(&list, self.filter.get());
-
         if rows.is_empty() {
-            self.body.append(&style::text(
+            self.list.append(&style::text(
                 &self.ctx.t("errs.none"),
                 &["dim-label"],
                 false,
             ));
-        } else {
-            for m in rows {
-                // Image
-                let kind = kind_of(m);
-                let img = gtk4::Image::from_icon_name(kind.icon_name());
-                img.add_css_class(kind.css_class());
-
-                // Date/time label
-                let zone = self.zone.borrow().clone();
-                let dt_text = at(m.time as i64, zone.as_deref())
-                    .and_then(|dt| dt.format("%Y-%m-%d %H:%M").ok())
-                    .unwrap_or_default();
-                let date_label = gtk4::Label::new(Some(&dt_text));
-                date_label.add_css_class("dim-label");
-
-                // Message text
-                let text_label = gtk4::Label::new(Some(&m.text));
-                text_label.set_hexpand(true);
-                text_label.set_wrap(true);
-                text_label.set_xalign(0.0);
-
-                // Row
-                let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-                hbox.append(&img);
-                hbox.append(&date_label);
-                hbox.append(&text_label);
-
-                let row = gtk4::ListBoxRow::new();
-                row.set_selectable(false);
-                row.set_child(Some(&hbox));
-                listbox.append(&row);
-            }
-            self.body.append(&listbox);
+            return;
         }
+        let zone = self.zone.borrow().clone();
+        let lb = gtk4::ListBox::builder()
+            .css_classes(["boxed-list"])
+            .selection_mode(gtk4::SelectionMode::None)
+            .build();
+        for m in rows {
+            let time = at(m.time as i64, zone.as_deref())
+                .and_then(|dt| dt.format("%Y-%m-%d · %H:%M").ok())
+                .unwrap_or_default();
+            let sub = match m.code.as_deref().filter(|c| !c.is_empty()) {
+                Some(code) => format!("{time} · {code}"),
+                None => time.to_string(),
+            };
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(&m.text)
+                .title_lines(4)
+                .subtitle(sub)
+                .build();
+            row.add_prefix(&tile(m));
+            let words = self.ctx.t(category(m).label_key());
+            row.add_suffix(&style::pill("", &words, style::Tone::Blue).root);
+            lb.append(&row);
+        }
+        self.list.append(&lb);
     }
 }

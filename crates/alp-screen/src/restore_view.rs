@@ -149,9 +149,30 @@ pub fn lost_answer(step: Option<&crate::model::setup::Step>) -> Lost {
     }
 }
 
+/// alpd's answer when a disk of the old archive is not connected.
+pub const ONE_MISSING: &str = "restore.one_missing";
+
 /// Did `archive/test-old` say the secret opens the archive?
 pub fn opens(answer: &Value) -> bool {
     answer.get("opens").and_then(Value::as_bool) == Some(true)
+}
+
+/// The disks `archive/test-old` found for the archive, and how many of its
+/// disks it could not open or find.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OldDisks {
+    pub disks: Vec<String>,
+    pub missing: u64,
+}
+
+pub fn old_disks(answer: &Value) -> OldDisks {
+    let names = answer["disks"].as_array().into_iter().flatten();
+    OldDisks {
+        disks: names
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect(),
+        missing: answer["missing"].as_u64().unwrap_or(0),
+    }
 }
 
 /// The restored page's password line (demo `restored`). Opened with the
@@ -160,8 +181,14 @@ pub fn opens(answer: &Value) -> bool {
 /// the one: it signs in to this computer, and alpd moves the disks'
 /// password slots to it. Review S2: never name a password that no longer
 /// signs in.
-pub fn password_line(by: Tab, kept_old: bool) -> (&'static str, &'static str) {
+///
+/// `without_lost`: nothing was written to the disk, so it keeps its own.
+pub fn password_line(by: Tab, kept_old: bool, without_lost: bool) -> (&'static str, &'static str) {
     match by {
+        Tab::Words if !kept_old && without_lost => (
+            "restored.pw.without",
+            "Sign in with your new password. The disk itself keeps the old one.",
+        ),
         Tab::Words if !kept_old => (
             "restored.pw.new",
             "Your new password replaced the old one in the restored archive.",
@@ -238,9 +265,11 @@ mod tests {
 
     #[test]
     fn the_password_line_says_which_password_opens_it() {
-        assert_eq!(password_line(Tab::Words, false).0, "restored.pw.new");
-        assert_eq!(password_line(Tab::Words, true).0, "restored.pw.old");
-        assert_eq!(password_line(Tab::Password, false).0, "restored.pw.old");
+        let line = |by, kept, without| password_line(by, kept, without).0;
+        assert_eq!(line(Tab::Words, false, false), "restored.pw.new");
+        assert_eq!(line(Tab::Words, false, true), "restored.pw.without");
+        assert_eq!(line(Tab::Words, true, true), "restored.pw.old");
+        assert_eq!(line(Tab::Password, false, false), "restored.pw.old");
     }
 
     #[test]

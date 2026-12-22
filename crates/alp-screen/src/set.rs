@@ -226,6 +226,9 @@ pub struct Account {
     /// Strong protection with an extra passphrase.
     pub serious: bool,
     pub password_reopen: bool,
+    /// Settings an earlier system kept on the archive wait for the
+    /// password of then (ADR 0041).
+    pub earlier: bool,
     /// alpd's `archive.encrypted` for an open archive: an installed pool
     /// says itself whether its files are locked (owner 2026-11-29).
     pub locked: Option<bool>,
@@ -243,6 +246,7 @@ impl Account {
             recovery_made: s(&w["archive"]["recovery_made"]),
             serious: w["archive"]["serious"].as_bool().unwrap_or(false),
             password_reopen: w["archive"]["password_reopen"].as_bool().unwrap_or(true),
+            earlier: w["archive"]["earlier_settings"].as_bool().unwrap_or(false),
             locked: w["archive"]["encrypted"].as_bool(),
             on_pool: w["pool"].as_str() == Some("made"),
         }
@@ -313,7 +317,9 @@ impl ArchiveDisk {
             size: a["size_bytes"].as_u64().unwrap_or(0),
             free: a["free_bytes"].as_u64().unwrap_or(0),
             health: t.health,
-            safety: s(&a["safety"]["disks"]),
+            // While a second disk is joining, its own lines say how many
+            // copies there are (`add_disk_view`).
+            safety: s(&a["safety"]["disks"]).filter(|_| a["adding"].is_null()),
         }
     }
 
@@ -544,6 +550,9 @@ fn all_reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
     if open && acc.protection.as_deref() == Some("password") && !acc.password_reopen {
         r.push(("pwreopen", "rem.pwreopen"));
     }
+    if open && acc.earlier {
+        r.push(("earlier", "rem.earlier"));
+    }
     r
 }
 
@@ -576,6 +585,8 @@ pub struct DiskItem {
     pub level: Option<String>,
     pub temperature_c: Option<f64>,
     pub safe_to_remove: bool,
+    /// Hours, damaged areas, connection and room (ADR 0059).
+    pub facts: crate::diskfacts::Facts,
     /// Why it cannot be changed (`stick`, `internal_live`, `backup`,
     /// `archive_locked`, `archive_closed`, `write_protected`, `open`).
     pub lock: Option<String>,
@@ -635,6 +646,16 @@ impl DiskItem {
             && !matches!(self.lock.as_deref(), Some("stick" | "backup" | "open"))
     }
 
+    /// The partition whose name "Rename" changes: the largest one with a file
+    /// system ALP-OS can name, on an external disk that nothing uses.
+    pub fn rename_part(&self) -> Option<&Part> {
+        (self.kind == "external" && self.lock.is_none())
+            .then_some(&self.parts)?
+            .iter()
+            .filter(|p| !p.partuuid.is_empty() && name_longest(&p.fs).is_some())
+            .max_by_key(|p| p.size_bytes)
+    }
+
     /// The label to start with: the first partition's, if it is valid.
     pub fn start_label(&self) -> String {
         self.parts
@@ -649,6 +670,27 @@ impl DiskItem {
 pub fn label_ok(l: &str) -> bool {
     (1..=11).contains(&l.chars().count())
         && l.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+}
+
+/// The longest name a file system takes (`alp_live::disks::new_name`).
+pub fn name_longest(fs: &str) -> Option<i32> {
+    match fs {
+        "exfat" | "vfat" => Some(11),
+        "ext4" | "ext3" | "ext2" => Some(16),
+        "ntfs" => Some(32),
+        _ => None,
+    }
+}
+
+/// Letters, digits, space, `_` and `-`, not first: what a disk's new name
+/// may have.
+pub fn new_name_ok(name: &str, fs: &str) -> bool {
+    let t = name.trim();
+    !t.is_empty()
+        && !t.starts_with('-')
+        && name_longest(fs).is_some_and(|n| t.len() <= n as usize)
+        && t.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
 }
 
@@ -691,6 +733,7 @@ pub fn disks(v: &Value) -> Vec<DiskItem> {
                         level: s(&d["level"]),
                         temperature_c: d["temperature_c"].as_f64(),
                         safe_to_remove: d["safe_to_remove"].as_bool().unwrap_or(false),
+                        facts: crate::diskfacts::Facts::from_json(d),
                         lock,
                     }
                 })
@@ -1119,6 +1162,12 @@ impl ErrLog {
             m.key = s(&e["key"]).or_else(|| s(&e["kind"]));
             m.step = s(&e["step"]);
             m.detail = s(&e["detail"]);
+            // Keep any detail supplied by the event.
+            if let Some((title, text)) = m.key.as_deref().and_then(crate::msgkind::event_text_keys)
+            {
+                m.text = t(title);
+                m.detail.get_or_insert_with(|| t(text));
+            }
             changed |= put(self, m);
             if e["resolved"].as_bool().unwrap_or(false) {
                 changed |= self.resolve(&id);
@@ -2005,6 +2054,12 @@ mod tests {
             "archive": {"state": "open", "password_reopen": false},
             "phone": {"paired": true}
         });
+        let earlier = json!({
+            "network": {"online": true}, "lock": {"protection": "none"},
+            "archive": {"state": "open", "encrypted": false, "earlier_settings": true},
+            "phone": {"paired": true}
+        });
+        assert_eq!(reminders(&earlier), [("earlier", "rem.earlier")]);
         // No words yet on an encrypted archive: recovery first, then this.
         let r: Vec<&str> = reminders(&reopen).iter().map(|x| x.0).collect();
         assert_eq!(r, ["recovery", "pwreopen"]);
@@ -2261,6 +2316,7 @@ mod tests {
                 level: None,
                 temperature_c: None,
                 safe_to_remove: false,
+                facts: crate::diskfacts::Facts::default(),
                 lock: lock.map(|s| s.to_string()),
             }
         }
@@ -2320,6 +2376,7 @@ mod tests {
                 level: None,
                 temperature_c: None,
                 safe_to_remove: false,
+                facts: crate::diskfacts::Facts::default(),
                 lock: lock.map(|s| s.to_string()),
             }
         }
@@ -2359,6 +2416,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         assert_eq!(disk0.start_label(), "", "no parts");
@@ -2391,6 +2449,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         assert_eq!(disk1.start_label(), "Backup", "first valid label");
@@ -2423,6 +2482,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         assert_eq!(disk2.start_label(), "", "first invalid label, second valid");
@@ -2446,6 +2506,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         assert_eq!(disk3.start_label(), "", "first empty label");
@@ -2849,6 +2910,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         let est3 = Estimate::default();
@@ -2872,6 +2934,7 @@ mod tests {
             level: None,
             temperature_c: None,
             safe_to_remove: false,
+            facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
         let seg0 = segments(&d0);
@@ -2886,6 +2949,27 @@ mod tests {
         assert!(lst.entries.is_empty());
         assert!(!lst.truncated);
         assert_eq!(lst.skipped, 0);
+    }
+
+    #[test]
+    fn pool_check_event_shows_its_own_title() {
+        let en: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        let state = serde_json::json!({"events": [
+            {"id": "p1", "kind": "pool.check", "level": "info", "result": "done"},
+            {"id": "r1", "kind": "recovery.replace", "level": "info", "message": "Recovery words replaced"}
+        ]});
+        let mut log = super::ErrLog::default();
+        log.sync(&state, 100, &|key| {
+            en[key].as_str().unwrap_or(key).to_owned()
+        });
+
+        let pool = log.list.iter().find(|m| m.id == "sv:p1").unwrap();
+        assert_eq!(pool.text, "Photo disk check");
+        assert_eq!(pool.detail.as_deref(), Some("The photo disks were checked"));
+        let recovery = log.list.iter().find(|m| m.id == "sv:r1").unwrap();
+        assert_eq!(recovery.text, "Recovery words replaced");
+        assert_eq!(recovery.detail, None);
     }
 
     #[test]

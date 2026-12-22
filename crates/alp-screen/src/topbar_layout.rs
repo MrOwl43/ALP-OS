@@ -16,11 +16,11 @@ pub fn act_of(page: &str) -> Option<u8> {
     Some(match page {
         "start-welcome" | "start-network" | "start-zone" => 1,
         "where" | "install" | "install-confirm" | "disk-cards" | "delete-wizard"
-        | "setup-password" | "setup-protect" | "setup-name" => 2,
-        "install-progress" | "setup-pool" | "setup-recovery" | "setup-words" | "setup-confirm"
+        | "setup-password" | "setup-protect" | "setup-name" | "setup-words" => 2,
+        "install-progress" | "setup-pool" | "setup-recovery" | "setup-confirm"
         | "setup-summary" | "setup-restored" | "setup-restorefail" | "setup-rpw" => 3,
-        "setup-phone" | "setup-installed" | "pair-qr" | "pair-password" | "pair-immich"
-        | "pair-approve" => 4,
+        "setup-phone" | "setup-installed" | "setup-home" | "pair-choose" | "pair-qr"
+        | "pair-password" | "pair-immich" | "pair-approve" => 4,
         _ => return None,
     })
 }
@@ -126,7 +126,8 @@ mod tests {
             ("setup-protect", 2),
             ("setup-name", 2),
             ("setup-summary", 3),
-            ("setup-words", 3),
+            ("setup-words", 2),
+            ("setup-home", 4),
             ("setup-pool", 3),
             ("setup-rpw", 3),
             ("setup-phone", 4),

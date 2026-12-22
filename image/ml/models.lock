@@ -3,14 +3,15 @@
 # SHA-256 and size are the LFS object ids that Hugging Face's API reports for
 # each file (huggingface.co/api/models/<repo>/tree/main, read 2026-12-22).
 # They must also match the Spec values in crates/alp-ml/src/models.rs.
-# SigLIP2 (Google, Apache-2.0), int8 ONNX exports by onnx-community.
+# SigLIP2 (Google, Apache-2.0), ONNX exports by onnx-community: uint8 for pictures and
+# int8 for text because ONNX Runtime 1.21.1 has no int8 ConvInteger on the processor.
 # Small, ratings 4 to 6: about 412 MB.
-small siglip2-base-224/vision_model_int8.onnx 94553333 0dd31785a2713f1113ef2272472165c69d580473dae38d7b47568ac587795e70 https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_int8.onnx
+small siglip2-base-224/vision_model_uint8.onnx 94553333 5f2b401c1a4fc095702a5d45348e17ad46c4f87064085365b43c6e8eaa5c0070 https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_uint8.onnx
 small siglip2-base-224/text_model_int8.onnx 283438275 3a0603d3a00c05a80a6ded4743c16aaac7b1e62cdcc7e362e7ce418659b96400 https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/text_model_int8.onnx
 small siglip2-base-224/tokenizer.json 34363039 cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322 https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/tokenizer.json
 # Medium, ratings 7 to 10: about 888 MB more; in the 0.3 image with the small
 # one (owner, ADR 0056). Its tokenizer.json is assumed to be the same file as
 # the small model's; VERIFY (the fetch fails if it is not).
-medium siglip2-large-256/vision_model_int8.onnx 319618816 861d6b698f7390f9d5282a91b06d745ec86fc30f13ff638da84583acc83ed2ba https://huggingface.co/onnx-community/siglip2-large-patch16-256-ONNX/resolve/main/onnx/vision_model_int8.onnx
+medium siglip2-large-256/vision_model_uint8.onnx 319618816 eac0705a7810a6518359899788c54e5be911be5b06591b47c1a9bfff9996c932 https://huggingface.co/onnx-community/siglip2-large-patch16-256-ONNX/resolve/main/onnx/vision_model_uint8.onnx
 medium siglip2-large-256/text_model_int8.onnx 568343664 e87f841fd9ceca9532f759e976d417374cd20dbe0290eb80203bdd3e001e0ac9 https://huggingface.co/onnx-community/siglip2-large-patch16-256-ONNX/resolve/main/onnx/text_model_int8.onnx
 medium siglip2-large-256/tokenizer.json 34363039 cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322 https://huggingface.co/onnx-community/siglip2-large-patch16-256-ONNX/resolve/main/tokenizer.json

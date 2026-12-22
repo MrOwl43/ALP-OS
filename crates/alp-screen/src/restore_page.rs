@@ -79,6 +79,14 @@ pub struct RestoreUi {
     /// The failed page's reason and its Try again.
     pub fail_line: style::Note,
     pub fail_retry: gtk4::Button,
+    /// "Open without that disk" (ADR 0041): on the restore page, the failed
+    /// page and the page of an archive without encryption; shown only when
+    /// a disk of the archive is not connected.
+    pub without_go: [gtk4::Button; 3],
+    /// The person said that this disk is lost for good.
+    pub without_lost: Cell<bool>,
+    /// What was right although a disk is missing, until they say so.
+    pub without_held: std::cell::RefCell<Option<Held>>,
     /// "Do you remember your ALP-OS Password?" (`None`: not asked).
     pub remembers: Cell<Option<bool>>,
     /// The tab shown.
@@ -94,10 +102,15 @@ pub struct RestoreUi {
     pub foot: std::cell::OnceCell<gtk4::Widget>,
 }
 
+/// `archive/test-old`'s answer, the tab and the typed password.
+pub type Held = (serde_json::Value, Tab, zeroize::Zeroizing<String>);
+
 fn toggle(label: &str, icon: &str) -> gtk4::ToggleButton {
-    let b = gtk4::ToggleButton::builder().css_classes(["pill"]).build();
+    let b = gtk4::ToggleButton::builder()
+        .css_classes(["pill", "tab-btn"])
+        .build();
     let row = gtk4::Box::builder()
-        .spacing(style::px(8))
+        .spacing(style::px(7))
         .halign(gtk4::Align::Center)
         .build();
     row.append(&gtk4::Image::from_icon_name(icon));
@@ -197,6 +210,8 @@ impl RestoreUi {
             "accessories-text-editor-symbolic",
         );
         let tabs = pair(&tab_pw, &tab_words);
+        tabs.set_homogeneous(false);
+        tabs.set_spacing(style::px(6));
         tab_pw.set_active(true);
 
         let pw = gtk4::PasswordEntry::builder()
@@ -236,11 +251,24 @@ impl RestoreUi {
         );
         let fail_line = style::Note::new("bad", "");
         let fail_retry = style::button(
-            "view-refresh-symbolic",
+            "go-next-symbolic",
             &t.t("common.tryagain"),
             &["suggested-action", "pill"],
         );
+        let without_go = std::array::from_fn(|_| {
+            let b = style::button(
+                "folder-open-symbolic",
+                &text(t, "restore.without", "Open without that disk"),
+                &["pill"],
+            );
+            b.set_halign(gtk4::Align::Center);
+            b.set_visible(false);
+            b
+        });
         RestoreUi {
+            without_go,
+            without_lost: Cell::new(false),
+            without_held: std::cell::RefCell::new(None),
             remember,
             remember_yes,
             remember_no,
@@ -280,6 +308,14 @@ impl RestoreUi {
             acked: Cell::new(false),
             foot: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Hides "Open without that disk", and what was kept for it.
+    pub fn no_offer(&self) {
+        for b in &self.without_go {
+            b.set_visible(false);
+        }
+        self.without_held.borrow_mut().take();
     }
 
     /// The three steps: those before `at` ticked, `at` working.

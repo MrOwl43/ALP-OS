@@ -4,7 +4,7 @@
 //! Pages stand on a plain background (no floating window, no wallpaper):
 //! a 92 px icon tile, the title and one line in the middle, then rows that
 //! are cards of their own; one blue main button. Home and the lock screen
-//! have the demo's diagonal gradient, and tiles with a border in their own
+//! have the colour the person chose or their own photo, and tiles with a border in their own
 //! colour. The two colour sets are the demo's `#frame` variables, as named
 //! colours ([`DARK`], [`LIGHT`]); every rule of the style sheet uses those
 //! names, so a page never sets a colour itself.
@@ -19,11 +19,17 @@
 //! Icons: the demo's own ([`glyph`], [`chip`], [`hero`]) and the Adwaita symbolic set
 //! (package adwaita-icon-theme).
 
+use alp_screen::colours::Colours;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+pub mod held;
+pub mod motion;
+mod wrap;
+pub use wrap::wrap;
 
 /// The demo's two appearances (Welcome and Settings > Display).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -55,13 +61,14 @@ const DARK: &str = "
 @define-color a_cat #ffd166; @define-color a_cr #4d1d1f; @define-color a_crt #ff9a8a;
 @define-color a_cb #17314f; @define-color a_cbt #9cc4f5; @define-color a_vio #dc8add;
 @define-color a_tea #5ff5e6; @define-color a_hero #303030;
-@define-color a_rule #424242; @define-color a_tile #404040;
-@define-color a_g1 #16233f; @define-color a_g2 #2b2150; @define-color a_g3 #3a2147;
+@define-color a_veil rgba(10,15,24,0.48);
+@define-color a_step #83baff; @define-color a_rule #424242; @define-color a_tile #404040;
 @define-color h_gr #173a28; @define-color h_or #4a3318; @define-color h_bl #17314f;
-@define-color h_pu #33204a; @define-color h_lm #2b3410;
+@define-color h_go #473814; @define-color h_pu #33204a; @define-color h_lm #2b3410;
 @define-color i_ok #57e389; @define-color i_warn #f5c211; @define-color i_or #ff9a3d;
 @define-color i_bad #ff7b63; @define-color i_blue #62a0ea; @define-color i_vio #dc8add;
 @define-color i_tea #33d1c9; @define-color i_lime #bbdb4d;
+@define-color a_dis alpha(@a_acc, 0.42); @define-color a_dis_fg alpha(@a_acc_fg, 0.6);
 ";
 
 /// The demo's light colours (`#frame.light`). Icons are darker here, as in
@@ -75,18 +82,19 @@ const LIGHT: &str = "
 @define-color a_cat #7a5200; @define-color a_cr #fde0dd; @define-color a_crt #a3191b;
 @define-color a_cb #dcebff; @define-color a_cbt #134f9e; @define-color a_vio #7b3fc4;
 @define-color a_tea #006666; @define-color a_hero #e4e4e1;
-@define-color a_rule #e2e2e2; @define-color a_tile #ffffff;
-@define-color a_g1 #dbe7fb; @define-color a_g2 #e4dcf7; @define-color a_g3 #f3dcec;
+@define-color a_veil rgba(255,255,255,0.5);
+@define-color a_step #185fae; @define-color a_rule #e2e2e2; @define-color a_tile #ffffff;
 @define-color h_gr #d3f1df; @define-color h_or #fbe5cc; @define-color h_bl #d8e6fa;
-@define-color h_pu #ead9f3; @define-color h_lm #eaf2c0;
+@define-color h_go #fff2c9; @define-color h_pu #ead9f3; @define-color h_lm #eaf2c0;
 @define-color i_ok #1f8a4c; @define-color i_warn #9a6700; @define-color i_or #b85c00;
 @define-color i_bad #c4351c; @define-color i_blue #1a5fb4; @define-color i_vio #8a3fb0;
 @define-color i_tea #0b7a75; @define-color i_lime #5c7300;
+@define-color a_dis alpha(@a_acc, 0.62); @define-color a_dis_fg alpha(@a_acc_fg, 0.9);
 ";
 
 const CSS: &str = r#"
-@define-color accent_bg_color #3584e4;
-@define-color accent_fg_color #ffffff;
+@define-color accent_bg_color @a_acc;
+@define-color accent_fg_color @a_acc_fg;
 @define-color accent_color @a_cbt;
 @define-color window_bg_color @a_bg;
 @define-color window_fg_color @a_txt;
@@ -120,6 +128,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .alp row:disabled .title, .alp row:disabled .subtitle { color: @a_sub; }
 .alp .title-1 { font-size: 21pt; font-weight: 700; }
 .alp .title-2 { font-size: 17pt; font-weight: 700; }
+.alp .title-set { font-size: 18pt; font-weight: 700; }
 .alp .title-3 { font-size: 14pt; font-weight: 600; }
 /* ALL SET UP, WELCOME HOME! */
 .alp .title-big { font-size: 26.4pt; font-weight: 700; }
@@ -130,8 +139,14 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .warning { color: @a_cat; }
 .success { color: @a_cgt; }
 
-/* Home and the lock screen: the demo's quiet diagonal gradient */
-.home-scroll, .lock-page { background-image: linear-gradient(135deg, @a_g1 0%, @a_g2 55%, @a_g3 100%); }
+/* Home and the lock screen: the colour the person chose, or their photos
+   behind Home with a veil over them, so that every word can be read. */
+.home-scroll { background-color: @a_home; }
+.lock-page { background-color: @a_lock; }
+.home-scroll.photo { background-color: transparent; }
+.home-scroll.photo .glass, .home-scroll.photo .home-state { background-color: alpha(@a_tile, 0.86); }
+.home-scroll.photo .glass .dim-label, .home-scroll.photo .glass .caption-up { color: @a_txt; }
+.home-scroll.photo .sect { color: @a_txt; font-weight: 700; }
 
 /* Top bar (demo 0.28): one solid line, 52 px; power on the left, the
    setup's progress or the clock in the middle, the switches on the right. */
@@ -145,18 +160,20 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .topbar .stat { padding: 0 4px; color: @a_txt; }
 .topbar .stat.tone-warn { color: @a_cat; }
 .topbar .stat.tone-bad { color: @a_crt; }
-.topbar button { min-height: 40px; min-width: 40px; padding: 0 8px; border-radius: 8px;
+.bar-logo { margin: -4px; }
+.topbar button { min-height: 40px; min-width: 40px; padding: 0; border-radius: 8px;
   background: transparent; color: @a_txt; box-shadow: none; border: none; }
 .topbar button:hover { background-color: @a_surf2; }
 .topbar .home-btn { background-color: @a_surf2; }
 .topbar .tone-ok { color: @a_txt; }
 .topbar .tone-warn { color: @a_cat; }
 .topbar .tone-bad { color: @a_crt; }
-.topbar .act-name { font-size: 10pt; color: @a_sub; }
-.act-bar { min-width: 34px; min-height: 5px; border-radius: 3px; background-color: @a_line; }
+.topbar .act-name { font-size: 10.5pt; font-weight: 600; color: @a_sub; }
+.topbar .stat { font-size: 12.6pt; font-weight: 600; }
+.act-bar { min-width: 34px; min-height: 5px; border-radius: 3px; background-color: @a_surf2; }
 .act-bar.done { background-color: #3584e4; }
 .act-bar.now { min-width: 44px; background-color: @a_txt; }
-.topbar .bat-text { font-size: 10pt; }
+.topbar .bat-text { font-size: 9.6pt; font-weight: 400; }
 .topbar .kbd-text { font-size: 10pt; font-weight: 700; }
 
 /* Bottom bar (demo 0.28): 76 px, the top bar's colour; Back on the left,
@@ -164,12 +181,23 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .footbar { background-color: @a_top; min-height: 76px; padding: 0 22px; color: @a_txt;
   border-top: 1px solid rgba(0,0,0,0.2); }
 .footbar label { color: @a_txt; }
-.footbar button.suggested-action label, .footbar button.destructive-action label { color: #ffffff; }
+.footbar button.suggested-action label { color: @a_acc_fg; }
+.footbar button.destructive-action label { color: #ffffff; }
 .footbar .error { color: @a_crt; }
-.footbar .dim-label { color: @a_txt; font-weight: 600; }
-.alp .footbar button.pill { min-height: 46px; }
-.alp .footbar button.suggested-action { min-width: 166px; }
-.alp .footbar button.back-btn { min-width: 120px; }
+.footbar .dim-label { color: @a_sub; font-size: 11pt; font-weight: normal; }
+.footbar .dim-label.strong { color: @a_txt; font-weight: 600; }
+/* 46 px and 166 px with the padding, as the demo counts them. */
+.alp .footbar button.pill { padding: 5px 24px; min-height: 36px; }
+.alp .footbar button.suggested-action { min-width: 118px; }
+.alp .footbar button.pill:not(.suggested-action):not(.destructive-action) { min-width: 72px; }
+
+/* Settings > Display: the colours to choose from */
+.alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 28px; min-height: 28px; padding: 0; border-radius: 99px; border: none; box-shadow: none; outline-offset: 2px; }
+.alp button.swatch.paper:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 24px; min-height: 24px; border: 2px solid @a_line; }
+.alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):checked { box-shadow: inset 0 0 0 3px @a_txt; }
+.alp button.swatch.paper:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):checked { box-shadow: none; outline: 2px solid @a_acc; }
+.alp button.swatch:focus-visible { outline: 3px solid @a_cbt; }
+.wall-veil { background-color: @a_veil; }
 
 /* Status colours (text and glyphs) */
 .tone-ok { color: @a_cgt; }
@@ -181,32 +209,43 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .tone-grey { color: @a_sub; }
 
 /* The icon before a row or a tile's name: the demo's colour on a tint of itself */
-.chip { border-radius: 11px; padding: 9px; }
+.chip { border-radius: 11px; padding: 8px; }
+.pg-welcome .chip { border-radius: 13px; padding: 10px; }
+.pg-welcome .boxed-list > row { min-height: 62px; }
+.alp .pg-welcome .title-1 { font-size: 24pt; }
 .chip.tone-ok { background-color: alpha(#57e389, 0.15); color: @i_ok; }
 .chip.tone-warn { background-color: alpha(#f5c211, 0.15); color: @i_warn; }
 .chip.tone-bad { background-color: alpha(#ff7b63, 0.15); color: @i_bad; }
 .chip.tone-blue { background-color: alpha(#62a0ea, 0.15); color: @i_blue; }
 .chip.tone-violet { background-color: alpha(#dc8add, 0.15); color: @i_vio; }
 .chip.tone-teal { background-color: alpha(#33d1c9, 0.15); color: @i_tea; }
+.chip.tone-orange { background-color: alpha(#ffa348, 0.15); }
 .chip.tone-lime { background-color: @h_lm; color: @i_lime; }
 .chip.tone-grey { background-color: @a_surf2; color: @a_sub; }
 
 /* The icon at the top of a page: a 92 px tile */
 .hero-badge { border-radius: 24px; padding: 18px; background-color: @a_hero; }
+.hero-badge.small { padding: 24px; }
+.hero-badge.w100 { padding: 20px; }
+.hero-badge.w110 { padding: 22px; }
+.hero-badge.w120 { padding: 24px; }
 .hero-badge.tone-ok { background-color: @h_gr; color: @i_ok; }
 .hero-badge.tone-warn { background-color: @h_or; color: @i_or; }
 .hero-badge.tone-bad { background-color: @a_cr; color: @i_bad; }
 .hero-badge.tone-blue { background-color: @h_bl; color: @i_blue; }
 .hero-badge.tone-violet { background-color: @h_pu; color: @i_vio; }
 .hero-badge.tone-teal { background-color: alpha(#33d1c9, 0.18); color: @i_tea; }
+.hero-badge.tone-warn.gold { background-color: @h_go; color: #f5c211; }
 .hero-badge.tone-lime { background-color: @h_lm; color: @i_lime; }
+.hero-badge.plain { background-color: @a_hero; }
 /* Welcome: the computer itself, without a tile */
 .hero-badge.tone-grey { background: none; padding: 0; color: @i_blue; }
 /* Home and lock screen: the status on a white disc */
-.hero-badge.ring { border-radius: 999px; padding: 6px; background-color: #ffffff; }
+.hero-badge.ring { border-radius: 999px; padding: 11px; background-color: #ffffff; }
 .hero-badge.ring.tone-ok { background-color: #ffffff; color: #1c7c3c; }
 .hero-badge.ring.tone-warn { background-color: #ffffff; color: #b36b00; }
 .hero-badge.ring.tone-bad { background-color: #ffffff; color: #c4000f; }
+.home-state .hero-badge.ring { background: none; }
 
 /* Pages stand on the background itself: no floating window */
 .alp .card, .panel, .window-card { background-color: transparent; color: @a_txt; border: none; box-shadow: none; }
@@ -215,41 +254,116 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 /* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
 .cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
 /* Delete screens: red-and-white striped frame on STOP and LAST CHANCE */
-.hazard-frame { padding: 16px; border-radius: 16px;
+.hazard-frame { padding: 13px; border-radius: 16px;
   background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 22px, #d4202c 22px, #d4202c 44px); }
-.hazard-inner { padding: 16px 24px 12px 24px; border-radius: 12px; background-color: #16080a; color: #ffffff; }
-.wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 13pt; border-radius: 7px; padding: 3px 12px; }
-.wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13pt; border-radius: 10px; padding: 8px 18px; }
-.hazard-inner label.wiz-why { color: #ffb3a8; }
-.wiz-scene { color: #ffffff; }
-.wiz-btn { min-height: 44px; font-weight: 700; }
-.hazard-inner label, .wiz-popup-inner label { color: #ffffff; }
+.hazard-inner { padding: 12px 22px; border-radius: 12px; background-color: #16080a; color: #ffffff; }
+.wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 15.8pt; border-radius: 7px; padding: 3px 12px; }
+.wiz-what { font-size: 15.8pt; font-weight: 600; }
+.wiz-last { font-size: 13.2pt; }
+.wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13.7pt; border-radius: 10px; padding: 9px 18px; }
+.hazard-inner label.wiz-why { color: #ffb3a8; font-size: 13.2pt; }
+.stage-words { font-size: 10.5pt; font-weight: 600; color: @a_txt; margin-top: 4px; }
+
+.scene-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 16px; padding: 24px 32px 26px 32px; }
+.scene-disk { font-size: 10.6pt; font-weight: 600; color: @a_sub; }
+.scene-no { min-width: 22px; min-height: 22px; border-radius: 99px; background-color: @a_cb; color: @a_cbt; font-size: 9.75pt; font-weight: 700; }
+.scene-next { border-left: 1px solid @a_rule; padding-left: 22px; }
+.scene-words { font-size: 12.7pt; font-weight: 600; }
+.scene-head { border-bottom: 1px solid @a_rule; padding-bottom: 20px; }
+.step-no { min-width: 26px; min-height: 26px; border-radius: 99px; background-color: @a_cb; color: @a_cbt; font-weight: 700; }
+.boot-stage { background-color: @a_bg; border: 1px solid @a_rule; border-radius: 16px; padding: 9px 14px 12px 14px; }
+.boot-stage.dark { background-color: #242424; border-color: #424242; }
+
+/* What comes in with a page (demo 0.28 `enterStep`). GTK leaves all of this
+   out for a person who asked for less motion. */
+@keyframes lift-in { from { opacity: 0.15; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+@keyframes arrive { 0% { transform: scale(0.88); opacity: 0.2; } 66% { transform: scale(1.035); } 100% { transform: none; opacity: 1; } }
+@keyframes dialog-in { from { opacity: 0.15; transform: translateY(7px) scale(0.988); } to { opacity: 1; transform: none; } }
+.comes-in .boxed-list > row, .comes-in > flowboxchild, .comes-in .fact-row { animation: lift-in 310ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.comes-in .boxed-list > row:nth-child(2), .comes-in > flowboxchild:nth-child(2), .comes-in .fact-row:nth-child(2) { animation-delay: 35ms; }
+.comes-in .boxed-list > row:nth-child(3), .comes-in > flowboxchild:nth-child(3), .comes-in .fact-row:nth-child(3) { animation-delay: 70ms; }
+.comes-in .boxed-list > row:nth-child(4), .comes-in > flowboxchild:nth-child(4), .comes-in .fact-row:nth-child(4) { animation-delay: 105ms; }
+.comes-in .boxed-list > row:nth-child(5), .comes-in > flowboxchild:nth-child(5), .comes-in .fact-row:nth-child(5) { animation-delay: 140ms; }
+.comes-in .boxed-list > row:nth-child(n+6), .comes-in > flowboxchild:nth-child(n+6), .comes-in .fact-row:nth-child(n+6) { animation-delay: 175ms; }
+.wiz-popup { animation: dialog-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.alp button.wiz-btn.pill { min-height: 30px; min-width: 82px; padding: 10px 34px; font-size: 13.8pt; font-weight: 600; }
+.alp .hazard-inner > button.wiz-btn.pill { min-width: 56px; padding: 9px 28px; font-size: 12.6pt; }
+.hazard-inner label, .wiz-popup-inner button.destructive-action label { color: #ffffff; }
 .hazard-inner .wiz-unsure label, .hazard-inner label.wiz-unsure { color: #b10c1b; }
 .hazard-inner .wiz-backup label, .hazard-inner label.wiz-backup { color: #34151a; }
-.hazard-inner .lead, .hazard-inner .dim-label, .wiz-popup-inner .lead { color: #d9d9d9; }
-.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action), .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action) { background-color: #5a5355; color: #ffffff; }
-.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover, .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #444444; }
-.hazard-inner button.wiz-cancel label, .wiz-popup-inner button.wiz-cancel label { color: #ffffff; }
+.hazard-inner .lead, .hazard-inner .dim-label { color: #d9d9d9; }
+.wiz-popup-inner .lead { color: @a_sub; }
+.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action) { background-color: #5a5355; color: #ffffff; }
+.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #444444; }
+.hazard-inner button.wiz-cancel label { color: #ffffff; }
 .hazard-inner checkbutton label { color: #ffffff; }
+.alp .hazard-inner button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #442329; color: #ffffff; }
+/* One ring round the whole line, not a second one round its box. */
+.alp checkbutton:focus:focus-visible > check, .alp checkbutton:focus:focus-visible > radio { outline: none; }
 .alp .hazard-inner button.destructive-action { background-color: #d4202c; }
-.hazard-inner check { min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
+.hazard-inner check { margin-right: 6px; min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
 .hazard-inner check:checked { color: #d4202c; }
 /* The first popup and the Live notice: a dialog with a yellow top edge */
-.wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #26262b; }
-.wiz-popup-inner { padding: 26px 36px; }
+.wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: @a_surf; }
+.wiz-popup-inner { padding: 22px; }
+.wiz-popup-inner .wiz-title { font-size: 18pt; font-weight: 700; }
+.alp .wiz-popup-inner button.wiz-btn.pill { min-width: 56px; min-height: 28px; padding: 10px 28px; font-size: 12.6pt; }
 .wiz-shade { background-color: rgba(0,0,0,0.7); }
+.wiz-page { background-color: @a_bg; }
+
+/* The setup's questions: less air between the title, its line and what
+   follows than a libadwaita page has */
+preferencespage.ask > scrolledwindow > viewport > clamp > box { margin: 8px 12px 18px 12px; border-spacing: 16px; }
+label.pick-hint { font-size: 11pt; color: @a_sub; }
 
 /* The disk pages */
 .disk-page label { color: @a_txt; }
 .disk-page .dim-label { color: @a_sub; }
-.disk-step { color: @a_cbt; font-weight: 700; }
-.disk-page label.disk-step { color: @a_cbt; }
-.disk-section { margin-top: 12px; }
+.disk-page label.disk-step { color: @a_step; font-size: 11pt; font-weight: 700; letter-spacing: 0.3px; }
+.disk-section { margin-top: 4px; }
+.disk-section label { font-size: 11.6pt; font-weight: 600; }
+.disk-title { font-size: 20.75pt; font-weight: 700; }
+.pair-bar { min-width: 19px; min-height: 6px; border-radius: 99px; background-color: alpha(@a_txt, 0.13); }
+.pair-bar.now { background-color: @a_step; }
+.pair-bar.was { background-color: alpha(@a_step, 0.46); }
+.disk-name { font-size: 12.7pt; font-weight: 700; }
+.disk-kind { font-size: 10pt; font-weight: 500; }
+.disk-card-big .disk-name { font-size: 15.6pt; }
+.disk-card-big .disk-kind { font-size: 12pt; }
+.disk-art { padding: 8px; }
+.disk-art-row { padding: 2px; }
+.disk-free { font-size: 10.3pt; }
+.disk-card-big .disk-free { font-size: 12pt; }
+.disk-ring { min-width: 20px; min-height: 20px; border: 6px solid alpha(@a_txt, 0.13); border-radius: 99px; }
+.disk-ring.big { min-width: 26px; min-height: 26px; border-width: 8px; }
+.disk-bar { min-height: 5px; border-radius: 9px; background-color: alpha(@a_txt, 0.13); }
+.disk-bar.big { min-height: 7px; }
+.disk-page flowboxchild { padding: 0; }
+.pair-steps { background-color: @a_surf; border-radius: 14px; border-left: 6px solid #3584e4; padding: 14px 18px; }
+.qr-of { color: #444444; font-size: 9.6pt; margin-top: 4px; }
+.alp button.app-tile.tile-btn { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 18px; padding: 30px 18px; }
+.alp button.app-tile.tile-btn:hover, .alp button.app-tile.tile-btn:focus-visible { border-color: @a_acc; background-color: @a_sel; }
+.alp button.app-tile label { color: @a_txt; font-weight: 400; }
+.alp button.app-tile label.app-name { font-size: 14.5pt; font-weight: 700; }
+.alp button.app-tile label.dim-label { color: @a_sub; }
+.app-brand { min-width: 62px; min-height: 62px; border-radius: 16px; background-color: @a_cb; margin-bottom: 8px; }
+.app-brand.other { background-color: #ffffff; }
+.os-line { padding: 8px 18px 8px 24px; min-height: 25px; border-radius: 11px; background-color: @a_surf;
+  background-repeat: no-repeat; background-size: 9px 100%; background-position: left center;
+  background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 6px, #2a6fdb 6px, #2a6fdb 12px); }
+.disk-page .os-line label { font-size: 10.8pt; }
+.disk-page .os-line label.os-name { font-weight: 600; }
+.disk-fold { border-top: 1px solid @a_line; padding-top: 10px; margin-top: 2px; }
+.alp .disk-page button.disk-fold-head { min-height: 32px; padding: 0 2px; background: none; box-shadow: none; }
+.disk-page .disk-fold-head image { color: @a_sub; }
+.disk-page .disk-fold-head label { color: @a_sub; font-size: 11.6pt; font-weight: 600; }
+.disk-page .disk-count { background-color: @a_surf2; border-radius: 7px; padding: 2px 6px; font-size: 9.75pt; font-weight: 700; }
+.alp .disk-page button.disk-do { min-height: 26px; padding: 8px 13px; border-radius: 10px; font-size: 10.5pt; font-weight: 600; }
 .disk-card { padding: 10px 16px 10px 23px; border-radius: 14px; background-color: @a_surf; border: 1px solid @a_rule;
   background-repeat: no-repeat; background-size: 9px 100%; background-position: left center;
   background-image: linear-gradient(@a_surf2, @a_surf2); }
 .disk-card:hover { background-color: @a_surf2; }
-.disk-card-big { padding: 20px 22px 18px 28px; border-radius: 19px; min-width: 290px; }
+.disk-card-big { padding: 22px 24px 22px 23px; border-radius: 19px; min-width: 290px; }
 .disk-card-rec { background-image: linear-gradient(#57e389, #57e389); }
 .disk-card-system { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 6px, #d4202c 6px, #d4202c 12px); }
 .disk-card-archive { background-image: none; background-color: #ffffff; border-radius: 0; padding: 7px 12px 7px 18px;
@@ -261,25 +375,31 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .disk-page .disk-card-archive .chip-enc label { color: #1b4f9c; }
 .disk-page .disk-card-archive .chip-open { background-color: #bbdb4d; }
 .disk-page .disk-card-archive .chip-open label { color: #233300; }
-.disk-legend { padding: 10px 0; border-top: 1px solid @a_line; }
+.disk-legend { margin-top: 12px; padding: 10px 0; border-top: 1px solid @a_line; }
 .leg { min-width: 20px; min-height: 12px; border-radius: 3px; background-color: @a_surf2; }
 .leg-rec { background-color: #57e389; }
 .leg-old { background-image: repeating-linear-gradient(45deg, #2fbf71 0px, #2fbf71 4px, #d6dad7 4px, #d6dad7 8px); }
 .leg-sys { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 4px, #d4202c 4px, #d4202c 8px); }
+.leg-os { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 4px, #2a6fdb 4px, #2a6fdb 8px); }
 .leg-off { background-color: #555555; }
-.path-map { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 17px; padding: 5px 13px; min-width: 286px; }
+.path-map { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 17px; padding: 3px 13px; min-width: 286px; }
+.path-line { min-height: 54px; }
+.path-line + .path-line { border-top: 1px solid @a_rule; }
+.disk-page .path-done { background-color: #1a8752; color: #ffffff; border-radius: 99px; min-width: 15px; min-height: 15px; font-size: 7.5pt; font-weight: 700; margin: 12px -6px -3px 15px; }
+.path-arrow { min-height: 1px; background-color: @a_rule; }
+.path-point { color: @a_step; margin-left: -8px; }
 .path-no { min-width: 24px; min-height: 24px; border-radius: 99px; background-color: @a_cb; font-size: 9.8pt; font-weight: 700; }
 .disk-page label.path-no { color: @a_cbt; }
-.path-no.done { background-color: #1a8752; }
-.disk-page label.path-no.done { color: #ffffff; }
-.disk-page label.path-word { color: @a_cbt; font-weight: 600; }
+.disk-page label.path-word { color: @a_step; font-size: 9.75pt; font-weight: 700; }
 .disk-card-locked { opacity: 0.55; }
 .disk-page button label, .disk-page .disk-card-archive button label { color: inherit; }
-.glass button.suggested-action label, .disk-page button.suggested-action label, .disk-page button.destructive-action label { color: #ffffff; }
+.glass button.suggested-action label, .disk-page button.suggested-action label { color: @a_acc_fg; }
+.disk-page button.destructive-action label { color: #ffffff; }
 .disk-page button.restore-action label, .disk-page button.restore-action image { color: #111111; }
 .disk-page .disk-card-archive button.help-btn label { color: #333333; }
 .alp .disk-page .disk-card-archive button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #e4e4e1; }
-.disk-chip { padding: 2px 10px; border-radius: 999px; font-weight: 600; font-size: 0.82em; }
+.disk-chip { padding: 4px 9px; min-height: 18px; border-radius: 999px; font-weight: 600; font-size: 9.6pt; }
+.disk-card-big .disk-chip { font-size: 10.6pt; }
 .disk-page .chip-ok { background-color: @a_cg; }
 .disk-page .chip-ok label { color: @a_cgt; }
 .disk-page .disk-card-archive .chip-ok { background-color: #e6f6ec; }
@@ -296,6 +416,12 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .glass label { color: @a_txt; }
 .glass .caption-up, .glass .dim-label { color: @a_sub; }
 .glass .warning { color: @a_cat; }
+.glass .tile-name { font-size: 12.6pt; font-weight: 700; }
+.glass .tile-line { font-size: 10.8pt; }
+.glass .tile-line.small { font-size: 10.2pt; }
+.glass box.pill-chip label { font-size: 8.85pt; }
+.home-tiles > flowboxchild { padding: 0; }
+.lock-facts .glass { background-color: @a_surf; }
 .glass.edge-ok { border-color: #57e389; }
 .glass.edge-files { border-color: #dc8add; }
 .glass.edge-phones { border-color: #3584e4; }
@@ -308,15 +434,43 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .glass.work-panel .caption { font-size: 10.5pt; }
 .alp .work-panel button.work-btn { min-height: 28px; padding: 0 12px; color: @a_txt; }
 .alp .work-panel levelbar block.filled { background-color: #3584e4; }
-.sect { font-size: 9.6pt; letter-spacing: 1px; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
+.sect { font-size: 9.6pt; letter-spacing: 1px; text-transform: uppercase; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
+/* The same line over a group of rows in Settings */
+.settings-pane preferencespage > scrolledwindow > viewport > clamp > box { margin: 0 4px 12px 0; border-spacing: 16px; }
+.alp .settings-pane .boxed-list > row { border: none; min-height: 58px; }
+.alp .settings-pane .boxed-list > row.card-title { min-height: 72px; }
+.alp .settings-pane .boxed-list > row.activatable:hover { background-color: @a_surf2; }
+/* A card with a large first line (demo: About): one surface, lines between */
+.alp .title-card .boxed-list { background-color: @a_surf; border: 1px solid @a_line; border-radius: 16px; padding: 0 17px; }
+.alp .title-card .boxed-list > row { background: none; border: none; border-top: 1px solid @a_line; border-radius: 0; margin: 0; }
+.alp .title-card .boxed-list > row:first-child { border-top: none; }
+.alp .title-card .boxed-list > row > box.header { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
+.title-card .boxed-list > row.card-title label.title { font-size: 14pt; font-weight: 700; }
+.title-card .boxed-list > row.card-title label.subtitle { font-size: 10.8pt; }
+/* Backup Disk: everything about the disk on one card */
+.one-card { background-color: @a_surf; border-radius: 12px; padding: 12px 14px; }
+.alp .one-card .boxed-list > row { background: none; border: none; min-height: 0; margin: 0; }
+.one-card .boxed-list > row > box.header { margin: 0; padding: 0; min-height: 40px; }
+.one-card progressbar trough, .one-card progressbar progress { min-height: 10px; border-radius: 5px; }
+.alp .one-card progressbar:not(.warn):not(.bad) progress { background-color: #57e389; }
+.one-card .spark-card { background: none; }
+.alp .one-card button.pill { padding: 5px 16px; font-size: 11pt; }
+.fact-table label { font-size: 10.8pt; }
+.alp row button.restart:not(.flat):not(.suggested-action):not(.destructive-action):not(.help-btn) { background-color: #c35004; color: #ffffff; }
+.alp row button.restart:not(.flat):not(.suggested-action):not(.destructive-action):not(.help-btn):hover { background-color: #d55f12; }
+.alp button.restart label { color: #ffffff; }
+.settings-pane preferencesgroup > box > box.header { border-top: 1px solid @a_line; padding-top: 10px; margin-bottom: 2px; }
+.settings-pane preferencesgroup > box > box.header .heading { font-size: 9.6pt; font-weight: 400; letter-spacing: 1px; text-transform: uppercase; color: @a_mut; }
 /* A small coloured label at the end of a row (About: Not encrypted) and on a tile */
-label.pill-chip, .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 9.8pt; font-weight: 600;
+label.pill-chip, box.pill-chip, .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 9.8pt; font-weight: 600;
   background-color: @a_surf2; color: @a_sub; }
-label.pill-chip.tone-ok, .glass label.home-chip.tone-ok { background-color: @a_cg; color: @a_cgt; }
-label.pill-chip.tone-blue, .glass label.home-chip.tone-blue { background-color: @a_cb; color: @a_cbt; }
-label.pill-chip.tone-warn, .glass label.home-chip.tone-warn { background-color: @a_ca; color: @a_cat; }
-label.pill-chip.tone-bad, .glass label.home-chip.tone-bad { background-color: @a_cr; color: @a_crt; }
-label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: #bbdb4d; color: #233300; }
+label.pill-chip.tone-ok, box.pill-chip.tone-ok, .glass label.home-chip.tone-ok { background-color: @a_cg; color: @a_cgt; }
+label.pill-chip.tone-blue, box.pill-chip.tone-blue, .glass label.home-chip.tone-blue { background-color: @a_cb; color: @a_cbt; }
+label.pill-chip.tone-warn, box.pill-chip.tone-warn, .glass label.home-chip.tone-warn { background-color: @a_ca; color: @a_cat; }
+label.pill-chip.tone-bad, box.pill-chip.tone-bad, .glass label.home-chip.tone-bad { background-color: @a_cr; color: @a_crt; }
+label.pill-chip.tone-lime, box.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: #bbdb4d; color: #233300; }
+box.pill-chip.archive-chip { background-color: #2165bf; color: #ffffff; }
+box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 /* Home tiles are buttons (0.2.87): no frame of their own, the tile
    brightens on hover, a ring on keyboard focus */
 .alp button.tile-btn { background: none; border: none; box-shadow: none; padding: 0;
@@ -343,12 +497,23 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_hov; }
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: @a_surf2; color: @a_txt; }
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: @a_hov; }
-.alp button.suggested-action, .alp row button.suggested-action { background-color: #3584e4; color: #ffffff; box-shadow: none; font-weight: 600; }
+.alp button.suggested-action, .alp row button.suggested-action { background-color: @a_acc; color: @a_acc_fg; box-shadow: none; font-weight: 600; }
+/* The one chosen of a row of buttons (demo: the same blue as a main button). */
+.alp button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { background-color: @a_acc; }
+.alp button.pill:not(.flat):checked label, .alp button.pill:not(.flat):checked image { color: @a_acc_fg; }
 .alp button.suggested-action:hover, .alp row button.suggested-action:hover { background-color: #4a93ec; }
-.alp button.suggested-action:disabled { background-color: alpha(#3584e4, 0.4); color: alpha(#ffffff, 0.75); opacity: 1; }
+/* A coloured button has white words, on whatever bar, card or page it is. */
+.alp button.suggested-action.suggested-action label, .alp button.suggested-action.suggested-action image { color: @a_acc_fg; }
+.alp button.destructive-action.destructive-action label, .alp button.destructive-action.destructive-action image { color: #ffffff; }
+.alp button.suggested-action.suggested-action:disabled label, .alp button.suggested-action.suggested-action:disabled image { color: @a_dis_fg; }
+/* No arrow while there is nowhere to go (demo). */
+.alp button.suggested-action:disabled .goes-on image { -gtk-icon-size: 1px; opacity: 0; margin: 0 -3px; }
+.alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.75); }
+/* The demo fades the whole button, and only once (libadwaita fades it too). */
+.alp button.suggested-action:disabled { background-color: @a_dis; color: @a_dis_fg; opacity: 1; filter: none; }
 .alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
 .alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
-.alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.4); color: alpha(#ffffff, 0.75); opacity: 1; }
+.alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.42); color: alpha(#ffffff, 0.75); opacity: 1; filter: none; }
 .alp button.flat { color: @a_cbt; }
 .alp .topbar button.flat { color: @a_txt; }
 /* A quiet link ("Set up later", "Later"): plain weight, no frame */
@@ -363,10 +528,15 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .alp button.glass-btn { background-color: @a_surf2; color: @a_txt; border: none; box-shadow: none; }
 .alp button.glass-btn:hover { background-color: @a_hov; }
 
+.alp row button:not(.help-btn):not(.swatch):not(.flat) { min-height: 24px; padding: 5px 12px; font-size: 10.2pt; }
+
 /* Fields */
 .alp entry, .alp passwordentry { min-height: 42px; font-size: 12pt; background-color: @a_inp;
   color: @a_txt; border-radius: 10px; border: 1px solid @a_line; box-shadow: none; }
 .alp dropdown > button, .alp row dropdown > button { background-color: @a_inp; border: 1px solid @a_line; }
+/* A choice at the end of a row: the same box as a field (demo: select) */
+.alp row.combo > box.header > box.suffixes, .select-look { background-color: @a_inp; border: 1px solid @a_line; border-radius: 8px; padding: 5px 10px; min-width: 148px; min-height: 26px; }
+.select-look label { color: @a_txt; }
 .field-label { font-size: 10.5pt; color: @a_sub; }
 /* A row built by hand looks like a libadwaita row */
 .row-title { font-size: 12pt; font-weight: 600; }
@@ -375,6 +545,8 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 /* Keyboard focus */
 .alp *:focus:focus-visible { outline: 3px solid #62a0ea; outline-offset: 2px; }
 .alp text:focus:focus-visible { outline: none; }
+/* A page that only scrolls has nothing to press in it: no ring round it all. */
+.alp scrolledwindow:focus:focus-visible, .alp viewport:focus:focus-visible { outline: none; }
 .alp entry:focus-within, .alp passwordentry:focus-within { outline: 2px solid #62a0ea; outline-offset: 1px; }
 
 /* Progress */
@@ -392,22 +564,23 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 /* Settings: the list of pages on the left */
 .cat-side { background: transparent; border: none; }
 .cat-side viewport, .cat-list { background: transparent; }
-.cat-list { padding: 4px 10px 4px 0; }
-.alp .cat-list row { min-height: 38px; border-radius: 10px; padding: 0 10px; margin-bottom: 0; background: none; }
-.cat-list row label { font-size: 11.5pt; }
+.cat-list { padding: 0; }
+.alp .cat-list row { min-height: 34px; border-radius: 10px; padding: 0 10px; margin-bottom: 0; background: none; }
+.cat-list row label { font-size: 11pt; }
 .cat-list row:hover { background-color: @a_surf; }
 .cat-list row:selected { background-color: @a_surf2; }
 .cat-list row:selected label { color: @a_txt; }
-.cat-list .chip { border-radius: 8px; padding: 4px; background: none; }
+.alp .cat-list .chip { border-radius: 0; padding: 0; background: none; }
 /* Group headings in the Settings list (System, ALP-OS, Disks, Advanced) */
 .alp .cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 6px; }
+.alp .cat-list row.cat-head:first-child { padding-top: 0; }
 .cat-list row.cat-head:hover { background: none; }
-.cat-list row.cat-head label { font-size: 8.7pt; font-weight: 700; letter-spacing: 1px; color: @a_mut; }
+.cat-list row.cat-head label { font-size: 8.7pt; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: @a_mut; }
 
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) {
   min-width: 24px; min-height: 24px; padding: 0; border-radius: 99px;
   background-color: @a_surf2; color: @a_txt; font-weight: 700; }
-.alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #3584e4; color: #ffffff; }
+.alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: @a_acc; color: @a_acc_fg; }
 .advice { font-size: 10.5pt; font-weight: 600; }
 .advice.tone-warn { color: @a_cat; }
 .advice.tone-ok { color: @a_cgt; }
@@ -419,7 +592,7 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 
 /* Slide to confirm */
 .alp scale trough { min-height: 10px; border-radius: 99px; background-color: @a_surf2; }
-.alp scale highlight { border-radius: 99px; background-color: #3584e4; }
+.alp scale highlight { border-radius: 99px; background-color: @a_acc; }
 .alp scale slider { min-width: 30px; min-height: 30px; margin: -10px; background-color: #ffffff;
   border-radius: 99px; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 
@@ -441,7 +614,10 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 
 /* The recovery words: one card per word, its number on a blue disc */
 .paper { background: none; color: @a_txt; border: none; padding: 0; }
-.word-cell { background-color: @a_surf; border-radius: 10px; padding: 7px 12px; }
+.word-cell { background-color: @a_surf; border-radius: 10px; padding: 9px 12px; }
+box.pill-chip.words-keep { margin-top: 4px; }
+box.pill-chip.words-keep label { font-size: 11.4pt; }
+.panel label.home-more { font-size: 12pt; margin-top: -19px; }
 .paper .word-n { background-color: #3584e4; color: #ffffff; font-size: 9.6pt; font-weight: 700; border-radius: 99px;
   min-width: 24px; min-height: 24px; }
 .paper .word { font-size: 12pt; font-weight: 600; color: @a_txt; }
@@ -463,14 +639,14 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .activity .meter-value { font-size: 10.5pt; font-feature-settings: "tnum"; color: @a_sub; }
 .meter-graph { background-color: rgba(0,0,0,0.12); border-radius: 8px; }
 .login-bar { background-color: @a_surf; border: none; border-radius: 40px; padding: 8px 10px; }
-.login-bar .avatar { padding: 10px; }
+.login-bar .avatar { padding: 9px; color: @a_txt; }
 .login-bar .login-name { font-size: 12pt; margin-right: 6px; }
 .date-line { font-size: 12pt; color: @a_sub; }
 .avatar { border-radius: 999px; padding: 24px; background-color: alpha(@a_txt, 0.13); color: @i_blue; border: none; }
 .login-name { font-size: 18pt; font-weight: 700; color: @a_txt; }
 .login-status { color: @a_sub; }
-.alp passwordentry.login-field { min-height: 42px; }
-.login-go { min-width: 46px; min-height: 42px; padding: 0; }
+.alp passwordentry.login-field { min-height: 39px; }
+.login-go { min-width: 38px; min-height: 40px; padding: 0; }
 
 /* Lists: one card per row with a gap, as in the demo */
 .alp preferencespage, .alp preferencespage > scrolledwindow, .alp preferencespage viewport { background: transparent; }
@@ -506,41 +682,87 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 
 /* How to set up: solid tiles in the way's own colour */
 .alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
-  background-color: @a_surf; border: 2px solid @a_line; border-radius: 15px; padding: 14px 20px; font-weight: normal; }
+  background-color: @a_surf; border: 2px solid @a_line; border-radius: 15px; padding: 14px 20px; min-height: 66px; font-weight: normal; }
 .alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_sel; border-color: #62a0ea; }
 .way-best-name { font-size: 15pt; font-weight: 700; }
-.way-best-icon { background-color: #2969bd; border-radius: 15px; padding: 13px; }
+.way-best-icon { background-color: #2969bd; border-radius: 15px; padding: 12px; }
+.way-best-d { font-size: 11.6pt; }
+.way-lead { font-size: 12.75pt; color: @a_sub; }
+.way-or { font-size: 10.5pt; color: @a_sub; }
+.way-pic { padding: 7px; }
+.way-down { font-size: 13.5pt; color: #ffffff; }
+.way-down.way-restore { color: #06201f; }
 .alp button.way-tile:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
-  border-radius: 14px; padding: 13px 12px 15px 12px; min-height: 120px; color: #ffffff; font-weight: normal; border: 3px solid transparent; }
+  border-radius: 14px; padding: 13px 12px 9px 12px; min-height: 126px; color: #ffffff; font-weight: normal; border: 3px solid transparent; }
 .alp button.way-tile.way-full:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #2969bd; }
 .alp button.way-tile.way-live:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #187452; }
 .alp button.way-tile.way-restore:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #f4c84f; color: #06201f; }
 .alp button.way-tile.way-internal:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #ae4d1d; }
 .alp button.way-tile.way-portable:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #944a99; }
-.alp button.way-tile.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { border-color: @a_bg; outline: 3px solid @a_txt; outline-offset: 0; }
-.way-kind { font-size: 9pt; font-weight: 600; }
-.way-name { font-size: 12.8pt; font-weight: 700; }
+.alp button.way-tile.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline: 2px solid #2969bd; outline-offset: 2px; }
+.way-kind { font-size: 8.7pt; font-weight: 600; margin-bottom: 15px; }
+.way-name { font-size: 12.75pt; font-weight: 700; min-height: 42px; margin-bottom: 6px; }
 .way-sub { font-size: 10.5pt; }
 .way-chosen { background-color: #ffffff; color: #202022; border-radius: 99px; padding: 3px 10px; font-size: 9.8pt; font-weight: 700; }
-.alp button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background: none; color: #ffffff; border: 1.5px solid rgba(255,255,255,0.55); }
+.alp button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 25px; min-height: 25px; background: none; color: #ffffff; border: 1.5px solid rgba(255,255,255,0.55); }
 .alp overlay > button.way-restore + button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { color: #06201f; border-color: rgba(6,32,31,0.55); }
-.way-details { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 14px 18px; }
-.way-more { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 10px 14px; }
+.alp button.way-tile.way-live.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline-color: #187452; }
+.alp button.way-tile.way-restore.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline-color: #f4c84f; }
+.alp button.way-tile.way-internal.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline-color: #ae4d1d; }
+.alp button.way-tile.way-portable.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline-color: #944a99; }
+.alp button.way-tile.sel:focus-visible:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { border-color: @a_txt; }
+.way-details { background-color: @a_surf; border: 2px solid #2969bd; border-radius: 14px; padding: 14px 16px; }
+.way-details.way-live { border-color: #187452; }
+.way-details.way-restore { border-color: #f4c84f; }
+.way-details.way-internal { border-color: #ae4d1d; }
+.way-details.way-portable { border-color: #944a99; }
+.way-dot { padding: 6px; border-radius: 99px; background-color: alpha(#2969bd, 0.18); }
+.way-live .way-dot { background-color: alpha(#187452, 0.18); }
+.way-restore .way-dot { background-color: alpha(#f4c84f, 0.18); }
+.way-internal .way-dot { background-color: alpha(#ae4d1d, 0.18); }
+.way-portable .way-dot { background-color: alpha(#944a99, 0.18); }
+.way-details .way-dot.tone-warn { background-color: @a_ca; }
+.way-point { font-size: 11.25pt; }
+.alp button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 26px; padding: 9px 20px; border-radius: 10px; font-size: 12pt; font-weight: 700; background-color: #2969bd; color: #ffffff; }
+.alp .way-live button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #187452; }
+.alp .way-restore button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #f4c84f; color: #06201f; }
+.alp .way-internal button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #ae4d1d; }
+.alp .way-portable button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #944a99; }
+.way-more { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 9px 16px; }
 .way-more title { min-height: 30px; font-weight: 600; }
+.way-more title > expander { -gtk-icon-source: -gtk-icontheme("go-next-symbolic"); -gtk-icon-size: 14px; min-width: 14px; min-height: 14px; margin-right: 8px; color: @a_sub; }
+.way-more title > expander:checked { -gtk-icon-transform: rotate(90deg); }
 
 /* Choices as two cards side by side (encrypt or not, one disk or two) */
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 2px solid transparent; border-radius: 16px; padding: 18px 14px; font-weight: normal; }
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
-.alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: #3584e4; background-color: @a_sel; }
-.alp row.pick-row { border: 2px solid transparent; }
-.alp row.pick-row.sel { border-color: #3584e4; background-color: @a_sel; }
-.alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 6px 14px; min-height: 40px; font-weight: normal; }
+.alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: @a_acc; background-color: @a_sel; }
+.alp row.pick-row { border: 1px solid @a_rule; }
+.alp row.pick-row.sel { border-color: @a_acc; background-color: @a_sel; }
+.alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 5px 14px; min-height: 40px; font-weight: normal; }
 .alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
-label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
-.infobox .help-btn { background-color: #3584e4; color: #ffffff; }
+box.pill-chip.ready-big { padding: 5px 16px; }
+box.pill-chip.ready-big label { font-size: 12pt; }
+.panel .lead.hl { background-color: alpha(@a_txt, 0.15); border-radius: 8px; padding: 5px 14px; margin-top: -4px; margin-bottom: 0; }
+.sum-row label.heading { font-size: 12pt; font-weight: 650; }
+.sum-row label.sum-value { font-size: 10.6pt; color: @a_sub; }
+.sum-row .pill-chip, .sum-row .pill-chip label { font-size: 9.25pt; }
+.tick label { font-size: 11pt; }
+.alp button.tab-btn.pill { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; }
+
+.alp .infobox button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #3584e4; color: #ffffff; }
+.infobox label.heading, .opt label.heading, .next-box label.heading { font-size: 12pt; }
+.opt label.heading { font-size: 12.6pt; }
+.opt label.dim-label { font-size: 10.6pt; }
 .infobox { background-color: mix(@a_surf, @a_txt, 0.12); border-radius: 12px; padding: 8px 16px; }
-.fact-row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 10px 14px; }
-.next-dot { padding: 6px; border-radius: 99px; background-color: alpha(currentColor, 0.2); }
+.fact-row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 12px 14px; }
+.fact-row label.heading { font-size: 12pt; font-weight: 650; }
+.fact-row label.row-line { font-size: 10.6pt; color: @a_sub; }
+.next-dot { padding: 5px; border-radius: 99px; background-color: alpha(#62a0ea, 0.2); }
+.next-box.open .next-dot { background-color: alpha(#bbdb4d, 0.22); }
+/* The gap between a page's title and its line, as the demo has it. */
+.panel .lead { margin-top: -5px; margin-bottom: 7px; }
+.alp button.big-btn.pill { min-height: 26px; padding: 11px 28px; font-size: 12.6pt; }
 /* "What happens next": a card with a stripe in the choice's colour */
 .next-box { background-color: @a_surf; border-radius: 14px; padding: 12px 18px; border-left: 6px solid #3584e4; }
 .next-box.open { border-left-color: #bbdb4d; }
@@ -559,15 +781,17 @@ label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
 label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 
 /* Slide to confirm (warning pages) */
-.slide-track { border-radius: 28px; background-color: @a_surf2; border: none; min-width: 320px; }
-.slide-fill { border-radius: 28px; background-color: alpha(#d4202c, 0.35); min-height: 56px; }
+.slide-track { border-radius: 99px; background-color: @a_surf2; border: none; min-width: 320px; }
+.slide-fill { border-radius: 99px; background-color: alpha(#d4202c, 0.35); min-height: 56px; }
 .slide-text { color: @a_sub; font-weight: 600; }
 .hazard-inner .slide-track { background-color: #2b2b2b; }
 .hazard-inner .slide-text { color: #dddddd; }
 .slide-knob { min-width: 48px; min-height: 48px; border-radius: 99px; background-color: #d4202c;
   color: #ffffff; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 .slide-knob image { color: #ffffff; }
-.slide-knob:focus-visible { outline: 3px solid #62a0ea; outline-offset: 2px; }
+/* The ring is inside the knob: outside it, the edge of the bar cut it off. */
+.alp .slide-knob:focus:focus-visible { outline: 3px solid #ffffff; outline-offset: -6px; }
+.slide-track:disabled { opacity: 0.55; }
 .slide-track.done { background-color: #d4202c; }
 .slide-track.done .slide-text { color: #ffffff; }
 .danger-box { border-radius: 12px; padding: 12px 14px; border: none; background-color: @a_surf; }
@@ -621,19 +845,32 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 
 /* Files (demo 0.28): the side list, its Secret folder, the tool row.
    All of them are also "flat", which leaves out the grey of other buttons. */
-.alp button.files-side { min-height: 26px; padding: 3px 8px; border-radius: 8px;
+.alp button.files-side { min-height: 19px; padding: 7px 10px; font-size: 11pt; border-radius: 8px;
   color: @a_txt; font-weight: 400; }
 .alp button.files-side:hover { background-color: @a_surf2; }
-.alp button.files-side.on { background-color: @a_sel; font-weight: 700; }
-.alp button.files-side-title { font-size: 10pt; font-weight: 700; color: @a_sub; }
-.alp button.files-secret { border: 1.5px dashed @i_vio; color: @i_vio; font-weight: 600; margin-top: 2px; }
-.alp button.files-tool { min-height: 26px; padding: 4px 12px; background-color: @a_surf2; color: @a_txt; }
+.alp button.files-side.on { background-color: @a_surf2; }
+.alp button.files-side-title { font-size: 9pt; font-weight: 700; color: @a_sub; min-height: 15px; margin-top: 10px; letter-spacing: 0.7px; }
+.files-side-head { font-size: 8.3pt; font-weight: 700; letter-spacing: 0.9px; color: @a_mut; }
+/* The Secret folder's own colour, used nowhere else (ADR 0037): neon purple
+   with black diagonal stripes. No words stand on the stripes. */
+.alp button.files-secret, .alp button.files-secret:hover { padding: 2px;
+  background-image: repeating-linear-gradient(45deg, #111111 0px, #111111 6px, #9d4edd 6px, #9d4edd 12px); }
+.files-secret > box { background-color: #1b0f26; border-radius: 6px; padding: 5px 8px; }
+.files-secret:hover > box, .files-secret.on > box { background-color: #3a1f52; }
+.files-secret label { color: #e0aaff; }
+.secret-tape { min-height: 12px; border-radius: 6px;
+  background-image: repeating-linear-gradient(135deg, #b026ff 0px, #b026ff 14px, #0b0b0d 14px, #0b0b0d 28px); }
+.alp button.gallery-secret { border: 1.5px solid #b026ff; }
+.secret-band { border: 2px solid #b026ff; border-radius: 12px; padding: 10px; }
+.alp button.files-tool { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; background-color: @a_surf2; color: @a_txt; }
 .alp button.files-tool:hover { background-color: @a_hov; }
-.alp button.files-tool:checked { background-color: #3584e4; color: #ffffff; }
-.alp .files-tools dropdown > button { min-height: 26px; padding: 4px 10px; }
+.alp button.files-tool:checked { background-color: @a_acc; color: @a_acc_fg; }
+.alp .files-tools dropdown > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn), .alp row .files-tools dropdown > button:not(.help-btn):not(.swatch):not(.flat) { min-height: 26px; padding: 5px 10px; font-weight: 400; font-size: 12pt; border-radius: 8px;
+  background-color: @a_inp; border: 1px solid @a_line; }
+.alp .files-tools dropdown > button label { font-weight: 400; }
 .alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
-.files-tools entry { min-height: 34px; }
-.alp button.files-crumb { min-height: 24px; padding: 0 6px; }
+.alp .files-tools entry { min-height: 34px; }
+.alp button.files-crumb { min-height: 18px; padding: 2px 4px; border-radius: 5px; font-size: 11pt; font-weight: 400; color: @a_cbt; }
 /* The small moving graphs (demo 0.28 spark) */
 .spark-card { padding: 12px 14px; border-radius: 12px; background-color: @a_surf; }
 .spark-blue { color: @i_blue; }
@@ -641,7 +878,60 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .spark-green { color: @i_ok; }
 .spark-orange { color: @i_or; }
 .files-grid, .files-list { background: transparent; }
-.files-grid > child { border-radius: 10px; }
+.files-grid > child { background-color: @a_surf; border-radius: 12px; padding: 12px 6px; margin: 0 10px 10px 0; }
+.files-grid > child:hover { background-color: @a_surf2; }
+.files-grid > child label { font-size: 10.2pt; }
+/* The Disk manager (demo: .mgr) */
+.disk-list { background: none; }
+.alp .disk-list > row { background-color: @a_surf; border: 2px solid transparent; border-radius: 12px; padding: 10px 12px; margin-bottom: 6px; min-height: 36px; }
+.alp .disk-list > row:hover { background-color: @a_surf2; }
+.alp .disk-list > row:selected { background-color: @a_sel; border-color: #3584e4; color: @a_txt; }
+.disk-name { font-size: 12pt; font-weight: 700; }
+.disk-small { font-size: 10.2pt; color: @a_sub; }
+.disk-sub { font-size: 12pt; color: @a_sub; }
+.disk-pane-card { background-color: @a_surf; border-radius: 14px; }
+.disk-pane { padding: 16px; }
+.disk-used { background-color: @a_cb; border-radius: 12px; padding: 6px 12px; }
+.disk-used label { color: @a_cbt; font-size: 10.2pt; font-weight: 600; }
+.disk-bar { border-radius: 8px; font-size: 9pt; font-weight: 700; }
+.disk-bar label { font-size: 9pt; font-weight: 700; color: #000000; }
+.disk-bar .on-57e389 { background-color: #57e389; }
+.disk-bar .on-62a0ea { background-color: #62a0ea; }
+.disk-bar .on-c061cb { background-color: #c061cb; }
+.disk-bar .on-8ff0b3 { background-color: #8ff0b3; }
+.disk-bar .on-f5c211 { background-color: #f5c211; }
+.disk-bar .on-555555 { background-color: #555555; color: #ffffff; }
+.disk-table { padding: 6px 14px 12px 14px; }
+.disk-key, .disk-value { font-size: 10.8pt; }
+.disk-key { color: @a_sub; }
+/* Notifications and logs (demo: .notice25) */
+.title-notes { font-size: 18.6pt; font-weight: 700; letter-spacing: -0.6px; }
+.alp entry.notes-search { background-color: @a_surf; border-radius: 11px; min-height: 39px; padding: 0 14px; }
+.alp button.small-btn:not(.flat):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; }
+.count { font-size: 9pt; font-weight: 600; border-radius: 7px; min-width: 13px; padding: 1px 4px; background-color: rgba(128,128,128,0.15); }
+button:checked .count { background-color: rgba(255,255,255,0.21); }
+.notes-day { padding: 10px 4px; }
+.notes-day label { font-size: 11.2pt; font-weight: 700; color: @a_sub; }
+.notes-day label.count { font-size: 9.7pt; font-weight: 600; }
+.notes-list { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 0 16px; }
+.alp .notes-list > row { background: none; padding: 11px 0; min-height: 38px; }
+.alp .notes-list > row:not(:first-child) { border-top: 1px solid @a_line; }
+.note-small { font-size: 10.55pt; color: @a_sub; }
+/* A quiet line about the page (demo: .fnote) */
+.files-note { background-color: @a_hb; border-radius: 10px; padding: 8px 12px; }
+.alp .files-note label { font-size: 10.2pt; color: @a_sub; }
+.alp .files-note.large label { font-size: 11.4pt; }
+/* The card's folders in one card with the search over them (demo: .impl) */
+.pack { background-color: @a_surf; border-radius: 12px; padding: 10px 12px; }
+.alp .pack .boxed-list > row { background: none; border: none; border-radius: 8px; margin: 0; min-height: 46px; }
+.alp .pack .boxed-list > row.activatable:hover { background-color: @a_surf2; }
+.alp .pack .boxed-list > row > box.header { margin: 0 4px; padding: 0; min-height: 46px; }
+.pack .boxed-list > row > box.header > box.title { margin: 0; padding: 0; }
+.pack checkbutton check { min-width: 18px; min-height: 18px; }
+.alp .pack entry { min-height: 34px; }
+.alp .pack button.pill { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; }
+.alp button.two-ways { min-height: 20px; padding: 14px; font-size: 10.2pt; border-radius: 10px; }
+.hero-badge.grass { background-color: #a5e856; color: #184418; }
 .alp .files-list > row { min-height: 0; padding: 7px 8px; }
 
 /* Choosing single files (demo 0.28 picker24) */
@@ -649,7 +939,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .pick-grid > child { border-radius: 14px; padding: 5px; background: none; }
 .pick-cell { padding: 8px; border-radius: 12px; border: 2px solid transparent; background-color: @a_surf; }
 .pick-grid > child:hover .pick-cell:not(.on) { border-color: @a_line; }
-.pick-cell.on { border-color: #3584e4; background-color: mix(@a_surf, #3584e4, 0.13); }
+.pick-cell.on { border-color: @a_acc; background-color: mix(@a_surf, @a_acc, 0.13); }
 .pick-picture { border-radius: 6px; background-color: @a_surf2; }
 .pick-tick { min-width: 20px; min-height: 20px; border-radius: 999px; border: 1px solid #ffffff;
   background-color: rgba(24,25,29,0.47); color: #ffffff; margin: 5px; }
@@ -661,7 +951,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .pick-side listview { background: transparent; }
 .pick-side listview > row { border-radius: 10px; padding: 7px 6px; min-height: 0; }
 .pick-side listview > row:hover { background-color: @a_surf2; }
-.pick-frame { border: 1px solid #3584e4; border-radius: 4px; background-color: rgba(53,132,228,0.15); }
+.pick-frame { border: 1px solid @a_acc; border-radius: 4px; background-color: alpha(@a_acc, 0.15); }
 "#;
 
 /// Opens a done setup step again (main.rs), with the words for its
@@ -678,6 +968,7 @@ thread_local! {
     static SCALE: Cell<f64> = const { Cell::new(1.0) };
     static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
     static LOOK: Cell<Look> = const { Cell::new(Look::Dark) };
+    static COLOURS: Cell<Colours> = const { Cell::new(Colours::DEFAULT) };
     /// The demo icons drawn so far (image, id, size at 1.0, colour), drawn
     /// again when the look or the scale changes.
     static DRAWN: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
@@ -748,17 +1039,38 @@ pub fn scale_css(css: &str, scale: f64) -> String {
     out
 }
 
+/// Light only: the tiles of Home have a black border, as in the demo.
+const LIGHT_HOME: &str = "
+.home-scroll:not(.photo) .glass { border-color: #000000; }
+";
+
 /// The whole style sheet of one look at one scale.
-fn sheet(look: Look, scale: f64) -> String {
-    let colours = match look {
-        Look::Dark => DARK,
-        Look::Light => LIGHT,
+fn sheet(look: Look, colours: Colours, scale: f64) -> String {
+    let (names, more) = match look {
+        Look::Dark => (DARK, ""),
+        Look::Light => (LIGHT, LIGHT_HOME),
     };
-    scale_css(&format!("{colours}{CSS}"), scale)
+    let own = colours.css(look == Look::Dark);
+    scale_css(&format!("{names}{own}{CSS}{more}"), scale)
+}
+
+/// The colours chosen now.
+pub fn colours() -> Colours {
+    COLOURS.get()
+}
+
+/// Changes the chosen colours of the whole screen at once; returns false
+/// when they did not change.
+pub fn set_colours(c: Colours) -> bool {
+    if COLOURS.replace(c) == c {
+        return false;
+    }
+    load_css();
+    true
 }
 
 fn load_css() {
-    let css = sheet(LOOK.get(), scale());
+    let css = sheet(LOOK.get(), COLOURS.get(), scale());
     PROVIDER.with(|p| {
         let mut p = p.borrow_mut();
         let prov = p.get_or_insert_with(|| {
@@ -856,6 +1168,7 @@ fn show_look() {
 
 /// Loads the look for the whole screen (once, at start).
 pub fn install(theme: &Theme) {
+    held::watch();
     LOOK.set(theme.look);
     show_look();
     // The project's own icons (the Settings gear: the image's Adwaita has
@@ -946,6 +1259,8 @@ pub enum Tone {
     Teal,
     /// The demo's yellow-green of an open padlock ("Not encrypted").
     Lime,
+    /// The orange of the ALP-OS disk in the summary.
+    Orange,
     Grey,
 }
 
@@ -961,6 +1276,7 @@ impl Tone {
             Tone::Violet => ("#dc8add", "#8a3fb0"),
             Tone::Teal => ("#33d1c9", "#0b7a75"),
             Tone::Lime => ("#bbdb4d", "#5c7300"),
+            Tone::Orange => ("#ffa348", "#b05000"),
             Tone::Grey => ("#c4c6cc", "#4a4a52"),
         };
         match look {
@@ -978,11 +1294,12 @@ impl Tone {
             Tone::Violet => "tone-violet",
             Tone::Teal => "tone-teal",
             Tone::Lime => "tone-lime",
+            Tone::Orange => "tone-orange",
             Tone::Grey => "tone-grey",
         }
     }
 
-    pub const ALL: [Tone; 8] = [
+    pub const ALL: [Tone; 9] = [
         Tone::Ok,
         Tone::Warn,
         Tone::Bad,
@@ -990,6 +1307,7 @@ impl Tone {
         Tone::Violet,
         Tone::Teal,
         Tone::Lime,
+        Tone::Orange,
         Tone::Grey,
     ];
 
@@ -1019,6 +1337,12 @@ pub fn name(w: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible>), text: &str) {
     w.set_tooltip_text(Some(text));
 }
 
+/// Its spoken name only: for what shows these words itself, where a tooltip
+/// would say them twice and cover what is next to it.
+pub fn say(w: &impl IsA<gtk4::Accessible>, text: &str) {
+    w.update_property(&[gtk4::accessible::Property::Label(text)]);
+}
+
 /// Keyboard path for a slide (review U6): hold Enter or Space for two
 /// seconds and the slide fills; releasing early empties it. The slide's own
 /// `value_changed` handlers then run exactly as for a drag.
@@ -1036,7 +1360,7 @@ pub fn hold_to_confirm(slide: &gtk4::Scale) {
             ) {
                 return glib::Propagation::Proceed;
             }
-            if started.get().is_none() {
+            if started.get().is_none() && held::fresh() {
                 started.set(Some(std::time::Instant::now()));
                 let s = s.clone();
                 let started = started.clone();
@@ -1084,7 +1408,8 @@ pub fn icon(name: &str, size: i32) -> gtk4::Image {
 /// An icon on a tinted rounded square (tiles, rows): the demo's drawing
 /// where it has one.
 pub fn chip(name: &str, tone: Tone, px: i32) -> gtk4::Image {
-    let i = drawn_or_theme(name, px, tone);
+    // A row's icon is 22 px in a 38 px square (demo: `.row .ico`).
+    let i = drawn_or_theme(name, if px == 20 { 22 } else { px }, tone);
     i.add_css_class("chip");
     i.set_halign(gtk4::Align::Start);
     i.set_valign(gtk4::Align::Center);
@@ -1108,6 +1433,21 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
     // so are the solid tiles of the setup choice.
     let (color, dark) = match tone {
         _ if i.has_css_class("on-colour") => ("#ffffff", true),
+        _ if i.has_css_class("in-words") && LOOK.get() == Look::Dark => ("#ffffff", true),
+        _ if i.has_css_class("in-words") => ("#1d1d1f", false),
+        // On the light green of Import: its dark green.
+        _ if i.has_css_class("grass") => ("#184418", false),
+        _ if i.has_css_class("on-lime") => ("#233300", false),
+        _ if i.has_css_class("on-sky") => ("#1b4f9c", false),
+        // The points of an open way, in that way's colour.
+        _ if i.has_css_class("ink-full") => ("#3584e4", LOOK.get() == Look::Dark),
+        _ if i.has_css_class("ink-live") => ("#26a269", LOOK.get() == Look::Dark),
+        _ if i.has_css_class("ink-restore") && LOOK.get() == Look::Dark => ("#f4c84f", true),
+        _ if i.has_css_class("ink-restore") => ("#9a6700", false),
+        _ if i.has_css_class("ink-internal") => ("#d9652b", LOOK.get() == Look::Dark),
+        _ if i.has_css_class("ink-portable") => ("#b768bd", LOOK.get() == Look::Dark),
+        // The disks of the setup are one blue in both looks.
+        _ if i.has_css_class("disk-blue") => ("#3584e4", LOOK.get() == Look::Dark),
         _ if i.has_css_class("on-yellow") => ("#06201f", false),
         Tone::Warn if i.has_css_class("ring") => ("#b36b00", false),
         Tone::Bad if i.has_css_class("ring") => ("#c4000f", false),
@@ -1138,7 +1478,12 @@ fn draw(id: &'static str, size: i32) -> gtk4::Image {
             size,
         });
     });
-    // Another tone, another colour (a check that turns into a warning).
+    follow_tone(&i);
+    i
+}
+
+/// Another tone, another colour (a check that turns into a warning).
+fn follow_tone(i: &gtk4::Image) {
     i.connect_css_classes_notify(|i| {
         if i.storage_type() == gtk4::ImageType::Paintable
             && let Some((id, size)) = drawn_as(i)
@@ -1146,7 +1491,6 @@ fn draw(id: &'static str, size: i32) -> gtk4::Image {
             paint(i, id, size);
         }
     });
-    i
 }
 
 /// One of the demo's icons in a colour of the caller's own (the top bar's
@@ -1172,11 +1516,19 @@ pub fn two_colour_icon(id: &str, size: i32, ink: &str, paper: &str) -> Option<gt
 /// such as after the light/dark switch).
 pub fn paint_demo_icon(i: &gtk4::Image, id: &str, size: i32, color: &str) {
     if let Some(svg) = alp_screen::icons::svg(id, dark()) {
+        paint_drawing(i, svg, size, color);
+    }
+}
+
+/// Draws `svg` into `i` in one colour.
+pub fn paint_drawing(i: &gtk4::Image, svg: &str, size: i32, color: &str) {
+    i.set_pixel_size(px(size));
+    {
         let drawn = alp_screen::icons::tinted(svg, color, (px(size) * 3).max(1) as u32);
         let bytes = glib::Bytes::from_owned(drawn.into_bytes());
         match gtk4::gdk::Texture::from_bytes(&bytes) {
             Ok(t) => i.set_paintable(Some(&t)),
-            Err(e) => eprintln!("alp-screen: icon {id}: {e}"),
+            Err(e) => eprintln!("alp-screen: a drawing: {e}"),
         }
     }
 }
@@ -1208,6 +1560,26 @@ pub fn set_icon(i: &gtk4::Image, name: &str) {
     });
     match (id, size) {
         (Some(id), Some(size)) => paint(i, id, size),
+        // It began as an icon of the theme: from now on it is a drawing.
+        (Some(id), None) => {
+            let size = ICONS
+                .with(|v| {
+                    v.borrow()
+                        .iter()
+                        .find(|(w, _)| w.upgrade().as_ref() == Some(i))
+                        .map(|(_, s)| *s)
+                })
+                .unwrap_or(20);
+            DRAWN.with(|v| {
+                v.borrow_mut().push(Drawn {
+                    image: i.downgrade(),
+                    id,
+                    size,
+                });
+            });
+            follow_tone(i);
+            paint(i, id, size);
+        }
         _ => i.set_icon_name(Some(name)),
     }
 }
@@ -1236,25 +1608,124 @@ fn drawn_or_theme(name: &str, size: i32, tone: Tone) -> gtk4::Image {
 /// the demo's icons in the tone's colour; a theme icon's name gives the
 /// demo's drawing for it, or the theme icon.
 pub fn hero(name: &str, tone: Tone) -> gtk4::Image {
-    let i = drawn_or_theme(name, if tone == Tone::Grey { 84 } else { 56 }, tone);
+    let i = drawn_or_theme(name, if tone == Tone::Grey { 84 } else { 44 }, tone);
+    i.add_css_class("hero-badge");
+    if tone != Tone::Grey {
+        i.add_css_class("small");
+    }
+    i.set_halign(gtk4::Align::Center);
+    i
+}
+
+/// The same tile with the larger drawing of the two lock pages.
+pub fn hero_large(name: &str, tone: Tone) -> gtk4::Image {
+    let i = drawn_or_theme(name, 56, tone);
     i.add_css_class("hero-badge");
     i.set_halign(gtk4::Align::Center);
     i
 }
 
+/// The status on a disc: Home and the lock screen (52 px).
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
+pub fn hero_ring(name: &str, tone: Tone) -> gtk4::Image {
+    let i = drawn_or_theme(name, 30, tone);
+    for c in ["hero-badge", "ring"] {
+        i.add_css_class(c);
+    }
+    i.set_halign(gtk4::Align::Center);
+    i.set_valign(gtk4::Align::Center);
+    i
+}
+
+/// Another size for a [`hero`]: the drawing `size` px, the whole tile
+/// `whole` px (100, 110 or 120).
+pub fn hero_resize(i: &gtk4::Image, size: i32, whole: i32) {
+    i.remove_css_class("small");
+    i.add_css_class(&format!("w{whole}"));
+    i.set_pixel_size(px(size));
+    ICONS.with(|v| {
+        for (w, s) in v.borrow_mut().iter_mut() {
+            if w.upgrade().as_ref() == Some(i) {
+                *s = size;
+            }
+        }
+    });
+    let id = DRAWN.with(|v| {
+        let mut v = v.borrow_mut();
+        let d = v
+            .iter_mut()
+            .find(|d| d.image.upgrade().as_ref() == Some(i))?;
+        d.size = size;
+        Some(d.id)
+    });
+    if let Some(id) = id {
+        paint(i, id, size);
+    }
+}
+
 /// A button with an icon before its words; the arrow of a main button
 /// ("Continue") comes after them, as in the demo.
 pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
+    // The arrow belongs to the page's main button; a button at the end of a
+    // row has its words only (demo).
+    if icon_name.is_empty()
+        || (icon_name == "go-next-symbolic"
+            && !classes
+                .iter()
+                .any(|c| matches!(*c, "suggested-action" | "pill")))
+    {
+        return gtk4::Button::builder()
+            .label(text)
+            .css_classes(classes.to_vec())
+            .build();
+    }
+    if icon_name.starts_with("alp:") {
+        // One of the demo's drawings before the words, in their colour.
+        let i = drawn_or_theme(icon_name, 16, Tone::Blue);
+        let coloured = classes
+            .iter()
+            .any(|c| matches!(*c, "suggested-action" | "destructive-action"));
+        i.add_css_class(if coloured { "on-colour" } else { "in-words" });
+        i.set_valign(gtk4::Align::Center);
+        let row = gtk4::Box::builder()
+            .spacing(px(7))
+            .halign(gtk4::Align::Center)
+            .build();
+        row.append(&i);
+        row.append(&gtk4::Label::new(Some(text)));
+        let b = gtk4::Button::builder()
+            .child(&row)
+            .css_classes(classes.to_vec())
+            .build();
+        b.update_property(&[gtk4::accessible::Property::Label(text)]);
+        return b;
+    }
     let content = adw::ButtonContent::builder()
         .icon_name(icon_name)
         .label(text)
         .use_underline(false)
         .build();
+    if icon_name == "go-next-symbolic" {
+        content.add_css_class("goes-on");
+    }
     arrow_last(&content, icon_name);
     gtk4::Button::builder()
         .child(&content)
         .css_classes(classes.to_vec())
         .build()
+}
+
+/// The bottom bar's main button with a drawing before its words and the
+/// arrow after them (demo 0.28: Lock on Home).
+#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
+pub fn forward_button(icon_name: &str, text: &str) -> gtk4::Button {
+    let b = button(icon_name, text, &["suggested-action", "pill"]);
+    if let Some(row) = b.child().and_downcast::<gtk4::Box>() {
+        let arrow = icon("go-next-symbolic", 16);
+        arrow.set_margin_start(px(5));
+        row.append(&arrow);
+    }
+    b
 }
 
 /// Turns the order of icon and words round for a forward arrow. Only the
@@ -1269,6 +1740,92 @@ fn arrow_last(content: &adw::ButtonContent, icon_name: &str) {
     };
     if let Some(b) = content.first_child() {
         b.set_direction(if forward { turned } else { normal });
+    }
+}
+
+/// A choice with one answer today, drawn like the demo's select box.
+pub fn select_look(text: &str) -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .css_classes(["select-look"])
+        .valign(gtk4::Align::Center)
+        .build();
+    b.append(
+        &gtk4::Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .hexpand(true)
+            .build(),
+    );
+    b.append(&icon("pan-down-symbolic", 16));
+    b.set_hexpand(false);
+    b
+}
+
+/// Draws a row's choice like the demo's select box: its own height in the
+/// middle of the row, the arrow at its end.
+pub fn as_select(row: &adw::ComboRow) {
+    let Some(b) = find_class(row.upcast_ref(), "suffixes") else {
+        return;
+    };
+    b.set_valign(gtk4::Align::Center);
+    // Only the words grow inside the box, not the box in the row.
+    b.set_hexpand(false);
+    let mut c = b.last_child();
+    while let Some(w) = c {
+        if w.is::<gtk4::Image>() || w.is::<gtk4::ListView>() {
+            w.set_hexpand(w.is::<gtk4::ListView>());
+        }
+        c = w.prev_sibling();
+    }
+}
+
+/// A small coloured label with one of the demo's drawings before its words.
+pub struct Pill {
+    pub root: gtk4::Box,
+    pub label: gtk4::Label,
+}
+
+pub fn pill(icon: &str, words: &str, tone: Tone) -> Pill {
+    let root = gtk4::Box::builder()
+        .spacing(px(5))
+        .css_classes(["pill-chip", tone.class()])
+        .valign(gtk4::Align::Center)
+        .halign(gtk4::Align::Center)
+        .build();
+    let i = drawn_or_theme(icon, 14, tone);
+    if tone == Tone::Lime {
+        i.add_css_class("on-lime");
+    }
+    if !icon.is_empty() {
+        root.append(&i);
+    }
+    let label = gtk4::Label::new(Some(words));
+    root.append(&label);
+    Pill { root, label }
+}
+
+/// "Encrypted" (blue, closed lock) or "Not encrypted" (lime, open lock).
+pub struct LockPill {
+    pub root: gtk4::Box,
+    closed: gtk4::Box,
+    open: gtk4::Box,
+}
+
+impl LockPill {
+    pub fn new(t: &alp_screen::i18n::Texts) -> Self {
+        let root = gtk4::Box::builder().visible(false).build();
+        let closed = pill("alp:lockC", &t.t("summary.encrypted"), Tone::Blue).root;
+        let open = pill("alp:lockO", &t.t("summary.open"), Tone::Lime).root;
+        root.append(&closed);
+        root.append(&open);
+        LockPill { root, closed, open }
+    }
+
+    /// `None`: nothing to say.
+    pub fn show(&self, encrypted: Option<bool>) {
+        self.root.set_visible(encrypted.is_some());
+        self.closed.set_visible(encrypted == Some(true));
+        self.open.set_visible(encrypted == Some(false));
     }
 }
 
@@ -1307,6 +1864,20 @@ pub fn text(s: &str, classes: &[&str], center: bool) -> gtk4::Label {
         .xalign(if center { 0.5 } else { 0.0 })
         .max_width_chars(58)
         .build()
+}
+
+/// Shows `s` in `l` with the words between two `*` heavier.
+pub fn set_strong(l: &gtk4::Label, s: &str) {
+    let safe = glib::markup_escape_text(s);
+    let mut out = String::new();
+    for (i, part) in safe.split('*').enumerate() {
+        if i % 2 == 1 {
+            out.push_str(&format!("<span weight=\"800\">{part}</span>"));
+        } else {
+            out.push_str(part);
+        }
+    }
+    l.set_markup(&out);
 }
 
 /// A note with an icon in front: `kind` is "", "warn" or "bad".
@@ -1627,12 +2198,20 @@ pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     c
 }
 
+/// Room for the focus ring (3 px, 2 px away) at the edge of a page that
+/// scrolls: a scrolled window cuts off what is drawn outside it.
+const RING: i32 = 6;
+
 /// Like [`panel`], but the page scrolls only `children`; `footer` (the main
 /// button or the buttons row) stays in the bottom bar, always in view.
 pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> gtk4::Box {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(px(12))
+        .margin_top(px(RING))
+        .margin_bottom(px(RING))
+        .margin_start(px(RING))
+        .margin_end(px(RING))
         .build();
     for c in children {
         content.append(*c);
@@ -1652,14 +2231,14 @@ pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i3
         .css_classes(["panel"])
         .build();
     card.append(&scrolled);
-    let c = clamp(width);
+    let c = clamp(width + 2 * RING);
     c.set_child(Some(&card));
     c.set_valign(gtk4::Align::Center);
     c.set_vexpand(true);
-    c.set_margin_top(px(12));
-    c.set_margin_bottom(px(12));
-    c.set_margin_start(px(24));
-    c.set_margin_end(px(24));
+    c.set_margin_top(px(12 - RING));
+    c.set_margin_bottom(px(12 - RING));
+    c.set_margin_start(px(24 - RING));
+    c.set_margin_end(px(24 - RING));
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
@@ -1684,6 +2263,12 @@ pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
         if let Some(l) = p.downcast_ref::<gtk4::Label>() {
             l.set_justify(gtk4::Justification::Center);
             l.set_halign(gtk4::Align::Center);
+            // Never one letter wide: GTK may ask how high the line is at its
+            // least width, and the page then grew far below the screen.
+            if l.width_chars() < 0 {
+                let n = l.label().chars().count().min(36);
+                l.set_width_chars(i32::try_from(n).unwrap_or(36));
+            }
             why.append(*p);
         } else {
             rest.push(*p);
@@ -1738,9 +2323,52 @@ pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
         bar.append(&gtk4::Box::builder().hexpand(true).build());
     } else {
         footer.set_hexpand(true);
+        if let Some(row) = footer.downcast_ref::<gtk4::Box>() {
+            why_in_the_middle(row);
+        }
     }
     bar.append(footer);
     bar
+}
+
+/// A row of Back, a "why" line and the main button: the line stands in the
+/// middle of the stretch between them (demo 0.28 `.foot .why`), and the
+/// stretch stays when the line hides.
+fn why_in_the_middle(row: &gtk4::Box) {
+    let mut lines = Vec::new();
+    let mut gap = None;
+    let mut before = None;
+    let mut c = row.first_child();
+    while let Some(w) = c {
+        c = w.next_sibling();
+        if w.is::<gtk4::Label>() && w.has_css_class("dim-label") {
+            if gap.is_none() && lines.is_empty() {
+                before = w.prev_sibling();
+            }
+            lines.push(w);
+        } else if w.is::<gtk4::Box>() && w.is_hexpand_set() && w.first_child().is_none() {
+            gap = Some(w);
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let gap = gap.unwrap_or_else(|| {
+        let g = gtk4::Box::builder().hexpand(true).build();
+        row.insert_child_after(&g, before.as_ref());
+        g.upcast()
+    });
+    let Some(gap) = gap.downcast_ref::<gtk4::Box>() else {
+        return;
+    };
+    gap.set_orientation(gtk4::Orientation::Vertical);
+    gap.set_valign(gtk4::Align::Center);
+    for w in lines {
+        row.remove(&w);
+        w.set_hexpand(true);
+        w.set_halign(gtk4::Align::Center);
+        gap.append(&w);
+    }
 }
 
 /// Lets a page scroll when the screen is small (1366 x 768 laptops,
@@ -1886,10 +2514,61 @@ mod tests {
         );
     }
 
+    /// `css` with every `open ... close` left out.
+    fn without(css: &str, open: &str, close: &str) -> String {
+        let mut parts = css.split(open);
+        let mut out = parts.next().unwrap_or("").to_string();
+        for p in parts {
+            out.push_str(p.split_once(close).map_or("", |x| x.1));
+        }
+        out
+    }
+
+    /// A coloured main button has white words everywhere: no rule gives it
+    /// another colour, and one rule keeps the text colour of the bar, card
+    /// or page it stands on out of it.
+    #[test]
+    fn a_coloured_button_never_has_dark_words() {
+        let css = without(&format!("{}{}", super::CSS, super::LIGHT_HOME), "/*", "*/");
+        let mut seen = 0;
+        for rule in css.split('}') {
+            let Some((names, body)) = rule.rsplit_once('{') else {
+                continue;
+            };
+            let own = without(names, ":not(", ")");
+            if !own.contains(".suggested-action") && !own.contains(".destructive-action") {
+                continue;
+            }
+            for v in body
+                .split(';')
+                .filter_map(|d| d.trim().strip_prefix("color:"))
+            {
+                let v = v.trim();
+                seen += 1;
+                assert!(
+                    ["@a_acc_fg", "@a_dis_fg", "#ffffff"]
+                        .iter()
+                        .any(|w| v == *w || v == format!("alpha({w}, 0.75)")),
+                    "{} has the text colour {v}",
+                    names.trim()
+                );
+            }
+        }
+        assert!(seen >= 6, "the rules were not found: {seen}");
+        // The words of a button that cannot be pressed yet are the same
+        // white, only weaker.
+        for look in [super::DARK, super::LIGHT] {
+            assert!(look.contains("@define-color a_dis_fg alpha(@a_acc_fg,"));
+        }
+        for kind in ["suggested-action", "destructive-action"] {
+            assert!(css.contains(&format!(".alp button.{kind}.{kind} label,")));
+        }
+    }
+
     #[test]
     fn the_whole_sheet_scales() {
         for look in [super::Look::Dark, super::Look::Light] {
-            let s = super::sheet(look, 2.0);
+            let s = super::sheet(look, super::Colours::DEFAULT, 2.0);
             assert!(s.contains("min-height: 84px"));
             assert!(!s.contains("min-height: 42px"));
         }
@@ -1905,7 +2584,10 @@ mod tests {
                 .filter_map(|l| l.split(' ').next().map(str::to_string))
                 .collect()
         };
-        let (dark, light) = (names(super::DARK), names(super::LIGHT));
+        // And those the person chooses.
+        let own = |dark| super::Colours::DEFAULT.css(dark);
+        let dark = names(&format!("{}{}", super::DARK, own(true)));
+        let light = names(&format!("{}{}", super::LIGHT, own(false)));
         assert_eq!(dark, light);
         let mut used = std::collections::BTreeSet::new();
         for part in super::CSS.split('@').skip(1) {

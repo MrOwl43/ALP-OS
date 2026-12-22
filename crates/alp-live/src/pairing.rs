@@ -200,7 +200,7 @@ pub enum RequestState {
     Rejected,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     pub id: String,
     pub name: String,
@@ -214,6 +214,13 @@ pub struct Request {
     phone_ref: Option<String>,
     created: Instant,
     pub state: RequestState,
+}
+
+/// Without its codes (ADR 0062).
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pairing::Request({}, {:?})", self.id, self.state)
+    }
 }
 
 struct Window {
@@ -726,7 +733,11 @@ fn sign_kid(msg: &str) -> Result<String, String> {
 
 /// Register lines: `{"entry": {…}, "sig": "<base64>"}`.
 fn register_lines() -> Vec<Value> {
-    fs::read_to_string(register_path())
+    lines_of(&register_path())
+}
+
+fn lines_of(register: &Path) -> Vec<Value> {
+    fs::read_to_string(register)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -742,7 +753,7 @@ fn register_append(d: &Device) -> Result<(), Fail> {
 /// allowlist (approve, revoke, strict and alpd's timer).
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn write_lock() -> std::sync::MutexGuard<'static, ()> {
     WRITE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -798,8 +809,13 @@ fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
 /// The devices now: later lines override earlier ones (a revocation is a
 /// new line with `revoked: true`).
 pub fn devices() -> Vec<Device> {
+    devices_in(Path::new(TLS_DIR))
+}
+
+/// [`devices`] of the register in the folder `dir`.
+pub(crate) fn devices_in(dir: &Path) -> Vec<Device> {
     let mut out: Vec<Device> = Vec::new();
-    for l in register_lines() {
+    for l in lines_of(&dir.join("devices.jsonl")) {
         let e = &l["entry"];
         let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
         let d = Device {

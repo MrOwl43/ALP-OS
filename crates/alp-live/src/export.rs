@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Copy files out of the archive to a disk of the person's (demo 0.28
 //! `export`). The archive is only read. On the disk everything goes into
-//! one folder of ours, by device, year and month; nothing that is there is
-//! changed or deleted.
+//! one folder of ours, by device, year, month and day; nothing that is there
+//! is changed or deleted.
 //!
 //! Made for hundreds of gigabytes: files are taken from the lists one by
 //! one, only names are held in memory, and an export that stopped (the disk
@@ -23,7 +23,8 @@ use serde_json::{Value, json};
 use crate::fail::Fail;
 use crate::filelist::{File, Key};
 use crate::import::{open_file, word};
-use crate::layout::clean_name;
+use crate::layout::{clean_file, clean_name};
+use crate::secret::{self, Hold};
 use crate::{archive, immich, index, media};
 
 /// The folder on the person's disk.
@@ -84,23 +85,27 @@ pub struct Item {
 impl Item {
     /// The files of one entry of the Files page: itself, and the moving
     /// half of a live photo. `live`: name and place of that half.
-    pub fn of(f: &File, live: &dyn Fn(&str) -> Option<(String, PathBuf)>) -> Vec<Item> {
+    /// `files`: the top folder of [`Key::Archive`]'s files.
+    pub fn of(
+        f: &File,
+        files: &str,
+        live: &dyn Fn(&str) -> Option<(String, PathBuf)>,
+    ) -> Vec<Item> {
         let mut folder = PathBuf::from(clean_name(&f.device, "Unknown device"));
         if let Some(d) = f.day {
-            folder.push(d.year_folder());
-            folder.push(format!("{:02}", d.month()));
+            folder.extend(crate::filelist::dated(d));
         }
         let one = |root: &str, at: PathBuf, name: &str, size| Item {
             root: root.into(),
             at,
-            name: clean_name(name, "file"),
+            name: clean_file(name, "file"),
             folder: folder.clone(),
             size,
         };
         let mut v = Vec::new();
         match (&f.key, &f.store) {
             (Key::Archive(at), _) => {
-                v.push(one(archive::FILES_MNT, at.clone(), &f.name, f.size));
+                v.push(one(files, at.clone(), &f.name, f.size));
             }
             (Key::Gallery(_), Some(at)) => {
                 v.push(one(immich::ORIGINALS, at.clone(), &f.name, f.size));
@@ -127,6 +132,26 @@ impl Item {
     fn line(&self) -> String {
         word(&self.root.join(&self.at))
     }
+}
+
+/// A line of the list of what is on a disk: no name, so a file that leaves
+/// the archive leaves none behind there. Lists from before 2026-12-22 have
+/// the names (`<size> <place>`).
+fn noted(line: &str) -> String {
+    use bitcoin_hashes::{Hash, sha256};
+    sha256::Hash::hash(line.as_bytes()).to_string()
+}
+
+/// Takes the names out of the lists of every disk that got an export.
+pub(crate) fn forget_names() -> std::io::Result<()> {
+    for f in fs::read_dir(index::path("alp/export"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        crate::import::rewrite(&f.path(), &|l| l.contains(' ').then(|| Some(noted(l))))?;
+    }
+    Ok(())
 }
 
 /// The disk's side of an export.
@@ -185,7 +210,13 @@ pub fn run(
     say: &mut dyn FnMut(At),
 ) -> Result<At, (Stop, At)> {
     let known = fs::File::open(t.done)
-        .map(|f| BufReader::new(f).lines().map_while(Result::ok).collect())
+        .map(|f| {
+            BufReader::new(f)
+                .lines()
+                .map_while(Result::ok)
+                .map(|l| if l.contains(' ') { noted(&l) } else { l })
+                .collect()
+        })
         .unwrap_or_default();
     let mut w = Work {
         t,
@@ -327,7 +358,7 @@ impl Work<'_> {
         self.at.all_bytes = (self.at.all_bytes + size).saturating_sub(i.size);
         let before = self.at.bytes;
         let there = |n: u32| folder.join(numbered(&i.name, n));
-        let line = format!("{size} {}", i.line());
+        let line = noted(&format!("{size} {}", i.line()));
         if self.known.contains(&line) {
             for n in 1..50 {
                 match fs::metadata(there(n)) {
@@ -465,13 +496,8 @@ impl Work<'_> {
 
 /// `IMG_1.jpg`, `IMG_1 (2).jpg`, …
 fn numbered(name: &str, n: u32) -> String {
-    if n == 1 {
-        return name.into();
-    }
-    match name.rsplit_once('.').filter(|(s, _)| !s.is_empty()) {
-        Some((stem, ext)) => format!("{stem} ({n}).{ext}"),
-        None => format!("{name} ({n})"),
-    }
+    let at = name.rfind('.').filter(|at| *at > 0).unwrap_or(name.len());
+    crate::layout::with_number(name, n, at)
 }
 
 // ------------------------------------------------------------------ alpd
@@ -488,6 +514,8 @@ struct Job {
     phase: Phase,
     media: String,
     label: String,
+    /// Out of the Secret folder.
+    secret: bool,
     at: At,
     why: Option<(&'static str, String)>,
     started: Instant,
@@ -513,6 +541,23 @@ pub fn working() -> bool {
 
 pub fn ask_stop() {
     CANCEL.store(true, Ordering::Relaxed);
+}
+
+/// An export out of the Secret folder ends, because the folder is closing.
+pub fn stop_secret() {
+    if job().as_ref().is_some_and(|j| j.secret) {
+        ask_stop();
+    }
+}
+
+/// See [`crate::importjob::forget_secret`].
+pub fn forget_secret() {
+    let mut j = job();
+    if j.as_ref()
+        .is_some_and(|j| j.secret && j.phase != Phase::Running)
+    {
+        *j = None;
+    }
 }
 
 /// Ask it to stop and wait for it. `true`: nothing is copied any more.
@@ -560,8 +605,14 @@ fn why(s: &Stop) -> (&'static str, String) {
 /// when no more are needed.
 pub type Files = Box<dyn FnMut(&mut dyn FnMut(File) -> bool) + Send>;
 
-/// Copy `files` (so many, so much) to the disk `media`.
-pub fn start(media: &str, all: (u64, u64), mut files: Files) -> Result<(), Fail> {
+/// Copy `files` (so many, so much) to the disk `media`. `secret`: they are in
+/// the Secret folder, with the caller's way into it.
+pub fn start(
+    media: &str,
+    all: (u64, u64),
+    mut files: Files,
+    secret: Option<Hold>,
+) -> Result<(), Fail> {
     if !index::is_open() || !archive::is_open() {
         return Err(Fail::new(
             "archive.not_open",
@@ -590,6 +641,7 @@ pub fn start(media: &str, all: (u64, u64), mut files: Files) -> Result<(), Fail>
             phase: Phase::Running,
             media: media.into(),
             label,
+            secret: secret.is_some(),
             at: At {
                 all_files: all.0,
                 all_bytes: all.1,
@@ -608,9 +660,29 @@ pub fn start(media: &str, all: (u64, u64), mut files: Files) -> Result<(), Fail>
         }
     };
     std::thread::spawn(move || {
+        let _fell = crate::job::if_it_falls(|| {
+            update(|j| {
+                j.phase = Phase::Stopped;
+                j.why = Some((
+                    "export.failed",
+                    "Copying stopped because of an error. The files copied so far are on the disk; export once more, nothing is copied twice.".into(),
+                ));
+            });
+        });
         let root = w.root.clone();
         let at_text = root.to_string_lossy().into_owned();
-        let done = index::path("alp/export").join(same);
+        // The list names the files: the Secret folder's stays in it.
+        let look = secret.is_some() && secret::look_only();
+        let (done, top) = if look {
+            // Nothing can be written in it: for this one time in memory,
+            // for root alone.
+            (secret::notes_in_memory(), secret::files())
+        } else if secret.is_some() {
+            (secret::notes().join("export"), secret::files())
+        } else {
+            (index::path("alp/export"), archive::FILES_MNT.into())
+        };
+        let (done, top) = (done.join(same), top.to_string_lossy().into_owned());
         let t = Target {
             root: &root,
             fat32: w.fat32,
@@ -623,7 +695,7 @@ pub fn start(media: &str, all: (u64, u64), mut files: Files) -> Result<(), Fail>
             all,
             &mut |copy| {
                 files(&mut |f| {
-                    Item::of(&f, &immich::asset_file)
+                    Item::of(&f, &top, &immich::asset_file)
                         .into_iter()
                         .all(&mut *copy)
                 })
@@ -631,13 +703,17 @@ pub fn start(media: &str, all: (u64, u64), mut files: Files) -> Result<(), Fail>
             &CANCEL,
             &mut |at| update(|j| j.at = at),
         );
+        if look && let Some(d) = done.parent() {
+            let _ = std::fs::remove_dir_all(d);
+        }
         let ended = w.finish();
         let (at, stopped) = match res {
             Ok(at) => (at, ended.err().map(Stop::Disk)),
             Err((s, at)) => (at, Some(s)),
         };
         eprintln!(
-            "alpd: export: {} of {} files, {} there already, {} not read, {} too large, {}",
+            "alpd: {}export: {} of {} files, {} there already, {} not read, {} too large, {}",
+            secret::log_word(secret.as_ref()),
             at.files,
             at.all_files,
             at.same,
@@ -654,6 +730,7 @@ pub fn start(media: &str, all: (u64, u64), mut files: Files) -> Result<(), Fail>
             };
             j.why = stopped.as_ref().map(why);
         });
+        drop(secret);
     });
     Ok(())
 }
@@ -688,6 +765,7 @@ pub fn json() -> Value {
             Phase::Done => "done",
             Phase::Stopped => "stopped",
         },
+        "secret": j.secret,
         "media": j.media, "label": j.label, "folder": FOLDER,
         "files": j.at.files, "all_files": j.at.all_files,
         "bytes": copied, "all_bytes": j.at.all_bytes,
@@ -917,9 +995,9 @@ mod tests {
             live: Some("y".into()),
         };
         let live = |id: &str| (id == "y").then(|| ("z.MOV".into(), "upload/a/c.mov".into()));
-        let v = Item::of(&f, &live);
+        let v = Item::of(&f, archive::FILES_MNT, &live);
         assert_eq!(v.len(), 2);
-        assert_eq!(v[0].folder, Path::new("Apple iPhone 15/2026/12"));
+        assert_eq!(v[0].folder, Path::new("Apple iPhone 15/2026/12/2026-12-10"));
         assert_eq!(
             (v[0].name.as_str(), v[1].name.as_str()),
             ("IMG 1.HEIC", "IMG 1.mov")
@@ -928,7 +1006,7 @@ mod tests {
         f.day = None;
         f.live = None;
         f.device = "../x".into();
-        let v = Item::of(&f, &live);
+        let v = Item::of(&f, archive::FILES_MNT, &live);
         assert_eq!(v[0].folder.components().count(), 1);
         assert!(!v[0].folder.to_string_lossy().contains('/'));
     }

@@ -219,6 +219,18 @@ pub fn battery_now(w: &Value, t: &Texts) -> Option<String> {
     Some(t.fill(key, &[("n", &n.to_string())]))
 }
 
+/// "76% · Charging, plugged in" (Settings > Power, demo 0.28).
+pub fn battery_line(w: &Value, t: &Texts) -> Option<String> {
+    let b = &w["system"]["battery"];
+    let n = b["percent"].as_u64()?;
+    let how = match (b["charging"].as_bool() == Some(true), n) {
+        (true, _) => "battery.charging",
+        (false, 0..=20) => "battery.soon",
+        (false, _) => "battery.on",
+    };
+    Some(format!("{n}% · {}", t.t(how)))
+}
+
 /// What the update row can do now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateAction {

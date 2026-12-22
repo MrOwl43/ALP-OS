@@ -23,10 +23,7 @@ fn name(ctx: &Ctx, m: &Media) -> String {
 
 /// The button, and the place under it for the question and the answer.
 pub fn button(ctx: &Ctx) -> (gtk4::Button, gtk4::Box) {
-    let b = gtk4::Button::builder()
-        .label(ctx.t("notes3.save"))
-        .css_classes(["pill"])
-        .build();
+    let b = style::button("alp:imp", &ctx.t("notes3.save"), &["pill"]);
     let place = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(style::px(8))

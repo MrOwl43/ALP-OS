@@ -45,7 +45,7 @@ pub fn line(t: &Texts, l: &Line) -> gtk4::Button {
     title.set_width_request(style::px(180));
     title.set_valign(gtk4::Align::Center);
     b.append(&title);
-    let value = style::text(&l.value, &[], false);
+    let value = style::text(&l.value, &["sum-value"], false);
     value.set_hexpand(true);
     value.set_valign(gtk4::Align::Center);
     b.append(&value);
@@ -53,7 +53,7 @@ pub fn line(t: &Texts, l: &Line) -> gtk4::Button {
         b.append(&chip(words, *tone));
     }
     if l.ready {
-        b.append(&chip(&format!("✓ {}", t.t("summary.ready")), Tone::Ok));
+        b.append(&ready(t, 14));
     }
     if l.change {
         b.append(&chip(&t.t("common.change"), Tone::Blue));
@@ -71,6 +71,20 @@ pub fn line(t: &Texts, l: &Line) -> gtk4::Button {
     }
     row.update_property(&[gtk4::accessible::Property::Label(&spoken.join(", "))]);
     row
+}
+
+/// READY with the demo's round tick.
+pub fn ready(t: &Texts, tick: i32) -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .spacing(style::px(5))
+        .css_classes(["pill-chip", Tone::Ok.class()])
+        .valign(gtk4::Align::Center)
+        .build();
+    b.append(&style::glyph("alp:check", Tone::Ok, tick));
+    b.append(&gtk4::Label::new(Some(&t.t("summary.ready"))));
+    // Its words are in the row's own name.
+    b.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    b
 }
 
 pub fn chip(words: &str, tone: Tone) -> gtk4::Label {

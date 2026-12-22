@@ -28,6 +28,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use alp_screen::restartplan;
+use alp_screen::secret_view::{Phase, secret_view};
 use alp_screen::set::{self, Account, ArchiveDisk};
 use alp_screen::termwindow::{self, Kind as TermKind};
 use alp_screen::webview::{Ended, Kind};
@@ -41,6 +42,7 @@ use zeroize::Zeroizing;
 use crate::dialogs::{self, Confirm, Ctx, Danger};
 use crate::disks::DisksUi;
 use crate::files::FilesUi;
+use crate::messages::card_page::CardRows;
 use crate::setup::text;
 use crate::style::{self, Tone};
 use crate::termwin::TermWin;
@@ -123,9 +125,11 @@ pub struct AdvancedUi {
     pub page: adw::PreferencesPage,
     files_row: adw::ActionRow,
     term_row: adw::ActionRow,
+    secret_row: adw::ActionRow,
     /// Settings > Advanced > Drivers and its rows, rebuilt when the state's
     /// list changes.
     drivers: adw::PreferencesGroup,
+    card: Rc<CardRows>,
     driver_rows: RefCell<Vec<adw::ActionRow>>,
     drivers_seen: RefCell<String>,
     /// "Allow the Immich app": on while the phone connection is not strict.
@@ -188,13 +192,16 @@ impl AdvancedUi {
         let group = |key: &str| adw::PreferencesGroup::builder().title(ctx.t(key)).build();
         let phones_group = group("adv.g.phones");
         page.add(&phones_group);
+        // The graphics card for smart search (ADR 0060).
+        let card = CardRows::new(ctx);
+        page.add(&card.group);
         let tools = group("adv.g.disks");
         let system = group("adv.g.system");
         let disks_row = row(
             &ctx.t("set.disks"),
             &ctx.t("set.disks.d"),
             "drive-harddisk-symbolic",
-            Tone::Teal,
+            Tone::Blue,
         );
         let disks_btn = open(ctx.t("set.open"));
         disks_row.add_suffix(&disks_btn);
@@ -297,6 +304,7 @@ impl AdvancedUi {
                     _ => "set.reboot.every.off",
                 })))
                 .build();
+            crate::style::as_select(&every);
             every.add_prefix(&style::chip("view-refresh-symbolic", Tone::Teal, 20));
             let weekday = adw::ComboRow::builder()
                 .title(t("set.reboot.weekday"))
@@ -310,6 +318,7 @@ impl AdvancedUi {
                     _ => "set.reboot.wd.sun",
                 })))
                 .build();
+            crate::style::as_select(&weekday);
             let spin = |title: &str, lo: f64, hi: f64| {
                 adw::SpinRow::builder()
                     .title(title)
@@ -381,6 +390,22 @@ impl AdvancedUi {
         page.add(&drivers);
 
         let danger_group = group("adv.g.reset");
+        // Only while there is one (ADR 0057).
+        let secret_row = row(
+            &ctx.t("secret.delete"),
+            &ctx.t("secret.delete.sub"),
+            "edit-delete-symbolic",
+            Tone::Bad,
+        );
+        let secret_btn = style::button(
+            "go-next-symbolic",
+            &ctx.t("secret.delete.btn"),
+            &["destructive-action"],
+        );
+        secret_btn.set_valign(gtk4::Align::Center);
+        secret_row.add_suffix(&secret_btn);
+        secret_row.set_visible(false);
+        danger_group.add(&secret_row);
         let reset_row = row(
             &ctx.t("admin.reset"),
             &ctx.t("admin.reset.d"),
@@ -402,8 +427,10 @@ impl AdvancedUi {
             page,
             files_row,
             term_row,
+            secret_row,
             immich_app: immich_app.clone(),
             drivers,
+            card,
             driver_rows: RefCell::new(Vec::new()),
             drivers_seen: RefCell::new(String::new()),
             quiet: Cell::new(false),
@@ -466,6 +493,10 @@ impl AdvancedUi {
                     m.immich_app_changed(row.is_active());
                 }
             });
+        }
+        {
+            let m = me.clone();
+            secret_btn.connect_clicked(move |_| m.secret_delete_ask());
         }
         {
             let m = me.clone();
@@ -532,6 +563,8 @@ impl AdvancedUi {
             .place
             .map(|p| format!(" ({p})"))
             .unwrap_or_default();
+        self.secret_row
+            .set_visible(secret_view(w).phase != Phase::None);
         self.files_row.set_visible(set::has(w, "media_files"));
         self.people.row().set_visible(set::has(w, "faces"));
         if !set::has(w, "smart_search") {
@@ -558,6 +591,7 @@ impl AdvancedUi {
             self.set_immich_app(!alp_screen::set::Phones::from_state(w).strict);
         }
         self.draw_drivers(w);
+        self.card.update(&w["gpu"]);
         self.reboot.fill(w);
         self.disks.update(w);
         self.files.update(w);
@@ -581,6 +615,73 @@ impl AdvancedUi {
     pub fn close_windows(&self) {
         self.admin_win.close();
         self.user_win.close();
+    }
+
+    // -------------------------------------------------------- Secret folder
+
+    /// Deleting the Secret folder: the ALP-OS Password, not the folder's
+    /// own (owner, 2026-12-22), then the last question with the slide.
+    fn secret_delete_ask(self: &Rc<Self>) {
+        let me = self.clone();
+        let sure = move |pw: Zeroizing<String>| {
+            let me = me.clone();
+            me.ctx.clone().post(
+                "live/secret/delete/confirm",
+                json!({"password": pw.as_str()}),
+                move |r| match r {
+                    Ok(v) => {
+                        me.secret_delete(v["confirm"].as_str().unwrap_or_default().to_string());
+                    }
+                    Err(e) => me.ctx.fail(&e),
+                },
+            );
+        };
+        if self.protected.get() {
+            dialogs::ask_password(&self.ctx, &self.page, "secret.delete.last", sure);
+        } else {
+            sure(Zeroizing::default());
+        }
+    }
+
+    fn secret_delete(&self, confirm: String) {
+        let ctx = &self.ctx;
+        let (c1, c2) = (ctx.clone(), ctx.clone());
+        dialogs::danger(
+            ctx,
+            Danger {
+                step: None,
+                title: ctx.t("secret.delete.last"),
+                lead: ctx.t("secret.delete.last.sub"),
+                lose: vec![ctx.t("secret.delete.lose")],
+                keep: vec![ctx.t("secret.delete.keep")],
+                warn: None,
+                confirm: Confirm::Slide(ctx.t("secret.delete.slide")),
+                working: None,
+                on_cancel: Rc::new(move || c1.back_to("advanced")),
+                on_confirm: Rc::new(move |h| {
+                    let c = c2.clone();
+                    c2.post(
+                        "live/secret/delete",
+                        json!({"confirm": confirm}),
+                        move |r| match r {
+                            Ok(_) => {
+                                c.refresh();
+                                let c3 = c.clone();
+                                dialogs::done_page(
+                                    &c,
+                                    &c.t("secret.deleted"),
+                                    None,
+                                    None,
+                                    move || c3.back_to("advanced"),
+                                );
+                            }
+                            Err(e) => h.fail(&e),
+                        },
+                    );
+                }),
+                extra: None,
+            },
+        );
     }
 
     // -------------------------------------------------------------- drivers
@@ -966,7 +1067,7 @@ impl AdvancedUi {
         let child = crate::webproc::start(Kind::Terminal, url, None, move |how| {
             m.end_terminal();
             match how {
-                Ended::Home => m.ctx.back_to("advanced"),
+                Ended::Home | Ended::Secret => m.ctx.back_to("advanced"),
                 Ended::Stopped => {
                     let c = m.ctx.clone();
                     dialogs::done_page(

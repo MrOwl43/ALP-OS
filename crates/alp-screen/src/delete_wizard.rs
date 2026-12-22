@@ -196,38 +196,47 @@ impl Wizard {
         }
     }
 
+    /// [`Wizard::what`] with what goes and where from between two `*`, for
+    /// heavier words.
+    pub fn what_marked(&self) -> String {
+        let disk = self.disk.replace('*', " ");
+        match &self.loss {
+            Loss::Os(_) if self.from_settings => format!("*everything* on *{disk}*"),
+            Loss::Os(os) => format!("*{os}* from *{disk}*"),
+            Loss::Files => format!("*all files* on *{disk}*"),
+            Loss::OldArchive => format!("*the old ALP-Archive* on *{disk}*"),
+            Loss::Unknown => format!("*everything* on *{disk}*"),
+        }
+    }
+
     /// Title and text of the first popup.
+    /// (the text with its heavier words between two `*`).
     pub fn popup(&self) -> (String, String) {
+        let disk = self.disk.replace('*', " ");
         match &self.loss {
             Loss::Os(os) => (
                 format!("{} found on this hard disk", os.to_uppercase()),
                 if self.from_settings {
                     format!(
-                        "You are about to delete the {os} operating system from this hard disk. This cannot be undone."
+                        "You are about to delete the *{os}* operating system from this hard disk. This cannot be undone."
                     )
                 } else {
                     format!(
-                        "You are about to delete the {os} operating system to install ALP-OS here. This cannot be undone."
+                        "You are about to delete the *{os}* operating system to install ALP-OS here. This cannot be undone."
                     )
                 },
             ),
             Loss::OldArchive => (
                 "ALP-ARCHIVE found on this hard disk".into(),
-                "You are about to delete the old ALP-Archive. This cannot be undone.".into(),
+                "You are about to delete *the old ALP-Archive*. This cannot be undone.".into(),
             ),
             Loss::Files => (
                 "FILES found on this hard disk".into(),
-                format!(
-                    "You are about to delete all files on {}. This cannot be undone.",
-                    self.disk
-                ),
+                format!("You are about to delete *all files on {disk}*. This cannot be undone."),
             ),
             Loss::Unknown => (
                 "Delete this hard disk?".into(),
-                format!(
-                    "Everything on {} will be deleted. This cannot be undone.",
-                    self.disk
-                ),
+                format!("Everything on *{disk}* will be deleted. This cannot be undone."),
             ),
         }
     }

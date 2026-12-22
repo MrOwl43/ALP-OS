@@ -852,6 +852,19 @@ Body `{"disk_id": "sdb-12"}`.
   - `500 disk.eject_failed`.
 - **Event:** `disk.eject done`.
 
+### `POST /api/v1/live/disks/rename` → 200 `{}` (feature `disk_rename`)
+
+Body `{"disk_id": "sdb-12", "partuuids": ["…"], "partuuid": "…", "name": "Holiday", "password": "…"}`: `partuuids` is every
+partition the person saw, `partuuid` the one to rename.
+- **What it does:** writes the name (label) of one partition of an external disk, in the sandbox of `disks/check` with only that
+  partition writable: `exfatlabel`, `fatlabel`, `e2label` or `ntfslabel`. No file on the disk is touched.
+- **The name:** letters A to Z, digits, space, `-` and `_`; at most 11 on exFAT and FAT32, 16 on ext4, 32 on NTFS. It is in no
+  log and no event.
+- **Never:** the archive's disk, the stick, a disk inside the computer, an open or changed disk (the checks of `disks/format`).
+- **Errors:** `403 password.wrong`, `403 disk.locked`, `404 disk.not_found`, `409 archive.busy`, `disk.changed`, `disk.refused`,
+  `422 disk.rename_name`, `422 disk.rename_kind`, `500 disk.rename_failed`.
+- **Event:** `disk.rename done` or `failed`.
+
 ### `POST /api/v1/live/disks/check` → 202 `{ "job": Job }` (feature `disk_check`, T58)
 
 Body `{"disk_id": "sdb-12"}`.
@@ -924,6 +937,14 @@ Errors: `404 disk.not_found`, `409 disk.changed`, `409 archive.busy`,
 - **`files`:** null for now.
 - **New warning `system`:** a Linux root, /usr or swap partition, or another installed operating system. The disk may start a computer.
 
+### A second disk for the archive (0.3, ADR 0058)
+
+- `GET archive/disk/add` → `{"can", "why": Fail | null, "words", "passphrase", "needed_bytes", "used_bytes", "room_bytes", "first", "disks": [...]}`. `disks` as in `install/disks`, with only `offers.full_archive`, and `disk_id` and `partuuids` for the calls below.
+- `POST archive/disk/add/check {"disk_id", "partuuids"}` → `{"confirm", "size_bytes", "room_bytes", "room_after_bytes", "erases", "warnings"}`. `confirm` works as in `disks/format/estimate`.
+- `POST archive/disk/add {"disk_id", "partuuids", "confirm", "password", "erase", "os_erase", "words", "passphrase"}` → 202, job `disk.add` (about a minute; the archive stays open). `erase: true` is needed when something is on the disk (else `disk_add.erase`), `words` when the archive has recovery words (else `disk_add.words_needed`; wrong ones end the job with `recovery.wrong`, before the disk is touched).
+- `POST archive/disk/add/retry` → 200: try again now.
+- `POST archive/disk/add/leave {"password"}` → 202, job `disk.leave`: back to one disk; nothing is erased.
+
 ### `POST /api/v1/live/disks/format` → 202 `{ "job": Job }`
 
 (2026-11-03, T49; owner: "offer quick format / secure format, explain the
@@ -990,18 +1011,40 @@ the archive's disk; allowed file systems only).
   numbers `folders` of `state.import.folders`, or the files `picked` (below). `POST media/import/stop` → 200:
   stop after the file being copied; a later look and start go on from there. `409 import.busy`,
   `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
-- `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
+- `state.import` (signed-in console only): `secret` (it goes into the Secret folder), `phase` `none`, `looking`, `found`, `running`, `done` or
   `stopped`; `media`, `label`; `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
   this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
   archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
   `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
   `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
   `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.
+- Secret folder (0.3, ADR 0057), all for the signed-in console on the screen's own socket:
+  - `state.secret` (else `null`): `phase` `none`, `locked`, `creating`, `opening`, `open`, `closing` (nobody can look, a copy is not
+    finished), `still_open` (could not be unmounted, tried again), `deleting`; `min_password`, `closes_in` (seconds). Only while `open`: `move {phase, files, all_files, bytes, all_bytes, failed,
+    seconds_left, returned, error}`; `returned`: moved photos the gallery has again. While it is not open, `state.import` and
+    `state.export` of the folder keep numbers only.
+  - Over TCP these are `404 request.not_found`, and `state.secret` is `null`.
+  - `state.secret.damaged` (while `locked`): it cannot be opened with any password; it stays as it is. `state.secret.look_only` (while
+    `open`): `null`, `disk` (one of the archive's disks is missing) or `key` (its key file is not as ALP-OS wrote it): only looking and
+    `secret/out`; everything that changes it is `409 secret.look_only`.
+  - `409 secret.maintenance`: not while the maintenance terminal runs.
+  - `POST secret/create {password}`: the folder's own new password, the only way in (`422 secret.password_short`,
+    `secret.password_letters`, `secret.password_same`: it is the ALP-OS Password). `409 secret.exists`.
+  - `POST secret/unlock {password}`: `403 password.wrong` (counted by itself, also over a restart). `POST secret/password {password, new}`:
+    another password. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
+  - `POST secret/list`, `GET secret/view?at=…`, `POST secret/find`: as `files/list`, `files/view`, `files/export/find`. `POST secret/out {media, …}`
+    or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for
+    this session.
+  - `POST secret/move {key}` or `{path, search, kind, format, device}` (never without any) → 202: move files of the archive into it.
+    `POST secret/move/find`, asked the same: `{files, bytes}`, with what belongs to them. `POST secret/move/stop`, `POST secret/move/go-on`, `POST secret/returned/delete`.
+  - `POST secret/delete/confirm {password}` with the ALP-OS Password, not the folder's → `{confirm}`, for one
+    `POST secret/delete {confirm}`.
+  - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.
 - `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
   demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
   key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
   files. `path`: folders as the page shows them (`Photos`, `Videos`, `Documents`, `Other`, `Imported`:
-  device, year, month; `Files from devices`: device, day), empty for all. `kind`: `photo`, `video`,
+  device, year, month, day; `Files from devices` the same; a day is `2026-12-10`), empty for all. `kind`: `photo`, `video`,
   `document`, `other`; `sort`: `name`, `date`, `kind`, `size`. With `search`, `format` or `device` the
   files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
   `reading`: the gallery is read for the first time and the list still grows (photos so far).
@@ -1010,17 +1053,27 @@ the archive's disk; allowed file systems only).
 - `POST files/export/find {path, search, kind, format, device}` → 200 `{files, bytes, devices}`: what an export would copy.
 - `POST files/export/start {media, path, search, kind, format, device}` (feature `archive_export`) → 202 `{}`: copy
   every file these find to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
-  device, year and month. Nothing on the disk is changed; an export that stopped goes on when started again.
+  device, year, month and day. Nothing on the disk is changed; an export that stopped goes on when started again.
   `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
-- `state.export` (signed-in console only): `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
+- `state.export` (signed-in console only): `secret` (out of the Secret folder), `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- **Less motion.** `prefs.less_motion` (off by default; `POST prefs {less_motion: true}`): the screen's moving pictures stand
+  still at the moment that says most, and pages change without moving. An older alpd leaves it out: then they move.
 - `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
   kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
   `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
   `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
   not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
+- **Colours (feature `colors`).** `prefs` has `accent` (`blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
+  `lock_color` (`sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
+- **The person's own photo behind Home (feature `home_photos`).** `POST home/background {photo: <key of files/list>}`,
+  `{folder: [names]}` or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background/photo?n=<number>` → the
+  photo, or the `n`th of the folder (at most 500 take part; it starts again at the end). `state.home_photos` (signed-in console
+  only): `{kind: "photo" | "folder", photos, change}` or `null`; `change` is another number after every choice.
+  Never a file of the Secret folder: a photo that moves there later is no choice any more before its original is deleted,
+  and a folder gives no photos while files are moving (`null`; `409 secret.move_busy` for a new choice).
 - **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
   photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
   `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
@@ -1031,7 +1084,8 @@ the archive's disk; allowed file systems only).
   `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
   `pictures: true` (photos and videos only), `dirs: true` (the menu of folders in `dirs`, at most 300), `groups`.
   `POST media/import/list {folder, format, search, offset, groups}` → the same for what the last look found (`folder`: a
-  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`.
+  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`; when that look was for the Secret folder, this,
+  `sum` and `start` answer `403 secret.locked` while the folder is not open.
 - **A choice** is `picked: {files: [id], groups: [filter], except: [[id, n]]}`: single files (at most 3000), everything a
   filter finds (at most 40 groups; a filter is what the list takes), and files taken out of the first `n` groups. `group` in
   a list is the last of the `groups` asked with that finds the file. `files/export/find {picked}` → `{files, bytes, chosen}`
@@ -1110,6 +1164,11 @@ with the words first, then gets the new pool key, opens, and the record is
 written from what is found. A failed job carries `ALP-STO-126`; its error
 key is `recovery.wrong` when the words do not open every disk (nothing
 changed; counts as a failed try), else `archive.failed`. A retry resumes.
+
+**An archive on more than one disk (ADR 0041).** `POST archive/test-old {disk, words|password}` (`{disk}` alone without encryption) answers
+`{opens, disks, missing}`: the connected disks of that archive and how many are not; `restore.left_it` when `disk` was taken out of its archive (ADR 0058). A `create-pool` or `reopen-pool` job fails with
+`restore.one_missing` while one is missing, and changes nothing. With `{"without_lost": true}` it opens what is left, only to look and to copy
+out; `restore.not_all_left` when that does not hold every file. Such an archive carries `error` `archive.look_only` (`ALP-STO-001`).
 
 ### `POST /api/v1/live/archive/cancel` → 202 `{ "job": Job }`
 
@@ -1567,6 +1626,8 @@ the computer usually helps.").
   - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
   - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
   - `archive.safety` (0.3, ADR 0055): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.
+  - `archive.adding` (0.3, ADR 0058), `null` unless a second disk is joining or leaving: `{"state", "why", "percent", "bytes_done", "bytes_total", "seconds_left", "disk", "first", "can_leave"}`. `state`: `starting`, `copying`, `paused` (`why`: `busy`, `work`), `reopening`, `closed`, `away`, `trouble` (`why`: `new_disk`, `no_room`, `damaged`, `other`), `checking` (`why`: `held` when the person stopped it), `leaving` (with any of these `why`). `disk`: the new one; `first`: the one with the full copy. `safety.disks` stays `one_disk` until it is done.
+  - `archive.add_disk_refused`: why no disk can be added now (`folder`, `adding`, `two_disks`, `look_only`, `not_open`), `null` when it can.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.
@@ -1586,7 +1647,14 @@ the computer usually helps.").
 - **`POST live/display/mode {id}`** → `{revert_in: 15}`. The screen switches. Unless `POST live/display/mode/keep {}` comes within 15 s, it switches back by itself (a black screen needs no answer). One change at a time: `409 display.busy`. An unknown `id`: `404 display.not_found`. The screen refusing: `500 display.failed`.
 - **`POST live/display/mode/revert {}`** → `{}`: go back at once (the Revert button). Nothing waiting: `409 display.no_pending`.
 - **`POST live/display/mode/keep {}`** → `{}`. The mode is kept, and set again each time the kiosk starts, but only on the same screen (a hash of its EDID identity). Nothing waiting: `409 display.no_pending`.
+- **`POST live/display/brightness {percent}`** (feature `screen_brightness`, ADR 0059) → `{brightness}`. 10 to 100, else `400 display.brightness`; kept for the next start. `state.display.brightness` is the brightness now in percent, or null where the screen has its own buttons (then `display.no_brightness`).
+- **`GET live/keyboard`** (feature `keyboard_layouts`, ADR 0059) → `{layouts, switch, pending, offered: [{id, name, short}], most}`. **`POST live/keyboard {layouts, switch}`** → `{try_seconds}`: null when layouts were only added (kept at once), else 120: the layouts from before come back unless **`POST live/keyboard/keep {password}`** follows (typed with the new layouts; no password field when the computer has none); **`POST live/keyboard/revert`** goes back at once. **`POST live/keyboard/next`** switches to the next layout, also while locked. Errors: `400 keyboard.layout | none | most | latin | switch`, `409 keyboard.busy | no_pending`, `keyboard.failed | no_keyboard | not_saved` when the computer could not do it. `state.keyboard` is `{layouts, switch, names: [{id, name, short}], pending}`, `pending` the seconds left or null.
+- **`POST live/sound {volume?, output?}`** (feature `sound`, ADR 0059): `volume` 0 to 100, `output` an id from `state.sound.outputs`; both are kept for the next start. **`POST live/sound/test {}`** plays two tones and answers at their end. Errors: `400 sound.volume | sound.output`, `sound.none` with nothing to play on, `sound.failed`. `state.sound` is `{volume, output, outputs: [{id, kind, detail}]}`, null while no sound system runs (no sound card) and on a locked screen; `kind` is `speaker | headphones | hdmi | usb | line | digital | other`, `detail` the monitor's or USB device's own name or "".
+- **`POST live/network/speed {}`** (feature `speed_test`, ADR 0059) starts the internet speed test, or does nothing while one runs. `state.speed_test` is `{running, mbps, at, error}` (`error.key` `speed.offline | speed.failed`), null on a locked screen; forgotten at a restart. **`POST live/network/settings/keep`** answers `400 network.no_address` when a fixed address did not come up.
+- **`GET live/disks`** also gives each disk `hours`, `damaged` (null: the disk does not say), `asleep` (the other values are from when it was awake), `link {kind: usb | sata | nvme | other, mbps}` and `free_bytes` (null unless ALP-OS has the disk open).
+- **`prefs.screen_off_seconds`** (feature `screen_off`): 300, 600, 1800 or 0 (never). The native screen acts on it.
 - `display_modes` is listed in `features` only when the image has `wlr-randr`.
+- **Settings from before (ADR 0041).** `state.archive.earlier_settings` is `true` while an archive without encryption keeps the settings of an earlier system with another ALP-OS Password. **`POST live/settings/earlier {password}`** brings them back with that password (`422 settings.earlier_wrong` when it is not the one); `{leave: true}` goes on without them. `settings.earlier_failed`: they could not be read.
 - **Lock after (feature `idle_lock_pref`).** `state.prefs.idle_lock_seconds` is 60, 300 (default), 900 or 1800, set through `POST live/prefs`. There is no "never" (Security, 2026-11-08); anything else gets `422 prefs.invalid`. alpd's own idle lock and `console.idle_lock_seconds` follow it.
 
 ## 0.2.7 (2026-11-15): the gallery on a new stick (ADR 0025)

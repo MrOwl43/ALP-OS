@@ -5,7 +5,10 @@
 # archive is read after these lines, so the user may change the prompt,
 # aliases and so on: it is their own space. Nothing here is a security
 # control (the limits are the user's rights, the units and the firewall).
-HISTFILE=$HOME/.bash_history
+# No history file: a typed command can hold a password (ADR 0062). The arrow
+# keys still bring back the lines of this window. Exported: also for a shell
+# started from here.
+export HISTFILE=
 # The session ends after an hour (the unit) or 30 minutes without typing.
 readonly TMOUT=1800
 PS1='\u@alparchive \w \$ '

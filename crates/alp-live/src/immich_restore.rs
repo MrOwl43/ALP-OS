@@ -654,6 +654,7 @@ pub fn gap_after(took: Duration) -> Duration {
 /// file is there ([`Ask::arrived`]): one that is cut off (the computer
 /// turned off, the disk full) must be asked for again.
 fn ask_backup(auth: &str) -> bool {
+    AGAIN.store(false, Ordering::SeqCst);
     immich::call(
         "POST",
         "/jobs",
@@ -681,8 +682,21 @@ impl Ask {
     }
 
     fn note_done(&self) {
+        if AGAIN.load(Ordering::SeqCst) {
+            return;
+        }
         let _ = immich::write_secret(&count_path(), &format!("{}\n", self.n));
     }
+}
+
+/// Access was taken away since the last backup was asked for.
+static AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// A phone was signed out: the database's backup is made anew soon, so a
+/// gallery that comes back from it does not let that phone in again.
+pub fn backup_again() {
+    AGAIN.store(true, Ordering::SeqCst);
+    let _ = fs::remove_file(count_path());
 }
 
 struct Asked {

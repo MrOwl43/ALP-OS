@@ -388,6 +388,19 @@ impl Live {
             .ok_or_else(no_pending)?
             .new
             .clone();
+        // The page is on this computer's own screen, so it can be answered
+        // also when the address did not work. Kept, it would leave the
+        // computer off the network (ADR 0059).
+        if let Ipv4::Manual(m) = new.ipv4
+            && !(self.net.ports)().iter().any(|(p, mac)| {
+                *mac == m.port && p.address.as_deref() == Some(m.address.to_string().as_str())
+            })
+        {
+            return Err(Fail::new(
+                "network.no_address",
+                "This computer did not get the address. Another device may have it, or the cable is out.",
+            ));
+        }
         let not_saved = |e: String| {
             eprintln!("alpd: network settings not saved: {e}");
             Fail::new(
@@ -405,6 +418,14 @@ impl Live {
         *lock(&self.net.confirmed) = new;
         *lock(&self.net.pending) = None;
         eprintln!("alpd: network setting kept");
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// `POST network/speed`: starts the internet speed test;
+    /// `state.speed_test` says how it goes.
+    pub(super) fn speed_test(&self, req: &Request) -> Result<Response, Fail> {
+        body(req)?;
+        alp_live::speedtest::start();
         Ok(Response::json(200, &json!({})))
     }
 
@@ -560,7 +581,8 @@ mod tests {
                 Vec::new()
             } else {
                 body.to_string().into_bytes()
-            },
+            }
+            .into(),
             ..Request::default()
         });
         (r.status, serde_json::from_slice(&r.body).unwrap())
@@ -610,8 +632,35 @@ mod tests {
     }
 
     #[test]
+    fn an_address_the_computer_did_not_get_is_not_kept() {
+        // The port still has another address: 192.168.1.50 is taken.
+        let l = api("taken", Duration::from_secs(60));
+        assert_eq!(
+            call(&l, "POST", "network/settings", &fixed("right password")).0,
+            200
+        );
+        assert_eq!(
+            key(&call(&l, "POST", "network/settings/keep", &json!({}))),
+            Some("network.no_address")
+        );
+        // Nothing stored, and it still goes back by itself or by Undo.
+        assert!(!l.net.stored.exists());
+        assert!(l.net.pending_seconds().is_some());
+        assert_eq!(
+            call(&l, "POST", "network/settings/revert", &json!({})).0,
+            200
+        );
+        assert!(!l.net.run_dir.join(alp_network::MANUAL_FILE).exists());
+    }
+
+    #[test]
     fn keep_saves_and_survives_a_restart() {
-        let l = api("keep", Duration::from_secs(60));
+        let mut l = api("keep", Duration::from_secs(60));
+        Arc::get_mut(&mut l).unwrap().net.ports = || {
+            let mut p = test_ports();
+            p[0].0.address = Some("192.168.1.50".into());
+            p
+        };
         let r = call(&l, "POST", "network/settings", &fixed("right password"));
         assert_eq!((r.0, r.1["revert_in"].as_u64()), (200, Some(60)), "{}", r.1);
         let file = std::fs::read_to_string(l.net.run_dir.join(alp_network::MANUAL_FILE)).unwrap();

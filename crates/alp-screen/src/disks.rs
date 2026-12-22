@@ -65,12 +65,12 @@ fn esc(s: &str) -> String {
     glib::markup_escape_text(s).to_string()
 }
 
-fn role_color(role: &str) -> (f64, f64, f64) {
-    match role {
-        "backup" => (0.18, 0.62, 0.45),
-        "system" => (0.25, 0.45, 0.85),
-        "free" => (0.86, 0.87, 0.90),
-        _ => (0.55, 0.56, 0.62),
+/// The demo's drawing for a kind of disk.
+fn kind_icon(d: &DiskItem) -> &'static str {
+    match alp_screen::diskfacts::kind_key(d) {
+        "disks.kind.internal" => "alp:disk",
+        "disks.kind.stick" => "alp:usb",
+        _ => "alp:exthdd",
     }
 }
 
@@ -105,64 +105,78 @@ impl DisksUi {
         }
     }
 
-    /// Shows the Disks page (`select`: the disk to open first).
+    /// Shows the Disks page (`select`: the disk to open first). Demo 0.28
+    /// `diskmgr`: the disks on the left, the chosen one on the right.
     pub fn open(self: &Rc<Self>, select: Option<String>) {
         *self.run.borrow_mut() = None;
         let ctx = &self.ctx;
+        let col = |space: i32| {
+            gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(space))
+                .build()
+        };
         let list = gtk4::ListBox::builder()
-            .css_classes(["cat-list"])
+            .css_classes(["disk-list"])
             .selection_mode(gtk4::SelectionMode::Single)
             .build();
         list.update_property(&[gtk4::accessible::Property::Label(&ctx.t("disks.title"))]);
         let side = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&list)
-            .css_classes(["cat-side"])
-            .width_request(style::px(280))
+            .width_request(style::px(300))
             .build();
-        let pane = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(12))
-            .hexpand(true)
-            .margin_top(style::px(8))
-            .margin_start(style::px(24))
-            .margin_end(style::px(24))
-            .margin_bottom(style::px(16))
-            .build();
+        let pane = col(12);
+        pane.set_hexpand(true);
+        pane.add_css_class("disk-pane");
         let pane_scroll = style::scroll(&pane);
         pane_scroll.set_hexpand(true);
+        pane_scroll.add_css_class("disk-pane-card");
         let note = style::Note::new("bad", "");
-        note.root.set_margin_start(style::px(24));
-        note.root.set_margin_end(style::px(24));
-        note.root.set_margin_bottom(style::px(8));
-        let both = gtk4::Box::builder().vexpand(true).build();
-        both.append(&side);
-        both.append(&pane_scroll);
-        let body = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
+        let both = gtk4::Box::builder()
+            .spacing(style::px(16))
             .vexpand(true)
             .build();
+        both.append(&side);
+        both.append(&pane_scroll);
+        let body = col(10);
+        body.set_vexpand(true);
+        let head = col(4);
+        head.append(&style::text(&ctx.t("disks.title"), &["title-set"], false));
+        head.append(&style::text(&ctx.t("disks.sub"), &["disk-sub"], false));
+        body.append(&head);
         body.append(&note.root);
         body.append(&both);
         pane.append(&style::text(&ctx.t("disks.loading"), &["dim-label"], false));
 
-        let reload = style::button("view-refresh-symbolic", &ctx.t("disks.reload"), &[]);
-        reload.set_valign(gtk4::Align::Center);
-        let me = self.clone();
         let sel_now: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(select.clone()));
+        let reload = style::button("view-refresh-symbolic", &ctx.t("disks.reload"), &["pill"]);
         {
-            let (me, sel) = (me.clone(), sel_now.clone());
+            let (me, sel) = (self.clone(), sel_now.clone());
             reload.connect_clicked(move |_| me.open(sel.borrow().clone()));
         }
-        let me2 = self.clone();
-        let page = dialogs::sub_window(
-            ctx,
-            &ctx.t("disks.title"),
-            Some(&ctx.t("disks.sub")),
-            Some(reload.upcast_ref()),
-            move || (me2.back)(),
-            &body,
-        );
+        let back = gtk4::Button::builder()
+            .label(ctx.t("dm.back"))
+            .css_classes(["suggested-action", "pill"])
+            .build();
+        {
+            let me = self.clone();
+            back.connect_clicked(move |_| (me.back)());
+        }
+        let foot = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .halign(gtk4::Align::End)
+            .build();
+        for b in [&reload, &back] {
+            b.set_valign(gtk4::Align::Center);
+            foot.append(b);
+        }
+        let page = col(0);
+        let window = style::window(&body, 960);
+        window.set_margin_top(style::px(18));
+        window.set_margin_bottom(style::px(18));
+        page.append(&window);
+        page.append(&style::foot_bar(foot.upcast_ref()));
         ctx.show_page("disks", &page);
 
         let view = Rc::new(View {
@@ -218,9 +232,6 @@ impl DisksUi {
                             first = Some(row.clone());
                         }
                     }
-                    for d in all.iter().filter(|d| d.offline()) {
-                        list.append(&me.offline_row(d));
-                    }
                     let pick = first.or_else(|| ids.borrow().first().map(|(r, _)| r.clone()));
                     match pick {
                         Some(r) => list.select_row(Some(&r)),
@@ -235,47 +246,50 @@ impl DisksUi {
         );
     }
 
+    /// "External disk · 4 TB".
+    fn kind_and_size(&self, d: &DiskItem) -> String {
+        let mut bits = vec![self.ctx.t(alp_screen::diskfacts::kind_key(d))];
+        if d.size_bytes > 0 {
+            bits.push(size(d.size_bytes));
+        }
+        bits.join(" · ")
+    }
+
     fn disk_row(&self, d: &DiskItem) -> gtk4::ListBoxRow {
         let ctx = &self.ctx;
-        let line = gtk4::Box::builder()
-            .spacing(style::px(12))
-            .margin_top(style::px(6))
-            .margin_bottom(style::px(6))
-            .build();
-        let icon = if d.kind == "stick" {
-            "media-removable-symbolic"
-        } else {
-            "drive-harddisk-symbolic"
-        };
-        let tone = match d.role.as_str() {
-            "backup" => Tone::Ok,
-            "system" => Tone::Blue,
-            _ => Tone::Grey,
-        };
-        line.append(&style::chip(icon, tone, 16));
+        let line = gtk4::Box::builder().spacing(style::px(10)).build();
+        line.append(&style::glyph(kind_icon(d), Tone::Blue, 22));
         let names = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .hexpand(true)
+            .valign(gtk4::Align::Center)
             .build();
         names.append(
             &gtk4::Label::builder()
                 .label(d.title())
                 .xalign(0.0)
                 .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .css_classes(["disk-name"])
                 .build(),
         );
-        let sub = format!(
-            "{} · {}",
-            ctx.texts
-                .t_or(&format!("disks.role.{}", d.role), "disks.role.other"),
-            size(d.size_bytes)
-        );
-        names.append(&style::text(&sub, &["caption", "dim-label"], false));
+        let mut sub = self.kind_and_size(d);
+        names.append(&style::text(&sub, &["disk-small"], false));
         line.append(&names);
-        if let Some(level) = d.level.as_deref()
-            && level != "ok"
-        {
-            line.append(&style::chip("dialog-warning-symbolic", Tone::Warn, 14));
+        let mut end = Vec::new();
+        if d.lock.is_some() {
+            let words = ctx.t(if d.lock.as_deref() == Some("write_protected") {
+                "dm.locked"
+            } else {
+                "dm.inuse"
+            });
+            end.push(style::pill("", &words, Tone::Blue));
+        }
+        if d.level.as_deref().is_some_and(|l| l != "ok") {
+            end.push(style::pill("alp:warn", &ctx.t("dm.look"), Tone::Warn));
+        }
+        for p in end {
+            sub = format!("{sub}, {}", p.label.label());
+            line.append(&p.root);
         }
         let row = gtk4::ListBoxRow::builder().child(&line).build();
         row.update_property(&[gtk4::accessible::Property::Label(&format!(
@@ -285,150 +299,244 @@ impl DisksUi {
         row
     }
 
-    /// The computer's own disk: listed, never chosen.
-    fn offline_row(&self, d: &DiskItem) -> gtk4::ListBoxRow {
-        let ctx = &self.ctx;
-        let col = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(4))
-            .margin_top(style::px(8))
-            .margin_bottom(style::px(8))
-            .build();
-        let head = gtk4::Box::builder().spacing(style::px(12)).build();
-        head.append(&style::chip("changes-prevent-symbolic", Tone::Grey, 16));
-        head.append(
-            &gtk4::Label::builder()
-                .label(d.title())
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk4::pango::EllipsizeMode::End)
-                .build(),
-        );
-        // One short word: it must never break ("Off-line"); the name
-        // shortens instead.
-        let offline = style::text(&ctx.t("disks.offline"), &["caption", "dim-label"], false);
-        offline.set_wrap(false);
-        head.append(&offline);
-        col.append(&head);
-        col.append(&style::text(
-            &ctx.t("disks.internal.line"),
-            &["caption", "dim-label"],
-            false,
-        ));
-        let row = gtk4::ListBoxRow::builder()
-            .child(&col)
-            .activatable(false)
-            .selectable(false)
-            .build();
-        row.update_property(&[gtk4::accessible::Property::Label(&format!(
-            "{}, {}",
-            d.title(),
-            ctx.t("disks.offline")
-        ))]);
-        row
-    }
-
     fn draw_pane(self: &Rc<Self>, view: &Rc<View>, d: &DiskItem) {
         let ctx = &self.ctx;
+        let t = &ctx.texts;
         let pane = &view.pane;
         clear(pane);
         *view.check.borrow_mut() = None;
         view.note.set("");
-        pane.append(&style::text(&d.title(), &["title-2"], false));
-        let mut bits = vec![
-            ctx.texts
-                .t_or(&format!("disks.kind.{}", d.kind), "disks.kind.external"),
-        ];
-        if d.size_bytes > 0 {
-            bits.push(size(d.size_bytes));
+        let head = gtk4::Box::builder().spacing(style::px(10)).build();
+        head.append(&style::glyph(kind_icon(d), Tone::Blue, 38));
+        let names = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
+        names.append(&style::text(&d.title(), &["title-set"], false));
+        names.append(&style::text(&self.kind_and_size(d), &["disk-sub"], false));
+        head.append(&names);
+        pane.append(&head);
+        if d.lock.is_some() {
+            let line = gtk4::Box::builder()
+                .spacing(style::px(6))
+                .css_classes(["disk-used"])
+                .build();
+            let i = style::glyph("alp:lockC", Tone::Blue, 14);
+            i.set_valign(gtk4::Align::Start);
+            line.append(&i);
+            line.append(&style::text(&ctx.t(d.lock_hint_key()), &[], false));
+            pane.append(&line);
         }
-        if d.safe_to_remove {
-            bits.push(ctx.t("disks.safe"));
-        }
-        pane.append(&style::text(&bits.join(" · "), &["dim-label"], false));
-        pane.append(&part_bar(ctx, d));
+        pane.append(&block_bar(ctx, d));
 
-        let group = adw::PreferencesGroup::new();
-        let fs: Vec<String> = {
-            let mut v: Vec<String> = d
-                .parts
-                .iter()
-                .filter(|p| !p.fs.is_empty())
-                .map(|p| p.fs.to_uppercase())
-                .collect();
-            v.dedup();
-            v
+        let table = gtk4::Grid::builder()
+            .css_classes(["disk-table"])
+            .row_spacing(style::px(8))
+            .column_spacing(style::px(16))
+            .build();
+        let rows = Cell::new(0);
+        let add = |name: &str, value: &gtk4::Widget| {
+            let n = rows.replace(rows.get() + 1);
+            table.attach(&style::text(name, &["disk-key"], false), 0, n, 1, 1);
+            value.set_halign(gtk4::Align::End);
+            value.set_hexpand(true);
+            table.attach(value, 1, n, 1, 1);
         };
-        let fs_line = if fs.is_empty() {
-            ctx.t("where.prepare.nofs")
-        } else {
-            fs.join(", ")
+        let words = |s: &str| {
+            let l = style::text(s, &["disk-value"], false);
+            l.set_justify(gtk4::Justification::Right);
+            l.set_selectable(false);
+            l
         };
-        group.add(&info_row(
-            &ctx.t("disks.fs"),
-            &fs_line,
-            "text-x-generic-symbolic",
-        ));
+        add(
+            &ctx.t("dm.contents"),
+            words(&alp_screen::diskfacts::contents(t, d)).upcast_ref(),
+        );
+        let labels: Vec<&str> = d
+            .parts
+            .iter()
+            .map(|p| p.label.as_str())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !labels.is_empty() {
+            add(&ctx.t("dm.name"), words(&labels.join(", ")).upcast_ref());
+        }
+        let mut fs: Vec<String> = d
+            .parts
+            .iter()
+            .filter(|p| !p.fs.is_empty())
+            .map(|p| p.fs.to_uppercase())
+            .collect();
+        fs.dedup();
+        if !fs.is_empty() {
+            add(&ctx.t("disks.fs"), words(&fs.join(", ")).upcast_ref());
+        }
+        if let Some(room) = d.facts.free {
+            add(&ctx.t("dm.room"), words(&size(room)).upcast_ref());
+        }
+        add(
+            &ctx.t("dm.device"),
+            words(&format!("/dev/{}", d.name)).upcast_ref(),
+        );
         if let Some(h) = d.health.as_deref()
-            && let Some(label) = ctx.texts.get(&format!("disks.health.{h}"))
+            && let Some(label) = t.get(&format!("disks.health.{h}"))
         {
-            group.add(&info_row(
+            let (icon, tone) = match h {
+                "healthy" => ("alp:check", Tone::Ok),
+                "wear" => ("alp:warn", Tone::Warn),
+                _ => ("alp:warn", Tone::Bad),
+            };
+            add(
                 &ctx.t("disks.health"),
-                &label,
-                "starred-symbolic",
-            ));
+                style::pill(icon, &label, tone).root.upcast_ref(),
+            );
         }
-        if let Some(t) = d.temperature_c {
-            group.add(&info_row(
-                &ctx.t("disks.temp"),
-                &ctx.fill("disks.temp.v", &[("n", &format!("{}", t.round() as i64))]),
-                "weather-clear-symbolic",
-            ));
+        for (name, value) in alp_screen::diskfacts::table(t, d) {
+            add(&name, words(&value).upcast_ref());
         }
-        pane.append(&group);
+        if d.facts.asleep
+            && let Some(n) = alp_screen::diskfacts::note(t, d)
+        {
+            add(&ctx.t("dh.sleeps"), words(&n).upcast_ref());
+        }
+        pane.append(&table);
 
-        let acts = gtk4::Box::builder().spacing(style::px(8)).build();
+        let acts = gtk4::Box::builder().spacing(style::px(6)).build();
+        style::wrap(&acts, 6);
         let res = style::text("", &["dim-label"], false);
         res.set_visible(false);
-        if d.can_format() {
-            let b = style::button(
-                "user-trash-symbolic",
-                &ctx.t("fmt.go"),
-                &["destructive-action"],
-            );
-            let (me, d2) = (self.clone(), d.clone());
-            b.connect_clicked(move |_| me.format_start(&d2));
-            acts.append(&b);
-        } else {
-            let hint = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(style::px(4))
-                .build();
-            let head = gtk4::Box::builder().spacing(style::px(8)).build();
-            head.append(&style::icon("changes-prevent-symbolic", 16));
-            head.append(&style::text(&ctx.t("fmt.go.locked"), &["heading"], false));
-            hint.append(&head);
-            hint.append(&style::text(
-                &ctx.t(d.lock_hint_key()),
-                &["caption", "dim-label"],
-                false,
-            ));
-            acts.append(&hint);
-        }
-        if self.has("disk_eject") && d.can_eject() {
-            let b = style::button("media-eject-symbolic", &ctx.t("disks.eject"), &[]);
+        // A disk in use keeps its buttons, grey; the line above says why.
+        let erase = style::button("alp:trash", &ctx.t("dm.erase"), &["destructive-action"]);
+        erase.set_sensitive(d.can_format());
+        let (me, d2) = (self.clone(), d.clone());
+        erase.connect_clicked(move |_| me.format_start(&d2));
+        acts.append(&erase);
+        if self.has("disk_rename") {
+            let b = style::button("alp:person", &ctx.t("dm.rename"), &[]);
+            b.set_sensitive(d.rename_part().is_some());
             let (me, d2, r) = (self.clone(), d.clone(), res.clone());
-            b.connect_clicked(move |_| me.eject(&d2, &r));
+            b.connect_clicked(move |b| me.rename(b, &d2, &r));
             acts.append(&b);
         }
-        if self.has("disk_check") && d.kind == "external" && d.lock.is_none() {
-            let b = style::button("preferences-system-symbolic", &ctx.t("disks.check"), &[]);
+        if self.has("disk_check") {
+            let b = style::button("alp:check", &ctx.t("disks.check"), &[]);
+            b.set_sensitive(d.kind == "external" && d.lock.is_none());
             let (me, d2, r, v) = (self.clone(), d.clone(), res.clone(), view.clone());
             b.connect_clicked(move |_| me.check(&v, &d2, &r));
             acts.append(&b);
         }
+        if self.has("disk_eject") {
+            let b = style::button("alp:exp", &ctx.t("disks.eject"), &[]);
+            b.set_sensitive(d.can_eject());
+            let (me, d2, r) = (self.clone(), d.clone(), res.clone());
+            b.connect_clicked(move |_| me.eject(&d2, &r));
+            acts.append(&b);
+        }
         pane.append(&acts);
         pane.append(&res);
+    }
+
+    /// "Rename": the new name, then the ALP-OS Password.
+    fn rename(self: &Rc<Self>, from: &gtk4::Button, d: &DiskItem, res: &gtk4::Label) {
+        let Some(part) = d.rename_part().cloned() else {
+            return;
+        };
+        let ctx = &self.ctx;
+        let entry = gtk4::Entry::builder()
+            .max_length(set::name_longest(&part.fs).unwrap_or(11))
+            .hexpand(true)
+            .text(&part.label)
+            .activates_default(true)
+            .build();
+        entry.set_direction(gtk4::TextDirection::Ltr);
+        let go = style::button(
+            "go-next-symbolic",
+            &ctx.t("common.continue"),
+            &["suggested-action"],
+        );
+        let cancel = gtk4::Button::builder()
+            .label(ctx.t("common.cancel"))
+            .css_classes(["flat"])
+            .build();
+        let buttons = gtk4::Box::builder()
+            .spacing(style::px(8))
+            .halign(gtk4::Align::End)
+            .build();
+        buttons.append(&cancel);
+        buttons.append(&go);
+        let title = ctx.fill("dm.rename.title", &[("name", &d.title())]);
+        let col = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .margin_top(style::px(20))
+            .margin_bottom(style::px(20))
+            .margin_start(style::px(24))
+            .margin_end(style::px(24))
+            .build();
+        col.append(&style::text(&title, &["title-3"], false));
+        col.append(&style::text(&ctx.t("dm.rename.sub"), &[], false));
+        col.append(&style::field(&ctx.t("dm.rename.label"), &entry));
+        col.append(&buttons);
+        let dialog = adw::Dialog::builder()
+            .title(title)
+            .content_width(style::px(460))
+            .child(&col)
+            .default_widget(&go)
+            .build();
+        let now = part.label.clone();
+        let fs = part.fs.clone();
+        let see = {
+            let go = go.clone();
+            move |e: &gtk4::Entry| {
+                let text = e.text();
+                go.set_sensitive(set::new_name_ok(&text, &fs) && text.trim() != now);
+            }
+        };
+        see(&entry);
+        entry.connect_changed(see);
+        {
+            let d = dialog.clone();
+            cancel.connect_clicked(move |_| {
+                d.close();
+            });
+        }
+        let (me, d1, r, from1, dialog1) = (
+            self.clone(),
+            d.clone(),
+            res.clone(),
+            from.clone(),
+            dialog.clone(),
+        );
+        go.connect_clicked(move |_| {
+            let name = entry.text().trim().to_string();
+            dialog1.close();
+            let (me, d2, r, part) = (me.clone(), d1.clone(), r.clone(), part.clone());
+            dialogs::ask_password(&me.ctx.clone(), &from1, "dm.rename.confirm", move |pw| {
+                r.set_visible(true);
+                r.set_label(&me.ctx.t("dm.rename.now"));
+                let body = json!({
+                    "disk_id": d2.id,
+                    "partuuids": d2.part_ids(),
+                    "partuuid": part.partuuid,
+                    "name": name,
+                    "password": pw.as_str(),
+                });
+                let (me, id, r) = (me.clone(), d2.id.clone(), r.clone());
+                me.ctx
+                    .clone()
+                    .post("live/disks/rename", body, move |out| match out {
+                        Ok(_) => me.open(Some(id)),
+                        Err(e) => {
+                            r.set_visible(false);
+                            me.ctx.fail(&e);
+                            let view = me.view.borrow().clone();
+                            if let Some(v) = view {
+                                v.note.say("bad", &me.ctx.err_text(&e));
+                            }
+                        }
+                    });
+            });
+        });
+        dialog.present(Some(from));
     }
 
     fn eject(self: &Rc<Self>, d: &DiskItem, res: &gtk4::Label) {
@@ -747,11 +855,7 @@ impl DisksUi {
         label: &str,
         pw: Zeroizing<String>,
     ) {
-        let shade = gtk4::Box::builder()
-            .css_classes(["wiz-shade"])
-            .hexpand(true)
-            .vexpand(true)
-            .build();
+        let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
         let (me, d1, est1, label1) = (self.clone(), d.clone(), est.clone(), label.to_string());
         let pw = Rc::new(pw);
         let shade2 = shade.clone();
@@ -937,94 +1041,66 @@ fn clear(b: &gtk4::Box) {
     }
 }
 
-fn info_row(title: &str, value: &str, icon: &str) -> adw::ActionRow {
-    let r = adw::ActionRow::builder()
-        .title(esc(title))
-        .subtitle(esc(value))
-        .build();
-    r.add_prefix(&style::chip(icon, Tone::Grey, 16));
-    r
-}
-
-/// The partition bar: width by size, colour by role; the keys under it.
-fn part_bar(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
-    let segs = set::segments(d);
-    let total: u64 = segs.iter().map(|s| s.weight).sum::<u64>().max(1);
+/// The bar of what is on the disk, words inside a block that has room for
+/// them, and the colours under it.
+fn block_bar(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
+    let blocks = alp_screen::diskfacts::blocks(&ctx.texts, d);
+    let total = blocks.iter().map(|b| b.weight).sum::<u64>().max(1) as f64;
     let col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(style::px(8))
+        .spacing(style::px(12))
         .build();
-    let draw: Vec<(&'static str, f64)> = segs
-        .iter()
-        .map(|s| (s.role, s.weight as f64 / total as f64))
-        .collect();
-    let area = gtk4::DrawingArea::builder()
-        .content_height(style::px(18))
+    // A hundred equal columns: a block takes as many as its share.
+    let area = gtk4::Grid::builder()
+        .column_homogeneous(true)
         .hexpand(true)
+        .overflow(gtk4::Overflow::Hidden)
+        .css_classes(["disk-bar"])
+        .accessible_role(gtk4::AccessibleRole::Img)
         .build();
-    area.set_draw_func(move |a, cr, w, h| {
-        let rtl = a.direction() == gtk4::TextDirection::Rtl;
-        let (w, h) = (f64::from(w), f64::from(h));
-        let mut x = 0.0;
-        for (role, share) in &draw {
-            let seg = (share * w).max(3.0);
-            let (r, g, b) = role_color(role);
-            cr.set_source_rgb(r, g, b);
-            let left = if rtl { w - x - seg } else { x };
-            cr.rectangle(left, 0.0, (seg - 2.0).max(1.0), h);
-            let _ = cr.fill();
-            x += seg;
-        }
-    });
-    let keys: Vec<String> = segs
-        .iter()
-        .map(|s| match s.part {
-            Some(i) => {
-                let p = &d.parts[i];
-                let name = if !p.label.is_empty() {
-                    p.label.clone()
-                } else if !p.name.is_empty() {
-                    p.name.clone()
-                } else {
-                    ctx.t("disks.part")
-                };
-                let fs = if p.fs.is_empty() {
-                    ctx.t("where.prepare.nofs")
-                } else {
-                    p.fs.to_uppercase()
-                };
-                let mut v = vec![name, fs];
-                if p.size_bytes > 0 {
-                    v.push(size(p.size_bytes));
-                }
-                v.join(" · ")
-            }
-            None => format!("{} · {}", ctx.t("disks.unused"), size(s.weight)),
-        })
-        .collect();
-    area.set_accessible_role(gtk4::AccessibleRole::Img);
-    area.update_property(&[gtk4::accessible::Property::Label(&keys.join(", "))]);
-    col.append(&area);
-    for (s, k) in segs.iter().zip(&keys) {
-        let (r, g, b) = role_color(s.role);
-        let hex = format!(
-            "#{:02x}{:02x}{:02x}",
-            (r * 255.0) as u8,
-            (g * 255.0) as u8,
-            (b * 255.0) as u8
-        );
+    let mut at = 0;
+    for (i, b) in blocks.iter().enumerate() {
+        let last = i + 1 == blocks.len();
+        let share = b.weight as f64 / total;
+        let wide = if last {
+            100 - at
+        } else {
+            ((share * 100.0).round() as i32).clamp(1, 99 - at)
+        };
         let l = gtk4::Label::builder()
-            .use_markup(true)
-            .label(format!(
-                "<span foreground=\"{hex}\">\u{25A0}</span>  {}",
-                esc(k)
-            ))
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["caption"])
+            .label(if share > 0.12 { &b.words } else { "" })
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .height_request(style::px(34))
+            .hexpand(true)
+            .css_classes([format!("on-{}", &b.color[1..])])
             .build();
-        l.update_property(&[gtk4::accessible::Property::Label(k)]);
-        col.append(&l);
+        if !last {
+            l.set_margin_end(style::px(2));
+        }
+        area.attach(&l, at, 0, wide.max(1), 1);
+        at += wide;
     }
+    let spoken: Vec<String> = blocks
+        .iter()
+        .map(|b| format!("{} {}%", b.words, (b.weight as f64 * 100.0 / total).round()))
+        .collect();
+    area.update_property(&[gtk4::accessible::Property::Label(&spoken.join(", "))]);
+    col.append(&area);
+    let keys = gtk4::Box::builder().spacing(style::px(14)).build();
+    style::wrap(&keys, 6);
+    for b in &blocks {
+        keys.append(
+            &gtk4::Label::builder()
+                .use_markup(true)
+                .label(format!(
+                    "<span foreground=\"{}\">\u{25A0}</span> {}",
+                    b.color,
+                    esc(&b.words)
+                ))
+                .css_classes(["disk-small"])
+                .build(),
+        );
+    }
+    col.append(&keys);
     col
 }

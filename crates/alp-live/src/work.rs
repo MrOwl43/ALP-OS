@@ -14,8 +14,9 @@
 //!
 //! **No words go in here, by design.** A line is a [`Kind`], a [`State`], a
 //! [`Wait`] and a percentage: no file, person, phone or disk name can get on
-//! the panel, whatever a caller does. The Secret folder has no kind and must
-//! not get one: nothing may tell that it exists or is open.
+//! the panel, whatever a caller does. The Secret folder has no kind of its
+//! own and must not get one: its work is "Moving files" and "Deleting files",
+//! and no text or word names it.
 //!
 //! Reporting never fails, never blocks on a disk and writes nothing, so a
 //! copy that runs for days may call it for every block.
@@ -67,8 +68,13 @@ kinds! {
     ImportLook = "import_look",
     Import = "import",
     Export = "export",
+    /// Files go from one place of the archive to another.
+    MoveFiles = "move_files",
+    DeleteFiles = "delete_files",
     /// The copy to a backup disk added in Settings.
     BackupDisk = "backup_disk",
+    /// A backup disk that was being added leaves again.
+    OneDisk = "one_disk",
     /// A disk is formatted or prepared, or an archive made on it.
     PrepareDisk = "prepare_disk",
     CheckDisk = "check_disk",
@@ -91,7 +97,13 @@ kinds! {
     GalleryRestore = "gallery_restore",
     /// Smart search looks at photos.
     SmartSearch = "smart_search",
+    /// Smart search is being turned on: the model server starts and the
+    /// photo service is restarted to use it (alpd, ADR 0056).
+    SmartSearchStart = "smart_search_start",
     Faces = "faces",
+    /// Face recognition was turned off: what it made in the gallery is
+    /// being removed (alpd, ADR 0052; can take long on a big gallery).
+    FacesOff = "faces_off",
     /// Dates, places and small pictures of new photos.
     GalleryPhotos = "gallery_photos",
     GalleryVideos = "gallery_videos",

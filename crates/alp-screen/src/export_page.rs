@@ -47,6 +47,8 @@ pub struct ExportUi {
     files: Cell<Option<u64>>,
     /// Bumped on every new search: a late answer is dropped.
     seq: Cell<u32>,
+    /// Out of the open Secret folder.
+    secret: Cell<bool>,
     /// The person wants to choose again after an export.
     again: Cell<bool>,
     on_back: Rc<dyn Fn()>,
@@ -61,12 +63,17 @@ fn clear(b: &gtk4::Box) {
 }
 
 /// A row with a menu at its end.
-fn menu_row(title: &str, sub: &str, words: &[String], on: u32) -> (adw::ActionRow, gtk4::DropDown) {
+pub fn menu_row(
+    title: &str,
+    sub: &str,
+    words: &[String],
+    on: u32,
+) -> (adw::ActionRow, gtk4::DropDown) {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     let d = gtk4::DropDown::from_strings(&w);
     d.set_selected(on);
     d.set_valign(gtk4::Align::Center);
-    d.set_width_request(style::px(240));
+    d.set_width_request(style::px(200));
     let tools = gtk4::Box::builder()
         .css_classes(["files-tools"])
         .valign(gtk4::Align::Center)
@@ -86,7 +93,7 @@ impl ExportUi {
     pub fn new(ctx: &Ctx, on_back: impl Fn() + 'static) -> Rc<Self> {
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(12))
+            .spacing(style::px(8))
             .build();
         let foot = gtk4::Box::builder()
             .spacing(style::px(12))
@@ -133,14 +140,25 @@ impl ExportUi {
             go: RefCell::new(None),
             files: Cell::new(None),
             seq: Cell::new(0),
+            secret: Cell::new(false),
             again: Cell::new(false),
             on_back: Rc::new(on_back),
         })
     }
 
     /// Shows the page for what is open on the Files page.
-    pub fn open(self: &Rc<Self>, path: &[String], kind: Option<FileType>, search: &str) {
+    pub fn open(
+        self: &Rc<Self>,
+        path: &[String],
+        kind: Option<FileType>,
+        search: &str,
+        secret: bool,
+    ) {
         self.note.set("");
+        // The devices of one place are nobody's business in the other.
+        if self.secret.replace(secret) != secret {
+            self.devices.borrow_mut().clear();
+        }
         let media = self.choice.borrow().media.clone();
         *self.choice.borrow_mut() = Choice {
             path: path.to_vec(),
@@ -246,15 +264,13 @@ impl ExportUi {
     }
 
     fn button(&self, key: &str, main: bool, f: impl Fn() + 'static) -> gtk4::Button {
-        let b = gtk4::Button::builder()
-            .label(self.ctx.t(key))
-            .css_classes(if main {
-                &["suggested-action", "pill"][..]
-            } else {
-                &["pill"][..]
-            })
-            .valign(gtk4::Align::Center)
-            .build();
+        let words = self.ctx.t(key);
+        let b = if main {
+            style::button("go-next-symbolic", &words, &["suggested-action", "pill"])
+        } else {
+            style::button("", &words, &["pill"])
+        };
+        b.set_valign(gtk4::Align::Center);
         b.connect_clicked(move |_| f());
         b
     }
@@ -343,7 +359,9 @@ impl ExportUi {
         let mut rows: Vec<gtk4::Widget> = Vec::new();
         // Files one by one, or the filters below.
         let two = gtk4::Box::builder()
-            .spacing(style::px(12))
+            .spacing(style::px(8))
+            .margin_top(style::px(10))
+            .margin_bottom(style::px(10))
             .homogeneous(true)
             .build();
         for (icon, key, mode) in [
@@ -358,13 +376,16 @@ impl ExportUi {
             inside.append(&gtk4::Label::new(Some(&t.t(key))));
             let b = gtk4::Button::builder()
                 .child(&inside)
-                .css_classes(["pill"])
+                .css_classes(["pill", "two-ways"])
                 .build();
             let me = self.clone();
             b.connect_clicked(move |_| me.pick(mode));
             two.append(&b);
         }
-        self.list.append(&two);
+        // The picker shows the archive's files, never the Secret folder's.
+        if !self.secret.get() {
+            self.list.append(&two);
+        }
         if !c.path.is_empty() {
             let r = row(
                 "folder-symbolic",
@@ -418,7 +439,7 @@ impl ExportUi {
         let e = gtk4::Entry::builder()
             .text(c.search.as_str())
             .valign(gtk4::Align::Center)
-            .width_request(style::px(240))
+            .width_request(style::px(200))
             .build();
         style::name(&e, &t.t("export3.search"));
         let r = adw::ActionRow::builder()
@@ -457,14 +478,22 @@ impl ExportUi {
         rows.push(r.upcast());
         self.list
             .append(&boxed(&rows.iter().collect::<Vec<&gtk4::Widget>>()));
-        self.list
-            .append(&style::Note::new("", &t.t("export3.open")).root);
+        self.list.append(&if self.secret.get() {
+            style::Note::new("warn", &t.t("secret.export.note")).root
+        } else {
+            style::Note::new("", &t.t("export3.open")).root
+        });
         let go = self.button("export3.go", true, || {});
         let me = self.clone();
         go.connect_clicked(move |b| {
             b.set_sensitive(false);
             let ask = me.choice.borrow().ask();
-            me.ask("live/files/export/start", ask);
+            let path = if me.secret.get() {
+                "live/secret/out"
+            } else {
+                "live/files/export/start"
+            };
+            me.ask(path, ask);
         });
         self.foot.append(&go);
         *self.go.borrow_mut() = Some(go);
@@ -505,7 +534,12 @@ impl ExportUi {
             }
             let ask = me.choice.borrow().ask();
             let me2 = me.clone();
-            me.ctx.post("live/files/export/find", ask, move |r| {
+            let path = if me.secret.get() {
+                "live/secret/find"
+            } else {
+                "live/files/export/find"
+            };
+            me.ctx.post(path, ask, move |r| {
                 if me2.seq.get() != my {
                     return;
                 }

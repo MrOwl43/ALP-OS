@@ -68,8 +68,8 @@ KeyringMode=private
 UMask=0077
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
-# Outside network for diagnostics (ping, ip); AF_UNIX only for logger
-# (/dev/log). New loopback connections are refused by nftables (T1).
+# Outside network for diagnostics (ping, ip); AF_UNIX for
+# programs that look for a socket (none is there). New loopback connections are refused by nftables (T1).
 # AF_NETLINK: ttyd's libwebsockets 4.3.3 finds the address of
 # `--interface lo` with getifaddrs(), which reads rtnetlink; when that
 # fails it binds to every address (0.0.0.0, T-TERM-01 on CI run
@@ -89,9 +89,9 @@ SocketBindDeny=any
 #
 # /run holds alpd's state, the opened disks (/run/alp/media), podman,
 # D-Bus and the users' runtime folders: the session gets an empty,
-# read-only one with only the journal's socket (logger) and the log page.
+# read-only one with only the log page. No socket of the journal: nothing
+# done here can be logged (ADR 0062).
 TemporaryFileSystem=/run:ro
-BindPaths=/run/systemd/journal/dev-log
 # T6: the log page, written as root by alpd before the session (the same
 # text as the boot log on the stick); nothing typed in the session reaches
 # journalctl. Read-only here.

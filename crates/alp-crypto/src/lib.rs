@@ -9,6 +9,7 @@
 
 use std::fmt;
 
+pub mod hide;
 pub mod keys;
 pub mod ledger;
 pub mod recovery;

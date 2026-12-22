@@ -16,6 +16,8 @@
 //! every disk is Internal ([`classes`]): nothing is offered for writing.
 
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -137,6 +139,13 @@ pub struct Smart {
     /// (a stick, a USB bridge without SMART, a disk asleep).
     pub health: Option<&'static str>,
     pub temperature_c: Option<i64>,
+    /// How long it has been switched on in its life.
+    pub hours: Option<u64>,
+    /// Areas it could not read or replaced (demo 0.28 "Damaged areas"):
+    /// replaced and waiting sectors, or an NVMe disk's media errors.
+    pub damaged: Option<u64>,
+    /// It sleeps now; the rest is from when it was last awake.
+    pub asleep: bool,
 }
 
 /// `smartctl -j -H -A -n standby` output and exit code, read (pure).
@@ -150,12 +159,30 @@ pub fn parse_smart(out: &str, code: Option<i32>) -> Smart {
     // Bits 0-1: bad command line, or the device could not be opened (also
     // "in standby" with -n standby): no answer.
     if code & 0b11 != 0 {
-        return Smart::default();
+        return Smart {
+            asleep: ["STANDBY", "SLEEP"].iter().any(|w| out.contains(w)),
+            ..Smart::default()
+        };
     }
     let v: Value = serde_json::from_str(out).unwrap_or(Value::Null);
     let temperature_c = v["temperature"]["current"]
         .as_i64()
         .filter(|t| (-40..=150).contains(t));
+    let hours = v["power_on_time"]["hours"]
+        .as_u64()
+        .filter(|h| *h < 1_000_000);
+    let table = v["ata_smart_attributes"]["table"].as_array();
+    let raw = |id: u64| {
+        table?
+            .iter()
+            .find(|a| a["id"].as_u64() == Some(id))
+            .and_then(|a| a["raw"]["value"].as_u64())
+    };
+    // 197 (waiting) and 198 (not readable) count the same areas twice.
+    let damaged = match (raw(5), raw(197).max(raw(198))) {
+        (None, None) => v["nvme_smart_health_information_log"]["media_errors"].as_u64(),
+        (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+    };
     let passed = v["smart_status"]["passed"].as_bool();
     let health = if code & 0b1_1000 != 0 || passed == Some(false) {
         Some("failing")
@@ -165,14 +192,9 @@ pub fn parse_smart(out: &str, code: Option<i32>) -> Smart {
         let nvme = &v["nvme_smart_health_information_log"];
         let nvme_wear = nvme["percentage_used"].as_u64().is_some_and(|p| p >= 80)
             || nvme["critical_warning"].as_u64().is_some_and(|w| w != 0);
-        let ata_wear = v["ata_smart_attributes"]["table"]
-            .as_array()
+        let ata_wear = [5, 197, 198]
             .into_iter()
-            .flatten()
-            .any(|a| {
-                matches!(a["id"].as_u64(), Some(5 | 197 | 198))
-                    && a["raw"]["value"].as_u64().is_some_and(|r| r > 0)
-            });
+            .any(|id| raw(id).is_some_and(|r| r > 0));
         Some(if nvme_wear || ata_wear {
             "wear"
         } else {
@@ -182,7 +204,72 @@ pub fn parse_smart(out: &str, code: Option<i32>) -> Smart {
     Smart {
         health,
         temperature_c,
+        hours,
+        damaged,
+        asleep: false,
     }
+}
+
+/// How a disk is connected: `usb`, `sata`, `nvme` or `other`, and the speed
+/// agreed on in megabits a second (the kernel's own words in sysfs).
+pub fn link_in(sys: &Path, name: &str, transport: DiskTransport) -> (&'static str, Option<u64>) {
+    let kind = match transport {
+        DiskTransport::Usb => "usb",
+        DiskTransport::Sata => "sata",
+        DiskTransport::Nvme => "nvme",
+        _ => return ("other", None),
+    };
+    let read = |p: PathBuf| fs::read_to_string(p).ok();
+    let path = fs::canonicalize(sys.join("block").join(name)).unwrap_or_default();
+    let mbps = match transport {
+        // The nearest USB device above the disk: "480", "5000", "10000".
+        DiskTransport::Usb => path
+            .ancestors()
+            .find(|d| d.join("busnum").exists())
+            .and_then(|d| read(d.join("speed")))
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map(|v| v as u64),
+        // ".../ata3/host2/...": link3 says "6.0 Gbps".
+        DiskTransport::Sata => path
+            .ancestors()
+            .filter_map(|d| d.file_name()?.to_str()?.strip_prefix("ata"))
+            .find(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| read(sys.join(format!("class/ata_link/link{n}/sata_spd"))))
+            .and_then(|s| s.strip_suffix(" Gbps\n")?.parse::<f64>().ok())
+            .map(|v| (v * 1000.0) as u64),
+        _ => None,
+    };
+    (kind, mbps.filter(|m| *m > 0))
+}
+
+/// Partitions smaller than this (boot, reserved) do not count.
+const SMALL: u64 = 1 << 30;
+
+/// The free room on a disk that is open: every real partition of it is
+/// mounted. None: not known, because ALP-OS does not open a disk to look.
+fn free_of(
+    mine: &[&Part],
+    mounts: &str,
+    usage: impl Fn(&str) -> Option<(u64, u64)>,
+) -> Option<u64> {
+    let mut sum = None;
+    for p in mine.iter().filter(|p| p.size_bytes >= SMALL) {
+        let dev = format!("/dev/{}", p.name);
+        // "36 35 98:0 / /mnt rw,noatime - ext4 /dev/sda1 rw"
+        let at = mounts.lines().find_map(|l| {
+            let (left, right) = l.split_once(" - ")?;
+            (right.split(' ').nth(1)? == dev).then(|| left.split(' ').nth(4))?
+        })?;
+        sum = Some(sum.unwrap_or(0) + usage(&unescape(at))?.1);
+    }
+    sum
+}
+
+/// mountinfo writes a space as `\040`.
+fn unescape(s: &str) -> String {
+    s.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\134", "\\")
 }
 
 /// SMART answers, kept about a minute per disk id (review: not on every
@@ -202,6 +289,11 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
     {
         return *s;
     }
+    let before = SMART_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|c| c.get(key).map(|(_, s)| *s));
     let dev = format!("/dev/{name}");
     let no = AtomicBool::new(false);
     let ask = |sat: bool| {
@@ -218,6 +310,11 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
     let mut s = ask(false);
     if s.health.is_none() && usb {
         s = ask(true);
+    }
+    if s.asleep
+        && let Some(b) = before
+    {
+        s = Smart { asleep: true, ..b };
     }
     SMART_CACHE
         .lock()
@@ -365,6 +462,11 @@ pub fn list_json() -> Value {
     let archive_parts = archive::archive_partuuids();
     let (archive_open, index_open) = (archive::is_open(), crate::index::is_open());
     let encrypted = !crate::index::plain();
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let archive_free = match archive::status() {
+        archive::Status::Open { free_bytes, .. } => Some(free_bytes),
+        _ => None,
+    };
     let disks: Vec<Value> = classes_in(&r)
         .into_iter()
         .map(|(d, class)| {
@@ -383,6 +485,16 @@ pub fn list_json() -> Value {
             let lock = lock_reason(class, archive, write_protected, open);
             let s = smart(name, &key, d.transport == DiskTransport::Usb);
             let level = health_level(s.health, backup);
+            let (link, mbps) = link_in(Path::new("/sys"), name, d.transport);
+            let free = match role {
+                // A pool's members share their room: each says the same.
+                _ if backup => archive_free,
+                "system" if index_open => {
+                    crate::index::usage(crate::index::MNT).map(|(_, free)| free)
+                }
+                "system" => None,
+                _ => free_of(&mine, &mounts, crate::index::usage),
+            };
             json!({
                 "id": key,
                 "name": name,
@@ -395,6 +507,11 @@ pub fn list_json() -> Value {
                 "safe_to_remove": class == Class::External && !open,
                 "health": s.health,
                 "temperature_c": s.temperature_c,
+                "hours": s.hours,
+                "damaged": s.damaged,
+                "asleep": s.asleep,
+                "link": {"kind": link, "mbps": mbps},
+                "free_bytes": free,
                 "level": level,
                 "parts": mine.iter().map(|p| part_json(p)).collect::<Vec<_>>(),
             })
@@ -434,12 +551,19 @@ pub fn check_verdict(fs: &str, code: Option<i32>) -> Option<bool> {
 /// only this partition, read-only, no capabilities, limits; its output
 /// comes back on a pipe and is never logged.
 pub fn sandbox_args(dev: &str, argv: &[String]) -> Vec<String> {
+    sandbox("alp-disk-check", dev, "r", 1800, argv)
+}
+
+/// The same box for one program on one partition: `access` is `r`, or `rw`
+/// for a new name; `seconds` is how long it may run.
+fn sandbox(unit: &str, dev: &str, access: &str, seconds: u32, argv: &[String]) -> Vec<String> {
+    let unit = format!("--unit={unit}");
     let mut a: Vec<String> = [
         "--wait",
         "--pipe",
         "--quiet",
         "--collect",
-        "--unit=alp-disk-check",
+        unit.as_str(),
         "-p",
         "PrivateNetwork=yes",
         "-p",
@@ -449,7 +573,8 @@ pub fn sandbox_args(dev: &str, argv: &[String]) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.push(format!("DeviceAllow={dev} r"));
+    a.push(format!("DeviceAllow={dev} {access}"));
+    let most = format!("RuntimeMaxSec={seconds}");
     for p in [
         "CapabilityBoundingSet=",
         "NoNewPrivileges=yes",
@@ -469,7 +594,7 @@ pub fn sandbox_args(dev: &str, argv: &[String]) -> Vec<String> {
         "PrivateIPC=yes",
         "MemoryMax=512M",
         "TasksMax=16",
-        "RuntimeMaxSec=1800",
+        most.as_str(),
     ] {
         a.push("-p".into());
         a.push(p.into());
@@ -556,6 +681,107 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
     }
     say(&Update::step("done", "The check is finished.", 100));
     Ok(lines.join(" "))
+}
+
+/// The longest name a file system takes here. None: ALP-OS does not rename
+/// this kind.
+fn longest_name(fs: &str) -> Option<usize> {
+    match fs {
+        "exfat" | "vfat" => Some(11),
+        "ext4" | "ext3" | "ext2" => Some(16),
+        "ntfs" => Some(32),
+        _ => None,
+    }
+}
+
+/// A new name for a disk with the file system `fs`: letters, digits, space,
+/// `-` and `_` (as for a format, [`crate::format::label_for`]), never empty.
+pub fn new_name(given: &str, fs: &str) -> Option<String> {
+    let t = given.trim();
+    let ok = !t.is_empty()
+        && t.len() <= longest_name(fs)?
+        && !t.starts_with('-')
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'));
+    ok.then(|| t.to_string())
+}
+
+/// The program that writes a file system's name, as argv.
+pub fn rename_command(fs: &str, dev: &str, name: &str) -> Option<Vec<String>> {
+    let cmd = match fs {
+        "exfat" => "exfatlabel",
+        "vfat" => "fatlabel",
+        "ext4" | "ext3" | "ext2" => "e2label",
+        "ntfs" => "ntfslabel",
+        _ => return None,
+    };
+    Some([cmd, dev, name].map(str::to_string).to_vec())
+}
+
+/// Why a disk was not renamed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameRefusal {
+    Disk(archive::PrepareRefusal),
+    /// The stick or a disk inside the computer.
+    Locked,
+    /// This file system has no name ALP-OS can write.
+    Kind,
+    /// Too long for the file system, or with other characters.
+    Name,
+    Failed,
+}
+
+/// `disks/rename` (demo 0.28, the Disk manager): the name of one partition
+/// of an external disk that nothing has open. The disk must hold exactly
+/// the partitions `shown`, and never the archive ([`crate::format::check`],
+/// the rule for a format). Only the name is written, in the sandbox of the
+/// disk check with this partition alone writable.
+pub fn rename(
+    disk_id: &str,
+    shown: &[String],
+    partuuid: &str,
+    name: &str,
+) -> Result<(), RenameRefusal> {
+    let disk = crate::format::check(disk_id, shown).map_err(RenameRefusal::Disk)?;
+    if !is_external(&disk) {
+        return Err(RenameRefusal::Locked);
+    }
+    let gone = || RenameRefusal::Disk(archive::PrepareRefusal::Changed);
+    let all = archive::partitions();
+    let mut mine = all
+        .iter()
+        .filter(|p| p.disk == disk && !partuuid.is_empty() && p.partuuid == partuuid);
+    let (Some(p), None) = (mine.next(), mine.next()) else {
+        return Err(gone());
+    };
+    if p.read_only {
+        return Err(RenameRefusal::Locked);
+    }
+    if longest_name(&p.fs_type).is_none() {
+        return Err(RenameRefusal::Kind);
+    }
+    let name = new_name(name, &p.fs_type).ok_or(RenameRefusal::Name)?;
+    let dev = format!("/dev/{}", p.name);
+    let argv = rename_command(&p.fs_type, &dev, &name).ok_or(RenameRefusal::Kind)?;
+    if archive::disk_key(&disk) != disk_id {
+        return Err(gone());
+    }
+    let args = sandbox("alp-disk-rename", &dev, "rw", 60, &argv);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = crate::job::run_code(
+        "systemd-run",
+        &args,
+        &AtomicBool::new(false),
+        Some(Duration::from_secs(70)),
+    );
+    // The new name is read again before the list is asked for.
+    let _ = std::process::Command::new("udevadm")
+        .args(["settle", "--timeout=5"])
+        .output();
+    match done {
+        Ok((Some(0), _)) => Ok(()),
+        _ => Err(RenameRefusal::Failed),
+    }
 }
 
 fn stop_check() {
@@ -716,13 +942,91 @@ mod tests {
     }
 
     #[test]
+    fn hours_and_damaged_areas_are_read() {
+        let ata = r#"{"smart_status":{"passed":true},"power_on_time":{"hours":4210},
+            "ata_smart_attributes":{"table":[{"id":5,"raw":{"value":3}},{"id":9,"raw":{"value":4210}},
+            {"id":197,"raw":{"value":2}},{"id":198,"raw":{"value":2}}]}}"#;
+        let s = parse_smart(ata, Some(0));
+        assert_eq!((s.hours, s.damaged), (Some(4210), Some(5)));
+        let nvme = r#"{"smart_status":{"passed":true},"power_on_time":{"hours":12},
+            "nvme_smart_health_information_log":{"media_errors":0}}"#;
+        let s = parse_smart(nvme, Some(0));
+        assert_eq!((s.hours, s.damaged), (Some(12), Some(0)));
+        // A disk that does not say: not "0".
+        assert_eq!(
+            parse_smart(r#"{"smart_status":{"passed":true}}"#, Some(0)).damaged,
+            None
+        );
+        let asleep =
+            r#"{"smartctl":{"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}}"#;
+        let s = parse_smart(asleep, Some(2));
+        assert_eq!((s.asleep, s.health), (true, None));
+        assert!(!parse_smart("{}", Some(2)).asleep);
+    }
+
+    #[test]
+    fn the_connection_is_what_the_kernel_agreed_on() {
+        let t = std::env::temp_dir().join(format!("alp-link-{}", std::process::id()));
+        let usb = t.join("devices/pci/usb2/2-1/2-1:1.0/host6/target6:0:0/6:0:0:0/block/sdb");
+        let ata = t.join("devices/pci/ata3/host2/target2:0:0/2:0:0:0/block/sda");
+        for d in [
+            &usb,
+            &ata,
+            &t.join("block"),
+            &t.join("class/ata_link/link3"),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let port = t.join("devices/pci/usb2/2-1");
+        fs::write(port.join("busnum"), "2\n").unwrap();
+        fs::write(port.join("speed"), "5000\n").unwrap();
+        fs::write(t.join("class/ata_link/link3/sata_spd"), "6.0 Gbps\n").unwrap();
+        std::os::unix::fs::symlink(&usb, t.join("block/sdb")).unwrap();
+        std::os::unix::fs::symlink(&ata, t.join("block/sda")).unwrap();
+        assert_eq!(link_in(&t, "sdb", DiskTransport::Usb), ("usb", Some(5000)));
+        assert_eq!(
+            link_in(&t, "sda", DiskTransport::Sata),
+            ("sata", Some(6000))
+        );
+        assert_eq!(link_in(&t, "nvme0n1", DiskTransport::Nvme), ("nvme", None));
+        fs::write(t.join("class/ata_link/link3/sata_spd"), "<unknown>\n").unwrap();
+        assert_eq!(link_in(&t, "sda", DiskTransport::Sata), ("sata", None));
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn free_room_only_of_a_disk_that_is_open() {
+        let part = |name: &str, size_bytes| Part {
+            name: name.into(),
+            size_bytes,
+            ..Part::default()
+        };
+        let (small, a, b) = (
+            part("sdb1", 1 << 20),
+            part("sdb2", 4 << 30),
+            part("sdb20", 4 << 30),
+        );
+        let mounts = "36 35 8:18 / /run/media/My\\040disk ro - exfat /dev/sdb2 ro\n";
+        let usage = |at: &str| {
+            assert_eq!(at, "/run/media/My disk");
+            Some((100, 40))
+        };
+        assert_eq!(free_of(&[&small, &a], mounts, usage), Some(40));
+        // One of two is not open: the sum would be wrong.
+        assert_eq!(free_of(&[&a, &b], mounts, usage), None);
+        assert_eq!(free_of(&[], mounts, usage), None);
+        assert_eq!(free_of(&[&a], "", usage), None);
+    }
+
+    #[test]
     fn smart_answers_become_words() {
         let ok = r#"{"smart_status":{"passed":true},"temperature":{"current":38}}"#;
         assert_eq!(
             parse_smart(ok, Some(0)),
             Smart {
                 health: Some("healthy"),
-                temperature_c: Some(38)
+                temperature_c: Some(38),
+                ..Smart::default()
             }
         );
         let fail = r#"{"smart_status":{"passed":false}}"#;
@@ -859,6 +1163,67 @@ mod tests {
         assert_eq!(
             lock_reason(Class::Stick, Locked, false, false),
             Some("stick")
+        );
+    }
+
+    #[test]
+    fn a_new_name_fits_its_file_system_and_is_plain() {
+        assert_eq!(
+            new_name(" Holiday 26 ", "exfat").as_deref(),
+            Some("Holiday 26")
+        );
+        assert_eq!(new_name("twelve chars", "exfat"), None);
+        assert_eq!(
+            new_name("twelve chars", "ext4").as_deref(),
+            Some("twelve chars")
+        );
+        assert_eq!(new_name(&"a".repeat(32), "ntfs").map(|n| n.len()), Some(32));
+        assert_eq!(new_name(&"a".repeat(33), "ntfs"), None);
+        for bad in ["", "  ", "-L", "a;b", "a/b", "a\nb", "Müll", "$(x)"] {
+            assert_eq!(new_name(bad, "exfat"), None, "{bad}");
+        }
+        // A kind ALP-OS does not rename: also not by its name rule.
+        for fs in ["", "apfs", "crypto_LUKS", "btrfs", "swap"] {
+            assert_eq!(new_name("Name", fs), None, "{fs}");
+            assert_eq!(rename_command(fs, "/dev/sdb1", "Name"), None, "{fs}");
+        }
+    }
+
+    #[test]
+    fn a_rename_writes_one_partition_in_the_sandbox() {
+        for (fs, cmd) in [
+            ("exfat", "exfatlabel"),
+            ("vfat", "fatlabel"),
+            ("ext4", "e2label"),
+            ("ntfs", "ntfslabel"),
+        ] {
+            let argv = rename_command(fs, "/dev/sdb1", "My disk").unwrap();
+            assert_eq!(argv, [cmd, "/dev/sdb1", "My disk"]);
+            let a = sandbox("alp-disk-rename", "/dev/sdb1", "rw", 60, &argv);
+            assert!(a.contains(&"DeviceAllow=/dev/sdb1 rw".to_string()));
+            assert_eq!(
+                a.iter().filter(|x| x.starts_with("DeviceAllow=")).count(),
+                1
+            );
+            for p in [
+                "DevicePolicy=closed",
+                "PrivateNetwork=yes",
+                "CapabilityBoundingSet=",
+                "NoNewPrivileges=yes",
+                "RuntimeMaxSec=60",
+            ] {
+                assert!(a.contains(&p.to_string()), "{p}");
+            }
+            // The name is one word of the command, after "--".
+            assert_eq!(a[a.len() - 4..], ["--", cmd, "/dev/sdb1", "My disk"]);
+        }
+    }
+
+    #[test]
+    fn a_disk_that_is_not_there_is_not_renamed() {
+        assert_eq!(
+            rename("nosuch-1", &[], "p1", "Name"),
+            Err(RenameRefusal::Disk(archive::PrepareRefusal::NotFound))
         );
     }
 

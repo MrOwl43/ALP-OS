@@ -7,12 +7,18 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-#[derive(Debug)]
 pub struct Response {
     pub status: u16,
     /// Header lines as sent: lower-case name, trimmed value.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+/// Never what it says: keys and sign-in tokens come in one (ADR 0062).
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Response({}, {} bytes)", self.status, self.body.len())
+    }
 }
 
 impl Response {

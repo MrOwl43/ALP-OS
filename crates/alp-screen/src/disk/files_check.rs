@@ -10,8 +10,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use libadwaita as adw;
-use libadwaita::prelude::*;
 use serde_json::{Value, json};
 
 use crate::activity::live::{self, What};
@@ -21,10 +19,11 @@ use crate::welcome::at;
 
 pub struct FilesCheck {
     ctx: Ctx,
-    pub group: adw::PreferencesGroup,
-    row: adw::ActionRow,
-    go: gtk4::Button,
-    stop: gtk4::Button,
+    /// The button for the card's row of buttons, and "Stop" while it runs.
+    pub go: gtk4::Button,
+    pub stop: gtk4::Button,
+    /// When it last ran and what it found, or how far it is.
+    pub line: gtk4::Label,
     /// "Reading now" and "Writing now".
     pub speeds: gtk4::Box,
     disks: RefCell<Option<Vec<String>>>,
@@ -62,31 +61,21 @@ fn words(ctx: &Ctx, c: &Value, zone: Option<&str>) -> (String, Tone) {
 
 impl FilesCheck {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
-        let row = crate::icon_row(&ctx.t("check3.title"), "alp:search", Tone::Blue);
-        row.set_subtitle_lines(0);
-        let button = |key: &str| {
-            let b = gtk4::Button::builder()
-                .label(ctx.t(key))
-                .valign(gtk4::Align::Center)
-                .build();
-            row.add_suffix(&b);
-            b
-        };
-        let go = button("check3.go");
-        let stop = button("import3.stop");
+        let go = style::button("alp:search", &ctx.t("check3.title"), &["pill"]);
+        let stop = style::button("", &ctx.t("check3.stop"), &["pill"]);
+        go.set_visible(false);
         stop.set_visible(false);
-        let group = adw::PreferencesGroup::new();
-        group.add(&row);
+        let line = style::text("", &["dim-label", "caption"], false);
+        line.set_visible(false);
         let speeds = gtk4::Box::builder()
             .spacing(style::px(12))
             .homogeneous(true)
             .build();
         let me = Rc::new(FilesCheck {
             ctx: ctx.clone(),
-            group,
-            row,
             go,
             stop,
+            line,
             speeds,
             disks: RefCell::new(None),
         });
@@ -115,14 +104,20 @@ impl FilesCheck {
         let a = &w["archive"];
         let open = a["state"] == "open";
         let c = &a["check"];
-        self.group
-            .set_visible(open && c.is_object() && alp_screen::set::has(w, "archive_check"));
-        if c.is_object() {
-            let (line, _) = words(&self.ctx, c, dialogs::zone_of(w).as_deref());
-            self.row.set_subtitle(&super::glib_escape(&line));
-            let at_work = c["state"] == "running" || c["asked"] == true;
-            self.go.set_visible(!at_work);
-            self.stop.set_visible(at_work);
+        let shown = open && c.is_object() && alp_screen::set::has(w, "archive_check");
+        let at_work = c["state"] == "running" || c["asked"] == true;
+        self.go.set_visible(shown && !at_work);
+        self.stop.set_visible(shown && at_work);
+        self.line.set_visible(shown);
+        if shown {
+            let (line, tone) = words(&self.ctx, c, dialogs::zone_of(w).as_deref());
+            self.line.set_label(&line);
+            for t in Tone::ALL {
+                self.line.remove_css_class(t.class());
+            }
+            if tone == Tone::Bad {
+                self.line.add_css_class(tone.class());
+            }
         }
         // New graphs only for other disks: the line goes on.
         let disks: Vec<String> = a["devices"]

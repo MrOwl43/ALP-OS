@@ -288,11 +288,11 @@ pub fn one_colour(id: &str, svg: &str) -> String {
     let swap = |s: String, from: &[&str], to: &str| from.iter().fold(s, |s, f| s.replace(f, to));
     match id {
         "laptop" | "display" => svg.to_string(),
-        "gallery" => swap(
-            swap(svg.to_string(), &GREEN, "#2a6dcc"),
-            &["#ffd60a", "#f6c026"],
-            "#ffffff",
-        ),
+        "gallery" => {
+            let sky = swap(svg.to_string(), &["#6aa9f5", "#8cc2f5"], "currentColor");
+            let hills = swap(sky, &GREEN, "#2a6dcc");
+            swap(hills, &["#ffd60a", "#f6c026"], "#ffffff")
+        }
         _ => swap(
             swap(svg.to_string(), &BLUE, "currentColor"),
             &GREEN,

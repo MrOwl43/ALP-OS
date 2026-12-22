@@ -30,7 +30,7 @@ TimeoutStartSec=2h
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=idle
-IOWeight=idle
+IOWeight=1
 # About 0.55 KB a face plus 0.2 KB a photo while a run is open (ADR 0052,
 # large archives): enough for some 1.5 million faces; raise on big boxes.
 MemoryHigh=1G

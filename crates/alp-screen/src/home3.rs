@@ -42,6 +42,7 @@ impl Home3 {
                 .column_spacing(style::px(14) as u32)
                 .row_spacing(style::px(14) as u32)
                 .valign(gtk4::Align::Start)
+                .css_classes(["home-tiles"])
                 .build()
         };
         let info = gtk4::Box::builder()
@@ -55,9 +56,12 @@ impl Home3 {
         let info_row = flow(3);
         info.append(&heading);
         info.append(&info_row);
+        let tiles = flow(4);
+        style::motion::comes_in(&tiles);
+        style::motion::comes_in(&info_row);
         Rc::new(Home3 {
             texts: texts.clone(),
-            tiles: flow(4),
+            tiles,
             info,
             info_row,
             last: RefCell::new(None),
@@ -104,6 +108,7 @@ impl Home3 {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
             .css_classes(["glass", edge_of(t.tone)])
+            .accessible_role(gtk4::AccessibleRole::Group)
             .build();
         let inner = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -117,7 +122,7 @@ impl Home3 {
         let title = t.title.text(tx);
         let head = gtk4::Box::builder().spacing(style::px(8)).build();
         head.append(&style::glyph(icon_of(t), icon_tone(t), 24));
-        let name = style::text(&title, &["heading"], false);
+        let name = style::text(&title, &["tile-name"], false);
         name.set_max_width_chars(16);
         name.set_hexpand(true);
         head.append(&name);
@@ -131,12 +136,37 @@ impl Home3 {
             }
             _ => None,
         };
+        let mut moves = None;
         let still = |l: &&alp_screen::home_view::Line| {
             moving.as_ref().is_none_or(|(_, key, _)| l.key != *key)
         };
-        for (i, l) in t.lines.iter().filter(still).enumerate() {
+        // The number that moves ends the first line: "Temperature 41 °C ·
+        // CPU 6%", "Wi-Fi · 38 MB/s now".
+        let begins = moving.as_ref().and_then(|_| {
+            let l = t.lines.iter().find(still)?;
+            (l.key != "home3.system.disk").then(|| l.text(tx))
+        });
+        if let Some((what, key, name)) = moving.clone() {
+            let (tx, b) = (self.texts.clone(), begins.clone());
+            let (graph, words) = live::graph(what, 44, move |n| {
+                let now = tx.fill(key, &[(name, n)]);
+                match &b {
+                    Some(b) => format!("{b} · {now}"),
+                    None => now,
+                }
+            });
+            words.set_css_classes(&["dim-label", "tile-line"]);
+            inner.append(&words);
+            spoken.extend(begins.clone());
+            moves = Some(graph);
+        }
+        let skip = usize::from(begins.is_some());
+        for (i, l) in t.lines.iter().filter(still).skip(skip).enumerate() {
             let words = l.text(tx);
-            let label = style::text(&words, &["dim-label", "caption"], false);
+            let label = style::text(&words, &["dim-label", "tile-line"], false);
+            if l.key == "home3.network.ip" {
+                label.add_css_class("small");
+            }
             // Narrow enough that four tiles fit one row of the 960 px
             // column (demo 0.28); longer lines wrap.
             label.set_max_width_chars(20);
@@ -151,13 +181,7 @@ impl Home3 {
             }
             spoken.push(words);
         }
-        if let Some((what, key, name)) = moving {
-            let tx = self.texts.clone();
-            let (graph, words) = live::graph(what, 40, move |n| tx.fill(key, &[(name, n)]));
-            words.set_max_width_chars(20);
-            graph.set_valign(gtk4::Align::End);
-            graph.set_vexpand(true);
-            inner.append(&words);
+        if let Some(graph) = moves {
             inner.append(&graph);
         }
         if let Some(pct) = t.bar {
@@ -173,11 +197,12 @@ impl Home3 {
             let row = gtk4::Box::builder().spacing(style::px(6)).build();
             for c in &t.chips {
                 let words = tx.t(c.key());
-                let l = gtk4::Label::builder()
-                    .label(&words)
-                    .css_classes([chip_tone(*c).class(), "home-chip"])
-                    .build();
-                row.append(&l);
+                let lock = match c {
+                    Chip::Encrypted => "alp:lockC",
+                    Chip::NotEncrypted => "alp:lockO",
+                    _ => "",
+                };
+                row.append(&style::pill(lock, &words, chip_tone(*c)).root);
                 spoken.push(words);
             }
             inner.append(&row);
@@ -189,7 +214,7 @@ impl Home3 {
                 .homogeneous(true)
                 .vexpand(true)
                 .valign(gtk4::Align::End)
-                .margin_top(style::px(4))
+                .margin_top(style::px(24))
                 .build();
             for (key, g, main) in &t.buttons {
                 let classes: &[&str] = if *main { &["suggested-action"] } else { &[] };
@@ -205,7 +230,7 @@ impl Home3 {
         }
         frame.append(&inner);
         let words = spoken.join(", ");
-        frame.set_tooltip_text(Some(&words));
+        style::say(&frame, &words);
         match t.go {
             // A tile with no buttons is one big button, as in 0.2.87.
             Some(g) if t.buttons.is_empty() => {
@@ -213,7 +238,7 @@ impl Home3 {
                     .child(&frame)
                     .css_classes(["tile-btn"])
                     .build();
-                b.update_property(&[gtk4::accessible::Property::Label(&words)]);
+                style::say(&b, &words);
                 let f = self.go(g);
                 b.connect_clicked(move |_| f());
                 b.upcast()

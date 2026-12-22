@@ -46,6 +46,17 @@ impl Check {
     pub fn ok(&self) -> bool {
         self.long_enough && self.both_match
     }
+
+    /// Why Continue cannot be pressed yet: the first thing still missing.
+    pub fn why_key(&self) -> Option<&'static str> {
+        if !self.long_enough {
+            Some("pw.why")
+        } else if !self.both_match {
+            Some("pw.why.same")
+        } else {
+            None
+        }
+    }
 }
 
 /// Very common passwords that look long enough (lower case). A short list
@@ -128,6 +139,15 @@ pub const KEYS: &[&str] = &[
 mod tests {
     use super::*;
     use crate::i18n::Texts;
+
+    #[test]
+    fn the_hint_names_what_is_still_missing() {
+        assert_eq!(check("", "").why_key(), Some("pw.why"));
+        assert_eq!(check("short", "short").why_key(), Some("pw.why"));
+        assert_eq!(check("long enough", "").why_key(), Some("pw.why.same"));
+        assert_eq!(check("long enough", "other").why_key(), Some("pw.why.same"));
+        assert_eq!(check("long enough", "long enough").why_key(), None);
+    }
 
     #[test]
     fn ticks_and_continue() {

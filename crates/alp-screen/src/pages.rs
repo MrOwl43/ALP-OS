@@ -3,6 +3,8 @@
 //! updates, the computer's parts, credits). Every row says what it does in
 //! words from the texts file, and every button shows its result.
 
+pub mod shell;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -74,6 +76,8 @@ pub struct TimeUi {
     sync: gtk4::Button,
     pub zone: adw::ActionRow,
     pub zone_btn: gtk4::Button,
+    /// The keyboard layouts (ADR 0059).
+    keyboard: Rc<crate::display::keyboard::KeyboardUi>,
     /// The line under the clock row's title: the time, then what the last
     /// "Sync now" said.
     extra: RefCell<String>,
@@ -94,7 +98,7 @@ impl TimeUi {
         let sync = style::button("view-refresh-symbolic", &ctx.t("set.sync"), &[]);
         sync.set_valign(gtk4::Align::Center);
         clock.add_suffix(&sync);
-        let zone = row(&ctx.t("set.zone"), "", "mark-location-symbolic", Tone::Teal);
+        let zone = row(&ctx.t("set.zone"), "", "alp:clock", Tone::Blue);
         let zone_btn = style::button("go-next-symbolic", &ctx.t("set.zone.change"), &[]);
         zone_btn.set_valign(gtk4::Align::Center);
         zone.add_suffix(&zone_btn);
@@ -105,16 +109,15 @@ impl TimeUi {
             "preferences-desktop-locale-symbolic",
             Tone::Blue,
         );
-        let name = gtk4::Label::builder()
-            .label(ctx.t("lang.en"))
-            .css_classes(["row-sub"])
-            .valign(gtk4::Align::Center)
-            .build();
-        lang.add_suffix(&name);
+        lang.add_suffix(&style::select_look(&ctx.t("lang.en")));
         g.add(&lang);
         g.add(&zone);
         g.add(&clock);
         page.add(&g);
+        let keyboard = crate::display::keyboard::KeyboardUi::new(ctx);
+        page.add(&keyboard.wait_group);
+        page.add(&keyboard.group);
+        page.add(&keyboard.switch_group);
 
         let ui = Rc::new(TimeUi {
             ctx: ctx.clone(),
@@ -123,6 +126,7 @@ impl TimeUi {
             sync,
             zone,
             zone_btn,
+            keyboard,
             extra: RefCell::new(String::new()),
             syncing: Cell::new(false),
             last: RefCell::new(None),
@@ -133,6 +137,7 @@ impl TimeUi {
     }
 
     pub fn update(&self, w: &Value) {
+        self.keyboard.update(w);
         self.sync.set_visible(set::has(w, "clock_sync"));
         self.clock
             .set_visible(set::has(w, "clock") || w["clock"].is_object());
@@ -243,6 +248,8 @@ impl TimeUi {
 pub struct PowerUi {
     pub page: adw::PreferencesPage,
     battery: adw::ActionRow,
+    /// "Turn the screen off after" (ADR 0059).
+    off: Rc<crate::display::screenoff::OffRow>,
     ctx: Ctx,
 }
 
@@ -253,28 +260,28 @@ impl PowerUi {
         // One row with both buttons, as in demo 0.28; each asks first.
         let both = row(
             &ctx.t("set.power.option"),
-            &ctx.t("set.off.d"),
+            "",
             "system-shutdown-symbolic",
-            Tone::Warn,
+            Tone::Bad,
         );
-        let restart_btn = style::button("system-reboot-symbolic", &ctx.t("set.power.restart"), &[]);
+        let words = |key: &str, class: &str| {
+            gtk4::Button::builder()
+                .label(ctx.t(key))
+                .css_classes([class])
+                .build()
+        };
+        let restart_btn = words("set.power.restart", "restart");
         restart_btn.set_valign(gtk4::Align::Center);
-        let off_btn = style::button(
-            "system-shutdown-symbolic",
-            &ctx.t("set.power.off"),
-            &["destructive-action"],
-        );
+        let off_btn = words("set.power.off", "destructive-action");
         off_btn.set_valign(gtk4::Align::Center);
         both.add_suffix(&restart_btn);
         both.add_suffix(&off_btn);
-        let battery = row(
-            &ctx.t("pc.battery.now"),
-            "",
-            "battery-good-symbolic",
-            Tone::Ok,
-        );
+        let battery = row(&ctx.t("topbar.battery"), "", "alp:bat", Tone::Blue);
         battery.set_visible(false);
+        // In the demo's order: battery, the screen, then the power buttons.
+        let off = crate::display::screenoff::OffRow::new(ctx);
         g.add(&battery);
+        g.add(&off.row);
         g.add(&both);
         page.add(&g);
         {
@@ -306,12 +313,14 @@ impl PowerUi {
         Rc::new(PowerUi {
             page,
             battery,
+            off,
             ctx: ctx.clone(),
         })
     }
 
     pub fn update(&self, w: &Value) {
-        match about::battery_now(w, &self.ctx.texts) {
+        self.off.update(w);
+        match about::battery_line(w, &self.ctx.texts) {
             Some(t) => {
                 self.battery.set_subtitle(&t);
                 self.battery.set_visible(true);
@@ -336,6 +345,22 @@ const CREDITS: [(&str, &str, &str); 10] = [
     ("PostgreSQL", "PostgreSQL", "credit.postgres"),
     ("Noto Sans", "OFL-1.1", "credit.noto"),
 ];
+
+/// The first line of a card on About (demo 0.28 `.about25 header`): a large
+/// drawing and name; without a tone the drawing has the text's colour.
+fn title_row(title: &str, icon: &str, tone: Option<Tone>) -> adw::ActionRow {
+    let r = adw::ActionRow::builder()
+        .title(title)
+        .use_markup(false)
+        .css_classes(["card-title"])
+        .build();
+    let i = style::glyph(icon, tone.unwrap_or(Tone::Blue), 32);
+    if tone.is_none() {
+        i.add_css_class("in-words");
+    }
+    r.add_prefix(&i);
+    r
+}
 
 pub struct AboutUi {
     ctx: Ctx,
@@ -367,7 +392,8 @@ impl AboutUi {
         let page = page();
         // Demo 0.28 (S15): an ALP-OS card, then an ALP-Archive card.
         let g = adw::PreferencesGroup::new();
-        let version = row(&ctx.t("about3.alpos"), "", "computer-symbolic", Tone::Blue);
+        let version = title_row(&ctx.t("about3.alpos"), "alp:pc", None);
+        g.add_css_class("title-card");
         let password = row(
             &ctx.t("lock3.password"),
             "",
@@ -392,20 +418,20 @@ impl AboutUi {
             .build();
         security.add_suffix(&security_chip);
         let archive = adw::PreferencesGroup::builder()
-            .title(ctx.t("about3.archive"))
+            .css_classes(["title-card"])
             .visible(false)
             .build();
-        let archive_name = row(&ctx.t("name3.label"), "", "alp:person", Tone::Violet);
+        archive.add(&title_row(
+            &ctx.t("about3.archive"),
+            "alp:pics",
+            Some(Tone::Blue),
+        ));
+        let archive_name = row(&ctx.t("name3.label"), "", "alp:person", Tone::Blue);
         archive.add(&archive_name);
         archive.add(&security);
-        let update = row(
-            &ctx.t("upd.title"),
-            "",
-            "software-update-available-symbolic",
-            Tone::Ok,
-        );
+        let update = row(&ctx.t("upd.title"), "", "alp:restart", Tone::Warn);
         update.set_visible(false);
-        let update_btn = style::button("view-refresh-symbolic", &ctx.t("upd.check"), &[]);
+        let update_btn = gtk4::Button::with_label(&ctx.t("upd.check"));
         update_btn.set_valign(gtk4::Align::Center);
         let update_spin = gtk4::Spinner::builder()
             .valign(gtk4::Align::Center)
@@ -421,14 +447,18 @@ impl AboutUi {
         page.add(&archive);
 
         let specs = adw::PreferencesGroup::builder()
-            .title(ctx.t("about.hw"))
+            .css_classes(["title-card"])
             .build();
+        specs.add(&title_row(&ctx.t("about.hw"), "alp:chip", Some(Tone::Blue)));
         page.add(&specs);
 
         let credits = adw::PreferencesGroup::builder()
-            .title(ctx.t("about.credits"))
-            .description(ctx.t("about.credits.d"))
+            .css_classes(["title-card"])
             .build();
+        let thanks = title_row(&ctx.t("about.credits"), "alp:list", Some(Tone::Blue));
+        thanks.set_subtitle(&ctx.t("about.credits.d"));
+        thanks.set_subtitle_lines(0);
+        credits.add(&thanks);
         for (name, licence, what) in CREDITS {
             let r = adw::ActionRow::builder()
                 .title(name)

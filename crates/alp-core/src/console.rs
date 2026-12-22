@@ -19,9 +19,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
+use zeroize::{Zeroize, Zeroizing};
+
 pub const ORIGIN: &str = "http://127.0.0.1:8411";
 const HOSTS: [&str; 2] = ["127.0.0.1:8411", "localhost:8411"];
 const MAX_HEAD: usize = 16 << 10;
+/// Bytes read at once.
+const CHUNK: usize = 4096;
 pub const MAX_BODY: usize = 64 << 10;
 /// `frame-src`: only the gallery proxy (nginx on 8412, `immich.gallery_url`)
 /// and the Terminal (ttyd, feature `terminal`) on loopback, shown under
@@ -29,7 +34,7 @@ pub const MAX_BODY: usize = 64 << 10;
 /// port: that would pass by the delete guard.
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; frame-src http://127.0.0.1:8412 http://127.0.0.1:8413";
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Request {
     pub method: String,
     /// Path without the query string.
@@ -37,7 +42,8 @@ pub struct Request {
     pub query: String,
     /// Lower-case names.
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    /// Can hold a typed password: wiped when the request ends.
+    pub body: Zeroizing<Vec<u8>>,
 }
 
 impl Request {
@@ -47,9 +53,54 @@ impl Request {
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     }
+
+    /// The body as a JSON object.
+    pub fn json(&self) -> Option<Body> {
+        serde_json::from_slice(&self.body)
+            .ok()
+            .map(Body)
+            .filter(|b| b.is_object())
+    }
 }
 
-#[derive(Debug)]
+/// A request's JSON. It can hold a typed password, so every text in it is
+/// wiped when it goes, and it is never printed.
+pub struct Body(Value);
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Body(<not shown>)")
+    }
+}
+
+impl std::ops::Deref for Body {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Body {
+    fn deref_mut(&mut self) -> &mut Value {
+        &mut self.0
+    }
+}
+
+impl Drop for Body {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+fn wipe(v: &mut Value) {
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(a) => a.iter_mut().for_each(wipe),
+        Value::Object(o) => o.values_mut().for_each(wipe),
+        _ => {}
+    }
+}
+
 pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
@@ -76,16 +127,61 @@ impl Response {
     }
 }
 
+/// Never what it says: passwords come in the body, the session in a header
+/// (ADR 0062). Neither the query, which may hold what a person searched.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Request({} {}, {} bytes)",
+            self.method,
+            self.path,
+            self.body.len()
+        )
+    }
+}
+
+/// Never what it says: recovery words, a phone's password and the session
+/// go out in one (ADR 0062).
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Response({}, {} bytes)", self.status, self.body.len())
+    }
+}
+
 /// Which listener a request came in on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
-    /// The screen's socket (or the development TCP port): the whole API.
+    /// The screen's socket: the whole API.
     Console,
+    /// The development TCP port: the same, but for the Secret folder. Any
+    /// program on this computer can connect to it ([`on_tcp`]).
+    Tcp,
     /// nginx's socket: only [`phone_allows`] routes.
     Phone,
 }
 
 const PREFIX: &str = "/api/v1/live/";
+
+thread_local! {
+    static ON_TCP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Did the request that this thread answers come over TCP? A connection has
+/// a thread of its own. The Secret folder is for the screen's socket only
+/// (ADR 0057).
+pub fn on_tcp() -> bool {
+    ON_TCP.get()
+}
+
+/// `f` as if its request came over TCP.
+#[cfg(test)]
+pub(crate) fn as_tcp<T>(f: impl FnOnce() -> T) -> T {
+    ON_TCP.set(true);
+    let r = f();
+    ON_TCP.set(false);
+    r
+}
 
 /// The only routes the phone socket serves: the two pairing calls and the
 /// gallery gate. Exact paths; anything else (a query string is already cut
@@ -110,7 +206,7 @@ impl Server {
             std::thread::spawn(move || {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
                 let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
-                me.connection(s, Surface::Console);
+                me.connection(s, Surface::Tcp);
             });
         }
     }
@@ -146,6 +242,7 @@ impl Server {
     pub fn handle_on(&self, req: &Request, surface: Surface) -> Response {
         // The phone socket answers 404 before anything else looks at the
         // request, so no handler, file or check is reachable from it.
+        ON_TCP.set(surface == Surface::Tcp);
         if surface == Surface::Phone && !phone_allows(&req.path) {
             return Response::error(404, "request.not_found", "Not found.");
         }
@@ -267,8 +364,10 @@ fn content_type(p: &Path) -> &'static str {
 
 fn read_request(s: &mut impl Read) -> Result<Request, Response> {
     let bad = |m: &str| Response::error(400, "request.bad", m);
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
+    // A body can hold a typed password. Every buffer it passes through is
+    // wiped, and none grows: a buffer that grows leaves a copy behind.
+    let mut buf = Zeroizing::new(Vec::with_capacity(MAX_HEAD + 2 * CHUNK));
+    let mut chunk = Zeroizing::new([0u8; CHUNK]);
     let head_end = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break i;
@@ -281,7 +380,7 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
             ));
         }
         let n = s
-            .read(&mut chunk)
+            .read(&mut chunk[..])
             .map_err(|_| bad("Request not complete."))?;
         if n == 0 {
             return Err(bad("Request not complete."));
@@ -306,7 +405,7 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
         path: path.to_string(),
         query: query.to_string(),
         headers,
-        body: Vec::new(),
+        body: Zeroizing::default(),
     };
     if req.header("transfer-encoding").is_some() {
         return Err(Response::error(
@@ -326,10 +425,12 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
             "Request too large.",
         ));
     }
-    let mut body = buf[head_end + 4..].to_vec();
+    let first = &buf[head_end + 4..];
+    let mut body = Zeroizing::new(Vec::with_capacity(len.max(first.len()) + CHUNK));
+    body.extend_from_slice(first);
     while body.len() < len {
         let n = s
-            .read(&mut chunk)
+            .read(&mut chunk[..])
             .map_err(|_| bad("Request not complete."))?;
         if n == 0 {
             return Err(bad("Request not complete."));
@@ -382,6 +483,33 @@ fn write_response(s: &mut impl Write, r: &Response) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_requests_json_is_never_printed_and_can_be_wiped() {
+        let r = Request {
+            body: br#"{"password": "right password", "a": ["x", {"b": "y"}], "n": 1}"#
+                .to_vec()
+                .into(),
+            ..Request::default()
+        };
+        let mut b = r.json().unwrap();
+        assert_eq!(b["password"], "right password");
+        assert!(!format!("{b:?}").contains("right"));
+        wipe(&mut b);
+        assert_eq!(
+            *b,
+            serde_json::json!({"password": "", "a": ["", {"b": ""}], "n": 1})
+        );
+        let not = |b: &[u8]| {
+            Request {
+                body: b.to_vec().into(),
+                ..Request::default()
+            }
+            .json()
+            .is_none()
+        };
+        assert!(not(b"") && not(b"[]") && not(b"{"));
+    }
+
     use super::*;
 
     fn server(dir: &Path) -> Server {
@@ -424,6 +552,10 @@ mod tests {
             "/api/v1/live/pair/v1/create",
             "/api/v1/live/gallery/gate/",
             "/api/v1/live/gallery/key",
+            // The Secret folder (ADR 0057) is never on the network.
+            "/api/v1/live/secret/list",
+            "/api/v1/live/secret/view",
+            "/api/v1/live/secret/unlock",
             "/api/v1/live//gallery/gate",
             "/api/v1/live/../live/state",
             "/api/v1/live/gallery/gate/../../state",
@@ -513,7 +645,7 @@ mod tests {
             (r.method.as_str(), r.path.as_str(), r.query.as_str()),
             ("POST", "/api/v1/x", "a=1")
         );
-        assert_eq!(r.body, b"{}");
+        assert_eq!(**r.body, *b"{}");
         let big = format!(
             "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
             MAX_BODY + 1

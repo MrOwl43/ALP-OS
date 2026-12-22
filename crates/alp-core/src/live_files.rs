@@ -16,6 +16,7 @@ use alp_live::fail::{Fail, display_safe};
 use alp_live::filelist::{self, Ask, Filter, Key, Kind, Sort};
 use alp_live::gallerylist::List;
 use alp_live::pick::{self, Picked};
+use alp_live::secret::Hold;
 use alp_live::{archive, export, immich, import, importjob, index, layout, live};
 use serde_json::{Value, json};
 
@@ -79,7 +80,8 @@ fn refresh() {
         r.now = Some(0);
     }
     std::thread::spawn(|| {
-        let res = read_gallery();
+        let res = alp_live::job::caught(read_gallery)
+            .unwrap_or_else(|| Err("it stopped because of an error".into()));
         let mut r = reading();
         r.now = None;
         r.looked = Some(Instant::now());
@@ -269,9 +271,9 @@ fn wish(b: &Value) -> Result<import::Wish, Fail> {
 
 /// `POST media/import/list {folder, format, search, offset, groups}`: one
 /// page of the photos and videos the last look found, for the picker.
-pub fn import_list(b: &Value) -> Result<Response, Fail> {
+pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
     let offset = b["offset"].as_u64().unwrap_or(0);
-    let p = importjob::list(&wish(b)?, &groups(&b["groups"], &wish)?, offset)?;
+    let p = importjob::list(&wish(b)?, &groups(&b["groups"], &wish)?, offset, way)?;
     let zone = importjob::zone_seconds();
     let files: Vec<Value> = p
         .rows
@@ -297,8 +299,8 @@ pub fn import_list(b: &Value) -> Result<Response, Fail> {
 }
 
 /// `POST media/import/sum {picked}`: how many photos and videos that is.
-pub fn import_sum(b: &Value) -> Result<Response, Fail> {
-    let (files, bytes) = importjob::sum(&import_picked(&b["picked"])?)?;
+pub fn import_sum(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
+    let (files, bytes) = importjob::sum(&import_picked(&b["picked"])?, way)?;
     Ok(Response::json(
         200,
         &json!({"files": files, "bytes": bytes}),
@@ -309,7 +311,8 @@ pub fn import_picked(v: &Value) -> Result<Picked<import::Wish>, Fail> {
     picked(v, &wish)
 }
 
-fn key(k: &Key) -> Value {
+/// A file as the screen gets it and gives it back.
+pub fn key(k: &Key) -> Value {
     match k {
         Key::Gallery(id) => json!({"gallery": id}),
         Key::Archive(at) => match at.iter().map(|n| n.to_str()).collect::<Option<Vec<_>>>() {
@@ -317,6 +320,15 @@ fn key(k: &Key) -> Value {
             None => Value::Null,
         },
     }
+}
+
+/// Bring the gallery's list up to date now, for who needs it before going
+/// on (a move into the Secret folder).
+pub fn fresh() -> Result<(), String> {
+    if !immich::ping() {
+        return Err("the photo service is not running".into());
+    }
+    read_gallery()
 }
 
 /// `POST files/list {path, search, kind, format, device, sort, offset}`.
@@ -340,7 +352,36 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
     } else {
         Default::default()
     };
-    let root = Path::new(archive::FILES_MNT);
+    let mut v = shown(&a, Path::new(archive::FILES_MNT), &p, &|f, v| {
+        if a.flat {
+            v["id"] = pick::hex(f.id()).into();
+            v["group"] = pick::last_group(&groups, |g| g.finds(f)).into();
+            v["folder"] = f.folder().into();
+            if let Key::Archive(at) = &f.key
+                && let Some(id) = ids.get(at)
+            {
+                v["small"] = json!({"gallery": id});
+            }
+        }
+    });
+    let now = reading().now;
+    // The first reading of a gallery: the list is still growing.
+    v["reading"] = json!(now.filter(|_| !gallery().complete()));
+    Ok(Response::json(200, &v))
+}
+
+/// One page of the files `each` gives; those with a place are below `root`.
+pub fn page(a: &Ask, root: &Path, each: filelist::Each) -> Value {
+    shown(a, root, &filelist::page(a, each), &|_, _| {})
+}
+
+/// A page as the screen reads it; `more` adds to a file what else it asks.
+fn shown(
+    a: &Ask,
+    root: &Path,
+    p: &filelist::Page,
+    more: &dyn Fn(&filelist::File, &mut Value),
+) -> Value {
     let files: Vec<Value> = p
         .files
         .iter()
@@ -353,31 +394,27 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
             let mut v = json!({"name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
                 "day": f.day.map(layout::Day::day_folder), "device": f.device,
                 "key": key(&f.key)});
-            if a.flat {
-                v["id"] = pick::hex(f.id()).into();
-                v["group"] = pick::last_group(&groups, |g| g.finds(f)).into();
-                v["folder"] = f.folder().into();
-                if let Key::Archive(at) = &f.key
-                    && let Some(id) = ids.get(at)
-                {
-                    v["small"] = json!({"gallery": id});
-                }
-            }
+            more(f, &mut v);
             v
         })
         .collect();
-    let now = reading().now;
-    Ok(Response::json(
-        200,
-        &json!({
-            "folders": p.folders.iter().map(|(n, c)| json!({"name": n, "files": c})).collect::<Vec<_>>(),
-            "files": files, "all": p.all, "bytes": p.bytes, "more": p.more,
-            "offset": a.offset, "next": a.offset + p.files.len(),
-            "formats": p.formats, "devices": p.devices, "dirs": p.dirs,
-            // The first reading of a gallery: the list is still growing.
-            "reading": now.filter(|_| !gallery().complete()),
-        }),
-    ))
+    json!({
+        "folders": p.folders.iter().map(|(n, c)| json!({"name": n, "files": c})).collect::<Vec<_>>(),
+        "files": files, "all": p.all, "bytes": p.bytes, "more": p.more,
+        "offset": a.offset, "next": a.offset + p.files.len(),
+        "formats": p.formats, "devices": p.devices, "dirs": p.dirs,
+    })
+}
+
+/// How many files these find, and how much that is.
+pub fn sum(a: &Ask, each: filelist::Each) -> (u64, u64) {
+    let (mut n, mut bytes) = (0u64, 0u64);
+    filelist::found(a, each, &mut |f| {
+        // A live photo is two files.
+        n += 1 + u64::from(f.live.is_some());
+        bytes += f.size;
+    });
+    (n, bytes)
 }
 
 /// `POST files/export/find {path, search, kind, device}` or `{picked}`: what
@@ -421,6 +458,7 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
                 go_on = go_on && copy(f);
             });
         }),
+        None,
     )?;
     Ok(Response::json(202, &json!({})))
 }
@@ -455,21 +493,46 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
     let at = query_param(&req.query, "at")
         .and_then(|p| serde_json::from_str::<Value>(&p).ok())
         .ok_or_else(no_view)
-        .and_then(|v| path_names(&v))?;
-    // Only the person's own folders; never the photo service's store.
-    if at.len() < 2 || !layout::TOP_FOLDERS.contains(&at[0].as_str()) {
-        return Err(no_view());
+        .and_then(|v| place(&v))?;
+    archive_view(&at, small)
+}
+
+/// A picture of one file of the archive's list; never one of the Secret
+/// folder, whose files are on no list outside it.
+pub fn picture(k: &Key) -> Result<Response, Fail> {
+    match k {
+        Key::Gallery(id) => immich::asset_preview(id).map(|(ct, body)| send(ct, body)),
+        Key::Archive(_) => place(&key(k)["at"]).and_then(|at| archive_view(&at, false)),
     }
-    let name = at[at.len() - 1].clone();
-    let at: PathBuf = at.iter().collect();
+}
+
+fn archive_view(at: &Path, small: bool) -> Result<Response, Fail> {
+    let name = at.file_name().unwrap_or_default().to_string_lossy();
     if !small
         && matches!(Kind::of(&name), Kind::Photo | Kind::Video)
-        && let Some(id) = gallery().id_of(&at)
+        && let Some(id) = gallery().id_of(at)
         && let Ok((ct, body)) = immich::asset_preview(&id)
     {
         return Ok(send(ct, body));
     }
-    // Not in the gallery (yet): what the screen can show by itself.
+    // Not in the gallery (yet).
+    show(Path::new(archive::FILES_MNT), at, small)
+}
+
+/// The place of a file from its names: only in the person's own folders,
+/// never the photo service's store.
+pub fn place(names: &Value) -> Result<PathBuf, Fail> {
+    let at = path_names(names)?;
+    if at.len() < 2 || !layout::TOP_FOLDERS.contains(&at[0].as_str()) {
+        return Err(no_view());
+    }
+    Ok(at.iter().collect())
+}
+
+/// The file `at` below `root`, when it is one the screen can show by itself.
+/// `small`: only a small picture of it.
+pub fn show(root: &Path, at: &Path, small: bool) -> Result<Response, Fail> {
+    let name = at.file_name().unwrap_or_default().to_string_lossy();
     let ct = content_type(&name)
         .filter(|c| c.starts_with("image/") || c.starts_with("text/"))
         .ok_or_else(no_view)?;
@@ -477,7 +540,7 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
         eprintln!("alpd: files: not readable: {}", e.kind());
         Fail::new("media.unreadable", "This file could not be read.")
     };
-    let f = import::open_file(Path::new(archive::FILES_MNT), &at).map_err(unreadable)?;
+    let f = import::open_file(root, at).map_err(unreadable)?;
     if small {
         return small_picture(f, ct);
     }

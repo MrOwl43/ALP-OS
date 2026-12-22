@@ -12,14 +12,20 @@ use std::rc::Rc;
 
 use alp_screen::delete_wizard::{Page, State, Wizard, text};
 use alp_screen::i18n::Texts;
+use alp_screen::pictures::{Computer, Picture};
 use gtk4::prelude::*;
 
+use crate::style::motion::{self, On, Stage};
 use crate::style::{self, Tone};
 
 pub struct DeletePage {
     /// The end (confirmed or cancelled) was reported.
     ended: std::cell::Cell<bool>,
+    /// The whole screen under the top bar: the page itself with Back in its
+    /// bar, or a shade over the page behind while it is only a dialog.
     pub root: gtk4::Box,
+    frame: gtk4::Box,
+    foot: gtk4::Box,
     wizard: RefCell<Wizard>,
     texts: Rc<Texts>,
     on_end: Box<dyn Fn(bool)>,
@@ -36,7 +42,7 @@ fn big(label: &str, classes: &[&str]) -> gtk4::Button {
                 .collect::<Vec<_>>(),
         )
         .build();
-    b.set_size_request(style::px(160), -1);
+    b.set_size_request(style::px(150), -1);
     b
 }
 
@@ -44,34 +50,81 @@ fn line(s: &str, classes: &[&str]) -> gtk4::Label {
     style::text(s, classes, true)
 }
 
-/// The disk and the bin it goes to (demo 0.28's picture, standing still).
+/// A centred line with the words between two `*` heavier.
+fn strong(s: &str, classes: &[&str]) -> gtk4::Label {
+    let l = line("", classes);
+    style::set_strong(&l, s);
+    l
+}
+
+/// Files that fly from the disk into the bin (demo 0.28).
 fn scene(disk: &str) -> gtk4::Box {
-    let b = gtk4::Box::builder()
-        .spacing(style::px(36))
-        .halign(gtk4::Align::Center)
-        .css_classes(["wiz-scene"])
-        .build();
-    b.append(&style::glyph(disk, Tone::Grey, 60));
-    b.append(&style::icon("go-next-symbolic", 22));
-    b.append(&style::glyph("alp:trash", Tone::Grey, 60));
-    b
+    // Smaller with large text on a small screen: the buttons come first.
+    let s = Stage::new(On::Frame, if style::roomy() { 1.0 } else { 0.6 });
+    s.show(Picture::Bin { disk: disk.into() });
+    s.root
+        .set_accessible_role(gtk4::AccessibleRole::Presentation);
+    s.root
+}
+
+/// The computer that starts from the stick (demo 0.28 `usbStart`).
+pub fn start_picture(t: &Texts, behind: On) -> gtk4::Box {
+    let s = Stage::new(behind, 1.2);
+    let on = motion::computer();
+    let name = match on {
+        Computer::Laptop => "scene.laptop",
+        Computer::Desktop => "scene.desktop",
+    };
+    s.show(Picture::Start {
+        on,
+        words: ["scene.stick", name, "scene.ready"].map(|k| t.t(k)),
+    });
+    s.root.add_css_class("boot-stage");
+    if behind == On::Panel && style::dark() {
+        s.root.add_css_class("dark");
+    }
+    s.root.set_halign(gtk4::Align::Center);
+    s.root
 }
 
 impl DeletePage {
     pub fn new(wizard: Wizard, texts: Rc<Texts>, on_end: impl Fn(bool) + 'static) -> Rc<Self> {
-        let root = gtk4::Box::builder()
+        let frame = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .css_classes(["hazard-frame"])
             .halign(gtk4::Align::Center)
             .valign(gtk4::Align::Center)
+            .vexpand(true)
             .build();
+        let back = style::button(
+            "go-previous-symbolic",
+            &texts.t("common.back"),
+            &["pill", "start"],
+        );
+        let foot_line = gtk4::Box::builder().build();
+        foot_line.append(&back);
+        let foot = style::foot_bar(foot_line.upcast_ref());
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        root.append(&frame);
+        root.append(&foot);
         let p = Rc::new(DeletePage {
             root,
+            frame,
+            foot,
             wizard: RefCell::new(wizard),
             ended: std::cell::Cell::new(false),
             texts,
             on_end: Box::new(on_end),
         });
+        {
+            // Back leaves without deleting, like Cancel.
+            let me = p.clone();
+            back.connect_clicked(move |_| me.step(false));
+        }
         p.render();
         p
     }
@@ -101,8 +154,8 @@ impl DeletePage {
     }
 
     fn render(self: &Rc<Self>) {
-        while let Some(c) = self.root.first_child() {
-            self.root.remove(&c);
+        while let Some(c) = self.frame.first_child() {
+            self.frame.remove(&c);
         }
         let state = self.wizard.borrow().state().clone();
         let page = match state {
@@ -113,9 +166,21 @@ impl DeletePage {
         // Live notice as a dialog with a yellow edge (demo 0.27).
         let striped = matches!(page, Page::Stop | Page::LastChance);
         self.root
+            .set_css_classes(&[if striped { "wiz-page" } else { "wiz-shade" }]);
+        // With large text the frame needs the room; Cancel does the same.
+        self.foot.set_visible(striped && style::roomy());
+        self.frame
             .set_css_classes(&[if striped { "hazard-frame" } else { "wiz-popup" }]);
-        self.root
-            .set_width_request(style::px(if striped { 900 } else { 620 }));
+        // The demo's size where it fits: large text on a small screen takes
+        // the height it needs.
+        let (wide, high) = match (striped, style::roomy()) {
+            (true, true) => (1060, 578),
+            (true, false) => (900, -1),
+            _ if page == Page::Popup => (520, -1),
+            _ => (620, -1),
+        };
+        self.frame
+            .set_size_request(style::px(wide), style::px(high));
         let inner = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
@@ -126,6 +191,13 @@ impl DeletePage {
                 "wiz-popup-inner"
             }])
             .build();
+        // In the middle of its frame.
+        let space = |inner: &gtk4::Box| {
+            if striped {
+                inner.append(&gtk4::Box::builder().vexpand(true).build());
+            }
+        };
+        space(&inner);
         let w = self.wizard.borrow().clone();
         let cancel = {
             let me = self.clone();
@@ -149,9 +221,12 @@ impl DeletePage {
             .build();
         match page {
             Page::LiveStickOnly => {
-                inner.append(&style::hero("dialog-warning-symbolic", Tone::Warn));
+                if style::roomy() {
+                    inner.append(&style::hero("dialog-warning-symbolic", Tone::Warn));
+                }
                 inner.append(&line(text::LIVE_TITLE, &["title-1"]));
                 inner.append(&line(text::LIVE_ADVICE, &["lead"]));
+                inner.append(&start_picture(&self.texts, On::Panel));
                 inner.append(&line(text::LIVE_TEXT, &[]));
                 inner.append(&line(text::LIVE_HELP, &["dim-label"]));
                 row.append(&cancel);
@@ -160,22 +235,47 @@ impl DeletePage {
             }
             Page::Popup => {
                 let (title, body) = w.popup();
-                inner.append(&style::hero("user-trash-symbolic", Tone::Warn));
-                inner.append(&line(&title, &["title-1"]));
-                inner.append(&line(&body, &["lead"]));
+                // The disk's files fall into the bin, small and yellow.
+                let s = Stage::new(On::Alert, if style::roomy() { 0.74 } else { 0.6 });
+                s.show(Picture::Bin {
+                    disk: w.icon.into(),
+                });
+                s.root
+                    .set_accessible_role(gtk4::AccessibleRole::Presentation);
+                inner.append(&s.root);
+                inner.append(&line(&title, &["wiz-title"]));
+                let body = strong(&body, &["lead"]);
+                body.set_max_width_chars(46);
+                inner.append(&body);
+                row.set_spacing(style::px(12));
+                row.set_margin_top(style::px(8));
                 row.append(&cancel);
-                row.append(&forward(&self.texts.t("delete.button")));
+                let delete = style::button(
+                    "alp:trash",
+                    &self.texts.t("delete.button"),
+                    &["destructive-action", "pill", "wiz-btn"],
+                );
+                let me = self.clone();
+                delete.connect_clicked(move |_| me.step(true));
+                row.append(&delete);
                 inner.append(&row);
             }
             Page::Stop => {
-                inner.append(&style::glyph("alp:stophand", Tone::Bad, 150));
+                let sign = if style::roomy() { 176 } else { 84 };
+                inner.append(&style::glyph("alp:stop", Tone::Bad, sign));
                 inner.append(&scene(w.icon));
-                inner.append(&line(
-                    &format!("You are about to DELETE {}.", w.what()),
-                    &["title-3"],
+                inner.append(&strong(
+                    &format!("You are about to DELETE {}.", w.what_marked()),
+                    &["wiz-what"],
                 ));
-                inner.append(&line(text::STOP_UNSURE, &["wiz-unsure"]));
-                inner.append(&line(text::STOP_BACKUP, &["wiz-backup"]));
+                for (words, class) in [
+                    (text::STOP_UNSURE, "wiz-unsure"),
+                    (text::STOP_BACKUP, "wiz-backup"),
+                ] {
+                    let l = line(words, &[class]);
+                    l.set_halign(gtk4::Align::Center);
+                    inner.append(&l);
+                }
                 row.append(&cancel);
                 row.append(&forward(&self.texts.t("common.continue")));
                 inner.append(&row);
@@ -183,6 +283,7 @@ impl DeletePage {
             Page::LastChance => {
                 inner.append(&scene(w.icon));
                 inner.append(&line(text::LAST_TITLE, &["title-1"]));
+                inner.set_spacing(style::px(if style::roomy() { 16 } else { 7 }));
                 let why = gtk4::Box::builder()
                     .spacing(style::px(6))
                     .halign(gtk4::Align::Center)
@@ -190,18 +291,19 @@ impl DeletePage {
                 why.append(&line(text::LAST_WHY, &["wiz-why"]));
                 why.append(&style::Help::new(text::LAST_WHY_HELP, text::LAST_WHY).button);
                 inner.append(&why);
-                inner.append(&line(
+                inner.append(&strong(
                     &format!(
-                        "You are about to delete {}. (This cannot be undone.)",
-                        w.what()
+                        "You are about to delete {}. *(This cannot be undone.)*",
+                        w.what_marked()
                     ),
-                    &[],
+                    &["wiz-last"],
                 ));
                 let t1 = gtk4::CheckButton::with_label(text::TICK_UNDERSTAND);
                 let t2 = gtk4::CheckButton::with_label(text::TICK_NOT_BACKUP);
                 let ticks = gtk4::Box::builder()
                     .orientation(gtk4::Orientation::Vertical)
                     .halign(gtk4::Align::Center)
+                    .spacing(style::px(6))
                     .build();
                 ticks.append(&t1);
                 ticks.append(&t2);
@@ -239,11 +341,13 @@ impl DeletePage {
                 }
                 inner.append(&slide.root);
                 cancel.set_halign(gtk4::Align::Center);
+                cancel.set_size_request(style::px(112), -1);
                 inner.append(&cancel);
                 first = t1.upcast();
             }
         }
-        self.root.append(&inner);
+        space(&inner);
+        self.frame.append(&inner);
         // Once the page is on the screen: before that nothing takes the
         // keyboard, and it stayed on the page behind. Cancel first, so
         // Enter never deletes by itself.

@@ -269,7 +269,7 @@ impl Activity {
                 ("up", &meter::speed(r.tx_bps)),
             ],
         ));
-        style::name(
+        style::say(
             &self.net.root,
             &t.fill(
                 "act.net.said",
@@ -322,7 +322,7 @@ impl Activity {
                 ],
             );
             l.value.set_label(&words);
-            style::name(&l.root, &format!("{} · {words}", l.title.label()));
+            style::say(&l.root, &format!("{} · {words}", l.title.label()));
             l.graph.push(f64::from(d.busy) / 100.0, 0.0);
         }
     }
