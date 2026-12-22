@@ -5,6 +5,7 @@
 //! page. The Network and time-zone pages are also opened from Settings.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
@@ -27,6 +28,7 @@ pub const WELCOME: &str = "start-welcome";
 pub const NETWORK: &str = "start-network";
 pub const ZONE: &str = "start-zone";
 const ZONE_TAB: &str = "/usr/share/zoneinfo/zone1970.tab";
+const COUNTRIES: &str = "/usr/share/zoneinfo/iso3166.tab";
 
 pub enum StartMsg {
     Networks(Result<Value, ApiError>),
@@ -66,6 +68,18 @@ thread_local! {
 
 pub(crate) fn set_zone(z: Option<&str>) {
     CHOSEN_ZONE.with(|c| *c.borrow_mut() = z.map(str::to_string));
+}
+
+/// The chosen zone in words: "Israel, Jerusalem".
+pub(crate) fn zone_label() -> String {
+    let z = CHOSEN_ZONE.with(|c| c.borrow().clone());
+    let places = start::places(
+        &std::fs::read_to_string(ZONE_TAB).unwrap_or_default(),
+        &std::fs::read_to_string(COUNTRIES).unwrap_or_default(),
+    );
+    z.as_ref()
+        .and_then(|z| places.get(z).cloned())
+        .unwrap_or_else(|| start::zone_city(z.as_deref()))
 }
 
 /// `d` in the chosen zone.
@@ -171,6 +185,8 @@ pub struct StartUi {
     screen_slot: gtk4::Box,
     facts: gtk4::ListBox,
     net_row: adw::ActionRow,
+    /// "Ready" at the end of the Network row.
+    net_ok: gtk4::Label,
     /// A known Wi-Fi chip without its driver, with Install (ADR 0042;
     /// diagram wifi-drivers, 1): shown once a network is there.
     driver_row: adw::ActionRow,
@@ -203,10 +219,16 @@ pub struct StartUi {
     net_back: gtk4::Button,
     // Time zone.
     zones: Vec<String>,
+    /// "Israel, Jerusalem" by zone.
+    places: HashMap<String, String>,
     zone_rows: RefCell<Vec<(String, gtk4::ListBoxRow, gtk4::Label)>>,
     zone_list: gtk4::ListBox,
     zone_search: gtk4::SearchEntry,
     zone_chosen: RefCell<Option<String>>,
+    /// The card with the time and the place; pressed: the list is open.
+    zone_card: gtk4::ToggleButton,
+    zone_time: gtk4::Label,
+    zone_off: gtk4::Label,
     zone_prev: gtk4::Label,
     zone_prev_d: gtk4::Label,
     base_box: gtk4::Box,
@@ -242,7 +264,7 @@ impl StartUi {
         let lang_row = row(
             &text(t, "welcome.language", "Language"),
             "preferences-desktop-locale-symbolic",
-            Tone::Teal,
+            Tone::Blue,
         );
         // Not a control (UX gate 0.2.89 P1-5: it looked clickable): say
         // plainly that there is nothing to choose yet, on one line.
@@ -263,7 +285,12 @@ impl StartUi {
             .build();
         let net_icon = style::chip("network-wired-symbolic", Tone::Blue, 20);
         net_row.add_prefix(&net_icon);
-        ready.add_row(&net_row);
+        let net_ok = gtk4::Label::builder()
+            .label(t.t("welcome.net.ready"))
+            .css_classes(["pill-chip", "tone-ok"])
+            .valign(gtk4::Align::Center)
+            .build();
+        net_row.add_suffix(&net_ok);
         let driver_row = adw::ActionRow::builder().visible(false).build();
         driver_row.add_prefix(&style::chip("network-wireless-symbolic", Tone::Blue, 20));
         let driver_btn = button(
@@ -275,6 +302,7 @@ impl StartUi {
         driver_row.add_suffix(&driver_btn);
         let facts = group_of(&[
             ready.upcast_ref(),
+            net_row.upcast_ref(),
             driver_row.upcast_ref(),
             lang_row.upcast_ref(),
         ]);
@@ -286,17 +314,18 @@ impl StartUi {
             &page_at(
                 t,
                 1,
-                // No hero icon: page one must fit 1366 x 768 at 125%.
-                ("", Tone::Blue),
-                &t.t("welcome.title"),
-                // Says what this page is (owner, 0.2.87) and that nothing
-                // changed yet, in the lead so page one fits 1366 x 768
-                // (UX gate 0.2.89 pass 3).
-                &text(
-                    t,
-                    "welcome.lead.short",
-                    "A quick check first. Nothing on this computer has been changed yet.",
+                // Large text on a small screen: no picture, so the rows
+                // stay in view.
+                (
+                    if style::roomy() {
+                        "computer-symbolic"
+                    } else {
+                        ""
+                    },
+                    Tone::Grey,
                 ),
+                &t.t("welcome.title"),
+                &t.t("welcome.lead.demo"),
                 &[
                     // First: when the computer is too small, nothing else
                     // matters (and it must not sit below the fold).
@@ -304,9 +333,10 @@ impl StartUi {
                     hw_list.upcast_ref(),
                     facts.upcast_ref(),
                     screen_slot.upcast_ref(),
+                    style::text(&t.t("welcome.footer.yet"), &["lead"], true).upcast_ref(),
                     welcome_go.upcast_ref(),
                 ],
-                crate::style::SETUP_W,
+                840,
             ),
             Some(WELCOME),
         );
@@ -369,14 +399,19 @@ impl StartUi {
         );
 
         // Time zone.
-        let zones = start::zones(&std::fs::read_to_string(ZONE_TAB).unwrap_or_default());
+        let tab = std::fs::read_to_string(ZONE_TAB).unwrap_or_default();
+        let zones = start::zones(&tab);
+        let places = start::places(
+            &tab,
+            &std::fs::read_to_string(COUNTRIES).unwrap_or_default(),
+        );
         let zone_search = gtk4::SearchEntry::builder()
             .placeholder_text(t.t("zone.search"))
             .build();
         zone_search.update_property(&[gtk4::accessible::Property::Label(&t.t("zone.search"))]);
         let zone_list = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::Single)
-            .css_classes(["boxed-list"])
+            .css_classes(["zone-list"])
             .build();
         zone_list.update_property(&[gtk4::accessible::Property::Label(&t.t("set.zone"))]);
         let zone_none = style::text(&t.t("zone.none"), &["dim-label"], false);
@@ -384,10 +419,61 @@ impl StartUi {
         let zone_scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .min_content_height(style::px(200))
-            .max_content_height(style::px(320))
+            .max_content_height(style::px(260))
             .child(&zone_list)
             .build();
-        let zone_prev = style::text("", &["title-3"], false);
+        // Demo 0.28: one card with the time, the place and its offset; a
+        // click opens the search and the list under it.
+        let zone_menu = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .css_classes(["zone-menu"])
+            .visible(false)
+            .build();
+        zone_menu.append(&zone_search);
+        zone_menu.append(&zone_scroll);
+        let zone_time = style::text("", &["zone-time"], false);
+        zone_time.set_wrap(false);
+        let zone_prev = style::text("", &["row-title"], false);
+        let zone_off = style::text("", &["zone-off"], false);
+        zone_off.set_wrap(false);
+        zone_off.set_valign(gtk4::Align::Center);
+        let place = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(3))
+            .hexpand(true)
+            .valign(gtk4::Align::Center)
+            .build();
+        place.append(&style::text(&t.t("set.zone"), &["row-sub"], false));
+        place.append(&zone_prev);
+        let card = gtk4::Box::builder().spacing(style::px(18)).build();
+        card.append(&zone_time);
+        card.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
+        card.append(&place);
+        card.append(&zone_off);
+        card.append(&style::icon("go-down-symbolic", 16));
+        let zone_card = gtk4::ToggleButton::builder()
+            .child(&card)
+            .css_classes(["zone-card"])
+            .build();
+        zone_card.update_property(&[gtk4::accessible::Property::Label(&t.t("set.zone"))]);
+        let zone_lang = group_of(&[{
+            let r = row(
+                &t.t("welcome.language"),
+                "preferences-desktop-locale-symbolic",
+                Tone::Blue,
+            );
+            r.set_subtitle(&format!(
+                "{} · {}",
+                t.t("welcome.language.english"),
+                t.t("welcome.language.only")
+            ));
+            r.set_activatable(false);
+            r
+        }
+        .upcast_ref()]);
+        let why = gtk4::Box::builder().spacing(style::px(8)).build();
+        why.append(&style::text(&t.t("zone.why"), &[], false));
+        why.append(&style::Help::new(&t.t("zone.why.d"), &t.t("zone.why")).button);
         let zone_prev_d = style::text("", &["dim-label"], false);
         let base_q = style::text(&t.t("zone.which"), &["heading"], false);
         let base_local = gtk4::CheckButton::new();
@@ -407,24 +493,26 @@ impl StartUi {
         base_box.append(&style::text(&t.t("zone.neither.d"), &["dim-label"], false));
         let zone_note = style::Note::new("bad", "");
         let zone_cancel = button("go-previous-symbolic", &t.t("common.cancel"), false);
-        let zone_go = button("object-select-symbolic", &t.t("zone.confirm"), true);
+        let zone_go = button("go-next-symbolic", &t.t("zone.confirm"), true);
         let znav = gtk4::Box::builder().spacing(style::px(12)).build();
         znav.append(&zone_cancel);
         znav.append(&gtk4::Box::builder().hexpand(true).build());
         znav.append(&zone_go);
+        let zone_hero = style::hero("preferences-desktop-locale-symbolic", Tone::Blue);
         // "Step 3 of 9 · Time zone" in the setup, hidden from Settings.
         let zone_steps = style::steps(crate::setup::ZONE_STEP, 9, "");
         // Cancel and Confirm stay in view (a 720 px screen cut them off).
         let zone_page = style::panel_pinned(
             &[
                 zone_steps.upcast_ref(),
-                style::hero("preferences-system-time-symbolic", Tone::Teal).upcast_ref(),
+                zone_hero.upcast_ref(),
                 style::text(&t.t("zone.title"), &["title-1"], true).upcast_ref(),
                 style::text(&t.t("zone.sub"), &["lead"], true).upcast_ref(),
-                zone_search.upcast_ref(),
-                zone_scroll.upcast_ref(),
-                zone_prev.upcast_ref(),
+                zone_lang.upcast_ref(),
+                zone_card.upcast_ref(),
+                zone_menu.upcast_ref(),
                 zone_prev_d.upcast_ref(),
+                why.upcast_ref(),
                 base_box.upcast_ref(),
                 zone_note.root.upcast_ref(),
             ],
@@ -451,6 +539,7 @@ impl StartUi {
             screen_slot,
             facts: facts.clone(),
             net_row,
+            net_ok,
             driver_row,
             driver_btn: driver_btn.clone(),
             driver_id: RefCell::new(String::new()),
@@ -476,6 +565,10 @@ impl StartUi {
             net_go: net_go.clone(),
             net_back: net_back.clone(),
             zones,
+            places,
+            zone_card: zone_card.clone(),
+            zone_time,
+            zone_off,
             zone_rows: RefCell::new(Vec::new()),
             zone_list: zone_list.clone(),
             zone_search: zone_search.clone(),
@@ -535,6 +628,25 @@ impl StartUi {
             wifi_list.connect_row_activated(move |_, r| u.choose(r.index()));
             let u = ui.clone();
             zone_search.connect_search_changed(move |_| u.filter_zones());
+            {
+                // While the list is open the picture steps aside (demo).
+                let (menu, search) = (zone_menu.clone(), zone_search.clone());
+                let (hero, lang) = (zone_hero.clone(), zone_lang.clone());
+                zone_card.connect_toggled(move |c| {
+                    let open = c.is_active();
+                    menu.set_visible(open);
+                    hero.set_visible(!open);
+                    lang.set_visible(!open);
+                    if open {
+                        search.grab_focus();
+                    }
+                });
+            }
+            let card = zone_card.clone();
+            zone_list.connect_row_activated(move |_, _| {
+                card.set_active(false);
+                card.grab_focus();
+            });
             let u = ui.clone();
             zone_list.connect_row_selected(move |_, r| {
                 if let Some(r) = r {
@@ -578,11 +690,11 @@ impl StartUi {
         if self.screen.borrow().is_none() {
             let rows = crate::display::ScreenRows::compact(&ctx);
             rows.update(&self.last.borrow());
-            // In the same list as the language (page one must fit 1366 x
-            // 768 without scrolling); the group keeps only the error line.
-            for r in rows.rows() {
-                self.facts.append(r);
-            }
+            // Demo 0.28: Appearance, Language, Text size.
+            self.facts
+                .insert(&crate::display::appearance::look_row(&ctx), 3);
+            self.facts
+                .append(&crate::display::appearance::size_row(&ctx, &rows));
             self.screen_slot.append(&rows.group);
             self.screen.replace(Some(rows));
         }
@@ -608,6 +720,9 @@ impl StartUi {
             } else {
                 self.from_settings.set(false);
                 self.stack.set_visible_child_name(want);
+                // The state came before the page showed: fill the rows now,
+                // not at the next change.
+                self.draw_welcome();
             }
         }
         true
@@ -761,11 +876,14 @@ impl StartUi {
             } else {
                 text(t, "welcome.ready", "This computer is ready")
             });
-            self.ready_chip.set_icon_name(Some(if bad || pending {
-                "computer-symbolic"
-            } else {
-                "object-select-symbolic"
-            }));
+            style::set_icon(
+                &self.ready_chip,
+                if bad || pending {
+                    "computer-symbolic"
+                } else {
+                    "object-select-symbolic"
+                },
+            );
             (if bad || pending { Tone::Grey } else { Tone::Ok }).apply(&self.ready_chip);
             *self.hw_key.borrow_mut() = key;
         }
@@ -808,7 +926,13 @@ impl StartUi {
             Net::None { .. } => ("network-offline-symbolic", t.t("hw.net.none")),
         };
         self.net_row.set_subtitle(&glib::markup_escape_text(&value));
-        self.net_icon.set_icon_name(Some(icon));
+        style::set_icon(&self.net_icon, icon);
+        let ready = matches!(
+            start::net(&w),
+            Net::Cable | Net::Wifi(_) | Net::None { wifi_present: true }
+        ) && !driver_missing(&w);
+        (if ready { Tone::Ok } else { Tone::Warn }).apply(&self.net_icon);
+        self.net_ok.set_visible(ready);
         self.draw_driver(&w);
         // No network: the line under "This computer is ready" says a cable
         // lets ALP-OS install Wi-Fi drivers (older MacBooks) and more
@@ -1073,8 +1197,14 @@ impl StartUi {
         style::set_button_text(&self.zone_cancel, &t.t(back));
         style::set_button_text(&self.zone_go, &t.t(go));
         self.zone_steps.set_visible(!from_settings);
+        self.zone_card.set_active(false);
         self.stack.set_visible_child_name(ZONE);
-        self.zone_search.grab_focus();
+        self.zone_card.grab_focus();
+    }
+
+    fn place(&self, zone: Option<&str>) -> String {
+        zone.and_then(|z| self.places.get(z).cloned())
+            .unwrap_or_else(|| start::zone_name(zone))
     }
 
     fn fill_zones(&self) {
@@ -1092,7 +1222,7 @@ impl StartUi {
                 .build();
             line.append(
                 &gtk4::Label::builder()
-                    .label(start::zone_name(zone))
+                    .label(self.place(zone))
                     .xalign(0.0)
                     .hexpand(true)
                     .build(),
@@ -1111,7 +1241,8 @@ impl StartUi {
     fn filter_zones(&self) {
         let q = self.zone_search.text().to_string();
         for (z, r, hint) in self.zone_rows.borrow().iter() {
-            r.set_visible(start::zone_matches(z, &hint.label(), &q));
+            let name = format!("{z} {}", self.place(Some(z)));
+            r.set_visible(start::zone_matches(&name, &hint.label(), &q));
         }
     }
 
@@ -1142,8 +1273,17 @@ impl StartUi {
         let Some((raw, synced, base)) = self.raw_now() else {
             return;
         };
-        self.zone_prev
-            .set_label(&start::zone_name(chosen.as_deref()));
+        self.zone_prev.set_label(&self.place(chosen.as_deref()));
+        let (time, off) = at(raw, chosen.as_deref())
+            .map(|d| {
+                (
+                    d.format("%H:%M").map(String::from).unwrap_or_default(),
+                    offset_text(d.utc_offset().as_minutes()),
+                )
+            })
+            .unwrap_or_default();
+        self.zone_time.set_label(&time);
+        self.zone_off.set_label(&off);
         let ask = self.ask_base();
         self.base_box.set_visible(ask);
         if ask {

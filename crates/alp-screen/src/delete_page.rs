@@ -44,6 +44,19 @@ fn line(s: &str, classes: &[&str]) -> gtk4::Label {
     style::text(s, classes, true)
 }
 
+/// The disk and the bin it goes to (demo 0.28's picture, standing still).
+fn scene() -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .spacing(style::px(36))
+        .halign(gtk4::Align::Center)
+        .css_classes(["wiz-scene"])
+        .build();
+    b.append(&style::glyph("alp:exthdd", Tone::Grey, 60));
+    b.append(&style::icon("go-next-symbolic", 22));
+    b.append(&style::glyph("alp:trash", Tone::Grey, 60));
+    b
+}
+
 impl DeletePage {
     pub fn new(wizard: Wizard, texts: Rc<Texts>, on_end: impl Fn(bool) + 'static) -> Rc<Self> {
         let root = gtk4::Box::builder()
@@ -100,9 +113,12 @@ impl DeletePage {
         let striped = matches!(page, Page::Stop | Page::LastChance);
         self.root
             .set_css_classes(&[if striped { "hazard-frame" } else { "wiz-popup" }]);
+        self.root
+            .set_width_request(style::px(if striped { 900 } else { 620 }));
         let inner = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(14))
+            .spacing(style::px(10))
+            .vexpand(true)
             .css_classes([if striped {
                 "hazard-inner"
             } else {
@@ -119,6 +135,7 @@ impl DeletePage {
             b.connect_clicked(move |_| me.step(false));
             b
         };
+        let mut first: gtk4::Widget = cancel.clone().upcast();
         let forward = |label: &str| {
             let me = self.clone();
             let b = big(label, &["destructive-action"]);
@@ -150,9 +167,8 @@ impl DeletePage {
                 inner.append(&row);
             }
             Page::Stop => {
-                // The STOP sign (icon pack id `stop`, a red octagon with the
-                // word STOP) when the theme ships it.
-                inner.append(&style::hero("alp-stop", Tone::Bad));
+                inner.append(&style::glyph("alp:stophand", Tone::Bad, 150));
+                inner.append(&scene());
                 inner.append(&line(
                     &format!("You are about to DELETE {}.", w.what()),
                     &["title-3"],
@@ -164,10 +180,14 @@ impl DeletePage {
                 inner.append(&row);
             }
             Page::LastChance => {
-                inner.append(&style::hero("user-trash-symbolic", Tone::Bad));
+                inner.append(&scene());
                 inner.append(&line(text::LAST_TITLE, &["title-1"]));
-                let why = line(text::LAST_WHY, &["wiz-why"]);
-                why.set_tooltip_text(Some(text::LAST_WHY_HELP));
+                let why = gtk4::Box::builder()
+                    .spacing(style::px(6))
+                    .halign(gtk4::Align::Center)
+                    .build();
+                why.append(&line(text::LAST_WHY, &["wiz-why"]));
+                why.append(&style::Help::new(text::LAST_WHY_HELP, text::LAST_WHY).button);
                 inner.append(&why);
                 inner.append(&line(
                     &format!(
@@ -186,26 +206,20 @@ impl DeletePage {
                 ticks.append(&t2);
                 inner.append(&ticks);
                 // The slide (or Enter held for two seconds) reaches the
-                // end: the last confirmation. Locked until both ticks.
-                let slide_label = line(text::SLIDE, &["dim-label"]);
-                let slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
-                slide.set_draw_value(false);
-                slide.add_css_class("wiz-slide");
-                style::hold_to_confirm(&slide);
-                slide.set_sensitive(false);
-                {
+                // end: the last confirmation. Locked until both ticks; the
+                // wizard itself refuses without them too.
+                let slide = {
                     let me = self.clone();
-                    slide.connect_value_changed(move |s| {
-                        if s.value() >= 100.0 {
-                            s.set_sensitive(false);
-                            // After this change is done (the page is
-                            // replaced or closed by the step).
-                            let me = me.clone();
-                            gtk4::glib::idle_add_local_once(move || me.step(true));
-                        }
-                    });
-                }
-                let hold = line(text::HOLD_ENTER, &["dim-label", "caption"]);
+                    crate::dialogs::Slide::with_texts(&self.texts, text::SLIDE, move || {
+                        // After this change is done (the page is replaced
+                        // or closed by the step).
+                        let me = me.clone();
+                        gtk4::glib::idle_add_local_once(move || me.step(true));
+                    })
+                };
+                slide.root.set_width_request(style::px(440));
+                slide.root.set_halign(gtk4::Align::Center);
+                slide.set_open(false);
                 for (t, first) in [(&t1, true), (&t2, false)] {
                     let me = self.clone();
                     let s = slide.clone();
@@ -218,18 +232,23 @@ impl DeletePage {
                                 w.not_my_backup = b.is_active();
                             }
                         }
-                        s.set_sensitive(me.wizard.borrow().can_slide());
+                        let open = me.wizard.borrow().can_slide();
+                        s.set_open(open);
                     });
                 }
-                inner.append(&slide_label);
-                inner.append(&slide);
-                inner.append(&hold);
+                inner.append(&slide.root);
                 cancel.set_halign(gtk4::Align::Center);
                 inner.append(&cancel);
-                t1.grab_focus();
+                first = t1.upcast();
             }
         }
         self.root.append(&inner);
+        // Once the page is on the screen: before that nothing takes the
+        // keyboard, and it stayed on the page behind. Cancel first, so
+        // Enter never deletes by itself.
+        gtk4::glib::idle_add_local_once(move || {
+            first.grab_focus();
+        });
     }
 }
 

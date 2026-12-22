@@ -5,6 +5,8 @@
 //! desktop Display settings; also opened from Welcome) and the home
 //! background.
 
+pub mod appearance;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -17,6 +19,9 @@ use serde_json::{Value, json};
 
 use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
+
+/// Told the text size picked on this screen.
+type ScaleHook = Box<dyn Fn(f64)>;
 
 pub struct DisplayUi {
     ctx: Ctx,
@@ -334,6 +339,10 @@ pub struct ScreenRows {
     last: RefCell<Option<DisplayPrefs>>,
     quiet: Cell<bool>,
     compact: bool,
+    /// Told the scale at every change (the three sizes on Welcome).
+    on_scale: RefCell<Option<ScaleHook>>,
+    /// Welcome's "Screen settings" window, made when first opened.
+    window: RefCell<Option<adw::Dialog>>,
 }
 
 impl ScreenRows {
@@ -341,8 +350,8 @@ impl ScreenRows {
         Self::build(ctx, false)
     }
 
-    /// For setup page one, which must fit a 1366 x 768 screen without
-    /// scrolling (UX gate 0.2.89 pass 3): no group title, no row captions.
+    /// For Welcome: the rows open in a window of their own
+    /// ([`appearance::size_row`]); the group holds only the error line.
     pub fn compact(ctx: &Ctx) -> Rc<Self> {
         Self::build(ctx, true)
     }
@@ -352,6 +361,7 @@ impl ScreenRows {
         let group = adw::PreferencesGroup::new();
         if !compact {
             group.set_title(&crate::setup::text(t, "disp.screen", "Screen"));
+            group.add(&appearance::look_row(ctx));
         }
         let res = adw::ComboRow::builder()
             .title(ctx.t("set.res"))
@@ -396,6 +406,8 @@ impl ScreenRows {
             last: RefCell::new(None),
             quiet: Cell::new(false),
             compact,
+            on_scale: RefCell::new(None),
+            window: RefCell::new(None),
         });
         // Compact: the group holds only the error line, shown with it.
         u.group.set_visible(!compact);
@@ -447,10 +459,68 @@ impl ScreenRows {
         u
     }
 
-    /// The resolution and scale rows, for a list of the caller's own
-    /// ([`ScreenRows::compact`] leaves them out of its group).
-    pub fn rows(&self) -> [&adw::ComboRow; 2] {
-        [&self.res, &self.scale]
+    /// Calls `f` with the scale now and after every change.
+    fn on_scale(&self, f: impl Fn(f64) + 'static) {
+        f(self.scale_now());
+        *self.on_scale.borrow_mut() = Some(Box::new(f));
+    }
+
+    fn scale_now(&self) -> f64 {
+        self.last
+            .borrow()
+            .as_ref()
+            .and_then(|l| l.scale.or(l.auto_scale))
+            .unwrap_or(1.0)
+    }
+
+    /// Picks a scale as if chosen in the list.
+    fn choose_scale(&self, want: f64) {
+        self.scale.set_selected(set::scale_index(Some(want)) as u32);
+    }
+
+    /// Resolution and scale in a small window over Welcome (demo 0.28:
+    /// "Screen settings").
+    fn open_window(self: &Rc<Self>, ctx: &Ctx, from: &impl IsA<gtk4::Widget>) {
+        if self.window.borrow().is_none() {
+            let list = gtk4::ListBox::builder()
+                .selection_mode(gtk4::SelectionMode::None)
+                .css_classes(["boxed-list"])
+                .build();
+            list.append(&self.res);
+            list.append(&self.scale);
+            let close = style::button(
+                "object-select-symbolic",
+                &ctx.t("common.done"),
+                &["suggested-action", "pill"],
+            );
+            close.set_halign(gtk4::Align::End);
+            let col = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(16))
+                .margin_top(style::px(24))
+                .margin_bottom(style::px(24))
+                .margin_start(style::px(24))
+                .margin_end(style::px(24))
+                .css_classes(["alp"])
+                .build();
+            col.append(&style::text(&ctx.t("disp.more"), &["title-2"], false));
+            col.append(&list);
+            col.append(&close);
+            let d = adw::Dialog::builder()
+                .title(ctx.t("disp.more"))
+                .child(&col)
+                .content_width(style::px(520))
+                .build();
+            let d2 = d.clone();
+            close.connect_clicked(move |_| {
+                d2.close();
+            });
+            *self.window.borrow_mut() = Some(d);
+        }
+        let d = self.window.borrow().clone();
+        if let Some(d) = d {
+            d.present(Some(from));
+        }
     }
 
     fn fail(&self, e: &alp_screen::api::ApiError) {
@@ -477,6 +547,9 @@ impl ScreenRows {
         self.scale
             .set_selected(set::scale_index(p.scale.or(p.auto_scale)) as u32);
         self.quiet.set(false);
+        if let Some(f) = self.on_scale.borrow().as_ref() {
+            f(self.scale_now());
+        }
         if p.modes && !self.modes_asked.get() {
             self.modes_asked.set(true);
             self.load_modes();

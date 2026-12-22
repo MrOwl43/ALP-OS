@@ -25,6 +25,8 @@
 //!   picked. A full install with another empty disk inside then asks
 //!   "Add a second hard disk?" (second copy by default, or all the space).
 
+mod way_tiles;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,6 +43,7 @@ use libadwaita::prelude::*;
 use serde_json::{Value, json};
 
 use crate::Msg;
+use crate::setup::milestones::Milestones;
 use crate::style::{self, Tone};
 
 pub enum InstallMsg {
@@ -184,6 +187,16 @@ pub struct DisksPick {
     /// A disk to erase holds files: the "Ready to set up" page asks for
     /// the slide (the only confirm, UX strategy 0.2.89).
     pub holds_files: bool,
+    /// Every delete in the plan was confirmed on the disk pages (STOP! and
+    /// LAST CHANCE!): the summary only names it, as in demo 0.28.
+    pub agreed: bool,
+    /// The disks' own names for the summary ("Toshiba Canvio, 1 TB"): the
+    /// ALP-OS disk (empty: none) and the archive's.
+    pub system_name: String,
+    pub data_names: Vec<String>,
+    /// Which of them hold something that is deleted.
+    pub system_files: bool,
+    pub data_files: bool,
 }
 
 /// Told why an erase could not start ([`InstallUi::on_erase_failed`]).
@@ -252,9 +265,10 @@ pub struct InstallUi {
     setup_system: RefCell<Option<String>>,
     /// First start, password not sent yet: the pages only ask.
     pre: std::cell::Cell<bool>,
+    /// Disks whose delete went through the delete screens in this list.
+    agreed: RefCell<Vec<String>>,
     /// The plan shown says a disk to erase holds files.
     holds_files: std::cell::Cell<bool>,
-    progress_title: gtk4::Label,
     /// The 0.3 cards (alpd sent the disk rules), drawn in `cards_group`.
     cards: Rc<crate::disk_page::DiskPage>,
     cards_group: adw::PreferencesGroup,
@@ -281,7 +295,7 @@ pub struct InstallUi {
     /// computer, Portable), in the same group as Install and Live.
     place_ways: Vec<(Way, gtk4::CheckButton)>,
     way: std::cell::Cell<Way>,
-    best_row: adw::ActionRow,
+    best_row: gtk4::Button,
     /// The advice alpd sent with the disk list (`best`), and its page.
     best: RefCell<Value>,
     best_group: adw::PreferencesGroup,
@@ -329,7 +343,8 @@ pub struct InstallUi {
     /// The plan's `confirm_token` for the plan on the Confirm page.
     token: RefCell<String>,
     // Progress page.
-    bar: gtk4::ProgressBar,
+    /// The steps of "Setting up ALP-OS.".
+    ms: Milestones,
     step: gtk4::Label,
     done: gtk4::Button,
 }
@@ -349,26 +364,19 @@ fn page_with(
     let b = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    let (icon, tone, title) = head;
+    let (_, _, title) = head;
     // "Step n of N · name" as on the centred setup pages (UX gate 0.2.87);
     // shown only during the first setup ([`InstallUi::sync_steps`]).
     let steps = style::steps(1, 1, "");
     steps.set_visible(false);
-    steps.set_margin_top(style::px(18));
     b.append(&steps);
-    let top = gtk4::Box::builder()
-        .spacing(style::px(14))
-        .css_classes(["window-title"])
-        .build();
-    top.append(&style::chip(icon, tone, 24));
-    let title = style::text(title, &["title-2"], false);
-    top.append(&title);
-    b.append(&top);
-    // The same card as the other setup pages (owner, 0.2.87): centred,
-    // as tall as its list needs (at least `.setup-list`'s height), the
-    // list scrolling inside it.
+    // Demo 0.28: the question in the middle, no picture beside it.
+    let title = style::text(title, &["title-1"], true);
+    title.set_margin_top(style::px(12));
+    title.set_max_width_chars(-1);
+    b.append(&title);
     page.set_vexpand(true);
-    page.add_css_class("setup-list");
+    style::widen(page, 960);
     b.append(page);
     let bar = gtk4::Box::builder()
         .spacing(style::px(12))
@@ -384,14 +392,11 @@ fn page_with(
         bar.append(*w);
     }
     b.append(&bar);
-    // In a light window over the wallpaper, buttons along its bottom.
+    // As wide as the demo's disk pages; the list scrolls, the buttons stay.
     let outer = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    let w = style::window(&b, style::SETUP_W);
-    w.set_vexpand(false);
-    w.set_valign(gtk4::Align::Center);
-    outer.set_valign(gtk4::Align::Center);
+    let w = style::window(&b, 1120);
     outer.set_vexpand(true);
     outer.append(&w);
     (outer, title)
@@ -506,154 +511,16 @@ impl InstallUi {
         let t = &texts;
         // Choose.
         let choose = adw::PreferencesPage::new();
-        // 1. How it is set up (demo 0.27 "where"): find the best option,
-        // or choose: install, Live, restore; more options below.
-        let place_group = adw::PreferencesGroup::builder()
-            .description(text(
-                t,
-                "install.how.sub",
-                "Not sure? We can check this computer and suggest a setup.",
-            ))
-            .build();
-        let best_row = adw::ActionRow::builder()
-            .title(text(t, "install.best", "Find the best option for me"))
-            .subtitle(text(
-                t,
-                "install.best.d",
-                "We look at this computer and the disks plugged in. Nothing is changed.",
-            ))
-            .subtitle_lines(0)
-            .activatable(true)
-            .build();
-        best_row.add_prefix(&style::chip("system-search-symbolic", Tone::Blue, 24));
-        best_row.add_suffix(&style::text(
-            &text(t, "install.best.rec", "Recommended"),
-            &["disk-chip", "chip-ok"],
-            false,
-        ));
-        best_row.add_suffix(&style::icon("go-next-symbolic", 16));
-        best_row.add_css_class("big-choice");
-        place_group.add(&best_row);
-        let place_install = gtk4::CheckButton::new();
-        let place_keep = gtk4::CheckButton::new();
-        place_keep.set_group(Some(&place_install));
-        let way_row = |check: &gtk4::CheckButton,
-                       icon: &str,
-                       tone: Tone,
-                       kind: (&str, &str),
-                       title: (&str, &str),
-                       sub: (&str, &str),
-                       help: (&str, &str)| {
-            let row = adw::ActionRow::builder()
-                .title(text(t, title.0, title.1))
-                .subtitle(format!(
-                    "{} \u{b7} {}",
-                    text(t, kind.0, kind.1),
-                    text(t, sub.0, sub.1)
-                ))
-                .subtitle_lines(0)
-                .build();
-            row.add_prefix(&style::chip(icon, tone, 24));
-            row.add_prefix(check);
-            row.set_activatable_widget(Some(check));
-            let h = style::Help::new("", &text(t, help.0, help.1));
-            row.add_suffix(&h.button);
-            row.add_css_class("big-choice");
-            row
-        };
-        let install_row = way_row(
-            &place_install,
-            "computer-symbolic",
-            Tone::Blue,
-            ("install.way.full.k", "Full installation"),
-            ("install.way.full", "Install on this computer"),
-            ("install.way.full.d", "ALP-OS replaces what is on one disk."),
-            (
-                "install.way.full.q",
-                "ALP-OS takes over one disk in this computer. From then on, the computer runs only ALP-OS.",
-            ),
-        );
-        let keep_row = way_row(
-            &place_keep,
-            "media-removable-symbolic",
-            Tone::Ok,
-            ("install.way.live.k", "ALP-OS Live"),
-            ("install.way.live", "Run from the USB stick"),
-            ("install.way.live.d", "Nothing is installed."),
-            (
-                "install.way.live.q",
-                "The USB stick works like a key. Plug it in and ALP-OS starts. Take it out and your computer is just as before.",
-            ),
-        );
-        let restore = gtk4::CheckButton::new();
-        restore.set_group(Some(&place_install));
-        let restore_row = way_row(
-            &restore,
-            "document-open-recent-symbolic",
-            Tone::Warn,
-            ("install.way.restore.k", "Restore an archive"),
-            ("install.way.restore", "Restore an ALP-Archive"),
-            (
-                "install.way.restore.d",
-                "Bring back an old or lost ALP-Archive.",
-            ),
-            (
-                "install.way.restore.q",
-                "Choose this if you used ALP-OS before, for example on a computer that broke.",
-            ),
-        );
-        for r in [&install_row, &keep_row, &restore_row] {
-            place_group.add(r);
-        }
-        // More options: the archive inside this computer, and Portable.
-        let more = adw::ExpanderRow::builder()
-            .title(text(t, "install.way.more", "More options"))
-            .build();
-        let internal = gtk4::CheckButton::new();
-        internal.set_group(Some(&place_install));
-        let internal_row = way_row(
-            &internal,
-            "drive-harddisk-symbolic",
-            Tone::Bad,
-            ("install.way.internal.k", "ALP-OS Live (internal disk)"),
-            (
-                "install.way.internal",
-                "Keep ALP-Archive inside this computer",
-            ),
-            (
-                "install.way.internal.d",
-                "Your archive lives on the computer\u{2019}s internal disk.",
-            ),
-            (
-                "install.way.internal.q",
-                "Your photos live on the disk inside this computer. ALP-OS stays on the USB stick, so the computer needs the stick to start.",
-            ),
-        );
-        let portable = gtk4::CheckButton::new();
-        portable.set_group(Some(&place_install));
-        let portable_row = way_row(
-            &portable,
-            "folder-symbolic",
-            Tone::Violet,
-            ("install.way.portable.k", "ALP-OS Live Portable"),
-            ("install.way.portable", "ALP-Portable"),
-            (
-                "install.way.portable.d",
-                "A well-organised folder you can easily use on other devices.",
-            ),
-            (
-                "install.way.portable.q",
-                "For moving files quickly. You get one neat folder, but no gallery, no lock and no earlier versions.",
-            ),
-        );
-        more.add_row(&internal_row);
-        more.add_row(&portable_row);
-        place_group.add(&more);
-        let place_ways = vec![
-            (Way::Restore, restore),
-            (Way::Internal, internal),
-            (Way::Portable, portable),
-        ];
+        // 1. How it is set up (demo 0.28 "where").
+        let place_group = adw::PreferencesGroup::new();
+        let tiles = way_tiles::WayTiles::new(t);
+        place_group.add(&tiles.root);
+        let best_row = tiles.best.clone();
+        let place_install = tiles.check(Way::Full);
+        let place_keep = tiles.check(Way::Live);
+        let place_ways: Vec<_> = [Way::Restore, Way::Internal, Way::Portable]
+            .map(|w| (w, tiles.check(w)))
+            .into();
         // "Find the best option for me": the advice, recommended first.
         let best_group = adw::PreferencesGroup::builder().visible(false).build();
         let keep_os = gtk4::Switch::builder().valign(gtk4::Align::Center).build();
@@ -774,10 +641,12 @@ impl InstallUi {
             .css_classes(["error"])
             .wrap(true)
             .build();
-        let cancel = gtk4::Button::builder()
-            .label(text(t, "common.cancel", "Cancel"))
-            .css_classes(["pill"])
-            .build();
+        // Back at the left end, as in the demo.
+        let cancel = style::button(
+            "go-previous-symbolic",
+            &text(t, "common.cancel", "Cancel"),
+            &["pill", "start"],
+        );
         let next = style::button(
             "go-next-symbolic",
             &text(t, "common.continue", "Continue"),
@@ -798,9 +667,9 @@ impl InstallUi {
             ),
             &choose,
             &[
+                cancel.upcast_ref(),
                 refresh.upcast_ref(),
                 choose_note.upcast_ref(),
-                cancel.upcast_ref(),
                 next.upcast_ref(),
             ],
         );
@@ -883,23 +752,20 @@ impl InstallUi {
         );
 
         // Progress.
-        let bar = gtk4::ProgressBar::builder().show_text(true).build();
+        let ms = Milestones::new(
+            &["build.disk", "build.os", "build.archive", "build.gallery"].map(|k| t.t(k)),
+        );
         let step = style::text("", &["lead"], true);
         let done = gtk4::Button::builder()
             .css_classes(["pill", "suggested-action"])
             .visible(false)
             .halign(gtk4::Align::Center)
             .build();
-        let progress_title = style::text(
-            &text(t, "install.progress.title", "Installing ALPArchive"),
-            &["title-1"],
-            true,
-        );
         let progress = style::scroll(&style::panel(
             &[
-                style::hero("drive-harddisk-symbolic", Tone::Teal).upcast_ref(),
-                progress_title.upcast_ref(),
-                bar.upcast_ref(),
+                style::text(&t.t("build.title"), &["title-1"], true).upcast_ref(),
+                style::text(&t.t("build.sub"), &["lead"], true).upcast_ref(),
+                ms.root.upcast_ref(),
                 step.upcast_ref(),
                 done.upcast_ref(),
             ],
@@ -931,8 +797,8 @@ impl InstallUi {
             on_system_pick: RefCell::new(None),
             setup_system: RefCell::new(None),
             pre: std::cell::Cell::new(false),
+            agreed: RefCell::new(Vec::new()),
             holds_files: std::cell::Cell::new(false),
-            progress_title,
             cards,
             cards_group,
             cards_on: std::cell::Cell::new(false),
@@ -987,7 +853,7 @@ impl InstallUi {
             confirm_note,
             shown: RefCell::new(Vec::new()),
             token: RefCell::new(String::new()),
-            bar,
+            ms,
             step,
             done: done.clone(),
         });
@@ -1157,6 +1023,10 @@ impl InstallUi {
         let Some(p) = disk_cards::picked(page, disk, action) else {
             return;
         };
+        // `disk_page` reports a delete only after LAST CHANCE!.
+        if action["do"] == "delete" && !self.agreed.borrow().iter().any(|d| d == disk) {
+            self.agreed.borrow_mut().push(disk.to_string());
+        }
         if let Some(sys) = p.system {
             self.pick_system(Some(sys));
             *self.system_delete.borrow_mut() = p.delete_os;
@@ -1212,9 +1082,8 @@ impl InstallUi {
         self.cards_group.set_visible(page.is_some());
         let system = self.choice.try_borrow().ok().and_then(|c| c.system.clone());
         if let Some(page) = page {
-            let (_, title, lead) = crate::disk_page::DiskPage::heading(page);
-            self.title.set_label(title);
-            self.cards_group.set_description(Some(lead));
+            // The cards have the demo's heading of their own.
+            self.title.set_visible(false);
             let c = match self.stick_way() {
                 Some(way) => disk_cards::stick_cards(&self.disks.borrow(), way),
                 None => disk_cards::cards_for(&self.disks.borrow(), page, system.as_deref()),
@@ -1515,7 +1384,7 @@ impl InstallUi {
             }
             let u = ui.clone();
             ui.best_row
-                .connect_activated(move |_| u.show_view(View::Best));
+                .connect_clicked(move |_| u.show_view(View::Best));
             let u = ui.clone();
             ui.keep_os.connect_active_notify(move |_| u.sync_best());
         }
@@ -1529,7 +1398,7 @@ impl InstallUi {
             let u = ui.clone();
             go.connect_clicked(move |b| {
                 if matches!(u.mode.get(), Mode::FirstStart | Mode::SetupPhotos) && u.pre.get() {
-                    u.first_picked();
+                    u.first_picked(false);
                     return;
                 }
                 b.set_sensitive(false);
@@ -1730,12 +1599,8 @@ impl InstallUi {
             if !ready {
                 c.set_active(false);
             }
-            if let Some(r) = c
-                .ancestor(adw::ActionRow::static_type())
-                .and_downcast::<adw::ActionRow>()
-            {
-                r.set_sensitive(ready);
-            }
+            // The tile follows its answer.
+            c.set_sensitive(ready);
         }
     }
 
@@ -1797,14 +1662,44 @@ impl InstallUi {
         self.pre.set(true);
     }
 
-    /// The first start's answer, confirmed on these pages.
-    fn first_picked(&self) {
-        let pick = DisksPick {
-            choice: self.body(),
-            erase: self.shown.borrow().clone(),
-            token: self.token.borrow().clone(),
-            holds_files: self.holds_files.get(),
+    /// The answer of these pages with the disks' names.
+    fn disks_pick(
+        &self,
+        erase: Vec<String>,
+        token: String,
+        strong: bool,
+        agreed: bool,
+    ) -> DisksPick {
+        let c = self.choice.borrow();
+        let disks = self.disks.borrow();
+        let name = |n: &String| match disks.iter().find(|d| d.name == *n) {
+            Some(d) if !d.model.is_empty() => format!("{}, {}", d.model, d.size),
+            Some(d) => format!("{n}, {}", d.size),
+            None => n.clone(),
         };
+        let full = |n: &String| disks.iter().any(|d| d.name == *n && !d.contents.is_empty());
+        DisksPick {
+            system_files: c.system.as_ref().is_some_and(full),
+            data_files: c.data.iter().any(full),
+            choice: self.body(),
+            erase,
+            token,
+            holds_files: strong,
+            agreed,
+            system_name: c.system.as_ref().map(name).unwrap_or_default(),
+            data_names: c.data.iter().chain(&c.reopen).map(name).collect(),
+        }
+    }
+
+    /// The first start's answer, confirmed on these pages; `agreed`: every
+    /// delete was confirmed on the cards.
+    fn first_picked(&self, agreed: bool) {
+        let pick = self.disks_pick(
+            self.shown.borrow().clone(),
+            self.token.borrow().clone(),
+            self.holds_files.get(),
+            agreed,
+        );
         if let Some(f) = self.on_first_pick.borrow().as_ref() {
             f(Some(pick));
         }
@@ -1864,17 +1759,11 @@ impl InstallUi {
 
     fn start(self: &Rc<Self>, view: View) {
         self.sync_steps();
-        let t = &self.texts;
         let first = self.mode.get() == Mode::FirstStart;
         *self.choice.borrow_mut() = self.fresh_choice();
         if !first {
             self.pre.set(false);
         }
-        self.progress_title.set_label(&if first {
-            text(t, "install.progress.first", "Preparing your disks")
-        } else {
-            text(t, "install.progress.title", "Installing ALPArchive")
-        });
         let pool = self.mode.get() == Mode::Pool;
         // Pool: the stick is kept; elsewhere nothing is picked yet.
         self.place_install.set_active(false);
@@ -1917,6 +1806,7 @@ impl InstallUi {
             ),
             View::Second => text(t, "install.two.title", "Add a second hard disk?"),
         });
+        self.title.set_visible(true);
         self.place_group.set_visible(v == View::Place);
         self.best_group.set_visible(v == View::Best);
         self.system_group.set_visible(v == View::System);
@@ -2111,7 +2001,9 @@ impl InstallUi {
                 {
                     f();
                 }
-                self.bar.set_fraction(0.0);
+                self.ms.at(Some(0));
+                self.ms.percent(None);
+                self.step.set_label("");
                 self.done.set_visible(false);
                 self.stack.set_visible_child_name("install-progress");
             }
@@ -2137,6 +2029,17 @@ impl InstallUi {
     }
 
     fn show_disks(self: &Rc<Self>, disks: &[Disk]) {
+        // A yes on the delete screens is for the disk they named: another
+        // disk under that name, or something else on it, needs its own.
+        {
+            let old = self.disks.borrow();
+            let same = |name: &String| {
+                let of = |l: &[Disk]| l.iter().find(|d| d.name == *name).cloned();
+                matches!((of(&old), of(disks)), (Some(a), Some(b))
+                    if a.model == b.model && a.size_bytes == b.size_bytes && a.contents == b.contents)
+            };
+            self.agreed.borrow_mut().retain(same);
+        }
         for r in self.rows.borrow_mut().drain(..) {
             if let Some(g) = r
                 .parent()
@@ -2489,14 +2392,9 @@ impl InstallUi {
             self.shown.borrow_mut().clear();
             if self.pre.get() {
                 self.sync_next();
-                self.first_picked();
+                self.first_picked(false);
             } else {
-                let pick = DisksPick {
-                    choice: self.body(),
-                    erase: Vec::new(),
-                    token: p.confirm_token.clone(),
-                    holds_files: false,
-                };
+                let pick = self.disks_pick(Vec::new(), p.confirm_token.clone(), false, false);
                 self.start_first(&pick);
             }
             return;
@@ -2597,6 +2495,16 @@ impl InstallUi {
         self.go.set_sensitive(!slide_here);
         self.confirm_note.set_label("");
         self.sync_next();
+        // Everything the plan deletes was agreed to on the cards: on to the
+        // next question, as in the demo. Nothing is sent before "Ready to
+        // set up".
+        if later
+            && self.cards_on.get()
+            && install::plan_was_agreed(p, &self.disks.borrow(), &self.agreed.borrow())
+        {
+            self.first_picked(true);
+            return;
+        }
         // Keeping the stick installs nothing: the button says what it does.
         style::set_button_text(
             &self.go,
@@ -2634,10 +2542,23 @@ impl InstallUi {
             self.stack.set_visible_child_name("install-progress");
         }
         let t = &self.texts;
-        self.bar.set_fraction(f64::from(j.percent) / 100.0);
+        // Before the first percent the disk is being prepared.
+        // Nothing chosen here: the screen restarted while alpd installs.
+        let installs = {
+            let c = self.choice.borrow();
+            c.system.is_some() || c.data.is_empty()
+        };
+        self.ms.show_row(1, installs);
+        self.ms
+            .percent((j.percent > 0 && j.result.is_none()).then_some(j.percent));
+        self.ms.at(match j.result.as_deref() {
+            None => Some(usize::from(j.percent > 0) * if installs { 1 } else { 2 }),
+            Some("ok") => Some(4),
+            Some(_) => None,
+        });
         match j.result.as_deref() {
             None => {
-                self.step.set_label(&text(t, &j.key, &j.message));
+                self.step.set_label("");
                 self.done.set_visible(false);
             }
             // Kept on the stick (the pool): the setup's pool page follows

@@ -208,6 +208,34 @@ pub fn zone_city(z: Option<&str>) -> String {
         .map_or_else(|| "UTC".to_string(), |c| c.replace('_', " "))
 }
 
+/// "Israel, Jerusalem" for each zone (demo 0.28), from tzdata's
+/// `zone1970.tab` (the first country of the first column) and `iso3166.tab`
+/// (the country's name). A zone whose country is not named keeps its city.
+pub fn places(tab: &str, countries: &str) -> std::collections::HashMap<String, String> {
+    let lines = |s: &'_ str| -> Vec<Vec<String>> {
+        s.lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.split('\t').map(str::to_string).collect())
+            .collect()
+    };
+    let names: std::collections::HashMap<String, String> = lines(countries)
+        .into_iter()
+        .filter_map(|c| Some((c.first()?.clone(), c.get(1)?.clone())))
+        .collect();
+    lines(tab)
+        .into_iter()
+        .filter_map(|c| {
+            let (codes, zone) = (c.first()?, c.get(2)?);
+            let city = zone_city(Some(zone));
+            let label = match codes.split(',').next().and_then(|k| names.get(k)) {
+                Some(n) if *n != city => format!("{n}, {city}"),
+                _ => city,
+            };
+            Some((zone.clone(), label))
+        })
+        .collect()
+}
+
 /// The zone names from tzdata's `zone1970.tab` (third column), sorted.
 pub fn zones(tab: &str) -> Vec<String> {
     let mut v: Vec<String> = tab
@@ -234,6 +262,17 @@ pub fn zone_matches(zone: &str, offset: &str, q: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_zone_is_named_by_country_and_city() {
+        let tab = "# comment\nIL\t+314650+0351326\tAsia/Jerusalem\nCI,BF\t+0519-00402\tAfrica/Abidjan\nXX\t+0+0\tAmerica/New_York\nSG\t+0117+10351\tAsia/Singapore\n";
+        let p = places(tab, "#c\nIL\tIsrael\nCI\tCôte d'Ivoire\nSG\tSingapore\n");
+        assert_eq!(p["Asia/Jerusalem"], "Israel, Jerusalem");
+        assert_eq!(p["Africa/Abidjan"], "Côte d'Ivoire, Abidjan");
+        assert_eq!(p["America/New_York"], "New York");
+        assert_eq!(p["Asia/Singapore"], "Singapore");
+        assert_eq!(p.len(), 4);
+    }
 
     #[test]
     fn checks_leave_out_the_network_line() {

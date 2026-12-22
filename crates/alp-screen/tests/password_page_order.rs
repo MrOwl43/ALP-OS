@@ -4,8 +4,8 @@
 //! [`password_page`] (batch K89 task K1, local model; checked against the
 //! code of 2026-12-21, which added the "Ready to set up" summary page).
 //!
-//! Order: Saving > Where (place && !chosen) > Password (!held) >
-//! Summary (encrypt answered) > Protect.
+//! Order (demo 0.28): Saving > Where (place && !chosen) > Protect
+//! (encrypt not answered) > Password (!held) > Summary.
 
 use alp_screen::model::setup::{PwAnswers, PwPage, password_page};
 
@@ -14,12 +14,12 @@ fn expected(a: PwAnswers) -> PwPage {
         PwPage::Saving
     } else if a.place && !a.chosen {
         PwPage::Where
+    } else if !a.encrypt {
+        PwPage::Protect
     } else if !a.held {
         PwPage::Password
-    } else if a.encrypt {
-        PwPage::Summary
     } else {
-        PwPage::Protect
+        PwPage::Summary
     }
 }
 

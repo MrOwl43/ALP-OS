@@ -65,18 +65,12 @@ const ENCRYPTION: &[&str] = &[
     "enc.done",
     "protect.yes.sub",
     "protect.lead",
-    "protect.enc.does",
-    "protect.enc.does1",
-    "protect.enc.pw.head",
     "protect.needs_pw",
-    "protect.retype",
-    "protect.why.pw",
     "where.pool.needs_pw",
     "where.serious.pw",
     "where.reopenpw.sub",
     "where.reopenpw.label",
     "rem.pwreopen.d",
-    "summary.encrypted",
     "about.protection.password",
     "recovery.intro.password",
     "set.recovery.none",
@@ -96,11 +90,7 @@ fn encryption_pages_say_archive_lock_password() {
 
 /// A title that names only the Archive Lock Password; the line under it
 /// carries the note.
-const TITLES: &[(&str, &str)] = &[
-    ("enc.2.title", "enc.2.sub"),
-    ("protect.enc.pw.head", "protect.enc.pw.lead"),
-    ("unlock.title", "unlock.sub"),
-];
+const TITLES: &[(&str, &str)] = &[("enc.2.title", "enc.2.sub"), ("unlock.title", "unlock.sub")];
 
 #[test]
 fn archive_lock_password_always_says_it_is_the_alp_os_password() {

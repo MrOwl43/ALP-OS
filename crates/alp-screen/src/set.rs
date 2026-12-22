@@ -1333,6 +1333,8 @@ pub fn needs_you(w: &Value) -> Vec<(&'static str, &'static str, String)> {
 pub struct LocalPrefs {
     pub saver: bool,
     pub activity: bool,
+    /// Light appearance; `None` until the person chose one (then dark).
+    pub light: Option<bool>,
 }
 
 impl LocalPrefs {
@@ -1341,11 +1343,16 @@ impl LocalPrefs {
         LocalPrefs {
             saver: v["saver"].as_bool().unwrap_or(false),
             activity: v["activity"].as_bool().unwrap_or(false),
+            light: v["light"].as_bool(),
         }
     }
 
     pub fn to_text(self) -> String {
-        serde_json::json!({ "saver": self.saver, "activity": self.activity }).to_string()
+        let mut v = serde_json::json!({ "saver": self.saver, "activity": self.activity });
+        if let Some(light) = self.light {
+            v["light"] = Value::Bool(light);
+        }
+        v.to_string()
     }
 
     pub fn load(path: &std::path::Path) -> Self {
@@ -2023,6 +2030,7 @@ mod tests {
         LocalPrefs {
             saver: true,
             activity: false,
+            light: None,
         }
         .save(&file)
         .unwrap();
@@ -2034,9 +2042,12 @@ mod tests {
         let both = LocalPrefs {
             saver: false,
             activity: true,
+            light: Some(true),
         };
         both.save(&file).unwrap();
         assert_eq!(LocalPrefs::load(&file), both);
+        // Not chosen yet (a file from before): the look's default counts.
+        assert_eq!(LocalPrefs::parse(r#"{"saver": true}"#).light, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

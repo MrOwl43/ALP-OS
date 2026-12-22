@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Appearance (Dark or Light) and Text size (Normal, Large, Extra large),
+//! as in demo 0.28: on Welcome and in Settings > Display. The appearance is
+//! kept on this screen ([`LocalPrefs::light`]); the text size is alpd's
+//! `ui_scale`, like the finer choice behind "Screen settings".
+
+use std::rc::Rc;
+
+use alp_screen::set::{self, LocalPrefs};
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+use super::ScreenRows;
+use crate::dialogs::Ctx;
+use crate::style::{self, Look, Tone};
+
+/// The Appearance row. It shows the look now, also after the other row
+/// (Settings) changed it.
+pub fn look_row(ctx: &Ctx) -> adw::ComboRow {
+    let t = &ctx.texts;
+    let row = adw::ComboRow::builder()
+        .title(ctx.t("disp.look"))
+        .model(&gtk4::StringList::new(&[
+            &t.t("disp.look.dark"),
+            &t.t("disp.look.light"),
+        ]))
+        .selected(u32::from(style::look() == Look::Light))
+        .build();
+    row.add_prefix(&style::chip("alp:moon", Tone::Warn, 20));
+    let c = ctx.clone();
+    row.connect_selected_notify(move |r| {
+        let light = r.selected() == 1;
+        if !style::set_look(if light { Look::Light } else { Look::Dark }) {
+            return;
+        }
+        let p = LocalPrefs {
+            light: Some(light),
+            ..c.local.get()
+        };
+        c.local.set(p);
+        // Best effort, like the photo frame: a screen that cannot write
+        // keeps the choice until it restarts.
+        let _ = p.save(&set::prefs_path());
+    });
+    row.connect_map(|r| r.set_selected(u32::from(style::look() == Look::Light)));
+    row
+}
+
+/// The demo's three text sizes on the screen's scale steps.
+const SIZES: [(&str, f64); 3] = [
+    ("disp.size.normal", 1.0),
+    ("disp.size.large", 1.25),
+    ("disp.size.xl", 1.5),
+];
+
+/// The Text size row for Welcome: three buttons, and "Screen settings" for
+/// the resolution and the finer scale.
+pub fn size_row(ctx: &Ctx, screen: &Rc<ScreenRows>) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(ctx.t("disp.size"))
+        .activatable(false)
+        .build();
+    row.add_prefix(&style::chip("alp:textsize", Tone::Teal, 20));
+    let mut buttons = Vec::new();
+    for (key, size) in SIZES {
+        let b = gtk4::Button::builder()
+            .label(ctx.t(key))
+            .valign(gtk4::Align::Center)
+            .build();
+        let s = screen.clone();
+        b.connect_clicked(move |_| s.choose_scale(size));
+        row.add_suffix(&b);
+        buttons.push((b, size));
+    }
+    let show = move |now: f64| {
+        for (b, size) in &buttons {
+            if (size - now).abs() < 0.001 {
+                b.add_css_class("suggested-action");
+            } else {
+                b.remove_css_class("suggested-action");
+            }
+        }
+    };
+    screen.on_scale(show);
+    let more = style::button("alp-settings-symbolic", &ctx.t("disp.more"), &[]);
+    more.set_valign(gtk4::Align::Center);
+    {
+        let (s, c) = (screen.clone(), ctx.clone());
+        more.connect_clicked(move |b| s.open_window(&c, b));
+    }
+    row.add_suffix(&more);
+    row
+}
