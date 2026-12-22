@@ -19,6 +19,7 @@ mod display;
 mod files;
 mod gallery;
 mod health;
+mod home3;
 mod install;
 mod lockalert;
 mod messages;
@@ -102,7 +103,10 @@ struct Ui {
     /// Why there is no gallery yet (alpd's words), for the Photos page.
     gallery_why: RefCell<String>,
     gallery: Rc<photos::PhotosUi>,
-    tiles: HomeTiles,
+    /// The 0.3 Home tiles (`home_view`).
+    tiles: Rc<home3::Home3>,
+    /// Open-padlock card: shown only while the archive is not encrypted.
+    open_banner: gtk4::Box,
     /// The Health page behind the Health tile.
     health: Rc<health::HealthUi>,
     inst: Rc<install::InstallUi>,
@@ -516,7 +520,8 @@ fn build(app: &adw::Application) {
         &texts.t("home.settings"),
         &["pill", "glass-btn"],
     );
-    let tiles = HomeTiles::new(&texts);
+    let tiles = home3::Home3::new(&texts);
+    let open_banner = open_banner(&texts);
 
     // Not homogeneous in height: the tallest page (Settings, Home) must
     // not set the minimum height of the window, or a setup page on a
@@ -553,6 +558,7 @@ fn build(app: &adw::Application) {
         &[&home.photos_btn, &settings_btn, &lock_btn],
         home_alert.widget(),
         &reminders.root,
+        &open_banner,
         &tiles,
     );
     let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
@@ -649,6 +655,7 @@ fn build(app: &adw::Application) {
         gallery_why: RefCell::new(String::new()),
         gallery: gallery.clone(),
         tiles,
+        open_banner,
         health,
         inst: inst.clone(),
         power,
@@ -895,19 +902,47 @@ fn build(app: &adw::Application) {
             d.present(Some(b));
         });
     }
-    // Every home tile opens its page (owner, 0.2.87): photos the
-    // gallery, room left and kept-in the disk settings, phones the phone
-    // settings, health the Health page.
+    // Every home tile and button opens its page (demo 0.28, S13).
     {
-        let [photos, room, phones, health, kept] = &ui.tiles.buttons;
-        let b = ui.home.photos_btn.clone();
-        photos.connect_clicked(move |_| b.emit_clicked());
-        for (btn, cat) in [(room, "disk"), (phones, "phones"), (kept, "disk")] {
-            let c = ctx.clone();
-            btn.connect_clicked(move |_| c.back_to(cat));
-        }
         let u = ui.clone();
-        health.connect_clicked(move |_| u.health.open());
+        let c = ctx.clone();
+        let files = home3::files_page(&ui.texts, {
+            let s = ui.stack.clone();
+            move || s.set_visible_child_name("home")
+        });
+        ui.stack.add_named(&files, Some("files3"));
+        ui.tiles.set_on_go(move |g| {
+            use alp_screen::home_view::Go;
+            match g {
+                Go::Gallery => u.home.photos_btn.emit_clicked(),
+                Go::RestartGallery => {
+                    let (client, tx) = (u.client.clone(), u.tx.clone());
+                    std::thread::spawn(move || {
+                        let _ = client.post("live/gallery/restart", &json!({}));
+                        let _ = tx.send(Msg::State(client.get("live/state")));
+                    });
+                }
+                Go::SaveLog => {
+                    let (anchor, t) = (u.stack.clone(), u.texts.clone());
+                    let c2 = c.clone();
+                    c.post("live/report/save", json!({}), move |r| {
+                        let words = match r {
+                            Ok(_) => t.t("errs.saved"),
+                            Err(e) => c2.err_text(&e),
+                        };
+                        let d = adw::AlertDialog::new(Some(&words), None);
+                        d.add_responses(&[("ok", &t.t("common.close"))]);
+                        d.present(Some(&anchor));
+                    });
+                }
+                Go::Files => u.stack.set_visible_child_name("files3"),
+                Go::AddPhone => u.pair.open(),
+                Go::Settings(id) => {
+                    let tab = alp_screen::settings_tabs::open(id);
+                    c.back_to(tab.id);
+                }
+            }
+        });
     }
     {
         // The gallery window's own Home button.
@@ -1397,18 +1432,36 @@ fn handle(ui: &Ui, m: Msg) {
                 return;
             }
             if s.open {
-                let (title, line) = s.home_keys();
-                ui.home.title.set_label(&ui.texts.t(title));
-                ui.home.line.set_label(&match (&s.message, line) {
-                    (Some(m), _) if s.level.needs_user() => m.clone(),
-                    (_, Some(k)) => ui.texts.t(k),
-                    _ => String::new(),
-                });
-                let (icon, tone) = level_look(s.level);
+                // The 0.3 Home (demo 0.28): banner and tiles from
+                // `home_view`; "Opening" keeps its own words while the
+                // archive opens.
+                let view = alp_screen::home_view::home_view(
+                    &w,
+                    dialogs::now(),
+                    alp_screen::home_view::Local::default(),
+                );
+                let (icon, tone) = if view.banner.attention {
+                    ("dialog-warning-symbolic", Tone::Warn)
+                } else {
+                    level_look(s.level)
+                };
+                if s.opening && !view.banner.attention {
+                    let (title, line) = s.home_keys();
+                    ui.home.title.set_label(&ui.texts.t(title));
+                    ui.home
+                        .line
+                        .set_label(&line.map(|k| ui.texts.t(k)).unwrap_or_default());
+                } else {
+                    ui.home.title.set_label(&view.banner.title.text(&ui.texts));
+                    ui.home.line.set_label(&view.banner.sub.text(&ui.texts));
+                }
                 ui.home.badge.set_icon_name(Some(icon));
                 tone.apply(&ui.home.badge);
-                ui.tiles
-                    .show(&ui.texts, &model::home::Tiles::from_state(&w));
+                let t = model::home::Tiles::from_state(&w);
+                // Keyed on "files not encrypted", not on "no password" (UX
+                // gate 0.2.89 pass 6).
+                ui.open_banner.set_visible(t.show && t.open_files);
+                ui.tiles.show(&view, t.show);
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
                 // page that says why and opens the gallery once it is ready.
@@ -1564,6 +1617,26 @@ fn icon_row(title: &str, icon: &str, tone: Tone) -> adw::ActionRow {
     r
 }
 
+/// The row of the tab Settings opens on (`settings_tabs::FIRST`).
+fn first_tab(l: &gtk4::ListBox) -> Option<gtk4::ListBoxRow> {
+    (0..)
+        .map_while(|i| l.row_at_index(i))
+        .find(|r| r.widget_name() == alp_screen::settings_tabs::FIRST)
+}
+
+/// The colour of a Settings tab's icon (as the 0.2.9 list had them).
+fn tone_of_tab(id: &str) -> Tone {
+    match id {
+        "phones" | "display" => Tone::Violet,
+        "password" => Tone::Bad,
+        "disk" | "disks" => Tone::Ok,
+        "network" | "about" | "notes" => Tone::Blue,
+        "time" => Tone::Teal,
+        "power" => Tone::Warn,
+        _ => Tone::Grey,
+    }
+}
+
 /// The settings page: About, date and time, updates, phones, power. The
 /// way back is the top bar's Home button.
 fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, SettingsUi) {
@@ -1670,72 +1743,124 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     heading.set_margin_start(12);
     heading.set_margin_top(style::px(24));
     heading.set_margin_bottom(style::px(4));
-    let mut cat_rows: Vec<(String, gtk4::ListBoxRow)> = Vec::new();
-    for (key, icon, tone, p) in [
-        ("phones", "phone-symbolic", Tone::Violet, &phones_page),
-        (
-            "password",
-            "dialog-password-symbolic",
-            Tone::Bad,
-            &password_page,
-        ),
-        ("disk", "drive-harddisk-symbolic", Tone::Ok, &disk_page),
-        ("chain", "send-to-symbolic", Tone::Warn, &chain_page),
-        (
-            "network",
-            "network-wireless-symbolic",
+    // The three tabs demo 0.28 added that have no page of their own yet
+    // (`settings_tabs::Tab::page_today`): Notifications and logs opens the
+    // activity log window, All disks opens Advanced > Disks (behind the
+    // password), Sound says "Coming soon".
+    let notes_page = page(());
+    {
+        let row = icon_row(
+            &texts.t("msg.log.title"),
+            "preferences-system-notifications-symbolic",
             Tone::Blue,
-            &network_page,
-        ),
-        (
-            "display",
-            "video-display-symbolic",
-            Tone::Violet,
-            &display_page,
-        ),
-        (
-            "time",
-            "preferences-system-time-symbolic",
-            Tone::Teal,
-            &time_page,
-        ),
-        ("power", "system-shutdown-symbolic", Tone::Warn, &power_page),
-        ("about", "help-about-symbolic", Tone::Blue, &about_page),
-        (
-            "advanced",
-            "applications-engineering-symbolic",
-            Tone::Grey,
-            &advanced_page,
-        ),
-    ] {
-        let name = texts.t(&format!("cat.{key}"));
-        pages.add_named(p, Some(key));
-        let line = gtk4::Box::builder().spacing(style::px(12)).build();
-        line.append(&style::chip(icon, tone, 16));
-        line.append(&gtk4::Label::builder().label(&name).xalign(0.0).build());
-        let row = gtk4::ListBoxRow::builder().child(&line).name(key).build();
-        row.update_property(&[gtk4::accessible::Property::Label(&name)]);
-        // Owner 2026-12-12: Family Chain stays out of Settings until the
-        // feature is ready (the page is kept, only its row is hidden).
-        row.set_visible(key != "chain");
-        list.append(&row);
-        cat_rows.push((key.to_string(), row.clone()));
+        );
+        row.set_subtitle(&texts.t("msg.log.d"));
+        let b = style::button("go-next-symbolic", &texts.t("msg.log.open"), &[]);
+        b.set_valign(gtk4::Align::Center);
+        let tx = ctx.tx.clone();
+        b.connect_clicked(move |_| {
+            let _ = tx.send(Msg::OpenLog);
+        });
+        row.add_suffix(&b);
+        row.set_activatable_widget(Some(&b));
+        let g = adw::PreferencesGroup::new();
+        g.add(&row);
+        notes_page.add(&g);
+    }
+    let all_disks_page = page(());
+    {
+        let row = icon_row(
+            &texts.t("set3.tab.disks"),
+            "drive-multidisk-symbolic",
+            Tone::Ok,
+        );
+        row.set_subtitle(&crate::setup::text(
+            texts,
+            "disk.actions.d",
+            "Check the disk's health, or make it safe to unplug.",
+        ));
+        let b = style::button(
+            "go-next-symbolic",
+            &crate::setup::text(texts, "disk.actions.go", "Open"),
+            &[],
+        );
+        b.set_valign(gtk4::Align::Center);
+        let a = adv.clone();
+        b.connect_clicked(move |b| a.open_disks(b));
+        row.add_suffix(&b);
+        row.set_activatable_widget(Some(&b));
+        let g = adw::PreferencesGroup::new();
+        g.add(&row);
+        all_disks_page.add(&g);
+    }
+    let sound_page = page(());
+    {
+        let g = adw::PreferencesGroup::builder()
+            .description(texts.t("set3.soon"))
+            .build();
+        sound_page.add(&g);
+    }
+    let page_of = |id: &str| -> Option<&adw::PreferencesPage> {
+        Some(match id {
+            "display" => &display_page,
+            "time" => &time_page,
+            "network" => &network_page,
+            "sound" => &sound_page,
+            "power" => &power_page,
+            "about" => &about_page,
+            "phones" => &phones_page,
+            "password" => &password_page,
+            "notes" => &notes_page,
+            "disk" => &disk_page,
+            "disks" => &all_disks_page,
+            "advanced" => &advanced_page,
+            _ => return None,
+        })
+    };
+    // Family Chain stays out of Settings until the feature is ready (owner
+    // 2026-12-12): its page is kept, with no row.
+    pages.add_named(&chain_page, Some("chain"));
+    // The demo's twelve tabs in four groups (S15), a heading row per group.
+    let mut cat_rows: Vec<(String, gtk4::ListBoxRow)> = Vec::new();
+    let mut names: Vec<(String, String)> = Vec::new();
+    for group in alp_screen::settings_tabs::groups() {
+        let head = gtk4::Label::builder()
+            .label(texts.t(group.label_key))
+            .xalign(0.0)
+            .build();
+        let head_row = gtk4::ListBoxRow::builder()
+            .child(&head)
+            .activatable(false)
+            .selectable(false)
+            .css_classes(["cat-head"])
+            .build();
+        list.append(&head_row);
+        for tab in group.tabs {
+            let Some(p) = page_of(tab.id) else { continue };
+            let name = texts.t(tab.label_key);
+            pages.add_named(p, Some(tab.id));
+            let line = gtk4::Box::builder().spacing(style::px(12)).build();
+            line.append(&style::chip(tab.icon, tone_of_tab(tab.id), 16));
+            line.append(&gtk4::Label::builder().label(&name).xalign(0.0).build());
+            let row = gtk4::ListBoxRow::builder().child(&line).name(tab.id).build();
+            row.update_property(&[gtk4::accessible::Property::Label(&name)]);
+            list.append(&row);
+            cat_rows.push((tab.id.to_string(), row.clone()));
+            names.push((tab.id.to_string(), name));
+        }
     }
     {
         let (pages, heading) = (pages.clone(), heading.clone());
-        let names: Vec<(String, String)> = cat_rows
-            .iter()
-            .map(|(k, _)| (k.clone(), texts.t(&format!("cat.{k}"))))
-            .collect();
         // Advanced asks for the password (once per 10 minutes); until it
         // is given, the list stays where it was.
-        let shown = Rc::new(RefCell::new(String::from("phones")));
+        let shown = Rc::new(RefCell::new(String::from(alp_screen::settings_tabs::FIRST)));
         let adv = adv.clone();
         list.connect_row_selected(move |l, row| {
             let Some(row) = row else { return };
             let key = row.widget_name().to_string();
-            if key == "advanced" && !adv.is_open() {
-                let back = l.row_at_index(0);
+            let locked = alp_screen::settings_tabs::find(&key).is_some_and(|t| t.needs_password);
+            if locked && !adv.is_open() {
+                let back = first_tab(l);
                 let prev = shown.borrow().clone();
                 let prev_row = (0..)
                     .map_while(|i| l.row_at_index(i))
@@ -1746,7 +1871,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
                 adv.ask(l, move || l2.select_row(Some(&row2)));
                 return;
             }
-            if key == "advanced" {
+            if locked {
                 adv.extend();
             }
             *shown.borrow_mut() = key.clone();
@@ -1762,18 +1887,20 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         ctx.stack.connect_visible_child_notify(move |s| {
             if s.visible_child_name().as_deref() == Some("settings")
                 && !adv.is_open()
-                && list
-                    .selected_row()
-                    .is_some_and(|r| r.widget_name() == "advanced")
+                && list.selected_row().is_some_and(|r| {
+                    alp_screen::settings_tabs::find(&r.widget_name()).is_some_and(|t| t.needs_password)
+                })
             {
-                list.select_row(list.row_at_index(0).as_ref());
+                list.select_row(first_tab(&list).as_ref());
             }
         });
     }
-    list.select_row(list.row_at_index(0).as_ref());
+    list.select_row(first_tab(&list).as_ref());
     {
         let list = list.clone();
         *ctx.open_settings.borrow_mut() = Some(Box::new(move |cat| {
+            // Old page names ("recovery", "msglog") open their new tab.
+            let cat = alp_screen::settings_tabs::open(cat).id;
             if let Some((_, r)) = cat_rows.iter().find(|(k, _)| k == cat)
                 && r.is_visible()
             {
@@ -1867,7 +1994,6 @@ fn show_net(ui: &SettingsUi, t: &Texts, w: &Value) {
 /// One home tile: a coloured icon, a small label, a value, a note.
 struct Tile {
     frame: gtk4::Box,
-    key: String,
     chip: gtk4::Image,
     value: gtk4::Label,
     note: gtk4::Label,
@@ -1934,7 +2060,6 @@ impl Tile {
         frame.append(&inner);
         Tile {
             frame,
-            key: key.to_string(),
             chip,
             value,
             note,
@@ -1961,229 +2086,51 @@ impl Tile {
             self.tone.apply(&self.chip);
         }
     }
-
-    /// What a screen reader says for the tile: its label, value and note.
-    fn spoken(&self) -> String {
-        let note = self.note.label().replace('\n', ", ");
-        if note.is_empty() || !self.note.is_visible() {
-            format!("{}: {}", self.key, self.value.label())
-        } else {
-            format!("{}: {}, {}", self.key, self.value.label(), note)
-        }
-    }
-
-    /// The home tile as a real button (owner, 0.2.87: every tile opens its
-    /// page), the same glass look, with keyboard focus.
-    fn button(&self) -> gtk4::Button {
-        let b = gtk4::Button::builder()
-            .child(&self.frame)
-            .css_classes(["tile-btn"])
-            .build();
-        b.update_property(&[gtk4::accessible::Property::Label(&self.key)]);
-        b
-    }
 }
 
-/// The home tiles: one row of five equal tiles (UX review 0.2.86, P1
-/// daily 2; the owner's earlier uneven grid made the photos tile large and
-/// mostly empty).
-struct HomeTiles {
-    grid: gtk4::Grid,
-    /// Open-padlock banner: shown only while the archive is not encrypted.
-    banner: gtk4::Box,
-    /// The tiles as buttons, in the order photos, room, phones, health,
-    /// kept.
-    buttons: [gtk4::Button; 5],
-    photos: Tile,
-    room: Tile,
-    phones: Tile,
-    health: Tile,
-    kept: Tile,
-}
-
-impl HomeTiles {
-    fn new(texts: &Texts) -> Self {
-        let grid = gtk4::Grid::builder()
-            .column_spacing(style::px(18))
-            .row_spacing(style::px(18))
-            .column_homogeneous(true)
-            .row_homogeneous(true)
-            .valign(gtk4::Align::Start)
-            .vexpand(false)
-            .build();
-        let photos = Tile::new(
-            &texts.t("status.photos"),
-            "image-x-generic-symbolic",
-            Tone::Blue,
-            false,
-        );
-        let room = Tile::new(
-            &texts.t("status.room"),
-            "drive-harddisk-symbolic",
-            Tone::Ok,
-            false,
-        );
-        let phones = Tile::new(
-            &texts.t("status.phones"),
-            "phone-symbolic",
-            Tone::Violet,
-            false,
-        );
-        let health = Tile::new(
-            &texts.t("lock.health"),
-            "object-select-symbolic",
-            Tone::Ok,
-            false,
-        );
-        let kept = Tile::new(
-            &texts.t("status.kept"),
-            "channel-secure-symbolic",
-            Tone::Teal,
-            false,
-        );
-        // Three tiles, then two centred under them (UX gate 0.2.87: five
-        // in one row were too narrow at 1366 px, the values broke into
-        // three or four lines). Six columns, each tile two wide.
-        let buttons = [&photos, &room, &phones, &health, &kept].map(Tile::button);
-        for (i, b) in buttons.iter().enumerate() {
-            let (col, row) = if i < 3 {
-                (i * 2, 0)
-            } else {
-                ((i - 3) * 2 + 1, 1)
-            };
-            grid.attach(b, col as i32, row, 2, 1);
-        }
-        let banner = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(style::px(14))
-            .halign(gtk4::Align::Center)
-            // One white card like the reminders (UX gate 0.2.89 pass 7:
-            // the translucent pill was hard to read).
-            .css_classes(["reminders", "open-banner"])
-            .visible(false)
-            .build();
-        let lock_icon = gtk4::Image::from_icon_name("channel-insecure-symbolic");
-        lock_icon.set_pixel_size(style::px(28));
-        let words = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(2))
-            .build();
-        let b_title = style::text(&texts.t("home.unlocked.title"), &["heading"], false);
-        // One sentence; the good and the bad behind "?".
-        let b_text = style::text(
-            &crate::setup::text(
-                texts,
-                "home.open.short",
-                "Anyone who takes the disk can read the photos.",
-            ),
-            &["dim-label"],
-            false,
-        );
-        for l in [&b_title, &b_text] {
-            l.set_xalign(0.0);
-            l.set_wrap(true);
-            l.set_max_width_chars(70);
-        }
-        words.append(&b_title);
-        words.append(&b_text);
-        banner.append(&lock_icon);
-        banner.append(&words);
-        let more = texts.t("home.open.d");
-        let help = style::Help::new(&more, &more);
-        help.button.set_valign(gtk4::Align::Center);
-        banner.append(&help.button);
-        HomeTiles {
-            grid,
-            banner,
-            buttons,
-            photos,
-            room,
-            phones,
-            health,
-            kept,
-        }
+/// The open-padlock card on Home: shown only while the archive is not
+/// encrypted (flow 0.2.89, approved 12-12).
+fn open_banner(texts: &Texts) -> gtk4::Box {
+    let banner = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(style::px(14))
+        .halign(gtk4::Align::Center)
+        // One white card like the reminders (UX gate 0.2.89 pass 7:
+        // the translucent pill was hard to read).
+        .css_classes(["reminders", "open-banner"])
+        .visible(false)
+        .build();
+    let lock_icon = gtk4::Image::from_icon_name("channel-insecure-symbolic");
+    lock_icon.set_pixel_size(style::px(28));
+    let words = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(2))
+        .build();
+    let b_title = style::text(&texts.t("home.unlocked.title"), &["heading"], false);
+    // One sentence; the good and the bad behind "?".
+    let b_text = style::text(
+        &crate::setup::text(
+            texts,
+            "home.open.short",
+            "Anyone who takes the disk can read the photos.",
+        ),
+        &["dim-label"],
+        false,
+    );
+    for l in [&b_title, &b_text] {
+        l.set_xalign(0.0);
+        l.set_wrap(true);
+        l.set_max_width_chars(70);
     }
-
-    fn show(&self, texts: &Texts, t: &model::home::Tiles) {
-        use model::home::{number, room_photos, size};
-        self.grid.set_visible(t.show);
-        // Keyed on "files not encrypted", not on "no password" (UX gate
-        // 0.2.89 pass 6: a password with open files showed no banner).
-        self.banner.set_visible(t.show && t.open_files);
-        if !t.show {
-            return;
-        }
-        self.photos.set(&number(t.photos), "", false);
-        self.room.set(
-            &size(t.free_bytes),
-            &if t.space_state() == "unknown" {
-                texts.t("home.room.unknown")
-            } else {
-                texts.fill("where.room", &[("photos", &room_photos(t.free_bytes))])
-            },
-            t.space_state() != "ok",
-        );
-        let phones = if t.phones > 0 {
-            texts.fill("status.phones.n", &[("n", &t.phones.to_string())])
-        } else {
-            texts.t("status.phones.none")
-        };
-        let last = t
-            .last_upload
-            .as_deref()
-            .and_then(|s| glib::DateTime::from_iso8601(s, None).ok())
-            .and_then(|d| welcome::in_zone(&d).ok())
-            .and_then(|d| d.format("%e %b %Y, %H:%M").ok())
-            .map(|w| texts.fill("status.last", &[("when", w.trim())]))
-            .unwrap_or_default();
-        // Which phones, then the last backup (owner, 0.2.87).
-        let note = [model::home::names_line(&t.device_names, 2), last]
-            .into_iter()
-            .filter(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        self.phones.set(&phones, &note, false);
-        let bad = t.health != "ok";
-        self.health
-            .set(&texts.t(&format!("health.{}", t.health)), "", bad);
-        self.health.chip.set_icon_name(Some(if bad {
-            "dialog-warning-symbolic"
-        } else {
-            "object-select-symbolic"
-        }));
-        // Where the archive is kept, and whether it is locked: the words
-        // follow the protection that was chosen (never "Locked" for an
-        // archive that is not encrypted).
-        let note = match t.protection.as_deref() {
-            Some("none") => "home.kept.note.none",
-            Some("console") => "home.kept.note.console",
-            None => "home.kept.note.unknown",
-            _ => "home.kept.note",
-        };
-        self.kept.set(
-            &t.place.clone().unwrap_or_else(|| texts.t("home.kept.here")),
-            &texts.t(note),
-            false,
-        );
-        let open = matches!(t.protection.as_deref(), Some("none" | "console") | None);
-        self.kept.chip.set_icon_name(Some(if open {
-            "channel-insecure-symbolic"
-        } else {
-            "channel-secure-symbolic"
-        }));
-        if open {
-            Tone::Grey.apply(&self.kept.chip);
-        }
-        for (b, t) in self.buttons.iter().zip([
-            &self.photos,
-            &self.room,
-            &self.phones,
-            &self.health,
-            &self.kept,
-        ]) {
-            b.update_property(&[gtk4::accessible::Property::Label(&t.spoken())]);
-        }
-    }
+    words.append(&b_title);
+    words.append(&b_text);
+    banner.append(&lock_icon);
+    banner.append(&words);
+    let more = texts.t("home.open.d");
+    let help = style::Help::new(&more, &more);
+    help.button.set_valign(gtk4::Align::Center);
+    banner.append(&help.button);
+    banner
 }
 
 /// The home page, right on the wallpaper as in the 0.2.6 console: the
@@ -2194,7 +2141,8 @@ fn home_layout(
     buttons: &[&gtk4::Button],
     alert: &gtk4::Box,
     reminders: &gtk4::Box,
-    tiles: &HomeTiles,
+    open_banner: &gtk4::Box,
+    tiles: &home3::Home3,
 ) -> gtk4::ScrolledWindow {
     let head = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -2227,11 +2175,14 @@ fn home_layout(
         .margin_end(style::px(48))
         .build();
     page.append(&head);
+    // The buttons right under the status, so Settings and Lock stay in
+    // view on a 768-pixel-high screen above the 0.3 tiles.
+    page.append(&actions);
     page.append(alert);
     page.append(reminders);
-    page.append(&tiles.banner);
-    page.append(&tiles.grid);
-    page.append(&actions);
+    page.append(open_banner);
+    page.append(&tiles.tiles);
+    page.append(&tiles.info);
     style::scroll(
         // sp: follows the screen scale by itself (see the lock page).
         &adw::Clamp::builder()

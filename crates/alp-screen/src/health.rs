@@ -188,6 +188,9 @@ impl HealthUi {
         ui
     }
 
+    // 0.3 Home (demo 0.28) has no Health tile; kept for the Settings
+    // page that takes it over.
+    #[allow(dead_code)]
     pub fn open(&self) {
         self.update(&self.seen.borrow());
         self.tick();

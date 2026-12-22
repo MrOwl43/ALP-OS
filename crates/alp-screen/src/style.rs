@@ -215,6 +215,9 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .glass .caption-up, .glass .dim-label { color: rgba(255,255,255,0.95); }
 .glass .warning { color: #ffd479; }
 .glass.tile-photos { background-color: rgba(255,255,255,0.20); }
+/* 0.3 Home: small labels on a tile (OK, Encrypted, Disk disconnected) */
+.glass button.light-btn label { color: @ACCENT@; }
+.glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 10pt; font-weight: 600; color: #ffffff; }
 /* Home tiles are buttons (0.2.87): no frame of their own, the glass
    brightens on hover, a white ring on keyboard focus */
 .alp button.tile-btn { background: none; border: none; box-shadow: none; padding: 0;
@@ -298,6 +301,11 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .cat-list row:selected { background-color: @ACCENT@; }
 .cat-list row:selected label { color: #ffffff; }
 .cat-list .chip { border-radius: 8px; padding: 6px; }
+/* 0.3 group headings in the Settings list (System, ALP-OS, Disks, Advanced) */
+.cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 8px; }
+.cat-list row.cat-head:hover { background: none; }
+.cat-list row.cat-head label { font-size: 9.5pt; font-weight: 700; color: #6b6b75; }
+.cat-list row { min-height: 36px; margin-bottom: 2px; }
 
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) {
   min-width: 28px; min-height: 28px; padding: 0; border-radius: 99px;
