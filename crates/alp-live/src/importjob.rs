@@ -450,6 +450,10 @@ impl Exif {
             // which with the right above would reach past these folders.
             "SystemCallFilter=@system-service",
             "InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/lib/private -/var/log -/etc/shadow -/etc/gshadow -/etc/ssh -/run/credentials",
+            // /run/alp holds the open pool, the photo database password and
+            // the API's token. An empty folder replaces it; the disk itself is
+            // still bound in below (systemd binds from the host's view).
+            "TemporaryFileSystem=/run/alp:ro",
             "MemoryMax=1G",
             "TasksMax=16",
             "LimitCORE=0",

@@ -2291,6 +2291,10 @@ pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> 
         forget_lists();
     }
     mount_files(&partial)?;
+    // The copy goes into the encrypted folder and nowhere else: a bind of
+    // the open archive left on top would make it copy the archive onto
+    // itself, and the open copy would later be deleted as "verified".
+    encrypted_on_top()?;
     let mut told: Option<(crate::enccopy::Half, Instant)> = None;
     crate::enccopy::run(
         &crate::enccopy::Job {
@@ -2422,6 +2426,8 @@ pub fn encrypt_cleanup() -> Result<(), String> {
         }
     }
     if fs::symlink_metadata(&plain).is_ok_and(|m| m.is_dir()) {
+        // Only while the encrypted archive is what the photo service sees.
+        encrypted_on_top()?;
         fs::remove_dir_all(&plain).map_err(|e| e.to_string())?;
     }
     let _ = fs::remove_file(dir.join(PLAIN_ID));
@@ -2959,6 +2965,29 @@ fn release() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// File system type of the mount on top at `at` (the last line of
+/// mountinfo for that place: a later mount hides the earlier ones).
+fn top_fstype(mountinfo: &str, at: &str) -> Option<String> {
+    mountinfo
+        .lines()
+        .rfind(|l| l.split_whitespace().nth(4) == Some(at))
+        .and_then(|l| l.split(" - ").nth(1))
+        .and_then(|t| t.split_whitespace().next())
+        .map(str::to_string)
+}
+
+/// `FILES_MNT` shows the encrypted archive (gocryptfs), not a bind of the
+/// open one.
+fn encrypted_on_top() -> Result<(), String> {
+    let mi = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    match top_fstype(&mi, FILES_MNT).as_deref() {
+        Some("fuse.gocryptfs") => Ok(()),
+        other => Err(format!(
+            "the encrypted archive is not what {FILES_MNT} shows ({other:?}); nothing was copied or deleted"
+        )),
+    }
 }
 
 fn is_mounted(at: &str) -> bool {
@@ -4095,6 +4124,26 @@ mod tests {
         ] {
             assert!(!super::FIRST_SETUP_FORGETS.contains(&keep), "{keep}");
         }
+    }
+
+    #[test]
+    fn only_the_encrypted_folder_on_top_counts() {
+        let enc = "40 36 0:55 / /var/lib/alp-pool/files rw - fuse.gocryptfs /run/alp/host rw\n";
+        let bind = "41 40 8:17 /ALPArchive/files /var/lib/alp-pool/files rw - ext4 /dev/sdb1 rw\n";
+        assert_eq!(
+            top_fstype(enc, FILES_MNT).as_deref(),
+            Some("fuse.gocryptfs")
+        );
+        // An open bind left on top hides the encrypted folder.
+        assert_eq!(
+            top_fstype(&format!("{enc}{bind}"), FILES_MNT).as_deref(),
+            Some("ext4")
+        );
+        assert_eq!(
+            top_fstype(&format!("{bind}{enc}"), FILES_MNT).as_deref(),
+            Some("fuse.gocryptfs")
+        );
+        assert_eq!(top_fstype(bind, "/elsewhere"), None);
     }
 
     #[test]
