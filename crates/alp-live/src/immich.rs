@@ -1463,6 +1463,104 @@ pub fn prepare_store() -> Result<(), String> {
     Ok(())
 }
 
+/// Was this folder made without copy-on-write, so btrfs keeps no checksums
+/// of what is in it?
+fn no_checksums(dir: &Path) -> bool {
+    Command::new("lsattr")
+        .arg("-d")
+        .arg(dir)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.split_whitespace().next().map(|f| f.contains('C'))
+        })
+        .unwrap_or(false)
+}
+
+/// A real second copy (never shared blocks), on the disk before it returns.
+fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
+    let run = |cmd: &str, args: &[&std::ffi::OsStr]| -> Result<(), String> {
+        let o = Command::new(cmd)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{cmd}: {e}"))?;
+        if o.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{cmd}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ))
+        }
+    };
+    // The service has 180 s to start: a database too big for this keeps the
+    // way it was, and the gallery starts.
+    run(
+        "timeout",
+        &[
+            "100".as_ref(),
+            "cp".as_ref(),
+            "-a".as_ref(),
+            "--reflink=never".as_ref(),
+            "--".as_ref(),
+            from.as_os_str(),
+            to.as_os_str(),
+        ],
+    )?;
+    run("sync", &["-f".as_ref(), to.as_os_str()])
+}
+
+/// An archive that was on one disk, or on two before 0.3, has its database
+/// without checksums: after one disk dropped out for a while, nothing could
+/// tell its old pages from the new ones. The database is copied into a new
+/// folder that has them, before anything uses it. A cut at any point leaves
+/// one whole database, and this finds it. A copy that failed is not tried at
+/// every start again (`postgres.kept`).
+fn checksums_again(
+    data: &Path,
+    without: &dyn Fn(&Path) -> bool,
+    copy: &dyn Fn(&Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let (pg, new, old) = (
+        data.join("postgres"),
+        data.join("postgres.new"),
+        data.join("postgres.old"),
+    );
+    let said = |e: std::io::Error| format!("{}: {e}", pg.display());
+    let gone = |d: &Path| match fs::remove_dir_all(d) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(said(e)),
+        _ => Ok(()),
+    };
+    if !pg.exists() {
+        if !old.exists() {
+            return Ok(());
+        }
+        // Cut between the two names: the first one goes back.
+        fs::rename(&old, &pg).map_err(said)?;
+    }
+    gone(&new)?;
+    gone(&old)?;
+    let kept = data.join("postgres.kept");
+    if kept.exists() || is_link(&pg) || !without(&pg) {
+        return Ok(());
+    }
+    if let Err(e) = copy(&pg, &new) {
+        let _ = fs::write(&kept, "");
+        gone(&new)?;
+        return Err(e);
+    }
+    let sync = || fs::File::open(data).and_then(|d| d.sync_all());
+    fs::rename(&pg, &old).map_err(said)?;
+    if let Err(e) = fs::rename(&new, &pg) {
+        fs::rename(&old, &pg).map_err(said)?;
+        return Err(said(e));
+    }
+    sync().map_err(said)?;
+    gone(&old)
+}
+
 /// Everything Immich needs before its pod starts (run by
 /// `alp-immich.service` as root): [`prepare_store`], the originals
 /// folders on the archive bound at `ORIGINALS_BIND`, the database password
@@ -1485,12 +1583,17 @@ pub fn prepare() -> Result<(), String> {
     // Index: home, database, cache, thumbnails (btrfs, real owners).
     let data = Path::new(DATA);
     let pg = data.join("postgres");
+    let two_disks = crate::pool::record().is_some_and(|r| r.members.len() > 1);
+    if two_disks && let Err(e) = checksums_again(data, &no_checksums, &copy_folder) {
+        // The database stays as it was and works.
+        eprintln!("alp: the gallery's database keeps no checksums yet: {e}");
+    }
     let pg_new = !pg.exists();
     ensure_dir(&pg, 0o700, UID, UID, false)?;
     // A new index on an archive that already holds a gallery: its backup is
     // put back once the photo service runs (ADR 0025).
     let restore = pg_new;
-    if pg_new && !crate::pool::record().is_some_and(|r| r.members.len() > 1) {
+    if pg_new && !two_disks {
         // No copy-on-write for the database on btrfs (fewer writes on the
         // stick; Postgres has its own checksums). Best effort.
         // Never on a pool of two disks: without copy-on-write btrfs keeps no
@@ -2485,5 +2588,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_database_gets_checksums_and_is_never_lost_on_the_way() {
+        use super::{Path, checksums_again, fs};
+        let d = std::env::temp_dir().join(format!("alp-pg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (pg, new, old) = (
+            d.join("postgres"),
+            d.join("postgres.new"),
+            d.join("postgres.old"),
+        );
+        let fill = |p: &Path, t: &str| {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("PG_VERSION"), t).unwrap();
+        };
+        let is = |t: &str| {
+            assert_eq!(fs::read_to_string(pg.join("PG_VERSION")).unwrap(), t);
+            assert!(!new.exists() && !old.exists());
+        };
+        let copy = |from: &Path, to: &Path| {
+            fs::create_dir_all(to).unwrap();
+            fs::copy(from.join("PG_VERSION"), to.join("PG_VERSION"))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        // Nothing there: nothing is made (a new gallery, or a restore).
+        fs::create_dir_all(&d).unwrap();
+        checksums_again(&d, &|_| true, &copy).unwrap();
+        assert!(!pg.exists());
+        // The copy failed (a full disk): the database stays.
+        fill(&pg, "a");
+        let full = |_: &Path, to: &Path| {
+            fs::create_dir_all(to).unwrap();
+            Err("no space".to_string())
+        };
+        assert!(checksums_again(&d, &|_| true, &full).is_err());
+        is("a");
+        checksums_again(&d, &|_| true, &full).unwrap();
+        fs::remove_file(d.join("postgres.kept")).unwrap();
+        checksums_again(&d, &|_| true, &copy).unwrap();
+        is("a");
+        // It has them already: not copied.
+        checksums_again(&d, &|_| false, &full).unwrap();
+        // Cut half way through the copy, then between the two names.
+        fill(&new, "half");
+        checksums_again(&d, &|_| false, &full).unwrap();
+        is("a");
+        fs::rename(&pg, &old).unwrap();
+        fill(&new, "a");
+        checksums_again(&d, &|_| false, &full).unwrap();
+        is("a");
+        let _ = fs::remove_dir_all(&d);
     }
 }
