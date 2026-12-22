@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use alp_screen::api::{ApiError, Client};
+use alp_screen::erase::{Changed, Gate, Listing, Target};
 use alp_screen::i18n::Texts;
 use alp_screen::model::setup::{self, Prep, PwAnswers, PwPage, Step};
 use gtk4::prelude::*;
@@ -25,6 +26,10 @@ use zeroize::Zeroizing;
 use crate::Msg;
 use crate::style::{self, Tone};
 use crate::where_page::Pick;
+
+/// The one delete confirmation (UX review 2026-12-22).
+mod erase_page;
+use erase_page::{Act, ErasePage};
 
 /// The number of first-start steps shown ("Step 5 of 9"): welcome,
 /// network, time zone (its own page, setup v3), place (install or keep the
@@ -91,6 +96,7 @@ pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
         p if p == PAGES[0] => 5 + stick,
         p if p == PAGES[7]
             || p == PAGES[8]
+            || p == ERASE
             || p == PAGES[1]
             || p == PAGES[6]
             || p == PAGES[9]
@@ -165,6 +171,9 @@ pub enum SetupMsg {
     Prepared(Result<Value, ApiError>),
     /// `archive/cancel` answered (the state then shows the stop).
     Cancelled(Result<Value, ApiError>),
+    /// The disk list read for the delete page, with its request's number
+    /// ([`Gate::ask`]).
+    EraseDisks(u32, Result<Value, ApiError>),
 }
 
 /// Where a click on a done step leads when it is not one of this module's
@@ -206,7 +215,7 @@ pub type NameHook = Rc<dyn Fn(String)>;
 pub type FlagHook = Rc<dyn Fn(bool)>;
 
 /// The pages this module adds to the stack.
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "setup-password",
     "setup-pool",
     "setup-recovery",
@@ -221,7 +230,11 @@ const PAGES: [&str; 12] = [
     "setup-restorefail",
     // Demo 0.28 `rpw`: "Do you remember your ALP-OS Password?".
     "setup-rpw",
+    // The one delete confirmation, right after "Ready to set up".
+    ERASE,
 ];
+
+const ERASE: &str = "setup-erase";
 
 pub struct SetupUi {
     texts: Rc<Texts>,
@@ -345,12 +358,14 @@ pub struct SetupUi {
     /// sends them (UX strategy 0.2.89).
     summary_rows: gtk4::ListBox,
     summary_go: gtk4::Button,
-    summary_back: gtk4::Button,
-    /// Disks that hold files are erased: the slide to the end (the only
-    /// confirm), then the button.
-    summary_warn: style::Note,
-    summary_slide: gtk4::Scale,
-    summary_slide_hint: gtk4::Label,
+    /// Says that the delete page comes next (nothing is confirmed here).
+    summary_next: gtk4::Label,
+    /// The one delete confirmation, and the gate every start goes through:
+    /// open only after its slide, for exactly the disks it named, once.
+    erase_page: ErasePage,
+    gate: RefCell<Gate>,
+    /// The disk that changed since it was picked: asked again.
+    erase_changed: RefCell<Option<String>>,
     /// "Saving your password…" on the protect page ([`PwPage::Saving`]).
     protect_wait: gtk4::Box,
     protect_spin: gtk4::Spinner,
@@ -1238,17 +1253,7 @@ impl SetupUi {
             &text(t, "summary.go", "Set up ALP-OS"),
         );
         let summary_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
-        let summary_warn = style::Note::new("bad", "");
-        let summary_slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
-        style::hold_to_confirm(&summary_slide);
-        summary_slide.set_draw_value(false);
-        summary_slide.set_visible(false);
-        let summary_slide_hint = style::text(
-            &text(t, "summary.slide", "Slide to the end to erase these disks."),
-            &["dim-label", "caption"],
-            true,
-        );
-        summary_slide_hint.set_visible(false);
+        let summary_next = style::text(&t.t("summary.next"), &["dim-label"], true);
         let summary_nav = gtk4::Box::builder()
             .spacing(style::px(12))
             .css_classes(["pin"])
@@ -1260,7 +1265,8 @@ impl SetupUi {
             &page(
                 t,
                 1,
-                ("object-select-symbolic", Tone::Ok),
+                // No hero tile: every line must be seen without scrolling.
+                ("", Tone::Ok),
                 &text(t, "summary.title", "Ready to set up"),
                 &text(
                     t,
@@ -1269,15 +1275,15 @@ impl SetupUi {
                 ),
                 &[
                     summary_rows.upcast_ref(),
-                    summary_warn.root.upcast_ref(),
-                    summary_slide.upcast_ref(),
-                    summary_slide_hint.upcast_ref(),
+                    summary_next.upcast_ref(),
                     summary_nav.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
             Some(PAGES[8]),
         );
+        let erase_page = ErasePage::new(texts.clone());
+        stack.add_named(&erase_page.root, Some(ERASE));
 
         // 2. Archive being made.
         let bar = gtk4::ProgressBar::builder().show_text(true).build();
@@ -1770,10 +1776,10 @@ impl SetupUi {
             protect_nav: protect_nav.clone(),
             summary_rows,
             summary_go: summary_go.clone(),
-            summary_back: summary_back.clone(),
-            summary_warn,
-            summary_slide: summary_slide.clone(),
-            summary_slide_hint,
+            summary_next,
+            erase_page,
+            gate: RefCell::new(Gate::default()),
+            erase_changed: RefCell::new(None),
             protect_wait,
             protect_spin,
             back: std::cell::RefCell::new(None),
@@ -1935,10 +1941,13 @@ impl SetupUi {
                 summary_go.connect_clicked(move |_| u.send_password());
             }
             {
-                // The slide only counts at the very end.
                 let u = ui.clone();
-                summary_slide
-                    .connect_value_changed(move |s| u.summary_go.set_sensitive(s.value() >= 100.0));
+                ui.erase_page.connect(move |a| {
+                    // After the widget's own change is done: the page may
+                    // be drawn again or left.
+                    let u = u.clone();
+                    gtk4::glib::idle_add_local_once(move || u.erase_act(a));
+                });
             }
             {
                 let u = ui.clone();
@@ -2224,6 +2233,7 @@ impl SetupUi {
 
     /// The Where page's answer before the password is sent (`None`: Back).
     pub fn picked(&self, p: Option<Pick>) {
+        self.gate.borrow_mut().shut();
         match p {
             // Back from the first question of this step: the step before.
             None => self.back_before_place(),
@@ -2461,6 +2471,7 @@ impl SetupUi {
 
     /// Forgets every answer of this setup (Back to the place step).
     fn forget_answers(&self) {
+        self.gate.borrow_mut().shut();
         self.held.borrow_mut().take();
         self.chosen.borrow_mut().take();
         self.encrypt.set(None);
@@ -2481,9 +2492,121 @@ impl SetupUi {
         *self.on_forget.borrow_mut() = forget;
     }
 
+    /// The disks the answers given so far erase, with what was on them when
+    /// they were picked. Empty: nothing is erased.
+    fn erase_targets(&self) -> Vec<Target> {
+        match self.effective_pick() {
+            Some(Pick::Erase(e, _)) => Target::list(&e, None),
+            Some(Pick::Card(c)) if !c.reopen => {
+                let os = c.delete_os.then_some(c.disk.disk.as_str());
+                Target::list(std::slice::from_ref(&c.disk), os)
+            }
+            Some(Pick::Disks(d)) => Target::list(&d.erase, d.choice["delete_os"].as_str()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The delete page, drawn from a disk list read now. Nothing is
+    /// confirmed until its slide.
+    fn open_erase(&self) {
+        let n = self.gate.borrow_mut().ask();
+        self.erase_changed.borrow_mut().take();
+        self.erase_page.checking();
+        self.stack.set_visible_child_name(ERASE);
+        self.erase_page.focus_first();
+        self.call(move |c| SetupMsg::EraseDisks(n, c.get("live/install/disks")));
+    }
+
+    fn erase_disks(&self, n: u32, r: Result<Value, ApiError>) {
+        // Left meanwhile, or asked again: not this answer.
+        if !self.gate.borrow().is_current(n)
+            || self.stack.visible_child_name().as_deref() != Some(ERASE)
+        {
+            return;
+        }
+        let t = &self.texts;
+        let w = match r {
+            Ok(w) => w,
+            Err(e) => {
+                self.erase_page
+                    .problem(&error_text(t, &e), &t.t("common.tryagain"));
+                self.erase_page.focus_first();
+                return;
+            }
+        };
+        let chosen = self.effective_pick();
+        let reopen: Vec<String> = match &chosen {
+            Some(Pick::Disks(d)) => d.choice["reopen"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let stick_only = matches!(&chosen, Some(Pick::Card(c)) if c.internal);
+        let disks = alp_screen::model::install::disks(&w);
+        match Listing::new(&self.erase_targets(), &reopen, &disks) {
+            Ok(l) => {
+                self.erase_page.show(&l, stick_only);
+                self.gate.borrow_mut().show(l);
+            }
+            Err(Changed(disk)) => {
+                self.gate.borrow_mut().shut();
+                *self.erase_changed.borrow_mut() = Some(disk);
+                self.erase_page
+                    .problem(&t.t("erase.changed"), &t.t("erase.again"));
+            }
+        }
+        self.erase_page.focus_first();
+    }
+
+    /// The delete page's tick, slide and buttons.
+    fn erase_act(&self, a: Act) {
+        if self.stack.visible_child_name().as_deref() != Some(ERASE) {
+            return;
+        }
+        match a {
+            Act::Tick(on) => {
+                let ready = self.gate.borrow_mut().tick(on);
+                self.erase_page.set_ready(ready);
+            }
+            Act::Slid => {
+                if self.gate.borrow_mut().slid() {
+                    self.send_password();
+                } else {
+                    self.open_erase();
+                }
+            }
+            Act::Cancel => self.show_page(PwPage::Summary),
+            Act::Again => {
+                let changed = self.erase_changed.borrow_mut().take();
+                match changed {
+                    // The disk ALP-OS goes on: that question again.
+                    Some(d) if self.system.borrow().as_deref() == Some(d.as_str()) => {
+                        self.back_before_place();
+                    }
+                    Some(_) => {
+                        self.chosen.borrow_mut().take();
+                        self.next_question();
+                    }
+                    None => self.open_erase(),
+                }
+            }
+        }
+    }
+
     /// Sends the held password with the protection chosen; the password
-    /// page shows the progress (and an error, to type it again).
+    /// page shows the progress (and an error, to type it again). The one
+    /// way to the first call that writes or erases: answers that erase a
+    /// disk need the delete page's confirmation for exactly those disks.
     fn send_password(&self) {
+        if !self.gate.borrow_mut().pass(&self.erase_targets()) {
+            self.open_erase();
+            return;
+        }
         let Some(a) = self.held.borrow_mut().take() else {
             self.back_to_password();
             return;
@@ -2517,6 +2640,7 @@ impl SetupUi {
     /// Setup v3 (ADR 0034): the disk ALPArchive goes on was picked in the
     /// place step; on to the password page. Nothing is erased yet.
     pub fn install_picked(&self, system: String) {
+        self.gate.borrow_mut().shut();
         let same = self.system.borrow().as_deref() == Some(system.as_str());
         if !same {
             // Another disk: the photos (and their plan) are asked again;
@@ -2555,7 +2679,7 @@ impl SetupUi {
             ),
         );
         let mut body = d.choice.clone();
-        body["confirm_erase"] = json!(d.erase);
+        body["confirm_erase"] = json!(d.names());
         body["confirm_token"] = json!(d.token);
         self.call(move |c| SetupMsg::InstallStarted(c.post("live/install/start", &body)));
     }
@@ -2917,6 +3041,9 @@ impl SetupUi {
 
     /// Shows a page of the password step, set up for it.
     fn show_page(&self, page: PwPage) {
+        // Every question asked again makes an earlier confirmation
+        // worthless (the delete page is not one of these pages).
+        self.gate.borrow_mut().shut();
         match page {
             PwPage::Password => {
                 self.show_saving(false);
@@ -2966,16 +3093,26 @@ impl SetupUi {
             PwPage::Summary => {
                 self.fill_summary();
                 self.stack.set_visible_child_name(PAGES[8]);
-                if self.summary_slide.is_visible() {
-                    self.summary_slide.grab_focus();
-                } else {
-                    self.summary_go.grab_focus();
-                }
+                self.summary_go.grab_focus();
             }
             PwPage::Saving => {
                 self.show_saving(true);
                 self.stack.set_visible_child_name(PAGES[7]);
             }
+        }
+        // At once, not at the next state read: the count never jumps while
+        // a page is on screen.
+        let shown = self.stack.visible_child_name().unwrap_or_default();
+        if PAGES.contains(&shown.as_str()) {
+            self.sync_step(&shown);
+        }
+    }
+
+    /// The step line of one of this module's pages.
+    fn sync_step(&self, page: &str) {
+        if let Some(w) = self.stack.child_by_name(page) {
+            let (n, of) = self.step_of(page);
+            style::set_steps(&w, n, of, &step_words(&self.texts, n, of, step_name(page)));
         }
     }
 
@@ -3015,17 +3152,20 @@ impl SetupUi {
         }
     }
 
-    /// The "Ready to set up" lines from the answers on this screen.
+    /// The "Ready to set up" lines from the answers on this screen. Nothing
+    /// is written yet, so every line says what will happen, never what was
+    /// done; the delete page after it names what is erased.
     fn fill_summary(&self) {
         let t = &self.texts;
         while let Some(c) = self.summary_rows.first_child() {
             self.summary_rows.remove(&c);
         }
         let add =
-            |icon: &str, tone: Tone, title: String, value: String, tag: Option<(String, &str)>| {
+            |icon: &str, tone: Tone, title: &str, value: String, tag: Option<(String, &str)>| {
                 let row = adw::ActionRow::builder()
-                    .title(gtk4::glib::markup_escape_text(&title).as_str())
+                    .title(gtk4::glib::markup_escape_text(&t.t(title)).as_str())
                     .subtitle(gtk4::glib::markup_escape_text(&value).as_str())
+                    .subtitle_lines(0)
                     .build();
                 row.add_prefix(&style::chip(icon, tone, 20));
                 if let Some((word, class)) = tag {
@@ -3035,70 +3175,81 @@ impl SetupUi {
                 }
                 self.summary_rows.append(&row);
             };
+        let targets = self.erase_targets();
+        let find = |disk: &str| targets.iter().find(|x| x.disk.disk == disk);
+        let name = |x: &Target| {
+            if x.disk.model.is_empty() {
+                x.disk.disk.clone()
+            } else {
+                x.disk.model.clone()
+            }
+        };
+        let tag = |loses: bool| {
+            if loses {
+                (t.t("summary.willdelete"), "error")
+            } else {
+                (t.t("summary.willprepare"), "dim-label")
+            }
+        };
+        let kept = || Some((t.t("summary.kept"), "success"));
         let system = self.system.borrow().clone();
+        let sys = system.as_deref().and_then(find);
         add(
             "computer-symbolic",
             Tone::Blue,
-            text(t, "summary.system", "ALP-OS goes on"),
+            "summary.system",
             match &system {
-                Some(d) => text(t, "summary.system.disk", "This computer (disk {disk})")
-                    .replace("{disk}", d),
-                None if self.kept_stick.get() => text(t, "summary.system.stick", "The USB stick"),
-                None => text(t, "summary.system.here", "This computer"),
+                Some(d) => t.fill(
+                    "summary.system.disk",
+                    &[("disk", &sys.map(name).unwrap_or_else(|| d.clone()))],
+                ),
+                None if self.kept_stick.get() => t.t("summary.system.stick"),
+                None => t.t("summary.system.here"),
             },
-            None,
+            sys.map(|x| tag(x.loses())),
         );
-        let erased = text(t, "summary.erased", "Erased and prepared");
-        let kept = text(t, "summary.kept", "Kept as it is");
-        let mut erases = false;
         let chosen = self.effective_pick();
-        let photos = match chosen {
-            Some(Pick::Folder(_, label, _)) => Some((label, Some((kept, "success")))),
-            Some(Pick::Erase(_, label)) => {
-                erases = true;
-                Some((label, Some((erased, "error"))))
+        let photos: Vec<&Target> = targets
+            .iter()
+            .filter(|x| Some(x.disk.disk.as_str()) != system.as_deref())
+            .collect();
+        let names = photos
+            .iter()
+            .map(|x| name(x))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let losing = photos.iter().any(|x| x.loses());
+        let line = match &chosen {
+            Some(Pick::Folder(_, label, _)) => Some((label.clone(), kept())),
+            Some(Pick::Later) => Some((t.t("summary.later"), None)),
+            Some(Pick::Card(c)) if c.reopen => {
+                Some((c.title.clone(), Some((t.t("summary.restored"), "success"))))
             }
-            Some(Pick::Later) => {
-                Some((text(t, "summary.later", "Later: no backup disk yet"), None))
+            Some(Pick::Disks(d)) if d.choice.get("reopen").is_some() => {
+                Some((t.t("summary.reopen"), kept()))
             }
-            Some(Pick::Disks(d)) if !d.erase.is_empty() => {
-                erases = true;
-                Some((d.erase.join(", "), Some((erased, "error"))))
-            }
-            Some(Pick::Disks(d)) if d.choice.get("reopen").is_some() => Some((
-                text(t, "summary.reopen", "Your archive from before"),
-                Some((kept, "success")),
-            )),
-            Some(Pick::Disks(_)) => {
-                Some((text(t, "summary.same", "The same disk as ALP-OS"), None))
-            }
-            // A stick card: any delete was confirmed in the wizard; here
-            // it is only named (owner 2026-12-15: nothing after Ready).
-            Some(Pick::Card(c)) if c.reopen => Some((
-                c.title.clone(),
-                Some((
-                    text(t, "summary.restored", "Restored, nothing deleted"),
-                    "success",
-                )),
-            )),
-            Some(Pick::Card(c)) => {
-                erases = true;
-                let tag = if c.disk.holds_files() || c.delete_os {
-                    text(t, "summary.deleted", "Deleted and prepared")
-                } else {
-                    text(t, "summary.prepared", "Prepared (disk was empty)")
-                };
-                Some((c.title.clone(), Some((tag, "warning"))))
-            }
+            Some(Pick::Disks(_)) if photos.is_empty() => Some((t.t("summary.same"), None)),
+            Some(_) => Some((names, Some(tag(losing)))),
             None => None,
         };
-        if let Some((value, tag)) = photos {
+        if let Some((value, tag)) = line {
             add(
                 "drive-harddisk-symbolic",
                 Tone::Ok,
-                text(t, "summary.photos", "Photos are kept on"),
+                "summary.photos",
                 value,
                 tag,
+            );
+        }
+        if let Some(Pick::Disks(d)) = &chosen
+            && !d.room.is_empty()
+        {
+            add(
+                "view-grid-symbolic",
+                Tone::Ok,
+                "summary.room",
+                d.room.clone(),
+                None,
             );
         }
         let enc = self.encrypt.get() == Some(true);
@@ -3108,115 +3259,43 @@ impl SetupUi {
             } else {
                 "changes-allow-symbolic"
             },
-            if enc { Tone::Blue } else { Tone::Warn },
-            text(t, "summary.protection", "Protection"),
-            if enc {
-                text(
-                    t,
-                    "summary.encrypted",
-                    "Encrypted: opens only with your Archive Lock Password (your ALP-OS Password)",
-                )
+            if enc { Tone::Blue } else { Tone::Grey },
+            "summary.protection",
+            t.t(if enc {
+                "summary.encrypted"
             } else {
-                text(
-                    t,
-                    "summary.open",
-                    "Not encrypted: the disk opens on any computer",
-                )
-            },
+                "summary.open"
+            }),
             None,
         );
         add(
             "dialog-password-symbolic",
-            Tone::Bad,
-            text(t, "summary.password", "ALP-OS Password"),
-            if self.no_pw.get() {
-                text(t, "summary.password.none", "None")
+            Tone::Blue,
+            "summary.password",
+            t.t(if self.no_pw.get() {
+                "summary.password.none"
             } else {
-                text(t, "summary.password.set", "Set")
-            },
+                "summary.password.set"
+            }),
             None,
         );
-        // Disks with files on them: the strong warning and the slide here,
-        // the only confirm (UX strategy 0.2.89), with a large Cancel.
-        // Whatever was chosen before, a disk that is erased is explained
-        // (what formatting means) and confirmed with the slide, also when
-        // it looks blank (owner, 0.2.92 test).
-        let strong = match self.effective_pick() {
-            Some(Pick::Disks(d)) => d.holds_files && !d.erase.is_empty(),
-            Some(Pick::Erase(..)) => true,
-            _ => false,
-        };
-        let holds = match self.effective_pick() {
-            Some(Pick::Erase(e, _)) => e.iter().any(|e| e.holds_files()),
-            Some(Pick::Disks(d)) => d.holds_files,
-            _ => false,
-        };
-        // The second copy: two disks are formatted (owner, 0.2.93).
-        let two = matches!(self.effective_pick(), Some(Pick::Erase(e, _)) if e.len() > 1);
-        self.summary_warn.say(
-            "bad",
-            &if strong && matches!(self.effective_pick(), Some(Pick::Erase(..))) {
-                // The words that explain formatting, in one place.
-                let first = match (two, holds) {
-                    (false, true) => text(
-                        t,
-                        "summary.format.files",
-                        "Formatting prepares the disk for ALPArchive and deletes everything on it: all files, photos and folders, for good. This disk holds files.",
-                    ),
-                    (false, false) => text(
-                        t,
-                        "summary.format.blank",
-                        "Formatting prepares the disk for ALPArchive and deletes everything on it. This disk looks empty.",
-                    ),
-                    (true, true) => text(
-                        t,
-                        "summary.format.files2",
-                        "Formatting prepares both disks for ALPArchive and deletes everything on them: all files, photos and folders, for good. At least one of them holds files.",
-                    ),
-                    (true, false) => text(
-                        t,
-                        "summary.format.blank2",
-                        "Formatting prepares both disks for ALPArchive and deletes everything on them. Both disks look empty.",
-                    ),
-                };
-                let confirm = if two {
-                    text(
-                        t,
-                        "summary.format.confirm2",
-                        "Slide to confirm that you want both disks formatted. Nothing is erased before that.",
-                    )
-                } else {
-                    text(
-                        t,
-                        "summary.format.confirm",
-                        "Slide to confirm that you want this disk formatted. Nothing is erased before that.",
-                    )
-                };
-                format!("{first} {confirm}")
-            } else if strong {
-                text(
-                    t,
-                    "summary.files",
-                    "These disks hold files. Everything on them is erased for good.",
-                )
-            } else {
-                String::new()
-            },
-        );
-        self.summary_slide.set_value(0.0);
-        self.summary_slide.set_visible(strong);
-        self.summary_slide_hint.set_visible(strong);
-        self.summary_go.set_sensitive(!strong);
-        style::cancel_role(&self.summary_back, strong, t);
-        style::set_button_icon_text(
-            &self.summary_go,
-            "object-select-symbolic",
-            &if erases {
-                text(t, "summary.go.erase", "Erase and set up")
-            } else {
-                text(t, "summary.go", "Set up ALP-OS")
-            },
-        );
+        // Nothing is confirmed here: with a disk to erase, its own page
+        // comes next.
+        let more = !targets.is_empty();
+        self.summary_next.set_visible(more);
+        if more {
+            style::set_button_icon_text(
+                &self.summary_go,
+                "go-next-symbolic",
+                &t.t("common.continue"),
+            );
+        } else {
+            style::set_button_icon_text(
+                &self.summary_go,
+                "object-select-symbolic",
+                &t.t("summary.go"),
+            );
+        }
     }
 
     /// The Where page's answer to the disk picked before the password
@@ -3908,6 +3987,7 @@ impl SetupUi {
         if !holding && !matches!(step, Some(Step::Password)) {
             self.held.borrow_mut().take();
             self.chosen.borrow_mut().take();
+            self.gate.borrow_mut().shut();
             if self.sending.replace(false) {
                 self.show_saving(false);
             }
@@ -4070,6 +4150,8 @@ impl SetupUi {
                     return true;
                 }
                 PwPage::Protect => PAGES[7],
+                // The delete page follows the summary: it stays.
+                PwPage::Summary if visible.as_deref() == Some(ERASE) => ERASE,
                 PwPage::Summary => {
                     if visible.as_deref() != Some(PAGES[8]) {
                         self.fill_summary();
@@ -4193,10 +4275,7 @@ impl SetupUi {
                 PAGES[4]
             }
         };
-        if let Some(w) = self.stack.child_by_name(want) {
-            let (n, of) = self.step_of(want);
-            style::set_steps(&w, n, of, &step_words(&self.texts, n, of, step_name(want)));
-        }
+        self.sync_step(want);
         if visible.as_deref() != Some(want) {
             self.stack.set_visible_child_name(want);
             // The keyboard starts in the page's first field.
@@ -4333,6 +4412,7 @@ impl SetupUi {
                     }
                 }
             }
+            SetupMsg::EraseDisks(n, r) => self.erase_disks(n, r),
             SetupMsg::Cancelled(r) => {
                 if let Err(e) = r {
                     self.pool_line.say("bad", &error_text(t, &e));

@@ -14,7 +14,11 @@ use std::path::Path;
 fn every_screen_slide_has_a_big_cancel() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut checked = 0;
-    for e in fs::read_dir(&src).unwrap().flatten() {
+    // The modules' own folders too (setup/erase_page.rs).
+    let files = fs::read_dir(&src)
+        .unwrap()
+        .chain(fs::read_dir(src.join("setup")).unwrap());
+    for e in files.flatten() {
         let p = e.path();
         if p.extension().and_then(|x| x.to_str()) != Some("rs") {
             continue;

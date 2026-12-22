@@ -173,6 +173,17 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
   background-color: #150608;
   color: #ffffff;
 }
+/* The one delete page of the first setup (UX review 2026-12-22) */
+.erase-inner { padding: 24px 32px; }
+.erase-row { padding: 12px 16px; border-radius: 14px; background-color: #2b1416; border: 1px solid #7a2a31; }
+.hazard-inner .erase-row label.erase-what { color: #ffb3a8; }
+.erase-row image { color: #ff9b8f; }
+.hazard-inner .erase-kept label { color: #b9f2cc; }
+.erase-kept image { color: #57e389; }
+.hazard-inner .slide-track { background-color: #3a2427; border-color: #3a2427; }
+.hazard-inner .slide-track .slide-text { color: #ffffff; }
+.hazard-inner .slide-track:disabled .slide-text { color: #c9b8ba; }
+.hazard-inner checkbutton:focus-visible, .hazard-inner button:focus-visible, .hazard-inner .slide-knob:focus-visible { outline: 3px solid #ffffff; }
 .wiz-unsure { background-color: #f5d32a; color: #a3121c; font-weight: 700; border-radius: 6px; padding: 4px 10px; }
 .wiz-backup { background-color: #d9d9d9; color: #2a1215; font-weight: 600; border-radius: 6px; padding: 4px 10px; }
 .wiz-why { color: #ffb3a8; }
@@ -186,25 +197,25 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 /* The first popup and the Live notice: a dialog with a yellow top edge */
 .wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #26262b; }
 .wiz-popup-inner { padding: 26px 36px; }
-.disk-page label { color: #ffffff; }
-.disk-page .dim-label { color: rgba(255,255,255,0.75); }
-.disk-step { color: #99c1f1; font-weight: 700; }
-.disk-section { margin-top: 12px; }
-.disk-card { padding: 14px 18px; border-radius: 14px; background-color: #2a2a30; border-left: 6px solid #2a2a30; }
-.disk-card-rec { border-left-color: #57e389; }
-.disk-card-archive { border: 3px dashed #2ec27e; background-color: #ffffff; }
-.disk-page .disk-card-archive > box > label, .disk-page .disk-card-archive > box > .dim-label { color: #1c1c1c; }
-.disk-card-locked { opacity: 0.55; }
-.disk-page .disk-icon { color: #ffffff; }
-.disk-page button.restore-action label { color: #1c1c1c; }
-.disk-page .disk-card-archive .disk-icon { color: #1c1c1c; }
-.disk-chip { padding: 2px 10px; border-radius: 10px; font-weight: 700; font-size: 0.9em; }
-.disk-page .chip-ok { background-color: rgba(46,194,126,0.2); color: #57e389; }
-.disk-page .disk-card-archive .chip-ok { color: #1a7f4b; }
-.disk-page .chip-plain { background-color: rgba(255,255,255,0.14); color: #ffffff; }
-.disk-page .chip-warn { background-color: rgba(245,194,17,0.2); color: #f5c211; }
-.alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #f5c211; color: #1c1c1c; }
-.alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #f8d34a; }
+/* 0.3 disk cards: light, like the window they are in. Over the wallpaper
+   (the preview page) only the headings are white. */
+.disk-over-wallpaper > label { color: #ffffff; }
+.disk-step { font-weight: 700; }
+.disk-section { margin-top: 10px; }
+.disk-card { padding: 14px 16px; border-radius: 16px; background-color: #ffffff; color: #1d1d1f;
+  border: 1px solid #dfe2ea; }
+.disk-card-rec { border: 2px solid #2a9d4b; }
+.disk-card-archive { border: 2px dashed #2a9d4b; }
+.disk-card-locked { background-color: #f0f1f5; }
+.disk-card-locked label, .disk-card-locked image { color: #55595f; opacity: 1; filter: none; }
+.disk-icon { color: #3a3a42; }
+.disk-chip { padding: 2px 10px; border-radius: 99px; font-weight: 600; font-size: 10pt; }
+.chip-ok { background-color: #e3f4e8; color: #17672e; }
+.chip-plain { background-color: #eceef3; color: #3a3a42; }
+.chip-warn { background-color: #fdf0d9; color: #8a4300; }
+.disk-loses { color: #8a4300; }
+.alp button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #f5c211; color: #1c1c1c; }
+.alp button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: #f8d34a; }
 .wiz-shade { background-color: rgba(0,0,0,0.7); }
 .window-card { padding: 0; background-color: #f7f7fa; }
 
@@ -398,7 +409,7 @@ label.pill-chip.tone-grey { background-color: #6e7380; }
 .slide-track { border-radius: 99px; background-color: #fde6e4; border: 2px solid #d70015; min-width: 320px; }
 .slide-fill { border-radius: 99px; background-color: rgba(215,0,21,0.20); min-height: 52px; }
 .slide-text { color: #8a000f; font-weight: 700; }
-.slide-knob { min-width: 48px; min-height: 48px; border-radius: 99px; background-color: #d70015;
+.slide-knob { min-width: 22px; min-height: 22px; border-radius: 99px; background-color: #d70015;
   color: #ffffff; padding: 13px; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 .slide-knob image { color: #ffffff; }
 .slide-knob:focus-visible { outline: 3px solid alpha(@ACCENT@, 0.75); outline-offset: 2px; }
@@ -863,6 +874,17 @@ pub fn text(s: &str, classes: &[&str], center: bool) -> gtk4::Label {
         .build()
 }
 
+/// A short word on a coloured background ("Recommended", "Empty"): one
+/// line, never broken into letters when the row is narrow.
+pub fn chip_label(s: &str, class: &str) -> gtk4::Label {
+    gtk4::Label::builder()
+        .label(s)
+        .css_classes(["disk-chip", class])
+        .valign(gtk4::Align::Center)
+        .halign(gtk4::Align::Start)
+        .build()
+}
+
 /// A note with an icon in front: `kind` is "", "warn" or "bad".
 pub struct Note {
     pub root: gtk4::Box,
@@ -1143,6 +1165,17 @@ pub fn show_steps(page: &impl IsA<gtk4::Widget>, shown: bool) {
     }
 }
 
+/// The place of a centred card on a page (the margins of [`panel`]).
+pub fn card_clamp(width: i32) -> adw::Clamp {
+    let c = clamp(width);
+    c.set_valign(gtk4::Align::Center);
+    c.set_margin_top(px(20));
+    c.set_margin_bottom(px(20));
+    c.set_margin_start(px(24));
+    c.set_margin_end(px(24));
+    c
+}
+
 /// A centred card, at most `width` wide, that holds a page's content.
 pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     let col = gtk4::Box::builder()
@@ -1153,13 +1186,8 @@ pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     for c in children {
         col.append(*c);
     }
-    let c = clamp(width);
+    let c = card_clamp(width);
     c.set_child(Some(&col));
-    c.set_valign(gtk4::Align::Center);
-    c.set_margin_top(px(20));
-    c.set_margin_bottom(px(20));
-    c.set_margin_start(px(24));
-    c.set_margin_end(px(24));
     c
 }
 

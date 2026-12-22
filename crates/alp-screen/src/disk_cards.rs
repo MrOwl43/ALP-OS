@@ -4,11 +4,13 @@
 //! button it has, from the disk rules alpd sends (`offers`). Pure, so the
 //! rules for what may be deleted are tested here; `install.rs` draws it.
 //!
-//! The button never deletes: `delete` and `destroy` open the delete
-//! wizard ([`crate::delete_wizard`]) with the action as alpd sent it.
+//! A button only picks. What is deleted is named on the card and confirmed
+//! once, at the end ([`crate::erase`]); an offer whose guard this version
+//! does not know has no button (fail closed).
 
 use serde_json::Value;
 
+use crate::home_view::Line;
 use crate::model::install::Disk;
 
 /// Which setup page the cards are for (alpd's `offers` keys).
@@ -53,12 +55,12 @@ impl Chip {
     /// Demo 0.27 wording.
     pub fn text(self) -> &'static str {
         match self {
-            Chip::Recommended => "RECOMMENDED",
+            Chip::Recommended => "Recommended",
             Chip::Empty => "Empty",
-            Chip::FilesFound => "Files Found",
+            Chip::FilesFound => "Has files",
             Chip::HasWindows => "Has Windows",
-            Chip::HasMacOs => "macOS Found",
-            Chip::OldArchive => "ALP-ARCHIVE",
+            Chip::HasMacOs => "Has macOS",
+            Chip::OldArchive => "ALP-Archive",
             Chip::NotAvailable => "Not available",
         }
     }
@@ -69,7 +71,7 @@ impl Chip {
 pub enum Tone {
     /// Blue: nothing is deleted.
     Plain,
-    /// Red: opens the delete wizard.
+    /// Choosing it means everything on the disk is deleted later.
     Delete,
     /// Yellow: restore an old archive.
     Restore,
@@ -86,7 +88,7 @@ pub struct Button {
 }
 
 impl Button {
-    /// Opens the delete wizard first.
+    /// Choosing it deletes what is on the disk (at the end of the setup).
     pub fn deletes(&self) -> bool {
         self.tone == Tone::Delete
     }
@@ -103,6 +105,8 @@ pub struct Card {
     pub buttons: Vec<Button>,
     /// Shown greyed with this reason key (`holds_windows`, ...).
     pub locked: Option<String>,
+    /// What choosing this disk deletes, said before it is chosen.
+    pub loses: Option<Line>,
 }
 
 /// The cards of one page, in the demo's groups.
@@ -117,15 +121,34 @@ pub struct Cards {
     pub locked: Vec<Card>,
 }
 
-fn os_name(loss: &str) -> &'static str {
-    match loss {
-        "macos" => "macOS",
-        "windows" => "Windows",
-        _ => "files",
-    }
+/// The words under a card whose button deletes something.
+fn loses(buttons: &[Button]) -> Option<Line> {
+    let b = buttons
+        .iter()
+        .find(|b| b.deletes() && b.action["do"] == "delete")?;
+    let os = match b.action["loss"].as_str() {
+        Some("macos") => Some("macOS"),
+        Some("windows") => Some("Windows"),
+        _ => None,
+    };
+    Some(match os {
+        Some(os) => Line {
+            key: "cards.loses.os",
+            values: vec![("os", os.to_string())],
+            words: None,
+        },
+        None => Line {
+            key: "cards.loses.files",
+            values: Vec::new(),
+            words: None,
+        },
+    })
 }
 
 fn button(page: Page, a: &Value) -> Option<Button> {
+    if !crate::erase::offer_ok(a) {
+        return None;
+    }
     let system = page == Page::FullSystem;
     let plain = |label: &str, help| Button {
         label: label.into(),
@@ -152,23 +175,16 @@ fn button(page: Page, a: &Value) -> Option<Button> {
             tone: Tone::Restore,
             action: a.clone(),
         },
-        "delete" => {
-            let what = os_name(a["loss"].as_str().unwrap_or(""));
-            Button {
-                label: if system {
-                    format!("Delete {what} and install ALP-OS")
-                } else {
-                    format!("Delete {what} and use")
-                },
-                help: if system {
-                    "Permanently deletes everything on this hard disk so ALP-OS can be installed. We will ask you to confirm."
-                } else {
-                    "Permanently deletes everything on this hard disk so it can keep your archive. We will ask you to confirm."
-                },
-                tone: Tone::Delete,
-                action: a.clone(),
-            }
-        }
+        "delete" => Button {
+            label: if system {
+                "Use for ALP-OS".into()
+            } else {
+                "Use for ALP-Archive".into()
+            },
+            help: "Nothing is deleted now. We ask you once, at the end, before anything is deleted.",
+            tone: Tone::Delete,
+            action: a.clone(),
+        },
         "destroy" => Button {
             label: "Destroy ALP-Archive".into(),
             help: "Permanently destroys the old ALP-Archive so you can use this hard disk for a new one. We will ask you to confirm.",
@@ -224,7 +240,13 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
         if d.offers.is_null() || d.hidden(page.key()) {
             continue;
         }
+        let buttons: Vec<Button> = d
+            .actions(page.key())
+            .into_iter()
+            .filter_map(|a| button(page, a))
+            .collect();
         let card = Card {
+            loses: loses(&buttons),
             disk: d.name.clone(),
             title: if d.model.is_empty() {
                 d.name.clone()
@@ -234,11 +256,7 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
             kind: kind_word(&d.kind),
             size: d.size.clone(),
             chips: chips(d, page),
-            buttons: d
-                .actions(page.key())
-                .into_iter()
-                .filter_map(|a| button(page, a))
-                .collect(),
+            buttons,
             locked: d.locked_why(page.key()).map(str::to_string),
         };
         if card.locked.is_some() || card.buttons.is_empty() {
@@ -295,6 +313,7 @@ pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
             !NOT_YET.iter().any(|n| b.action["do"] == *n)
                 && d.is_some_and(|d| installer_takes(d, page, &b.action))
         });
+        c.loses = loses(&c.buttons);
     }
     // A card left without a button is greyed with the scan's reason.
     let (keep, gone): (Vec<Card>, Vec<Card>) =
@@ -355,14 +374,13 @@ pub struct Picked {
     pub data: Option<String>,
     /// An old archive to open again (never erased).
     pub reopen: Option<String>,
-    /// The disk whose Windows or macOS the person confirmed deleting in
-    /// the wizard (`delete_os`; alp-installer refuses it for any other
+    /// The disk whose Windows or macOS is deleted with the pick
+    /// (`delete_os`; alp-installer refuses it for any other
     /// disk or page).
     pub delete_os: Option<String>,
 }
 
-/// The pick of `action` on `disk` (after the delete wizard, for a red
-/// button). `None` for an action the setup does not carry out here.
+/// The pick of `action` on `disk`. `None` for an action the setup does not carry out here.
 pub fn picked(page: Page, disk: &str, action: &Value) -> Option<Picked> {
     let d = Some(disk.to_string());
     let os = matches!(action["loss"].as_str(), Some("windows" | "macos"));
@@ -484,8 +502,7 @@ pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
 
 /// A card's answer in the stick's setup, before the password is sent: the
 /// disk is erased and prepared (or opened again) only after "Ready to set
-/// up". Any delete was confirmed in the delete wizard on the card, so that
-/// page asks nothing more (owner 2026-12-15: nothing after Ready).
+/// up" and, when the disk is erased, the one delete page after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StickPick {
     /// The disk as the card showed it: the fresh plan must name the same
@@ -495,7 +512,7 @@ pub struct StickPick {
     pub title: String,
     /// An old archive opened again (never erased).
     pub reopen: bool,
-    /// Windows or macOS on it, deleting confirmed in the wizard
+    /// Windows or macOS on it, deleted with the disk
     /// (alp-installer's `--delete-os`).
     pub delete_os: bool,
     /// A disk inside the computer (scenario C).
@@ -644,10 +661,14 @@ mod tests {
         c.buttons.iter().map(|b| b.label.as_str()).collect()
     }
 
+    fn loss(c: &Card) -> &'static str {
+        c.loses.as_ref().map(|l| l.key).unwrap_or_default()
+    }
+
     #[test]
     fn archive_page_like_the_demo() {
         let c = cards(&home(), Page::FullArchive);
-        // Old archive on top: restore, or destroy through the wizard.
+        // Old archive on top.
         assert_eq!(c.old_archives.len(), 1);
         assert_eq!(
             labels(&c.old_archives[0]),
@@ -659,10 +680,13 @@ mod tests {
         assert_eq!(c.disks[0].disk, "sda");
         assert_eq!(c.disks[0].chips, [Chip::Recommended, Chip::Empty]);
         assert_eq!(labels(&c.disks[0]), ["Use for ALP-Archive"]);
-        // Files: red, through the wizard.
+        // Files: the button only picks; the card says what is deleted.
         assert_eq!(c.disks[1].chips, [Chip::FilesFound]);
-        assert_eq!(labels(&c.disks[1]), ["Delete files and use"]);
+        assert_eq!(labels(&c.disks[1]), ["Use for ALP-Archive"]);
         assert!(c.disks[1].buttons[0].deletes());
+        assert_eq!(loss(&c.disks[1]), "cards.loses.files");
+        // Nothing is lost on the empty one.
+        assert_eq!(loss(&c.disks[0]), "");
         // Windows disk and the stick are greyed with their reason.
         let locked: Vec<_> = c
             .locked
@@ -686,10 +710,14 @@ mod tests {
         assert_eq!(labels(&c.disks[0]), ["Use for ALP-OS"]);
         let w = c.disks.iter().find(|c| c.disk == "nvme0n1").unwrap();
         assert_eq!(w.chips, [Chip::HasWindows]);
-        assert_eq!(labels(w), ["Delete Windows and install ALP-OS"]);
-        // The button hands the wizard exactly what alpd asked for.
-        let wiz = crate::delete_wizard::Wizard::from_offer(&w.buttons[0].action, &w.title).unwrap();
-        assert_eq!(wiz.popup().0, "WINDOWS found on this hard disk");
+        assert_eq!(labels(w), ["Use for ALP-OS"]);
+        assert_eq!(loss(w), "cards.loses.os");
+        assert_eq!(
+            w.loses.as_ref().unwrap().values,
+            [("os", "Windows".to_string())]
+        );
+        // The action goes on exactly as alpd sent it.
+        assert_eq!(w.buttons[0].action["loss"], "windows");
     }
 
     #[test]
@@ -714,11 +742,28 @@ mod tests {
     }
 
     #[test]
-    fn live_internal_delete_starts_with_the_stick_screen() {
-        let c = cards(&home(), Page::LiveArchive);
-        let w = c.disks.iter().find(|c| c.disk == "nvme0n1").unwrap();
-        assert_eq!(labels(w), ["Delete Windows and use"]);
-        assert_eq!(w.buttons[0].action["confirm"][0], "live_stick_only");
+    fn an_offer_whose_guard_is_unknown_has_no_button() {
+        for guard in [
+            json!([]),
+            json!(["popup"]),
+            json!(["retina", "last_chance"]),
+        ] {
+            let mut d = home();
+            d[2].offers["full_archive"]["actions"][0]["confirm"] = guard;
+            let c = cards(&d, Page::FullArchive);
+            assert!(c.disks.iter().all(|c| c.disk != "sdb"));
+            let sdb = c.locked.iter().find(|c| c.disk == "sdb").unwrap();
+            assert!(sdb.buttons.is_empty() && sdb.loses.is_none());
+        }
+    }
+
+    #[test]
+    fn every_card_text_exists() {
+        let t = crate::i18n::Texts::from_json(include_str!("../../../ui/live/i18n/en.json"));
+        let t = t.unwrap();
+        for k in ["cards.loses.os", "cards.loses.files"] {
+            assert!(t.get(k).is_some(), "missing text {k}");
+        }
     }
 
     #[test]
@@ -839,7 +884,7 @@ mod tests {
         let usable: Vec<_> = c.disks.iter().map(|c| c.disk.as_str()).collect();
         assert_eq!(usable, ["sda", "sdb"]);
         assert_eq!(c.disks[0].chips, [Chip::Recommended, Chip::Empty]);
-        assert_eq!(labels(&c.disks[1]), ["Delete files and use"]);
+        assert_eq!(loss(&c.disks[1]), "cards.loses.files");
         assert_eq!(c.old_archives[0].disk, "sdd");
     }
 
@@ -850,8 +895,8 @@ mod tests {
         assert_eq!(locked_why(&c, "sda").as_deref(), Some(C_EXTERNAL));
         assert_eq!(locked_why(&c, "sdb").as_deref(), Some(C_EXTERNAL));
         let w = c.disks.iter().find(|c| c.disk == "nvme0n1").unwrap();
-        assert_eq!(labels(w), ["Delete Windows and use"]);
-        // The wizard starts with "starts only with the USB stick".
+        assert_eq!(loss(w), "cards.loses.os");
+        // alpd's guard starts with "starts only with the USB stick".
         assert_eq!(w.buttons[0].action["confirm"][0], "live_stick_only");
         let p = stick_pick(&d, StickWay::Internal, "nvme0n1", &w.buttons[0].action).unwrap();
         assert!(p.delete_os && p.internal && !p.reopen);

@@ -20,9 +20,10 @@
 //!   erased; it cannot be mixed with new archive disks.
 //! - 0.3 (demo 0.27/0.28): when alpd sends the disk rules (`offers`), the
 //!   disk and photos questions show one card per disk
-//!   ([`crate::disk_page`]) instead of the 0.2.9x lists; a red button runs
-//!   the delete wizard (popup, STOP!, LAST CHANCE!) before anything is
-//!   picked. A full install with another empty disk inside then asks
+//!   ([`crate::disk_page`]) instead of the 0.2.9x lists; a card says what
+//!   is lost and only picks. In the setup nothing is confirmed here: its
+//!   one delete page comes last (setup.rs, UX review 2026-12-22); from
+//!   Settings this module's own confirm page asks. A full install with another empty disk inside then asks
 //!   "Add a second hard disk?" (second copy by default, or all the space).
 
 use std::cell::RefCell;
@@ -60,8 +61,8 @@ struct Choice {
     /// First start of the installed system (ADR 0032): only the photos
     /// disks; none ticked keeps them on the disk ALPArchive runs from.
     first_start: bool,
-    /// The disk whose Windows or macOS the person confirmed deleting in
-    /// the delete wizard (0.3; alp-installer refuses any other disk).
+    /// The disk whose Windows or macOS deleting is part of the pick
+    /// (0.3, confirmed on the delete page; alp-installer refuses any other disk).
     delete_os: Option<String>,
     /// Two archive disks as one big space instead of a second copy
     /// (owner 2026-12-21: the second copy is the default).
@@ -177,13 +178,21 @@ enum Mode {
 pub struct DisksPick {
     /// The `install/plan` body.
     pub choice: Value,
-    /// The disks the confirm page showed as erased.
-    pub erase: Vec<String>,
+    /// The disks the plan erases, as it saw them (the delete page names
+    /// them and checks them again, setup.rs).
+    pub erase: Vec<Erasable>,
     /// The plan's `confirm_token`.
     pub token: String,
-    /// A disk to erase holds files: the "Ready to set up" page asks for
-    /// the slide (the only confirm, UX strategy 0.2.89).
-    pub holds_files: bool,
+    /// The space for photos and what a broken disk means, for "Ready to
+    /// set up" (empty: chosen later).
+    pub room: String,
+}
+
+impl DisksPick {
+    /// The disks as `install/start` takes them (`confirm_erase`).
+    pub fn names(&self) -> Vec<String> {
+        self.erase.iter().map(|e| e.disk.clone()).collect()
+    }
 }
 
 /// Told why an erase could not start ([`InstallUi::on_erase_failed`]).
@@ -252,8 +261,6 @@ pub struct InstallUi {
     setup_system: RefCell<Option<String>>,
     /// First start, password not sent yet: the pages only ask.
     pre: std::cell::Cell<bool>,
-    /// The plan shown says a disk to erase holds files.
-    holds_files: std::cell::Cell<bool>,
     progress_title: gtk4::Label,
     /// The 0.3 cards (alpd sent the disk rules), drawn in `cards_group`.
     cards: Rc<crate::disk_page::DiskPage>,
@@ -296,6 +303,7 @@ pub struct InstallUi {
     tx: mpsc::Sender<Msg>,
     stack: gtk4::Stack,
     // Choose page.
+    choose: adw::PreferencesPage,
     system_group: adw::PreferencesGroup,
     data_group: adw::PreferencesGroup,
     reopen_group: adw::PreferencesGroup,
@@ -526,10 +534,9 @@ impl InstallUi {
             .activatable(true)
             .build();
         best_row.add_prefix(&style::chip("system-search-symbolic", Tone::Blue, 24));
-        best_row.add_suffix(&style::text(
+        best_row.add_suffix(&style::chip_label(
             &text(t, "install.best.rec", "Recommended"),
-            &["disk-chip", "chip-ok"],
-            false,
+            "chip-ok",
         ));
         best_row.add_suffix(&style::icon("go-next-symbolic", 16));
         best_row.add_css_class("big-choice");
@@ -905,10 +912,7 @@ impl InstallUi {
             ],
             crate::style::SETUP_W,
         ));
-        // The delete wizard covers the whole page, not only the cards.
-        let choose_host = gtk4::Overlay::builder().child(&choose_box).build();
-        cards.set_host(&choose_host);
-        stack.add_named(&choose_host, Some("install"));
+        stack.add_named(&choose_box, Some("install"));
         stack.add_named(&confirm_box, Some("install-confirm"));
         stack.add_named(&progress, Some("install-progress"));
 
@@ -931,7 +935,6 @@ impl InstallUi {
             on_system_pick: RefCell::new(None),
             setup_system: RefCell::new(None),
             pre: std::cell::Cell::new(false),
-            holds_files: std::cell::Cell::new(false),
             progress_title,
             cards,
             cards_group,
@@ -963,6 +966,7 @@ impl InstallUi {
             client,
             tx,
             stack: stack.clone(),
+            choose,
             system_group,
             data_group,
             reopen_group,
@@ -1042,8 +1046,16 @@ impl InstallUi {
                     None => u.stack.set_visible_child_name("home"),
                 }
             });
-            let st = stack.clone();
-            back.connect_clicked(move |_| st.set_visible_child_name("install"));
+            let u = ui.clone();
+            back.connect_clicked(move |_| {
+                // A stick card confirmed here: its cards again, still able
+                // to pick another disk.
+                if u.stick_after_pw.get() {
+                    u.show_stick_failure("");
+                } else {
+                    u.stack.set_visible_child_name("install");
+                }
+            });
         }
         {
             let u = ui.clone();
@@ -1118,7 +1130,7 @@ impl InstallUi {
         }
     }
 
-    /// A card's button (after the delete wizard for a red one): the answer
+    /// A card's button: the answer
     /// to this question, then on at once (the demo has no Next here).
     fn card_picked(self: &Rc<Self>, disk: &str, action: &Value) {
         if let Some(way) = self.stick_way() {
@@ -1396,10 +1408,9 @@ impl InstallUi {
                 .subtitle_lines(0)
                 .build();
             if i == 0 {
-                row.add_suffix(&style::text(
+                row.add_suffix(&style::chip_label(
                     &text(t, "install.best.rec", "Recommended"),
-                    &["disk-chip", "chip-ok"],
-                    false,
+                    "chip-ok",
                 ));
             }
             let choose = gtk4::Button::builder()
@@ -1528,8 +1539,9 @@ impl InstallUi {
         {
             let u = ui.clone();
             go.connect_clicked(move |b| {
-                if matches!(u.mode.get(), Mode::FirstStart | Mode::SetupPhotos) && u.pre.get() {
-                    u.first_picked();
+                // Before the setup's last question nothing is confirmed or
+                // started here (setup.rs has the one delete page).
+                if u.pre.get() {
                     return;
                 }
                 b.set_sensitive(false);
@@ -1612,24 +1624,8 @@ impl InstallUi {
     /// confirm token) and starts at once when the plan erases exactly those
     /// disks with the contents confirmed. Anything else (a disk changed
     /// meanwhile) shows the install confirm page instead, with the slide.
-    /// `delete_os`: the one disk's Windows or macOS was confirmed deleted
-    /// in the delete wizard of a stick card (alp-installer's `--delete-os`).
-    /// [`Self::erase_picked`] for a stick card's disk.
-    pub fn erase_card(
-        self: &Rc<Self>,
-        disks: &[Erasable],
-        delete_os: bool,
-        internal: Option<bool>,
-    ) {
-        self.erase_picked(disks, delete_os, internal);
-        self.card_erase.set(true);
-    }
-
-    /// Whether the erase that failed came from a stick card.
-    pub fn erase_was_card(&self) -> bool {
-        self.card_erase.get()
-    }
-
+    /// `delete_os`: the one disk's Windows or macOS was named and confirmed
+    /// on the setup's delete page (alp-installer's `--delete-os`).
     pub fn erase_picked(
         self: &Rc<Self>,
         disks: &[Erasable],
@@ -1652,6 +1648,41 @@ impl InstallUi {
             ..Choice::default()
         };
         *self.pending_erase.borrow_mut() = Some(disks.to_vec());
+        let body = self.body();
+        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+    }
+
+    /// [`Self::erase_picked`] for a stick card's disk.
+    pub fn erase_card(
+        self: &Rc<Self>,
+        disks: &[Erasable],
+        delete_os: bool,
+        internal: Option<bool>,
+    ) {
+        self.erase_picked(disks, delete_os, internal);
+        self.card_erase.set(true);
+    }
+
+    /// Whether the erase that failed came from a stick card.
+    pub fn erase_was_card(&self) -> bool {
+        self.card_erase.get()
+    }
+
+    /// Another card, picked after the password was saved (the first disk
+    /// could not be prepared): the setup's delete page is behind, so the
+    /// plan is shown for confirming; nothing starts by itself.
+    fn ask_erase(self: &Rc<Self>, p: &StickPick) {
+        self.mode.set(Mode::Pool);
+        self.pre.set(false);
+        self.pending_erase.borrow_mut().take();
+        self.card_erase.set(true);
+        self.stick_kind.set(Some(false));
+        *self.choice.borrow_mut() = Choice {
+            data: vec![p.disk.disk.clone()],
+            delete_os: p.delete_os.then(|| p.disk.disk.clone()),
+            internal: Some(p.internal),
+            ..Choice::default()
+        };
         let body = self.body();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
@@ -1683,7 +1714,7 @@ impl InstallUi {
             if p.reopen {
                 self.reopen_picked(&p.disk.disk, p.encrypted);
             } else {
-                self.erase_card(std::slice::from_ref(&p.disk), p.delete_os, Some(p.internal));
+                self.ask_erase(&p);
             }
         } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
             f(p);
@@ -1797,13 +1828,15 @@ impl InstallUi {
         self.pre.set(true);
     }
 
-    /// The first start's answer, confirmed on these pages.
-    fn first_picked(&self) {
+    /// The setup's answer before its last question, with the plan made for
+    /// it. Nothing is confirmed here: setup.rs names the disks again on the
+    /// one delete page.
+    fn first_picked(&self, p: &Plan) {
         let pick = DisksPick {
             choice: self.body(),
-            erase: self.shown.borrow().clone(),
-            token: self.token.borrow().clone(),
-            holds_files: self.holds_files.get(),
+            erase: p.erasables(),
+            token: p.confirm_token.clone(),
+            room: self.room_words(p),
         };
         if let Some(f) = self.on_first_pick.borrow().as_ref() {
             f(Some(pick));
@@ -1816,7 +1849,7 @@ impl InstallUi {
         self.mode.set(Mode::FirstStart);
         self.pre.set(false);
         let mut body = pick.choice.clone();
-        body["confirm_erase"] = json!(pick.erase);
+        body["confirm_erase"] = json!(pick.names());
         body["confirm_token"] = json!(pick.token);
         self.go.set_sensitive(false);
         self.call(move |c| InstallMsg::Started(c.post("live/install/start", &body)));
@@ -1898,6 +1931,9 @@ impl InstallUi {
     fn show_view(self: &Rc<Self>, v: View) {
         let t = &self.texts;
         self.view.set(v);
+        // Another question starts at its top, not where the last one was
+        // scrolled to.
+        self.choose.scroll_to_top();
         self.title.set_label(&match v {
             View::Place => text(
                 t,
@@ -1953,7 +1989,22 @@ impl InstallUi {
             self.data_group.set_visible(false);
             self.reopen_group.set_visible(false);
         }
-        style::set_button_text(&self.next, &text(t, "common.continue", "Continue"));
+        // Photos on their own disk are a card's button; without one, this
+        // button keeps them with ALP-OS and says so.
+        let same_disk = cards && v == View::Photos && self.mode.get() == Mode::SetupPhotos;
+        style::set_button_text(
+            &self.next,
+            &if same_disk {
+                self.texts.t("install.same_disk")
+            } else {
+                text(t, "common.continue", "Continue")
+            },
+        );
+        if same_disk {
+            self.next.remove_css_class("suggested-action");
+        } else {
+            self.next.add_css_class("suggested-action");
+        }
         // A card page starts with no disk picked (Back from "Add a second
         // hard disk?" or a Refresh must not keep a hidden answer): only
         // the system disk and its confirmed delete stay.
@@ -2081,6 +2132,12 @@ impl InstallUi {
                 match pending {
                     Some(e) if self.start_confirmed(&e, &p) => {}
                     Some(_) => {
+                        // A stick card's disk: Back leads to its cards.
+                        if self.cards_on.get()
+                            && matches!(self.way.get(), Way::Live | Way::Internal | Way::Restore)
+                        {
+                            self.stick_after_pw.set(true);
+                        }
                         // Not what was confirmed (a disk changed, or two
                         // disks would not be a mirror): the person decides
                         // on the install confirm page; the setup stops
@@ -2446,6 +2503,11 @@ impl InstallUi {
             }
             return;
         }
+        // A stick way's cards say all this themselves.
+        if self.stick_way().is_some() {
+            self.on_system.set("");
+            return;
+        }
         if self.keep_running.get() && !new_data {
             let none = self.data_checks.borrow().is_empty();
             self.on_system.say(
@@ -2466,6 +2528,16 @@ impl InstallUi {
             );
             return;
         }
+        // The cards are the answer; the button below them is the other one
+        // (say it plainly, never as a warning that moves the page).
+        if self.cards_on.get() && self.mode.get() == Mode::SetupPhotos {
+            self.on_system
+                .say("", &self.texts.t("install.same_disk.note"));
+            if let Some(why) = why {
+                self.on_system_help.set(&why, &why);
+            }
+            return;
+        }
         match why {
             Some(why) => {
                 let short = text(
@@ -2480,25 +2552,53 @@ impl InstallUi {
         }
     }
 
+    /// "3.6 TB" and, on its own line, what happens when a disk breaks.
+    fn room_words(&self, p: &Plan) -> String {
+        if p.archive_later {
+            return String::new();
+        }
+        let t = &self.texts;
+        let protection = match p.protection.as_str() {
+            "disk_failure" => text(
+                t,
+                "install.prot.two",
+                "Every photo is kept on two disks: one disk can fail.",
+            ),
+            "bit_rot_only" => text(
+                t,
+                "install.prot.one",
+                "One disk: damaged files are repaired, but a broken disk loses the archive. Keep a backup.",
+            ),
+            _ => text(
+                t,
+                "install.prot.none",
+                "No protection against a broken disk. Keep a backup.",
+            ),
+        };
+        format!("{}\n{protection}", p.usable)
+    }
+
     fn show_plan(&self, p: &Plan) {
         let t = &self.texts;
         *self.token.borrow_mut() = p.confirm_token.clone();
+        // The setup's last question is still to come: the answer goes back
+        // to it, and nothing is confirmed or erased here.
+        if self.pre.get() {
+            self.shown.borrow_mut().clear();
+            self.sync_next();
+            self.first_picked(p);
+            return;
+        }
         // First start with nothing erased (this disk, or an old archive):
         // no erase to confirm.
         if self.mode.get() == Mode::FirstStart && p.erases.is_empty() {
             self.shown.borrow_mut().clear();
-            if self.pre.get() {
-                self.sync_next();
-                self.first_picked();
-            } else {
-                let pick = DisksPick {
-                    choice: self.body(),
-                    erase: Vec::new(),
-                    token: p.confirm_token.clone(),
-                    holds_files: false,
-                };
-                self.start_first(&pick);
-            }
+            self.start_first(&DisksPick {
+                choice: self.body(),
+                erase: Vec::new(),
+                token: p.confirm_token.clone(),
+                room: String::new(),
+            });
             return;
         }
         for r in self.erase_rows.borrow_mut().drain(..) {
@@ -2552,64 +2652,33 @@ impl InstallUi {
         }
         self.kept_group.set_visible(!p.reopen.is_empty());
         *self.shown.borrow_mut() = p.erases.iter().map(|e| e.0.clone()).collect();
-        let protection = match p.protection.as_str() {
-            "disk_failure" => text(
-                t,
-                "install.prot.two",
-                "Every photo is kept on two disks: one disk can fail.",
-            ),
-            "bit_rot_only" => text(
-                t,
-                "install.prot.one",
-                "One disk: damaged files are repaired, but a broken disk loses the archive. Keep a backup.",
-            ),
-            _ => text(
-                t,
-                "install.prot.none",
-                "No protection against a broken disk. Keep a backup.",
-            ),
-        };
-        if p.archive_later {
-            self.summary.set_label(&text(
+        self.summary.set_label(&if p.archive_later {
+            text(
                 t,
                 "install.later",
                 "After the restart you choose where your photos are kept: on this disk or on other disks.",
-            ));
+            )
         } else {
-            self.summary.set_label(&format!(
-                "{}: {}\n{protection}",
+            format!(
+                "{}: {}",
                 text(t, "install.space", "Space for photos"),
-                p.usable
-            ));
-        }
+                self.room_words(p)
+            )
+        });
         // Files on a disk: the strong warning and the slide. Blank disks:
-        // the button alone. Picked before the setup's last questions, the
-        // slide waits for the "Ready to set up" page (its only confirm).
+        // the button alone.
         let strong = p.strong_warning;
-        self.holds_files.set(strong);
-        let later =
-            matches!(self.mode.get(), Mode::FirstStart | Mode::SetupPhotos) && self.pre.get();
-        let slide_here = strong && !later;
         self.warning.root.set_visible(strong);
-        self.slide.set_visible(slide_here);
-        self.slide_hint.set_visible(slide_here);
+        self.slide.set_visible(strong);
+        self.slide_hint.set_visible(strong);
         self.slide.set_value(0.0);
-        self.go.set_sensitive(!slide_here);
+        self.go.set_sensitive(!strong);
         self.confirm_note.set_label("");
         self.sync_next();
         // Keeping the stick installs nothing: the button says what it does.
         style::set_button_text(
             &self.go,
-            &if self.mode.get() == Mode::SetupPhotos
-                || (self.mode.get() == Mode::FirstStart && self.pre.get())
-            {
-                // Setup v3: erased on the loading page, after the last
-                // question (encrypt or keep open).
-                text(t, "install.go.v3", "Continue")
-            } else if self.mode.get() == Mode::FirstStart && self.pre.get() {
-                // Erased right after the next questions (ADR 0032).
-                text(t, "install.go.first", "Erase and continue")
-            } else if self.choice.borrow().system.is_none() {
+            &if self.choice.borrow().system.is_none() {
                 text(t, "install.go.keep", "Erase and make the archive")
             } else {
                 text(t, "install.go", "Erase and install")

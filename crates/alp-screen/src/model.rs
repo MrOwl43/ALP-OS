@@ -383,6 +383,25 @@ pub mod install {
         pub data_profile: String,
     }
 
+    impl Plan {
+        /// Every disk the plan erases, as it saw it (`erases` and
+        /// `erase_ids` come from the same list).
+        pub fn erasables(&self) -> Vec<super::place::Erasable> {
+            self.erases
+                .iter()
+                .zip(&self.erase_ids)
+                .map(
+                    |((name, _, _, contents), (_, model, bytes))| super::place::Erasable {
+                        disk: name.clone(),
+                        contents: contents.clone(),
+                        model: model.clone(),
+                        size_bytes: *bytes,
+                    },
+                )
+                .collect()
+        }
+    }
+
     /// `POST install/plan`.
     pub fn plan(w: &Value) -> Plan {
         Plan {

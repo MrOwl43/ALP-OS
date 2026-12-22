@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The 0.3 disk choice pages (clickable demo 0.27 "osdisk" and "disk"):
 //! one card per disk, grouped as in the demo, from
-//! [`alp_screen::disk_cards`]. A plain button reports the choice; a red
-//! one first runs the delete wizard ([`crate::delete_page`]) and reports
-//! only after LAST CHANCE! is confirmed. Nothing is written here.
+//! [`alp_screen::disk_cards`]. A button only reports the choice; a card
+//! whose disk would lose something says so. Nothing is written, deleted or
+//! confirmed here (UX review 2026-12-22: one confirmation, at the end).
 
 use std::rc::Rc;
 
@@ -13,11 +13,9 @@ use alp_screen::model::install::Disk;
 use gtk4::prelude::*;
 use serde_json::Value;
 
-use crate::delete_page::DeletePage;
 use crate::style;
 
-/// Called with the disk and the action (as alpd sent it) once chosen and,
-/// for a delete, confirmed in the wizard.
+/// Called with the disk and the action (as alpd sent it) once chosen.
 pub type OnPick = Rc<dyn Fn(&str, &Value)>;
 
 pub struct DiskPage {
@@ -25,9 +23,6 @@ pub struct DiskPage {
     /// Inside the install page (which has its own title and scrolls):
     /// no step, title or lead line, no scrolling of its own.
     embedded: bool,
-    /// Where the delete wizard is drawn: the whole install page when
-    /// embedded ([`DiskPage::set_host`]), else this page.
-    host: std::cell::RefCell<Option<gtk4::Overlay>>,
     list: gtk4::Box,
     texts: Rc<Texts>,
     on_pick: OnPick,
@@ -40,7 +35,7 @@ fn chip(c: Chip) -> gtk4::Label {
         Chip::FilesFound | Chip::HasWindows | Chip::HasMacOs => "chip-warn",
         Chip::OldArchive => "chip-ok",
     };
-    style::text(c.text(), &["disk-chip", class], false)
+    style::chip_label(c.text(), class)
 }
 
 fn drive_icon(kind: &str) -> gtk4::Image {
@@ -72,8 +67,10 @@ impl DiskPage {
             .margin_start(style::px(pad))
             .margin_end(style::px(pad))
             .margin_top(style::px(pad / 2))
-            .css_classes(["disk-page"])
             .build();
+        if !embedded {
+            list.add_css_class("disk-over-wallpaper");
+        }
         let root = if embedded {
             gtk4::Overlay::builder().child(&list).build()
         } else {
@@ -87,7 +84,6 @@ impl DiskPage {
         Rc::new(DiskPage {
             root,
             embedded,
-            host: std::cell::RefCell::new(None),
             list,
             texts,
             on_pick,
@@ -97,11 +93,6 @@ impl DiskPage {
     /// Draws the cards of `page` for `disks`.
     pub fn show(self: &Rc<Self>, disks: &[Disk], page: Page) {
         self.show_cards(cards(disks, page), page);
-    }
-
-    /// Draw the delete wizard over `o` (the whole install page).
-    pub fn set_host(&self, o: &gtk4::Overlay) {
-        *self.host.borrow_mut() = Some(o.clone());
     }
 
     /// The page's demo texts: step line, title, lead.
@@ -182,15 +173,21 @@ impl DiskPage {
         }
     }
 
+    /// One card; under it, what choosing its disk deletes.
     fn card(self: &Rc<Self>, c: &Card, classes: &[&str]) -> gtk4::Box {
-        let row = gtk4::Box::builder()
-            .spacing(style::px(16))
+        let card = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(8))
             .css_classes(classes.to_vec())
             .build();
+        let row = gtk4::Box::builder().spacing(style::px(16)).build();
+        card.append(&row);
         row.append(&drive_icon(&c.kind));
         let names = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .width_request(style::px(220))
+            .spacing(style::px(2))
+            .hexpand(true)
+            .valign(gtk4::Align::Center)
             .build();
         names.append(&style::text(&c.title, &["heading"], false));
         names.append(&style::text(
@@ -203,81 +200,45 @@ impl DiskPage {
             &["dim-label"],
             false,
         ));
-        row.append(&names);
-        let chips = gtk4::Box::builder()
-            .spacing(style::px(6))
-            .hexpand(true)
-            .valign(gtk4::Align::Center)
-            .build();
-        for ch in &c.chips {
-            chips.append(&chip(*ch));
+        if !c.chips.is_empty() {
+            let chips = gtk4::Box::builder()
+                .spacing(style::px(6))
+                .margin_top(style::px(4))
+                .build();
+            for ch in &c.chips {
+                chips.append(&chip(*ch));
+            }
+            names.append(&chips);
         }
         if let Some(why) = &c.locked {
-            chips.append(&style::text(
+            names.append(&style::text(
                 &self.texts.t(&format!("install.reason.{why}")),
                 &["dim-label"],
                 false,
             ));
         }
-        row.append(&chips);
+        row.append(&names);
         for b in &c.buttons {
             let btn = gtk4::Button::builder()
                 .label(&b.label)
                 .valign(gtk4::Align::Center)
                 .css_classes(match b.tone {
                     Tone::Plain => vec!["suggested-action", "pill"],
-                    Tone::Delete => vec!["destructive-action", "pill"],
+                    // Only a choice: the page at the end deletes.
+                    Tone::Delete => vec!["pill"],
                     Tone::Restore => vec!["restore-action", "pill"],
                 })
                 .tooltip_text(b.help)
                 .build();
             let me = self.clone();
             let disk = c.disk.clone();
-            let title = c.title.clone();
             let action = b.action.clone();
-            let deletes = b.deletes();
-            btn.connect_clicked(move |_| {
-                if deletes {
-                    me.confirm_delete(&disk, &title, &action);
-                } else {
-                    (me.on_pick)(&disk, &action);
-                }
-            });
+            btn.connect_clicked(move |_| (me.on_pick)(&disk, &action));
             row.append(&btn);
         }
-        row
-    }
-
-    /// Runs the delete wizard over the cards; reports the pick only once
-    /// it is confirmed. A list alpd sent without LAST CHANCE! is refused
-    /// by the wizard, and nothing is reported.
-    fn confirm_delete(self: &Rc<Self>, disk: &str, title: &str, action: &Value) {
-        let Some(w) = alp_screen::delete_wizard::Wizard::from_offer(action, title) else {
-            return;
-        };
-        let shade = gtk4::Box::builder()
-            .css_classes(["wiz-shade"])
-            .hexpand(true)
-            .vexpand(true)
-            .build();
-        let me = self.clone();
-        let disk = disk.to_string();
-        let action = action.clone();
-        let shade2 = shade.clone();
-        let host = self
-            .host
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| self.root.clone());
-        let host2 = host.clone();
-        let page = DeletePage::new(w, self.texts.clone(), move |ok| {
-            host2.remove_overlay(&shade2);
-            if ok {
-                (me.on_pick)(&disk, &action);
-            }
-        });
-        page.root.set_hexpand(true);
-        shade.append(&page.root);
-        host.add_overlay(&shade);
+        if let Some(l) = &c.loses {
+            card.append(&style::text(&l.text(&self.texts), &["disk-loses"], false));
+        }
+        card
     }
 }

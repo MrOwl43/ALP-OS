@@ -297,7 +297,7 @@ fn wait(ctx: &Ctx, note: &Rc<style::Note>, go: &gtk4::Button, secs: u64) {
 /// mirrors in a right-to-left layout.
 pub struct Slide {
     pub root: gtk4::Box,
-    knob: gtk4::Box,
+    knob: gtk4::Image,
     fill: gtk4::Box,
     label: gtk4::Label,
     track: gtk4::Overlay,
@@ -332,13 +332,13 @@ impl Slide {
             .valign(gtk4::Align::Center)
             .can_target(false)
             .build();
-        let knob = gtk4::Box::builder()
-            .css_classes(["slide-knob"])
-            .halign(gtk4::Align::Start)
-            .valign(gtk4::Align::Center)
-            .focusable(true)
-            .build();
-        knob.append(&style::icon("go-next-symbolic", 22));
+        // An image, not a box: Tab skips a GTK box even when it can take
+        // the focus, so the slide could not be reached from the keyboard.
+        let knob = style::icon("go-next-symbolic", 22);
+        knob.add_css_class("slide-knob");
+        knob.set_halign(gtk4::Align::Start);
+        knob.set_valign(gtk4::Align::Center);
+        knob.set_focusable(true);
         knob.set_accessible_role(gtk4::AccessibleRole::Slider);
         knob.update_property(&[
             gtk4::accessible::Property::Label(label),
