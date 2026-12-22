@@ -26,6 +26,7 @@ dependencies = [
 name = "alp-faces"
 version = "0.0.0"
 dependencies = [
+ "alp-live",
  "bitcoin_hashes",
  "ort",
  "serde_json",

@@ -5,7 +5,16 @@
 //! alp-faces check-models [--models DIR]
 //! alp-faces scan [--models DIR] [--runtime LIB] [--threads N] PHOTO.jpg...
 //! alp-faces eval [--models DIR] [--runtime LIB] [--threads N] [--confirm N] FOLDER
+//! alp-faces on | off | status
+//! alp-faces sync [--models DIR] [--runtime LIB] [--threads N] [--limit N]
+//! alp-faces delete-person ID [--forget-faces]
 //! ```
+//!
+//! `on`, `off`, `status`, `sync` and `delete-person` work on the face files
+//! in the encrypted index (`/var/lib/alp-index/alp/faces`) and the family
+//! account's People in the photo service. Face recognition is off until
+//! `on`; `sync` then does nothing but exit. `off` removes every person and
+//! face ALP-OS made in the photo service and erases the face files.
 //!
 //! `eval` reads `FOLDER/<person>/*.jpg` (one folder per person) and prints
 //! the accuracy report of `alp_faces::eval`. The runtime library defaults to
@@ -15,8 +24,9 @@ use alp_faces::detect::QualityLimits;
 use alp_faces::eval::{self, Labelled};
 use alp_faces::family::{Face, Settings};
 use alp_faces::model::{self, AURAFACE, MODEL_DIR, YUNET};
-use alp_faces::{image, onnx};
+use alp_faces::{image, immich, onnx, photos, store};
 use serde_json::json;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -25,6 +35,8 @@ struct Args {
     runtime: String,
     threads: usize,
     confirm: usize,
+    limit: usize,
+    forget_faces: bool,
     rest: Vec<String>,
 }
 
@@ -35,6 +47,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             .unwrap_or_else(|_| onnx::DEFAULT_RUNTIME.to_owned()),
         threads: 2,
         confirm: 3,
+        limit: 200,
+        forget_faces: false,
         rest: Vec::new(),
     };
     while let Some(x) = it.next() {
@@ -44,13 +58,16 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--runtime" => a.runtime = val("--runtime")?,
             "--threads" => a.threads = val("--threads")?.parse().map_err(|_| "bad --threads")?,
             "--confirm" => a.confirm = val("--confirm")?.parse().map_err(|_| "bad --confirm")?,
+            "--limit" => a.limit = val("--limit")?.parse().map_err(|_| "bad --limit")?,
+            "--forget-faces" => a.forget_faces = true,
             _ => a.rest.push(x),
         }
     }
     Ok(a)
 }
 
-const USAGE: &str = "usage: alp-faces check-models|scan|eval [--models DIR] [--runtime LIB] [--threads N] [--confirm N] ...";
+const USAGE: &str =
+    "usage: alp-faces check-models|scan|eval|on|off|status|sync|delete-person [options] ...";
 
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
@@ -66,6 +83,11 @@ fn main() -> ExitCode {
         "check-models" => check_models(&args),
         "scan" => scan(&args),
         "eval" => run_eval(&args),
+        "on" => turn_on(),
+        "off" => turn_off(),
+        "status" => status(),
+        "sync" => sync(&args),
+        "delete-person" => delete_person(&args),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -191,5 +213,213 @@ fn run_eval(a: &Args) -> Result<(), String> {
         "{}",
         eval::evaluate(&faces, a.confirm, &Settings::default())
     );
+    Ok(())
+}
+
+/// The face files in the encrypted index.
+const DIR: &str = "/var/lib/alp-index/alp/faces";
+const ENABLED: &str = "/var/lib/alp-index/alp/faces/enabled";
+const LOCK: &str = "/var/lib/alp-index/alp/faces/.lock";
+
+/// One `alp-faces` at a time changes the face files (the timer's `sync`
+/// and a deletion asked for on the screen).
+fn lock() -> Result<File, String> {
+    let f = File::create(LOCK).map_err(|e| format!("{LOCK}: {e}"))?;
+    f.lock().map_err(|e| format!("{LOCK}: {e}"))?;
+    Ok(f)
+}
+
+fn enabled() -> bool {
+    Path::new(ENABLED).exists()
+}
+
+/// The family account's key: from systemd's credential (the timer's unit)
+/// or, when run by hand as root, from the index.
+fn api() -> Result<immich::Http, String> {
+    if let Ok(dir) = std::env::var("CREDENTIALS_DIRECTORY") {
+        let k = fs::read_to_string(Path::new(&dir).join("family-key"))
+            .map_err(|e| format!("family key: {e}"))?;
+        let k = k.trim();
+        if k.is_empty()
+            || k.len() > 128
+            || !k
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_+/=".contains(&b))
+        {
+            return Err("family key: not a key".into());
+        }
+        return Ok(immich::Http::new(k));
+    }
+    let key = alp_live::immich::family_key()
+        .ok_or("the family account of the photo service does not exist yet")?;
+    Ok(immich::Http::new(&key))
+}
+
+struct State {
+    k: alp_faces::family::Knowledge,
+    p: photos::Photos,
+    m: immich::Map,
+}
+
+fn load_state() -> Result<State, String> {
+    let m = match fs::read_to_string(immich::MAP_PATH) {
+        Ok(t) => immich::Map::decode(&t).map_err(|e| e.to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => immich::Map::default(),
+        Err(e) => return Err(format!("{}: {e}", immich::MAP_PATH)),
+    };
+    Ok(State {
+        k: store::load(Path::new(store::DEFAULT_PATH)).map_err(|e| e.to_string())?,
+        p: photos::load(Path::new(photos::DEFAULT_PATH)).map_err(|e| e.to_string())?,
+        m,
+    })
+}
+
+fn save_map(m: &immich::Map) -> Result<(), String> {
+    let tmp = format!("{DIR}/.immich.txt.tmp");
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("{tmp}: {e}"))?;
+        f.write_all(m.encode().as_bytes())
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("{tmp}: {e}"))?;
+    }
+    fs::rename(&tmp, immich::MAP_PATH).map_err(|e| format!("{}: {e}", immich::MAP_PATH))
+}
+
+fn save_state(s: &State) -> Result<(), String> {
+    store::save(Path::new(store::DEFAULT_PATH), &s.k).map_err(|e| e.to_string())?;
+    photos::save(Path::new(photos::DEFAULT_PATH), &s.p).map_err(|e| e.to_string())?;
+    save_map(&s.m)
+}
+
+fn turn_on() -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(DIR)
+        .map_err(|e| format!("{DIR}: {e}"))?;
+    let _l = lock()?;
+    File::create(ENABLED).map_err(|e| format!("{ENABLED}: {e}"))?;
+    println!("face recognition is on");
+    Ok(())
+}
+
+fn turn_off() -> Result<(), String> {
+    if !Path::new(DIR).exists() {
+        println!("face recognition is off");
+        return Ok(());
+    }
+    let _l = lock()?;
+    // Stop first, so a timer run cannot start again half way.
+    let _ = fs::remove_file(ENABLED);
+    let mut s = load_state()?;
+    if !s.m.faces.is_empty() || !s.m.people.is_empty() || !s.m.groups.is_empty() {
+        let r = immich::remove_everything(&mut api()?, &mut s.m);
+        // Keep the map of whatever is still left in the photo service, so
+        // `off` can be run again to finish.
+        save_map(&s.m)?;
+        r.map_err(|e| format!("{e} (run `alp-faces off` again)"))?;
+    }
+    store::erase(Path::new(store::DEFAULT_PATH)).map_err(|e| e.to_string())?;
+    // The three files and any half-written copy of them.
+    for e in fs::read_dir(DIR)
+        .map_err(|e| format!("{DIR}: {e}"))?
+        .flatten()
+    {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".tmp") || name == "photos.bin" || name == "immich.txt" {
+            fs::remove_file(e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
+        }
+    }
+    println!("face recognition is off; face data erased");
+    Ok(())
+}
+
+fn status() -> Result<(), String> {
+    if !enabled() {
+        println!("{}", json!({"enabled": false}));
+        return Ok(());
+    }
+    let s = load_state()?;
+    let faces: usize = s.p.photos.values().map(|p| p.faces.len()).sum();
+    println!(
+        "{}",
+        json!({"enabled": true, "photos_analysed": s.p.photos.len(), "faces": faces,
+               "people": s.k.people.len(), "suggested_groups": s.m.groups.len()})
+    );
+    Ok(())
+}
+
+fn sync(a: &Args) -> Result<(), String> {
+    if !enabled() {
+        return Ok(());
+    }
+    let _l = lock()?;
+    let mut s = load_state()?;
+    let mut m = load(a)?;
+    let mut analyse = |bytes: &[u8]| -> Result<(u32, u32, Vec<model::Observation>), String> {
+        let img = image::decode_jpeg(bytes)?;
+        let obs = model::analyse(&mut m.det, &mut m.emb, &img, &QualityLimits::default())
+            .map_err(|e| e.to_string())?;
+        Ok((img.width as u32, img.height as u32, obs))
+    };
+    let mut checkpoint = |p: &photos::Photos| {
+        if let Err(e) = photos::save(Path::new(photos::DEFAULT_PATH), p) {
+            eprintln!("alp-faces: progress not saved: {e}");
+        }
+    };
+    let mut api = api()?;
+    let result = immich::sync_once(
+        &mut api,
+        &mut analyse,
+        &mut s.m,
+        &mut s.k,
+        &mut s.p,
+        &Settings::default(),
+        a.limit,
+        &mut checkpoint,
+    );
+    // Saved even after an error: the map must match what the photo service has.
+    save_state(&s)?;
+    let r = result.map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        json!({"photos_total": r.photos_total, "photos_done": r.photos_done, "analysed": r.analysed,
+               "unreadable": r.unreadable, "family_changes": r.family_changes,
+               "created_faces": r.created_faces, "moved_faces": r.moved_faces, "deleted_faces": r.deleted_faces})
+    );
+    Ok(())
+}
+
+fn delete_person(a: &Args) -> Result<(), String> {
+    let [id] = a.rest.as_slice() else {
+        return Err("delete-person needs the person's number".into());
+    };
+    let person: u64 = id.parse().map_err(|_| "bad person number")?;
+    let _l = lock()?;
+    let mut s = load_state()?;
+    if !s.k.people.contains_key(&person) {
+        return Err(format!("no person {person}"));
+    }
+    let r = immich::delete_person(
+        &mut api()?,
+        &mut s.m,
+        &mut s.k,
+        &mut s.p,
+        person,
+        a.forget_faces,
+    );
+    save_state(&s)?;
+    r.map_err(|e| e.to_string())?;
+    println!("person {person} deleted");
     Ok(())
 }

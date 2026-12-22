@@ -25,9 +25,11 @@ pub mod detect;
 pub mod eval;
 pub mod family;
 pub mod image;
+pub mod immich;
 pub mod model;
 #[cfg(feature = "onnx")]
 pub mod onnx;
+pub mod photos;
 pub mod store;
 
 #[cfg(test)]
