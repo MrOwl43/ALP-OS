@@ -6,7 +6,8 @@
 //! 1. Nothing is written before the preflight: a fresh discovery must pass
 //!    [`InstallPlan::recheck`], every disk the plan uses must have the same
 //!    `/dev/disk/by-id` name, serial and size as when the user confirmed,
-//!    and the seed must be buildable.
+//!    and the seed must be buildable. The disk's identity is read once more
+//!    right before it is erased: another disk may have its name by then.
 //! 2. Every device path passed to a program belongs to a disk in the plan's
 //!    erase list; anything else is a safety stop (`ALP-INST-408`). Two
 //!    exceptions, both on the start stick and never written: its ESP,
@@ -291,6 +292,35 @@ impl Exec<'_> {
         }
     }
 
+    /// The disk now called `name` is the one the user confirmed.
+    fn same_disk(
+        &self,
+        name: &str,
+        confirmed: &[Identity],
+        now: &[Identity],
+    ) -> Result<(), ExecError> {
+        let then = confirmed.iter().find(|i| i.name == name);
+        let now = now.iter().find(|i| i.name == name);
+        match (then, now) {
+            (Some(t), _) if t.by_id.is_empty() => {
+                Err(self.fail(CODE_NO_IDENTITY, format!("disk {name} has no by-id name")))
+            }
+            (None, _) => Err(self.fail(
+                CODE_NO_IDENTITY,
+                format!("disk {name} was not identified at confirmation"),
+            )),
+            (Some(t), Some(n)) if t == n => Ok(()),
+            (Some(t), n) => Err(self.fail(
+                CODE_CHANGED,
+                format!(
+                    "disk {name} was {:?}, now {:?}",
+                    t.by_id,
+                    n.map(|n| &n.by_id)
+                ),
+            )),
+        }
+    }
+
     /// Runs a fixed command; a failure to start or a non-zero exit is
     /// `code`.
     fn run(
@@ -357,30 +387,7 @@ pub fn execute(
         used.push(disk);
     }
     for name in &used {
-        let then = confirmed.iter().find(|i| i.name == *name);
-        let now = ids.iter().find(|i| i.name == *name);
-        match (then, now) {
-            (Some(t), _) if t.by_id.is_empty() => {
-                return Err(x.fail(CODE_NO_IDENTITY, format!("disk {name} has no by-id name")));
-            }
-            (None, _) => {
-                return Err(x.fail(
-                    CODE_NO_IDENTITY,
-                    format!("disk {name} was not identified at confirmation"),
-                ));
-            }
-            (Some(t), Some(n)) if t == n => {}
-            (Some(t), n) => {
-                return Err(x.fail(
-                    CODE_CHANGED,
-                    format!(
-                        "disk {name} was {:?}, now {:?}",
-                        t.by_id,
-                        n.map(|n| &n.by_id)
-                    ),
-                ));
-            }
-        }
+        x.same_disk(name, confirmed, &ids)?;
     }
 
     // ---- the steps.
@@ -390,6 +397,14 @@ pub fn execute(
         match step {
             Step::Partition { disk, layouts } => {
                 let dev = x.dev(disk)?;
+                // Again right before each disk is erased: writing the disk
+                // before it takes minutes, and a disk unplugged meanwhile
+                // hands its kernel name to the next one plugged in.
+                let mut args = owned(LSBLK_ID_ARGS);
+                args.push(dev.clone());
+                let now = x.run(CODE_CHANGED, "lsblk", &args, None)?;
+                let now = parse_identities(&now).map_err(|e| x.fail(CODE_CHANGED, e))?;
+                x.same_disk(disk, confirmed, &now)?;
                 let model = plan
                     .erases
                     .iter()
@@ -975,6 +990,9 @@ mod tests {
         calls: Vec<(String, Vec<String>, Option<String>)>,
         list: String,
         ids: String,
+        /// Identities once the first disk is written (another disk was
+        /// plugged in meanwhile).
+        ids_later: Option<String>,
         /// Program whose run fails (exit 1).
         fail: Option<&'static str>,
         /// Only when one of its arguments contains this.
@@ -1027,7 +1045,12 @@ mod tests {
             }
             let stdout = match (program, args.get(2).map(String::as_str)) {
                 ("lsblk", Some("--tree")) => self.list.clone(),
-                ("lsblk", Some("--nodeps")) => self.ids.clone(),
+                ("lsblk", Some("--nodeps")) => match &self.ids_later {
+                    Some(later) if self.calls.iter().any(|c| c.0 == "systemd-repart") => {
+                        later.clone()
+                    }
+                    _ => self.ids.clone(),
+                },
                 ("lsblk", _) => {
                     let dev = args.last().unwrap().trim_start_matches("/dev/").to_string();
                     let labels = self
@@ -1144,14 +1167,17 @@ mod tests {
             vec![
                 "lsblk",
                 "lsblk", // preflight: list, identities
+                "lsblk", // the same disk still
                 "systemd-repart",
                 "udevadm",
                 "lsblk",  // sda
                 "sfdisk", // ESP marked "install not finished"
                 "udevadm",
+                "lsblk", // the same disk still
                 "systemd-repart",
                 "udevadm",
                 "lsblk", // sde
+                "lsblk", // the same disk still
                 "systemd-repart",
                 "udevadm",
                 "lsblk", // sdd
@@ -1180,7 +1206,7 @@ mod tests {
             .collect();
         assert_eq!(sf[0], ["--part-label", "/dev/sda", "1", "alp-installing"]);
         assert_eq!(sf[1], ["--part-label", "/dev/sda", "1", "esp"]);
-        let repart = &m.calls[2].1;
+        let repart = &m.calls[3].1;
         assert_eq!(
             repart,
             &vec![
@@ -1193,7 +1219,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            m.calls[7].1[4],
+            m.calls[9].1[4],
             "--definitions=/usr/lib/alp/install-layout/data-disk"
         );
         // Only the three planned disks are ever named.
@@ -1206,16 +1232,16 @@ mod tests {
             );
         }
         // The seed goes to the new alp-state, with both members.
-        let (_, args, _) = &m.calls[14];
+        let (_, args, _) = &m.calls[17];
         assert_eq!(args[..4], ["-t", "vfat", "-o", "ro,nodev,nosuid,noexec"]);
         assert_eq!(args[4], "/dev/sdc1");
-        let (_, args, _) = &m.calls[17];
+        let (_, args, _) = &m.calls[20];
         assert!(args[3].ends_with("/loader/loader.conf"), "{args:?}");
         assert_eq!(args[4], "/run/alp-installer/esp/loader/loader.conf");
-        let (_, args, _) = &m.calls[18];
+        let (_, args, _) = &m.calls[21];
         assert!(args[3].ends_with("EFI/Linux/alp-os-6.12-1.efi"), "{args:?}");
         assert_eq!(args[4], "/run/alp-installer/esp/EFI/Linux/alp-os_0.2.8.efi");
-        let (_, args, stdin) = &m.calls[24];
+        let (_, args, stdin) = &m.calls[27];
         assert_eq!(args[..3], ["-m", "0600", "/dev/stdin"]);
         assert_eq!(args[3], "/run/alp-installer/state/firstboot-seed.toml");
         let seed: toml::Table = stdin.as_deref().unwrap().parse().unwrap();
@@ -1236,7 +1262,7 @@ mod tests {
         let p = install("sda", &[]);
         let mut m = mock();
         run_it(&p, &mut m, &TestDigest(true)).0.unwrap();
-        let repart = &m.calls[2].1;
+        let repart = &m.calls[3].1;
         assert!(
             repart.contains(
                 &"--definitions=/usr/lib/alp/install-layout/single-disk-data".to_string()
@@ -1271,6 +1297,7 @@ mod tests {
             vec![
                 "lsblk",
                 "lsblk",
+                "lsblk",
                 "systemd-repart",
                 "udevadm",
                 "lsblk",
@@ -1280,11 +1307,11 @@ mod tests {
                 "sync"
             ]
         );
-        assert_eq!(m.calls[2].1.last().unwrap(), "/dev/sdd");
+        assert_eq!(m.calls[3].1.last().unwrap(), "/dev/sdd");
         // Written beside the seed and renamed over it: never half a seed.
-        assert_eq!(m.calls[5].1[3], "/var/lib/alp/firstboot-seed.toml.new");
+        assert_eq!(m.calls[6].1[3], "/var/lib/alp/firstboot-seed.toml.new");
         assert_eq!(
-            m.calls[7].1,
+            m.calls[8].1,
             [
                 "-f",
                 "-T",
@@ -1538,6 +1565,30 @@ mod tests {
         c.delete_os = Some("nvme0n1".into());
         execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {}).unwrap();
         assert!(device_args(&m).iter().any(|a| a.contains("nvme0n1")));
+    }
+
+    #[test]
+    fn a_disk_swapped_while_another_is_written_is_never_erased() {
+        let p = install("sda", &["sde", "sdd"]);
+        for swap in ["sde", "sdd"] {
+            let mut later = ids();
+            let i = later.iter_mut().find(|i| i.name == swap).unwrap();
+            i.by_id = "usb-SOMEONE_ELSES_PHOTOS".into();
+            let mut m = Mock {
+                ids_later: Some(ids_json(&later)),
+                ..mock()
+            };
+            m.layout[0].1 = SYSTEM.to_vec();
+            let (r, _) = run_it(&p, &mut m, &TestDigest(true));
+            assert_eq!(r.unwrap_err().code, CODE_CHANGED, "{swap}");
+            let dev = format!("/dev/{swap}");
+            assert!(
+                !m.calls
+                    .iter()
+                    .any(|(p, a, _)| p != "lsblk" && a.contains(&dev)),
+                "{swap} was written"
+            );
+        }
     }
 
     #[test]
