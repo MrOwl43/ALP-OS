@@ -737,17 +737,31 @@ impl Writable {
         }
         self.done = true;
         let at = self.root.to_string_lossy().into_owned();
-        let res = if is_mounted(&self.root) {
-            run("umount", &[&at]).map(|_| ())
-        } else {
-            Ok(())
-        };
-        if res.is_err() {
-            // Unplugged, or still busy: nobody writes there any more.
-            let _ = run("umount", &["-l", &at]);
+        let mut res = Ok(());
+        if is_mounted(&self.root) {
+            // First everything goes to the disk, whatever the unmount says.
+            let sync = run("sync", &["--file-system", &at]).map(|_| ());
+            res = run("umount", &[&at]).map(|_| ());
+            // Busy for a moment (something still looks at it): again.
+            for _ in 0..5 {
+                if res.is_ok() || sync.is_err() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                res = run("umount", &[&at]).map(|_| ());
+            }
+            if res.is_err() {
+                // Unplugged, or still busy: nobody writes there any more.
+                let _ = run("umount", &["-l", &at]);
+            }
+            res = res.and(sync);
         }
         let _ = fs::remove_dir(&self.root);
-        let _ = run("blockdev", &["--setro", &self.dev]);
+        // Not under a file system that is still open somewhere: it could
+        // not finish writing, and the person's disk would be left damaged.
+        if res.is_ok() {
+            let _ = run("blockdev", &["--setro", &self.dev]);
+        }
         *written() = None;
         res
     }
