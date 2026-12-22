@@ -16,6 +16,7 @@ pub mod immich;
 pub mod immich_restore;
 pub mod index;
 pub mod job;
+pub mod layout;
 pub mod live;
 pub mod media;
 pub mod pairing;
