@@ -76,7 +76,11 @@ How this meets the photo service (Immich), **VERIFY each point before the ADR**:
   them (Inbox is excluded from its scan), and a move made in Files must either update the photo
   service's record (VERIFY an API for that) or warn first.
 
-**DECISION 1 (owner):** approve the source-first layout above, or keep the original idea of
+**Decided 2026-12-22 (owner):** source first, then date; imports and random files by device,
+then year and month, with a day level only over 100 files in a folder. ADR 0051 and
+`alp_live::layout` hold the final layout and the defaults chosen.
+
+**DECISION 1 (owner), as it was asked:** approve the source-first layout above, or keep the original idea of
 camera and date only (`Cameras/<camera>/<YYYY>/<YYYY-MM>/` for everything, phones included).
 Recommendation: source-first as above; it is the same idea with phones and other files given
 their own place.
