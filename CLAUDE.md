@@ -62,6 +62,8 @@ The first product is automatic phone backup over the home network, with Immich a
   builds at a time. `just build-image`, `tests/vm/run-vm.sh` and `just check` take these
   slots through `tests/lib/locks.sh`; use them instead of calling mkosi, QEMU or cargo
   directly in parallel work.
+- To boot an image and drive its screen on a Windows or macOS computer, follow
+  `docs/streams/local-vm.md` (emulated or local runs are not an acceptance pass; CI is).
 
 ## Beta milestones (for testing on a real laptop)
 

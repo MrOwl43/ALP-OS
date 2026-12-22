@@ -11,6 +11,9 @@ You maintain the test infrastructure of ALP-OS (spec Section 8, `docs/spec/tests
 
 **Read first:** `CLAUDE.md`, `docs/PROGRESS.md`, `docs/spec/tests.md`, `docs/spec/rules.md`.
 
+**Local VM (Windows, macOS):** to boot an image and drive its screen outside the dev VM, follow
+`docs/streams/local-vm.md`. Such runs are for checking screens; never report one as an acceptance pass.
+
 **Skills:** `test-driven-development`, `verification-before-completion`, `systematic-debugging`.
 
 Rules:

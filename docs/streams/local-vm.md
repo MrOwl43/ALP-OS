@@ -1,28 +1,30 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# Local VM tests (macOS on Apple Silicon, Windows, Linux)
+# Local test VM (Windows, macOS, Linux)
 
-Owner's request, 2026-12-16. Based on the Windows QEMU scripts in `VM testing/`
-(`ALP-OS.cmd`, `ALP-OS-Unet.cmd`), which show the same machine: q35, OVMF, 4 GB RAM.
+Boot a test image in QEMU on your own computer and drive its screen. Based on the owner's
+Windows QEMU scripts (`VM testing/`, outside git): q35, OVMF, 4 GB RAM.
+These runs are for looking at screens and quick checks. CI decides whether an acceptance test
+passes (emulated runs are not a pass).
 
-## Setup
+## Quick start
 
-```bash
-brew install qemu swtpm
-```
+1. Install QEMU and Python 3 (the `gh` CLI too, to download images).
+   - Windows: `choco install qemu python gh`
+   - macOS: `brew install qemu swtpm gh`
+2. Download a test image. Test builds are CI artifacts and expire after 14 days:
 
-`tests/vm/run-vm.sh` detects macOS and then:
-- uses the firmware shipped with QEMU (`edk2-x86_64-code.fd`, `edk2-i386-vars.fd`);
-- turns on software emulation (TCG) by itself: an x86 guest cannot use HVF on Apple Silicon;
-- skips the "wait for a calm host" step and reads QEMU memory with `ps`.
-`tests/lib/locks.sh` falls back to a `mkdir` lock when `flock` is missing
-(after a `kill -9`, remove `/tmp/alp-os-locks/*.d`).
+   ```bash
+   gh api "repos/MrOwl43/ALP-OS/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.expired|not) | select(.name|test("-test$")) | "\(.created_at) \(.name) run=\(.workflow_run.id)"'
+   gh run download <run> -R MrOwl43/ALP-OS -n <name> -D image
+   ```
 
-## Measured (2026-12-16)
+3. Run the scripted screen walk (on Windows use `python`, on macOS `python3`):
 
-Plain boot of the 0.2.92 test image: reaches `alp-healthy.target` in 77 s, 2 GiB guest,
-about 830 MiB host memory (before the default became 4G).
-Passed: `t-boot-04`, `t-net-01`. Failed on this image at 2G and 4G: `t-inst-02`, `t-inst-04`,
-`t-pair-01`, `t-term-01` (the live API on port 8411 refuses connections; cause not confirmed).
+   ```bash
+   python tests/vm/t-local-screen.py image/<name>.img.xz
+   ```
+
+   Expect `PASS: T-LOCAL-SCREEN`. Screenshots go to `out/qa/local-screen/`.
 
 ## Interactive VM (window, data disks, saved state)
 
@@ -33,7 +35,7 @@ tests/vm/run-local.py --reset <image>    # delete saved state and start clean
 
 State lives in `<workspace>/builds/vm-local/<image-name>/` (outside git, shared by all
 checkouts): `system.qcow2` (16G overlay, the image is never written), `data1.qcow2` and
-`data2.qcow2` (32G each, sparse; `ALP_DATA_SIZE`), `vars.fd` (firmware settings).
+`data2.qcow2` (80G each, sparse; `ALP_DATA_SIZE`), `vars.fd` (firmware settings).
 Defaults: 4G RAM (the ALP-OS minimum, `ALP_RAM`), SSH on `127.0.0.1:3622` (`ALP_SSH_PORT`),
 `ALP_TPM=1` for a virtual TPM. Same machine as the Windows `ALP-OS-Unet.cmd`.
 Every disk gets a serial number (`ALPSYS001`, `ALPDATA001`, `ALPDATA002`): without it the guest has no
@@ -62,27 +64,24 @@ What the 0.2.92 screen taught us (2026-12-21):
 - The console UI answers only on the guest's own loopback (`127.0.0.1:8411`, host-checked) and
   the image has no `sshd`, so it cannot be opened from a browser on the Mac. The screens are the
   native `alp-screen`, so screenshots are the way to look at them.
-`run-vm.sh` now defaults to 4G RAM as well.
 
-## Windows
+## Windows notes
 
-Install QEMU (https://qemu.weilnetz.de/w64/ or `choco install qemu`) and Python 3, then:
-
-```bat
-python tests\vm\run-local.py C:\path\ALP-OS-alpha-X-test.img.xz
-python tests\lib\vmctl.py shot now.png
-python tests\vm\t-local-screen.py C:\path\ALP-OS-alpha-X-test.img.xz
-```
-
-The `.img.xz` is unpacked by the launcher. With "Windows Hypervisor Platform" turned on, QEMU
-uses it (WHPX); else it falls back to software emulation. The control socket is
-`127.0.0.1:4455` (`ALP_QMP_PORT`). No TPM on Windows. CI proves this path:
-`.github/workflows/windows-vm.yml` (screenshots are kept as the `windows-vm-screens` artifact).
+With "Windows Hypervisor Platform" turned on, QEMU uses it (WHPX, not tested yet); else it
+falls back to software emulation. The control socket is `127.0.0.1:4455` (`ALP_QMP_PORT`).
+No TPM on Windows. CI proves this path in software emulation: `.github/workflows/windows-vm.yml`
+(screenshots are the `windows-vm-screens` artifact).
 
 ## Scripted screen test
 
 `tests/vm/t-local-screen.py <image>` boots headless, waits for Welcome, presses Continue and
 Back, and checks a few pixels (1280x800 layout: update the points when the card moves).
+
+## The CI runner on a Mac: `run-vm.sh`
+
+`tests/vm/run-vm.sh <image>` also works on macOS: it uses QEMU's own firmware, software
+emulation on Apple Silicon (a plain boot takes about 80-100 s), 4G RAM, and a `mkdir` lock
+when `flock` is missing (after a `kill -9`, remove `/tmp/alp-os-locks/*.d`).
 
 ## What runs
 

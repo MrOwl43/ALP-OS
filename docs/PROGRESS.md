@@ -143,7 +143,7 @@ run needed). VERIFY on the laptop: the shortcut reaches the screen under cage; t
 `tests/vm/run-vm.sh` works on macOS; `run-local.py` (macOS, Windows,
 Linux) + `tests/lib/vmctl.py` drive the screen; scripted walk `tests/vm/t-local-screen.py`, on
 Windows in `.github/workflows/windows-vm.yml`
-(`docs/streams/local-vm-macos.md`). Screen findings on 0.2.94: `docs/streams/f-ui-walk-0.2.94.md`
+(`docs/streams/local-vm.md`). Screen findings on 0.2.94: `docs/streams/f-ui-walk-0.2.94.md`
 (not yet in TASKS.md). Open: scenarios that need Linux disk tools still run on CI only.
 
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)

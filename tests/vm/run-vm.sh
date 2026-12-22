@@ -53,7 +53,7 @@ image=${1:?usage: run-vm.sh <disk-image> [timeout-seconds]}
 timeout_s=${2:-180}
 marker='ALP-OS: alp-healthy.target reached'
 # macOS (Homebrew qemu): firmware ships with QEMU; no KVM, so x86 guests run in
-# software emulation (TCG) on Apple Silicon. Slow: see docs/streams/local-vm-macos.md.
+# software emulation (TCG) on Apple Silicon. Slow: see docs/streams/local-vm.md.
 host_os=$(uname -s)
 if [[ $host_os == Darwin ]]; then
     qemu_share=$(dirname "$(command -v qemu-system-x86_64)")/../share/qemu

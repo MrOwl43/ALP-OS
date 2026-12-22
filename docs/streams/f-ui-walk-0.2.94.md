@@ -2,7 +2,7 @@
 # Stream F: setup walk on alpha 0.2.94 (2026-12-22)
 
 For the screen team. One walk of the native setup screen (`alp-screen`) in the local VM
-(1280x800, software emulation; see `local-vm-macos.md`). Screenshots on the Mac that ran it:
+(1280x800, software emulation; see `local-vm.md`). Screenshots on the Mac that ran it:
 `<workspace>/builds/vm-local/walk-0.2.94/` (not in git).
 
 Path walked: stick ("Keep running from this USB stick"), one photos disk, encrypted, phone skipped.
