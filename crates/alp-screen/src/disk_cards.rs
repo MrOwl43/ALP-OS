@@ -547,6 +547,9 @@ pub fn stick_plan_body(p: &StickPick) -> Value {
         v["reopen"] = serde_json::json!([disk]);
     } else {
         v["data"] = serde_json::json!([disk]);
+        // Live greys internal disks and scenario C outside ones, so the
+        // card's disk tells the way; the installer checks it again.
+        v["internal"] = serde_json::json!(p.internal);
         if p.delete_os {
             v["delete_os"] = serde_json::json!(disk);
         }

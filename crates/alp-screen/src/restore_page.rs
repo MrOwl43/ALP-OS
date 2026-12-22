@@ -53,6 +53,9 @@ pub struct RestoreUi {
     /// Opened with the words and "Yes, I remember it": the old password
     /// stays the one (the restored page says so).
     pub kept_old: Cell<bool>,
+    /// The restore's `password/setup` got no answer (alpd may have saved
+    /// it): the next state read decides (review of 75d3f3c, item 5).
+    pub lost: Cell<bool>,
     /// The restore page's "No way back" line (hidden while `pre`).
     pub why: std::cell::OnceCell<gtk4::Widget>,
     /// Restore page: the two tabs.
@@ -172,7 +175,7 @@ impl RestoreUi {
                 &text(
                     t,
                     "rpw.new.hint",
-                    "The new password replaces the old one once your archive is open.",
+                    "The new password replaces the old one in the restored archive.",
                 ),
             )
             .root,
@@ -278,6 +281,7 @@ impl RestoreUi {
             disk: std::cell::RefCell::new(String::new()),
             auto: Cell::new(false),
             kept_old: Cell::new(false),
+            lost: Cell::new(false),
             why: std::cell::OnceCell::new(),
             tabs,
             tab_pw,

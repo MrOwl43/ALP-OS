@@ -89,10 +89,10 @@ read -r -d '' guest_b <<GUEST || true
 $common
 echo "S3-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
 d=\$(basename "\$(readlink -f /dev/disk/by-id/virtio-ALPDATA03)")
-plan=\$(c -X POST "\$A/install/plan" -d "{\"system\":null,\"keep_running\":true,\"data\":[\"\$d\"]}")
+plan=\$(c -X POST "\$A/install/plan" -d "{\"system\":null,\"keep_running\":true,\"internal\":true,\"data\":[\"\$d\"]}")
 echo "S3-PLAN \$(head -c 300 <<<"\$plan")"
 tok=\$(grep -o '"confirm_token":"[0-9a-f]*"' <<<"\$plan" | cut -d'"' -f4)
-echo "S3-START \$(c -X POST "\$A/install/start" -d "{\"system\":null,\"keep_running\":true,\"data\":[\"\$d\"],\"confirm_erase\":[\"\$d\"],\"confirm_token\":\"\$tok\"}" | head -c 200)"
+echo "S3-START \$(c -X POST "\$A/install/start" -d "{\"system\":null,\"keep_running\":true,\"internal\":true,\"data\":[\"\$d\"],\"confirm_erase\":[\"\$d\"],\"confirm_token\":\"\$tok\"}" | head -c 200)"
 j=
 for _ in \$(seq 150); do
     j=\$(st | grep -o '"install":{"available":[a-z]*,"job":{[^}]*}' | head -1)

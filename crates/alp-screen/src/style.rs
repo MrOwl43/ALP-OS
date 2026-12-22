@@ -648,6 +648,19 @@ pub enum Tone {
 }
 
 impl Tone {
+    /// The tone's ink on a light badge (the `.hero-badge.tone-*` colours).
+    pub fn ink(self) -> &'static str {
+        match self {
+            Tone::Ok => "#1a7f37",
+            Tone::Warn => "#9a4a00",
+            Tone::Bad => "#c4000f",
+            Tone::Blue => THEME_ACCENT.with(Cell::get),
+            Tone::Violet => "#7b3fc4",
+            Tone::Teal => "#0b7a75",
+            Tone::Grey => "#55595f",
+        }
+    }
+
     pub fn class(self) -> &'static str {
         match self {
             Tone::Ok => "tone-ok",
@@ -768,9 +781,33 @@ pub fn chip(name: &str, tone: Tone, px: i32) -> gtk4::Image {
     i
 }
 
-/// The big round icon at the top of a page.
+/// One of the 0.3 demo's own icons (`alp_screen::icons`, built in), drawn
+/// in `color` at `size` (scale 1.0). Drawn at three times the size, so it
+/// stays sharp when the scale grows later.
+pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
+    let i = gtk4::Image::new();
+    i.set_pixel_size(px(size));
+    ICONS.with(|v| v.borrow_mut().push((i.downgrade(), size)));
+    i.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    if let Some(svg) = alp_screen::icons::svg(id, false) {
+        let drawn = alp_screen::icons::tinted(svg, color, (px(size) * 3).max(1) as u32);
+        let bytes = glib::Bytes::from_owned(drawn.into_bytes());
+        match gtk4::gdk::Texture::from_bytes(&bytes) {
+            Ok(t) => i.set_paintable(Some(&t)),
+            Err(e) => eprintln!("alp-screen: icon {id}: {e}"),
+        }
+    }
+    i
+}
+
+/// The big round icon at the top of a page. A name `alp:<id>` is one of
+/// the demo's icons ([`demo_icon`]) in the tone's colour; any other name
+/// a theme icon.
 pub fn hero(name: &str, tone: Tone) -> gtk4::Image {
-    let i = icon(name, 36);
+    let i = match name.strip_prefix("alp:") {
+        Some(id) => demo_icon(id, 36, tone.ink()),
+        None => icon(name, 36),
+    };
     i.add_css_class("hero-badge");
     i.add_css_class(tone.class());
     i.set_halign(gtk4::Align::Center);

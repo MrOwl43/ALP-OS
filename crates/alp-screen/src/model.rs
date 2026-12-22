@@ -949,6 +949,33 @@ pub mod setup {
     /// that still says `Password` (not saved yet) or `Where` (saved, the
     /// disk answer not applied yet) keeps the "please wait" page: the
     /// answers given stay, nothing is asked twice.
+    /// After a restart between the saved password and the archive's
+    /// place (the pick lived only on the screen): show the ways page again
+    /// ("How do you want to set up ALP-OS and Archive?"). Not when this run
+    /// sent the password (its own flow goes on), when the stick's cards
+    /// are in use, when making the place failed (the Where page says why),
+    /// when the place was skipped ("Later"), or while the ways, cards or
+    /// Where pages already show (the person is choosing there). An
+    /// ordinary password save whose answer was lost looks like a restart:
+    /// that pick was lost anyway, so choosing again is right.
+    pub fn ways_after_restart(
+        step: &Step,
+        sent_this_run: bool,
+        stick_cards: bool,
+        choosing: bool,
+    ) -> bool {
+        match step {
+            Step::Where {
+                failed: None,
+                skipped,
+                ..
+            } => {
+                !skipped.iter().any(|s| s == "where") && !sent_this_run && !stick_cards && !choosing
+            }
+            _ => false,
+        }
+    }
+
     pub fn saving_holds(step: &Step) -> bool {
         matches!(step, Step::Password | Step::Where { .. })
     }
@@ -1152,6 +1179,38 @@ pub mod security {
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn the_ways_page_comes_back_only_after_a_restart() {
+            use crate::model::setup::{Step, ways_after_restart};
+            let w = |failed: Option<&str>, skipped: &[&str]| Step::Where {
+                failed: failed.map(str::to_string),
+                skipped: skipped.iter().map(|s| s.to_string()).collect(),
+                locked: false,
+            };
+            // A restart: nothing sent in this run, nothing showing.
+            assert!(ways_after_restart(&w(None, &[]), false, false, false));
+            assert!(ways_after_restart(
+                &w(None, &["recovery"]),
+                false,
+                false,
+                false
+            ));
+            // This run's own flow, the cards, or a page already chosen on.
+            assert!(!ways_after_restart(&w(None, &[]), true, false, false));
+            assert!(!ways_after_restart(&w(None, &[]), false, true, false));
+            assert!(!ways_after_restart(&w(None, &[]), false, false, true));
+            // A failed place (its reason shows) or "Later".
+            assert!(!ways_after_restart(&w(Some("x"), &[]), false, false, false));
+            assert!(!ways_after_restart(
+                &w(None, &["where"]),
+                false,
+                false,
+                false
+            ));
+            // Other steps never.
+            assert!(!ways_after_restart(&Step::Password, false, false, false));
+        }
+
         use super::*;
         use serde_json::json;
 
@@ -1301,13 +1360,19 @@ pub mod place {
     /// (whole disks, empty when that could not be read).
     pub fn rows(places: &[Place], disks: &[super::install::Disk]) -> Vec<Row> {
         let find = |name: &str| disks.iter().find(|d| d.name == name);
+        // The Live way never erases a disk inside the computer (owner
+        // 2026-12-17; the installer refuses it too): a folder on it is
+        // fine, the whole disk only in scenario C, on the cards.
+        let inside = |d: &super::install::Disk| d.internal == Some(true);
         let erasable = |name: &str| {
-            find(name).filter(|d| d.can_be_data).map(|d| Erasable {
-                disk: d.name.clone(),
-                contents: d.contents.clone(),
-                model: d.model.clone(),
-                size_bytes: d.size_bytes,
-            })
+            find(name)
+                .filter(|d| d.can_be_data && !inside(d))
+                .map(|d| Erasable {
+                    disk: d.name.clone(),
+                    contents: d.contents.clone(),
+                    model: d.model.clone(),
+                    size_bytes: d.size_bytes,
+                })
         };
         let mut out: Vec<Row> = Vec::new();
         let has_row = |out: &[Row], name: &str| out.iter().any(|r| r.disk == name);
@@ -1323,7 +1388,7 @@ pub mod place {
                 recommended: p.recommended,
             });
         }
-        for d in disks.iter().filter(|d| d.can_be_data) {
+        for d in disks.iter().filter(|d| d.can_be_data && !inside(d)) {
             if !has_row(&out, &d.name) {
                 out.push(Row {
                     kind: RowKind::Erase,
@@ -1340,8 +1405,27 @@ pub mod place {
         // The start stick is never offered, not even greyed.
         let stick =
             |d: &super::install::Disk| d.reason.as_ref().is_some_and(|(k, _)| k == "boot_stick");
-        for d in disks.iter().filter(|d| !d.can_be_data && !stick(d)) {
+        for d in disks
+            .iter()
+            .filter(|d| (!d.can_be_data || inside(d)) && !stick(d))
+        {
             if has_row(&out, &d.name) {
+                continue;
+            }
+            if d.can_be_data {
+                out.push(Row {
+                    kind: RowKind::Blocked,
+                    disk: d.name.clone(),
+                    place: None,
+                    info: Some(d.clone()),
+                    erasable: None,
+                    reason: Some((
+                        "live_internal".into(),
+                        "Not used when you run from the USB stick. To keep your ALP-Archive inside this computer, go back and choose that way.".into(),
+                    )),
+                    code: None,
+                    recommended: false,
+                });
                 continue;
             }
             // The disk list's reason, else the first one alpd gave for one
@@ -2694,6 +2778,31 @@ mod tests {
         assert!(alone[0].erasable.is_none());
         assert_eq!(alone[1].kind, RowKind::Blocked);
         assert_ne!(rows_signature(&r), rows_signature(&alone));
+        // A disk inside the computer is never erased on the Live way: a
+        // folder on it stays, the whole disk is greyed with the reason.
+        let places = list(&json!({"candidates": [
+            {"partuuid": "i", "disk": "sdi", "name": "sdi1", "fs": "ext4",
+             "size_bytes": 500_000_000_000u64, "free_bytes": 400_000_000_000u64,
+             "usable": true}]}));
+        let disks = super::install::disks(&json!({"disks": [
+            {"name": "sdi", "usable": true, "transport": "sata", "roles": ["data"],
+             "internal": true, "contents": ["ext4 (500 GB)"]},
+            {"name": "sdj", "usable": true, "transport": "sata", "roles": ["data"],
+             "internal": true, "contents": []},
+            {"name": "sdk", "usable": true, "transport": "usb", "roles": ["data"],
+             "internal": false, "contents": []}]}));
+        let r = rows(&places, &disks);
+        let kinds: Vec<_> = r.iter().map(|r| (r.disk.as_str(), r.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("sdi", RowKind::Folder),
+                ("sdk", RowKind::Erase),
+                ("sdj", RowKind::Blocked),
+            ]
+        );
+        assert!(r[0].erasable.is_none());
+        assert_eq!(r[2].reason.as_ref().unwrap().0, "live_internal");
     }
 
     /// Three disks for the second-copy tests: a USB disk with a folder

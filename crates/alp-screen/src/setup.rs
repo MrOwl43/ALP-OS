@@ -283,6 +283,9 @@ pub struct SetupUi {
     /// 0.3 stick cards: back to the way's disk cards, from the password
     /// page (main.rs).
     pub back_to_cards: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Opens the ways page after a restart with the password saved
+    /// (`true`: the saved setup is encrypted).
+    pub open_ways: RefCell<Option<FlagHook>>,
     /// Shows the Where page in its before-password form (main.rs).
     pub show_where_pre: RefCell<Option<FlagHook>>,
     /// Installed system whose seed leaves the photos disks to be chosen
@@ -1392,7 +1395,7 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("folder-open-symbolic", Tone::Ok),
+                ("alp:recov", Tone::Warn),
                 &text(t, "restore.title", "Restore your ALP-Archive"),
                 &text(
                     t,
@@ -1428,7 +1431,7 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("object-select-symbolic", Tone::Ok),
+                ("alp:check", Tone::Ok),
                 &text(t, "restored.title", "Your ALP-Archive is restored"),
                 &text(
                     t,
@@ -1448,7 +1451,7 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("dialog-warning-symbolic", Tone::Bad),
+                ("alp:warn", Tone::Bad),
                 &text(t, "restorefail.title", "We couldn't restore your ALP-Archive"),
                 &text(t, "restorefail.sub", "Nothing was deleted."),
                 &[
@@ -1476,12 +1479,12 @@ impl SetupUi {
             &page(
                 t,
                 2,
-                ("dialog-password-symbolic", Tone::Blue),
+                ("alp:pwd", Tone::Blue),
                 &text(t, "rpw.title", "Do you remember your ALP-OS Password?"),
                 &text(
                     t,
                     "rpw.sub",
-                    "Your recovery words open your archive. Now choose the password for this computer.",
+                    "You opened the archive with your recovery words.",
                 ),
                 &[
                     restore.remember.upcast_ref(),
@@ -1554,7 +1557,7 @@ impl SetupUi {
             &page(
                 t,
                 3,
-                ("channel-secure-symbolic", Tone::Warn),
+                ("alp:rcode", Tone::Blue),
                 &t.t("recovery.title"),
                 &t.t("recovery.intro.password"),
                 &[
@@ -1651,7 +1654,7 @@ impl SetupUi {
             &page(
                 t,
                 4,
-                ("phone-symbolic", Tone::Violet),
+                ("alp:check", Tone::Ok),
                 &text(t, "phone.step.title", "All ready! Connect a phone?"),
                 &t.t("phone.sub"),
                 &[
@@ -1734,6 +1737,7 @@ impl SetupUi {
             show_install_photos: RefCell::new(None),
             back_to_system: RefCell::new(None),
             back_to_cards: RefCell::new(None),
+            open_ways: RefCell::new(None),
             show_where_pre: RefCell::new(None),
             choose: Cell::new(false),
             show_disks: RefCell::new(None),
@@ -2465,6 +2469,7 @@ impl SetupUi {
         self.restore.pre.set(false);
         self.restore.auto.set(false);
         self.restore.kept_old.set(false);
+        self.restore.lost.set(false);
         self.restore.back.set_visible(false);
         if let Some(w) = self.restore.why.get() {
             w.set_visible(true);
@@ -3598,6 +3603,24 @@ impl SetupUi {
         }
     }
 
+    /// The restore's password could not be saved: its page again (the
+    /// restore page for the old password, else the rpw page) with `why`.
+    fn restore_pw_failed(&self, why: &str) {
+        self.restore.auto.set(false);
+        self.restore.lost.set(false);
+        self.sending.set(false);
+        self.setup_pw.borrow_mut().take();
+        if self.restore.tab.get() == alp_screen::restore_view::Tab::Password {
+            self.show_restore_form(true);
+            self.restore.back.set_visible(true);
+            self.words_note.say("bad", why);
+            self.stack.set_visible_child_name(PAGES[6]);
+        } else {
+            self.show_rpw();
+            self.restore.rpw_note.say("bad", why);
+        }
+    }
+
     /// The secret was right and the password for this computer is known:
     /// set this computer up with it (an encrypted index); once alpd asks
     /// for the old archive, it is opened at once (`show`, Step::Words).
@@ -3848,6 +3871,30 @@ impl SetupUi {
     pub fn show(&self, step: Option<&Step>) -> bool {
         let visible = self.stack.visible_child_name();
         let on_setup = visible.as_deref().is_some_and(|v| PAGES.contains(&v));
+        // The restore's password save got no answer: still asked for, it
+        // was not saved (type it again); moved on, it was, so the card is
+        // applied as after a saved password.
+        if self.restore.lost.get() && self.restore.auto.get() {
+            use alp_screen::restore_view::{Lost, lost_answer};
+            match lost_answer(step) {
+                Lost::Retype => {
+                    let why = self.texts.err("api.unreachable", "");
+                    self.restore_pw_failed(&why);
+                    return true;
+                }
+                // Signed out: the sign-in page (main.rs); the pick stays.
+                Lost::Wait => return false,
+                Lost::Apply => {
+                    self.restore.lost.set(false);
+                    self.pw_answered.set(Some(std::time::Instant::now()));
+                    let enc = self.encrypt.get() == Some(true);
+                    let pick = self.chosen.borrow_mut().take().map(|p| p.effective(enc));
+                    if let Some(f) = self.after_password.borrow().as_ref() {
+                        f(pick);
+                    }
+                }
+            }
+        }
         // Before this computer has a password the restore page keeps the
         // words typed there, for the real opening.
         if !matches!(step, Some(Step::Words { .. })) && !self.restore.pre.get() {
@@ -3937,6 +3984,29 @@ impl SetupUi {
             Step::Where { .. } if holding => {
                 self.show_saving(true);
                 PAGES[7]
+            }
+            // A restart after the password was saved, before the place
+            // was made: the ways page again (the pick lived only on this
+            // screen), once per run.
+            Step::Where { locked, .. }
+                if setup::ways_after_restart(
+                    step,
+                    self.pw_out.get().is_some() || self.pw_answered.get().is_some(),
+                    self.stick_cards.get(),
+                    visible.as_deref().is_some_and(|v| {
+                        v == "install" || v.starts_with("install-") || v == crate::where_page::PAGE
+                    }),
+                ) =>
+            {
+                let open = self.open_ways.borrow().clone();
+                if let Some(f) = open {
+                    f(*locked);
+                    return true;
+                }
+                if let Some(f) = self.show_where.borrow().as_ref() {
+                    f(step);
+                }
+                return true;
             }
             // Running from the stick, no archive yet: the Where page (its
             // module); the install pages opened from it stay while in use.
@@ -4245,18 +4315,14 @@ impl SetupUi {
                     }
                     // Type it again; the answers given stay.
                     // The restore's password (checked or new): its page again.
-                    Err(e) if self.restore.auto.replace(false) => {
-                        self.sending.set(false);
-                        self.setup_pw.borrow_mut().take();
-                        if self.restore.tab.get() == alp_screen::restore_view::Tab::Password {
-                            self.show_restore_form(true);
-                            self.restore.back.set_visible(true);
-                            self.words_note.say("bad", &error_text(t, &e));
-                            self.stack.set_visible_child_name(PAGES[6]);
-                        } else {
-                            self.show_rpw();
-                            self.restore.rpw_note.say("bad", &error_text(t, &e));
-                        }
+                    // No answer: alpd may have saved it. The next state read
+                    // tells (still asking for the password, or moved on).
+                    Err(e) if self.restore.auto.get() && e.key == "api.unreachable" => {
+                        self.restore.lost.set(true);
+                        let _ = self.tx.send(Msg::Refresh);
+                    }
+                    Err(e) if self.restore.auto.get() => {
+                        self.restore_pw_failed(&error_text(t, &e));
                     }
                     Err(e) => {
                         self.sending.set(false);

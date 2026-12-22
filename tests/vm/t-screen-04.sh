@@ -86,7 +86,7 @@ pool_facts() {
     echo "S4-MAPPINGS $(find /dev/mapper -name "alp-pool-*" | wc -l)"
 }
 make_mirror() {
-    choice="\"system\":null,\"keep_running\":true,\"data\":[\"$d1\",\"$d2\"]"
+    choice="\"system\":null,\"keep_running\":true,\"internal\":true,\"data\":[\"$d1\",\"$d2\"]"
     plan=$(c -X POST "$A/install/plan" -d "{$choice}")
     n=$(grep -o "\"name\":\"[a-z0-9]*\"" <<<"$plan" | sort -u | grep -cE "\"($d1|$d2)\"")
     echo "S4-ERASES $n"

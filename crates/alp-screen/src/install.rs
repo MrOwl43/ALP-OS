@@ -66,6 +66,20 @@ struct Choice {
     /// Two archive disks as one big space instead of a second copy
     /// (owner 2026-12-21: the second copy is the default).
     all_space: bool,
+    /// Keeping the stick: a stick card says whether its disk is inside the
+    /// computer (scenario C) or not (Live); `None`: see `InstallUi::body`.
+    internal: Option<bool>,
+}
+
+/// Keeping the stick: are the new disks inside the computer? The setup's
+/// way when there is one, else the disks' own kind when they all agree
+/// (`None`: not known or mixed; alpd then refuses).
+fn keep_internal(from_way: Option<bool>, kinds: &[Option<bool>]) -> Option<bool> {
+    if from_way.is_some() {
+        return from_way;
+    }
+    let first = (*kinds.first()?)?;
+    kinds.iter().all(|k| *k == Some(first)).then_some(first)
 }
 
 impl Choice {
@@ -197,6 +211,9 @@ pub struct InstallUi {
     /// The stick's cards are open again after the password was saved (a
     /// pick could not be applied): a card's button applies at once.
     stick_after_pw: std::cell::Cell<bool>,
+    /// The erase under way came from a stick card (its failure shows the
+    /// cards again, never the old Where list).
+    card_erase: std::cell::Cell<bool>,
     /// The restore picked on a stick card, planned again right after the
     /// password is sent and started when the plan erases nothing
     /// ([`InstallUi::reopen_picked`]).
@@ -902,6 +919,7 @@ impl InstallUi {
             pending_erase: RefCell::new(None),
             on_stick_pick: RefCell::new(None),
             stick_after_pw: std::cell::Cell::new(false),
+            card_erase: std::cell::Cell::new(false),
             pending_reopen: RefCell::new(None),
             pending_card: RefCell::new(None),
             stick_kind: std::cell::Cell::new(None),
@@ -978,6 +996,9 @@ impl InstallUi {
         {
             let u = ui.clone();
             cancel.connect_clicked(move |_| {
+                if u.view.get() == View::Place && u.full_closed() {
+                    return;
+                }
                 match (u.view.get(), u.mode.get()) {
                     // Back from "Add a second hard disk?" to the cards.
                     (View::Second, _) => {
@@ -1042,6 +1063,7 @@ impl InstallUi {
                     // erase; the photos' disk is chosen after the password.
                     // 0.3: Live Archive, inside this computer and Restore
                     // pick their disk on cards here.
+                    View::Place if u.full_closed() && u.way.get() == Way::Full => return,
                     View::Place if u.stick_way().is_some() => {
                         u.show_view(View::Photos);
                         return;
@@ -1090,7 +1112,7 @@ impl InstallUi {
                 }
                 u.next.set_sensitive(false);
                 u.choose_note.set_label("");
-                let body = u.choice.borrow().json();
+                let body = u.body();
                 u.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
             }
         }
@@ -1388,6 +1410,7 @@ impl InstallUi {
             let u = self.clone();
             choose.connect_clicked(move |_| {
                 let check = match way {
+                    Way::Full if u.full_closed() => None,
                     Way::Full => Some(u.place_install.clone()),
                     Way::Live => Some(u.place_keep.clone()),
                     w => u
@@ -1410,6 +1433,30 @@ impl InstallUi {
     /// The way picked on the first page.
     pub fn way(&self) -> Way {
         self.way.get()
+    }
+
+    /// The choice for alpd. Keeping the stick with new disks, it says
+    /// whether they are inside the computer: from the way picked in setup
+    /// (scenario C or Live; the installer refuses disks of the other kind),
+    /// elsewhere from the disks themselves (mixed: not said, so refused).
+    fn body(&self) -> Value {
+        let c = self.choice.borrow();
+        let mut v = c.json();
+        if c.system.is_none() && !c.first_start && !c.data.is_empty() {
+            let from_way = c.internal.or_else(|| {
+                (self.mode.get() == Mode::Setup).then(|| self.way.get() == Way::Internal)
+            });
+            let disks = self.disks.borrow();
+            let kinds: Vec<Option<bool>> = c
+                .data
+                .iter()
+                .map(|n| disks.iter().find(|d| &d.name == n).and_then(|d| d.internal))
+                .collect();
+            if let Some(i) = keep_internal(from_way, &kinds) {
+                v["internal"] = json!(i);
+            }
+        }
+        v
     }
 
     /// A fresh answer for this question: the system disk of setup v3's
@@ -1487,7 +1534,7 @@ impl InstallUi {
                 }
                 b.set_sensitive(false);
                 u.confirm_note.set_label("");
-                let mut body = u.choice.borrow().json();
+                let mut body = u.body();
                 body["confirm_erase"] = json!(*u.shown.borrow());
                 body["confirm_token"] = json!(*u.token.borrow());
                 u.call(move |c| InstallMsg::Started(c.post("live/install/start", &body)));
@@ -1526,6 +1573,31 @@ impl InstallUi {
         self.start(View::Place);
     }
 
+    /// After a restart between the saved password and the archive's place
+    /// (the pick was only on this screen): "How do you want to set up
+    /// ALP-OS and Archive?" again, without installing on a disk (that needs
+    /// the password typed in this run); a card picked now is applied at
+    /// once (coordinator, 2026-12-22, the recommended way).
+    /// `locked`: the saved setup is encrypted; only a restore of the same
+    /// kind is offered then (an encrypted old archive needs an encrypted
+    /// index, a plain one the plain index), like after a password saved in
+    /// this run.
+    pub fn open_ways_after_password(self: &Rc<Self>, locked: bool) {
+        self.mode.set(Mode::Setup);
+        self.start(View::Place);
+        self.place_install.set_sensitive(false);
+        self.stick_after_pw.set(true);
+        self.stick_enc.set(Some(locked));
+        // Nothing comes before this page now: Back would only reopen it.
+        self.cancel.set_visible(false);
+    }
+
+    /// Installing on a disk is not offered once the password was saved in
+    /// an earlier run (it needs the password typed in this one).
+    fn full_closed(&self) -> bool {
+        self.stick_after_pw.get() && self.mode.get() == Mode::Setup
+    }
+
     /// Opens the disk list for a protected pool from the Where page: the
     /// stick is kept, only archive disks are chosen (Back: the Where page).
     pub fn open_pool(self: &Rc<Self>) {
@@ -1542,7 +1614,29 @@ impl InstallUi {
     /// meanwhile) shows the install confirm page instead, with the slide.
     /// `delete_os`: the one disk's Windows or macOS was confirmed deleted
     /// in the delete wizard of a stick card (alp-installer's `--delete-os`).
-    pub fn erase_picked(self: &Rc<Self>, disks: &[Erasable], delete_os: bool) {
+    /// [`Self::erase_picked`] for a stick card's disk.
+    pub fn erase_card(
+        self: &Rc<Self>,
+        disks: &[Erasable],
+        delete_os: bool,
+        internal: Option<bool>,
+    ) {
+        self.erase_picked(disks, delete_os, internal);
+        self.card_erase.set(true);
+    }
+
+    /// Whether the erase that failed came from a stick card.
+    pub fn erase_was_card(&self) -> bool {
+        self.card_erase.get()
+    }
+
+    pub fn erase_picked(
+        self: &Rc<Self>,
+        disks: &[Erasable],
+        delete_os: bool,
+        internal: Option<bool>,
+    ) {
+        self.card_erase.set(false);
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
@@ -1554,10 +1648,11 @@ impl InstallUi {
         *self.choice.borrow_mut() = Choice {
             data: disks.iter().map(|e| e.disk.clone()).collect(),
             delete_os,
+            internal,
             ..Choice::default()
         };
         *self.pending_erase.borrow_mut() = Some(disks.to_vec());
-        let body = self.choice.borrow().json();
+        let body = self.body();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
 
@@ -1565,6 +1660,8 @@ impl InstallUi {
     /// planned again, then started when the plan erases nothing and opens
     /// that disk ([`install::reopen_starts_unasked`]); else refused.
     pub fn reopen_picked(self: &Rc<Self>, disk: &str, encrypted: bool) {
+        // Only stick cards reopen: a failure shows the cards again.
+        self.card_erase.set(true);
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
@@ -1575,7 +1672,7 @@ impl InstallUi {
         *self.pending_reopen.borrow_mut() = Some(disk.to_string());
         self.stick_kind.set(Some(true));
         self.stick_enc.set(Some(encrypted));
-        let body = self.choice.borrow().json();
+        let body = self.body();
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
 
@@ -1586,7 +1683,7 @@ impl InstallUi {
             if p.reopen {
                 self.reopen_picked(&p.disk.disk, p.encrypted);
             } else {
-                self.erase_picked(std::slice::from_ref(&p.disk), p.delete_os);
+                self.erase_card(std::slice::from_ref(&p.disk), p.delete_os, Some(p.internal));
             }
         } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
             f(p);
@@ -1661,7 +1758,7 @@ impl InstallUi {
         }
         *self.token.borrow_mut() = p.confirm_token.clone();
         *self.shown.borrow_mut() = disks.iter().map(|e| e.disk.clone()).collect();
-        let mut body = self.choice.borrow().json();
+        let mut body = self.body();
         body["confirm_erase"] = json!(*self.shown.borrow());
         body["confirm_token"] = json!(p.confirm_token);
         self.auto_start.set(true);
@@ -1703,7 +1800,7 @@ impl InstallUi {
     /// The first start's answer, confirmed on these pages.
     fn first_picked(&self) {
         let pick = DisksPick {
-            choice: self.choice.borrow().json(),
+            choice: self.body(),
             erase: self.shown.borrow().clone(),
             token: self.token.borrow().clone(),
             holds_files: self.holds_files.get(),
@@ -1781,6 +1878,7 @@ impl InstallUi {
         let pool = self.mode.get() == Mode::Pool;
         // Pool: the stick is kept; elsewhere nothing is picked yet.
         self.place_install.set_active(false);
+        self.place_install.set_sensitive(true);
         self.place_keep.set_active(false);
         for (_, c) in &self.place_ways {
             c.set_active(false);
@@ -1830,8 +1928,12 @@ impl InstallUi {
         self.refresh.set_visible(v != View::Place);
         // The first start's page goes back to the password only before it
         // is sent; there is nothing before it afterwards.
-        self.cancel
-            .set_visible(self.mode.get() != Mode::FirstStart || self.pre.get());
+        // The ways page after a restart (password saved earlier) has
+        // nothing before it either: Back would only reopen it.
+        self.cancel.set_visible(
+            (self.mode.get() != Mode::FirstStart || self.pre.get())
+                && !(v == View::Place && self.full_closed()),
+        );
         // The first page of the setup goes back to Network; from Settings
         // it is Cancel; later pages go one question back.
         let first = v == View::Place || self.mode.get() == Mode::Pool;
@@ -1960,7 +2062,7 @@ impl InstallUi {
                 if install::reopen_starts_unasked(&p, &disk) {
                     *self.token.borrow_mut() = p.confirm_token.clone();
                     self.shown.borrow_mut().clear();
-                    let mut body = self.choice.borrow().json();
+                    let mut body = self.body();
                     body["confirm_erase"] = json!([]);
                     body["confirm_token"] = json!(p.confirm_token);
                     self.auto_start.set(true);
@@ -2390,7 +2492,7 @@ impl InstallUi {
                 self.first_picked();
             } else {
                 let pick = DisksPick {
-                    choice: self.choice.borrow().json(),
+                    choice: self.body(),
                     erase: Vec::new(),
                     token: p.confirm_token.clone(),
                     holds_files: false,
@@ -2571,6 +2673,19 @@ impl InstallUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeping_the_stick_says_where_the_disks_are() {
+        // The setup's way wins (the installer checks the disks against it).
+        assert_eq!(keep_internal(Some(false), &[Some(true)]), Some(false));
+        assert_eq!(keep_internal(Some(true), &[Some(false)]), Some(true));
+        // Elsewhere: the disks, when they agree.
+        assert_eq!(keep_internal(None, &[Some(true), Some(true)]), Some(true));
+        assert_eq!(keep_internal(None, &[Some(false)]), Some(false));
+        assert_eq!(keep_internal(None, &[Some(true), Some(false)]), None);
+        assert_eq!(keep_internal(None, &[None]), None);
+        assert_eq!(keep_internal(None, &[]), None);
+    }
 
     #[test]
     fn choice_to_alpd() {

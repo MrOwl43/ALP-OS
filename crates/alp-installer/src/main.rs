@@ -5,10 +5,10 @@
 //!   alp-installer list
 //!   alp-installer disks                      (JSON, for alpd and the screen)
 //!   alp-installer plan --system <disk> [--data <disk>]...   (JSON; writes nothing)
-//!   alp-installer plan --keep-running [--data <disk>]...
+//!   alp-installer plan --keep-running [--internal | --external] [--data <disk>]... (one of the two with --data)
 //!   alp-installer plan --first-start [--data <disk>]... [--reopen <disk>]...
 //!   alp-installer install --system <disk> [--data <disk>]... --confirm-erase <disk,disk,...> --confirm-token <hex>
-//!   alp-installer keep-running --data <disk>... --confirm-erase <disk,...> --confirm-token <hex>
+//!   alp-installer keep-running (--internal | --external) --data <disk>... --confirm-erase <disk,...> --confirm-token <hex>
 //!   alp-installer first-start [--data <disk>]... [--reopen <disk>]... --confirm-erase <disk,...> --confirm-token <hex>
 //!
 //! `install --system <disk>` with no `--data` and no `--reopen` keeps the
@@ -208,6 +208,7 @@ fn main() -> ExitCode {
     let mut keep = false;
     let mut first = false;
     let mut all_space = false;
+    let mut internal: Option<bool> = None;
     let mut delete_os_seen = false;
     let mut data = Vec::new();
     let mut reopen = Vec::new();
@@ -225,6 +226,16 @@ fn main() -> ExitCode {
         }
         if flag == "--all-space" {
             all_space = true;
+            continue;
+        }
+        if flag == "--internal" || flag == "--external" {
+            if internal.is_some() {
+                return fail(
+                    "ALP-INST-402",
+                    "--internal or --external may be given only once",
+                );
+            }
+            internal = Some(flag == "--internal");
             continue;
         }
         let Some(value) = it.next() else {
@@ -277,6 +288,17 @@ fn main() -> ExitCode {
     // damaged one) or over an archive (fail closed).
     if path == StartPath::KeepRunning
         && let Some(e) = state_settled()
+    {
+        return fail("ALP-INST-402", &e);
+    }
+    if internal.is_some() && path != StartPath::KeepRunning {
+        return fail(
+            "ALP-INST-402",
+            "--internal and --external are for keep-running only",
+        );
+    }
+    if path == StartPath::KeepRunning
+        && let Err(e) = alp_installer::plan::keep_running_place(&disks, &data, internal)
     {
         return fail("ALP-INST-402", &e);
     }

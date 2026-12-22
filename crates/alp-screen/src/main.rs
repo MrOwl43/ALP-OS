@@ -703,14 +703,16 @@ fn build(app: &adw::Application) {
             // Confirmed on the "Ready to set up" page: planned again and
             // erased at once (the install confirm page only when a disk
             // changed meanwhile). Two disks: the second copy (a mirror).
-            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false),
+            // The old Where list is the Live way: never an internal disk
+            // (the installer refuses one; owner 2026-12-17).
+            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false, Some(false)),
             // 0.3 stick cards: the delete (if any) was confirmed in the
             // wizard; the plan is checked again before anything starts.
             Some(where_page::Pick::Card(c)) if c.reopen => {
                 i.reopen_picked(&c.disk.disk, c.encrypted)
             }
             Some(where_page::Pick::Card(c)) => {
-                i.erase_picked(std::slice::from_ref(&c.disk), c.delete_os)
+                i.erase_card(std::slice::from_ref(&c.disk), c.delete_os, Some(c.internal))
             }
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.
@@ -727,6 +729,9 @@ fn build(app: &adw::Application) {
         *ui.inst.on_stick_pick.borrow_mut() = Some(Box::new(move |p| s.stick_picked(p)));
         let i = inst.clone();
         *ui.setup.back_to_cards.borrow_mut() = Some(Rc::new(move || i.back_to_stick_cards()));
+        let i = inst.clone();
+        *ui.setup.open_ways.borrow_mut() =
+            Some(Rc::new(move |locked| i.open_ways_after_password(locked)));
         let s = ui.setup.clone();
         *ui.inst.on_first_pick.borrow_mut() =
             Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
@@ -742,7 +747,7 @@ fn build(app: &adw::Application) {
             // A stick card: its cards again with the reason, never the
             // old list (which could make a folder instead).
             match i.upgrade() {
-                Some(i) if s.stick_cards() => i.show_stick_failure(&why),
+                Some(i) if s.stick_cards() || i.erase_was_card() => i.show_stick_failure(&why),
                 _ => w.show_failure(&why),
             }
         }));
