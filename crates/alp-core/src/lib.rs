@@ -12,6 +12,7 @@ pub mod live_faces;
 pub mod live_files;
 pub mod live_install;
 pub mod live_media;
+pub mod live_ml;
 pub mod live_pty;
 pub mod live_secret;
 pub mod live_target;

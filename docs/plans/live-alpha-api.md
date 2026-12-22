@@ -1520,6 +1520,27 @@ reading it as a JSON object; anything else is `500 faces.failed`
 The screen asks the ALP-OS Password and the slide before `faces/off` and
 `faces/delete-person`, and sends the password with them.
 
+### Smart search (feature `smart_search`, ADR 0056, 2026-12-22)
+
+Announced only where the image has `/usr/bin/alp-ml` (installed profile). Signed-in console
+and an open index (`409 locked`). Code: `crates/alp-core/src/live_ml.rs`; the row:
+`crates/alp-screen/src/search_page.rs`.
+
+- `GET ml/status` → 200 `alp_ml::switch::Status`: `{"available", "model": "small"|"medium"|null,
+  "on", "phase": "off"|"waiting"|"starting"|"indexing"|"ready"|"failed", "wait", "done",
+  "total"}`. `available` is false below rating 4, with too little memory, before the hardware
+  check at start is done, and without `alp-ml`; the row then shows no switch.
+- `POST ml/on {}` → 202, the status: turns on in the background (`plan_on`: remember, write
+  `/run/alp/ml.env`, start `alp-ml.service`, settings, restart the photo service's server,
+  start its smart search job). Only while the photo service runs; otherwise the rest is done
+  when it runs. `409 ml.unavailable`, `404 ml.missing` (ALP-APP-103), `409 ml.busy` while a
+  switch is still working; a failed step shows as `phase: failed` (ALP-APP-102).
+- `POST ml/off {}` → 202, the status with `on: false`: the switch is forgotten at once; the
+  settings go back to off, the server restarts, `alp-ml.service` stops. Stored numbers stay.
+- No password: nothing is lost either way, and Advanced asked for it on the way in.
+- On by default once, at the first start where `available` (owner, 2026-12-22); a person's
+  choice is kept (`/var/lib/alp-index/alp/ml/chosen`).
+
 ## Other errors
 
 `404 request.not_found`, `405 request.method`, `400 request.json` (body is

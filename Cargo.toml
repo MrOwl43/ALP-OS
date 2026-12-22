@@ -59,6 +59,7 @@ alp-hw = { path = "crates/alp-hw", version = "=0.0.0" }
 alp-live = { path = "crates/alp-live", version = "=0.0.0" }
 alp-network = { path = "crates/alp-network", version = "=0.0.0" }
 alp-faces = { path = "crates/alp-faces", version = "=0.0.0" }
+alp-ml = { path = "crates/alp-ml", version = "=0.0.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
