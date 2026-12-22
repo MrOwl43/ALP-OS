@@ -28,7 +28,7 @@ pub struct TextShape {
 }
 
 /// SigLIP2's text shape: 64 ids, `<eos>` = 1, `<pad>` = 0, lower case.
-/// VERIFY against the reference tokenizer (Gary's test, step 2).
+/// VERIFY against the reference tokenizer (the test task, step 2).
 pub const SIGLIP2: TextShape = TextShape {
     length: 64,
     eos: Some(1),

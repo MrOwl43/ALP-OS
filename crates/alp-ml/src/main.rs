@@ -23,7 +23,7 @@
 //! the runtime that can (`--runtime`); `card-check` runs the model once on
 //! the card and on the processor and prints what it found as JSON.
 //! `tokens`, `embed-text` and `embed-image` are for checking the models
-//! against the reference (Gary's test task).
+//! against the reference (the test task).
 
 use alp_ml::card::{self, Status};
 use alp_ml::models::{self, Spec};

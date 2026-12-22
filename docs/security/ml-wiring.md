@@ -44,7 +44,7 @@ a VM; the code is tested with a stand-in for systemd, the files and the photo se
 4. **Turning on or off restarts the photo service's server** (about a minute). An upload that
    runs then is retried by the phone.
 5. **`MemoryDenyWriteExecute`** with Debian's ONNX Runtime: check on a box, as for faces.
-6. **Search quality and memory** are not measured yet (Gary's test in the plan).
+6. **Search quality and memory** are not measured yet (the test task in the plan).
 7. **Image size:** about 1.3 GB more (both models). Check T-BUDGET-01 (4 GB limit).
 8. **Live activity panel (ADR 0061):** not merged yet. Until it is, the indexing shows only on
    the Smart search row's line.

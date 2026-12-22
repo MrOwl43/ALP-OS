@@ -111,7 +111,7 @@ pub const SMALL: Spec = Spec {
 /// Medium: ratings 7 to 10. About 888 MB more on disk; in the 0.3 image
 /// with the small one (owner, ADR 0056).
 /// VERIFY that its tokenizer.json is the same file as the small model's
-/// (Gary's test, step 1); if not, pin its own.
+/// (the test task, step 1); if not, pin its own.
 pub const MEDIUM: Spec = Spec {
     immich_name: "ViT-L-16-SigLIP2-256__webli",
     dir: "siglip2-large-256",
@@ -172,12 +172,12 @@ pub fn for_rating(rating: u8) -> Option<Spec> {
 /// Least memory for the small model, as the kernel reports it ("4 GB"
 /// sold counts from 3.5 GB, as in ADR 0050). Estimate: the photo service
 /// and its database take about 1.5 GB, the system and the screen about
-/// 1 GB, the small model about 1 GB. VERIFY with Gary's memory figures.
+/// 1 GB, the small model about 1 GB. VERIFY with the test's memory figures.
 pub const SMALL_MIN_MEMORY: u64 = 3_500_000_000;
 
 /// Least memory for the medium model ("8 GB" sold counts from 7.5 GB).
 /// Estimate: as above with about 2 GB for the model, and room to spare
-/// under the unit's 3 GB cap. VERIFY with Gary's memory figures.
+/// under the unit's 3 GB cap. VERIFY with the test's memory figures.
 pub const MEDIUM_MIN_MEMORY: u64 = 7_500_000_000;
 
 /// The model for this box: the rating's model (ADR 0050 tiers), stepped

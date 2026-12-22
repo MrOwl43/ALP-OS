@@ -52,7 +52,7 @@ works in the gallery only".
    ("8 GB"), the small one 3.5 GB ("4 GB"), below that none
    (`alp_ml::models::for_box`). These floors are estimates: the photo service and its
    database take about 1.5 GB, the system and the screen about 1 GB, the small model about
-   1 GB and the medium about 2 GB. VERIFY with Gary's memory figures.
+   1 GB and the medium about 2 GB. VERIFY with the test's memory figures.
 3. **Both models ship in 0.3** (owner, 2026-12-22): the image is about 1.3 GB larger
    (412 MB small + 888 MB medium). Each box loads only the model for its rating.
 4. The switch (Settings, Advanced, "Smart search") is **on by default** for ratings 4 and
@@ -68,7 +68,7 @@ works in the gallery only".
 ## Consequences
 
 - **Hebrew is not measured.** SigLIP2 is trained on many languages and its tokenizer has
-  Hebrew pieces; how well "כלב" or "חוף" finds photos is unknown until Gary's test (step 5 in
+  Hebrew pieces; how well "כלב" or "חוף" finds photos is unknown until the test (step 5 in
   `docs/plans/0.3-smart-search.md`, for both models). If Hebrew is poor, a later step can translate the query
   on the box before searching.
 - **Changing the model means a new index.** Numbers from one model mean nothing to another:
@@ -78,7 +78,7 @@ works in the gallery only".
   run by itself is not checked (VERIFY), so alpd starts it ("smart search, all photos")
   after a model change.
 - **Large archives.** The photo service resumes where it stopped; one photo at a time at idle
-  priority. Rough cost on a 4-thread machine with the small model: VERIFY on a box (Gary's
+  priority. Rough cost on a 4-thread machine with the small model: VERIFY on a box (the
   test measures one photo; no load test is run). A terabyte archive of about 300,000 photos
   takes days at first, then only new photos.
 - **Nothing readable leaves the encrypted index.** `alp-ml` stores nothing; the numbers live
@@ -89,8 +89,8 @@ works in the gallery only".
   SigLIP2 repository states Apache-2.0).
 - Our tokenizer and picture preparation are our own code, written to match Hugging Face's.
   The picture resize repeats Pillow's bilinear resize step for step and gives the same
-  bytes (tests); the tokenizer gave the same ids on the real file (Gary, 2026-12-22).
+  bytes (tests); the tokenizer gave the same ids on the real file.
 - A short search can be wrapped in a caption ("a photo of ...", "תמונה של ...") before it
   reaches the text model (`alp-ml serve --photo-prompt`, off by default): one Hebrew word
-  can mean two things ("הרים" is "mountains" and "lifted"). It is turned on only if Gary's
+  can mean two things ("הרים" is "mountains" and "lifted"). It is turned on only if a
   measurement shows it helps.

@@ -2,7 +2,7 @@
 # Shared contracts
 
 Every workstream depends on these. They were fixed before parallel work
-started (NEXT_TASK step 0.4, ADR 0004).
+started (ADR 0004).
 
 | Contract | Source of truth | Checked by |
 |---|---|---|
@@ -15,7 +15,7 @@ started (NEXT_TASK step 0.4, ADR 0004).
 | Error codes | `errors/catalog.toml`, `errors/codes.lock` (append-only) | `crates/alp-core/tests/error_catalog.rs` (format; never removed; every code in any tracked file valid, defined, not retired) |
 | State paths, pool mount points, service secrets, first-boot seed | `alp_core::state::paths()` (`crates/alp-core/src/state.rs`) | unit tests in that file |
 | Disk layout (installed system) | `image/install-layout/` + [disk-layout.md](disk-layout.md) | `tests/contracts/check-install-layout.sh` |
-| systemd target and unit names | [systemd-targets.md](systemd-targets.md) | T-BOOT-01 (boot-complete drop-in, no repart); T-BOOT-02 (reboot and rollback, stream A) |
+| systemd target and unit names | [systemd-targets.md](systemd-targets.md) | T-BOOT-01 (boot-complete drop-in, no repart); T-BOOT-02 (reboot and rollback, stream A; not written yet) |
 | Installer → first-boot hand-off | [firstboot-seed.md](firstboot-seed.md), `alp_core::firstboot` | stream C/D tests |
 | Beta gate | `tests/e2e/t-e2e-01.sh` | `just test-e2e` (fails until the beta exists) |
 

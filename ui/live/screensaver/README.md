@@ -10,4 +10,4 @@ Put licence-checked CC0 photos in `ui/live/screensaver/photos/` and list them in
 `ui/live/screensaver/photos/index.json`, for example `["hills.jpg", "lake.jpg"]`.
 When that file exists, the screensaver uses those pictures instead of the SVG scenes.
 Record each photo's source and licence in `photos/LICENSES.md` BEFORE adding it. Never
-download pictures without checking the licence. Later (not now): the user's own photos from the archive.
+download pictures without checking the licence. Showing the user's own photos is not built.
