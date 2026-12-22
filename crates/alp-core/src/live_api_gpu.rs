@@ -231,6 +231,16 @@ impl Cards {
             .map_err(|e| Fail::new("card.failed", format!("This could not be saved: {e}.")))
     }
 
+    /// What an install downloads, for the page that asks.
+    fn to_download(&self, card: &Card) -> u64 {
+        let driver = if card.needs == Needs::NvidiaDriver {
+            install::DRIVER_ABOUT
+        } else {
+            0
+        };
+        driver + (self.model)().and_then(|m| m.source.size).unwrap_or(0)
+    }
+
     fn json(&self) -> Value {
         let (card, kept, phase) = self.look();
         let Some(card) = card else {
@@ -259,6 +269,7 @@ impl Cards {
             "step": name,
             "done_bytes": done,
             "total_bytes": all,
+            "download_bytes": self.to_download(&card),
             "error": lock(&self.error).as_ref().map(|e| json!({"key": e.key, "message": e.message})),
         })
     }

@@ -41,6 +41,7 @@ use zeroize::Zeroizing;
 use crate::dialogs::{self, Confirm, Ctx, Danger};
 use crate::disks::DisksUi;
 use crate::files::FilesUi;
+use crate::messages::card_page::CardRows;
 use crate::setup::text;
 use crate::style::{self, Tone};
 use crate::termwin::TermWin;
@@ -126,6 +127,7 @@ pub struct AdvancedUi {
     /// Settings > Advanced > Drivers and its rows, rebuilt when the state's
     /// list changes.
     drivers: adw::PreferencesGroup,
+    card: Rc<CardRows>,
     driver_rows: RefCell<Vec<adw::ActionRow>>,
     drivers_seen: RefCell<String>,
     /// "Allow the Immich app": on while the phone connection is not strict.
@@ -372,6 +374,9 @@ impl AdvancedUi {
             .visible(false)
             .build();
         page.add(&drivers);
+        // The graphics card for smart search (ADR 0060).
+        let card = CardRows::new(ctx);
+        page.add(&card.group);
 
         let danger_group = group("adv.g.reset");
         let reset_row = row(
@@ -397,6 +402,7 @@ impl AdvancedUi {
             term_row,
             immich_app: immich_app.clone(),
             drivers,
+            card,
             driver_rows: RefCell::new(Vec::new()),
             drivers_seen: RefCell::new(String::new()),
             quiet: Cell::new(false),
@@ -547,6 +553,7 @@ impl AdvancedUi {
             self.set_immich_app(!alp_screen::set::Phones::from_state(w).strict);
         }
         self.draw_drivers(w);
+        self.card.update(&w["gpu"]);
         self.reboot.fill(w);
         self.disks.update(w);
         self.files.update(w);

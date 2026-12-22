@@ -63,6 +63,9 @@ pub fn nvidia_package() -> Source {
     }
 }
 
+/// The size of NVIDIA's package as their pages say it, for "about 0.5 GB".
+pub const DRIVER_ABOUT: u64 = 312_000_000;
+
 /// Free room needed while NVIDIA's package is unpacked: the package (about
 /// 312 MB), all it holds (about 1.1 GB, VERIFY on the first real install)
 /// and what stays.

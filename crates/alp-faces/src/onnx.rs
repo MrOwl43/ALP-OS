@@ -111,17 +111,12 @@ impl FaceDetector for Yunet {
         }
         let (input, pw, ph) = model::yunet_input(&canvas);
         let tensor = Tensor::from_array(([1usize, 3, ph, pw], input)).map_err(err)?;
-        let out = self
-            .session
-            .run(ort::inputs![tensor])
-            .map_err(err)?;
+        let out = self.session.run(ort::inputs![tensor]).map_err(err)?;
         let get = |name: &str| -> Result<&[f32], ModelError> {
             let v = out
                 .get(name)
                 .ok_or_else(|| ModelError(format!("YuNet has no output {name}")))?;
-            v.try_extract_tensor::<f32>()
-                .map(|(_, d)| d)
-                .map_err(err)
+            v.try_extract_tensor::<f32>().map(|(_, d)| d).map_err(err)
         };
         let outputs = YunetOutputs {
             cls: [get("cls_8")?, get("cls_16")?, get("cls_32")?],
@@ -166,10 +161,7 @@ impl FaceEmbedder for AuraFace {
         let input = model::arcface_input(aligned);
         let tensor =
             Tensor::from_array(([1usize, 3, aligned.height, aligned.width], input)).map_err(err)?;
-        let out = self
-            .session
-            .run(ort::inputs![tensor])
-            .map_err(err)?;
+        let out = self.session.run(ort::inputs![tensor]).map_err(err)?;
         let (_, v) = out
             .iter()
             .next()
