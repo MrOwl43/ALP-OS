@@ -4088,6 +4088,12 @@ impl Live {
                 // The damage check of the photo disks (`null` without a
                 // pool): "running", "paused" (goes on when idle) or "none".
                 "check": poolcheck::json(),
+                // One disk or two, and whether damage can be repaired from
+                // a second copy (`null` without a pool: a folder on a disk).
+                "safety": pool::record().map(|r| {
+                    let (disks, repairs) = r.safety();
+                    json!({"disks": disks, "repairs": repairs})
+                }),
                 // Locked files (owner 2026-11-29): only then is there a
                 // recovery code. The pool says so in its record, Live's
                 // archive in its format; the level only without either.
@@ -6914,7 +6920,13 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
         v.push(alert(
             "archive.damaged",
             "now",
-            "Some saved files are damaged. Keep the originals on your phone or computer and copy the damaged ones again.",
+            // Without a second copy the check finds damage, never repairs
+            // it; with one, both copies are bad.
+            if st["archive"]["safety"]["repairs"] == false {
+                "Some saved files are damaged and cannot be repaired here, because each file is kept once. Keep the originals on your phone or computer and copy the damaged ones again. An archive on two disks repairs damage from the second copy."
+            } else {
+                "Some saved files are damaged. Keep the originals on your phone or computer and copy the damaged ones again."
+            },
             Some(poolcheck::CODE),
         ));
     }
@@ -9305,13 +9317,20 @@ mod tests {
         );
         assert!(a.is_empty());
         let a = alerts(
-            &json!({"archive": {"check": {"repaired": 4, "lost": 1}}}),
+            &json!({"archive": {"check": {"repaired": 4, "lost": 1}, "safety": {"repairs": true}}}),
             None,
         );
         assert_eq!(
             (a[0]["level"].as_str(), a[0]["code"].as_str()),
             (Some("now"), Some("ALP-STO-127"))
         );
+        // One copy: it says that nothing can repair it, and what would.
+        let one = alerts(
+            &json!({"archive": {"check": {"lost": 1}, "safety": {"disks": "one_disk", "repairs": false}}}),
+            None,
+        );
+        assert!(one[0]["message"].as_str().unwrap().contains("two disks"));
+        assert!(!a[0]["message"].as_str().unwrap().contains("two disks"));
         // Every error answer carries its level.
         assert_eq!(
             fail_json(&Fail::new("password.wrong", "x"))["level"],

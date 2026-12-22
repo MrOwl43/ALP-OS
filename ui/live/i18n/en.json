@@ -1366,7 +1366,7 @@
  "install.keep.pick": "Tick a disk below for your photos.",
  "install.keep.sub": "Nothing is installed on this computer. The stick must stay plugged in.",
  "install.no_disks": "No disks were found in this computer, and ALPArchive needs one for your photos. Plug in a USB disk, then press Refresh. If this computer has a disk inside, ALPArchive may not support it yet.",
- "install.prot.none": "No protection against a broken disk. Keep a backup.",
+ "install.prot.none": "Everything is kept once. If a disk breaks, what is on it is lost. Keep a backup.",
  "install.prot.one": "One disk: damaged files are repaired, but a broken disk loses the archive. Keep a backup.",
  "install.prot.two": "Every photo is kept on two disks: one disk can fail.",
  "install.slide": "Slide all the way to the right to erase them",
@@ -2089,5 +2089,14 @@
  "err.archive.name": "Choose a name of 1 to 40 characters.",
  "err.archive.name_failed": "The new name could not be saved. The archive keeps its name.",
  "about3.name.closed": "Shown once the archive is open.",
- "install.reason.other_kind": "Your password is already saved for another kind of setup. To use this disk, start the setup again."
+ "install.reason.other_kind": "Your password is already saved for another kind of setup. To use this disk, start the setup again.",
+ "install.two.why": "Recommended: with two hard disks everything is kept on both. If one breaks, nothing is lost.",
+ "install.two.why.none": "Recommended: connect a second empty hard disk now and press Refresh. Everything is then kept on both, and if one breaks, nothing is lost. You can also go on with one hard disk.",
+ "disk.safety.one": "One hard disk",
+ "disk.safety.one.d": "If it breaks, the ALP-Archive is lost, so keep your photos in another place too. Two hard disks, one backing up the other, are chosen when an ALP-Archive is set up.",
+ "disk.safety.two": "Two hard disks",
+ "disk.safety.two.d": "Everything is kept on both. If one breaks, nothing is lost.",
+ "disk.safety.all": "Two hard disks, all the space",
+ "disk.safety.all.d": "Everything is kept once. If one breaks, the files on it are lost, so keep your photos in another place too.",
+ "summary.one_disk": "Everything is kept once, on one hard disk. If that disk breaks, the ALP-Archive is lost, so keep your photos in another place too."
 }

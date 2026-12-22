@@ -90,9 +90,10 @@ mod tests {
     const TB: u64 = 1_000_000_000_000;
 
     #[test]
-    fn one_disk_dup_is_half() {
-        assert_eq!(usable_bytes(RaidProfile::Dup, &[20 * TB]), 10 * TB);
+    fn one_disk_is_all_room() {
         assert_eq!(usable_bytes(RaidProfile::Single, &[20 * TB]), 20 * TB);
+        // An archive from before ADR 0055.
+        assert_eq!(usable_bytes(RaidProfile::Dup, &[20 * TB]), 10 * TB);
     }
 
     #[test]

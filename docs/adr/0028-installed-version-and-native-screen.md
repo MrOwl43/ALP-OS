@@ -30,7 +30,8 @@ also set the scale target for the final system: tens of terabytes per home.
    later version; 0.2.8 does not offer it. **VERIFY** the detection rules
    (partition type GUIDs, file system signatures through `blkid`) in the
    block 7 plan.
-4. **Data protection by number of disks (spec block 4, unchanged).** One
+4. **Data protection by number of disks (spec block 4).** *One disk: changed
+   by ADR 0055 (2026-12-22): data `single`, metadata `dup`.* As first decided: one
    disk: Btrfs `dup` for data and metadata (protects against damaged files,
    not a dead disk; the screen says so). Two or more: `RAID1`. `RAID1c3`
    and `RAID10` allowed by explicit choice. RAID5/6 forbidden.

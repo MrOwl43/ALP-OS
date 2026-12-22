@@ -1119,10 +1119,10 @@ mod tests {
     }
 
     fn plan(n: usize) -> PoolPlan {
-        let profile = if n == 1 {
-            RaidProfile::Dup
+        let (data, metadata) = if n == 1 {
+            (RaidProfile::Single, RaidProfile::Dup)
         } else {
-            RaidProfile::Raid1
+            (RaidProfile::Raid1, RaidProfile::Raid1)
         };
         PoolPlan {
             members: (0..n)
@@ -1131,8 +1131,8 @@ mod tests {
                     partition_uuid: format!("u{i}"),
                 })
                 .collect(),
-            data_profile: profile,
-            metadata_profile: profile,
+            data_profile: data,
+            metadata_profile: metadata,
             usable_bytes: 1,
             protection: Protection::DiskFailure,
         }
@@ -1189,11 +1189,11 @@ mod tests {
     }
 
     #[test]
-    fn one_disk_is_dup() {
+    fn one_disk_keeps_one_copy_and_two_of_the_metadata() {
         let mut m = Mock::default();
         create(&plan(1), &devs(1), &key(), MNT, &mut m).unwrap();
         let mkfs = m.ran("mkfs.btrfs");
-        assert_eq!(&mkfs[0][2..6], &owned(&["-d", "dup", "-m", "dup"])[..]);
+        assert_eq!(&mkfs[0][2..6], &owned(&["-d", "single", "-m", "dup"])[..]);
     }
 
     #[test]

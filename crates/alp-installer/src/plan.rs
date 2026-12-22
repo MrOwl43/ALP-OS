@@ -82,8 +82,10 @@ pub enum StartPath {
 /// Data protection: automatic (spec block 4) or an explicit choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileChoice {
-    /// One disk `dup`, two or more `raid1`: the standard, a second copy
-    /// of everything (owner 2026-12-21: the mirror is the default).
+    /// One disk: one copy of the data (`single`), the whole disk is room
+    /// (owner 2026-12-22, ADR 0055). Two or more `raid1`: a second copy of
+    /// everything on another disk (owner 2026-12-21: the mirror is the
+    /// default). Metadata, which is small, is always kept twice.
     Auto,
     /// "Use all the space" on two disks (owner 2026-12-18 and 2026-12-21):
     /// data `single` over both, so the archive holds as much as both disks
@@ -312,14 +314,14 @@ fn profiles(n: usize, choice: ProfileChoice) -> Result<(RaidProfile, RaidProfile
     use RaidProfile::*;
     match (choice, n) {
         (_, 0) => Err(refuse("no data disk".into())),
-        (ProfileChoice::Auto, 1) => Ok((Dup, Dup)),
+        // The file system's own data twice (it is small and everything hangs
+        // on it), the files once: a second copy belongs on another disk.
+        (ProfileChoice::Auto | ProfileChoice::AllSpace, 1) => Ok((Single, Dup)),
         (ProfileChoice::Auto, _) => Ok((Raid1, Raid1)),
-        (ProfileChoice::AllSpace, 1) => Ok((Dup, Dup)),
         (ProfileChoice::AllSpace, 2) => Ok((Single, Raid1)),
         (ProfileChoice::AllSpace, n) => Err(refuse(format!(
             "\"use all the space\" takes one or two disks, not {n}"
         ))),
-        // Spec block 4: switch data to single; metadata stays dup.
         (ProfileChoice::Explicit(Single), 1) => Ok((Single, Dup)),
         (ProfileChoice::Explicit(Dup), 1) => Ok((Dup, Dup)),
         (ProfileChoice::Explicit(Raid1), n) if n >= 2 => Ok((Raid1, Raid1)),
@@ -526,7 +528,7 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
         steps.push(Step::WriteSeed {
             state_disk,
             members: Vec::new(),
-            data_profile: RaidProfile::Dup,
+            data_profile: RaidProfile::Single,
             metadata_profile: RaidProfile::Dup,
             reopen: false,
             choose: true,
@@ -674,7 +676,7 @@ mod tests {
                 Step::WriteSeed {
                     state_disk: "sda".into(),
                     members: vec!["sde".into()],
-                    data_profile: RaidProfile::Dup,
+                    data_profile: RaidProfile::Single,
                     metadata_profile: RaidProfile::Dup,
                     reopen: true,
                     choose: false,
@@ -751,7 +753,7 @@ mod tests {
                 Step::WriteSeed {
                     state_disk: "sda".into(),
                     members: vec![],
-                    data_profile: RaidProfile::Dup,
+                    data_profile: RaidProfile::Single,
                     metadata_profile: RaidProfile::Dup,
                     reopen: false,
                     choose: true,
@@ -905,7 +907,8 @@ mod tests {
             profiles(2, ProfileChoice::AllSpace).unwrap(),
             (Single, Raid1)
         );
-        assert_eq!(profiles(1, ProfileChoice::AllSpace).unwrap(), (Dup, Dup));
+        assert_eq!(profiles(1, ProfileChoice::Auto).unwrap(), (Single, Dup));
+        assert_eq!(profiles(1, ProfileChoice::AllSpace).unwrap(), (Single, Dup));
         assert!(profiles(3, ProfileChoice::AllSpace).is_err());
         assert!(profiles(0, ProfileChoice::AllSpace).is_err());
         let l = installed("");
@@ -939,7 +942,7 @@ mod tests {
                 Step::WriteSeed {
                     state_disk: "sdc".into(),
                     members: vec!["sdc".into()],
-                    data_profile: RaidProfile::Dup,
+                    data_profile: RaidProfile::Single,
                     metadata_profile: RaidProfile::Dup,
                     reopen: false,
                     choose: false,
@@ -949,7 +952,7 @@ mod tests {
         assert!(p.erases.is_empty(), "nothing is erased for this disk");
         assert_eq!(
             pool(&p).usable_bytes,
-            capacity::usable_bytes(RaidProfile::Dup, &[20 * GB])
+            capacity::usable_bytes(RaidProfile::Single, &[20 * GB])
         );
         // Already holding something (a pool begun, any file system): refused.
         for fs in ["crypto_LUKS", "btrfs", "ext4"] {
@@ -990,7 +993,7 @@ mod tests {
                 Step::WriteSeed {
                     state_disk: "sdc".into(),
                     members: vec!["sde".into()],
-                    data_profile: RaidProfile::Dup,
+                    data_profile: RaidProfile::Single,
                     metadata_profile: RaidProfile::Dup,
                     reopen: true,
                     choose: false,
@@ -1004,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn single_disk_install_is_system_plus_data_with_dup() {
+    fn single_disk_install_is_system_plus_data_with_one_copy() {
         let p = plan(&home(), &install("sda", &[], ProfileChoice::Auto)).unwrap();
         assert_eq!(
             p.steps,
@@ -1017,7 +1020,7 @@ mod tests {
                 Step::WriteSeed {
                     state_disk: "sda".into(),
                     members: vec!["sda".into()],
-                    data_profile: RaidProfile::Dup,
+                    data_profile: RaidProfile::Single,
                     metadata_profile: RaidProfile::Dup,
                     reopen: false,
                     choose: false,
@@ -1027,9 +1030,9 @@ mod tests {
         assert_eq!(p.erases.len(), 1);
         assert_eq!(p.erases[0].contents, Contents::Empty);
         assert!(!p.needs_strong_warning());
-        assert_eq!(pool(&p).protection, Protection::BitRotOnly);
+        assert_eq!(pool(&p).protection, Protection::None);
         let data = capacity::data_partition_bytes(500_107_862_016, true);
-        assert_eq!(pool(&p).usable_bytes, data / 2);
+        assert_eq!(pool(&p).usable_bytes, data, "the whole disk is room");
     }
 
     #[test]
@@ -1115,7 +1118,7 @@ mod tests {
                 Step::WriteSeed {
                     state_disk: "sdc".into(),
                     members: vec!["sdd".into()],
-                    data_profile: RaidProfile::Dup,
+                    data_profile: RaidProfile::Single,
                     metadata_profile: RaidProfile::Dup,
                     reopen: false,
                     choose: false,

@@ -30,9 +30,9 @@ All 9 steps reached the "All good" dashboard.
 | 5 | The slide shows only when the disk was not already confirmed on its card. Fixed for that case: the bottom bar says "Slide to the end to erase these disks." beside the button until it is done. |
 | 6 | Gone: setup pages show the four acts of demo 0.28, not "Step 7 of 9". |
 
-"Room left 42 GB" on an 85 GB disk is right: with one photos disk every photo is kept twice on it
-(Btrfs `dup`, ADR 0028, spec block 4), so half of the disk is room. The spec also asks the screens to
-say so and to offer a switch; no screen of 0.3 does either. Owner decision (demo 0.28 does not show it).
+"Room left 42 GB" on an 85 GB disk was right then: with one photos disk every photo was kept twice on
+it (Btrfs `dup`). Since ADR 0055 (owner 2026-12-22) one disk keeps one copy, so a new archive has the
+whole disk as room. An archive made before keeps its two copies and shows half.
 
 ## To check (not confirmed as a bug)
 

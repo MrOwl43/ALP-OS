@@ -9,4 +9,4 @@
 - **Legacy BIOS demand:** measure how many target machines are excluded before finalizing the UEFI-only decision.
 - **Update server operation and signing key custody:** process, rotation and revocation policy (non-code, but required before the first public release).
 - **Licensing and trademark** review of the final component list before publishing images or selling hardware (InsightFace models, Immich AGPL obligations, ZFS if ever added).
-- **Resolved in 0.3:** the single-disk default favours protection (data `dup`) with an advanced switch to `single`; the PC backup method is decided when the PC phase starts.
+- **Resolved in 0.3:** one disk keeps one copy of the data (`single`, metadata `dup`; owner 2026-12-22, ADR 0055; before that `dup`); the PC backup method is decided when the PC phase starts.

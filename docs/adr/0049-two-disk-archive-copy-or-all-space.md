@@ -21,7 +21,7 @@ standard.
    `install/start` with `"space": "all"`, `alp-installer --all-space`): data `single` over both
    disks, metadata `raid1`. It holds about as much as both disks together.
 3. More than two disks with "all the space" are refused (the archive uses at most two disks).
-   With one disk it is the normal one-disk layout (`dup`).
+   With one disk it is the normal one-disk layout (since ADR 0055: data `single`, metadata `dup`).
 4. A missing disk of an "all the space" archive makes the whole archive refuse to open
    (`can_lose() = 0`): no partial or read-only open with files missing. The person is asked to
    connect the disk again.

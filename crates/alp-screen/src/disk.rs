@@ -31,6 +31,8 @@ pub struct DiskUi {
     bar: gtk4::ProgressBar,
     used: gtk4::Label,
     space_group: adw::PreferencesGroup,
+    /// One disk or two, and what happens when one breaks.
+    safety: adw::ActionRow,
     /// "Rename archive" (demo 0.28); only while it is open.
     name_row: adw::ActionRow,
     name_group: adw::PreferencesGroup,
@@ -62,6 +64,10 @@ impl DiskUi {
         let problem = style::Note::new("bad", "");
         top.add(&problem.root);
         top.add(&place);
+        let safety = crate::icon_row("", "alp:hdd", Tone::Grey);
+        safety.set_subtitle_lines(0);
+        safety.set_visible(false);
+        top.add(&safety);
         page.add(&top);
 
         // The space bar and its words, under the disk's row.
@@ -142,6 +148,7 @@ impl DiskUi {
             bar,
             used,
             space_group,
+            safety,
             name_row,
             name_group,
             name: RefCell::new(None),
@@ -273,6 +280,12 @@ impl DiskUi {
         let a = Account::from_state(w);
         if self.last.borrow().as_ref() == Some(&(d.clone(), a.clone())) {
             return;
+        }
+        let safe = d.safety_keys().filter(|_| d.state == "open");
+        self.safety.set_visible(safe.is_some());
+        if let Some((title, line)) = safe {
+            self.safety.set_title(&t.t(title));
+            self.safety.set_subtitle(&t.t(line));
         }
         if d.state != "open" {
             self.place.set_title(&t.t("set.disk"));
