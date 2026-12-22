@@ -10,6 +10,8 @@ sub-categories ("Joe Biden in March 2010"), so sub-categories are followed
 too, two levels deep, but only those named after the person and not shared
 with others ("... with ...", "... and ...", families, meetings), so another
 person's face does not end up in the wrong folder.
+Sub-categories of work by the person ("Photographs by ...") are skipped:
+they hold photos the person took, not photos of them.
 
 Ends with a summary. Exit status: 2 when any person got no photos, 1 when
 fewer than --min-people people got at least --min-photos photos, else 0.
@@ -102,8 +104,9 @@ def members(category):
 
 
 def own(sub, name):
-    s = sub.lower()
-    return name.lower() in s and not any(w in s for w in SHARED)
+    s, n = sub.lower(), name.lower()
+    # "Photographs by <name>" holds photos the person took, not photos of them.
+    return n in s and f"by_{n}" not in s and not any(w in s for w in SHARED)
 
 
 def candidates(name, categories, want):

@@ -11,8 +11,8 @@ mobama Michelle_Obama Michelle_Obama_in_2010 Michelle_Obama_in_2011 Michelle_Oba
 harris Kamala_Harris Kamala_Harris_in_2021 Kamala_Harris_in_2022 Kamala_Harris
 pence Mike_Pence Mike_Pence_in_2018 Mike_Pence_in_2019 Mike_Pence
 pelosi Nancy_Pelosi Nancy_Pelosi_in_2019 Nancy_Pelosi_in_2021 Nancy_Pelosi
-schumer Chuck_Schumer Chuck_Schumer_in_2019 Chuck_Schumer
+schumer Charles_Schumer Charles_Schumer
 koch Christina_Koch Christina_Koch
-skelly Scott_Kelly Scott_Kelly_(astronaut)
+skelly Scott_J._Kelly Scott_J._Kelly
 whitson Peggy_Whitson Peggy_Whitson
 williams Sunita_Williams Sunita_Williams
