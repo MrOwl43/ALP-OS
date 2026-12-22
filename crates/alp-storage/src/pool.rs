@@ -11,6 +11,7 @@
 //! The pool key reaches `cryptsetup` only on stdin (`--key-file=-`), from a
 //! buffer that is wiped after use; never in argv, a file or a log.
 
+use alp_crypto::hide::hide;
 use alp_crypto::keys::PoolKey;
 use alp_hw::{HwError, PoolId, PoolPlan, Result};
 use zeroize::Zeroizing;
@@ -926,7 +927,10 @@ impl Run for System {
                 ok: o.status.success(),
                 code: o.status.code(),
                 stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                stderr: hide(
+                    &String::from_utf8_lossy(&o.stderr),
+                    stdin.unwrap_or_default(),
+                ),
             },
             Err(e) => Out {
                 ok: false,
@@ -962,6 +966,17 @@ mod tests {
         words_wrong: HashSet<String>,
         /// `luksDump` key slot lines for these (default: slot 0 only).
         dump: HashMap<String, String>,
+    }
+
+    #[test]
+    fn a_program_that_repeats_the_key_does_not_reach_the_log() {
+        let args = ["-c".to_string(), "cat >&2; exit 1".to_string()];
+        let out = System.run("sh", &args, Some(b"made-up-key-0123456789"));
+        assert_eq!(
+            (out.code, out.stderr.as_str()),
+            (Some(1), "<hidden>"),
+            "{out:?}"
+        );
     }
 
     impl Mock {

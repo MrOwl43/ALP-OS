@@ -200,7 +200,7 @@ pub enum RequestState {
     Rejected,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     pub id: String,
     pub name: String,
@@ -214,6 +214,13 @@ pub struct Request {
     phone_ref: Option<String>,
     created: Instant,
     pub state: RequestState,
+}
+
+/// Without its codes (ADR 0062).
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pairing::Request({}, {:?})", self.id, self.state)
+    }
 }
 
 struct Window {
