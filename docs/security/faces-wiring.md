@@ -12,7 +12,10 @@ in a VM; the code is tested with stand-in programs only. Read with `docs/securit
   `docs/plans/0.3-faces-screens.md`, signed-in console and open index only. It runs
   `/usr/bin/alp-faces` with one argument each, no shell, an empty environment, a time limit and
   a size limit, and passes on only answers it could read as JSON. Names, ids and answers are
-  checked again. A face picture is served only for a photo named in the last review, only as a
+  checked again. Turning off and removing a person need the ALP-OS Password, checked by alpd
+  with the same back-off as deleting photos. The program runs as the user `alp-faces` (58421)
+  inside the timer's own sandbox (`systemd-run`, every sandbox line of the service), for every
+  call but "on". A face picture is served only for a photo named in the last review, only as a
   JPEG of at most 4 MiB; the list is forgotten when the console locks or faces are turned off.
   Without the program every call says "not part of this version" (ALP-APP-100).
 - **Off by default:** nothing runs until the person turns it on in the page. The timer has no
@@ -26,11 +29,9 @@ in a VM; the code is tested with stand-in programs only. Read with `docs/securit
 
 ## Open points the owner should see
 
-1. **Turning off and removing a person: the password is checked by the screen, not by alpd.**
-   The screen signs in again with the password before it sends the request (as the plan says),
-   but alpd itself accepts `faces/off` from any signed-in console. Deleting photos in the
-   gallery, by contrast, sends the password to alpd. Recommendation: send the password with
-   `faces/off` and `faces/delete-person` and check it in alpd (small change on both sides).
+1. **Password for turning off and removing a person: closed.** The screen sends it, alpd checks
+   it (wrong passwords count towards the wait, as everywhere). Rename, naming a group and the
+   Yes/No answers ask none (nothing is lost).
 2. **Snapshots (faces.md, 8):** the index is Btrfs, but no code takes snapshots of it today
    (checked by search), so deleted face files are really gone. If index snapshots are added
    later, the face folder must be left out of them.
@@ -45,9 +46,12 @@ in a VM; the code is tested with stand-in programs only. Read with `docs/securit
 6. **Package not checked against Debian:** this session could not reach packages.debian.org or
    snapshot.debian.org. ADR 0052 names `libonnxruntime1.21` 1.21.0+dfsg-1. The first image
    build will fail loudly if the package is not in the snapshot.
-7. **alpd runs `alp-faces` as root** for the page's calls (review, answers, on, off). These read
-   only the face files and talk to the photo service; the photo decoding (`sync`) runs as the
-   limited user. A bug in how `alp-faces` reads the photo service's answers would run as root.
+7. **Root only for "on": closed in code, VERIFY on the box.** Review, answers, delete and off
+   run as `alp-faces` in the sandbox. "On" stays root because it creates the face folder inside
+   the index (owned by root) and gives it to `alp-faces`; it reads no photo and asks the photo
+   service nothing. To check on a box: `systemd-run` accepts every sandbox property, passes the
+   program's exit code back (`--wait`), and the screen's calls still answer within its
+   20 seconds (starting a sandboxed run takes a moment).
 8. **Image size:** the system image grows by about 280 MB (mostly the AuraFace model). Check
    T-BUDGET-01 (4 GB limit) on the next installed build.
 9. **Not on the frozen live stick:** the live profile (Chromium kiosk, frozen at 0.2.7) has no

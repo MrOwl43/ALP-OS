@@ -1433,7 +1433,10 @@ without it every `faces/*` call answers `404 faces.missing` (ALP-APP-100).
 Signed-in console and an open index (`409 locked`) for every call. Off on
 every box until `faces/on`. alpd runs `alp-faces` with one argument each (no
 shell, empty environment but `PATH`, time limit, 1 MiB answer limit, at most
-two at once: else `409 faces.busy`) and passes its answer on only after
+two at once: else `409 faces.busy`), as the user `alp-faces` inside the
+timer's sandbox (`systemd-run --pipe --wait` with every sandbox line of
+`alp-faces-sync.service`); only `faces/on` runs it as root (it makes the face
+folder in the index and gives it to that user) and passes its answer on only after
 reading it as a JSON object; anything else is `500 faces.failed`
 (ALP-APP-101; never the program's error text). Code:
 `crates/alp-core/src/live_faces.rs`; the page: `crates/alp-screen/src/people_page.rs`.
@@ -1450,7 +1453,9 @@ reading it as a JSON object; anything else is `500 faces.failed`
 - `POST faces/on {}` → 200 `{"enabled": true}`; starts the timer when the
   photo service runs (alpd's 30 s tick starts it later otherwise, and only
   while faces are on). `409 faces.busy` while turning off.
-- `POST faces/off {}` → 202 `{"enabled": false}` at once: alpd stops the timer
+- `POST faces/off {password}` → 202 `{"enabled": false}` at once (the
+  ALP-OS Password, checked first with the sign-in back-off: `400
+  request.json` without it, `403 password.wrong`, `429 password.wait`): alpd stops the timer
   and any run, then `alp-faces off` in the background (removes every face and
   person ALP-OS made in the photo service, then the face files); `review`
   answers `{"enabled": false}` meanwhile. An `off` that could not finish is
@@ -1458,13 +1463,13 @@ reading it as a JSON object; anything else is `500 faces.failed`
 - `POST faces/answer {key: number, answer: "yes"|"no"|"not-a-face"}`,
   `POST faces/name-group {group: uuid, name}`, `POST faces/rename {person:
   number, name}`, `POST faces/delete-person {person: number, forget_faces?:
-  bool}` → 200, `alp-faces`' answer (`{"done": true}` or `{"queued": true}`).
+  bool, password}` (password as for `faces/off`) → 200, `alp-faces`' answer (`{"done": true}` or `{"queued": true}`).
   Names: 1 to 60 characters after folding spaces, no control characters, no
-  direction marks; else `400 request.json`. `409 faces.busy` while turning off.
+  direction marks; else `400 request.json`. `409 faces.busy` while turning off,
+`409 faces.off` when face recognition was never turned on.
 
-The screen asks the ALP-OS Password (a new `console/signin`) and the slide
-before `faces/off` and `faces/delete-person`; alpd itself does not take a
-password for them (docs/security/faces-wiring.md, point 1).
+The screen asks the ALP-OS Password and the slide before `faces/off` and
+`faces/delete-person`, and sends the password with them.
 
 ## Other errors
 
