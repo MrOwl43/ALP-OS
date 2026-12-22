@@ -21,6 +21,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::dialogs::{self, Confirm, Ctx, Danger};
+use crate::pages::row;
 use crate::style::{self, Tone};
 
 /// Largest face picture read from alpd (a preview JPEG).
@@ -62,16 +63,16 @@ impl PeoplePage {
             .subtitle(ctx.t("people3.off.sub"))
             .use_markup(false)
             .build();
-        switch.add_prefix(&chip("person", Tone::Blue));
+        switch.add_prefix(&style::chip("alp:person", Tone::Blue, 20));
         top.add(&switch);
         page.add(&top);
 
         let about = adw::PreferencesGroup::new();
         for (k, icon, tone) in [
-            ("people3.private", "lockC", Tone::Ok),
-            ("people3.slow", "clock", Tone::Blue),
+            ("people3.private", "alp:lockC", Tone::Ok),
+            ("people3.slow", "alp:clock", Tone::Blue),
         ] {
-            about.add(&demo_row(&ctx.t(k), "", icon, tone));
+            about.add(&row(&ctx.t(k), "", icon, tone));
         }
         page.add(&about);
 
@@ -98,10 +99,10 @@ impl PeoplePage {
             &page,
         );
 
-        let entry = demo_row(
+        let entry = row(
             &ctx.t("people3.title"),
             &ctx.t("people3.row.off"),
-            "person",
+            "alp:person",
             Tone::Blue,
         );
         let open = style::button("go-next-symbolic", &ctx.t("set.open"), &[]);
@@ -423,10 +424,10 @@ impl PeoplePage {
     fn draw_people(self: &Rc<Self>, r: &Review) {
         self.people.set_visible(true);
         if r.people.is_empty() {
-            let none = demo_row(
+            let none = row(
                 &self.ctx.t("people3.people.none"),
                 &self.ctx.t("people3.people.none.d"),
-                "person",
+                "alp:person",
                 Tone::Grey,
             );
             self.add(&self.people, &none);
@@ -526,19 +527,25 @@ impl PeoplePage {
             .overflow(gtk4::Overflow::Hidden)
             .build();
         frame.update_property(&[gtk4::accessible::Property::Label(label)]);
-        let img = style::demo_icon("person", size / 2, Tone::Grey.ink());
-        // The icon sits in the middle of the square until the face is read.
-        img.set_size_request(style::px(size), style::px(size));
-        frame.append(&img);
+        // A person drawing in the middle of the square until the face is
+        // read; then the face takes its place.
+        let icon = style::glyph("alp:person", Tone::Grey, size / 2);
+        icon.set_size_request(style::px(size), style::px(size));
+        frame.append(&icon);
         let Some(face) = face.cloned() else {
             return frame.upcast();
         };
         let asset = face.asset.clone();
-        let show = move |t: &gdk::Texture| {
-            if let Some(cut) = cut(t, &face) {
-                // A fixed square: the picture never stretches the row.
-                img.set_paintable(Some(&cut));
-                img.set_pixel_size(style::px(size));
+        let show = {
+            let frame = frame.clone();
+            move |t: &gdk::Texture| {
+                if let Some(cut) = cut(t, &face) {
+                    // A fixed square: the picture never stretches the row.
+                    let img = gtk4::Image::from_paintable(Some(&cut));
+                    img.set_pixel_size(style::px(size));
+                    frame.remove(&icon);
+                    frame.append(&img);
+                }
             }
         };
         if let Some(t) = self.pictures.borrow().get(&asset) {
@@ -563,31 +570,6 @@ impl PeoplePage {
 /// The page's direction (the language's), for names shown alone.
 fn rtl() -> bool {
     gtk4::Widget::default_direction() == gtk4::TextDirection::Rtl
-}
-
-/// One of the demo's built-in icons on a tinted square, as `pages::row`
-/// draws a theme icon.
-fn chip(id: &str, tone: Tone) -> gtk4::Image {
-    // White on the tinted square, as `.chip` draws theme icons.
-    let i = style::demo_icon(id, 22, "#ffffff");
-    i.add_css_class("chip");
-    i.add_css_class(tone.class());
-    i.set_halign(gtk4::Align::Start);
-    i.set_valign(gtk4::Align::Center);
-    i
-}
-
-/// A settings row (as `pages::row`) with a demo icon.
-fn demo_row(title: &str, subtitle: &str, icon: &str, tone: Tone) -> adw::ActionRow {
-    let r = adw::ActionRow::builder()
-        .title(title)
-        .use_markup(false)
-        .build();
-    if !subtitle.is_empty() {
-        r.set_subtitle(subtitle);
-    }
-    r.add_prefix(&chip(icon, tone));
-    r
 }
 
 /// The face's square, cut from the full picture.
