@@ -2674,7 +2674,17 @@ impl Live {
         self.need_open()?;
         // Encrypt later copies the whole archive for hours, Start over
         // deletes it: nobody opens or changes the folder then.
-        if !matches!(route, "secret/lock" | "secret/move/stop") && self.archive_busy() {
+        // (Looking into it is refused by `enter`.)
+        let looks = matches!(
+            route,
+            "secret/lock"
+                | "secret/move/stop"
+                | "secret/list"
+                | "secret/find"
+                | "secret/view"
+                | "secret/move/find"
+        );
+        if !looks && self.archive_busy() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
         match route {
@@ -2710,6 +2720,7 @@ impl Live {
                 self.import_may()?;
                 live_secret::start_move(self.secret_enter()?, &b)
             }
+            "secret/move/find" => live_secret::find_move(&self.secret_enter()?, &body(req)?),
             "secret/move/go-on" => {
                 body(req)?;
                 self.import_may()?;
@@ -3531,6 +3542,7 @@ impl Live {
             | "secret/remove"
             | "secret/out"
             | "secret/move"
+            | "secret/move/find"
             | "secret/move/go-on"
             | "secret/move/stop"
             | "secret/returned/delete"
@@ -3727,6 +3739,7 @@ impl Live {
             | "secret/remove"
             | "secret/out"
             | "secret/move"
+            | "secret/move/find"
             | "secret/move/go-on"
             | "secret/move/stop"
             | "secret/returned/delete"
@@ -10238,7 +10251,7 @@ mod tests {
     /// itself needs its own password on top.
     #[test]
     fn the_secret_folder_is_for_the_signed_in_console_only() {
-        const ROUTES: [&str; 14] = [
+        const ROUTES: [&str; 15] = [
             "create",
             "unlock",
             "password",
@@ -10250,6 +10263,7 @@ mod tests {
             "remove",
             "out",
             "move",
+            "move/find",
             "move/go-on",
             "move/stop",
             "returned/delete",

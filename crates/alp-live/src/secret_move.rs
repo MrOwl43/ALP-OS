@@ -11,7 +11,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::hash::{Hash as _, Hasher as _};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -181,16 +180,22 @@ impl Lists {
     }
 }
 
+/// A photo in the photo service, with the moving half of a live photo:
+/// deleting the photo deletes that too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Half {
+    /// It does not have this photo (any more).
+    Gone,
+    Alone,
+    With(String),
+}
+
 /// The archive's side.
 trait From {
     /// The archive's folders and the photo service's store.
     fn roots(&self) -> (&Path, &Path);
-    /// The moving half of a live photo as the photo service has it now:
-    /// deleting the photo deletes that too. `Err`: not known, or it has no
-    /// such photo.
-    fn half(&self, id: &str) -> Result<Option<String>, String>;
-    /// It is known not to have this one any more.
-    fn gone(&self, id: &str) -> bool;
+    /// What the photo service has of this one now. `Err`: it does not say.
+    fn half(&self, id: &str) -> Result<Half, String>;
     /// Name and place of the moving half of a live photo.
     fn live(&self, id: &str) -> Option<(String, PathBuf)>;
     /// Everything written is on the disks, and what is read next comes from
@@ -213,6 +218,8 @@ enum End {
     /// The photo service did not delete: the copies are safe, some
     /// originals are still there.
     Gallery(String),
+    /// The photo service does not answer, so its photos wait.
+    NoGallery(String),
     Disk(String),
 }
 
@@ -262,7 +269,10 @@ struct Work<'a> {
     to: &'a Places,
     from: &'a mut dyn From,
     free: &'a dyn Fn() -> u64,
+    /// Copy no more: what is copied whole is brought to its end.
     cancel: &'a AtomicBool,
+    /// The folder closes: everything ends as soon as it is safe.
+    close: &'a AtomicBool,
     say: &'a mut dyn FnMut(At),
     at: At,
     /// It goes on with a plan from before.
@@ -309,6 +319,7 @@ impl Work<'_> {
             // A number a file, not its name: there can be a million.
             let seen = std::cell::RefCell::new(HashSet::new());
             let short = |p: &Path| {
+                use std::hash::{Hash, Hasher};
                 let mut h = std::hash::DefaultHasher::new();
                 p.hash(&mut h);
                 h.finish()
@@ -384,7 +395,7 @@ impl Work<'_> {
     fn read_back(&self, lot: &Lot) -> Result<Option<PathBuf>, End> {
         self.from.settle().map_err(End::Disk)?;
         for p in &lot.pairs {
-            match same_as(&self.to.archive, &p.copy, p.size, &p.sha256, self.cancel) {
+            match same_as(&self.to.archive, &p.copy, p.size, &p.sha256, self.close) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Some(p.copy.clone())),
                 Err(_) => return Err(End::Asked),
@@ -411,15 +422,17 @@ impl Work<'_> {
         // Asked now: a phone can add the moving half later, and deleting the
         // photo deletes that too.
         let live = match &i.id {
-            Some(id) => match self.from.half(id) {
-                Ok(l) => l,
-                Err(_) => return Ok(None),
+            Some(id) => match self.from.half(id).map_err(End::NoGallery)? {
+                Half::Gone => return Ok(None),
+                Half::Alone => None,
+                Half::With(l) => Some(l),
             },
             None => None,
         };
         if let Some(id) = &live {
             // Without its moving half it would lose something: it stays.
             let Some((name, at)) = self.from.live(id) else {
+                self.from.half(id).map_err(End::NoGallery)?;
                 return Ok(None);
             };
             let ext = crate::filelist::extension(&name);
@@ -498,11 +511,11 @@ impl Work<'_> {
         let mut ids: HashMap<String, usize> = HashMap::new();
         for p in &lot.pairs {
             // What is deleted already is noted when it goes on.
-            if self.cancel.load(Ordering::Relaxed) {
+            if self.close.load(Ordering::Relaxed) {
                 return Err(End::Asked);
             }
             let safe = !again
-                || match same_as(&self.to.archive, &p.copy, p.size, &p.sha256, self.cancel) {
+                || match same_as(&self.to.archive, &p.copy, p.size, &p.sha256, self.close) {
                     Ok(ok) => ok,
                     Err(_) => return Err(End::Asked),
                 };
@@ -524,7 +537,7 @@ impl Work<'_> {
                 (at, id) => {
                     let gone = match (at, id) {
                         (Some(at), _) => is_gone(self.from.roots().0, at),
-                        (None, Some(id)) => self.from.gone(id),
+                        (None, Some(id)) => self.from.half(id).map_err(End::Gallery)? == Half::Gone,
                         (None, None) => false,
                     };
                     if gone {
@@ -543,12 +556,10 @@ impl Work<'_> {
             if keep.contains(&id) {
                 continue;
             }
-            match self.from.half(&id) {
-                Ok(Some(_)) if parts < 2 => self.at.failed += 1,
-                Ok(_) => go.push(id),
-                // Deleted when this lot was cut off, or it does not answer:
-                // then the delete says so.
-                Err(_) => go.push(id),
+            match self.from.half(&id).map_err(End::Gallery)? {
+                Half::With(_) if parts < 2 => self.at.failed += 1,
+                // Gone: deleted when this lot was cut off.
+                _ => go.push(id),
             }
         }
         let mut ids = go;
@@ -647,15 +658,11 @@ impl From for Real {
         (Path::new(archive::FILES_MNT), Path::new(immich::ORIGINALS))
     }
 
-    fn half(&self, id: &str) -> Result<Option<String>, String> {
-        immich::asset(id)
-            .map_err(|f| f.message)?
-            .map(|a| a.live)
-            .ok_or_else(|| "it is not there".into())
-    }
-
-    fn gone(&self, id: &str) -> bool {
-        matches!(immich::asset(id), Ok(None))
+    fn half(&self, id: &str) -> Result<Half, String> {
+        Ok(match immich::asset(id).map_err(|f| f.message)? {
+            None => Half::Gone,
+            Some(a) => a.live.map_or(Half::Alone, Half::With),
+        })
     }
 
     fn live(&self, id: &str) -> Option<(String, PathBuf)> {
@@ -704,6 +711,8 @@ struct Job {
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+/// The folder closes: also what [`Work::originals`] does ends.
+static CLOSE: AtomicBool = AtomicBool::new(false);
 /// The person stopped it: the rest is not moved later either.
 static DROP: AtomicBool = AtomicBool::new(false);
 /// The look for photos that came back ends too.
@@ -736,6 +745,7 @@ pub fn working() -> bool {
 /// It ends at a safe point and goes on at the next opening.
 pub fn ask_stop() {
     CANCEL_LOOK.store(true, Ordering::Relaxed);
+    CLOSE.store(true, Ordering::Relaxed);
     CANCEL.store(true, Ordering::Relaxed);
 }
 
@@ -853,6 +863,7 @@ fn begin() -> Result<(), Fail> {
         before: 0,
     });
     CANCEL.store(false, Ordering::Relaxed);
+    CLOSE.store(false, Ordering::Relaxed);
     DROP.store(false, Ordering::Relaxed);
     Ok(())
 }
@@ -892,6 +903,7 @@ fn work(l: &Lists, fresh: Fresh, again: bool) {
                 .map_or(0, |(size, free)| free.saturating_sub(index::reserve(size)))
         },
         cancel: &CANCEL,
+        close: &CLOSE,
         say: &mut |at| update(|j| j.at = at),
         at: At::default(),
         again,
@@ -935,6 +947,13 @@ fn why(e: &End) -> (&'static str, String) {
             (
                 "secret.move_gallery",
                 "The copies are in the Secret folder, but the gallery still has some of the originals. They are deleted the next time you open the folder.".into(),
+            )
+        }
+        End::NoGallery(e) => {
+            eprintln!("alpd: secret folder: the photo service does not answer: {e}");
+            (
+                "secret.move_no_gallery",
+                "The gallery does not answer now. The files that were not moved are still in your archive. Go on in a few minutes.".into(),
             )
         }
         End::Disk(e) => {
@@ -1153,6 +1172,8 @@ mod tests {
         /// Id of an imported file.
         imported: Vec<(PathBuf, String)>,
         broken: bool,
+        /// It answers no question.
+        silent: bool,
         deleted: Vec<String>,
         forgot: (usize, usize),
     }
@@ -1161,14 +1182,15 @@ mod tests {
         fn roots(&self) -> (&Path, &Path) {
             (&self.files, &self.store)
         }
-        fn half(&self, id: &str) -> Result<Option<String>, String> {
-            if self.deleted.iter().any(|d| d == id) {
-                return Err("not there".into());
+        fn half(&self, id: &str) -> Result<Half, String> {
+            if self.silent {
+                return Err("no answer".into());
             }
-            Ok((id == "c").then(|| "half".into()))
-        }
-        fn gone(&self, id: &str) -> bool {
-            self.deleted.iter().any(|d| d == id)
+            Ok(match id {
+                _ if self.deleted.iter().any(|d| d == id) => Half::Gone,
+                "c" => Half::With("half".into()),
+                _ => Half::Alone,
+            })
         }
         fn settle(&self) -> Result<(), String> {
             Ok(())
@@ -1208,6 +1230,7 @@ mod tests {
         to: Places,
         from: Fake,
         cancel: AtomicBool,
+        close: AtomicBool,
         room: u64,
     }
 
@@ -1249,10 +1272,12 @@ mod tests {
                     ],
                     imported: vec![("Cameras/Canon/2024/2024-01/A.JPG".into(), "a-id".into())],
                     broken: false,
+                    silent: false,
                     deleted: Vec::new(),
                     forgot: (0, 0),
                 },
                 cancel: AtomicBool::new(false),
+                close: AtomicBool::new(false),
                 room: 1 << 40,
                 d,
             }
@@ -1294,6 +1319,7 @@ mod tests {
                 from: &mut self.from,
                 free: &|| room,
                 cancel: &self.cancel,
+                close: &self.close,
                 say: &mut |_| {},
                 at: At::default(),
                 again: true,
@@ -1525,6 +1551,7 @@ mod tests {
             from: &mut t.from,
             free: &|| 1 << 40,
             cancel: &t.cancel,
+            close: &t.close,
             say: &mut |_| {},
             at: At::default(),
             again: false,
@@ -1532,6 +1559,64 @@ mod tests {
         w.originals(&lot, false).unwrap();
         assert_eq!(w.at.failed, 1);
         assert!(t.from.deleted.is_empty());
+        // Not known is not "it has none".
+        t.from.silent = true;
+        let mut w = Work {
+            l: &t.l,
+            to: &t.to,
+            from: &mut t.from,
+            free: &|| 1 << 40,
+            cancel: &t.cancel,
+            close: &t.close,
+            say: &mut |_| {},
+            at: At::default(),
+            again: false,
+        };
+        assert!(matches!(w.originals(&lot, false), Err(End::Gallery(_))));
+        assert!(t.from.deleted.is_empty());
+    }
+
+    #[test]
+    fn a_gallery_that_is_not_up_yet_does_not_use_up_the_plan() {
+        let mut t = Test::new("silent");
+        t.plan();
+        t.from.silent = true;
+        let (r, at) = t.run();
+        assert!(matches!(r, Err(End::NoGallery(_))), "{r:?}");
+        // What was before it is moved, and the rest waits.
+        assert_eq!((at.files, at.failed), (2, 0));
+        assert!(t.l.plan().exists() && !t.outside("B.JPG"));
+        t.from.silent = false;
+        let (r, at) = t.run();
+        assert_eq!((r, at.files, at.failed), (Ok(()), 4, 1));
+        assert_eq!(t.from.deleted.len(), 2);
+    }
+
+    #[test]
+    fn a_stop_leaves_no_file_in_both_places() {
+        let mut t = Test::new("both");
+        t.plan();
+        // The person stops it after the first file.
+        let (l, to, cancel) = (&t.l, &t.to, &t.cancel);
+        let mut w = Work {
+            l,
+            to,
+            from: &mut t.from,
+            free: &|| 1 << 40,
+            cancel,
+            close: &t.close,
+            say: &mut |at: At| {
+                if at.files == 1 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+            at: At::default(),
+            again: false,
+        };
+        assert_eq!(w.run(), Err(End::Asked));
+        assert!(t.inside("Cameras/Canon/2024/2024-01/A.JPG").is_some());
+        assert!(!t.outside("A.JPG") && t.outside("B.JPG"));
+        assert!(!t.l.lot().exists());
     }
 
     #[test]

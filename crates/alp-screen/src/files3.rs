@@ -747,7 +747,18 @@ impl FilesUi {
         }
     }
 
+    /// First how many files that are: more than the one that was chosen can
+    /// belong to it.
     fn ask_move(self: &Rc<Self>, ask: Value, name: &str, folder: bool) {
+        let (me, name) = (self.clone(), name.to_string());
+        self.ctx
+            .post("live/secret/move/find", ask.clone(), move |r| match r {
+                Ok(v) => me.ask_move_of(ask, &name, folder, v["files"].as_u64().unwrap_or(0)),
+                Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+            });
+    }
+
+    fn ask_move_of(self: &Rc<Self>, ask: Value, name: &str, folder: bool, files: u64) {
         let t = &self.ctx.texts;
         let title = t.fill(
             if folder {
@@ -758,6 +769,19 @@ impl FilesUi {
             &[("name", name)],
         );
         let mut body = t.t("secret.move.sub");
+        if files > 1 {
+            body = format!(
+                "{} {body}",
+                t.fill(
+                    if folder {
+                        "secret.move.count"
+                    } else {
+                        "secret.move.with"
+                    },
+                    &[("n", &files.to_string())]
+                )
+            );
+        }
         if !self.secret.view().encrypted {
             body = format!("{body}\n\n{}", t.t("secret.move.sub.plain"));
         }

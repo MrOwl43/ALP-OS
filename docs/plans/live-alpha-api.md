@@ -1004,7 +1004,7 @@ the archive's disk; allowed file systems only).
     or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for
     this session.
   - `POST secret/move {key}` or `{path, search, kind, format, device}` (never without any) → 202: move files of the archive into it.
-    `POST secret/move/stop`, `POST secret/move/go-on`, `POST secret/returned/delete`.
+    `POST secret/move/find`, asked the same: `{files, bytes}`, with what belongs to them. `POST secret/move/stop`, `POST secret/move/go-on`, `POST secret/returned/delete`.
   - `POST secret/delete/confirm {password}` with the ALP-OS Password, not the folder's → `{confirm}`, for one
     `POST secret/delete {confirm}`.
   - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.

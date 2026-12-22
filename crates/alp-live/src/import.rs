@@ -788,8 +788,20 @@ pub(crate) fn rewrite(
     new: &dyn Fn(&str) -> Option<Option<String>>,
 ) -> std::io::Result<()> {
     let change = new;
-    if !at.exists() {
+    // Mostly there is nothing to change, and a list can be long.
+    let Ok(f) = fs::File::open(at) else {
         return Ok(());
+    };
+    let mut r = BufReader::new(f);
+    let mut l = Vec::new();
+    loop {
+        l.clear();
+        if r.read_until(b'\n', &mut l)? == 0 {
+            return Ok(());
+        }
+        if std::str::from_utf8(&l).is_ok_and(|l| change(l.trim_end()).is_some()) {
+            break;
+        }
     }
     let mut new = at.as_os_str().to_owned();
     new.push(".new");
@@ -1005,7 +1017,7 @@ fn month_state(at: &Path) -> MonthState {
 }
 
 /// The part of a name that a pair shares (`IMG_1` of `IMG_1.CR2.xmp`).
-pub fn stem(name: &str) -> &str {
+fn stem(name: &str) -> &str {
     name.char_indices()
         .skip(1)
         .find(|&(_, c)| c == '.')
@@ -1020,6 +1032,26 @@ fn numbered(name: &str, n: u32) -> String {
     } else {
         format!("{s} ({n}){}", &name[s.len()..])
     }
+}
+
+/// Removes a folder of unfinished copies ([`STAGING`], [`TAKING`]). With
+/// gocryptfs a power cut can leave a new folder in it, or itself, that
+/// cannot be listed; those are empty, and an empty one can be removed all
+/// the same.
+pub(crate) fn clear_staging(at: &Path) -> std::io::Result<()> {
+    match fs::remove_dir(at) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {}
+    }
+    for e in fs::read_dir(at)?.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            fs::remove_dir(e.path()).or_else(|_| fs::remove_dir_all(e.path()))?;
+        } else {
+            fs::remove_file(e.path())?;
+        }
+    }
+    fs::remove_dir(at)
 }
 
 /// Makes a folder of the archive, with its owner, one level at a time. Each
@@ -1102,9 +1134,7 @@ pub fn run(
     let start = |e: std::io::Error| (Stop::Archive(e.to_string()), at);
     // Only ours, and only unfinished copies.
     let staging = p.archive.join(STAGING);
-    if fs::symlink_metadata(&staging).is_ok_and(|m| m.is_dir()) {
-        fs::remove_dir_all(&staging).map_err(start)?;
-    }
+    clear_staging(&staging).map_err(start)?;
     fs::create_dir(&staging)
         .and_then(|()| (p.settle)())
         .map_err(start)?;
@@ -1118,7 +1148,7 @@ pub fn run(
     };
     let res = w.all(&notes, &known, source, meta, day, say);
     let kept = w.catalog.keep().and_then(|()| w.done.keep());
-    let _ = fs::remove_dir_all(&staging);
+    let _ = clear_staging(&staging);
     if res.is_ok() {
         // The names on it are not needed any more.
         let _ = fs::remove_file(notes.list());

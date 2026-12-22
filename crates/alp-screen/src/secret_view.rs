@@ -199,6 +199,8 @@ pub const KEYS: &[&str] = &[
     "secret.move.ask",
     "secret.move.ask.folder",
     "secret.move.sub",
+    "secret.move.count",
+    "secret.move.with",
     "secret.move.sub.plain",
     "secret.move.go",
     "secret.moving",

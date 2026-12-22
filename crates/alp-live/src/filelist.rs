@@ -94,7 +94,7 @@ pub fn extension(name: &str) -> String {
 }
 
 /// Where a file is.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     /// In the archive's own folders.
     Archive(PathBuf),

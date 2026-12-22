@@ -127,7 +127,11 @@ impl Folder {
             return Err(Error::Failed("there is a Secret folder already".into()));
         }
         // Never held a file of the person's: those come after the rename.
-        remove_all(&new.at).map_err(io)?;
+        // One that cannot be removed (its folders can be unreadable after a
+        // power cut) goes with the deleted ones.
+        remove_all(&new.at)
+            .or_else(|_| fs::rename(&new.at, free_gone(files)))
+            .map_err(io)?;
         private_dir(&new.at).map_err(io)?;
         private_dir(&new.data()).map_err(io)?;
         vault::init_n(&new.data(), password, SCRYPTN)?;
@@ -469,7 +473,7 @@ fn mount(password: &str) -> Result<(), Error> {
     vault::secret_mount(&f.conf(), &f.data(), at, password)?;
     // Unfinished copies of a move or an import that was cut off.
     for d in [crate::import::TAKING, crate::import::STAGING] {
-        let _ = remove_all(&files().join(d));
+        let _ = crate::import::clear_staging(&files().join(d));
     }
     let mut new = false;
     let mut res = Ok(());
