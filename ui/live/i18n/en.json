@@ -2074,5 +2074,7 @@
  "name3.pw": "Rename the archive",
  "about3.name.none": "No name yet. You can name it in Backup Disk.",
  "err.archive.name": "Choose a name of 1 to 40 characters.",
- "err.archive.name_failed": "The new name could not be saved. The archive keeps its name."
+ "err.archive.name_failed": "The new name could not be saved. The archive keeps its name.",
+ "msg.event.pool.check.title": "Photo disk check",
+ "msg.event.pool.check": "The photo disks were checked"
 }
