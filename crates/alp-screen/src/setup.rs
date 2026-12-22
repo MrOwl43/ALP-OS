@@ -59,7 +59,9 @@ pub(crate) fn step_name(page: &str) -> &'static str {
         p if p == PAGES[7] || p == PAGES[8] => "setup.name.protect",
         p if p == PAGES[0] => "step.3",
         p if p == PAGES[1] || p == crate::where_page::PAGE => "step.4",
-        p if p == PAGES[6] || p == PAGES[2] || p == PAGES[3] => "step.5",
+        p if p == PAGES[6] || p == PAGES[9] || p == PAGES[10] || p == PAGES[2] || p == PAGES[3] => {
+            "step.5"
+        }
         _ => "step.6",
     }
 }
@@ -81,7 +83,15 @@ pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
         // 0.2.89 order (spec 4.1): the archive's place, then the password.
         p if p == crate::where_page::PAGE || p == "install" => 4 + stick,
         p if p == PAGES[0] => 5 + stick,
-        p if p == PAGES[7] || p == PAGES[8] || p == PAGES[1] || p == PAGES[6] => 6 + stick,
+        p if p == PAGES[7]
+            || p == PAGES[8]
+            || p == PAGES[1]
+            || p == PAGES[6]
+            || p == PAGES[9]
+            || p == PAGES[10] =>
+        {
+            6 + stick
+        }
         p if p == PAGES[2] || p == PAGES[3] => 7 + stick,
         _ => of,
     }
@@ -180,7 +190,7 @@ pub type NameHook = Rc<dyn Fn(String)>;
 pub type FlagHook = Rc<dyn Fn(bool)>;
 
 /// The pages this module adds to the stack.
-const PAGES: [&str; 9] = [
+const PAGES: [&str; 11] = [
     "setup-password",
     "setup-pool",
     "setup-recovery",
@@ -190,6 +200,9 @@ const PAGES: [&str; 9] = [
     "setup-words",
     "setup-protect",
     "setup-summary",
+    // ADR 0041 (demo 0.28 `restored`, `restorefail`).
+    "setup-restored",
+    "setup-restorefail",
 ];
 
 pub struct SetupUi {
@@ -343,7 +356,6 @@ pub struct SetupUi {
     pp_on: gtk4::CheckButton,
     pp: gtk4::PasswordEntry,
     words_go: gtk4::Button,
-    words_bar: gtk4::ProgressBar,
     words_note: style::Note,
     /// An `archive/reopen-pool` call is out.
     words_busy: Cell<bool>,
@@ -402,6 +414,8 @@ pub struct SetupUi {
     standalone: Cell<bool>,
     /// Where Settings goes after such a code is saved or left.
     pub on_standalone_done: std::cell::RefCell<Option<Box<dyn Fn()>>>,
+    /// The restore pages' parts (ADR 0041, `restore_page.rs`).
+    restore: crate::restore_page::RestoreUi,
 }
 
 pub(crate) fn text(t: &Texts, key: &str, fallback: &str) -> String {
@@ -737,6 +751,7 @@ impl SetupUi {
         stack: &gtk4::Stack,
     ) -> Rc<Self> {
         let t = &texts;
+        let restore = crate::restore_page::RestoreUi::new(t);
         // 1. Password.
         let pw1 = gtk4::PasswordEntry::builder()
             .show_peek_icon(true)
@@ -875,6 +890,7 @@ impl SetupUi {
                     "You type it to sign in. Write it down and keep it somewhere safe.",
                 ),
                 &[
+                    restore.remember.upcast_ref(),
                     pw_form.upcast_ref(),
                     pw_set_box.upcast_ref(),
                     pw_none_box.upcast_ref(),
@@ -1327,22 +1343,17 @@ impl SetupUi {
         words_form.append(&sheet);
         words_form.append(&pp_on);
         words_form.append(&pp_field);
-        let words_go = main_button(
-            "document-open-symbolic",
-            &text(t, "reopen.go", "Open my archive"),
-        );
-        let words_bar = gtk4::ProgressBar::builder()
-            .show_text(true)
-            .visible(false)
-            .build();
+        let words_go = main_button("document-open-symbolic", &text(t, "restore.go", "Restore"));
         let words_note = style::Note::new(
             "",
             &text(
                 t,
-                "reopen.note",
-                "Nothing on the disks changes until the words are right.",
+                "restore.note",
+                "Nothing on the disks changes until your password or your words are right.",
             ),
         );
+        words_form.prepend(&restore.words_intro.root);
+
         let words_foot = style::Note::new(
             "pencil",
             &text(
@@ -1351,21 +1362,24 @@ impl SetupUi {
                 "Lost the words? Without them nobody can open this archive, not even us. You can restart and install again without this disk.",
             ),
         );
+        let _ = restore.foot.set(words_foot.root.clone().upcast());
         stack.add_named(
             &page(
                 t,
                 2,
                 ("folder-open-symbolic", Tone::Ok),
-                &text(t, "reopen.title", "Type your recovery words"),
+                &text(t, "restore.title", "Restore your ALP-Archive"),
                 &text(
                     t,
-                    "reopen.sub",
-                    "These are the words you wrote down or photographed when you made this archive. They open it again with all your photos.",
+                    "restore.sub",
+                    "Open it with your ALP-OS Password or your 12 recovery words.",
                 ),
                 &[
+                    restore.tabs.upcast_ref(),
+                    restore.pw_box.upcast_ref(),
+                    restore.steps.upcast_ref(),
                     words_form.upcast_ref(),
                     words_note.root.upcast_ref(),
-                    words_bar.upcast_ref(),
                     words_go.upcast_ref(),
                     words_foot.root.upcast_ref(),
                     why_line(
@@ -1378,6 +1392,61 @@ impl SetupUi {
                 crate::style::SETUP_W,
             ),
             Some(PAGES[6]),
+        );
+
+        // 2c. Restored, and 2d. could not be restored (demo 0.28).
+        let done_phones = style::Note::new(
+            "",
+            &text(
+                t,
+                "restored.phones",
+                "Phones: you can connect them in the next step, or later in Settings > Phones.",
+            ),
+        );
+        stack.add_named(
+            &page(
+                t,
+                2,
+                ("object-select-symbolic", Tone::Ok),
+                &text(t, "restored.title", "Your ALP-Archive is restored"),
+                &text(
+                    t,
+                    "restored.sub",
+                    "Everything came back: your photos and your settings.",
+                ),
+                &[
+                    restore.done_pw.root.upcast_ref(),
+                    done_phones.root.upcast_ref(),
+                    restore.done_go.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[9]),
+        );
+        stack.add_named(
+            &page(
+                t,
+                2,
+                ("dialog-warning-symbolic", Tone::Bad),
+                &text(t, "restorefail.title", "We couldn't restore your ALP-Archive"),
+                &text(t, "restorefail.sub", "Nothing was deleted."),
+                &[
+                    restore.fail_line.root.upcast_ref(),
+                    style::Note::new(
+                        "",
+                        &text(
+                            t,
+                            "restorefail.check",
+                            "Check that the hard disk's cable is firmly plugged in, then click Try again.",
+                        ),
+                    )
+                    .root
+                    .upcast_ref(),
+                    restore.fail_retry.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[10]),
         );
 
         // 3. Recovery code: the password, then the words on a "paper".
@@ -1679,7 +1748,6 @@ impl SetupUi {
             pp_on,
             pp,
             words_go,
-            words_bar,
             words_note,
             words_busy: Cell::new(false),
             words_answered: Cell::new(false),
@@ -1712,6 +1780,7 @@ impl SetupUi {
             setup_pw: Rc::new(std::cell::RefCell::new(None)),
             standalone: Cell::new(false),
             on_standalone_done: std::cell::RefCell::new(None),
+            restore,
         });
         {
             let u = ui.clone();
@@ -1901,6 +1970,49 @@ impl SetupUi {
             }
             let u = ui.clone();
             ui.pp.connect_activate(move |_| u.reopen());
+            // ADR 0041: the restore page's tabs, the password page's
+            // "remember?" question, and the end pages.
+            let u = ui.clone();
+            ui.restore.pw.connect_activate(move |_| u.reopen());
+            let u = ui.clone();
+            ui.restore.tab_pw.connect_toggled(move |b| {
+                if b.is_active() {
+                    u.restore_tab(alp_screen::restore_view::Tab::Password);
+                }
+            });
+            let u = ui.clone();
+            ui.restore.tab_words.connect_toggled(move |b| {
+                if b.is_active() {
+                    u.restore_tab(alp_screen::restore_view::Tab::Words);
+                }
+            });
+            let u = ui.clone();
+            ui.restore.remember_yes.connect_toggled(move |b| {
+                if b.is_active() {
+                    u.restore.remembers.set(Some(true));
+                    u.sync_restore_pw();
+                }
+            });
+            let u = ui.clone();
+            ui.restore.remember_no.connect_toggled(move |b| {
+                if b.is_active() {
+                    u.restore.remembers.set(Some(false));
+                    u.sync_restore_pw();
+                }
+            });
+            let u = ui.clone();
+            ui.restore.done_go.connect_clicked(move |_| {
+                u.restore.acked.set(true);
+                // The next state read shows the step after the restore.
+                u.restore.done_go.set_sensitive(false);
+            });
+            let u = ui.clone();
+            ui.restore.fail_retry.connect_clicked(move |_| {
+                u.words_answered.set(true);
+                u.show_restore_form(true);
+                u.stack.set_visible_child_name(PAGES[6]);
+                u.reopen();
+            });
             let u = ui.clone();
             ui.rec_make.connect_clicked(move |_| u.make_recovery());
             let u = ui.clone();
@@ -2057,6 +2169,7 @@ impl SetupUi {
     /// The password page for the answer given: the fields, or "already
     /// set" (or none chosen) with Change.
     fn sync_pw_page(&self) {
+        self.sync_restore_pw();
         let pw = self.pw_choice();
         let set = setup::password_set(pw);
         self.pw_none_box.set_visible(false);
@@ -2543,8 +2656,13 @@ impl SetupUi {
         self.stick_cards.set(true);
         self.pw_note.set("");
         if p.reopen {
-            self.encrypt.set(Some(false));
+            // ADR 0041: an encrypted old archive gets an encrypted index on
+            // the stick (its key never lies readable there); a plain one
+            // the plain index, as before. Never asked on the protect page.
+            self.encrypt.set(Some(p.encrypted));
         }
+        self.restore.remembers.set(p.encrypted.then_some(true));
+        self.restore.remember_yes.set_active(true);
         *self.chosen.borrow_mut() = Some(Pick::Card(p));
         self.next_question();
     }
@@ -2977,75 +3095,228 @@ impl SetupUi {
         self.call(|c| SetupMsg::PoolStarted(c.post("live/archive/create-pool", &json!({}))));
     }
 
-    /// Sends the typed words (lower case, one space between) and the
-    /// passphrase. The words stay on the screen until the archive is open,
-    /// so a typo can be fixed without typing all 15 again.
+    /// Restore page (ADR 0041): opens the old archive with the tab's
+    /// secret. Words: lower case, one space between, with the passphrase
+    /// and, while the screen still holds it, this system's ALP-OS Password
+    /// (the disks' password slots then move to it). Password: the one this
+    /// system was just set up with (held, or typed again after a restart).
+    /// The words stay on the screen until the archive is open, so a typo
+    /// can be fixed without typing them all again.
     fn reopen(&self) {
+        use alp_screen::restore_view::{self, Tab};
         if self.words_busy.get() {
             return;
         }
         for e in &self.words {
             e.remove_css_class("error");
         }
-        let typed: Vec<Zeroizing<String>> = self
-            .words
-            .iter()
-            .filter(|e| WidgetExt::is_visible(*e))
-            .map(|e| Zeroizing::new(e.text().trim().to_lowercase()))
-            .collect();
-        if let Some(i) = typed.iter().position(|w| w.is_empty()) {
-            self.words_note.say(
-                "bad",
-                &text(
-                    &self.texts,
-                    "reopen.missing",
-                    "Please type all the words. Word {n} is empty.",
-                )
-                .replace("{n}", &(i + 1).to_string()),
-            );
-            self.words[i].add_css_class("error");
-            self.words[i].grab_focus();
-            return;
-        }
-        let words = Zeroizing::new(
-            typed
-                .iter()
-                .map(|w| w.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
-        let pp = Zeroizing::new(if self.pp_on.is_active() {
-            self.pp.text().to_string()
-        } else {
-            String::new()
-        });
+        let tab = self.restore.tab.get();
+        let held = self.setup_pw.borrow().clone();
+        let mut words = Zeroizing::new(String::new());
+        let mut pp = Zeroizing::new(String::new());
+        let password = match tab {
+            Tab::Password => {
+                let p = held.unwrap_or_else(|| Zeroizing::new(self.restore.pw.text().to_string()));
+                if p.is_empty() {
+                    self.words_note.say(
+                        "bad",
+                        &text(
+                            &self.texts,
+                            "restore.pw.missing",
+                            "Please type your ALP-OS Password.",
+                        ),
+                    );
+                    self.restore.pw.grab_focus();
+                    return;
+                }
+                Some(p)
+            }
+            Tab::Words => {
+                let typed: Vec<Zeroizing<String>> = self
+                    .words
+                    .iter()
+                    .filter(|e| WidgetExt::is_visible(*e))
+                    .map(|e| Zeroizing::new(e.text().trim().to_lowercase()))
+                    .collect();
+                if let Some(i) = typed.iter().position(|w| w.is_empty()) {
+                    self.words_note.say(
+                        "bad",
+                        &text(
+                            &self.texts,
+                            "reopen.missing",
+                            "Please type all the words. Word {n} is empty.",
+                        )
+                        .replace("{n}", &(i + 1).to_string()),
+                    );
+                    self.words[i].add_css_class("error");
+                    self.words[i].grab_focus();
+                    return;
+                }
+                words = Zeroizing::new(
+                    typed
+                        .iter()
+                        .map(|w| w.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+                if self.pp_on.is_active() {
+                    pp = Zeroizing::new(self.pp.text().to_string());
+                }
+                held
+            }
+        };
+        self.restore.wipe();
+        self.restore
+            .sent
+            .set((tab, tab == Tab::Words && password.is_some()));
         self.words_busy.set(true);
         self.words_answered.set(false);
         self.words_go.set_sensitive(false);
         self.words_form.set_sensitive(false);
+        self.restore.pw_box.set_sensitive(false);
         self.words_note.say(
             "",
-            &text(
-                &self.texts,
-                "reopen.checking",
-                "Checking your recovery words…",
-            ),
+            &match tab {
+                Tab::Password => text(
+                    &self.texts,
+                    "restore.checking.pw",
+                    "Checking your password…",
+                ),
+                Tab::Words => text(
+                    &self.texts,
+                    "reopen.checking",
+                    "Checking your recovery words…",
+                ),
+            },
         );
         self.call(move |c| {
-            let mut body = json!({"words": words.as_str()});
-            if !pp.is_empty() {
-                body["passphrase"] = json!(pp.as_str());
-            }
+            let mut body =
+                restore_view::body(tab, &words, &pp, password.as_deref().map(|p| p.as_str()));
             let r = c.post_slow("live/archive/reopen-pool", &body);
-            // The body held the words: overwrite it before it is dropped.
-            if let Some(Value::String(s)) = body.get_mut("words") {
-                zeroize::Zeroize::zeroize(s);
-            }
-            if let Some(Value::String(s)) = body.get_mut("passphrase") {
-                zeroize::Zeroize::zeroize(s);
+            // The body held the secrets: overwrite them before it is dropped.
+            for k in ["words", "passphrase", "password"] {
+                if let Some(Value::String(s)) = body.get_mut(k) {
+                    zeroize::Zeroize::zeroize(s);
+                }
             }
             SetupMsg::Reopen(r)
         });
+    }
+
+    /// The restore page shows `tab` (the password field only when the
+    /// screen no longer holds the password set a moment ago).
+    fn restore_tab(&self, tab: alp_screen::restore_view::Tab) {
+        use alp_screen::restore_view::Tab;
+        self.restore.tab.set(tab);
+        self.restore.sync_tabs();
+        let tab = self.restore.tab.get();
+        let held = self.setup_pw.borrow().is_some();
+        self.restore.pw_box.set_visible(tab == Tab::Password);
+        self.restore.pw_field.set_visible(!held);
+        self.restore.pw_line.root.set_visible(held);
+        self.words_form.set_visible(tab == Tab::Words);
+    }
+
+    /// The restore form (tabs, fields, Restore), or the three steps while
+    /// the archive opens.
+    fn show_restore_form(&self, on: bool) {
+        self.restore.steps.set_visible(!on);
+        self.words_go.set_visible(on);
+        if let Some(f) = self.restore.foot.get() {
+            f.set_visible(on);
+        }
+        if let Some(p) = self.stack.child_by_name(PAGES[6]) {
+            let t = &self.texts;
+            let (title, lead) = if on {
+                (
+                    text(t, "restore.title", "Restore your ALP-Archive"),
+                    text(
+                        t,
+                        "restore.sub",
+                        "Open it with your ALP-OS Password or your 12 recovery words.",
+                    ),
+                )
+            } else {
+                (
+                    text(t, "restoring.title", "Restoring your ALP-Archive"),
+                    text(
+                        t,
+                        "restoring.sub",
+                        "Please leave the computer on and the disks plugged in.",
+                    ),
+                )
+            };
+            if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+                l.set_label(&title);
+            }
+            if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
+                l.set_label(&lead);
+            }
+        }
+        if on {
+            self.restore_tab(self.restore.tab.get());
+            let busy = self.words_busy.get();
+            self.words_form.set_sensitive(!busy);
+            self.restore.pw_box.set_sensitive(!busy);
+        } else {
+            self.restore.tabs.set_visible(false);
+            self.restore.pw_box.set_visible(false);
+            self.words_form.set_visible(false);
+        }
+    }
+
+    /// An encrypted old archive was picked on the stick's cards: the
+    /// password page asks "Do you remember your ALP-OS Password?" first.
+    fn restore_asks_pw(&self) -> bool {
+        matches!(&*self.chosen.borrow(), Some(Pick::Card(c)) if c.reopen && c.encrypted)
+    }
+
+    /// The password page's title, lead and "remember?" row for a restore.
+    fn sync_restore_pw(&self) {
+        let on = self.restore_asks_pw();
+        self.restore.remember.set_visible(on);
+        let Some(p) = self.stack.child_by_name(PAGES[0]) else {
+            return;
+        };
+        let t = &self.texts;
+        let (title, lead) = match (on, self.restore.remembers.get()) {
+            (false, _) => (
+                t.t("pw.title"),
+                text(
+                    t,
+                    "pw.lead",
+                    "You type it to sign in. Write it down and keep it somewhere safe.",
+                ),
+            ),
+            (true, Some(false)) => (
+                text(t, "rpw.title", "Do you remember your ALP-OS Password?"),
+                text(
+                    t,
+                    "rpw.new",
+                    "Choose a new ALP-OS Password. You open your archive with your 12 recovery words; then the new password replaces the old one.",
+                ),
+            ),
+            (true, _) => (
+                text(t, "rpw.title", "Do you remember your ALP-OS Password?"),
+                text(
+                    t,
+                    "rpw.old",
+                    "Type the ALP-OS Password you used before, twice. It opens your archive.",
+                ),
+            ),
+        };
+        if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
+            l.set_label(&title);
+        }
+        if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
+            l.set_label(&lead);
+        }
+    }
+
+    /// The restored page is due: the archive was opened in this setup and
+    /// Continue was not pressed yet.
+    fn restored_due(&self, step: &Step) -> bool {
+        self.restore.ran.get() && !self.restore.acked.get() && !matches!(step, Step::Words { .. })
     }
 
     /// Forget the typed recovery words and passphrase.
@@ -3054,6 +3325,7 @@ impl SetupUi {
             e.set_text("");
             e.remove_css_class("error");
         }
+        self.restore.wipe();
         self.pp.set_text("");
     }
 
@@ -3228,6 +3500,9 @@ impl SetupUi {
                     | Step::Pool { .. }
                     | Step::Recovery
                     | Step::Preparing(_)
+                    // ADR 0041: the restore page opens the archive with it,
+                    // or gives it to the disks after the words.
+                    | Step::Words { .. }
             )
         ) {
             self.setup_pw.borrow_mut().take();
@@ -3368,39 +3643,67 @@ impl SetupUi {
                 }
                 PAGES[1]
             }
+            _ if self.restored_due(step) => {
+                use alp_screen::restore_view::password_line;
+                let (by, sent) = self.restore.sent.get();
+                let (key, fallback) = password_line(by, sent);
+                self.restore
+                    .done_pw
+                    .say("ok", &text(&self.texts, key, fallback));
+                if visible.as_deref() != Some(PAGES[9]) {
+                    self.restore.done_go.set_sensitive(true);
+                }
+                PAGES[9]
+            }
             Step::Words {
                 running,
-                percent,
                 message,
                 failed,
+                ..
             } => {
-                self.words_bar.set_visible(*running);
-                self.words_bar.set_fraction(f64::from(*percent) / 100.0);
-                self.words_bar.set_text(Some(&format!("{percent} %")));
+                use alp_screen::restore_view::{Failure, failure, milestone};
                 let busy = *running || self.words_busy.get();
                 self.words_go.set_sensitive(!busy);
-                self.words_form.set_sensitive(!busy);
                 if *running {
+                    self.restore.ran.set(true);
+                    self.restore.acked.set(false);
                     self.words_answered.set(false);
-                    if !message.is_empty() {
-                        self.words_note.say("", message);
-                    }
+                    self.words_note.set("");
+                    self.show_restore_form(false);
+                    self.restore.show_step(milestone(message));
+                    PAGES[6]
                 } else if let Some((key, why)) = failed
                     && !self.words_answered.get()
                     && !self.words_busy.get()
                 {
-                    let why = if key == "recovery.wrong" {
-                        text(
-                            &self.texts,
-                            "reopen.wrong",
-                            "These words do not open this archive. Nothing was changed. Please check each word and try again.",
-                        )
+                    let f = failure(key, why);
+                    if f.stays() {
+                        self.restore.tab.set(f.tab(self.restore.tab.get()));
+                        self.show_restore_form(true);
+                        let (k, fallback) = match f {
+                            Failure::WrongPassword => (
+                                "restore.pw.wrong",
+                                "That password didn't open this archive. Nothing was changed. Use your 12 recovery words.",
+                            ),
+                            Failure::NoPasswordSlot => (
+                                "restore.pw.none",
+                                "This archive was made with an older version: it opens only with its 12 recovery words.",
+                            ),
+                            _ => (
+                                "reopen.wrong",
+                                "These words do not open this archive. Nothing was changed. Please check each word and try again.",
+                            ),
+                        };
+                        self.words_note.say("bad", &text(&self.texts, k, fallback));
+                        PAGES[6]
                     } else {
-                        why.clone()
-                    };
-                    self.words_note.say("bad", &why);
+                        self.restore.fail_line.say("bad", why);
+                        PAGES[10]
+                    }
+                } else {
+                    self.show_restore_form(true);
+                    PAGES[6]
                 }
-                PAGES[6]
             }
             // The words page and the typing page belong to this step.
             Step::Recovery if visible.as_deref() == Some(PAGES[3]) => PAGES[3],
@@ -3427,7 +3730,16 @@ impl SetupUi {
                     self.pw1.grab_focus();
                 }
                 w if w == PAGES[6] => {
-                    self.words[0].grab_focus();
+                    if self.restore.pw_field.is_visible() && self.restore.pw_box.is_visible() {
+                        self.restore.pw.grab_focus();
+                    } else if self.words_form.is_visible() {
+                        self.words[0].grab_focus();
+                    } else {
+                        self.words_go.grab_focus();
+                    }
+                }
+                w if w == PAGES[9] => {
+                    self.restore.done_go.grab_focus();
                 }
                 w if w == PAGES[2] && self.rec_ask.is_visible() => {
                     self.rec_pw.grab_focus();
@@ -3559,6 +3871,10 @@ impl SetupUi {
                     Ok(_) => {}
                     Err(e) => {
                         self.words_answered.set(true);
+                        self.show_restore_form(true);
+                        if self.stack.visible_child_name().as_deref() == Some(PAGES[10]) {
+                            self.stack.set_visible_child_name(PAGES[6]);
+                        }
                         self.words_go.set_sensitive(true);
                         self.words_form.set_sensitive(true);
                         self.words_note.say("bad", &error_text(t, &e));

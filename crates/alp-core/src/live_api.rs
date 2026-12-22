@@ -3894,6 +3894,16 @@ impl Live {
                 .unwrap_or("")
                 .to_string(),
         );
+        // The ALP-OS Password this system was just set up with, sent with
+        // the words (restore screen, "No, set a new one" or a password
+        // that did not open it): once the words opened the archive, the
+        // disks' password slots move to it (ADR 0041), so the old password
+        // stops opening it. Checked as sign-in first.
+        let new_pw = match b.get("password") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(p)) => Some(zeroize::Zeroizing::new(p.clone())),
+            Some(_) => return Err(Fail::new("request.json", "\"password\" must be text.")),
+        };
         if !pool::seed_reopen() {
             return Err(Fail::new(
                 "archive.no_pool_plan",
@@ -3907,9 +3917,18 @@ impl Live {
                 "This is an old 64-letter key; this archive opens with its recovery words.",
             ));
         };
+        if let Some(pw) = &new_pw {
+            self.check_password(pw)?;
+        }
         self.reopen_pool_job(
             "Checking your recovery words…",
-            Box::new(move |say| pool::reopen(&secret, say)),
+            Box::new(move |say| {
+                pool::reopen(&secret, say)?;
+                if let Some(pw) = new_pw {
+                    sync_after_reopen(&pw);
+                }
+                Ok(())
+            }),
             archive::RECOVERY_WRONG,
         )
     }
@@ -4484,6 +4503,14 @@ impl Live {
                             "recovery.wrong",
                             "These words do not open this archive. Nothing was changed; please check them and try again.",
                         )
+                    } else if j.id == "archive.reopen" && message == archive::PASSWORD_WRONG {
+                        // The restore screen offers the 12 words instead.
+                        Fail::new(
+                            "restore.password_wrong",
+                            "This password does not open this archive. Nothing was changed. Use your 12 recovery words.",
+                        )
+                    } else if j.id == "archive.reopen" && message == pool::NO_PASSWORD_SLOT {
+                        Fail::new("restore.no_password_slot", pool::NO_PASSWORD_SLOT)
                     } else if j.id == "archive.reopen" {
                         Fail::new(
                             "archive.failed",
@@ -6308,9 +6335,19 @@ fn clock_json() -> Value {
     })
 }
 
-
 /// Opens the old pool for the `archive.reopen` job, with its progress.
 type ReopenFn = Box<dyn FnOnce(&mut dyn FnMut(&str)) -> Result<(), String> + Send>;
+
+/// After the words opened an old archive: the disks' password slots get
+/// the ALP-OS Password this system was set up with (ADR 0041). The archive
+/// is open by now; a failure is only logged (the archive works, and the
+/// next sign-in tries again), never with the password.
+fn sync_after_reopen(pw: &str) {
+    pool::password_changed();
+    if let Err(e) = pool::password_sync(pw, true) {
+        eprintln!("alpd: password key on the restored archive disks not set yet: {e}");
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -6905,6 +6942,18 @@ mod tests {
             Some("request.json")
         );
         let j = json!({"password": "Old-password-1"}).to_string();
+        assert_eq!(
+            key(&call(&l, "POST", "archive/reopen-pool", &j)).1,
+            Some("archive.no_pool_plan")
+        );
+        // The words with this system's password (restore screen): text
+        // only, checked before anything else.
+        let j = json!({"words": RECOVERY15, "password": 5}).to_string();
+        assert_eq!(
+            key(&call(&l, "POST", "archive/reopen-pool", &j)).1,
+            Some("request.json")
+        );
+        let j = json!({"words": RECOVERY15, "password": "New-password-1"}).to_string();
         assert_eq!(
             key(&call(&l, "POST", "archive/reopen-pool", &j)).1,
             Some("archive.no_pool_plan")

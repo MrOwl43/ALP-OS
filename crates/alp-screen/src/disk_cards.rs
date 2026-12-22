@@ -420,12 +420,14 @@ pub const C_EXTERNAL: &str = "c_external";
 /// holds Windows or macOS (ADR 0046: Windows' Fast Startup can undo or
 /// damage what is written to the computer's other disks).
 pub const OWN_DISKS_RISK: &str = "own_disks_risk";
-/// Greyed everywhere on the stick: an encrypted old archive. Restoring it
-/// from the stick would keep its key in the stick's unencrypted index or
-/// hand out new words (ADR 0041 is not built yet).
+/// Was greyed on the stick before ADR 0041 was built (an encrypted old
+/// archive). Since 0.3 it is restored from the stick too: the stick's
+/// index is then encrypted with the ALP-OS Password ([`StickPick::encrypted`]),
+/// and the archive opens with the old password or the 12 words. Kept as a
+/// text key for older alpd answers.
 pub const RESTORE_ENCRYPTED: &str = "restore_encrypted";
-/// Greyed on the stick: more than one unencrypted old archive disk is
-/// connected. The stick restores one disk; an archive on two disks (or a
+/// Greyed on the stick: more than one old archive disk (encrypted or not)
+/// is connected. The stick restores one disk; an archive on two disks (or a
 /// second archive plugged in) could not be told apart and would stop the
 /// setup half way.
 pub const RESTORE_SEVERAL: &str = "restore_several";
@@ -455,23 +457,14 @@ pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
         .filter(|d| inside(d) && holds_desktop_os(d))
         .map(|d| d.name.as_str())
         .collect();
-    let plain_old = disks
-        .iter()
-        .filter(|d| d.reopenable && !d.old_encrypted)
-        .count();
+    let old = disks.iter().filter(|d| d.reopenable).count();
     let mut list = disks.to_vec();
     for d in list.iter_mut() {
         if d.offers.is_null() || d.hidden(key) || d.locked_why(key).is_some() {
             continue;
         }
         let why = if d.reopenable {
-            if d.old_encrypted {
-                Some(RESTORE_ENCRYPTED)
-            } else if plain_old > 1 {
-                Some(RESTORE_SEVERAL)
-            } else {
-                None
-            }
+            (old > 1).then_some(RESTORE_SEVERAL)
         } else {
             match way {
                 StickWay::Live if d.internal != Some(false) => Some(LIVE_INTERNAL),
@@ -507,6 +500,11 @@ pub struct StickPick {
     pub delete_os: bool,
     /// A disk inside the computer (scenario C).
     pub internal: bool,
+    /// A restore of an encrypted old archive (ADR 0041): the stick's index
+    /// is encrypted too (never the plain "console" index, which would keep
+    /// the archive's key readable on the stick), and the restore page asks
+    /// for the old password or the 12 words.
+    pub encrypted: bool,
 }
 
 /// The answer of `action` on `disk` in `way`, only when that very button
@@ -534,6 +532,7 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
         reopen: p.reopen.is_some(),
         delete_os: p.delete_os.is_some(),
         internal: d.internal == Some(true),
+        encrypted: p.reopen.is_some() && d.old_encrypted,
     })
 }
 
@@ -876,20 +875,24 @@ mod tests {
     }
 
     #[test]
-    fn the_stick_restores_only_an_unencrypted_old_archive() {
+    fn the_stick_restores_an_old_archive_encrypted_or_not() {
         let restore = json!({"do": "restore"});
         let plain = stick_home(false);
         let c = stick_cards(&plain, StickWay::Restore);
         assert_eq!(labels(&c.old_archives[0]), ["Restore ALP-Archive"]);
         let p = stick_pick(&plain, StickWay::Restore, "sdd", &restore).unwrap();
-        assert!(p.reopen && !p.delete_os);
+        assert!(p.reopen && !p.delete_os && !p.encrypted);
+        // ADR 0041 (0.3): an encrypted one too, marked so the stick's index
+        // is encrypted and the restore page asks for the password or words.
         let enc = stick_home(true);
-        for way in [StickWay::Restore, StickWay::Live, StickWay::Internal] {
-            let c = stick_cards(&enc, way);
-            assert!(c.old_archives.is_empty(), "{way:?}");
-            assert_eq!(locked_why(&c, "sdd").as_deref(), Some(RESTORE_ENCRYPTED));
-            assert!(stick_pick(&enc, way, "sdd", &restore).is_none());
-        }
+        let c = stick_cards(&enc, StickWay::Restore);
+        assert_eq!(c.old_archives[0].disk, "sdd");
+        assert_eq!(locked_why(&c, "sdd"), None);
+        let p = stick_pick(&enc, StickWay::Restore, "sdd", &restore).unwrap();
+        assert!(p.reopen && p.encrypted);
+        // Erasing a disk is never marked encrypted.
+        let p = stick_pick(&enc, StickWay::Live, "sda", &json!({"do": "use"})).unwrap();
+        assert!(!p.encrypted);
         // An alpd that does not say counts as encrypted.
         let old = install::disks(&json!({"disks": [{"name": "sdd", "usable": false,
             "reopenable": true}]}));
@@ -932,15 +935,19 @@ mod tests {
     }
 
     #[test]
-    fn two_unencrypted_old_archive_disks_are_not_restored_from_the_stick() {
-        let mut d = stick_home(false);
-        let mut other = d[4].clone();
-        other.name = "sdf".into();
-        d.push(other);
-        let c = stick_cards(&d, StickWay::Restore);
-        assert!(c.old_archives.is_empty());
-        assert_eq!(locked_why(&c, "sdd").as_deref(), Some(RESTORE_SEVERAL));
-        assert!(stick_pick(&d, StickWay::Restore, "sdd", &json!({"do": "restore"})).is_none());
+    fn two_old_archive_disks_are_not_restored_from_the_stick() {
+        for enc in [false, true] {
+            let mut d = stick_home(enc);
+            let mut other = d[4].clone();
+            other.name = "sdf".into();
+            // One encrypted and one plain counts too.
+            other.old_encrypted = !enc;
+            d.push(other);
+            let c = stick_cards(&d, StickWay::Restore);
+            assert!(c.old_archives.is_empty());
+            assert_eq!(locked_why(&c, "sdd").as_deref(), Some(RESTORE_SEVERAL));
+            assert!(stick_pick(&d, StickWay::Restore, "sdd", &json!({"do": "restore"})).is_none());
+        }
     }
 
     #[test]

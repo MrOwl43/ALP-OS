@@ -30,6 +30,7 @@ mod pairing;
 mod phones;
 mod photos;
 mod power;
+mod restore_page;
 mod saver;
 mod setup;
 mod style;
@@ -1789,7 +1790,10 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
             let line = gtk4::Box::builder().spacing(style::px(12)).build();
             line.append(&style::chip(tab.icon, tone_of_tab(tab.id), 16));
             line.append(&gtk4::Label::builder().label(&name).xalign(0.0).build());
-            let row = gtk4::ListBoxRow::builder().child(&line).name(tab.id).build();
+            let row = gtk4::ListBoxRow::builder()
+                .child(&line)
+                .name(tab.id)
+                .build();
             row.update_property(&[gtk4::accessible::Property::Label(&name)]);
             list.append(&row);
             cat_rows.push((tab.id.to_string(), row.clone()));
@@ -1835,7 +1839,8 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
             if s.visible_child_name().as_deref() == Some("settings")
                 && !adv.is_open()
                 && list.selected_row().is_some_and(|r| {
-                    alp_screen::settings_tabs::find(&r.widget_name()).is_some_and(|t| t.needs_password)
+                    alp_screen::settings_tabs::find(&r.widget_name())
+                        .is_some_and(|t| t.needs_password)
                 })
             {
                 list.select_row(first_tab(&list).as_ref());

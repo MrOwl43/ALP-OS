@@ -383,12 +383,7 @@ impl AboutUi {
         let page = page();
         // Demo 0.28 (S15): an ALP-OS card, then an ALP-Archive card.
         let g = adw::PreferencesGroup::new();
-        let version = row(
-            &ctx.t("about3.alpos"),
-            "",
-            "computer-symbolic",
-            Tone::Blue,
-        );
+        let version = row(&ctx.t("about3.alpos"), "", "computer-symbolic", Tone::Blue);
         let password = row(
             &ctx.t("lock3.password"),
             "",
