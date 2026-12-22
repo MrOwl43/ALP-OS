@@ -17,7 +17,8 @@ allow it, librsvg does not); the extractor keeps the later value, as a browser d
 SVGs (lucide-static 0.200.0, 0.300.0, 0.400.0 and 1.94.0). Four were Lucide's drawings: `gear`
 (Lucide `settings`) and `bell` exact copies of the older icons, `moon` Lucide's moon path, `sun`
 Lucide's sun with rounded coordinates. The owner chose to redraw them (2026-12-21): the files in
-`ui/` for those four are now drawn for ALP-OS (`tools/icon-overrides/`), and the same comparison
+`ui/` for those four are now drawn for ALP-OS (`tools/icon-overrides/`; drawn again on 2026-12-22, closer to the demo's shapes at the
+owner's ask, still from their own numbers), and the same comparison
 finds no Lucide icon in the set. The other 45 match no Lucide icon (a few share one trivial
 stroke, such as a short straight line). The glyph pack (`pack/`) is drawn on its own 128 grid and
 was not compared. The demo in the GUI repository still shows the old four; that does not ship.
