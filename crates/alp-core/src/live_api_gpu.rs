@@ -75,6 +75,10 @@ pub(super) struct Cards {
     /// The install that runs, and what it does.
     step: Mutex<Option<Step>>,
     checking: AtomicBool,
+    /// Since this start of alpd the driver's files were compared with the
+    /// list in the index. They lie on an open partition, so what is kept
+    /// there about an earlier check does not count for them.
+    compared: AtomicBool,
     /// Why the last install failed.
     error: Mutex<Option<Fail>>,
     refit: Mutex<Option<Instant>>,
@@ -163,6 +167,7 @@ impl Cards {
             change: Mutex::new(()),
             step: Mutex::new(None),
             checking: AtomicBool::new(false),
+            compared: AtomicBool::new(false),
             error: Mutex::new(None),
             refit: Mutex::new(None),
             waiting: Mutex::new(None),
@@ -194,9 +199,17 @@ impl Cards {
     fn look(&self) -> (Option<Card>, Kept, Phase) {
         let card = self.card();
         let kept = Kept::load(&self.places.dir);
-        let phase = card
-            .as_ref()
-            .map_or(Phase::NoCard, |c| gpu::phase(Some(c), &kept, &self.now(c)));
+        let phase = match &card {
+            None => Phase::NoCard,
+            Some(c) => match gpu::phase(Some(c), &kept, &self.now(c)) {
+                Phase::Ready
+                    if c.needs == Needs::NvidiaDriver && !self.compared.load(Ordering::SeqCst) =>
+                {
+                    Phase::Check
+                }
+                p => p,
+            },
+        };
         (card, kept, phase)
     }
 
@@ -378,6 +391,10 @@ impl Live {
             return;
         }
         let model = c.now(card).model;
+        let key = gpu::check_key(card, &model);
+        let known = Kept::load(&c.places.dir)
+            .check
+            .is_some_and(|k| k.with == key && k.ok);
         let files = if card.needs == Needs::NvidiaDriver {
             std::fs::read_to_string(&c.list)
                 .map_err(|e| format!("the list of its files: {e}"))
@@ -398,7 +415,13 @@ impl Live {
                     k.check = None;
                 })
             }
+            // Checked at an earlier start, and its files are still right.
+            Ok(()) if known => {
+                c.compared.store(true, Ordering::SeqCst);
+                Ok(())
+            }
             Ok(()) => {
+                c.compared.store(true, Ordering::SeqCst);
                 let got = (c.check)(card);
                 eprintln!(
                     "alpd: graphics card check: {}",
@@ -406,7 +429,7 @@ impl Live {
                 );
                 c.keep(|k| {
                     k.check = Some(Checked {
-                        with: gpu::check_key(card, &model),
+                        with: key,
                         ok: got.ok,
                         reason: got.reason.clone(),
                     });
@@ -414,7 +437,10 @@ impl Live {
             }
         };
         if let Err(e) = r {
+            // Without a place for the answer the check would run again and
+            // again.
             eprintln!("alpd: graphics card: {}", e.message);
+            std::thread::sleep(Duration::from_secs(60));
         }
         c.checking.store(false, Ordering::SeqCst);
     }
@@ -434,6 +460,7 @@ impl Live {
             *s = Some(Step::Driver(0, None));
         }
         *lock(&c.error) = None;
+        c.compared.store(false, Ordering::SeqCst);
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let c = &me.cards;
@@ -516,6 +543,12 @@ impl Live {
                 quiet(c)?;
                 let _one = lock(&c.change);
                 install::remove(&c.places)?;
+                // Who removed it is not asked again right away.
+                let mut k = Kept::load(&c.places.dir);
+                k.not_now = Some(card.pci_id.clone());
+                if let Err(e) = k.save(&c.places.dir) {
+                    eprintln!("alpd: graphics card: {e}");
+                }
                 let _ = std::fs::remove_file(&c.list);
                 let _ = std::fs::remove_file(&c.status);
                 *lock(&c.error) = None;
@@ -603,4 +636,294 @@ fn hung_screen(sys: &Path, slot: &str) -> bool {
         .any(|o| {
             std::fs::read_to_string(o.path().join("status")).is_ok_and(|s| s.trim() == "connected")
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::super::{PREFIX, chain};
+    use super::*;
+
+    const PW: &str = r#"{"password": "right password"}"#;
+
+    fn a_model() -> Option<Model> {
+        Some(Model {
+            source: Source {
+                url: "http://127.0.0.1:1/never".into(),
+                size: Some(1),
+                max: 1,
+                sha256: "ab12".into(),
+            },
+            dir: "m".into(),
+            file: "v.onnx".into(),
+        })
+    }
+
+    /// Puts the files where the real install puts them, without a network.
+    fn fake_install(
+        card: &Card,
+        m: &Model,
+        p: &Places,
+        say: &mut dyn FnMut(Step),
+    ) -> Result<Installed, Fail> {
+        say(Step::Driver(5, Some(10)));
+        if card.pci_id == "10de:2584" {
+            return Err(Fail::new("card.space", "Too little room."));
+        }
+        fs::create_dir_all(p.driver().join("lib")).unwrap();
+        fs::write(p.driver().join("icd.json"), "driver").unwrap();
+        let sum = install::sha256_of(&p.driver().join("icd.json")).unwrap();
+        let mut k = Kept::load(&p.dir);
+        k.installed = Some(hw::NVIDIA_DRIVER.into());
+        k.model = Some(m.source.sha256.clone());
+        k.starts = 0;
+        k.save(&p.dir).unwrap();
+        Ok(Installed {
+            list: Some(format!("{sum}  icd.json\n")),
+        })
+    }
+
+    fn works(_: &Card) -> Check {
+        Check {
+            ok: true,
+            ..Check::failed("", "")
+        }
+    }
+
+    struct Box_ {
+        l: Arc<Live>,
+        dir: PathBuf,
+        slot: PathBuf,
+    }
+
+    fn a_box(tag: &str, device: &str, check: fn(&Card) -> Check) -> Box_ {
+        let dir = std::env::temp_dir().join(format!("alpd-gpu-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let slot = dir.join("sys/bus/pci/devices/0000:01:00.0");
+        fs::create_dir_all(&slot).unwrap();
+        for (f, v) in [
+            ("class", "0x030000"),
+            ("vendor", "0x10de"),
+            ("device", device),
+        ] {
+            fs::write(slot.join(f), v).unwrap();
+        }
+        let l = Live::new(chain::Store::new(dir.join("chain")));
+        let l = Arc::new(Live {
+            require_index: false,
+            password_ok: |pw| match pw {
+                "right password" => Ok(()),
+                _ => Err(Fail::new("password.wrong", "That is not the password.")),
+            },
+            cards: Cards {
+                sys: dir.join("sys"),
+                places: Places {
+                    dir: dir.join("gpu"),
+                    firmware: dir.join("firmware"),
+                },
+                list: dir.join("index/files.sha256"),
+                model: a_model,
+                install: fake_install,
+                check,
+                status: dir.join("status"),
+                ..Cards::new()
+            },
+            ..Arc::try_unwrap(l).ok().unwrap()
+        });
+        Box_ { l, dir, slot }
+    }
+
+    impl Box_ {
+        fn post(&self, path: &str, b: &str) -> (u16, Value) {
+            let r = self.l.handle(&Request {
+                method: "POST".into(),
+                path: format!("{PREFIX}{path}"),
+                body: b.as_bytes().to_vec(),
+                ..Request::default()
+            });
+            (r.status, serde_json::from_slice(&r.body).unwrap())
+        }
+
+        fn phase(&self) -> String {
+            self.l.card_json()["phase"].as_str().unwrap().into()
+        }
+
+        fn installed(&self) {
+            assert_eq!(self.post("gpu/install", PW).0, 202);
+            for _ in 0..500 {
+                if lock(&self.l.cards.step).is_none() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the install never ended");
+        }
+
+        /// The next start, with NVIDIA's driver.
+        fn restart(&self) {
+            let _ = fs::remove_file(self.slot.join("driver"));
+            std::os::unix::fs::symlink("../../drivers/nvidia", self.slot.join("driver")).unwrap();
+        }
+
+        fn gate(&self) -> Gate {
+            self.l.card_gate().check()
+        }
+    }
+
+    impl Drop for Box_ {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn waits(key: &str) -> Gate {
+        Gate::Wait { key: key.into() }
+    }
+
+    /// The whole way: found, installed, restarted, checked, used.
+    #[test]
+    fn the_scan_waits_until_the_card_can_be_used() {
+        static TIMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let b = a_box("way", "0x2507", |c| {
+            TIMES.fetch_add(1, Ordering::SeqCst);
+            works(c)
+        });
+        let v = b.l.card_json();
+        assert_eq!(v["name"], "NVIDIA GeForce RTX 3050");
+        assert_eq!((&v["phase"], &v["note"]), (&json!("offer"), &json!(true)));
+        assert_eq!(b.gate(), waits("card3.wait.offer"));
+
+        b.installed();
+        assert_eq!(b.phase(), "restart");
+        assert_eq!(b.l.card_json()["note"], false);
+        assert_eq!(b.gate(), waits("card3.wait.restart"));
+        // Nothing is checked before the restart.
+        assert_eq!(b.l.card_step(), Phase::Restart);
+
+        b.restart();
+        assert_eq!(b.gate(), waits("card3.wait.check"));
+        assert_eq!(b.l.card_step(), Phase::Ready);
+        assert_eq!(b.gate(), Gate::Go);
+
+        // After the next start the files are compared again; the card is
+        // not.
+        b.l.cards.compared.store(false, Ordering::SeqCst);
+        assert_eq!(b.phase(), "check");
+        let checks = TIMES.load(Ordering::SeqCst);
+        assert_eq!(b.l.card_step(), Phase::Ready);
+        assert_eq!(TIMES.load(Ordering::SeqCst), checks);
+
+        // The model server gave the card up while it worked.
+        fs::write(
+            b.dir.join("status"),
+            Status::Processor("lost".into()).text(),
+        )
+        .unwrap();
+        assert_eq!(b.phase(), "failed");
+        assert_eq!(b.post("gpu/retry", "{}").0, 200);
+        assert_eq!(b.l.card_step(), Phase::Ready);
+    }
+
+    #[test]
+    fn a_driver_needs_the_password_to_come_and_to_go() {
+        let b = a_box("password", "0x2507", works);
+        for path in ["gpu/install", "gpu/remove"] {
+            let (s, v) = b.post(path, r#"{"password": "guess"}"#);
+            assert_eq!(
+                v["error"]["key"].as_str().or(v["key"].as_str()),
+                Some("password.wrong"),
+                "{s} {v}"
+            );
+        }
+        assert_eq!(b.phase(), "offer");
+        b.installed();
+        assert_eq!(b.post("gpu/remove", PW).0, 200);
+        assert_eq!(b.phase(), "offer");
+        // Whoever removed it is not asked again.
+        assert_eq!(b.l.card_json()["note"], false);
+        assert!(!b.dir.join("gpu/nvidia").exists());
+        assert!(!b.l.cards.list.exists());
+    }
+
+    #[test]
+    fn not_now_ends_the_note_and_the_processor_ends_the_wait() {
+        let b = a_box("notnow", "0x2507", works);
+        assert_eq!(b.post("gpu/not-now", "{}").0, 200);
+        let v = b.l.card_json();
+        assert_eq!((&v["phase"], &v["note"]), (&json!("offer"), &json!(false)));
+        assert_eq!(b.gate(), waits("card3.wait.offer"));
+        assert_eq!(b.post("gpu/use", r#"{"processor": 1}"#).0, 400);
+        assert_eq!(b.post("gpu/use", r#"{"processor": true}"#).0, 200);
+        assert_eq!(b.gate(), Gate::Go);
+        assert_eq!(b.phase(), "processor");
+        assert_eq!(b.post("gpu/use", r#"{"processor": false}"#).0, 200);
+        assert_eq!(b.phase(), "offer");
+    }
+
+    #[test]
+    fn changed_driver_files_are_never_used() {
+        let b = a_box("changed", "0x2507", |_| panic!("not with these files"));
+        b.installed();
+        b.restart();
+        fs::write(b.dir.join("gpu/nvidia/icd.json"), "other").unwrap();
+        assert_eq!(b.l.card_step(), Phase::Offer);
+        assert_eq!(b.l.card_json()["error"]["key"], "card.files");
+
+        // Changed after the card was checked, while the computer was off.
+        let b = a_box("changed2", "0x2507", works);
+        b.installed();
+        b.restart();
+        assert_eq!(b.l.card_step(), Phase::Ready);
+        fs::write(b.dir.join("gpu/nvidia/icd.json"), "other").unwrap();
+        b.l.cards.compared.store(false, Ordering::SeqCst);
+        assert_eq!(b.l.card_step(), Phase::Offer);
+    }
+
+    #[test]
+    fn a_slow_card_leaves_the_scan_to_the_processor_and_a_broken_one_waits() {
+        let b = a_box("slow", "0x2507", |_| Check::failed("slower", ""));
+        b.installed();
+        b.restart();
+        assert_eq!(b.l.card_step(), Phase::Slower);
+        assert_eq!(b.gate(), Gate::Go);
+
+        let b = a_box("broken", "0x2507", |_| Check::failed("wrong", ""));
+        b.installed();
+        b.restart();
+        assert_eq!(b.l.card_step(), Phase::Failed);
+        assert_eq!(b.gate(), waits("card3.wait.failed"));
+    }
+
+    #[test]
+    fn a_failed_install_says_why_and_can_be_tried_again() {
+        let b = a_box("fails", "0x2584", works);
+        b.installed();
+        assert_eq!(b.phase(), "offer");
+        assert_eq!(b.l.card_json()["error"]["key"], "card.space");
+        b.installed();
+    }
+
+    #[test]
+    fn no_card_or_no_search_on_this_computer_says_nothing() {
+        let mut b = a_box("none", "0x2507", works);
+        Arc::get_mut(&mut b.l).unwrap().cards.model = || None;
+        assert!(b.l.card_json().is_null());
+        assert_eq!(b.gate(), Gate::Go);
+        assert_eq!(b.post("gpu/install", PW).0, 400);
+
+        // GTX 1060: named, and the processor scans as before.
+        let b = a_box("old", "0x1c03", works);
+        assert_eq!(b.phase(), "not_supported");
+        assert_eq!(b.gate(), Gate::Go);
+        assert_eq!(b.post("gpu/install", PW).0, 400);
+    }
+
+    /// Every `gpu/` call needs the signed-in console.
+    #[test]
+    fn no_call_is_free() {
+        let src = include_str!("live_api.rs");
+        let free = &src[src.find("let free = matches!(").unwrap()..];
+        assert!(!free[..free.find(");").unwrap()].contains("gpu"));
+    }
 }
