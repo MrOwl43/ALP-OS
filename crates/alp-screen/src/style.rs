@@ -240,6 +240,8 @@ label.pill-chip { border-radius: 999px; padding: 2px 10px; font-size: 10pt; font
 label.pill-chip.tone-blue { background-color: #1f7aeb; }
 label.pill-chip.tone-warn { background-color: #e08600; }
 label.pill-chip.tone-grey { background-color: #6e7380; }
+label.pill-chip.tone-ok { background-color: #1a7f37; }
+label.pill-chip.tone-bad { background-color: #c4000f; }
 .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 10pt; font-weight: 600; color: #ffffff; }
 /* Home tiles are buttons (0.2.87): no frame of their own, the glass
    brightens on hover, a white ring on keyboard focus */

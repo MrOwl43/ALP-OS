@@ -52,6 +52,48 @@ pub fn wrong(c: &Check) -> bool {
         || (c.status == "warn" && !matches!(c.id.as_str(), "tpm" | "security_chip" | "secure_boot"))
 }
 
+/// The hardware rating (ADR 0050, demo 0.28 Welcome > Details): the score
+/// 1 to 10 and the text keys of its chip and of the photo search level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rating {
+    pub score: u8,
+    pub label: String,
+    pub search: String,
+    /// Below 2: "we recommend not installing" (the person may go on).
+    pub not_recommended: bool,
+}
+
+/// `hardware.rating`; `None` from an alpd without it or a check that
+/// failed. Only keys alpd may send are taken.
+pub fn rating(w: &Value) -> Option<Rating> {
+    let r = &w["hardware"]["rating"];
+    let score = u8::try_from(r["score"].as_u64()?)
+        .ok()
+        .filter(|s| (1..=10).contains(s))?;
+    let key = |v: &Value, ok: &[&str]| v.as_str().filter(|k| ok.contains(k)).map(str::to_string);
+    Some(Rating {
+        score,
+        label: key(
+            &r["label"],
+            &[
+                "rating.not_recommended",
+                "rating.good",
+                "rating.excellent",
+                "rating.perfect",
+            ],
+        )?,
+        search: key(
+            &r["search"],
+            &[
+                "rating.search.none",
+                "rating.search.small",
+                "rating.search.medium",
+            ],
+        )?,
+        not_recommended: r["not_recommended"].as_bool().unwrap_or(score < 2),
+    })
+}
+
 /// Under 4 GB of memory: setup does not go on.
 pub fn too_small(checks: &[Check]) -> bool {
     checks.iter().any(|c| c.id == "memory" && c.status == "bad")
@@ -390,5 +432,28 @@ mod tests {
             (5, false, Some("local"), Some("Europe/Paris"))
         );
         assert!(clock(&json!({})).is_none());
+    }
+}
+
+#[cfg(test)]
+mod rating_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_rating_is_read_and_checked() {
+        let w = json!({"hardware": {"rating": {"score": 7, "label": "rating.excellent",
+            "search": "rating.search.medium", "not_recommended": false}}});
+        let r = rating(&w).unwrap();
+        assert_eq!(
+            (r.score, r.label.as_str(), r.not_recommended),
+            (7, "rating.excellent", false)
+        );
+        assert_eq!(rating(&json!({"hardware": {}})), None);
+        // Out of range or an unknown key: not shown.
+        let bad = json!({"hardware": {"rating": {"score": 11, "label": "rating.good", "search": "rating.search.none"}}});
+        assert_eq!(rating(&bad), None);
+        let bad = json!({"hardware": {"rating": {"score": 3, "label": "x", "search": "rating.search.none"}}});
+        assert_eq!(rating(&bad), None);
     }
 }

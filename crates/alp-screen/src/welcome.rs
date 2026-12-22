@@ -132,6 +132,58 @@ fn row(title: &str, icon: &str, tone: Tone) -> adw::ActionRow {
     r
 }
 
+/// "Hardware rating N / 10" with a bar, its chip, the photo search level
+/// (or the advice not to install) and a "?" (demo 0.28 `HWHELP`).
+fn rating_row(t: &Texts, r: &start::Rating) -> adw::ActionRow {
+    let tone = match r.score {
+        1 => Tone::Bad,
+        2..=3 => Tone::Warn,
+        _ => Tone::Ok,
+    };
+    let icon = if r.not_recommended {
+        "dialog-warning-symbolic"
+    } else {
+        "computer-symbolic"
+    };
+    let row = row(
+        &t.fill("rating.title", &[("n", &r.score.to_string())]),
+        icon,
+        tone,
+    );
+    let sub = if r.not_recommended {
+        t.t("rating.too_old")
+    } else {
+        t.fill("rating.search.line", &[("level", &t.t(&r.search))])
+    };
+    row.set_subtitle(&glib::markup_escape_text(&sub));
+    row.set_subtitle_lines(0);
+    let bar = gtk4::LevelBar::builder()
+        .min_value(0.0)
+        .max_value(10.0)
+        .value(f64::from(r.score))
+        .width_request(style::px(110))
+        .valign(gtk4::Align::Center)
+        .build();
+    bar.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    row.add_suffix(&bar);
+    let chip = gtk4::Label::builder()
+        .label(t.t(&r.label))
+        .css_classes([
+            "pill-chip",
+            match tone {
+                Tone::Bad => "tone-bad",
+                Tone::Warn => "tone-warn",
+                _ => "tone-ok",
+            },
+        ])
+        .valign(gtk4::Align::Center)
+        .build();
+    row.add_suffix(&chip);
+    let help = style::Help::new(&t.t("rating.help"), &t.t("rating.help.title"));
+    row.add_suffix(&help.button);
+    row
+}
+
 fn group_of(rows: &[&gtk4::Widget]) -> gtk4::ListBox {
     let l = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
@@ -706,7 +758,8 @@ impl StartUi {
         let w = self.last.borrow();
         let t = &self.texts;
         let (checks, pending) = start::checks(&w);
-        let key = format!("{checks:?}{pending}");
+        let rating = start::rating(&w);
+        let key = format!("{checks:?}{pending}{rating:?}");
         if *self.hw_key.borrow() != key {
             for (r, inside) in self.hw_rows.borrow_mut().drain(..) {
                 if inside {
@@ -751,6 +804,17 @@ impl StartUi {
                     self.ready.add_row(&r);
                 }
                 rows.push((r, !wrong));
+            }
+            // The hardware rating (ADR 0050, demo 0.28): in Details; a row
+            // of its own when it is below 2 (setup still goes on).
+            if let Some(r) = &rating {
+                let row = rating_row(t, r);
+                if r.not_recommended {
+                    self.hw_list.append(&row);
+                } else {
+                    self.ready.add_row(&row);
+                }
+                rows.push((row, !r.not_recommended));
             }
             self.hw_list
                 .set_visible(rows.iter().any(|(_, inside)| !inside));

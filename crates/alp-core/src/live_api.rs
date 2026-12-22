@@ -796,6 +796,7 @@ fn hardware_json() -> Value {
                 })).collect::<Vec<_>>(),
                 "report_file": report_file,
                 "specs": specs_json(&r),
+                "rating": rating_json(&alp_hw::rating::rate(&r)),
                 "root_elsewhere": r.root_elsewhere,
                 // Running from the ALP-OS stick (its ALP-REPORT drive has the
                 // Windows-readable type; an installed disk's has the Linux one).
@@ -808,6 +809,17 @@ fn hardware_json() -> Value {
                    "specs": null})
         }
     }
+}
+
+/// `hardware.rating` (ADR 0050): the 1-10 score, its chip and the photo
+/// search level, as text keys.
+fn rating_json(r: &alp_hw::rating::Rating) -> Value {
+    json!({
+        "score": r.score,
+        "label": r.label.key(),
+        "search": r.search.key(),
+        "not_recommended": r.not_recommended(),
+    })
 }
 
 /// `hardware` until the check at start is done (usually well under a
@@ -6682,6 +6694,23 @@ fn sync_after_reopen(pw: &str) {
     pool::password_changed();
     if let Err(e) = pool::password_sync(pw, true) {
         eprintln!("alpd: password key on the restored archive disks not set yet: {e}");
+    }
+}
+
+#[cfg(test)]
+mod rating_tests {
+    use super::*;
+
+    #[test]
+    fn the_rating_goes_out_as_keys() {
+        let v = rating_json(&alp_hw::rating::Rating::from_score(1));
+        assert_eq!(v["score"], 1);
+        assert_eq!(v["label"], "rating.not_recommended");
+        assert_eq!(v["search"], "rating.search.none");
+        assert_eq!(v["not_recommended"], true);
+        let v = rating_json(&alp_hw::rating::Rating::from_score(9));
+        assert_eq!(v["label"], "rating.perfect");
+        assert_eq!(v["not_recommended"], false);
     }
 }
 
