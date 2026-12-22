@@ -598,11 +598,12 @@ fn reopen_refusal(tags: &[Option<(String, String)>]) -> Option<String> {
     }
 }
 
-/// An encrypted archive is never opened into a plain index (`none` or
-/// `console`, ADR 0016): its pool key would then lie readable on the stick
-/// or system disk, and anyone holding it could open the archive.
-fn plain_index_refusal(protection: &str) -> Option<&'static str> {
-    matches!(protection, "none" | "console").then_some(
+/// An encrypted archive is never opened into an index that is not proven
+/// encrypted (ADR 0016 `none` or `console`, or no clear answer): its pool
+/// key would then lie readable on the stick or system disk, and anyone
+/// holding it could open the archive.
+fn plain_index_refusal(index_encrypted: bool) -> Option<&'static str> {
+    (!index_encrypted).then_some(
         "this computer's settings are not encrypted, so an encrypted archive cannot be opened here; set up again and choose an ALP-OS Password",
     )
 }
@@ -692,7 +693,7 @@ fn reopen_with(secret: &str, by: ReopenBy, say: &mut dyn FnMut(&str)) -> Result<
     }
     // The members are encrypted: their key goes into this system's index,
     // which must be encrypted too (review of the 0.3 restore screens, B1).
-    if let Some(why) = plain_index_refusal(crate::index::protection()) {
+    if let Some(why) = plain_index_refusal(crate::index::proven_encrypted()) {
         return Err(why.into());
     }
     // Every member first: a wrong code or password never changes any disk.
@@ -1663,10 +1664,8 @@ mod tests {
 
     #[test]
     fn an_encrypted_archive_never_opens_into_a_plain_index() {
-        assert!(plain_index_refusal("none").is_some());
-        assert!(plain_index_refusal("console").is_some());
-        assert_eq!(plain_index_refusal("password"), None);
-        assert_eq!(plain_index_refusal("strong"), None);
+        assert!(plain_index_refusal(false).is_some());
+        assert_eq!(plain_index_refusal(true), None);
     }
 
     fn tags(list: &[Option<(&str, &str)>]) -> Vec<Option<(String, String)>> {

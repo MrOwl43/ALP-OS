@@ -3704,6 +3704,8 @@ impl SetupUi {
                     && !self.words_busy.get()
                 {
                     let f = failure(key, why);
+                    // Not restored: no "restored" page after this.
+                    self.restore.ran.set(false);
                     if f.stays() {
                         // Once: the person may then pick the other tab
                         // (review S3); a new try shows the next answer.

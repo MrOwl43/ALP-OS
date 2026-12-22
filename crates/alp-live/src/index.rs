@@ -257,6 +257,22 @@ fn partition_is_plain() -> bool {
     plain
 }
 
+/// The index is open and its partition really holds a LUKS header (asked
+/// now, never from the plain config or a cache). For "never write an
+/// encrypted archive's key into a plain index": any unclear answer (no
+/// partition, `isLuks` timed out, an encryption still running) is `false`,
+/// the opposite of [`protection`]'s choice (review of the 0.3 restore
+/// screens).
+pub fn proven_encrypted() -> bool {
+    if !is_open() || encrypting() {
+        return false;
+    }
+    let Ok((name, _)) = index_partition() else {
+        return false;
+    };
+    is_luks_code(&name) == Some(0)
+}
+
 /// `cryptsetup isLuks` on the index partition `name`, at most 10 s: 0 a
 /// LUKS header, 1 none, anything else (or nothing) no answer.
 fn is_luks_code(name: &str) -> Option<i32> {
