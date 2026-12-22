@@ -976,7 +976,7 @@ the archive's disk; allowed file systems only).
 - `POST media/open {media}` → 200 `{}`: mounted read-only (`ro,nosuid,nodev,noexec,
   nosymfollow`, the partition read-only in the kernel).
 - `POST media/list {media, path, offset}` → 200 `{entries: [{name, dir, size_bytes}],
-  truncated, skipped}`; at most 10,000 entries per page; links and special files are
+  truncated, skipped}`; at most 500 entries per page; links and special files are
   never listed. Only on an open disk (`409 media.not_open`).
 - `GET media/file?media=<id>&path=<JSON list, URL-encoded>`: only on an open disk;
   `GET` only (no `HEAD`); only `.jpg .jpeg .png .gif .webp .bmp .mp4 .m4v .mov .webm`
