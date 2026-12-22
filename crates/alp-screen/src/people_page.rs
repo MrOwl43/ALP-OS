@@ -20,6 +20,8 @@ use gtk4::{gdk, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use zeroize::Zeroizing;
+
 use crate::dialogs::{self, Confirm, Ctx, Danger};
 use crate::pages::row;
 use crate::style::{self, Tone};
@@ -183,8 +185,9 @@ impl PeoplePage {
         // does before anything is lost). The switch stays on until then.
         self.set_switch(true);
         let me = self.clone();
-        dialogs::ask_password(&self.ctx, &self.switch, "people3.off.pw", move |_pw| {
+        dialogs::ask_password(&self.ctx, &self.switch, "people3.off.pw", move |pw| {
             me.erase_page(
+                pw,
                 me.ctx.t("people3.off.title"),
                 me.ctx.t("people3.off.lead"),
                 me.ctx.t("people3.off.lose"),
@@ -197,8 +200,11 @@ impl PeoplePage {
 
     /// The demo's warning page with the slide, for turning off and for
     /// deleting a person. Back on the People page after it, either way.
+    #[allow(clippy::too_many_arguments)]
     fn erase_page(
         self: &Rc<Self>,
+        // alpd checks it again before anything is erased.
+        password: Zeroizing<String>,
         title: String,
         lead: String,
         lose: String,
@@ -224,14 +230,17 @@ impl PeoplePage {
                 on_confirm: Rc::new(move |h| {
                     h.working();
                     let (me, done) = (me2.clone(), done.clone());
-                    me2.ctx
-                        .post(action.path(), action.body(), move |r| match r {
+                    me2.ctx.post(
+                        action.path(),
+                        action.body_with_password(&password),
+                        move |r| match r {
                             Ok(_) => {
                                 let back = me.clone();
                                 dialogs::done_page(&me.ctx, &done, None, None, move || back.open());
                             }
                             Err(e) => h.fail(&e),
-                        });
+                        },
+                    );
                 }),
                 extra: None,
             },
@@ -513,9 +522,10 @@ impl PeoplePage {
     fn ask_delete(self: &Rc<Self>, from: &gtk4::Button, person: u64, name: &str) {
         let me = self.clone();
         let name = people_view::isolate(name);
-        dialogs::ask_password(&self.ctx, from, "people3.delete.pw", move |_pw| {
+        dialogs::ask_password(&self.ctx, from, "people3.delete.pw", move |pw| {
             let v = [("name", name.as_str())];
             me.erase_page(
+                pw,
                 me.ctx.fill("people3.delete.title", &v),
                 me.ctx.fill("people3.delete.lead", &v),
                 me.ctx.fill("people3.delete.lose", &v),
