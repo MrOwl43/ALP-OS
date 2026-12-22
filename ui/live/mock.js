@@ -293,9 +293,19 @@
         case "POST live/setup/finish": W.setup = Object.assign(W.setup || {}, { finished: true }); return {};
         case "POST live/setup/progress":
           if (body.skipped) W.setup.skipped = body.skipped; if (body.complete) W.setup.complete = true; return { setup: W.setup };
-        case "POST live/password/change": await sl(800);
-          if (!pwOk(body.password)) throw E("password.wrong", "That password is not right. Please try again.", 403);
-          pw = body.new_password; return {};
+        // ADR 0054: encrypted -> three words (mode "words"; &pwmode=words_all for an older archive); not encrypted -> the password.
+        case "GET live/password/change": await sl(200);
+          if (W.lock.protection === "none") throw E("password.change_none", "This ALPArchive has no password to change.", 409);
+          if (W.lock.protection === "console") return { mode: "password", words: 12, passphrase: false };
+          if (new URLSearchParams(location.search).get("pwmode") === "words_all") return { mode: "words_all", words: 12, passphrase: W.lock.protection === "strong" };
+          return { mode: "words", positions: [2, 7, 11], words: 12, passphrase: false };
+        case "POST live/password/change": await sl(800); {
+          if (!body.new_password || body.new_password !== body.confirm) throw E("password.mismatch", "The two new passwords are not the same.", 400);
+          if (body.new_password.length < 8) throw E("password.too_short", "Please use at least 8 characters.", 400);
+          const w = body.words || {};
+          const proven = body.password ? pwOk(body.password) : Object.keys(w).length > 0 && Object.entries(w).every(([n, x]) => RWORDS[Number(n) - 1] === x);
+          if (!proven) throw body.password ? E("password.wrong", "That password is not right. Please try again.", 403) : E("password.words_wrong", "These words are not right. Please check them against your recovery paper.", 403);
+          pw = body.new_password; return {}; }
         case "POST live/prefs":   // a partial update: only the fields sent change
           if ("natural_scrolling" in body) W.prefs.natural_scrolling = !!body.natural_scrolling;
           if ("ui_scale" in body) W.prefs.ui_scale = body.ui_scale;
