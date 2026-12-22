@@ -228,6 +228,15 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .glass.tile-photos { background-color: rgba(255,255,255,0.20); }
 /* 0.3 Home: small labels on a tile (OK, Encrypted, Disk disconnected) */
 .glass button.light-btn label { color: @ACCENT@; }
+/* Two pictures to choose from ("What should the second disk do?") */
+.alp button.choice-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
+  background-color: #ffffff; border: 2px solid #dfe2ea; border-radius: 18px; padding: 16px 12px; font-weight: normal; }
+.alp button.choice-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked {
+  border-color: @ACCENT@; background-color: #eef4fe; }
+.two-disk { border: 2px solid #7d8597; border-radius: 12px; padding: 8px; background-color: #ffffff; }
+.alp row.big-choice { min-height: 76px; }
+.alp row.big-choice .title { font-size: 13pt; font-weight: 600; }
+.alp row.big-choice .subtitle { font-size: 11pt; }
 /* A small coloured label at the end of a row (About: Not encrypted) */
 label.pill-chip { border-radius: 999px; padding: 2px 10px; font-size: 10pt; font-weight: 600; color: #ffffff; }
 label.pill-chip.tone-blue { background-color: #1f7aeb; }

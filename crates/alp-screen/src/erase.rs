@@ -118,7 +118,7 @@ fn with(k: &'static str, name: &'static str, v: String) -> Line {
 }
 
 /// "Windows" or "macOS" on this disk, as alpd's disk rules say.
-fn desktop_os(d: &Disk) -> Option<&'static str> {
+pub(crate) fn desktop_os(d: &Disk) -> Option<&'static str> {
     let of = |v: &Value| match v.as_str() {
         Some("windows" | "holds_windows") => Some("Windows"),
         Some("macos" | "holds_macos") => Some("macOS"),

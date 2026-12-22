@@ -364,6 +364,63 @@ pub fn second_disks(disks: &[Disk], first: &str, system: Option<&str>) -> Vec<Ca
         .collect()
 }
 
+/// A disk that can join the first one ([`second_disks`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondDisk {
+    pub disk: String,
+    pub title: String,
+    pub size: String,
+    pub size_bytes: u64,
+}
+
+/// [`second_disks`] with their exact sizes.
+pub fn second_choices(disks: &[Disk], first: &str, system: Option<&str>) -> Vec<SecondDisk> {
+    second_disks(disks, first, system)
+        .into_iter()
+        .map(|c| SecondDisk {
+            size_bytes: disks
+                .iter()
+                .find(|d| d.name == c.disk)
+                .map_or(0, |d| d.size_bytes),
+            disk: c.disk,
+            title: c.title,
+            size: c.size,
+        })
+        .collect()
+}
+
+/// The second disk offered first: the smallest one that can copy all of
+/// the first disk, else the biggest.
+pub fn best_second(first: u64, disks: &[SecondDisk]) -> Option<usize> {
+    let all = || disks.iter().enumerate();
+    all()
+        .filter(|(_, d)| d.size_bytes >= first)
+        .min_by_key(|(_, d)| d.size_bytes)
+        .or_else(|| all().max_by_key(|(_, d)| d.size_bytes))
+        .map(|(i, _)| i)
+}
+
+/// About how much two disks hold: a second copy as much as the smaller
+/// one, one big space both together. `None` when a size is not known.
+pub fn two_disk_room(first: u64, second: u64, all_space: bool) -> Option<u64> {
+    if first == 0 || second == 0 {
+        None
+    } else if all_space {
+        first.checked_add(second)
+    } else {
+        Some(first.min(second))
+    }
+}
+
+/// Windows or macOS on a disk inside this computer (for the first
+/// question: "Safest: Windows is here").
+pub fn desktop_os_inside(disks: &[Disk]) -> Option<&'static str> {
+    disks
+        .iter()
+        .filter(|d| d.internal == Some(true))
+        .find_map(crate::erase::desktop_os)
+}
+
 /// What a card's button asks the installer for, as alpd's
 /// `install/plan` body names it.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -830,6 +887,34 @@ mod tests {
         assert!(second_disks(&d, "sde", Some("sda")).is_empty());
         assert!(second_disks(&home(), "sda", None).is_empty());
         assert!(second_disks(&d, "sda", None)[0].chips == [Chip::Empty]);
+    }
+
+    #[test]
+    fn the_second_disk_offered_first_can_hold_the_copy() {
+        let d = |n: &str, b: u64| SecondDisk {
+            disk: n.into(),
+            title: n.into(),
+            size: String::new(),
+            size_bytes: b,
+        };
+        let l = [d("a", 1), d("b", 8), d("c", 4)];
+        assert_eq!(best_second(4, &l), Some(2));
+        assert_eq!(best_second(5, &l), Some(1));
+        // None is big enough: the biggest.
+        assert_eq!(best_second(9, &l), Some(1));
+        assert_eq!(best_second(1, &[]), None);
+        assert_eq!(two_disk_room(4, 8, false), Some(4));
+        assert_eq!(two_disk_room(4, 8, true), Some(12));
+        assert_eq!(two_disk_room(0, 8, true), None);
+    }
+
+    #[test]
+    fn windows_inside_is_named_and_a_usb_disk_never_counts() {
+        let mut d = stick_home(false);
+        assert_eq!(desktop_os_inside(&d), Some("Windows"));
+        d[0].internal = Some(false);
+        assert_eq!(desktop_os_inside(&d), None);
+        assert_eq!(desktop_os_inside(&[]), None);
     }
 
     #[test]
