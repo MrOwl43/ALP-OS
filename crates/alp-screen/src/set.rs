@@ -1129,6 +1129,12 @@ impl ErrLog {
             m.key = s(&e["key"]).or_else(|| s(&e["kind"]));
             m.step = s(&e["step"]);
             m.detail = s(&e["detail"]);
+            // Keep any detail supplied by the event.
+            if let Some((title, text)) = m.key.as_deref().and_then(crate::msgkind::event_text_keys)
+            {
+                m.text = t(title);
+                m.detail.get_or_insert_with(|| t(text));
+            }
             changed |= put(self, m);
             if e["resolved"].as_bool().unwrap_or(false) {
                 changed |= self.resolve(&id);
@@ -2910,6 +2916,27 @@ mod tests {
         assert!(lst.entries.is_empty());
         assert!(!lst.truncated);
         assert_eq!(lst.skipped, 0);
+    }
+
+    #[test]
+    fn pool_check_event_shows_its_own_title() {
+        let en: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        let state = serde_json::json!({"events": [
+            {"id": "p1", "kind": "pool.check", "level": "info", "result": "done"},
+            {"id": "r1", "kind": "recovery.replace", "level": "info", "message": "Recovery words replaced"}
+        ]});
+        let mut log = super::ErrLog::default();
+        log.sync(&state, 100, &|key| {
+            en[key].as_str().unwrap_or(key).to_owned()
+        });
+
+        let pool = log.list.iter().find(|m| m.id == "sv:p1").unwrap();
+        assert_eq!(pool.text, "Photo disk check");
+        assert_eq!(pool.detail.as_deref(), Some("The photo disks were checked"));
+        let recovery = log.list.iter().find(|m| m.id == "sv:r1").unwrap();
+        assert_eq!(recovery.text, "Recovery words replaced");
+        assert_eq!(recovery.detail, None);
     }
 
     #[test]
