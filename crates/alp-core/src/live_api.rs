@@ -1153,7 +1153,7 @@ impl Live {
             }
             // ADR 0041: the password's key slot on every disk of an
             // encrypted pool (archives made before 0.3 get it here).
-            if let Err(e) = pool::password_sync(&typed) {
+            if let Err(e) = pool::password_sync(&typed, false) {
                 eprintln!("alpd: password key on the archive disks not set: {e}");
             }
         });

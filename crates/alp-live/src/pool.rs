@@ -467,6 +467,10 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     Ok(())
 }
 
+/// An encrypted archive whose disks have no key slot for the ALP-OS
+/// Password yet (made before 0.3): only its words open it.
+pub const NO_PASSWORD_SLOT: &str = "This archive cannot be opened with the password yet (it was made with an older version). Use its 12 recovery words.";
+
 /// Catalog code of a failed `archive.reopen` job (wrong words included).
 pub const CODE_REOPEN: &str = "ALP-STO-126";
 
@@ -689,6 +693,14 @@ fn reopen_with(secret: &str, by: ReopenBy, say: &mut dyn FnMut(&str)) -> Result<
         }
         ReopenBy::Password => {
             say("Checking your password…");
+            // Made before 0.3 (or never signed in since): no password slot
+            // on a disk. Not a wrong password: the words open it.
+            for d in &devs {
+                let used = pool::keyslots(&mut System, d).map_err(|e| e.to_string())?;
+                if !pool::PASSWORD_SLOTS.iter().any(|s| used.contains(s)) {
+                    return Err(NO_PASSWORD_SLOT.into());
+                }
+            }
             for d in &devs {
                 if pool::password_slot_of(&mut System, d, secret)
                     .map_err(|e| e.to_string())?
@@ -1082,9 +1094,19 @@ pub fn password_plan(used: &[u8], opens: Option<u8>) -> PasswordPlan {
     }
 }
 
-/// Done once this run of alpd (the password only changes with a restart
-/// of the screen's flow, which types it again).
+/// Done once this run of alpd; cleared by [`password_changed`]. Read and
+/// set under [`PASSWORD_SYNC`].
 static PASSWORD_SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// One [`password_sync`] at a time: two at once could remove each other's
+/// new slot (security review 2026-12-22).
+static PASSWORD_SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The ALP-OS Password was changed: the next [`password_sync`] brings the
+/// disks' password slots in step again.
+pub fn password_changed() {
+    let _one = PASSWORD_SYNC.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    PASSWORD_SYNCED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
 
 /// ADR 0041 (owner 2026-12-22): give every member of an encrypted pool a
 /// key slot for the ALP-OS `password` (already checked against the index),
@@ -1092,8 +1114,13 @@ static PASSWORD_SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// as the words do. Adds the new slot and tests it before an older
 /// password's slot is removed. Nothing to do for an unencrypted pool, or
 /// while the archive is not open (the pool key comes from the index).
-pub fn password_sync(password: &str) -> Result<(), String> {
+///
+/// `strict` (the installer, right after making the archive): an archive
+/// that is not open is an error, so setup never reports success without
+/// the password's slots. Otherwise (sign-in) it waits for a later typing.
+pub fn password_sync(password: &str, strict: bool) -> Result<(), String> {
     use std::sync::atomic::Ordering;
+    let _one = PASSWORD_SYNC.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if PASSWORD_SYNCED.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -1101,7 +1128,11 @@ pub fn password_sync(password: &str) -> Result<(), String> {
         return Ok(());
     };
     if !crate::archive::is_open() {
-        return Ok(());
+        return if strict {
+            Err(crate::recovery::NOT_OPEN.into())
+        } else {
+            Ok(())
+        };
     }
     if password.is_empty() || password.contains('\n') {
         return Err("the password must be one non-empty line".into());

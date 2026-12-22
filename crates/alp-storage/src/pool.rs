@@ -498,6 +498,11 @@ pub const RECOVERY_SLOTS: [u8; 2] = [1, 2];
 /// new password is added and tested before the old one is removed.
 pub const PASSWORD_SLOTS: [u8; 2] = [3, 4];
 
+/// Argon2id memory of the words' and the password's slots, KiB: the same
+/// as the index's password slot (ADR 0012), not cryptsetup's measured
+/// default (up to 1 GiB, or less on a small computer).
+pub const SLOT_PBKDF_MEMORY_KIB: &str = "262144";
+
 fn recovery_slot(slot: u8) -> Result<String> {
     if RECOVERY_SLOTS.contains(&slot) {
         Ok(slot.to_string())
@@ -585,13 +590,17 @@ fn add_secret(r: &mut dyn Run, dev: &str, key: &PoolKey, secret: &str, n: &str) 
             detail: "the secret must be one non-empty line".into(),
         });
     }
-    let mut input = key_bytes(key);
-    if input.len() != 64 {
+    let key = key_bytes(key);
+    if key.len() != 64 {
         return Err(HwError {
             code: CODE_OPEN,
             detail: "the pool key file is not 64 bytes".into(),
         });
     }
+    // Room for all of it at once: growing the buffer would leave an
+    // unwiped copy of the key in freed memory.
+    let mut input = Zeroizing::new(Vec::with_capacity(64 + secret.len() + 1));
+    input.extend_from_slice(&key);
     input.extend_from_slice(secret.as_bytes());
     input.push(b'\n');
     let out = r.run(
@@ -602,6 +611,13 @@ fn add_secret(r: &mut dyn Run, dev: &str, key: &PoolKey, secret: &str, n: &str) 
             "--force-password",
             "--key-file=-",
             "--keyfile-size=64",
+            // The index's cost (alp-live index.rs): the same strength
+            // against guessing offline, and it opens on a small computer
+            // during a restore (security review 2026-12-22).
+            "--pbkdf",
+            "argon2id",
+            "--pbkdf-memory",
+            SLOT_PBKDF_MEMORY_KIB,
             &format!("--new-key-slot={n}"),
             dev,
         ]),
@@ -1630,6 +1646,9 @@ mod tests {
         add_password(&mut m, "/dev/vdb1", &key, "Pw-Secret1", 4).unwrap();
         let args = m.ran("cryptsetup")[0].clone();
         assert!(args.contains(&"--new-key-slot=4".to_string()), "{args:?}");
+        let pos = args.iter().position(|a| a == "--pbkdf-memory").unwrap();
+        assert_eq!(args[pos + 1], SLOT_PBKDF_MEMORY_KIB);
+        assert!(args.windows(2).any(|w| w[0] == "--pbkdf" && w[1] == "argon2id"));
         assert!(!args.iter().any(|a| a.contains("Pw-Secret1")));
         let sent = m.key_seen.last().unwrap();
         assert_eq!(&sent[..64], key_bytes(&key).as_slice());

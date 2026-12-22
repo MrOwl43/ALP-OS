@@ -76,3 +76,27 @@ index header carries the same password and recovery slots (same volume key).
 
 Setup gains one page ("Open your archive") and loses the new-password and words pages on the recovery path. The
 `archive/reopen-pool` re-keying is removed once B works; until then 0.2.89 keeps today's path.
+
+## Amendment 2026-12-22 (owner decision): a password key slot on every archive disk
+
+Option B as written has a gap: every member of an encrypted pool is LUKS2 as a whole, so a container
+"on the archive" cannot be reached with the password alone (only the pool key or the words open a
+member). The owner chose on 2026-12-22 to give every member a key slot for the ALP-OS Password.
+
+- **Slots:** 0 = pool key (kept in the index), 1 and 2 = the words, 3 and 4 = the ALP-OS Password.
+  Words and password slots use argon2id with 256 MiB (`--pbkdf-memory 262144`), the index's cost.
+- **Kept in step:** `pool::password_sync` adds the password's slot on every member, tests it, then
+  removes an older password's slot; slot 0 and the words' slots are never touched. Run after the
+  archive is made (an error then fails setup) and when the password is typed (older archives).
+  One run at a time. With several disks a power cut can leave some disks on the old password and
+  some on the new; the next sign-in finishes it, and slot 0 and the words always open every disk.
+- **Restore:** `archive/reopen-pool {password}` (behind the sign-in check and back-off): the old
+  password opens the password slots, slot 0 gets the new index's key. Disks made before 0.3 with no
+  password slot answer "use the 12 words", not "wrong password".
+- **Security, new exposure:** the ALP-OS Password can now be guessed offline from every archive
+  disk, also a USB disk kept elsewhere; before, only the system disk exposed it. The words slots had
+  the same exposure already, and the slots use the same argon2id cost as the index. The setup text
+  keeps saying "use a password you do not use anywhere else".
+- **Still to build:** the backup container (settings, phone pairings, index header) inside the
+  pool, opened after the pool, and the restore screens (plan `docs/plans/0.3-restore-adr0041.md`).
+  No marker yet records "the password opens this archive"; a later step adds one.
