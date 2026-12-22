@@ -71,7 +71,7 @@ fn esc(s: &str) -> String {
 impl AddDisk {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let offer = adw::PreferencesGroup::new();
-        let row = crate::icon_row(&ctx.t("add.row"), "alp:exthdd", Tone::Blue);
+        let row = crate::icon_row(&ctx.t("add.row.t"), "alp:exthdd", Tone::Blue);
         row.set_subtitle(&ctx.t("add.row.d"));
         row.set_subtitle_lines(0);
         let add = style::button(
@@ -347,20 +347,15 @@ impl AddDisk {
         let ctx = &self.ctx;
         let hero = style::hero("alp:exthdd", Tone::Blue);
         let title = style::text(
-            &ctx.fill("add.confirm.title", &[("disk", &pick.title)]),
+            &ctx.fill(
+                "add.confirm.title",
+                &[("disk", &pick.title), ("size", &pick.size)],
+            ),
             &["title-1"],
             true,
         );
-        let sub = style::text(
-            &ctx.fill(
-                "add.confirm.size",
-                &[("disk", &pick.title), ("size", &pick.size)],
-            ),
-            &["dim-label"],
-            true,
-        );
         let know = adw::PreferencesGroup::new();
-        for l in checked.lines(&ctx.texts, &look.first) {
+        for l in checked.lines(&ctx.texts, &pick, &look.first) {
             let r = crate::icon_row(&esc(&l), "dialog-information-symbolic", Tone::Blue);
             r.set_title_lines(0);
             know.add(&r);
@@ -393,7 +388,6 @@ impl AddDisk {
             back.upcast_ref(),
             hero.upcast_ref(),
             title.upcast_ref(),
-            sub.upcast_ref(),
             know.upcast_ref(),
         ];
         if look.words {
@@ -405,8 +399,8 @@ impl AddDisk {
         }
         all.extend([
             pw_box.upcast_ref::<gtk4::Widget>(),
-            note.root.upcast_ref(),
             go.upcast_ref(),
+            note.root.upcast_ref(),
         ]);
         let page = style::scroll(&style::panel(&all, 680));
         {
@@ -482,6 +476,7 @@ impl AddDisk {
                     Ok(v) => {
                         *checked.borrow_mut() = Checked::read(&v);
                         go.set_sensitive(true);
+                        style::reveal(&note.root);
                     }
                     Err(e) => note.say("bad", &me2.ctx.err_text(&e)),
                 });
