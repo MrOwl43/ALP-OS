@@ -168,12 +168,15 @@ pub fn save(path: &Path, k: &Knowledge) -> Result<(), StoreError> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    let tmp = dir.join(format!(".{}.tmp", name.to_string_lossy()));
+    let tmp = tmp_path(dir, name);
+    // A leftover tmp file (power cut, older build) may have a wider mode or be
+    // a symlink: remove it, then create a fresh one. `create_new` (O_EXCL)
+    // never follows a symlink, so the 0600 mode always applies.
+    remove_if_there(&tmp)?;
     {
         let mut f = OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
         f.write_all(encode(k).as_bytes())?;
@@ -184,13 +187,35 @@ pub fn save(path: &Path, k: &Knowledge) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Removes the file (face recognition turned off). A missing file is fine.
-pub fn erase(path: &Path) -> Result<(), StoreError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
+fn tmp_path(dir: &Path, name: &std::ffi::OsStr) -> std::path::PathBuf {
+    dir.join(format!(".{}.tmp", name.to_string_lossy()))
+}
+
+fn remove_if_there(p: &Path) -> io::Result<()> {
+    match fs::remove_file(p) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
+}
+
+/// Removes the file and any leftover tmp copy (face recognition turned off),
+/// then syncs the folder so the names do not come back after a power cut.
+/// Missing files are fine.
+pub fn erase(path: &Path) -> Result<(), StoreError> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if let Some(name) = path.file_name() {
+        remove_if_there(&tmp_path(dir, name))?;
+    }
+    remove_if_there(path)?;
+    match File::open(dir) {
+        Ok(d) => d.sync_all()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -267,6 +292,34 @@ mod tests {
         erase(&p).unwrap();
         erase(&p).unwrap();
         assert!(!p.exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn leftover_tmp_files_never_widen_the_mode_or_survive_erase() {
+        let d = temp_dir("leftover");
+        let p = d.join("knowledge.txt");
+        let tmp = d.join(".knowledge.txt.tmp");
+        // A world-readable leftover tmp file must not pass its mode on.
+        fs::write(&tmp, "old names").unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).unwrap();
+        save(&p, &sample()).unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // A symlink at the tmp path is replaced, not followed.
+        let outside = d.join("outside.txt");
+        fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, &tmp).unwrap();
+        save(&p, &sample()).unwrap();
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+        assert!(!fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
+        // Erase removes a leftover tmp copy too (power cut during save).
+        fs::write(&tmp, "names").unwrap();
+        erase(&p).unwrap();
+        assert!(!p.exists());
+        assert!(!tmp.exists());
         fs::remove_dir_all(&d).unwrap();
     }
 
