@@ -474,6 +474,18 @@ title = "People in photos did not answer"
 action = "Try again in a moment. If this message comes back, write down this code and ask for help. Your photos are not affected."
 technician = "faces.failed: alp-faces ended with an error, ran past its time limit, or its answer was not JSON or too long (crates/alp-core/src/live_faces.rs); or a background 'alp-faces off' did not finish (alpd tries it again every 10 minutes while the photo service runs). Names are never logged. Logs: journalctl -u alpd -u alp-faces-sync.service."
 
+[ALP-APP-102]
+severity = "note"
+title = "Smart search did not start"
+action = "Searching by what is in the photos does not work for now; everything else does. Turn Smart search off and on again in Settings > Advanced. If this message comes back, write down this code and ask for help. Your photos are not affected."
+technician = "A step of turning smart search on failed (crates/alp-core/src/live_ml.rs, alp_ml::switch::plan_on): writing /run/alp/ml.env or /run/alp/immich/immich.json, starting alp-ml.service, restarting immich-server, or starting the photo service's smartSearch job (PUT /api/jobs/smartSearch with alpd's key). Logs: journalctl -u alpd -u alp-ml.service; journalctl --user -M immich@ -u immich-server."
+
+[ALP-APP-103]
+severity = "note"
+title = "Smart search is not in this version"
+action = "Nothing to do. This version of ALP-OS cannot search photos by what is in them. Your photos are not affected."
+technician = "ml.missing: /usr/bin/alp-ml is not in the image (installed profile only, ADR 0056). The state does not announce the feature 'smart_search'. Logs: journalctl -u alpd."
+
 # ----------------------------------------------------------------- PWR
 
 [ALP-PWR-001]
