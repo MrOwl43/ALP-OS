@@ -16,6 +16,7 @@ mod disk;
 mod disk_page;
 mod disks;
 mod display;
+mod export_page;
 mod files;
 mod files3;
 mod gallery;

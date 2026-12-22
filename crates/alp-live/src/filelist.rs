@@ -140,6 +140,15 @@ impl File {
         })
     }
 
+    /// Its folders below the page's open folder `path`; `None`: not in it.
+    fn below(&self, path: &[String]) -> Option<Vec<String>> {
+        let Some((top, open)) = path.split_first() else {
+            return Some(Vec::new());
+        };
+        let mut at = self.under(top)?;
+        (at.len() >= open.len() && at[..open.len()] == *open).then(|| at.split_off(open.len()))
+    }
+
     /// Every word is in its name, kind, device or day.
     fn matches(&self, words: &[String]) -> bool {
         if words.is_empty() {
@@ -318,15 +327,10 @@ pub fn page(ask: &Ask, each: Each) -> Page {
             devices.insert(f.device.clone());
         }
         // Where it is below the open folder.
-        let rest = match ask.path.split_first() {
-            None => None,
-            Some((top, below)) => {
-                let Some(at) = f.under(top) else { return };
-                if at.len() < below.len() || at[..below.len()] != *below {
-                    return;
-                }
-                Some(at[below.len()..].first().cloned())
-            }
+        let rest = match f.below(&ask.path) {
+            None => return,
+            Some(_) if ask.path.is_empty() => None,
+            Some(rest) => Some(rest.first().cloned()),
         };
         if !ask.wants(&f, &words) {
             return;
@@ -367,12 +371,12 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     p
 }
 
-/// Every file that `ask` finds, one after the other (Export), whatever the
-/// folder and the order.
+/// Every file that `ask` finds in its folder and below, one after the other
+/// and in no order (Export).
 pub fn found(ask: &Ask, each: Each, say: &mut dyn FnMut(File)) {
     let words = ask.words();
     each(&mut |f| {
-        if ask.wants(&f, &words) {
+        if ask.wants(&f, &words) && f.below(&ask.path).is_some() {
             say(f);
         }
     });
@@ -483,6 +487,22 @@ mod tests {
         let mut below = ask("Imported");
         below.search = "e".into();
         assert_eq!(get(&below).1.len(), 2);
+    }
+
+    #[test]
+    fn an_export_takes_a_folder_with_all_below() {
+        let got = |a: &Ask| {
+            let mut n = Vec::new();
+            found(a, &mut |say| files().into_iter().for_each(say), &mut |f| {
+                n.push(f.name)
+            });
+            n.len()
+        };
+        assert_eq!(got(&ask("")), 6);
+        assert_eq!(got(&ask("Photos/Pixel")), 2);
+        let mut a = ask("Photos");
+        a.device = Some("Canon EOS".into());
+        assert_eq!(got(&a), 1);
     }
 
     #[test]

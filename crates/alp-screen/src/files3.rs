@@ -19,6 +19,7 @@ use gtk4::{gdk, gio, glib};
 use serde_json::Value;
 
 use crate::dialogs::Ctx;
+use crate::export_page::ExportUi;
 use crate::import_page::ImportUi;
 use crate::style;
 
@@ -45,6 +46,7 @@ enum Row {
 pub struct FilesUi {
     ctx: Ctx,
     import: Rc<ImportUi>,
+    export: Rc<ExportUi>,
     query: RefCell<Query>,
     layout: Cell<Layout>,
     shown: RefCell<Shown>,
@@ -181,6 +183,8 @@ impl FilesUi {
                 })
             };
 
+            let export = ExportUi::new(ctx, go(|me| me.open()));
+
             // The tool row.
             let toggle = |key: &str| {
                 let b = gtk4::ToggleButton::builder().label(ctx.t(key)).build();
@@ -203,10 +207,17 @@ impl FilesUi {
                 .search_delay(400)
                 .build();
             style::name(&search, &ctx.t("files3.search"));
-            let get = gtk4::Button::builder()
-                .label(ctx.t("files3.import"))
-                .css_classes(["flat", "files-tool"])
-                .build();
+            let transfer = |icon: &str, key: &str| {
+                let b = gtk4::Box::builder().spacing(style::px(6)).build();
+                b.append(&style::demo_icon(icon, 16, "#1d1d1f"));
+                b.append(&gtk4::Label::new(Some(&ctx.t(key))));
+                gtk4::Button::builder()
+                    .child(&b)
+                    .css_classes(["flat", "files-tool"])
+                    .build()
+            };
+            let get = transfer("imp", "files3.import");
+            let put = transfer("exp", "files3.export");
             let tools = gtk4::Box::builder()
                 .spacing(style::px(8))
                 .css_classes(["files-tools"])
@@ -219,6 +230,7 @@ impl FilesUi {
                 format.upcast_ref(),
                 search.upcast_ref(),
                 get.upcast_ref(),
+                put.upcast_ref(),
             ] {
                 w.set_valign(gtk4::Align::Center);
                 tools.append(w);
@@ -413,6 +425,11 @@ impl FilesUi {
             {
                 let i = import.clone();
                 get.connect_clicked(move |_| i.open());
+                let f = go(|me| {
+                    let q = me.query.borrow().clone();
+                    me.export.open(&q.path, q.kind, &q.search);
+                });
+                put.connect_clicked(move |_| f());
                 let w = weak.clone();
                 icons_btn.connect_toggled(move |b| {
                     if let Some(me) = w.upgrade() {
@@ -447,6 +464,7 @@ impl FilesUi {
             FilesUi {
                 ctx: ctx.clone(),
                 import,
+                export,
                 query: RefCell::default(),
                 layout: Cell::default(),
                 shown: RefCell::default(),
@@ -485,6 +503,7 @@ impl FilesUi {
     /// alpd's state changed (every few seconds).
     pub fn update(&self, state: &Value) {
         self.import.update(state);
+        self.export.update(state);
     }
 
     fn set_layout(&self, l: Layout) {

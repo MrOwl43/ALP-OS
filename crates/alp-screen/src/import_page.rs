@@ -40,7 +40,7 @@ pub struct ImportUi {
 
 /// A row as in the demo: icon, bold words, a line under it. Names of disks
 /// and folders are never read as markup.
-fn row(icon: &str, tone: Tone, title: &str, sub: &str) -> adw::ActionRow {
+pub fn row(icon: &str, tone: Tone, title: &str, sub: &str) -> adw::ActionRow {
     let r = adw::ActionRow::builder()
         .use_markup(false)
         .title(title)
@@ -52,7 +52,7 @@ fn row(icon: &str, tone: Tone, title: &str, sub: &str) -> adw::ActionRow {
     r
 }
 
-fn boxed(rows: &[&gtk4::Widget]) -> gtk4::ListBox {
+pub fn boxed(rows: &[&gtk4::Widget]) -> gtk4::ListBox {
     let l = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
         .css_classes(["boxed-list"])

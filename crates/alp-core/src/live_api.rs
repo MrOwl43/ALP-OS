@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::{
-    admin, archive, chain, clock, disks, display, events, format, immich, immich_restore,
+    admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
     importjob, index, job, live, pairing, pool, poolcheck, prefs, qr, recovery, update, wifi,
     wifidriver,
 };
@@ -504,6 +504,8 @@ fn status_for(key: &str) -> u16 {
         | "import.busy"
         | "import.nothing"
         | "import.unplugged"
+        | "export.busy"
+        | "export.nothing"
         | "update.busy"
         | "update.unsupported"
         | "update.none"
@@ -537,7 +539,7 @@ fn status_for(key: &str) -> u16 {
         "disk.refused" => 422,
         "media.not_found" => 404,
         "media.not_open" | "media.busy" => 409,
-        "media.refused" | "media.type" => 422,
+        "media.refused" | "media.type" | "export.disk" => 422,
         "media.too_large" => 413,
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
@@ -1800,7 +1802,7 @@ impl Live {
         } else {
             index::check_password(&pw)?;
         }
-        if Job::running(&lock(&self.archive_job)) || importjob::working() {
+        if Job::running(&lock(&self.archive_job)) || importjob::working() || export::working() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
         let job = self.start_encrypt(pw);
@@ -2194,7 +2196,10 @@ impl Live {
             loop {
                 std::thread::sleep(poolcheck::EVERY);
                 poolcheck::tick(
-                    me.archive_busy() || immich_restore::working() || importjob::working(),
+                    me.archive_busy()
+                        || immich_restore::working()
+                        || importjob::working()
+                        || export::working(),
                     days,
                 );
             }
@@ -2759,6 +2764,24 @@ impl Live {
             "files/view" if req.method == "GET" => {
                 self.need_open().and_then(|()| live_files::view(req))
             }
+            // Export (demo 0.28): copy what a search finds to a disk.
+            "files/export/find" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::export_find(&b)),
+            "files/export/start" if post => self
+                .need_open()
+                .and_then(|()| {
+                    if self.archive_busy() {
+                        return Err(Fail::new("archive.busy", "The archive is busy."));
+                    }
+                    body(req)
+                })
+                .and_then(|b| live_files::export_start(&b)),
+            "files/export/stop" if post => {
+                export::ask_stop();
+                Ok(Response::json(200, &json!({})))
+            }
             // Import (ADR 0051): look through a disk, then copy.
             "media/import/look" if post => self.import_look(req),
             "media/import/start" if post => self.import_start(req),
@@ -2930,6 +2953,9 @@ impl Live {
             | "media/eject"
             | "files/list"
             | "files/view"
+            | "files/export/find"
+            | "files/export/start"
+            | "files/export/stop"
             | "media/import/look"
             | "media/import/start"
             | "media/import/stop"
@@ -3004,6 +3030,7 @@ impl Live {
         v["media"] = if open { live_media::state() } else { json!([]) };
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
+        v["export"] = if open { export::json() } else { Value::Null };
         v
     }
 
@@ -4848,11 +4875,11 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
-                if !importjob::stop(IMPORT_STOP) {
+                if !importjob::stop(IMPORT_STOP) || !export::stop(IMPORT_STOP) {
                     return Err(job::End::failed(
                         archive::CODE_RESET,
                         "deleting",
-                        "an import did not stop; nothing was deleted",
+                        "an import or export did not stop; nothing was deleted",
                     ));
                 }
                 what = (me.wipe)(bound.as_deref(), say)
@@ -5304,6 +5331,9 @@ impl Live {
         // An import ends after the file it copies now; it goes on later.
         if !importjob::stop(IMPORT_STOP) {
             eprintln!("alpd: import: still copying at the end");
+        }
+        if !export::stop(IMPORT_STOP) {
+            eprintln!("alpd: export: still copying at the end");
         }
         // Photos came in since the last backup of the gallery's database:
         // one more, so that a new stick can bring the gallery back.
@@ -5867,6 +5897,7 @@ const FEATURES: &[&str] = &[
     "media_files",
     "archive_import",
     "archive_files",
+    "archive_export",
     "clock",
     "gallery_session",
     "clock_sync",

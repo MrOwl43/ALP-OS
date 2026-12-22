@@ -1001,6 +1001,15 @@ the archive's disk; allowed file systems only).
   `reading`: the gallery is read for the first time and the list still grows (photos so far).
 - `GET files/view?gallery=<id>` or `?at=<JSON list, URL-encoded>` → a picture of a photo or video
   (`image/jpeg`, `image/png`, `image/webp`), or the first 256 KiB of a text file. `422 media.type`: nothing to show.
+- `POST files/export/find {path, search, kind, format, device}` → 200 `{files, bytes, devices}`: what an export would copy.
+- `POST files/export/start {media, path, search, kind, format, device}` (feature `archive_export`) → 202 `{}`: copy
+  every file these find to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
+  device, year and month. Nothing on the disk is changed; an export that stopped goes on when started again.
+  `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
+- `state.export` (signed-in console only): `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
+  `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
+  (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
+  `export.archive`.
 - `GET media/file?media=<id>&path=<JSON list, URL-encoded>`: only on an open disk;
   `GET` only (no `HEAD`); only `.jpg .jpeg .png .gif .webp .bmp .mp4 .m4v .mov .webm`
   and, always as `text/plain; charset=utf-8`, `.txt .log .md .csv .json .xml .ini

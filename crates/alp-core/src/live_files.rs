@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::filelist::{self, Ask, Key, Kind, Sort};
 use alp_live::gallerylist::List;
-use alp_live::{archive, immich, import, index, layout, live};
+use alp_live::{archive, export, immich, import, index, layout, live};
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
@@ -190,6 +190,55 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
             "reading": now.filter(|_| !gallery().complete()),
         }),
     ))
+}
+
+/// How many files these find, and how much that is.
+fn sum(a: &Ask) -> (u64, u64) {
+    let (mut n, mut bytes) = (0u64, 0u64);
+    filelist::found(a, &mut |say| each(say), &mut |f| {
+        // A live photo is two files.
+        n += 1 + u64::from(f.live.is_some());
+        bytes += f.size;
+    });
+    (n, bytes)
+}
+
+/// `POST files/export/find {path, search, kind, device}`: what an export
+/// would copy.
+pub fn export_find(b: &Value) -> Result<Response, Fail> {
+    let a = ask(b)?;
+    refresh();
+    let (files, bytes) = sum(&a);
+    let mut devices = std::collections::BTreeSet::new();
+    each(&mut |f| {
+        if devices.len() < 200 && !devices.contains(&f.device) {
+            devices.insert(f.device);
+        }
+    });
+    Ok(Response::json(
+        200,
+        &json!({"files": files, "bytes": bytes, "devices": devices}),
+    ))
+}
+
+/// `POST files/export/start {media, path, search, kind, device}`: copy every file
+/// these find to the disk `media`.
+pub fn export_start(b: &Value) -> Result<Response, Fail> {
+    let media = text(b, "media")?
+        .ok_or_else(|| Fail::new("request.json", "\"media\" is missing."))?
+        .to_string();
+    let a = ask(b)?;
+    export::start(
+        &media,
+        sum(&a),
+        Box::new(move |copy| {
+            let mut go_on = true;
+            filelist::found(&a, &mut |say| each(say), &mut |f| {
+                go_on = go_on && copy(f);
+            });
+        }),
+    )?;
+    Ok(Response::json(202, &json!({})))
 }
 
 fn no_view() -> Fail {
