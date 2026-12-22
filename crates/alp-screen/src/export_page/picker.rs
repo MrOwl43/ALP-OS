@@ -539,6 +539,14 @@ impl Picker {
             Mode::Photo => "picker.photo",
             Mode::Finder | Mode::Import => "picker.finder",
         }));
+        style::name(
+            &self.grid,
+            &t.t(if s.mode == Mode::Photo {
+                "picker.photo"
+            } else {
+                "picker.hint"
+            }),
+        );
         // One photo needs no list of what is chosen.
         self.aside.set_visible(s.mode != Mode::Photo);
         self.all_button.set_visible(s.mode != Mode::Photo);
@@ -776,7 +784,7 @@ impl Picker {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(5))
             .css_classes(["pick-cell"])
-            .width_request(style::px(138))
+            .width_request(style::px(152))
             .build();
         let over = gtk4::Overlay::builder()
             .css_classes(["pick-picture"])

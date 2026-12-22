@@ -38,6 +38,9 @@ fn words(ctx: &Ctx, c: &Value, zone: Option<&str>) -> (String, Tone) {
         (Some("running"), _) => return (ctx.fill("check3.running", &far), Tone::Blue),
         (Some("paused"), true) => return (ctx.fill("check3.waits", &far), Tone::Blue),
         (Some("none"), true) => return (ctx.t("check3.begins"), Tone::Blue),
+        (Some("paused"), false) if c["held"] == true => {
+            return (ctx.fill("check3.held", &far), Tone::Blue);
+        }
         (Some("paused"), false) => return (ctx.fill("check3.paused", &far), Tone::Blue),
         _ => {}
     }

@@ -51,3 +51,4 @@ pub mod termwindow;
 pub mod topbar_layout;
 pub mod updatecheck;
 pub mod webview;
+pub mod work_view;

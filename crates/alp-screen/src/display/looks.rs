@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::colours::{Behind, Colours, Kind, swatch};
-use alp_screen::picker_view::{Folder, Mode, Page, archive_folders};
+use alp_screen::picker_view::{Mode, Page, archive_folders, with_parents};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -293,9 +293,9 @@ impl Looks {
         let ask = json!({"flat": true, "kind": "photo", "pictures": true, "dirs": true});
         self.ctx.post("live/files/list", ask, move |r| match r {
             Ok(v) => {
-                let folders = archive_folders(&Page::read(&v).dirs, &me.ctx.texts);
+                let folders = archive_folders(&with_parents(&Page::read(&v).dirs), &me.ctx.texts);
                 l.set_visible_child_name(if folders.is_empty() { "none" } else { "list" });
-                for f in folders.into_iter().filter(photos_there) {
+                for f in folders {
                     let row = crate::icon_row("", "alp:folder", Tone::Warn);
                     // A name is never markup.
                     row.set_use_markup(false);
@@ -316,9 +316,4 @@ impl Looks {
         dialog.present(Some(&self.behind_row));
         search.grab_focus();
     }
-}
-
-/// Not a folder of videos.
-fn photos_there(f: &Folder) -> bool {
-    f.path.first().is_none_or(|p| p != "Videos")
 }

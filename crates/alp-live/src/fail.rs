@@ -58,6 +58,22 @@ fn catalog_levels() -> &'static HashMap<String, &'static str> {
     })
 }
 
+/// A code as the catalog has it, and its title (None: not in the catalog).
+pub fn catalog_title(code: &str) -> Option<(&'static str, &'static str)> {
+    static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let (c, t) = MAP
+        .get_or_init(|| {
+            let t: toml::Table = include_str!("../../../errors/catalog.toml")
+                .parse()
+                .unwrap_or_default();
+            t.iter()
+                .filter_map(|(c, v)| Some((c.clone(), v.get("title")?.as_str()?.to_string())))
+                .collect()
+        })
+        .get_key_value(code)?;
+    Some((c, t))
+}
+
 /// The level of a catalog code (None: not in the catalog).
 pub fn code_level(code: &str) -> Option<&'static str> {
     catalog_levels().get(code).copied()

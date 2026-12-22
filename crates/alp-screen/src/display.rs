@@ -122,6 +122,7 @@ impl DisplayUi {
             20,
         ));
         g.add(&activity);
+        g.add(&crate::work_panel::settings_row(ctx));
 
         let mins = gtk4::StringList::new(&[]);
         for v in set::IDLE_CHOICES {

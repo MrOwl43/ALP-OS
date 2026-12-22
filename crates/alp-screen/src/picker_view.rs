@@ -404,6 +404,16 @@ pub fn archive_folders(dirs: &[Vec<String>], t: &Texts) -> Vec<Folder> {
         .collect()
 }
 
+/// The folders and those they are in, so all photos or one phone's can be
+/// chosen too.
+pub fn with_parents(dirs: &[Vec<String>]) -> Vec<Vec<String>> {
+    dirs.iter()
+        .flat_map(|d| (1..=d.len()).map(|n| d[..n].to_vec()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Every text key of the picker (checked against en.json).
 pub const KEYS: &[&str] = &[
     "picker.finder",
@@ -552,5 +562,22 @@ mod tests {
         assert_eq!(p.items[1].small["at"][1], "b.pdf");
         assert_eq!(p.items[2].small, json!({"gallery": "g"}));
         assert_eq!((p.all, p.more, p.next), (900, true, 200));
+    }
+
+    #[test]
+    fn a_folder_brings_those_it_is_in() {
+        let d = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            with_parents(&[
+                d(&["Photos", "Pixel", "2025"]),
+                d(&["Photos", "Pixel", "2026"])
+            ]),
+            [
+                d(&["Photos"]),
+                d(&["Photos", "Pixel"]),
+                d(&["Photos", "Pixel", "2025"]),
+                d(&["Photos", "Pixel", "2026"])
+            ]
+        );
     }
 }

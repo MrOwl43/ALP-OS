@@ -230,7 +230,7 @@ impl Client {
         self.get_raw(
             &format!("live/home/background/photo?n={n}"),
             max,
-            "home.no_photos",
+            "media.unreadable",
         )
     }
 

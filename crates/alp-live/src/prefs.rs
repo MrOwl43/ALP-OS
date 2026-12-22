@@ -32,6 +32,9 @@ pub const ACCENTS: [&str; 6] = ["blue", "green", "violet", "pink", "teal", "grey
 /// The colours of Home and of the lock screen. The screen knows how each
 /// looks in dark and in light.
 pub const PAPERS: [&str; 5] = ["sky", "lavender", "mint", "rose", "slate"];
+/// Does Home show the panel of running work when nobody chose (ADR 0061)?
+/// On in 0.3; the owner turns it off later, and this is the one place.
+pub const WORK_PANEL_DEFAULT: bool = true;
 
 /// A screen mode: pixels and refresh rate in millihertz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +99,9 @@ pub struct Prefs {
     /// Two of [`PAPERS`]; as the demo starts.
     pub home_color: &'static str,
     pub lock_color: &'static str,
+    /// The panel of running work on Home; None: nobody chose, so it goes
+    /// by [`WORK_PANEL_DEFAULT`], also when a later version changes that.
+    pub work_panel: Option<bool>,
 }
 
 impl Default for Prefs {
@@ -117,6 +123,7 @@ impl Default for Prefs {
             accent: ACCENTS[0],
             home_color: PAPERS[0],
             lock_color: PAPERS[1],
+            work_panel: None,
         }
     }
 }
@@ -284,6 +291,7 @@ impl Prefs {
             accent: one_of(&v["accent"], &ACCENTS).unwrap_or(d.accent),
             home_color: one_of(&v["home_color"], &PAPERS).unwrap_or(d.home_color),
             lock_color: one_of(&v["lock_color"], &PAPERS).unwrap_or(d.lock_color),
+            work_panel: v.get("work_panel").and_then(Value::as_bool),
         }
     }
 
@@ -303,6 +311,7 @@ impl Prefs {
             "accent": self.accent,
             "home_color": self.home_color,
             "lock_color": self.lock_color,
+            "work_panel": self.work_panel.unwrap_or(WORK_PANEL_DEFAULT),
         })
     }
 
@@ -314,6 +323,8 @@ impl Prefs {
                 "refresh_mhz": m.refresh_mhz, "screen": screen}),
             None => Value::Null,
         };
+        // Only a real choice is kept.
+        v["work_panel"] = self.work_panel.into();
         v["remote_access"] = self.remote_access.into();
         v["remote_relay"] = self.remote_relay.clone().into();
         v
@@ -365,6 +376,10 @@ impl Prefs {
                 "lock_color" => {
                     next.lock_color =
                         one_of(v, &PAPERS).ok_or("\"lock_color\" is not one of the colours.")?;
+                }
+                "work_panel" => {
+                    next.work_panel =
+                        Some(v.as_bool().ok_or("\"work_panel\" must be true or false.")?);
                 }
                 "home_hide" => {
                     next.home_hide = names_of(v, &HOME_NOTES)
@@ -462,6 +477,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_choice_about_the_work_panel_is_kept() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["work_panel"], json!(WORK_PANEL_DEFAULT));
+        assert_eq!(p.file_json()["work_panel"], Value::Null);
+        assert!(p.apply(&json!({"work_panel": "no"})).is_err());
+        p.apply(&json!({"work_panel": false})).unwrap();
+        assert_eq!(p.json()["work_panel"], json!(false));
+        let q = Prefs::parse(&p.file_json().to_string());
+        assert_eq!(q.work_panel, Some(false));
+        // Another setting saved meanwhile does not make a choice.
+        let q = Prefs::parse(&Prefs::default().file_json().to_string());
+        assert_eq!(q.work_panel, None);
+    }
+
+    #[test]
     fn the_restart_schedule_is_off_by_default_kept_and_checked() {
         let mut p = Prefs::default();
         assert_eq!(p.json()["reboot_schedule"], json!({"every": "off"}));
@@ -538,7 +568,8 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true, "accent": "blue", "home_color": "sky", "lock_color": "lavender"})
+                   "ui_dark": true, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
+                   "work_panel": true})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

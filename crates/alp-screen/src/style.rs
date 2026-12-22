@@ -182,7 +182,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 /* Settings > Display: the colours to choose from */
 .alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 30px; min-height: 30px; padding: 0; border-radius: 99px;
   border: 2px solid @a_line; box-shadow: none; outline-offset: 2px; }
-.alp button.swatch.on { outline: 2px solid @a_txt; }
+.alp button.swatch:checked { outline: 2px solid @a_txt; border-color: @a_bg; }
 .alp button.swatch:focus-visible { outline: 3px solid @a_cbt; }
 .wall-veil { background-color: @a_veil; }
 
@@ -319,6 +319,11 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .glass.edge-network { border-color: #33d1c9; }
 .glass.edge-warn { border-color: #f5c211; }
 /* "System information": small capitals over a thin line */
+/* What runs now, under Home (ADR 0061): a low tile */
+.glass.work-panel { padding: 8px 8px 8px 16px; }
+.glass.work-panel .caption { font-size: 10.5pt; }
+.alp .work-panel button.work-btn { min-height: 28px; padding: 0 12px; color: @a_txt; }
+.alp .work-panel levelbar block.filled { background-color: #3584e4; }
 .sect { font-size: 9.6pt; letter-spacing: 1px; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
 /* A small coloured label at the end of a row (About: Not encrypted) and on a tile */
 label.pill-chip, .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 9.8pt; font-weight: 600;
@@ -1938,7 +1943,10 @@ mod tests {
                 .filter_map(|l| l.split(' ').next().map(str::to_string))
                 .collect()
         };
-        let (dark, light) = (names(super::DARK), names(super::LIGHT));
+        // And those the person chooses.
+        let own = |dark| super::Colours::DEFAULT.css(dark);
+        let dark = names(&format!("{}{}", super::DARK, own(true)));
+        let light = names(&format!("{}{}", super::LIGHT, own(false)));
         assert_eq!(dark, light);
         let mut used = std::collections::BTreeSet::new();
         for part in super::CSS.split('@').skip(1) {
