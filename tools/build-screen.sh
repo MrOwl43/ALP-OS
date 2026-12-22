@@ -7,7 +7,8 @@
 # static musl builds (ADR 0007); a GTK program cannot be static.
 # alp-faces (face recognition, ADR 0052) is built here too, for the same
 # reason: it opens Debian's ONNX Runtime (libonnxruntime1.21) at run time,
-# which a static musl program cannot do. Both go to [out-dir].
+# which a static musl program cannot do. alp-ml (smart search, ADR 0056)
+# likewise. All three go to [out-dir].
 #
 # Usage: tools/build-screen.sh [out-dir]   (default target/alp-screen)
 # Needs docker or podman. Takes a cargo slot (tests/lib/locks.sh).
@@ -48,7 +49,10 @@ tests/lib/locks.sh cargo "$engine" run --rm \
             cargo build --release --locked -p alp-screen --features gui
         CARGO_PROFILE_RELEASE_STRIP=symbols RUSTFLAGS="--remap-path-prefix=/build=/alp-os" \
             cargo build --release --locked -p alp-faces --features onnx
+        CARGO_PROFILE_RELEASE_STRIP=symbols RUSTFLAGS="--remap-path-prefix=/build=/alp-os" \
+            cargo build --release --locked -p alp-ml --features onnx
         install -m 0755 target/release/alp-screen /out/alp-screen
         install -m 0755 target/release/alp-faces /out/alp-faces
+        install -m 0755 target/release/alp-ml /out/alp-ml
     '
-echo "build-screen: $OUT/alp-screen $OUT/alp-faces"
+echo "build-screen: $OUT/alp-screen $OUT/alp-faces $OUT/alp-ml"
