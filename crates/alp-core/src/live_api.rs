@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
-    importjob, index, job, live, pairing, pool, poolcheck, prefs, qr, recovery, update, wifi,
+    importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, recovery, update, wifi,
     wifidriver,
 };
 use serde_json::{Value, json};
@@ -518,7 +518,7 @@ fn status_for(key: &str) -> u16 {
         "locked" | "index.exists" | "state.not_ready" => 409,
         "password.wrong" | "recovery.wrong" | "disk.locked" => 403,
         "disk.open" => 409,
-        "prefs.invalid" | "setup.invalid" => 422,
+        "prefs.invalid" | "setup.invalid" | "archive.name" => 422,
         "display.busy" | "display.no_pending" => 409,
         "clock.synced" | "clock.no_zone" => 409,
         "clock.sync" | "clock.not_set" => 500,
@@ -555,7 +555,7 @@ fn status_for(key: &str) -> u16 {
         "tunnel.relay" | "tunnel.relay_unreachable" | "tunnel.not_checked" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
-        "terminal.failed" | "console.tty2" => 500,
+        "terminal.failed" | "console.tty2" | "archive.name_failed" => 500,
         "index.missing" => 404,
         "index.failed" => 500,
         "internal" | "immich.failed" | "reset.failed" => 500,
@@ -2400,7 +2400,39 @@ impl Live {
     }
 
     fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
+        let r = self.password_set_up(req)?;
+        keep_new_name(&body(req)?);
+        Ok(r)
+    }
+
+    /// `POST archive/name {name, password}` (feature `archive_name`):
+    /// "Rename archive" (demo 0.28, Backup Disk).
+    fn archive_name(&self, req: &Request) -> Result<Response, Fail> {
+        let name = new_name(&body(req)?, "name")?
+            .flatten()
+            .ok_or_else(name_refused)?;
+        let pw = password_field(req)?;
+        self.check_password(&pw)?;
+        if !archive::is_open() {
+            return Err(Fail::new("archive.not_open", "The archive is not open."));
+        }
+        // An encryption copies every file and compares them at the end.
+        if Job::running(&lock(&self.archive_job)) {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+        name::rename(&name).map_err(|e| {
+            eprintln!("alpd: rename the archive: {e}");
+            Fail::new(
+                "archive.name_failed",
+                "The new name could not be saved. The archive keeps its name.",
+            )
+        })?;
+        Ok(Response::json(200, &json!({"name": name})))
+    }
+
+    fn password_set_up(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        new_name(&b, "archive_name")?;
         // One setup at a time, and never while a reset is still erasing the
         // stick: setup may finish a cut-off wipe itself, and two wipes of the
         // same partition destroy the new index (QA review 0.2.5, finding 1).
@@ -2656,6 +2688,7 @@ impl Live {
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
             "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
+            "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
             "archive/test-old" if post => self
                 .need_stick_setup()
@@ -2739,9 +2772,16 @@ impl Live {
                         &b,
                         self.require_index && index::lock_state() == "setup",
                     )?;
+                    new_name(&b, "archive_name")?;
                     Ok(b)
                 })
-                .and_then(|b| live_install::start(&b))
+                .and_then(|b| {
+                    let v = live_install::start(&b)?;
+                    // On this system's own storage: carried to the
+                    // installed one with the settings (target.rs).
+                    keep_new_name(&b);
+                    Ok(v)
+                })
                 .map(|v| Response::json(202, &json!({"install": v}))),
             // Setup v3 (ADR 0034): the installed disks' archive, prepared
             // from the stick before the restart (live_target.rs).
@@ -2837,7 +2877,7 @@ impl Live {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
-                let uri = lock(&self.pairing).open(&addrs, "ALPArchive", now)?;
+                let uri = lock(&self.pairing).open(&addrs, &phone_name(), now)?;
                 Ok(Response::json(200, &json!({
                     "uri": uri, "qr_svg": qr::svg(&uri),
                     "expires_in": pairing::WINDOW.as_secs(),
@@ -2922,6 +2962,7 @@ impl Live {
             | "archive/candidates"
             | "archive/create"
             | "archive/create-pool"
+            | "archive/name"
             | "archive/reopen-pool"
             | "archive/test-old"
             | "disks"
@@ -3564,7 +3605,10 @@ impl Live {
     fn archive_state(&self) -> Value {
         let job = lock(&self.archive_job).clone();
         let none_json = |state: &str, error: Option<Value>| {
+            // Nothing open: the next archive's name is read again.
+            name::closed();
             json!({"state": state, "place": null, "size_bytes": 0, "free_bytes": 0, "space": "ok",
+                   "name": null,
                    "disks": pool::disk_names(),
                    "job": job.as_ref().map(Job::json), "error": error, "recovery": "none",
                    "serious": index::is_open() && (self.serious)()})
@@ -3591,6 +3635,8 @@ impl Live {
                 free_bytes,
             } => json!({
                 "state": "open",
+                // What the family calls it (name.rs); `null`: no name yet.
+                "name": name::of_open(),
                 "place": place_json(place.as_ref(), &pool::disk_names()),
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
@@ -3626,6 +3672,7 @@ impl Live {
                 Opening::Running => {
                     let mut v = none_json("opening", None);
                     v["missing_disks"] = json!(missing);
+                    v["name"] = json!(name::last_seen());
                     v
                 }
                 opening => {
@@ -3668,6 +3715,7 @@ impl Live {
                         Some(fail_json(&Fail::new("archive.missing", why))),
                     );
                     v["missing_disks"] = json!(missing);
+                    v["name"] = json!(name::last_seen());
                     v
                 }
             },
@@ -5898,6 +5946,7 @@ const FEATURES: &[&str] = &[
     "archive_import",
     "archive_files",
     "archive_export",
+    "archive_name",
     "clock",
     "gallery_session",
     "clock_sync",
@@ -5968,6 +6017,48 @@ fn pts_field(req: &Request) -> Result<u32, Fail> {
             "\"pts\" must be the number of the terminal window's pty.",
         )
     })
+}
+
+/// The archive's name in `field` of a request: `None` when
+/// the request says nothing about it, `Some(None)` for `null` or an empty
+/// text (no name).
+fn new_name(b: &Value, field: &str) -> Result<Option<Option<String>>, Fail> {
+    match b.get(field) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(Some(None)),
+        Some(Value::String(s)) => name::clean(s)
+            .map(|n| Some(Some(n)))
+            .ok_or_else(name_refused),
+        Some(_) => Err(name_refused()),
+    }
+}
+
+fn name_refused() -> Fail {
+    Fail::new(
+        "archive.name",
+        format!("Choose a name of 1 to {} characters.", name::MAX),
+    )
+}
+
+/// The name typed in setup waits for the archive. Setup never fails over
+/// it: the archive can be named later in Settings.
+fn keep_new_name(b: &Value) {
+    if let Ok(Some(n)) = new_name(b, "archive_name")
+        && let Err(e) = name::choose(n.as_deref())
+    {
+        eprintln!("alpd: the archive's name was not kept: {e}");
+    }
+}
+
+/// What a phone being paired calls this archive.
+fn phone_name() -> String {
+    archive::is_open()
+        .then(name::of_open)
+        .flatten()
+        .map(|n| name::for_code(&n))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "ALPArchive".into())
 }
 
 fn password_field(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
@@ -6484,6 +6575,8 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
         v["phone"]["last_upload"] = Value::Null;
     }
     v["hardware"]["report_file"] = Value::Null;
+    // What the family calls it: their own surname, often.
+    v["archive"]["name"] = Value::Null;
     if let Some(place) = v["archive"]["place"].as_object_mut() {
         for k in ["name", "label"] {
             if let Some(s) = place.get(k).and_then(Value::as_str).map(mask) {
@@ -6849,7 +6942,7 @@ mod tests {
     fn lock_screen_hides_names() {
         let mut v = json!({"console": {"state": "open"}, "hardware": {"report_file": "hw.txt"},
             "archive": {"place": {"name": "sdb1", "label": "My Passport"},
-                        "disks": ["WDC Blue (500 GB)", "SanDisk (31 GB)"]},
+                        "disks": ["WDC Blue (500 GB)", "SanDisk (31 GB)"], "name": "Cohen"},
             "network": {"ports": [{"ssid": "Home"}, {"ssid": null}]},
             "phone": {"server_url": "https://x", "account": "family@x", "photos": 3},
             "chain": {"chain_id": "ab"}});
@@ -6857,6 +6950,7 @@ mod tests {
         assert_eq!(v["console"]["state"], "locked");
         assert_eq!(v["archive"]["place"]["label"], "M••••••••");
         assert_eq!(v["archive"]["place"]["name"], "s•••");
+        assert!(v["archive"]["name"].is_null());
         assert_eq!(v["archive"]["disks"], json!(["W••••••••", "S••••••••"]));
         assert_eq!(v["network"]["ports"][0]["ssid"], "H•••");
         assert!(v["network"]["ports"][1]["ssid"].is_null());
@@ -7531,6 +7625,40 @@ mod tests {
             )),
             (403, Some("password.wrong"))
         );
+    }
+
+    #[test]
+    fn renaming_the_archive_needs_a_name_and_the_password() {
+        let l = live("rename");
+        let ask = |b: &str, status: u16, word: &str| {
+            let r = call(&l, "POST", "archive/name", b);
+            assert_eq!(key(&r), (status, Some(word)), "{b}");
+        };
+        for bad in [
+            r#"{"password": "right"}"#.to_string(),
+            r#"{"name": "  ", "password": "right"}"#.to_string(),
+            r#"{"name": 5, "password": "right"}"#.to_string(),
+            json!({"name": "x".repeat(41), "password": "right"}).to_string(),
+        ] {
+            ask(&bad, 422, "archive.name");
+        }
+        ask(r#"{"name": "Family"}"#, 400, "request.json");
+        let wrong = r#"{"name": "Family", "password": "wrong"}"#;
+        ask(wrong, 403, "password.wrong");
+    }
+
+    #[test]
+    fn a_setup_request_says_what_the_archive_is_called() {
+        let ask = |b: Value| new_name(&b, "archive_name");
+        let long = json!({"archive_name": "x".repeat(41)});
+        assert_eq!(ask(long).unwrap_err().key, "archive.name");
+        assert_eq!(ask(json!({"name": 5})).unwrap(), None);
+        assert_eq!(ask(json!({"archive_name": null})).unwrap(), Some(None));
+        assert_eq!(
+            ask(json!({"archive_name": " Family "})).unwrap(),
+            Some(Some("Family".to_string()))
+        );
+        assert_eq!(phone_name(), "ALPArchive");
     }
 
     #[test]

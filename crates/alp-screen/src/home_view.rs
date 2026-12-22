@@ -400,7 +400,12 @@ fn phones_tile(w: &Value, tiles: &Tiles, now: u64) -> Tile {
 fn archive_tile(w: &Value, tiles: &Tiles) -> Tile {
     let gone = disk_gone(w);
     let mut t = Tile::new(
-        Line::key("home3.archive.title"),
+        // By its own name, as the demo has it (the key also picks the
+        // tile's icon).
+        Line {
+            words: crate::about_view::archive_name(w),
+            ..Line::key("home3.archive.title")
+        },
         if gone { "warn" } else { "ok" },
     );
     t.go = Some(Go::Settings("disk"));

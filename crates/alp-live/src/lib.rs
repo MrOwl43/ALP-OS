@@ -25,6 +25,7 @@ pub mod job;
 pub mod layout;
 pub mod live;
 pub mod media;
+pub mod name;
 pub mod pairing;
 pub mod pool;
 pub mod poolcheck;

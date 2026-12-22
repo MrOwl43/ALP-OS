@@ -790,9 +790,13 @@ pub fn icon(name: &str, size: i32) -> gtk4::Image {
     i
 }
 
-/// An icon on a tinted rounded square (tiles, rows).
+/// An icon on a tinted rounded square (tiles, rows); `alp:<id>` as in
+/// [`hero`], white like the theme's.
 pub fn chip(name: &str, tone: Tone, px: i32) -> gtk4::Image {
-    let i = icon(name, px);
+    let i = match name.strip_prefix("alp:") {
+        Some(id) => demo_icon(id, px, "#ffffff"),
+        None => icon(name, px),
+    };
     i.add_css_class("chip");
     i.add_css_class(tone.class());
     i.set_halign(gtk4::Align::Start);

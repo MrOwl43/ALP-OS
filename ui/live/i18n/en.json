@@ -1837,5 +1837,19 @@
  "export3.large": "{n} files are too large for this disk. Use a disk with exFAT for files over 4 GB.",
  "export3.large.one": "1 file is too large for this disk. Use a disk with exFAT for files over 4 GB.",
  "export3.stopped": "The export stopped",
- "export3.again": "Export again"
+ "export3.again": "Export again",
+ "setup.name.name": "Name",
+ "name3.title": "Name your ALP-Archive",
+ "name3.sub": "This name appears on your phone and on this computer.",
+ "name3.label": "Archive name",
+ "name3.hint": "Bill's ALP-Archive",
+ "name3.later": "You can change it later in Settings. Choose a name your family will recognise, such as your surname.",
+ "name3.why": "Type a name.",
+ "name3.next": "Click Continue to choose your password.",
+ "name3.rename": "Rename archive",
+ "name3.none": "No name yet.",
+ "name3.pw": "Rename the archive",
+ "about3.name.none": "No name yet. You can name it in Backup Disk.",
+ "err.archive.name": "Choose a name of 1 to 40 characters.",
+ "err.archive.name_failed": "The new name could not be saved. The archive keeps its name."
 }

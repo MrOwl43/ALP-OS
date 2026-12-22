@@ -58,6 +58,7 @@ pub(crate) fn step_name(page: &str) -> &'static str {
     match page {
         p if p == PAGES[7] || p == PAGES[8] => "setup.name.protect",
         p if p == PAGES[0] => "step.3",
+        p if p == PAGES[12] => "setup.name.name",
         p if p == PAGES[1] || p == crate::where_page::PAGE => "step.4",
         p if p == PAGES[6]
             || p == PAGES[9]
@@ -88,7 +89,8 @@ pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
     match page {
         // 0.2.89 order (spec 4.1): the archive's place, then the password.
         p if p == crate::where_page::PAGE || p == "install" => 4 + stick,
-        p if p == PAGES[0] => 5 + stick,
+        // The archive's name and the password are one step.
+        p if p == PAGES[0] || p == PAGES[12] => 5 + stick,
         p if p == PAGES[7]
             || p == PAGES[8]
             || p == PAGES[1]
@@ -118,6 +120,8 @@ pub(crate) fn setup_body(pw: &str, encrypt: Option<bool>, no_pw: bool) -> Value 
 /// The words of a new recovery code (ADR 0013; 12 from 0.3, owner
 /// decision 2026-12-21).
 const WORDS: usize = 12;
+/// The longest name alpd keeps for an archive.
+pub(crate) const NAME_MAX: i32 = 40;
 /// Words on a recovery paper made before 0.3; still typed to reopen.
 const LEGACY_WORDS: usize = 15;
 
@@ -206,7 +210,7 @@ pub type NameHook = Rc<dyn Fn(String)>;
 pub type FlagHook = Rc<dyn Fn(bool)>;
 
 /// The pages this module adds to the stack.
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "setup-password",
     "setup-pool",
     "setup-recovery",
@@ -221,6 +225,8 @@ const PAGES: [&str; 12] = [
     "setup-restorefail",
     // Demo 0.28 `rpw`: "Do you remember your ALP-OS Password?".
     "setup-rpw",
+    // Demo 0.28 `name`: "Name your ALP-Archive".
+    "setup-name",
 ];
 
 pub struct SetupUi {
@@ -228,6 +234,10 @@ pub struct SetupUi {
     client: Arc<Client>,
     tx: mpsc::Sender<Msg>,
     stack: gtk4::Stack,
+    /// What the new archive is called (demo 0.28 `name`), and whether that
+    /// page was answered.
+    name: gtk4::Entry,
+    named: Cell<bool>,
     // Password.
     pw1: gtk4::PasswordEntry,
     pw2: gtk4::PasswordEntry,
@@ -920,6 +930,50 @@ impl SetupUi {
                 crate::style::SETUP_W,
             ),
             Some(PAGES[0]),
+        );
+
+        // 1b. What the new archive is called (demo 0.28 `name`).
+        let name = gtk4::Entry::builder()
+            .max_length(NAME_MAX)
+            .hexpand(true)
+            .placeholder_text(t.t("name3.hint"))
+            .build();
+        let name_go = main_button("go-next-symbolic", &t.t("common.continue"));
+        name_go.set_sensitive(false);
+        let name_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        let name_why = style::text(&t.t("name3.why"), &["dim-label"], false);
+        name_why.set_hexpand(true);
+        name_why.set_xalign(1.0);
+        let name_nav = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["pin"])
+            .build();
+        name_nav.append(&name_back);
+        name_nav.append(&name_why);
+        name_nav.append(&name_go);
+        {
+            let (go, why, t2) = (name_go.clone(), name_why.clone(), t.clone());
+            name.connect_changed(move |e| {
+                let typed = !e.text().trim().is_empty();
+                go.set_sensitive(typed);
+                why.set_label(&t2.t(if typed { "name3.next" } else { "name3.why" }));
+            });
+        }
+        stack.add_named(
+            &page(
+                t,
+                1,
+                ("alp:person", Tone::Violet),
+                &t.t("name3.title"),
+                &t.t("name3.sub"),
+                &[
+                    style::field(&t.t("name3.label"), &name).upcast_ref(),
+                    style::text(&t.t("name3.later"), &["dim-label"], false).upcast_ref(),
+                    name_nav.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[12]),
         );
 
         // 1a. Encrypt the archive? (0.2.87 order: after the password and
@@ -1719,6 +1773,8 @@ impl SetupUi {
         }
 
         let ui = Rc::new(SetupUi {
+            name,
+            named: Cell::new(false),
             encrypt: Cell::new(None),
             place: Cell::new(true),
             held: RefCell::new(None),
@@ -1986,21 +2042,27 @@ impl SetupUi {
                     u.back_to_password();
                 }
             });
+            {
+                let u = ui.clone();
+                name_go.connect_clicked(move |_| u.set_name());
+                let go = name_go.clone();
+                ui.name.connect_activate(move |_| style::press_main(&go));
+                // Back to where the archive goes, as from the password.
+                let u = ui.clone();
+                name_back.connect_clicked(move |_| u.back_to_place());
+            }
             let u = ui.clone();
             pw_back.connect_clicked(move |_| {
                 if u.sending.get() {
                     return;
                 }
-                // 0.2.89 order: back to where the archive goes (asked
-                // again, its plan must be fresh); without that question,
-                // the step before.
-                if u.asks_place() {
-                    u.chosen.borrow_mut().take();
+                if u.asks_name() {
                     u.pw_note.set("");
-                    u.show_page(PwPage::Where);
-                } else {
-                    u.back_before_place();
+                    u.named.set(false);
+                    u.show_page(PwPage::Name);
+                    return;
                 }
+                u.back_to_place();
             });
             let u = ui.clone();
             ui.pw2.connect_activate(move |_| u.set_password());
@@ -2195,6 +2257,46 @@ impl SetupUi {
         self.next_question();
     }
 
+    /// The name typed; "Continue" is only for one that holds a letter.
+    fn set_name(&self) {
+        if self.name.text().trim().is_empty() {
+            return;
+        }
+        self.named.set(true);
+        self.next_question();
+    }
+
+    /// A new archive is named; an old one that is opened again keeps its
+    /// own name.
+    fn asks_name(&self) -> bool {
+        match &*self.chosen.borrow() {
+            Some(Pick::Card(c)) => !c.reopen,
+            Some(Pick::Disks(d)) => d.choice.get("reopen").is_none(),
+            _ => !self.restore.auto.get(),
+        }
+    }
+
+    /// The name sent with the setup (`null`: none was asked).
+    fn new_name(&self) -> Value {
+        if self.named.get() && self.asks_name() {
+            json!(self.name.text().trim())
+        } else {
+            Value::Null
+        }
+    }
+
+    /// 0.2.89 order: back to where the archive goes (asked again, its plan
+    /// must be fresh); without that question, the step before.
+    fn back_to_place(&self) {
+        if self.asks_place() {
+            self.chosen.borrow_mut().take();
+            self.pw_note.set("");
+            self.show_page(PwPage::Where);
+        } else {
+            self.back_before_place();
+        }
+    }
+
     /// Whether this setup asks where the archive goes (running from the
     /// stick, installing, or an installed system choosing its disks).
     fn asks_place(&self) -> bool {
@@ -2210,6 +2312,8 @@ impl SetupUi {
         let has_pw = self.held.borrow().is_some() || self.no_pw.get();
         if chosen.is_none() && self.asks_place() {
             self.show_page(PwPage::Where);
+        } else if self.asks_name() && !self.named.get() {
+            self.show_page(PwPage::Name);
         } else if !has_pw {
             self.show_page(PwPage::Password);
         } else if self.encrypt.get().is_none() {
@@ -2465,6 +2569,8 @@ impl SetupUi {
         self.chosen.borrow_mut().take();
         self.encrypt.set(None);
         self.no_pw.set(false);
+        self.named.set(false);
+        self.name.set_text("");
         self.restore.remembers.set(None);
         self.restore.pre.set(false);
         self.restore.auto.set(false);
@@ -2498,7 +2604,8 @@ impl SetupUi {
         self.pw_go.set_sensitive(false);
         self.pw_note.set("");
         self.show_page(PwPage::Saving);
-        let body = setup_body(&a, self.encrypt.get(), self.no_pw.get());
+        let mut body = setup_body(&a, self.encrypt.get(), self.no_pw.get());
+        body["archive_name"] = self.new_name();
         if body.get("protection").is_none() {
             // Kept for the Where page (the stick's encrypted folder can
             // then be reopened with it from another stick, ADR 0016).
@@ -2557,6 +2664,7 @@ impl SetupUi {
         let mut body = d.choice.clone();
         body["confirm_erase"] = json!(d.erase);
         body["confirm_token"] = json!(d.token);
+        body["archive_name"] = self.new_name();
         self.call(move |c| SetupMsg::InstallStarted(c.post("live/install/start", &body)));
     }
 
@@ -2881,6 +2989,7 @@ impl SetupUi {
             saving: self.sending.get(),
             place: self.asks_place(),
             chosen: self.chosen.borrow().is_some(),
+            unnamed: self.asks_name() && !self.named.get(),
             encrypt: self.encrypt.get().is_some(),
         }
     }
@@ -2918,6 +3027,11 @@ impl SetupUi {
     /// Shows a page of the password step, set up for it.
     fn show_page(&self, page: PwPage) {
         match page {
+            PwPage::Name => {
+                self.show_saving(false);
+                self.stack.set_visible_child_name(PAGES[12]);
+                self.name.grab_focus();
+            }
             PwPage::Password => {
                 self.show_saving(false);
                 self.sync_pw_page();
@@ -3125,6 +3239,15 @@ impl SetupUi {
             },
             None,
         );
+        if let Some(n) = self.new_name().as_str() {
+            add(
+                "alp:person",
+                Tone::Violet,
+                t.t("name3.label"),
+                n.to_string(),
+                None,
+            );
+        }
         add(
             "dialog-password-symbolic",
             Tone::Bad,
@@ -4049,6 +4172,7 @@ impl SetupUi {
             // spec 4.1). The page comes from the answers on this screen,
             // never from the state alone ([`setup::password_page`]).
             Step::Password => match setup::password_page(self.answers()) {
+                PwPage::Name => PAGES[12],
                 PwPage::Password => PAGES[0],
                 PwPage::Where => {
                     let installing = self.system.borrow().is_some()
@@ -4203,6 +4327,9 @@ impl SetupUi {
             match want {
                 w if w == PAGES[0] => {
                     self.pw1.grab_focus();
+                }
+                w if w == PAGES[12] => {
+                    self.name.grab_focus();
                 }
                 w if w == PAGES[6] => {
                     if self.restore.pw_field.is_visible() && self.restore.pw_box.is_visible() {
@@ -4493,6 +4620,11 @@ mod tests {
             "Step 7 of 7 · Phone"
         );
         assert_eq!(step_name(PAGES[2]), step_name(PAGES[3]));
+        // The archive's name counts with the password.
+        assert_eq!(
+            step_words(&t, page_step(PAGES[12], true, 9), 9, step_name(PAGES[12])),
+            "Step 6 of 9 · Name"
+        );
     }
 
     #[test]

@@ -44,7 +44,9 @@ const INDEX_LABEL: &str = "alp-index";
 /// What is carried from the stick to the installed system (no archive
 /// data): the screen's preferences (time zone, scale) and the remembered
 /// Wi-Fi networks (owner, 2026-12-05).
-const CARRY_FILE: &str = "live/prefs.json";
+/// So does the archive's name typed in setup (name.rs): the archive on
+/// the installed disk gets it when it opens for the first time.
+const CARRY_FILES: [&str; 2] = ["live/prefs.json", crate::name::WAITING];
 const CARRY_DIR: &str = "iwd";
 
 static DISK: OnceLock<String> = OnceLock::new();
@@ -300,9 +302,11 @@ pub(crate) fn carry_over(from: &Path, to: &Path) -> Result<(), String> {
             .and_then(|()| f.sync_all())
             .map_err(|e| format!("{}: {e}", dst.display()))
     };
-    let file = from.join(CARRY_FILE);
-    if file.is_file() {
-        copy(&file, &to.join(CARRY_FILE))?;
+    for rel in CARRY_FILES {
+        let file = from.join(rel);
+        if file.is_file() {
+            copy(&file, &to.join(rel))?;
+        }
     }
     let dir = from.join(CARRY_DIR);
     if let Ok(entries) = fs::read_dir(&dir) {
@@ -948,6 +952,7 @@ mod tests {
         fs::create_dir_all(from.join("live")).unwrap();
         fs::create_dir_all(from.join("iwd/sub")).unwrap();
         fs::write(from.join("live/prefs.json"), "{\"time_zone\":\"UTC\"}").unwrap();
+        fs::write(from.join("live/archive-name-new"), "Family\n").unwrap();
         fs::write(from.join("iwd/Home.psk"), "[Security]\n").unwrap();
         fs::write(from.join("live/admin.pwd"), "not carried").unwrap();
         carry_over(&from, &to).unwrap();
@@ -955,6 +960,7 @@ mod tests {
             fs::read_to_string(to.join("live/prefs.json")).unwrap(),
             "{\"time_zone\":\"UTC\"}"
         );
+        assert!(to.join("live/archive-name-new").is_file());
         let psk = to.join("iwd/Home.psk");
         assert_eq!(
             fs::metadata(&psk).unwrap().permissions().mode() & 0o777,

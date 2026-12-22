@@ -72,6 +72,10 @@ pub const FIRST_SETUP_FORGETS: &[&str] = &[
     // the next start is automatic (DHCP) again.
     "live/network.json",
     "live/network.tmp",
+    // The archive's name (name.rs): the one that waited for an archive, and
+    // the last one seen. The archive itself keeps its own.
+    crate::name::WAITING,
+    crate::name::SEEN,
 ];
 
 /// Forget the first setup in `state_dir` (see [`FIRST_SETUP_FORGETS`]).

@@ -1010,6 +1010,12 @@ the archive's disk; allowed file systems only).
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- The archive's name (feature `archive_name`): 1 to 40 characters, kept inside the archive, so it goes with the disk
+  and an encrypted disk does not show it. `state.archive.name`: text or `null` (no name yet, or the console is signed
+  out); while the disk is away, the last name seen. `password/setup` and `install/start` take `archive_name` (text or
+  `null`) for the archive made next; an archive that has a name keeps its own. `POST archive/name {name, password}` →
+  200 `{name}`; `422 archive.name`, `409 archive.not_open`, `409 archive.busy`, `500 archive.name_failed`. The phone's
+  pairing code carries it as `n=`, cut when it would make the code too fine.
 - `GET media/file?media=<id>&path=<JSON list, URL-encoded>`: only on an open disk;
   `GET` only (no `HEAD`); only `.jpg .jpeg .png .gif .webp .bmp .mp4 .m4v .mov .webm`
   and, always as `text/plain; charset=utf-8`, `.txt .log .md .csv .json .xml .ini

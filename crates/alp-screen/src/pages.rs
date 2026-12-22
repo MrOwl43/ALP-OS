@@ -367,6 +367,8 @@ pub struct AboutUi {
     security_chip: gtk4::Label,
     /// The ALP-Archive card (only once there is an archive).
     archive: adw::PreferencesGroup,
+    /// What the family calls it (demo 0.28 "Archive name").
+    archive_name: adw::ActionRow,
     /// "ALP-OS Password: Set / Not set".
     password: adw::ActionRow,
     update: adw::ActionRow,
@@ -411,6 +413,8 @@ impl AboutUi {
             .title(ctx.t("about3.archive"))
             .visible(false)
             .build();
+        let archive_name = row(&ctx.t("name3.label"), "", "alp:person", Tone::Violet);
+        archive.add(&archive_name);
         archive.add(&security);
         let update = row(
             &ctx.t("upd.title"),
@@ -462,6 +466,7 @@ impl AboutUi {
             security_icon,
             security_chip,
             archive,
+            archive_name,
             password,
             update,
             update_btn,
@@ -542,6 +547,10 @@ impl AboutUi {
             "about3.pw.none"
         }));
         self.archive.set_visible(v.security.is_some());
+        self.archive_name
+            .set_subtitle(&gtk4::glib::markup_escape_text(
+                &v.archive_name.unwrap_or_else(|| t.t("about3.name.none")),
+            ));
         if let Some(sec) = v.security {
             self.security
                 .set_subtitle(&gtk4::glib::markup_escape_text(&t.t(sec.key)));
