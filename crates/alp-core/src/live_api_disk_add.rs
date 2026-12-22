@@ -19,6 +19,7 @@
 //! not empty, `os_erase` when an operating system is on it. The `confirm` is
 //! good once, for the disk exactly as `check` saw it.
 
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -258,7 +259,16 @@ fn holds_something(disk_id: &str) -> bool {
         .map(|n| all.iter().filter(|p| p.disk == n).collect())
         .unwrap_or_default();
     // Not found: not known to be empty.
-    own.is_empty() || !is_empty(&own)
+    own.is_empty() || !is_empty(&own) || has_marks(&own[0].disk)
+}
+
+/// Any mark on the disk itself, also a partition table without a partition
+/// the system can read. `blkid` says "nothing" with exit code 2 only.
+fn has_marks(disk: &str) -> bool {
+    Command::new("blkid")
+        .args(["-p", &format!("/dev/{disk}")])
+        .output()
+        .map_or(true, |o| o.status.code() != Some(2) || !o.stdout.is_empty())
 }
 
 impl Live {

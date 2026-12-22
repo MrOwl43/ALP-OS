@@ -50,7 +50,8 @@ terabytes, so a copy takes hours to days, on a computer that people use, turn of
    is tried on the new disk before it joins.
 8. **Order of writing.** Erase and lock the new disk; write the record (`adding`); `device add`;
    convert. Cut before the record: nothing happened to the archive, start again. Cut between record
-   and `device add`: the next start opens the first disk, and the new one joins then.
+   and `device add`: the next start opens the first disk, and the new one joins then, unless
+   something else was put on it meanwhile.
 9. **Copying gives way.** A unit of its own (`alp-pool-copy@.service`, lowest priority) that alpd
    starts and pauses: at once for imports, exports and jobs; after a minute of other use, until two
    quiet minutes; never longer than half an hour in one piece, because until it is done there is one

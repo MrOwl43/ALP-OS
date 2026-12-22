@@ -320,10 +320,13 @@ fn words_slot(rec: &Record, words: Option<&str>) -> Result<Option<u8>, String> {
     if pool::recovery_pending() {
         return Err("new recovery words are being made; finish that first".into());
     }
-    if !pool::recovery_has() {
+    let dev = by_partuuid(&rec.members[0]).ok_or("the archive's disk was not found")?;
+    // Not [`pool::recovery_has`], which counts slots it cannot read as none:
+    // the new disk would then silently lack the words.
+    let used = store::keyslots(&mut System, &dev).map_err(|e| e.to_string())?;
+    if !store::RECOVERY_SLOTS.iter().any(|s| used.contains(s)) {
         return Ok(None);
     }
-    let dev = by_partuuid(&rec.members[0]).ok_or("the archive's disk was not found")?;
     let words = words.ok_or(WORDS_WRONG)?;
     match pool::recovery_slot_of(&dev, words)? {
         Some(slot) => Ok(Some(slot)),
@@ -352,6 +355,13 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
     })?;
     if !fits.big_enough() {
         return Err(checking("the new disk is too small".into()));
+    }
+    // A mapping left from before would be taken for the new disk's.
+    close_mapping();
+    if Path::new(&mapping()).exists() {
+        return Err(checking(
+            "restart ALP-OS once, then add the disk; nothing was changed".into(),
+        ));
     }
     let slot = words_slot(&rec, with.words).map_err(checking)?;
     let key = rec
@@ -466,10 +476,15 @@ fn lock_like_first(
     Ok(())
 }
 
+/// The new disk of an encrypted pool, opened.
+fn mapping() -> String {
+    format!("/dev/mapper/{}1", store::MAPPER_PREFIX)
+}
+
 /// The new disk did not become a member: its mapping goes.
 fn close_mapping() {
     let name = format!("{}1", store::MAPPER_PREFIX);
-    if Path::new("/dev/mapper").join(&name).exists() {
+    if Path::new(&mapping()).exists() {
         let _ = std::process::Command::new("cryptsetup")
             .args(["close", &name])
             .output();
@@ -952,12 +967,13 @@ fn say(
 fn join(rec: &Record, a: &Adding) -> Result<(), String> {
     let part = by_partuuid(&a.part).ok_or("the new disk is not connected")?;
     let dev = if rec.encrypted {
-        let dev = format!("/dev/mapper/{}1", store::MAPPER_PREFIX);
+        let dev = mapping();
         if !Path::new(&dev).exists() {
             return Err("the new disk is not open".into());
         }
         dev
     } else {
+        grow::may_join(&part, &rec.fs_uuid, &mut System).map_err(|e| e.to_string())?;
         part
     };
     grow::add(TOP_MNT, &dev, &mut System).map_err(|e| e.to_string())

@@ -13,6 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::add_disk_view::{self as view, Checked, Look, Pick};
+use alp_screen::delete_wizard::Wizard;
 use alp_screen::disk_cards::Page;
 use alp_screen::set;
 use gtk4::prelude::*;
@@ -21,6 +22,7 @@ use libadwaita::prelude::*;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use crate::delete_page::DeletePage;
 use crate::dialogs::{self, Ctx};
 use crate::disk_page::DiskPage;
 use crate::style::{self, Tone};
@@ -156,7 +158,8 @@ impl AddDisk {
 
     /// Follows alpd's state.
     pub fn update(self: &Rc<Self>, w: &Value) {
-        if let Some(r) = self.run.borrow().clone() {
+        let run = self.run.borrow().clone();
+        if let Some(r) = run {
             self.follow(&r, w);
         }
         self.offer.set_visible(view::offered(w));
@@ -333,13 +336,39 @@ impl AddDisk {
             "live/archive/disk/add/check",
             pick.check_body(),
             move |r| match r {
-                Ok(v) => me.confirm(&look, pick, Checked::read(&v)),
+                Ok(v) => {
+                    let c = Checked::read(&v);
+                    match pick.wizard(&c) {
+                        None => me.confirm(&look, pick, c),
+                        Some(w) => me.delete_first(&look, pick, w),
+                    }
+                }
                 Err(e) => {
                     me.ctx.fail(&e);
                     me.ctx.back_to("disk");
                 }
             },
         );
+    }
+
+    /// STOP and LAST CHANCE for a disk that only alpd saw something on.
+    fn delete_first(self: &Rc<Self>, look: &Rc<Look>, pick: Pick, w: Wizard) {
+        let shade = gtk4::Box::builder()
+            .css_classes(["wiz-shade"])
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        let (me, look) = (self.clone(), look.clone());
+        let page = DeletePage::new(w, self.ctx.texts.clone(), move |ok| {
+            if ok {
+                me.check(&look, pick.erased());
+            } else {
+                me.open();
+            }
+        });
+        page.root.set_hexpand(true);
+        shade.append(&page.root);
+        self.ctx.show_page(PAGE, &shade);
     }
 
     /// What happens to the disk and the archive, the words and the password.
