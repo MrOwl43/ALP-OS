@@ -292,6 +292,13 @@ pub fn arm(
         ));
     }
     let uuid = luks_uuid(r, dev)?;
+    // A ticket without a boot id or UUID could never be used, and would
+    // leave slot 31 alive with its key on disk (review 2026-12-22).
+    if clock.boot.trim().is_empty() || uuid.trim().is_empty() {
+        return Err(error(
+            "the boot id or the index's UUID is unknown; not armed",
+        ));
+    }
     let key = UnlockKey::generate().map_err(|e| error(e.to_string()))?;
     let t = Ticket {
         uuid,
@@ -338,8 +345,12 @@ pub fn take(r: &mut dyn Run, dev: &str, mapper: &str, ticket: &Path, clock: &Clo
         Ok(None) => return done(Taken::Nothing),
         Ok(Some(t)) => t,
         Err(e) => {
-            // Not ours to read: gone, and no slot is touched.
-            let cleanup = remove_ticket(ticket).err();
+            // Not readable: the ticket goes, and slot 31 too (reserved for
+            // this, ADR 0053), so a key left in old blocks is worthless
+            // (review 2026-12-22). Never the last slot (`kill_once`).
+            let cleanup = remove_ticket(ticket)
+                .err()
+                .or_else(|| kill_once(r, dev).err().map(|e| e.detail));
             return Outcome {
                 taken: Taken::NotUsed(format!("the ticket could not be read: {e}")),
                 cleanup,
@@ -348,9 +359,12 @@ pub fn take(r: &mut dyn Run, dev: &str, mapper: &str, ticket: &Path, clock: &Clo
     };
     if t.boot == clock.boot {
         let deadline = t.at.saturating_add(MAX_AGE_SECS);
-        if clock.secs < deadline {
+        // A clock moved back past the slack (review 2026-12-22) counts as
+        // out of time; the wait is never longer than the time limit.
+        let future = t.at > clock.secs.saturating_add(CLOCK_SLACK_SECS);
+        if clock.secs < deadline && !future {
             return done(Taken::NotYet {
-                left: deadline - clock.secs,
+                left: (deadline - clock.secs).min(MAX_AGE_SECS),
             });
         }
         return Outcome {
@@ -366,12 +380,14 @@ pub fn take(r: &mut dyn Run, dev: &str, mapper: &str, ticket: &Path, clock: &Clo
         key: None,
     };
     if let Err(e) = write_ticket(ticket, &spent) {
-        // Then the whole file goes (with the key); slot 31 is left for
-        // later (a slot without a ticket is never used).
+        // Then the whole file goes (with the key), and slot 31 too, so the
+        // key in old blocks is worthless (review 2026-12-22).
+        let killed = kill_once(r, dev).err().map(|k| k.detail);
         let cleanup = remove_ticket(ticket)
             .err()
             .map(|r| format!("{e}; {r}"))
-            .or(Some(format!("the ticket could not be rewritten: {e}")));
+            .or(Some(format!("the ticket could not be rewritten: {e}")))
+            .map(|c| killed.map_or(c.clone(), |k| format!("{c}; {k}")));
         return Outcome {
             taken: Taken::NotUsed("the ticket could not be rewritten".into()),
             cleanup,
@@ -434,7 +450,9 @@ pub fn take(r: &mut dyn Run, dev: &str, mapper: &str, ticket: &Path, clock: &Clo
 pub fn pending(ticket: &Path, clock: &Clock) -> Option<u64> {
     let t = read_ticket(ticket).ok()??;
     let deadline = t.at.saturating_add(MAX_AGE_SECS);
-    (t.boot == clock.boot && clock.secs < deadline).then(|| deadline - clock.secs)
+    let future = t.at > clock.secs.saturating_add(CLOCK_SLACK_SECS);
+    (t.boot == clock.boot && clock.secs < deadline && !future)
+        .then(|| (deadline - clock.secs).min(MAX_AGE_SECS))
 }
 
 /// Remove an armed one-time unlock that will not be used: the key leaves
@@ -1047,6 +1065,27 @@ mod tests {
     }
 
     #[test]
+    fn no_boot_id_is_never_armed() {
+        let (mut l, auth) = ready();
+        let ticket = scratch("noboot");
+        assert!(arm(&mut l, DEV, &ticket, &auth, &clock("", 1_000)).is_err());
+        assert!(!l.slots.contains_key(&ONCE_SLOT) && !ticket.exists());
+    }
+
+    #[test]
+    fn a_clock_moved_back_in_the_same_boot_ends_the_wait() {
+        let (mut l, auth) = ready();
+        let ticket = scratch("backwards");
+        arm(&mut l, DEV, &ticket, &auth, &clock("a", 100_000)).unwrap();
+        // Hours back: not a long wait with the key on disk, but gone now.
+        let back = clock("a", 100_000 - 3 * 3600);
+        assert_eq!(pending(&ticket, &back), None);
+        let o = take(&mut l, DEV, "alp-index", &ticket, &back);
+        assert!(matches!(o.taken, Taken::NotUsed(_)), "{o:?}");
+        assert!(!l.slots.contains_key(&ONCE_SLOT) && !ticket.exists());
+    }
+
+    #[test]
     fn disarm_removes_the_slot_and_the_ticket() {
         let (mut l, auth) = ready();
         let ticket = scratch("disarm");
@@ -1137,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_ticket_is_removed_and_no_slot_touched() {
+    fn a_damaged_ticket_is_removed_with_slot_31() {
         let (mut l, auth) = ready();
         let ticket = scratch("damaged");
         arm(&mut l, DEV, &ticket, &auth, &clock("a", 1_000)).unwrap();
@@ -1145,10 +1184,12 @@ mod tests {
         let o = take(&mut l, DEV, "alp-index", &ticket, &clock("b", 1_010));
         assert!(matches!(o.taken, Taken::NotUsed(_)));
         assert!(!ticket.exists() && l.opened.is_empty());
-        assert!(l.slots.contains_key(&ONCE_SLOT));
-        // A later arm cannot claim it either (no ticket of ours)...
-        assert!(arm(&mut l, DEV, &ticket, &auth, &clock("b", 2_000)).is_err());
-        // ...until the password is typed again: then the orphan goes.
+        // Review 2026-12-22: slot 31 goes with it (a key left in old blocks
+        // is worthless); the other slots stay.
+        assert!(!l.slots.contains_key(&ONCE_SLOT));
+        assert!(l.slots.contains_key(&AUTH_SLOT) && l.slots.contains_key(&0));
+        // A lost ticket's orphan slot still goes at the next password.
+        l.slots.insert(ONCE_SLOT, b"x".to_vec());
         clear_orphan(&mut l, DEV, &ticket).unwrap();
         assert!(!l.slots.contains_key(&ONCE_SLOT));
         arm(&mut l, DEV, &ticket, &auth, &clock("b", 2_100)).unwrap();

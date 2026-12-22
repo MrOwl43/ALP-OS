@@ -1096,26 +1096,43 @@ pub fn opens_after_keep() -> KeepCheck {
         Some(RecoveryStep::Pending(n)) => Some(n),
         _ => None,
     };
-    let slots = rec
+    // Every member, not only the first one found (review 2026-12-22): a
+    // two-disk pool whose second disk lacks a recovery slot never opens
+    // again whole.
+    let slots: Vec<Option<Result<Vec<u8>, ()>>> = rec
         .members
         .iter()
-        .find_map(|u| by_partuuid(u))
-        .map(|dev| pool::keyslots(&mut System, &dev).map_err(drop));
-    keep_check(true, slots.as_ref().map(|r| r.as_deref()), pending)
+        .map(|u| by_partuuid(u).map(|dev| pool::keyslots(&mut System, &dev).map_err(drop)))
+        .collect();
+    let refs: Vec<Option<Result<&[u8], &()>>> = slots
+        .iter()
+        .map(|m| m.as_ref().map(|r| r.as_deref()))
+        .collect();
+    keep_check(true, &refs, pending)
 }
 
-/// Pure part of [`opens_after_keep`]: `slots` of the first member
-/// connected (`None`: none connected; `Err`: not readable).
+/// Pure part of [`opens_after_keep`]: the key slots of each member
+/// (`None`: not connected; `Err`: not readable). Opens only when every
+/// member has a confirmed recovery slot; a missing or unreadable member is
+/// Unknown, never a yes.
 fn keep_check(
     encrypted: bool,
-    slots: Option<Result<&[u8], &()>>,
+    members: &[Option<Result<&[u8], &()>>],
     pending: Option<u8>,
 ) -> KeepCheck {
-    match (encrypted, slots) {
-        (false, _) => KeepCheck::Opens,
-        (true, None | Some(Err(_))) => KeepCheck::Unknown,
-        (true, Some(Ok(s))) if has_committed(s, pending) => KeepCheck::Opens,
-        (true, Some(Ok(_))) => KeepCheck::Never,
+    if !encrypted {
+        return KeepCheck::Opens;
+    }
+    if members.is_empty() || members.iter().any(|m| !matches!(m, Some(Ok(_)))) {
+        return KeepCheck::Unknown;
+    }
+    if members
+        .iter()
+        .all(|m| matches!(m, Some(Ok(s)) if has_committed(s, pending)))
+    {
+        KeepCheck::Opens
+    } else {
+        KeepCheck::Never
     }
 }
 
@@ -1865,16 +1882,37 @@ mod tests {
     fn a_kept_pool_that_cannot_be_looked_at_is_never_a_yes() {
         // Review B1: the only key goes with the index; an encrypted pool
         // whose disks are not connected or not readable cannot be checked.
-        assert_eq!(keep_check(true, None, None), KeepCheck::Unknown);
-        assert_eq!(keep_check(true, Some(Err(&())), None), KeepCheck::Unknown);
-        assert_eq!(keep_check(true, Some(Ok(&[0])), None), KeepCheck::Never);
+        assert_eq!(keep_check(true, &[], None), KeepCheck::Unknown);
+        assert_eq!(keep_check(true, &[None], None), KeepCheck::Unknown);
         assert_eq!(
-            keep_check(true, Some(Ok(&[0, 1])), Some(1)),
+            keep_check(true, &[Some(Err(&()))], None),
+            KeepCheck::Unknown
+        );
+        assert_eq!(keep_check(true, &[Some(Ok(&[0]))], None), KeepCheck::Never);
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 1]))], Some(1)),
             KeepCheck::Never
         );
-        assert_eq!(keep_check(true, Some(Ok(&[0, 2])), None), KeepCheck::Opens);
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 2]))], None),
+            KeepCheck::Opens
+        );
+        // Two disks: one missing is never a yes, even when the other is fine.
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 2])), None], None),
+            KeepCheck::Unknown
+        );
+        // Both connected: both need a confirmed recovery slot.
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 2])), Some(Ok(&[0]))], None),
+            KeepCheck::Never
+        );
+        assert_eq!(
+            keep_check(true, &[Some(Ok(&[0, 2])), Some(Ok(&[0, 1]))], None),
+            KeepCheck::Opens
+        );
         // Not encrypted: no key to lose, connected or not.
-        assert_eq!(keep_check(false, None, None), KeepCheck::Opens);
+        assert_eq!(keep_check(false, &[None], None), KeepCheck::Opens);
     }
 
     #[test]

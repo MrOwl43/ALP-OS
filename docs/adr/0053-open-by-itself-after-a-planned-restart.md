@@ -52,6 +52,12 @@ stick can open the archive with it. That window is from the moment before the re
 A power cut anywhere in these steps leaves at most a keyless ticket, which the next start cleans up (slot 31 is
 removed, then the ticket). If the open fails, the screen asks for the password as before.
 
+**Review fixes (2026-12-22).** A ticket that cannot be read, or cannot be rewritten without its key, is removed
+together with slot 31 (never the last slot), so a key left in old flash blocks is worthless at once. A ticket is
+never armed without a boot id or the index's UUID. In the same boot, a ticket dated more than the clock slack in the
+future (the clock moved back) counts as out of time, and no wait is ever longer than the 10-minute limit. Start over
+says "kept" only when every member of the pool is connected and has a confirmed recovery slot.
+
 **If the planned restart never happens.** alpd removes slot 31 and the ticket 10 minutes after arming if it is
 still running then; an alpd that restarts in the same boot (same boot id) does the same at that deadline. A ticket
 whose boot id is the current one is never used.
