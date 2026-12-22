@@ -1828,6 +1828,10 @@ impl Live {
         std::thread::spawn(move || {
             let res = me.drive("archive.encrypt", |say| {
                 let failed = |e: String| job::End::failed(archive::CODE_ENCRYPT, "encrypting", e);
+                // Only a run that has not begun can still be refused.
+                if index::encrypt_step().is_none() {
+                    archive::encrypt_precheck().map_err(failed)?;
+                }
                 index::set_encrypt_step(Some("index")).map_err(failed)?;
                 systemctl(&["stop", immich::UNIT]);
                 // The unpack holds the index (its home bind) and must not

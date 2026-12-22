@@ -8,6 +8,7 @@ pub mod chain;
 pub mod clock;
 pub mod disks;
 pub mod display;
+pub mod enccopy;
 pub mod events;
 pub mod fail;
 pub mod format;
