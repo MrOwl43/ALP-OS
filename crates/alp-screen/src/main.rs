@@ -25,6 +25,7 @@ mod lockalert;
 mod messages;
 mod msglog;
 mod network;
+mod notes_page;
 mod pages;
 mod pairing;
 mod phones;
@@ -202,6 +203,8 @@ struct SettingsUi {
     display: Rc<display::DisplayUi>,
     chain: Rc<chain::ChainUi>,
     adv: Rc<advanced::AdvancedUi>,
+    /// Settings > Notifications and logs (0.3 S17).
+    notes: Rc<notes_page::NotesPage>,
     /// This screen runs from the install stick (the install pages work).
     can_install: Cell<bool>,
     note: Rc<style::Note>,
@@ -1319,6 +1322,7 @@ fn handle(ui: &Ui, m: Msg) {
                 draw_alerts(ui);
                 ui.msgs.update(&w);
                 ui.log.set_zone(dialogs::zone_of(&w));
+                ui.set.notes.set_zone(dialogs::zone_of(&w));
             }
             ui.open.set(s.open);
             // An encrypted archive locked at start: the Archive Lock Password.
@@ -1516,6 +1520,7 @@ fn handle(ui: &Ui, m: Msg) {
             draw_alerts(ui);
             ui.msgs.changed();
             ui.log.changed();
+            ui.set.notes.changed();
         }
         Msg::OpenLog => {
             ui.msgs.close();
@@ -1691,28 +1696,18 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     heading.set_margin_start(12);
     heading.set_margin_top(style::px(24));
     heading.set_margin_bottom(style::px(4));
-    // The three tabs demo 0.28 added that have no page of their own yet
-    // (`settings_tabs::Tab::page_today`): Notifications and logs opens the
-    // activity log window, All disks opens Advanced > Disks (behind the
-    // password), Sound says "Coming soon".
+    // The two tabs demo 0.28 added that have no page of their own yet
+    // (`settings_tabs::Tab::page_today`): All disks opens Advanced > Disks
+    // (behind the password), Sound says "Coming soon".
+    // Notifications and logs (0.3 S17): the list itself, drawn from
+    // `notes_view`; the activity log window is one button on it.
     let notes_page = page(());
+    let notes = notes_page::NotesPage::new(ctx);
     {
-        let row = icon_row(
-            &texts.t("msg.log.title"),
-            "preferences-system-notifications-symbolic",
-            Tone::Blue,
-        );
-        row.set_subtitle(&texts.t("msg.log.d"));
-        let b = style::button("go-next-symbolic", &texts.t("msg.log.open"), &[]);
-        b.set_valign(gtk4::Align::Center);
-        let tx = ctx.tx.clone();
-        b.connect_clicked(move |_| {
-            let _ = tx.send(Msg::OpenLog);
-        });
-        row.add_suffix(&b);
-        row.set_activatable_widget(Some(&b));
-        let g = adw::PreferencesGroup::new();
-        g.add(&row);
+        let g = adw::PreferencesGroup::builder()
+            .title(texts.t("notes3.title"))
+            .build();
+        g.add(&notes.root);
         notes_page.add(&g);
     }
     let all_disks_page = page(());
@@ -1898,6 +1893,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         .build();
     b.append(&style::window(&both, 1000));
     let ui = SettingsUi {
+        notes,
         about,
         time,
         power,
