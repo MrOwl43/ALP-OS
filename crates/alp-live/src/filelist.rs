@@ -400,6 +400,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
         if ask.dirs
             && ask.device.as_ref().is_none_or(|d| *d == f.device)
             && (!ask.pictures || matches!(f.kind, Kind::Photo | Kind::Video))
+            && ask.kind.is_none_or(|k| k == f.kind)
         {
             dirs.add(&f);
         }
@@ -674,6 +675,11 @@ mod tests {
             a.device = Some("Pixel".into());
         });
         assert_eq!((g.all, g.dirs.len()), (3, 2));
+        let g = p(&|a| {
+            a.kind = Some(Kind::Video);
+            a.dirs = true;
+        });
+        assert_eq!((g.all, g.dirs.len()), (1, 1));
         assert_eq!(
             p(&|a| a.path = vec!["Photos".into(), "Pixel".into()]).all,
             2

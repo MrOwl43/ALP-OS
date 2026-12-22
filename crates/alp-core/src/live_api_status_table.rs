@@ -70,6 +70,7 @@ const TABLE: &[(&str, u16)] = &[
     ("media.busy", 409),
     ("media.refused", 422),
     ("media.type", 422),
+    ("home.no_photos", 422),
     ("media.too_large", 413),
     ("media.failed", 500),
     ("media.unreadable", 500),

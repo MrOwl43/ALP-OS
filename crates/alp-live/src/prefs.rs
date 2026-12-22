@@ -26,6 +26,12 @@ pub const IDLE_LOCK_DEFAULT: u32 = 300;
 /// never a URL (review, T56).
 pub const BACKGROUNDS: [&str; 1] = ["blue"];
 
+/// The colour of buttons and switches (demo 0.28 Display).
+pub const ACCENTS: [&str; 6] = ["blue", "green", "violet", "pink", "teal", "grey"];
+
+/// The colours of Home and of the lock screen. The screen knows how each
+/// looks in dark and in light.
+pub const PAPERS: [&str; 5] = ["sky", "lavender", "mint", "rose", "slate"];
 /// Does Home show the panel of running work when nobody chose (ADR 0061)?
 /// On in 0.3; the owner turns it off later, and this is the one place.
 pub const WORK_PANEL_DEFAULT: bool = true;
@@ -88,6 +94,11 @@ pub struct Prefs {
     /// Dark look (the top bar's light/dark switch); on by default, as the
     /// demo (0.28) starts.
     pub ui_dark: bool,
+    /// One of [`ACCENTS`].
+    pub accent: &'static str,
+    /// Two of [`PAPERS`]; as the demo starts.
+    pub home_color: &'static str,
+    pub lock_color: &'static str,
     /// The panel of running work on Home; None: nobody chose, so it goes
     /// by [`WORK_PANEL_DEFAULT`], also when a later version changes that.
     pub work_panel: Option<bool>,
@@ -109,6 +120,9 @@ impl Default for Prefs {
             home_hide: Vec::new(),
             reboot: None,
             ui_dark: true,
+            accent: ACCENTS[0],
+            home_color: PAPERS[0],
+            lock_color: PAPERS[1],
             work_panel: None,
         }
     }
@@ -197,8 +211,13 @@ fn idle_lock_of(v: &Value) -> Option<u32> {
 }
 
 fn background_of(v: &Value) -> Option<&'static str> {
+    one_of(v, &BACKGROUNDS)
+}
+
+/// A name from `allowed`.
+fn one_of(v: &Value, allowed: &[&'static str]) -> Option<&'static str> {
     let s = v.as_str()?;
-    BACKGROUNDS.iter().find(|b| **b == s).copied()
+    allowed.iter().find(|a| **a == s).copied()
 }
 
 fn mode_of(v: &Value) -> Option<(Mode, String)> {
@@ -269,6 +288,9 @@ impl Prefs {
                 .get("ui_dark")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.ui_dark),
+            accent: one_of(&v["accent"], &ACCENTS).unwrap_or(d.accent),
+            home_color: one_of(&v["home_color"], &PAPERS).unwrap_or(d.home_color),
+            lock_color: one_of(&v["lock_color"], &PAPERS).unwrap_or(d.lock_color),
             work_panel: v.get("work_panel").and_then(Value::as_bool),
         }
     }
@@ -286,6 +308,9 @@ impl Prefs {
             "home_hide": self.home_hide,
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
             "ui_dark": self.ui_dark,
+            "accent": self.accent,
+            "home_color": self.home_color,
+            "lock_color": self.lock_color,
             "work_panel": self.work_panel.unwrap_or(WORK_PANEL_DEFAULT),
         })
     }
@@ -339,6 +364,18 @@ impl Prefs {
                 }
                 "ui_dark" => {
                     next.ui_dark = v.as_bool().ok_or("\"ui_dark\" must be true or false.")?;
+                }
+                "accent" => {
+                    next.accent =
+                        one_of(v, &ACCENTS).ok_or("\"accent\" is not one of the colours.")?;
+                }
+                "home_color" => {
+                    next.home_color =
+                        one_of(v, &PAPERS).ok_or("\"home_color\" is not one of the colours.")?;
+                }
+                "lock_color" => {
+                    next.lock_color =
+                        one_of(v, &PAPERS).ok_or("\"lock_color\" is not one of the colours.")?;
                 }
                 "work_panel" => {
                     next.work_panel =
@@ -409,6 +446,34 @@ mod tests {
         assert!(p.json().get("remote_relay").is_none());
         let bad = Prefs::parse(r#"{"remote_access": true, "remote_relay": "http://x.example/"}"#);
         assert!(bad.remote_access && bad.remote_relay.is_empty());
+    }
+
+    #[test]
+    fn colours_are_names_from_the_list_and_kept() {
+        let mut p = Prefs::default();
+        assert_eq!(
+            (p.accent, p.home_color, p.lock_color),
+            ("blue", "sky", "lavender")
+        );
+        p.apply(&json!({"accent": "teal", "home_color": "mint", "lock_color": "slate"}))
+            .unwrap();
+        let q = Prefs::parse(&p.file_json().to_string());
+        assert_eq!(
+            (q.accent, q.home_color, q.lock_color),
+            ("teal", "mint", "slate")
+        );
+        for bad in [
+            json!({"accent": "#ff0000"}),
+            json!({"accent": "blue; }"}),
+            json!({"home_color": "blue"}),
+            json!({"lock_color": 1}),
+        ] {
+            assert!(p.apply(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            Prefs::parse(r#"{"accent": "url(x)"}"#).accent,
+            Prefs::default().accent
+        );
     }
 
     #[test]
@@ -503,7 +568,8 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true, "work_panel": true})
+                   "ui_dark": true, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
+                   "work_panel": true})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

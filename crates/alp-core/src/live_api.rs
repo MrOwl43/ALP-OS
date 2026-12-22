@@ -28,6 +28,7 @@ use crate::live_target;
 use crate::live_terminal;
 use crate::live_tunnel;
 use crate::live_user_shell;
+use crate::live_wall;
 
 const PREFIX: &str = "/api/v1/live/";
 /// Seconds an Immich answer is reused by `GET state` (it is polled often).
@@ -650,7 +651,7 @@ fn status_for(key: &str) -> u16 {
         "disk.refused" => 422,
         "media.not_found" => 404,
         "media.not_open" | "media.busy" => 409,
-        "media.refused" | "media.type" | "export.disk" => 422,
+        "media.refused" | "media.type" | "export.disk" | "home.no_photos" => 422,
         "media.too_large" => 413,
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
@@ -3295,6 +3296,14 @@ impl Live {
             "files/view" if req.method == "GET" => {
                 self.need_open().and_then(|()| live_files::view(req))
             }
+            // The person's own photos behind Home (demo 0.28 Display).
+            "home/background" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_wall::set(&b)),
+            "home/background/photo" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_wall::photo(req))
+            }
             // Export (demo 0.28): copy what a search finds to a disk.
             "files/export/find" if post => self
                 .need_open()
@@ -3521,6 +3530,8 @@ impl Live {
             | "media/eject"
             | "files/list"
             | "files/view"
+            | "home/background"
+            | "home/background/photo"
             | "files/export/find"
             | "files/export/start"
             | "files/export/stop"
@@ -4110,6 +4121,7 @@ impl Live {
             // only the flows it has: two-step recovery code (T42).
             "features": features(),
             "prefs": lock(&self.prefs).json(),
+            "home_photos": if index::is_open() { live_wall::state() } else { Value::Null },
             "clock": clock_json(),
             "update": self.update_json(),
             "install": live_install::state_json(),
@@ -6628,6 +6640,8 @@ const FEATURES: &[&str] = &[
     "pick_files",
     "archive_name",
     "archive_check",
+    "colors",
+    "home_photos",
     "clock",
     "gallery_session",
     "clock_sync",
@@ -7318,6 +7332,7 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
             }
         }
     }
+    v["home_photos"] = Value::Null;
     v["archive"]["devices"] = json!([]);
     if let Some(disks) = v["archive"]["disks"].as_array_mut() {
         for d in disks {

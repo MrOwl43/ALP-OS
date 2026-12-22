@@ -1021,6 +1021,12 @@ the archive's disk; allowed file systems only).
   `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
   `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
   not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
+- **Colours (feature `colors`).** `prefs` has `accent` (`blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
+  `lock_color` (`sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
+- **The person's own photo behind Home (feature `home_photos`).** `POST home/background {photo: <key of files/list>}`,
+  `{folder: [names]}` or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background/photo?n=<number>` → the
+  photo, or the `n`th of the folder (at most 500 take part; it starts again at the end). `state.home_photos` (signed-in console
+  only): `{kind: "photo" | "folder", photos, change}` or `null`; `change` is another number after every choice.
 - **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
   photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
   `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
