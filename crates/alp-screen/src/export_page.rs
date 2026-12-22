@@ -155,7 +155,8 @@ impl ExportUi {
             return;
         }
         if let (Some(Stage::Copying { .. }), Stage::Copying { .. }) = (&old, &s) {
-            if let Some(r) = self.moving.borrow().as_ref() {
+            let r = self.moving.borrow().clone();
+            if let Some(r) = r {
                 r.set_subtitle(&self.how_far(&s));
             }
             return;
@@ -401,14 +402,16 @@ impl ExportUi {
     fn say_found(&self) {
         let t = &self.ctx.texts;
         let n = self.files.get();
-        if let Some(r) = self.found.borrow().as_ref() {
+        let r = self.found.borrow().clone();
+        if let Some(r) = r {
             r.set_title(&match n {
                 None => t.t("export3.finding"),
                 Some(0) => t.t("export3.found.none"),
                 Some(n) => count(t, "export3.found", n),
             });
         }
-        if let Some(b) = self.go.borrow().as_ref() {
+        let b = self.go.borrow().clone();
+        if let Some(b) = b {
             b.set_sensitive(n.is_some_and(|n| n > 0) && self.choice.borrow().media.is_some());
         }
     }
@@ -418,7 +421,8 @@ impl ExportUi {
         let my = self.seq.get() + 1;
         self.seq.set(my);
         self.files.set(None);
-        if let Some(r) = self.found.borrow().as_ref() {
+        let r = self.found.borrow().clone();
+        if let Some(r) = r {
             r.set_subtitle("");
         }
         self.say_found();
@@ -456,7 +460,8 @@ impl ExportUi {
         }
         self.say_found();
         let bytes = v["bytes"].as_u64().unwrap_or(0);
-        if let Some(r) = self.found.borrow().as_ref()
+        let r = self.found.borrow().clone();
+        if let Some(r) = r
             && bytes > 0
         {
             r.set_subtitle(&import_view::size(bytes));

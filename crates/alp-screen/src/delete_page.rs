@@ -104,8 +104,9 @@ impl DeletePage {
         while let Some(c) = self.root.first_child() {
             self.root.remove(&c);
         }
-        let page = match self.wizard.borrow().state() {
-            State::Showing(p) => *p,
+        let state = self.wizard.borrow().state().clone();
+        let page = match state {
+            State::Showing(p) => p,
             _ => return,
         };
         // STOP and LAST CHANCE in the striped frame; the first popup and the

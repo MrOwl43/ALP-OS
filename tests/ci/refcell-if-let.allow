@@ -28,3 +28,6 @@ crates/alp-screen/src/setup.rs:        if let Some(f) = self.on_standalone_done.
 crates/alp-screen/src/setup.rs:                if let Some(f) = self.show_where.borrow().as_ref() {
 crates/alp-screen/src/setup.rs:                        if let Some(f) = self.after_password.borrow().as_ref() {
 crates/alp-screen/src/webproc.rs:        if let Some((url, session)) = once.borrow_mut().take() {
+# Set once in main.rs before the first page shows, never again.
+crates/alp-screen/src/install.rs:        if let Some(f) = self.on_stick_pick.borrow().as_ref() {
+crates/alp-screen/src/setup.rs:                    if let Some(f) = self.after_password.borrow().as_ref() {

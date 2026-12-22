@@ -145,7 +145,8 @@ impl ImportUi {
             return;
         }
         if old.as_ref().is_some_and(|o| same_page(o, &v)) {
-            if let Some(r) = self.sub.borrow().as_ref() {
+            let r = self.sub.borrow().clone();
+            if let Some(r) = r {
                 r.set_subtitle(&self.moving(&v.stage));
             }
             return;
@@ -329,7 +330,8 @@ impl ImportUi {
                 stop.connect_clicked(move |b| {
                     b.set_sensitive(false);
                     me.stopping.set(true);
-                    if let Some(r) = me.sub.borrow().as_ref() {
+                    let r = me.sub.borrow().clone();
+                    if let Some(r) = r {
                         r.set_subtitle(&me.ctx.t("import3.stopping"));
                     }
                     me.ask("live/media/import/stop", json!({}));

@@ -17,7 +17,7 @@ use gtk4::prelude::*;
 
 use crate::style::{self, Tone};
 
-type GoHook = Rc<RefCell<Option<Box<dyn Fn(Go)>>>>;
+type GoHook = Rc<RefCell<Option<Rc<dyn Fn(Go)>>>>;
 
 pub struct Home3 {
     texts: Rc<Texts>,
@@ -66,7 +66,7 @@ impl Home3 {
 
     /// What pressing a tile or one of its buttons does.
     pub fn set_on_go(&self, f: impl Fn(Go) + 'static) {
-        *self.on_go.borrow_mut() = Some(Box::new(f));
+        *self.on_go.borrow_mut() = Some(Rc::new(f));
     }
 
     /// `shown`: the archive is open (else only the banner is on Home).
@@ -90,7 +90,8 @@ impl Home3 {
     fn go(&self, g: Go) -> impl Fn() + 'static {
         let hook = self.on_go.clone();
         move || {
-            if let Some(f) = hook.borrow().as_ref() {
+            let f = hook.borrow().clone();
+            if let Some(f) = f {
                 f(g);
             }
         }

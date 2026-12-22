@@ -614,7 +614,8 @@ impl InstallUi {
         let cards = crate::disk_page::DiskPage::embedded(texts.clone(), {
             let target = target.clone();
             Rc::new(move |disk: &str, action: &Value| {
-                if let Some(u) = target.borrow().upgrade() {
+                let u = target.borrow().upgrade();
+                if let Some(u) = u {
                     u.card_picked(disk, action);
                 }
             })
@@ -1659,7 +1660,9 @@ impl InstallUi {
             } else {
                 self.ask_erase(&p);
             }
-        } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
+            return;
+        }
+        if let Some(f) = self.on_stick_pick.borrow().as_ref() {
             f(p);
         }
     }

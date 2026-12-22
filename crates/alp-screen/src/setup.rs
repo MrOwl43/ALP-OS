@@ -2042,7 +2042,8 @@ impl SetupUi {
     /// A new archive is named; an old one that is opened again keeps its
     /// own name.
     fn asks_name(&self) -> bool {
-        match &*self.chosen.borrow() {
+        let chosen = self.chosen.borrow().clone();
+        match &chosen {
             Some(Pick::Card(c)) => !c.reopen,
             Some(Pick::Disks(d)) => d.choice.get("reopen").is_none(),
             _ => !self.restore.auto.get(),
