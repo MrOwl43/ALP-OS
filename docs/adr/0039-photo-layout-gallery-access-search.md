@@ -13,3 +13,4 @@ Status: Accepted (owner decision 2026-12-12)
 - Screens for the Files button, device approval and the search setting need flow diagrams before any code.
 - The storage template changes where Immich writes originals: needs a migration plan and a VM test before it is switched on.
 - Model files must be pinned and license-checked before they ship.
+- 2026-12-22 (owner decision): for 0.3 the photos from phones keep the photo service's own layout on the disk. Files shows them by year, month and day; see ADR 0051, "what Files shows".
