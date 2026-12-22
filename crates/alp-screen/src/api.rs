@@ -178,14 +178,12 @@ impl Client {
         path: &[String],
         max: usize,
     ) -> Result<(String, Vec<u8>), ApiError> {
-        self.get_bytes(
-            &format!(
-                "live/media/file?media={}&path={}",
-                percent_encode(media),
-                percent_encode(&serde_json::to_string(path).unwrap_or_default())
-            ),
-            max,
-        )
+        let q = format!(
+            "live/media/file?media={}&path={}",
+            percent_encode(media),
+            percent_encode(&serde_json::to_string(path).unwrap_or_default())
+        );
+        self.get_raw(&q, max, "media.unreadable")
     }
 
     /// A picture or the beginning of a text of the archive itself
@@ -195,10 +193,29 @@ impl Client {
             (Some(id), _) => ("gallery", id.to_string()),
             (None, at) => ("at", at.to_string()),
         };
-        self.get_bytes(&format!("live/files/view?{k}={}", percent_encode(&v)), max)
+        self.get_raw(
+            &format!("live/files/view?{k}={}", percent_encode(&v)),
+            max,
+            "media.unreadable",
+        )
     }
 
-    fn get_bytes(&self, q: &str, max: usize) -> Result<(String, Vec<u8>), ApiError> {
+    /// One face picture for Settings > People (`faces/face`): the photo
+    /// service's preview of `asset`, a JPEG. alpd serves only photos named
+    /// in the last review.
+    pub fn get_face_picture(&self, asset: &str, max: usize) -> Result<Vec<u8>, ApiError> {
+        let q = format!("faces/face?asset={}", percent_encode(asset));
+        self.get_raw(&q, max, "faces.unreadable").map(|(_, b)| b)
+    }
+
+    /// A GET whose answer is bytes, not JSON: its content type and the first
+    /// `max` bytes. An error answer is read as alpd's JSON error.
+    fn get_raw(
+        &self,
+        q: &str,
+        max: usize,
+        fallback_key: &str,
+    ) -> Result<(String, Vec<u8>), ApiError> {
         let cookie = self
             .session
             .lock()
@@ -241,7 +258,7 @@ impl Client {
         Err(ApiError {
             key: e["error"]["key"]
                 .as_str()
-                .unwrap_or("media.unreadable")
+                .unwrap_or(fallback_key)
                 .to_string(),
             message: e["error"]["message"]
                 .as_str()

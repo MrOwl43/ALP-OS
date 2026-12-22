@@ -31,6 +31,7 @@ pub mod notes_view;
 pub mod overload;
 pub mod paging;
 pub mod password_rules;
+pub mod people_view;
 pub mod phones_tile;
 pub mod privacy;
 pub mod resetplan;
