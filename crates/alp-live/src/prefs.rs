@@ -22,6 +22,11 @@ pub const SCALES: [u16; 7] = [50, 75, 100, 125, 150, 175, 200];
 pub const IDLE_LOCKS: [u32; 4] = [60, 300, 900, 1800];
 pub const IDLE_LOCK_DEFAULT: u32 = 300;
 
+/// "Turn the screen off after" choices in seconds; 0: never (demo 0.28,
+/// Settings > Power; ADR 0059).
+pub const SCREEN_OFFS: [u32; 4] = [300, 600, 1800, 0];
+pub const SCREEN_OFF_DEFAULT: u32 = 300;
+
 /// The home screen backgrounds. Only names of images shipped in the image,
 /// never a URL (review, T56).
 pub const BACKGROUNDS: [&str; 1] = ["blue"];
@@ -84,6 +89,12 @@ pub struct Prefs {
     /// Dark look (the top bar's light/dark switch); on by default, as the
     /// demo (0.28) starts.
     pub ui_dark: bool,
+    /// Seconds without use before the screen turns off, from
+    /// [`SCREEN_OFFS`]; 0: never.
+    pub screen_off_seconds: u32,
+    /// The built-in screen's brightness the person chose, in percent; None:
+    /// as the computer starts. Set only through `POST display/brightness`.
+    pub brightness: Option<u8>,
 }
 
 impl Default for Prefs {
@@ -102,6 +113,8 @@ impl Default for Prefs {
             home_hide: Vec::new(),
             reboot: None,
             ui_dark: true,
+            screen_off_seconds: SCREEN_OFF_DEFAULT,
+            brightness: None,
         }
     }
 }
@@ -188,6 +201,11 @@ fn idle_lock_of(v: &Value) -> Option<u32> {
     IDLE_LOCKS.contains(&n).then_some(n)
 }
 
+fn screen_off_of(v: &Value) -> Option<u32> {
+    let n = u32::try_from(v.as_u64()?).ok()?;
+    SCREEN_OFFS.contains(&n).then_some(n)
+}
+
 fn background_of(v: &Value) -> Option<&'static str> {
     let s = v.as_str()?;
     BACKGROUNDS.iter().find(|b| **b == s).copied()
@@ -261,6 +279,14 @@ impl Prefs {
                 .get("ui_dark")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.ui_dark),
+            screen_off_seconds: v
+                .get("screen_off_seconds")
+                .and_then(screen_off_of)
+                .unwrap_or(d.screen_off_seconds),
+            brightness: v
+                .get("brightness")
+                .and_then(Value::as_u64)
+                .and_then(crate::backlight::percent_ok),
         }
     }
 
@@ -277,6 +303,7 @@ impl Prefs {
             "home_hide": self.home_hide,
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
             "ui_dark": self.ui_dark,
+            "screen_off_seconds": self.screen_off_seconds,
         })
     }
 
@@ -289,6 +316,7 @@ impl Prefs {
             None => Value::Null,
         };
         v["remote_access"] = self.remote_access.into();
+        v["brightness"] = self.brightness.into();
         v["remote_relay"] = self.remote_relay.clone().into();
         v
     }
@@ -316,6 +344,10 @@ impl Prefs {
                 "idle_lock_seconds" => {
                     next.idle_lock_seconds = idle_lock_of(v)
                         .ok_or("\"idle_lock_seconds\" must be 60, 300, 900 or 1800.")?;
+                }
+                "screen_off_seconds" => {
+                    next.screen_off_seconds = screen_off_of(v)
+                        .ok_or("\"screen_off_seconds\" must be 300, 600, 1800 or 0 (never).")?;
                 }
                 "time_zone" => {
                     next.time_zone =
@@ -434,6 +466,35 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_off_time_and_brightness_are_kept_and_checked() {
+        let mut p = Prefs::default();
+        assert_eq!(p.json()["screen_off_seconds"], 300);
+        for good in SCREEN_OFFS {
+            p.apply(&json!({ "screen_off_seconds": good })).unwrap();
+            assert_eq!(
+                Prefs::parse(&p.file_json().to_string()).screen_off_seconds,
+                good
+            );
+        }
+        for bad in [json!(1), json!(-5), json!("never"), json!(null)] {
+            assert!(p.apply(&json!({ "screen_off_seconds": bad })).is_err());
+        }
+        assert_eq!(p.screen_off_seconds, 0, "a wrong value changes nothing");
+        // The brightness has its own route: it moves the screen.
+        assert!(p.apply(&json!({"brightness": 50})).is_err());
+        p.brightness = Some(40);
+        assert_eq!(
+            Prefs::parse(&p.file_json().to_string()).brightness,
+            Some(40)
+        );
+        // A hand-edited file cannot make the screen black.
+        for bad in ["0", "3", "101", "\"x\"", "null"] {
+            let q = Prefs::parse(&format!(r#"{{"brightness": {bad}}}"#));
+            assert_eq!(q.brightness, None, "{bad}");
+        }
+    }
+
+    #[test]
     fn only_https_relays_with_plain_characters() {
         assert!(relay_ok("https://relay.example.org:8443"));
         assert!(!relay_ok("https://"));
@@ -472,7 +533,7 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true})
+                   "ui_dark": true, "screen_off_seconds": 300})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

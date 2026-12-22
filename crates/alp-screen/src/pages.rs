@@ -243,6 +243,8 @@ impl TimeUi {
 pub struct PowerUi {
     pub page: adw::PreferencesPage,
     battery: adw::ActionRow,
+    /// "Turn the screen off after" (ADR 0059).
+    off: Rc<crate::display::screenoff::OffRow>,
     ctx: Ctx,
 }
 
@@ -274,7 +276,10 @@ impl PowerUi {
             Tone::Ok,
         );
         battery.set_visible(false);
+        // In the demo's order: battery, the screen, then the power buttons.
+        let off = crate::display::screenoff::OffRow::new(ctx);
         g.add(&battery);
+        g.add(&off.row);
         g.add(&both);
         page.add(&g);
         {
@@ -306,11 +311,13 @@ impl PowerUi {
         Rc::new(PowerUi {
             page,
             battery,
+            off,
             ctx: ctx.clone(),
         })
     }
 
     pub fn update(&self, w: &Value) {
+        self.off.update(w);
         match about::battery_now(w, &self.ctx.texts) {
             Some(t) => {
                 self.battery.set_subtitle(&t);

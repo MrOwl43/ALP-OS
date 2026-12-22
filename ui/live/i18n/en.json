@@ -2098,5 +2098,14 @@
  "disk.safety.two.d": "Everything is kept on both. If one breaks, nothing is lost.",
  "disk.safety.all": "Two hard disks, all the space",
  "disk.safety.all.d": "Everything is kept once. If one breaks, the files on it are lost, so keep your photos in another place too.",
- "summary.one_disk": "Everything is kept once, on one hard disk. If that disk breaks, the ALP-Archive is lost, so keep your photos in another place too."
+ "summary.one_disk": "Everything is kept once, on one hard disk. If that disk breaks, the ALP-Archive is lost, so keep your photos in another place too.",
+ "disp.bright": "Screen brightness",
+ "disp.bright.own": "This screen has its own buttons for the brightness.",
+ "err.display.no_brightness": "This screen has its own buttons for the brightness.",
+ "err.display.brightness": "The brightness must be from 10 to 100 percent.",
+ "scroff.title": "Turn the screen off after",
+ "scroff.d": "Saves power when nobody is using this computer. Your archive and phone backups keep working.",
+ "scroff.d.frame": "The photo frame shows first, then the screen turns off. Your archive and phone backups keep working.",
+ "scroff.min": "{n} minutes",
+ "scroff.never": "Never"
 }

@@ -17,3 +17,19 @@ fn the_image_carries_what_draws_the_icons() {
         assert!(packages.contains(&want), "{want} is not in the image");
     }
 }
+
+/// Without them alpd does not offer "Turn the screen off after" and
+/// Resolution, and the rows just stay away (ADR 0059).
+#[test]
+fn the_image_carries_what_turns_the_screen_off() {
+    for want in ["swayidle", "wlr-randr"] {
+        assert!(
+            INSTALLED.lines().any(|l| l.trim() == want),
+            "{want} is not in the image"
+        );
+    }
+    let helper =
+        include_str!("../../../image/mkosi.profiles/installed/extra/usr/lib/alp/alp-screen-power");
+    // What the screen looks for while it is off is what the helper writes.
+    assert!(helper.contains(&format!("/{}\n", alp_screen::screenoff::OFF_LIST)));
+}

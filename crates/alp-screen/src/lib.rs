@@ -37,6 +37,7 @@ pub mod privacy;
 pub mod resetplan;
 pub mod restartplan;
 pub mod restore_view;
+pub mod screenoff;
 pub mod secretfolder;
 pub mod set;
 pub mod settings_privacy;

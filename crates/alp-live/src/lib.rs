@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod archive;
+pub mod backlight;
 pub mod chain;
 pub mod clock;
 pub mod disks;

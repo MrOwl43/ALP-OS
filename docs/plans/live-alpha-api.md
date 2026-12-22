@@ -1489,6 +1489,8 @@ the computer usually helps.").
 - **`POST live/display/mode {id}`** → `{revert_in: 15}`. The screen switches. Unless `POST live/display/mode/keep {}` comes within 15 s, it switches back by itself (a black screen needs no answer). One change at a time: `409 display.busy`. An unknown `id`: `404 display.not_found`. The screen refusing: `500 display.failed`.
 - **`POST live/display/mode/revert {}`** → `{}`: go back at once (the Revert button). Nothing waiting: `409 display.no_pending`.
 - **`POST live/display/mode/keep {}`** → `{}`. The mode is kept, and set again each time the kiosk starts, but only on the same screen (a hash of its EDID identity). Nothing waiting: `409 display.no_pending`.
+- **`POST live/display/brightness {percent}`** (feature `screen_brightness`, ADR 0059) → `{brightness}`. 10 to 100, else `400 display.brightness`; kept for the next start. `state.display.brightness` is the brightness now in percent, or null where the screen has its own buttons (then `display.no_brightness`).
+- **`prefs.screen_off_seconds`** (feature `screen_off`): 300, 600, 1800 or 0 (never). The native screen acts on it.
 - `display_modes` is listed in `features` only when the image has `wlr-randr`.
 - **Lock after (feature `idle_lock_pref`).** `state.prefs.idle_lock_seconds` is 60, 300 (default), 900 or 1800, set through `POST live/prefs`. There is no "never" (Security, 2026-11-08); anything else gets `422 prefs.invalid`. alpd's own idle lock and `console.idle_lock_seconds` follow it.
 
