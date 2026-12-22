@@ -1785,6 +1785,18 @@ pub fn show_imports() -> Result<(), Fail> {
     }
 }
 
+/// The photo service's queues and how much waits in each (`GET /queues`,
+/// v3.3.3: `[{name, isPaused, statistics}]`), for the live panel. Numbers
+/// only, never which photos. `None`: no answer.
+pub fn queues() -> Option<Value> {
+    let k = kept_admin_key()?;
+    call("GET", "/queues", &api_key_header(&k), None)
+        .ok()
+        .filter(|r| r.status == 200)?
+        .json()
+        .filter(Value::is_array)
+}
+
 /// Our library of the family's account in Immich's list (pure).
 fn imports_library(list: &Value, owner: &str) -> Option<String> {
     list.as_array()?
