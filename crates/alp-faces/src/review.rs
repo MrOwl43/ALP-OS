@@ -18,6 +18,11 @@
 //!
 //! A question is named by its first face, so an answer still finds the
 //! right one after the list changed.
+//!
+//! While a sync runs (up to half an hour), the screen's answers do not wait
+//! for it: they are added to `inbox.txt` ([`Pending`]), one line each, and
+//! the running sync takes them in before it saves (the next one at its
+//! start). The review hides what is already answered there.
 
 use crate::family::{FaceId, Knowledge, PersonId, Question};
 use crate::immich::{Api, ApiError, Map, is_uuid};
@@ -383,6 +388,91 @@ pub fn decode_questions(text: &str) -> Result<Vec<Question>, StoreError> {
     Ok(out)
 }
 
+/// An answer given while the face files were busy, kept in `inbox.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pending {
+    Answer(FaceId, Answer),
+    NameGroup(String, String),
+    Rename(PersonId, String),
+    Delete(PersonId, bool),
+}
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(h: &str) -> Option<String> {
+    if !h.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+impl Pending {
+    /// One line, names as UTF-8 hex (no spaces or line breaks inside).
+    #[must_use]
+    pub fn encode(&self) -> String {
+        match self {
+            Self::Answer(k, a) => {
+                let w = match a {
+                    Answer::Yes => "yes",
+                    Answer::No => "no",
+                    Answer::NotAFace => "not-a-face",
+                };
+                format!("answer {k} {w}")
+            }
+            Self::NameGroup(g, n) => format!("name {g} {}", hex(n)),
+            Self::Rename(p, n) => format!("rename {p} {}", hex(n)),
+            Self::Delete(p, forget) => format!("delete {p} {}", u8::from(*forget)),
+        }
+    }
+
+    /// The lines of an inbox; a damaged line (a half-written last one) is
+    /// skipped.
+    #[must_use]
+    pub fn decode_all(text: &str) -> Vec<Self> {
+        text.lines().filter_map(Self::decode).collect()
+    }
+
+    fn decode(l: &str) -> Option<Self> {
+        let f: Vec<&str> = l.split(' ').collect();
+        match f.as_slice() {
+            ["answer", k, w] => Some(Self::Answer(k.parse().ok()?, Answer::parse(w)?)),
+            ["name", g, n] if is_uuid(g) => Some(Self::NameGroup(
+                (*g).to_owned(),
+                clean_name(&unhex(n)?).ok()?,
+            )),
+            ["rename", p, n] => Some(Self::Rename(p.parse().ok()?, clean_name(&unhex(n)?).ok()?)),
+            ["delete", p, f @ ("0" | "1")] => Some(Self::Delete(p.parse().ok()?, *f == "1")),
+            _ => None,
+        }
+    }
+}
+
+/// Hides from the page what waits in the inbox: answered questions, named
+/// groups, removed people; a renamed person shows the new name.
+pub fn hide_pending(r: &mut Review, pending: &[Pending]) {
+    for p in pending {
+        match p {
+            Pending::Answer(k, _) => r.questions.retain(|q| q.key != *k),
+            Pending::NameGroup(g, _) => r.groups.retain(|x| x.id != *g),
+            Pending::Rename(id, n) => {
+                for x in r.people.iter_mut().filter(|x| x.id == *id) {
+                    n.clone_into(&mut x.name);
+                }
+            }
+            Pending::Delete(id, _) => {
+                r.people.retain(|x| x.id != *id);
+                r.questions.retain(|q| q.person != *id);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,6 +713,54 @@ mod tests {
         ));
         assert_eq!(Answer::parse("not-a-face"), Some(Answer::NotAFace));
         assert_eq!(Answer::parse("maybe"), None);
+    }
+
+    #[test]
+    fn the_inbox_round_trips_and_skips_damaged_lines() {
+        let all = vec![
+            Pending::Answer(7, Answer::NotAFace),
+            Pending::NameGroup(G.into(), "סבתא רינה".into()),
+            Pending::Rename(3, "Avi Cohen".into()),
+            Pending::Delete(4, true),
+        ];
+        let mut text: String = all.iter().map(|p| p.encode() + "\n").collect();
+        assert!(!text.trim_end().contains("  "));
+        text.push_str("name ../x 41\nrename 3 zz\nanswer 9 maybe\ndelete 4 2\nansw");
+        assert_eq!(Pending::decode_all(&text), all);
+    }
+
+    #[test]
+    fn the_page_hides_what_waits_in_the_inbox() {
+        let mut k = Knowledge::default();
+        let dana = k.new_person("Dana");
+        let avi = k.new_person("Avi");
+        let mut map = Map::default();
+        map.groups.insert(G.into(), BTreeSet::from([2]));
+        let qs = vec![
+            Question {
+                faces: vec![2],
+                person: avi,
+                similarity: 0.4,
+            },
+            Question {
+                faces: vec![1],
+                person: dana,
+                similarity: 0.4,
+            },
+        ];
+        let mut r = review(&k, &map, &photos(), &qs);
+        hide_pending(
+            &mut r,
+            &[
+                Pending::Answer(2, Answer::Yes),
+                Pending::NameGroup(G.into(), "Rina".into()),
+                Pending::Rename(avi, "Avraham".into()),
+                Pending::Delete(dana, false),
+            ],
+        );
+        assert!(r.questions.is_empty() && r.groups.is_empty());
+        assert_eq!(r.people.len(), 1);
+        assert_eq!(r.people[0].name, "Avraham");
     }
 
     #[test]
