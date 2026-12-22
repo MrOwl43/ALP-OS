@@ -276,6 +276,7 @@ impl FilesUi {
                 .spacing(style::px(8))
                 .css_classes(["files-tools"])
                 .build();
+            style::wrap(&tools, 8);
             for w in [
                 icons_btn.upcast_ref::<gtk4::Widget>(),
                 list_btn.upcast_ref(),

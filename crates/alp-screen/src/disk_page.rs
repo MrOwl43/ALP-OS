@@ -386,10 +386,8 @@ impl DiskPage {
     }
 
     fn chips_of(&self, c: &Card) -> gtk4::Box {
-        let chips = gtk4::Box::builder()
-            .spacing(style::px(6))
-            .valign(gtk4::Align::Center)
-            .build();
+        let chips = gtk4::Box::builder().valign(gtk4::Align::Center).build();
+        style::wrap(&chips, 6);
         for ch in &c.chips {
             chips.append(&chip(*ch));
         }
@@ -478,16 +476,19 @@ impl DiskPage {
             .build();
         mark_system(&row, c);
         row.append(&drive_icon(c, 46));
+        // With large text on a small screen the size and the marks go under
+        // the name, so that the buttons stay in the window.
+        let words = gtk4::Box::builder().hexpand(true).build();
+        style::wrap(&words, 14);
         let names = Self::names(c, "heading");
         names.set_width_request(style::px(210));
-        row.append(&names);
+        words.append(&names);
         let size = style::text(&c.size, &["heading"], false);
         size.set_wrap(false);
         size.set_valign(gtk4::Align::Center);
         size.set_width_request(style::px(90));
-        row.append(&size);
+        words.append(&size);
         let chips = self.chips_of(c);
-        chips.set_hexpand(true);
         if let Some(why) = &c.locked {
             chips.append(&style::text(
                 &self.texts.t(&format!("install.reason.{why}")),
@@ -495,7 +496,8 @@ impl DiskPage {
                 false,
             ));
         }
-        row.append(&chips);
+        words.append(&chips);
+        row.append(&words);
         let buttons = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))

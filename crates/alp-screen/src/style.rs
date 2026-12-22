@@ -26,7 +26,10 @@ use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub mod held;
 pub mod motion;
+mod wrap;
+pub use wrap::wrap;
 
 /// The demo's two appearances (Welcome and Settings > Display).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -596,15 +599,16 @@ label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
 label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 
 /* Slide to confirm (warning pages) */
-.slide-track { border-radius: 28px; background-color: @a_surf2; border: none; min-width: 320px; }
-.slide-fill { border-radius: 28px; background-color: alpha(#d4202c, 0.35); min-height: 56px; }
+.slide-track { border-radius: 99px; background-color: @a_surf2; border: none; min-width: 320px; }
+.slide-fill { border-radius: 99px; background-color: alpha(#d4202c, 0.35); min-height: 56px; }
 .slide-text { color: @a_sub; font-weight: 600; }
 .hazard-inner .slide-track { background-color: #2b2b2b; }
 .hazard-inner .slide-text { color: #dddddd; }
 .slide-knob { min-width: 48px; min-height: 48px; border-radius: 99px; background-color: #d4202c;
   color: #ffffff; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 .slide-knob image { color: #ffffff; }
-.slide-knob:focus-visible { outline: 3px solid #62a0ea; outline-offset: 2px; }
+/* The ring is inside the knob: outside it, the edge of the bar cut it off. */
+.alp .slide-knob:focus:focus-visible { outline: 3px solid #ffffff; outline-offset: -6px; }
 .slide-track.done { background-color: #d4202c; }
 .slide-track.done .slide-text { color: #ffffff; }
 .danger-box { border-radius: 12px; padding: 12px 14px; border: none; background-color: @a_surf; }
@@ -922,6 +926,7 @@ fn show_look() {
 
 /// Loads the look for the whole screen (once, at start).
 pub fn install(theme: &Theme) {
+    held::watch();
     LOOK.set(theme.look);
     show_look();
     // The project's own icons (the Settings gear: the image's Adwaita has
@@ -1108,7 +1113,7 @@ pub fn hold_to_confirm(slide: &gtk4::Scale) {
             ) {
                 return glib::Propagation::Proceed;
             }
-            if started.get().is_none() {
+            if started.get().is_none() && held::fresh() {
                 started.set(Some(std::time::Instant::now()));
                 let s = s.clone();
                 let started = started.clone();
@@ -1699,12 +1704,20 @@ pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     c
 }
 
+/// Room for the focus ring (3 px, 2 px away) at the edge of a page that
+/// scrolls: a scrolled window cuts off what is drawn outside it.
+const RING: i32 = 6;
+
 /// Like [`panel`], but the page scrolls only `children`; `footer` (the main
 /// button or the buttons row) stays in the bottom bar, always in view.
 pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> gtk4::Box {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(px(12))
+        .margin_top(px(RING))
+        .margin_bottom(px(RING))
+        .margin_start(px(RING))
+        .margin_end(px(RING))
         .build();
     for c in children {
         content.append(*c);
@@ -1724,14 +1737,14 @@ pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i3
         .css_classes(["panel"])
         .build();
     card.append(&scrolled);
-    let c = clamp(width);
+    let c = clamp(width + 2 * RING);
     c.set_child(Some(&card));
     c.set_valign(gtk4::Align::Center);
     c.set_vexpand(true);
-    c.set_margin_top(px(12));
-    c.set_margin_bottom(px(12));
-    c.set_margin_start(px(24));
-    c.set_margin_end(px(24));
+    c.set_margin_top(px(12 - RING));
+    c.set_margin_bottom(px(12 - RING));
+    c.set_margin_start(px(24 - RING));
+    c.set_margin_end(px(24 - RING));
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();

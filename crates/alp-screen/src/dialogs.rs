@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use alp_screen::set;
+use alp_screen::slidebar;
 
 use crate::Msg;
 use crate::style::{self, Tone};
@@ -324,6 +325,7 @@ impl Slide {
             .css_classes(["slide-fill"])
             .halign(gtk4::Align::Start)
             .can_target(false)
+            .visible(false)
             .build();
         let lbl = gtk4::Label::builder()
             .label(label)
@@ -338,6 +340,8 @@ impl Slide {
         knob.add_css_class("slide-knob");
         knob.set_halign(gtk4::Align::Start);
         knob.set_valign(gtk4::Align::Center);
+        // The same gap at the start as above and below, before any move.
+        knob.set_margin_start(style::px(slidebar::GAP));
         knob.set_focusable(true);
         knob.set_accessible_role(gtk4::AccessibleRole::Slider);
         knob.update_property(&[
@@ -347,7 +351,6 @@ impl Slide {
             gtk4::accessible::Property::ValueNow(0.0),
             gtk4::accessible::Property::Description(&texts.t("slide.hint")),
         ]);
-        knob.set_tooltip_text(Some(&texts.t("slide.hint")));
         track.set_child(Some(&fill));
         track.add_overlay(&lbl);
         track.add_overlay(&knob);
@@ -430,7 +433,7 @@ impl Slide {
                 match key {
                     k if k == fwd || k == Key::Up || k == Key::Page_Up => s2.set(p + 0.25),
                     k if k == back || k == Key::Down || k == Key::Page_Down => s2.set(p - 0.25),
-                    Key::End => s2.set(1.0),
+                    Key::End if style::held::fresh() => s2.set(1.0),
                     Key::Home => s2.set(0.0),
                     _ => return glib::Propagation::Proceed,
                 }
@@ -452,10 +455,13 @@ impl Slide {
                 if !matches!(key, Key::Return | Key::KP_Enter | Key::space) {
                     return glib::Propagation::Proceed;
                 }
-                if s2.done.get() || since.get().is_some() {
+                // Enter still down from the page before is not a new press.
+                if s2.done.get() || since.get().is_some() || !style::held::fresh() {
                     return glib::Propagation::Stop;
                 }
                 since.set(Some(std::time::Instant::now()));
+                // Never out of sight while it fills.
+                style::reveal(&s2.root);
                 let (s3, since) = (s2.clone(), since.clone());
                 glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
                     let Some(t) = since.get() else {
@@ -504,15 +510,18 @@ impl Slide {
 
     /// The knob's travel in pixels.
     fn range(&self) -> f64 {
-        f64::from((self.track.width() - self.knob.width() - 8).max(1))
+        let (track, knob) = (self.track.width(), self.knob.width());
+        slidebar::travel(track, knob, style::px(slidebar::GAP))
     }
 
     fn set(&self, p: f64) {
         let p = p.clamp(0.0, 1.0);
         self.pos.set(p);
-        let x = (p * self.range()).round() as i32 + 4;
-        self.knob.set_margin_start(x);
-        self.fill.set_width_request(x + self.knob.width().max(48));
+        let gap = style::px(slidebar::GAP);
+        let at = slidebar::place(p, self.track.width(), self.knob.width(), gap);
+        self.knob.set_margin_start(at.knob);
+        self.fill.set_width_request(at.fill);
+        self.fill.set_visible(at.fill > 0);
         self.knob
             .update_property(&[gtk4::accessible::Property::ValueNow((p * 100.0).round())]);
     }
@@ -629,7 +638,10 @@ pub fn danger(ctx: &Ctx, d: Danger) {
     if let Some(x) = &d.extra {
         kids.push(x.clone());
     }
-    kids.push(style::hero("dialog-warning-symbolic", Tone::Bad).upcast());
+    // On a small screen with large text the slide needs the picture's room.
+    if style::roomy() {
+        kids.push(style::hero("dialog-warning-symbolic", Tone::Bad).upcast());
+    }
     if let Some((n, total)) = d.step {
         kids.push(
             style::text(
@@ -644,7 +656,9 @@ pub fn danger(ctx: &Ctx, d: Danger) {
         );
     }
     kids.push(style::text(&d.title, &["title-1"], true).upcast());
-    kids.push(style::text(&d.lead, &["lead"], true).upcast());
+    if !d.lead.is_empty() {
+        kids.push(style::text(&d.lead, &["lead"], true).upcast());
+    }
     let cols = gtk4::Box::builder()
         .spacing(style::px(16))
         .homogeneous(true)
