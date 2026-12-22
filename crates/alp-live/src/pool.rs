@@ -1296,6 +1296,15 @@ pub fn password_sync(password: &str, strict: bool) -> Result<(), String> {
     if password.is_empty() || password.contains('\n') {
         return Err("the password must be one non-empty line".into());
     }
+    // A sign-in's sync that runs late must not bring back a password that
+    // was changed meanwhile (ADR 0054): the password must still open the
+    // index (cryptsetup, nothing opened).
+    if !strict && let Err(e) = crate::index::check(password) {
+        return Err(format!(
+            "not synced: the password does not open the index now ({})",
+            e.key
+        ));
+    }
     let devs = all_members(&rec)?;
     let key = pool_key(false)?;
     for d in &devs {

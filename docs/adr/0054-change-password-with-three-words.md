@@ -111,7 +111,10 @@ Encrypted index, one change at a time, refused while "Encrypt later" runs or was
 6. The unencrypted parts follow, none of which can lock the archive: the maintenance login, the folder
    archive's password file (re-wrapped from the archive key kept in the index), then
    `pool::password_changed()` and `pool::password_sync(new)` in the background (adds the new password's
-   slot on every disk, tests it, then removes the old one; slot 0 and the words always stay).
+   slot on every disk, tests it, then removes the old one; slot 0 and the words always stay). A sign-in's
+   sync that runs late first checks that its password still opens the index, so it can never bring an
+   old password back onto the disks. The current password typed for a change is checked without the
+   sign-in's follow-up work for the same reason.
 
 **Power cuts.** Before step 2 ends only the old password opens; from step 2 to step 4 both open; after
 step 4 only the new one. The archive is never openable by neither. A marker left by a cut is settled the

@@ -1831,7 +1831,15 @@ impl Live {
                     "The request misses \"password\".",
                 ));
             }
-            self.check_password(&current)?;
+            // Not `check_password`: its after-sign-in work (disk slots, the
+            // folder archive's password file) would run with the old
+            // password while the new one is applied (ADR 0054).
+            if let Err(e) = (self.password_ok)(&current) {
+                if e.key == "password.wrong" {
+                    lock(&self.tries).failed();
+                }
+                return Err(e);
+            }
         } else if mode == ChangeMode::WordsAll {
             typed.sort_by_key(|(p, _)| *p);
             let all = zeroize::Zeroizing::new(
