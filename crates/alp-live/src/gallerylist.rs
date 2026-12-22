@@ -222,6 +222,19 @@ impl List {
         id
     }
 
+    /// The same for many files at once.
+    pub fn ids_of(&self, at: &[&Path]) -> HashMap<PathBuf, String> {
+        let mut ids = HashMap::new();
+        if !at.is_empty() {
+            self.each(&mut |a| {
+                if let Some(p) = a.at.filter(|p| at.contains(&p.as_path())) {
+                    ids.insert(p, a.id);
+                }
+            });
+        }
+        ids
+    }
+
     /// Read the whole gallery. `now`: the time before it began. `go_on`:
     /// asked between pages.
     pub fn read_all(

@@ -34,6 +34,7 @@ pub mod paging;
 pub mod password_rules;
 pub mod people_view;
 pub mod phones_tile;
+pub mod picker_view;
 pub mod privacy;
 pub mod resetplan;
 pub mod restartplan;

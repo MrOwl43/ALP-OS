@@ -833,6 +833,12 @@ What alpd did to disks, oldest first: the last 200 events since alpd started. Be
 - **The list lives in alpd's memory.** A local process cannot add to it: a journal line tagged like ours never reaches it (review R5).
 - **The journal also gets each event**, as an `ALP-EVENT …` line from alpd.service.
 
+### `POST /api/v1/live/log/save` → 200 `{ "file": "ALP-OS log 2026-12-22.txt" }` (feature `log_save`)
+
+Body `{"media": "<id from state.media>", "messages": [{"time": 1793900000, "category": "network" | "system" | "alerts" | "access", "level": "info" | "warn" | "bad", "text": "<key of en.json>" | null, "key": "<error key>" | null, "code": "ALP-STO-122" | null}]}` (at most 400). Writes the screen's messages as a text file into the root of the disk (exFAT, FAT32 or NTFS), never over a file that is there, and lets go of the disk again.
+
+A password can never be in this file (owner, 2026-12-22), so there is no free text in the request that could reach it. alpd writes only names it knows, with the words compiled into it: the text of `en.json` with "…" for every `{…}`, the error key when it is one of alpd's, the code and its title when it is in the catalog, and the time when it is a likely one. Everything else is dropped (`alp_live::logsave`). `409 media.busy`, `409 export.busy`, `422 export.disk`, `500 log.save`.
+
 ### `POST /api/v1/live/disks/eject` → 200 `{}` (feature `disk_eject`, T58)
 
 Body `{"disk_id": "sdb-12"}`.
@@ -989,7 +995,7 @@ the archive's disk; allowed file systems only).
 - `POST media/import/look {media, folders?}` (feature `archive_import`, ADR 0051) → 202 `{}`:
   look for photos and videos on an open or closed disk, all of it or in `folders` (each a list of
   names). `POST media/import/start {folders?}` → 202: copy what was found, all of it or only the
-  numbers `folders` of `state.import.folders`. `POST media/import/stop` → 200:
+  numbers `folders` of `state.import.folders`, or the files `picked` (below). `POST media/import/stop` → 200:
   stop after the file being copied; a later look and start go on from there. `409 import.busy`,
   `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
 - `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
@@ -1003,7 +1009,7 @@ the archive's disk; allowed file systems only).
   demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
   key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
   files. `path`: folders as the page shows them (`Photos`, `Videos`, `Documents`, `Other`, `Imported`:
-  device, year, month; `Files from devices`: device, day), empty for all. `kind`: `photo`, `video`,
+  device, year, month, day; `Files from devices` the same; a day is `2026-12-10`), empty for all. `kind`: `photo`, `video`,
   `document`, `other`; `sort`: `name`, `date`, `kind`, `size`. With `search`, `format` or `device` the
   files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
   `reading`: the gallery is read for the first time and the list still grows (photos so far).
@@ -1012,12 +1018,32 @@ the archive's disk; allowed file systems only).
 - `POST files/export/find {path, search, kind, format, device}` → 200 `{files, bytes, devices}`: what an export would copy.
 - `POST files/export/start {media, path, search, kind, format, device}` (feature `archive_export`) → 202 `{}`: copy
   every file these find to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
-  device, year and month. Nothing on the disk is changed; an export that stopped goes on when started again.
+  device, year, month and day. Nothing on the disk is changed; an export that stopped goes on when started again.
   `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
 - `state.export` (signed-in console only): `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
+  photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
+  `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
+  by itself for a day (`held`). Both only wake the watch; no request looks at the disks. `state.archive.check`:
+  `{state: "none" | "running" | "paused", asked, held, percent, last, repaired, lost}`.
+- **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
+  archive. `files/list` with `flat: true` answers without folders; each file then has an `id` (16 hex digits), its
+  `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
+  `pictures: true` (photos and videos only), `dirs: true` (the menu of folders in `dirs`, at most 300), `groups`.
+  `POST media/import/list {folder, format, search, offset, groups}` → the same for what the last look found (`folder`: a
+  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`.
+- **A choice** is `picked: {files: [id], groups: [filter], except: [[id, n]]}`: single files (at most 3000), everything a
+  filter finds (at most 40 groups; a filter is what the list takes), and files taken out of the first `n` groups. `group` in
+  a list is the last of the `groups` asked with that finds the file. `files/export/find {picked}` → `{files, bytes, chosen}`
+  and `media/import/sum {picked}` → `{files, bytes}` count it; `files/export/start {media, picked}` and
+  `media/import/start {picked}` copy it. Files beside a photo (`.xmp`, `.aae`) go with their photo. An id that is on no list
+  is no file.
+- `GET files/view?…&small=1` and `GET media/file?…&small=1`: a small picture for a grid. From a disk, the one the camera
+  put into the JPEG (`Content-Type: image/jpeg; turn=90` when it has to be turned), else the picture itself up to 3 MB,
+  else `422 media.type`. The photo itself is not read.
 - `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
   kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
   `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
@@ -1549,7 +1575,7 @@ the computer usually helps.").
   - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
   - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
   - `archive.safety` (0.3, ADR 0055): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.
-  - `archive.adding` (0.3, ADR 0058), `null` unless a second disk is joining or leaving: `{"state", "why", "percent", "bytes_done", "bytes_total", "seconds_left", "disk", "first", "can_leave"}`. `state`: `starting`, `copying`, `paused` (`why`: `busy`, `work`), `reopening`, `closed`, `away`, `trouble` (`why`: `new_disk`, `no_room`, `damaged`, `other`), `checking`, `leaving` (with any of these `why`). `disk`: the new one; `first`: the one with the full copy. `safety.disks` stays `one_disk` until it is done.
+  - `archive.adding` (0.3, ADR 0058), `null` unless a second disk is joining or leaving: `{"state", "why", "percent", "bytes_done", "bytes_total", "seconds_left", "disk", "first", "can_leave"}`. `state`: `starting`, `copying`, `paused` (`why`: `busy`, `work`), `reopening`, `closed`, `away`, `trouble` (`why`: `new_disk`, `no_room`, `damaged`, `other`), `checking` (`why`: `held` when the person stopped it), `leaving` (with any of these `why`). `disk`: the new one; `first`: the one with the full copy. `safety.disks` stays `one_disk` until it is done.
   - `archive.add_disk_refused`: why no disk can be added now (`folder`, `adding`, `two_disks`, `not_open`), `null` when it can.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.

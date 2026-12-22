@@ -19,6 +19,8 @@ use crate::style::{self, Tone};
 
 #[path = "add_disk.rs"]
 mod add_disk;
+mod files_check;
+use files_check::FilesCheck;
 
 pub struct DiskUi {
     ctx: Ctx,
@@ -47,6 +49,8 @@ pub struct DiskUi {
     /// "Not encrypted" or "Encrypted" beside the disk's name.
     lock: gtk4::Label,
     last: RefCell<Option<(ArchiveDisk, Account)>>,
+    /// "Check all files for damage", and the disks' speed.
+    check: Rc<FilesCheck>,
 }
 
 impl DiskUi {
@@ -91,6 +95,8 @@ impl DiskUi {
             .build();
         col.append(&bar);
         col.append(&used);
+        let check = FilesCheck::new(ctx);
+        col.append(&check.speeds);
         let space_group = adw::PreferencesGroup::new();
         space_group.add(&col);
         page.add(&space_group);
@@ -145,6 +151,7 @@ impl DiskUi {
         let act_group = adw::PreferencesGroup::new();
         act_group.add(&act_row);
         page.add(&act_group);
+        page.add(&check.group);
 
         let ui = Rc::new(DiskUi {
             ctx: ctx.clone(),
@@ -164,6 +171,7 @@ impl DiskUi {
             enc_group,
             lock,
             last: RefCell::new(None),
+            check,
         });
         let u = ui.clone();
         rename.connect_clicked(move |b| u.rename(b));
@@ -258,6 +266,7 @@ impl DiskUi {
     pub fn update(&self, w: &Value) {
         let t = &self.ctx;
         self.second.update(w);
+        self.check.update(w);
         // A disk that is not connected or has no room: said in words here too.
         let e = &w["archive"]["error"];
         match (e["key"].as_str(), e["message"].as_str()) {

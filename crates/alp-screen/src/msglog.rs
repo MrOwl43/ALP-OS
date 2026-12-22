@@ -21,6 +21,8 @@ pub struct MsgLogUi {
     body: gtk4::Box,
     filter: Cell<Filter>,
     zone: RefCell<Option<String>>,
+    /// "Save log to USB", and what came of it.
+    save: (gtk4::Button, gtk4::Box),
 }
 
 impl MsgLogUi {
@@ -41,6 +43,11 @@ impl MsgLogUi {
             body,
             filter: Cell::new(Filter::All),
             zone: RefCell::new(None),
+            save: {
+                let s = crate::notes_page::logsave::button(ctx);
+                s.0.set_halign(gtk4::Align::Start);
+                s
+            },
         })
     }
 
@@ -131,6 +138,8 @@ impl MsgLogUi {
             filter_row.append(&toggle);
         }
         self.body.append(&filter_row);
+        self.body.append(&self.save.0);
+        self.body.append(&self.save.1);
 
         // --- Message list --------------------------------------------------
         let listbox = gtk4::ListBox::new();

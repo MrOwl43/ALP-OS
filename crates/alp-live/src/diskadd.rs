@@ -370,7 +370,7 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         .transpose()
         .map_err(checking)?;
     // The damage check and this would only slow each other down.
-    crate::poolcheck::stop();
+    crate::poolcheck::give_way();
     make_room(say).map_err(checking)?;
 
     let part = format::make_member(disk_id, shown, say)?;
@@ -705,6 +705,8 @@ pub fn tick(working: bool) -> bool {
         set_say(Some(Say {
             part: a.part,
             state: "checking",
+            // Stopped by the person: it waits a day, or for "Check now".
+            why: crate::poolcheck::is_held().then_some("held"),
             percent: 100,
             ..Say::default()
         }));
@@ -1001,7 +1003,7 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
             new.data_profile = "raid1".into();
             if let Some(a) = new.adding.as_mut().filter(|_| missed) {
                 a.step = AddStep::Check;
-                crate::poolcheck::start_over();
+                crate::poolcheck::start_over(&new.fs_uuid)?;
             } else {
                 new.adding = None;
             }
