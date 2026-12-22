@@ -258,6 +258,10 @@ struct RecoveryStore {
     bind: fn(&str) -> Result<(), String>,
     commit: fn() -> Result<(), String>,
     cancel: fn(),
+    /// Removes the kept check of the words (ADR 0054), before a commit.
+    check_drop: fn() -> Result<(), String>,
+    /// Keeps the check of the committed words, after a commit.
+    check_write: fn(&[String]) -> Result<(), String>,
 }
 
 const ARCHIVE_RECOVERY: RecoveryStore = RecoveryStore {
@@ -265,7 +269,71 @@ const ARCHIVE_RECOVERY: RecoveryStore = RecoveryStore {
     bind: recovery::bind,
     commit: recovery::commit,
     cancel: recovery::cancel,
+    check_drop: index::words_check_remove,
+    check_write: index::words_check_write,
 };
+
+/// The calls behind `password/change` (ADR 0054; replaced in unit tests).
+#[derive(Clone, Copy)]
+struct PasswordChange {
+    /// What the change asks for, from "has recovery words".
+    mode: fn(bool) -> Result<index::ChangeMode, Fail>,
+    /// Do these (position, word) pairs match the kept check?
+    words: fn(&[(usize, &str)]) -> bool,
+    /// Does this recovery secret open the archive's recovery slots?
+    all: fn(&str) -> Result<bool, String>,
+    /// Applies the new password everywhere (`current`: the current
+    /// password, when the mode asked for it).
+    apply: fn(&str, Option<&str>) -> Result<(), Fail>,
+}
+
+const SYSTEM_PASSWORD_CHANGE: PasswordChange = PasswordChange {
+    mode: index::change_mode,
+    words: |typed| index::words_check().is_some_and(|c| c.verify(typed)),
+    all: archive::check_recovery,
+    apply: apply_password_change,
+};
+
+/// How long the three positions of a password change stay the same
+/// without use (ADR 0054). A wrong answer keeps them.
+const CHANGE_POSITIONS_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// The new password everywhere it is used (ADR 0054), after the words or
+/// the current password were checked: the index first (a new slot, tested,
+/// before the old one goes), then the maintenance login, the folder
+/// archive's password file and the archive disks' password slots. Never
+/// logs a secret.
+fn apply_password_change(new: &str, current: Option<&str>) -> Result<(), Fail> {
+    index::change_password(new, current)?;
+    eprintln!("alpd: the ALP-OS Password was changed");
+    if let Err(e) = admin::set_password(new) {
+        eprintln!("alpd: maintenance login not changed yet: {e}");
+    }
+    archive::password_changed();
+    pool::password_changed();
+    let typed = zeroize::Zeroizing::new(new.to_string());
+    std::thread::spawn(move || {
+        if let Err(e) = archive::bind_password(&typed) {
+            eprintln!("alpd: password reopening not changed yet: {e}");
+        }
+        // ADR 0041: every disk's password slot follows (added and tested
+        // before the old one goes); the next sign-in retries a failure.
+        if let Err(e) = pool::password_sync(&typed, false) {
+            eprintln!("alpd: password key on the archive disks not changed yet: {e}");
+        }
+    });
+    events::record(events::Event {
+        at: events::now(),
+        kind: "password.change",
+        disk: String::new(),
+        size_bytes: 0,
+        mode: None,
+        fs: None,
+        result: "done",
+        code: None,
+    });
+    Ok(())
+}
 
 /// `POST install/words`: the words waiting to be written down (setup v3,
 /// encrypting only), in the shape of `recovery/create`'s answer.
@@ -361,6 +429,11 @@ pub struct Live {
     archive_health: Mutex<Option<&'static str>>,
     /// The storage calls behind the recovery code (replaced in unit tests).
     rec: RecoveryStore,
+    /// The calls behind `password/change` (replaced in unit tests).
+    pwc: PasswordChange,
+    /// The three positions a password change asks for, and when they were
+    /// last used (ADR 0054).
+    change_ask: Mutex<Option<(Instant, [usize; 3])>>,
     /// Checks the admin password (`index::check`; replaced in unit tests).
     password_ok: fn(&str) -> Result<(), Fail>,
     /// Deletes the archive and the index (`reset_everything`; replaced in
@@ -520,7 +593,9 @@ fn status_for(key: &str) -> u16 {
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
         "immich.starting" => 503,
         "locked" | "index.exists" | "state.not_ready" => 409,
-        "password.wrong" | "recovery.wrong" | "disk.locked" => 403,
+        "password.wrong" | "recovery.wrong" | "disk.locked" | "password.words_wrong" => 403,
+        "password.change_none" | "password.change_again" => 409,
+        "password.change_failed" => 500,
         "disk.open" => 409,
         "prefs.invalid" | "setup.invalid" | "archive.name" => 422,
         "display.busy" | "display.no_pending" => 409,
@@ -936,6 +1011,8 @@ impl Live {
             require_reset_confirm: true,
             archive_health: Mutex::new(None),
             rec: ARCHIVE_RECOVERY,
+            pwc: SYSTEM_PASSWORD_CHANGE,
+            change_ask: Mutex::new(None),
             password_ok: index::check,
             wipe: reset_everything,
             format: format_disk,
@@ -1253,10 +1330,29 @@ impl Live {
         // ADR 0053: the restart slot, made once with the typed password, so
         // that planned restarts open the archive by themselves.
         let proof = zeroize::Zeroizing::new(pw.to_string());
-        std::thread::spawn(move || match index::restart_key_ensure(&proof) {
-            Ok(true) => eprintln!("alpd: planned restarts can open the archive by themselves now"),
-            Ok(false) => {}
-            Err(e) => eprintln!("alpd: planned-restart unlock not prepared: {e}"),
+        std::thread::spawn(move || {
+            // ADR 0054: a password change a power cut left is settled by
+            // the password just typed (it wins), then the change slot.
+            match index::password_change_settle(&proof) {
+                Ok(Some(done)) => {
+                    eprintln!("alpd: an interrupted password change was settled ({done:?})");
+                    if let Err(e) = admin::set_password(&proof) {
+                        eprintln!("alpd: maintenance login not set: {e}");
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("alpd: an interrupted password change is not settled: {e}"),
+            }
+            if let Err(e) = index::change_key_ensure(&proof) {
+                eprintln!("alpd: password change key not prepared: {e}");
+            }
+            match index::restart_key_ensure(&proof) {
+                Ok(true) => {
+                    eprintln!("alpd: planned restarts can open the archive by themselves now")
+                }
+                Ok(false) => {}
+                Err(e) => eprintln!("alpd: planned-restart unlock not prepared: {e}"),
+            }
         });
         let typed = zeroize::Zeroizing::new(pw.to_string());
         std::thread::spawn(move || {
@@ -1607,6 +1703,164 @@ impl Live {
                 .is_some_and(|t| cookie(req, COOKIE).is_some_and(|v| ct_eq(v, t)))
     }
 
+    /// The three positions of a password change: the same until a change
+    /// succeeds or they go unused for [`CHANGE_POSITIONS_FOR`] (ADR 0054).
+    fn change_positions(&self) -> Result<[usize; 3], Fail> {
+        let mut ask = lock(&self.change_ask);
+        let pos = match *ask {
+            Some((t, p)) if t.elapsed() < CHANGE_POSITIONS_FOR => p,
+            _ => recovery_positions()?,
+        };
+        *ask = Some((Instant::now(), pos));
+        Ok(pos)
+    }
+
+    fn change_mode(&self) -> Result<index::ChangeMode, Fail> {
+        let mode = (self.pwc.mode)(self.has_recovery())?;
+        if mode == index::ChangeMode::NoPassword {
+            return Err(Fail::new(
+                "password.change_none",
+                "This ALPArchive has no password to change.",
+            ));
+        }
+        Ok(mode)
+    }
+
+    /// `GET password/change` (ADR 0054): what a change asks for. `mode`:
+    /// `words` (the three `positions`), `words_all` (all `words`, with the
+    /// extra passphrase when `passphrase`; or the current password) or
+    /// `password` (the current password).
+    fn password_change_ask(&self) -> Result<Response, Fail> {
+        let mode = self.change_mode()?;
+        let mut v = json!({
+            "mode": mode.name(),
+            "words": recovery::WORDS,
+            "passphrase": mode == index::ChangeMode::WordsAll && (self.serious)(),
+        });
+        if mode == index::ChangeMode::Words {
+            v["positions"] = json!(self.change_positions()?);
+        }
+        Ok(Response::json(200, &v))
+    }
+
+    /// `POST password/change {words | password, passphrase, new_password,
+    /// confirm}` (ADR 0054): the words (or the current password) are
+    /// checked with the back-off shared by every password check, then the
+    /// new password replaces the old one everywhere.
+    fn password_change(&self, req: &Request) -> Result<Response, Fail> {
+        use index::ChangeMode;
+        let mut b = body(req)?;
+        let text = |b: &mut Value, k: &str| -> zeroize::Zeroizing<String> {
+            let v = b.as_object_mut().and_then(|o| o.remove(k));
+            let s = match v {
+                Some(Value::String(mut s)) => {
+                    let out = s.clone();
+                    zeroize::Zeroize::zeroize(&mut s);
+                    out
+                }
+                _ => String::new(),
+            };
+            zeroize::Zeroizing::new(s)
+        };
+        let new = text(&mut b, "new_password");
+        let confirm = text(&mut b, "confirm");
+        let current = text(&mut b, "password");
+        let passphrase = text(&mut b, "passphrase");
+        let mut typed: Vec<(usize, zeroize::Zeroizing<String>)> = Vec::new();
+        if let Some(Value::Object(m)) = b.as_object_mut().and_then(|o| o.remove("words")) {
+            for (k, v) in m {
+                if let (Ok(pos), Value::String(mut w)) = (k.parse::<usize>(), v) {
+                    typed.push((pos, zeroize::Zeroizing::new(w.clone())));
+                    zeroize::Zeroize::zeroize(&mut w);
+                }
+            }
+        }
+        if new.is_empty() {
+            return Err(Fail::new(
+                "request.json",
+                "The request misses \"new_password\".",
+            ));
+        }
+        if !ct_eq(&new, &confirm) {
+            return Err(Fail::new(
+                "password.mismatch",
+                "The two new passwords are not the same.",
+            ));
+        }
+        index::check_password(&new)?;
+        self.password_wait()?;
+        let mode = self.change_mode()?;
+        let words_wrong = || {
+            lock(&self.tries).failed();
+            Fail::new(
+                "password.words_wrong",
+                "These words are not right. Please check them against your paper.",
+            )
+        };
+        let proven_by_password = match mode {
+            ChangeMode::NoPassword => unreachable!("refused by change_mode"),
+            ChangeMode::Password => true,
+            ChangeMode::WordsAll => !current.is_empty(),
+            ChangeMode::Words => {
+                let Some((_, ask)) = *lock(&self.change_ask) else {
+                    return Err(Fail::new(
+                        "password.change_again",
+                        "Please open this page again.",
+                    ));
+                };
+                let pairs: Vec<(usize, &str)> = ask
+                    .iter()
+                    .map(|&p| {
+                        let w = typed
+                            .iter()
+                            .find(|(q, _)| *q == p)
+                            .map_or("", |(_, w)| w.as_str());
+                        (p, w)
+                    })
+                    .collect();
+                if !(self.pwc.words)(&pairs) {
+                    return Err(words_wrong());
+                }
+                false
+            }
+        };
+        if proven_by_password {
+            if current.is_empty() {
+                return Err(Fail::new(
+                    "request.json",
+                    "The request misses \"password\".",
+                ));
+            }
+            self.check_password(&current)?;
+        } else if mode == ChangeMode::WordsAll {
+            typed.sort_by_key(|(p, _)| *p);
+            let all = zeroize::Zeroizing::new(
+                typed
+                    .iter()
+                    .map(|(_, w)| w.trim())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            let secret = match recovery_input(&all, &passphrase) {
+                Ok(RecoveryInput::Secret(s)) => s,
+                Ok(_) => return Err(words_wrong()),
+                Err(e) if e.key == "recovery.word_unknown" || e.key == "recovery.checksum" => {
+                    lock(&self.tries).failed();
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
+            if !(self.pwc.all)(&secret).map_err(|e| recovery_fail(&e))? {
+                return Err(words_wrong());
+            }
+        }
+        let current = proven_by_password.then_some(current.as_str());
+        (self.pwc.apply)(&new, current)?;
+        *lock(&self.tries) = Tries::default();
+        *lock(&self.change_ask) = None;
+        Ok(Response::json(200, &json!({})))
+    }
+
     /// `POST recovery/create {password, replace, passphrase}`: a new
     /// 12-word recovery code (ADR 0013), shown once. Two steps (T42,
     /// security review 2026-11-01): this binds it to the archive only as a
@@ -1822,7 +2076,14 @@ impl Live {
                 "These words do not match the new code. Please check them against what you wrote down.",
             ));
         }
+        // The words' check (ADR 0054) goes first and comes back for the new
+        // words, so it never belongs to words that no longer open.
+        (self.rec.check_drop)().map_err(|e| recovery_fail(&e))?;
         (self.rec.commit)().map_err(|e| recovery_fail(&e))?;
+        if let Err(e) = (self.rec.check_write)(&p.words) {
+            // Without it a password change asks for all the words.
+            eprintln!("alpd: the words' check was not kept: {e}");
+        }
         *pending = None;
         *lock(&self.recovery) = None;
         // The date only, never the words (the (i) log reads the journal).
@@ -2939,6 +3200,8 @@ impl Live {
             "password/check" if post => password_field(req)
                 .and_then(|pw| self.check_password(&pw))
                 .map(|()| Response::json(200, &json!({}))),
+            "password/change" if get => self.password_change_ask(),
+            "password/change" if post => self.password_change(req),
             "reset/confirm" if post => self.reset_confirm(req),
             "reset" if post => self.reset(req),
             "archive/cancel" if post => self
@@ -3109,6 +3372,7 @@ impl Live {
             | "media/import/stop"
             | "archive/cancel"
             | "password/check"
+            | "password/change"
             | "reset"
             | "reset/confirm"
             | "phone/pair"
@@ -6191,6 +6455,7 @@ const FEATURES: &[&str] = &[
     "update",
     "restore_ask",
     "network_settings",
+    "password_change",
 ];
 
 /// [`FEATURES`], plus `display_modes` when the image has `wlr-randr` and
@@ -7698,7 +7963,367 @@ mod tests {
         cancel: || {
             STORE.fetch_and(1, Ordering::SeqCst);
         },
+        check_drop: || Ok(()),
+        check_write: |_| Ok(()),
     };
+
+    // ------------------------------------------- password change (ADR 0054)
+
+    const CHANGE_WORDS: [&str; 12] = [
+        "legal", "winner", "thank", "year", "wave", "sausage", "worth", "useful", "legal",
+        "winner", "thank", "yellow",
+    ];
+
+    fn change_live(name: &str, pwc: PasswordChange) -> Arc<Live> {
+        Arc::new(Live {
+            pwc,
+            rec: RecoveryStore {
+                has: || true,
+                ..TEST_STORE
+            },
+            ..Arc::try_unwrap(live(name)).ok().unwrap()
+        })
+    }
+
+    fn words_check(typed: &[(usize, &str)]) -> bool {
+        let words: Vec<String> = CHANGE_WORDS.iter().map(|w| w.to_string()).collect();
+        alp_live::wordcheck::Check::make(&words, [9; 32]).verify(typed)
+    }
+
+    /// The body never carries a secret that was sent.
+    fn no_secret(v: &(u16, Value), secrets: &[&str]) {
+        let text = v.1.to_string();
+        for s in secrets {
+            assert!(!text.contains(s), "secret in the answer: {text}");
+        }
+    }
+
+    static WORDS_APPLIED: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn password_change_with_three_words() {
+        let l = change_live(
+            "pwc-words",
+            PasswordChange {
+                mode: |_| Ok(index::ChangeMode::Words),
+                words: words_check,
+                all: |_| panic!("not in words mode"),
+                apply: |new, cur| {
+                    lock(&WORDS_APPLIED).push((new.into(), cur.map(str::to_string)));
+                    Ok(())
+                },
+            },
+        );
+        let ask = call(&l, "GET", "password/change", "");
+        assert_eq!(ask.0, 200);
+        assert_eq!(ask.1["mode"], "words");
+        assert_eq!(ask.1["words"], 12);
+        assert_eq!(ask.1["passphrase"], false);
+        let pos: Vec<usize> = ask.1["positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_u64().unwrap() as usize)
+            .collect();
+        assert_eq!(pos.len(), 3);
+        assert!(pos.iter().all(|p| (1..=12).contains(p)));
+        // The same positions on the next look (no shopping for others).
+        assert_eq!(
+            call(&l, "GET", "password/change", "").1["positions"],
+            ask.1["positions"]
+        );
+        let body = |words: Value, new: &str, confirm: &str| {
+            json!({"words": words, "new_password": new, "confirm": confirm}).to_string()
+        };
+        let right: serde_json::Map<String, Value> = pos
+            .iter()
+            .map(|p| (p.to_string(), json!(CHANGE_WORDS[p - 1])))
+            .collect();
+        let new = "my new secret pw";
+        // The new password twice, by the rules.
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "password/change",
+                &body(json!(right), new, "other one!")
+            )),
+            (400, Some("password.mismatch"))
+        );
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "password/change",
+                &body(json!(right), "short", "short")
+            ))
+            .1,
+            Some("password.too_short")
+        );
+        // A right word at the wrong position, and a wrong word.
+        let mut shifted = serde_json::Map::new();
+        for (i, p) in pos.iter().enumerate() {
+            let other = if i == 0 { (p % 12) + 1 } else { *p };
+            shifted.insert(p.to_string(), json!(CHANGE_WORDS[other - 1]));
+        }
+        if CHANGE_WORDS[pos[0] % 12] != CHANGE_WORDS[pos[0] - 1] {
+            let r = call(
+                &l,
+                "POST",
+                "password/change",
+                &body(json!(shifted), new, new),
+            );
+            assert_eq!(key(&r), (403, Some("password.words_wrong")));
+            no_secret(&r, &[new]);
+        }
+        let mut wrong = right.clone();
+        wrong.insert(pos[1].to_string(), json!("zoo"));
+        let r = call(&l, "POST", "password/change", &body(json!(wrong), new, new));
+        assert_eq!(key(&r).1, Some("password.words_wrong"));
+        no_secret(&r, &[new, "zoo"]);
+        assert!(lock(&WORDS_APPLIED).is_empty());
+        // Wrong answers keep the positions.
+        assert_eq!(
+            call(&l, "GET", "password/change", "").1["positions"],
+            ask.1["positions"]
+        );
+        // Right: applied without the old password; the positions are new
+        // for the next change.
+        let r = call(&l, "POST", "password/change", &body(json!(right), new, new));
+        assert_eq!(r.0, 200, "{:?}", r.1);
+        assert_eq!(*lock(&WORDS_APPLIED), [(new.to_string(), None)]);
+        assert!(lock(&l.change_ask).is_none());
+        // Without a fresh look there are no positions to answer.
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "password/change",
+                &body(json!(right), new, new)
+            ))
+            .1,
+            Some("password.change_again")
+        );
+    }
+
+    #[test]
+    fn password_change_words_are_rate_limited_like_passwords() {
+        let l = change_live(
+            "pwc-limit",
+            PasswordChange {
+                mode: |_| Ok(index::ChangeMode::Words),
+                words: words_check,
+                all: |_| panic!("not in words mode"),
+                apply: |_, _| panic!("never right here"),
+            },
+        );
+        let _ = call(&l, "GET", "password/change", "");
+        let b = json!({"words": {"1": "zoo", "2": "zoo", "3": "zoo"},
+                       "new_password": "my new secret pw", "confirm": "my new secret pw"})
+        .to_string();
+        for _ in 0..5 {
+            assert_eq!(
+                key(&call(&l, "POST", "password/change", &b)).1,
+                Some("password.words_wrong")
+            );
+        }
+        let r = call(&l, "POST", "password/change", &b);
+        assert_eq!(key(&r), (429, Some("password.wait")));
+        // The same back-off as the password itself.
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "password/check",
+                r#"{"password": "right password"}"#
+            ))
+            .1,
+            Some("password.wait")
+        );
+    }
+
+    static PW_APPLIED: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn password_change_with_the_current_password() {
+        let l = change_live(
+            "pwc-password",
+            PasswordChange {
+                mode: |_| Ok(index::ChangeMode::Password),
+                words: |_| panic!("not in password mode"),
+                all: |_| panic!("not in password mode"),
+                apply: |new, cur| {
+                    lock(&PW_APPLIED).push((new.into(), cur.map(str::to_string)));
+                    Ok(())
+                },
+            },
+        );
+        let ask = call(&l, "GET", "password/change", "");
+        assert_eq!(ask.1["mode"], "password");
+        assert!(ask.1.get("positions").is_none());
+        let b = |pw: &str| {
+            json!({"password": pw, "new_password": "my new secret pw",
+                   "confirm": "my new secret pw"})
+            .to_string()
+        };
+        let r = call(&l, "POST", "password/change", &b("not it at all"));
+        assert_eq!(key(&r).1, Some("password.wrong"));
+        no_secret(&r, &["not it at all", "my new secret pw"]);
+        // Words do not replace the password in this mode.
+        let w = json!({"words": {"1": "legal"}, "new_password": "my new secret pw",
+                       "confirm": "my new secret pw"})
+        .to_string();
+        assert_eq!(
+            key(&call(&l, "POST", "password/change", &w)).1,
+            Some("request.json")
+        );
+        assert_eq!(
+            call(&l, "POST", "password/change", &b("right password")).0,
+            200
+        );
+        assert_eq!(
+            *lock(&PW_APPLIED),
+            [(
+                "my new secret pw".to_string(),
+                Some("right password".to_string())
+            )]
+        );
+    }
+
+    static ALL_APPLIED: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn password_change_of_an_older_archive_asks_for_all_the_words() {
+        let l = change_live(
+            "pwc-all",
+            PasswordChange {
+                mode: |_| Ok(index::ChangeMode::WordsAll),
+                words: |_| panic!("no check in words_all mode"),
+                // The secret of CHANGE_WORDS with no passphrase opens.
+                all: |secret| {
+                    let words: Vec<String> = CHANGE_WORDS.iter().map(|w| w.to_string()).collect();
+                    Ok(*recovery::parse(&words).unwrap().unlock_secret("") == *secret)
+                },
+                apply: |new, cur| {
+                    lock(&ALL_APPLIED).push((new.into(), cur.map(str::to_string)));
+                    Ok(())
+                },
+            },
+        );
+        let ask = call(&l, "GET", "password/change", "");
+        assert_eq!(ask.1["mode"], "words_all");
+        assert!(ask.1.get("positions").is_none());
+        let all = |words: &[&str]| -> Value {
+            words
+                .iter()
+                .enumerate()
+                .map(|(i, w)| ((i + 1).to_string(), json!(w)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        let b = |w: Value| {
+            json!({"words": w, "new_password": "my new secret pw", "confirm": "my new secret pw"})
+                .to_string()
+        };
+        // A real code, but not this archive's.
+        let other = [
+            "abandon", "abandon", "abandon", "abandon", "abandon", "abandon", "abandon", "abandon",
+            "abandon", "abandon", "abandon", "about",
+        ];
+        let r = call(&l, "POST", "password/change", &b(all(&other)));
+        assert_eq!(key(&r).1, Some("password.words_wrong"));
+        no_secret(&r, &["my new secret pw", "abandon"]);
+        assert!(lock(&ALL_APPLIED).is_empty());
+        assert_eq!(
+            call(&l, "POST", "password/change", &b(all(&CHANGE_WORDS))).0,
+            200
+        );
+        // Or the current password instead.
+        let p = json!({"password": "right password", "new_password": "another new pw",
+                       "confirm": "another new pw"})
+        .to_string();
+        assert_eq!(call(&l, "POST", "password/change", &p).0, 200);
+        assert_eq!(
+            *lock(&ALL_APPLIED),
+            [
+                ("my new secret pw".to_string(), None),
+                (
+                    "another new pw".to_string(),
+                    Some("right password".to_string())
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn no_password_no_change_and_get_only_reads() {
+        let l = change_live(
+            "pwc-none",
+            PasswordChange {
+                mode: |_| Ok(index::ChangeMode::NoPassword),
+                words: |_| panic!("no"),
+                all: |_| panic!("no"),
+                apply: |_, _| panic!("no"),
+            },
+        );
+        assert_eq!(
+            key(&call(&l, "GET", "password/change", "")),
+            (409, Some("password.change_none"))
+        );
+        let b = json!({"password": "right password", "new_password": "my new secret pw",
+                       "confirm": "my new secret pw"})
+        .to_string();
+        assert_eq!(
+            key(&call(&l, "POST", "password/change", &b)).1,
+            Some("password.change_none")
+        );
+        assert_eq!(call(&l, "PUT", "password/change", "{}").0, 405);
+    }
+
+    static CHECK_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn the_words_check_goes_before_a_commit_and_comes_back_after_it() {
+        let l = Arc::new(Live {
+            rec: RecoveryStore {
+                has: || false,
+                bind: |_| Ok(()),
+                commit: || {
+                    lock(&CHECK_LOG).push("commit".into());
+                    Ok(())
+                },
+                cancel: || {},
+                check_drop: || {
+                    lock(&CHECK_LOG).push("drop".into());
+                    Ok(())
+                },
+                check_write: |w| {
+                    lock(&CHECK_LOG).push(format!("write {}", w.len()));
+                    Ok(())
+                },
+            },
+            ..Arc::try_unwrap(live("rcheck-order")).ok().unwrap()
+        });
+        let (s, c) = call(
+            &l,
+            "POST",
+            "recovery/create",
+            r#"{"password": "right password"}"#,
+        );
+        assert_eq!(s, 200);
+        let m: serde_json::Map<String, Value> = c["check"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                let i = n.as_u64().unwrap() as usize;
+                (i.to_string(), c["words"][i - 1].clone())
+            })
+            .collect();
+        let b = json!({ "words": m }).to_string();
+        assert_eq!(call(&l, "POST", "recovery/commit", &b).0, 200);
+        assert_eq!(*lock(&CHECK_LOG), ["drop", "commit", "write 12"]);
+    }
 
     #[test]
     fn recovery_create_needs_the_password_and_two_steps() {

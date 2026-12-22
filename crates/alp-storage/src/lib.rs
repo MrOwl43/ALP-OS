@@ -7,6 +7,7 @@
 //! key is handed to `cryptsetup` only through `PoolKey::write_key_file`.
 //! Implementation arrives with block 4.
 
+pub mod password_change;
 pub mod pool;
 pub mod restart_unlock;
 pub mod scrub;

@@ -2095,6 +2095,16 @@ pub fn drop_pending_recovery() {
     }
 }
 
+/// The ALP-OS Password was changed (ADR 0054): the next [`bind_password`]
+/// re-wraps the password file with the new one (from the archive key kept
+/// in the index; the old password is not needed).
+pub fn password_changed() {
+    let _one = CONF_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    PASSWORD_BOUND.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Level 3 (ADR 0016): make `password.conf` open the archive with the ALP
 /// password `pw` (already checked), unless it does already. Skipped for
 /// strong protection and unprotected archives. Called after the password
