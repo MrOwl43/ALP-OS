@@ -339,6 +339,15 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .disk-bar { min-height: 5px; border-radius: 9px; background-color: alpha(@a_txt, 0.13); }
 .disk-bar.big { min-height: 7px; }
 .disk-page flowboxchild { padding: 0; }
+.pair-steps { background-color: @a_surf; border-radius: 14px; border-left: 6px solid #3584e4; padding: 14px 18px; }
+.qr-of { color: #444444; font-size: 9.6pt; margin-top: 4px; }
+.alp button.app-tile.tile-btn { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 18px; padding: 30px 18px; }
+.alp button.app-tile.tile-btn:hover, .alp button.app-tile.tile-btn:focus-visible { border-color: @a_acc; background-color: @a_sel; }
+.alp button.app-tile label { color: @a_txt; font-weight: 400; }
+.alp button.app-tile label.app-name { font-size: 14.5pt; font-weight: 700; }
+.alp button.app-tile label.dim-label { color: @a_sub; }
+.app-brand { min-width: 62px; min-height: 62px; border-radius: 16px; background-color: @a_cb; margin-bottom: 8px; }
+.app-brand.other { background-color: #ffffff; }
 .os-line { padding: 8px 18px 8px 24px; min-height: 25px; border-radius: 11px; background-color: @a_surf;
   background-repeat: no-repeat; background-size: 9px 100%; background-position: left center;
   background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 6px, #2a6fdb 6px, #2a6fdb 12px); }
@@ -2254,6 +2263,12 @@ pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
         if let Some(l) = p.downcast_ref::<gtk4::Label>() {
             l.set_justify(gtk4::Justification::Center);
             l.set_halign(gtk4::Align::Center);
+            // Never one letter wide: GTK may ask how high the line is at its
+            // least width, and the page then grew far below the screen.
+            if l.width_chars() < 0 {
+                let n = l.label().chars().count().min(36);
+                l.set_width_chars(i32::try_from(n).unwrap_or(36));
+            }
             why.append(*p);
         } else {
             rest.push(*p);

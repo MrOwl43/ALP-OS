@@ -201,7 +201,7 @@ impl AdvancedUi {
             &ctx.t("set.disks"),
             &ctx.t("set.disks.d"),
             "drive-harddisk-symbolic",
-            Tone::Teal,
+            Tone::Blue,
         );
         let disks_btn = open(ctx.t("set.open"));
         disks_row.add_suffix(&disks_btn);

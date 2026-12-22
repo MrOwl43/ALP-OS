@@ -167,7 +167,8 @@ impl DeletePage {
         let striped = matches!(page, Page::Stop | Page::LastChance);
         self.root
             .set_css_classes(&[if striped { "wiz-page" } else { "wiz-shade" }]);
-        self.foot.set_visible(striped);
+        // With large text the frame needs the room; Cancel does the same.
+        self.foot.set_visible(striped && style::roomy());
         self.frame
             .set_css_classes(&[if striped { "hazard-frame" } else { "wiz-popup" }]);
         // The demo's size where it fits: large text on a small screen takes
@@ -282,7 +283,7 @@ impl DeletePage {
             Page::LastChance => {
                 inner.append(&scene(w.icon));
                 inner.append(&line(text::LAST_TITLE, &["title-1"]));
-                inner.set_spacing(style::px(if style::roomy() { 16 } else { 10 }));
+                inner.set_spacing(style::px(if style::roomy() { 16 } else { 7 }));
                 let why = gtk4::Box::builder()
                     .spacing(style::px(6))
                     .halign(gtk4::Align::Center)

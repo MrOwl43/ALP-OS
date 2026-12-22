@@ -19,8 +19,8 @@ pub fn act_of(page: &str) -> Option<u8> {
         | "setup-password" | "setup-protect" | "setup-name" | "setup-words" => 2,
         "install-progress" | "setup-pool" | "setup-recovery" | "setup-confirm"
         | "setup-summary" | "setup-restored" | "setup-restorefail" | "setup-rpw" => 3,
-        "setup-phone" | "setup-installed" | "setup-home" | "pair-qr" | "pair-password"
-        | "pair-immich" | "pair-approve" => 4,
+        "setup-phone" | "setup-installed" | "setup-home" | "pair-choose" | "pair-qr"
+        | "pair-password" | "pair-immich" | "pair-approve" => 4,
         _ => return None,
     })
 }

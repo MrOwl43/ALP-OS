@@ -136,36 +136,117 @@ impl PairUi {
         let qr_note = label("", &["error"]);
         let back = style::button("go-previous-symbolic", &t("common.back"), &["pill"]);
         back.set_halign(gtk4::Align::Start);
-        // The free photo app's way (0.2.7 "Other ways to connect").
-        let others = style::button("phone-symbolic", &t("phone.others"), &["pill"]);
-        others.set_halign(gtk4::Align::End);
-        others.set_hexpand(true);
         let qr_frame = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
             .css_classes(["paper", "qr"])
             .halign(gtk4::Align::Center)
             .build();
         qr_frame.append(&qr);
+        qr_frame.append(&label(&t("pair.qr.of"), &["qr-of"]));
         qr.update_property(&[gtk4::accessible::Property::Label(&t("pair.qr.alt"))]);
-        // Back and the other way stay in view under the code (a 768 px
-        // screen cut them off).
-        let qr_foot = gtk4::Box::builder().spacing(style::px(12)).build();
+        // The code at the left, what to do with it beside it (demo 0.28).
+        let code_side = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(8))
+            .valign(gtk4::Align::Start)
+            .build();
+        for w in [
+            qr_frame.upcast_ref::<gtk4::Widget>(),
+            left.upcast_ref(),
+            again.upcast_ref(),
+        ] {
+            code_side.append(w);
+        }
+        let steps = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .hexpand(true)
+            .css_classes(["pair-steps"])
+            .build();
+        steps.append(&step(
+            1,
+            &[
+                left_label(&t("pair.qr.step1"), &[]).upcast_ref(),
+                left_label(&t("pair.temporary.screen"), &["dim-label"]).upcast_ref(),
+            ],
+        ));
+        steps.append(&step(
+            2,
+            &[left_label(&t("pair.qr.step2"), &[]).upcast_ref()],
+        ));
+        steps.append(&step(
+            3,
+            &[left_label(&t("pair.qr.step3"), &[]).upcast_ref()],
+        ));
+        let grid = gtk4::Box::builder().spacing(style::px(22)).build();
+        grid.append(&code_side);
+        grid.append(&steps);
+        // Back stays in view under the code (a 768 px screen cut it off).
+        let qr_foot = gtk4::Box::builder().build();
         qr_foot.append(&back);
-        qr_foot.append(&others);
         let qr_page = style::panel_pinned(
             &[
-                style::hero("phone-symbolic", Tone::Violet).upcast_ref(),
-                label(&t("phone.title"), &["title-1"]).upcast_ref(),
-                label(&t("pair.qr.sub"), &["lead"]).upcast_ref(),
-                qr_frame.upcast_ref(),
-                left.upcast_ref(),
-                again.upcast_ref(),
+                phone_hero().upcast_ref(),
+                label(&t("pair.app.own"), &["title-1"]).upcast_ref(),
+                label(&t("pair.wifi"), &["lead"]).upcast_ref(),
+                grid.upcast_ref(),
                 qr_note.upcast_ref(),
-                label(&t("pair.temporary.screen"), &["dim-label"]).upcast_ref(),
             ],
             qr_foot.upcast_ref(),
-            560,
+            760,
         );
         stack.add_named(&qr_page, Some("pair-qr"));
+
+        // Which app: ours with a code, or the free photo app (demo 0.28).
+        let tile = |icon: &str, name: &str, sub: &str, class: &str| {
+            let col = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(9))
+                .build();
+            let brand = gtk4::Box::builder()
+                .css_classes(["app-brand", class])
+                .halign(gtk4::Align::Center)
+                .build();
+            let i = style::glyph(icon, Tone::Blue, 40);
+            i.set_hexpand(true);
+            i.set_halign(gtk4::Align::Center);
+            i.set_valign(gtk4::Align::Center);
+            brand.append(&i);
+            col.append(&brand);
+            col.append(&label(name, &["app-name"]));
+            col.append(&label(sub, &["dim-label"]));
+            let b = gtk4::Button::builder()
+                .child(&col)
+                .hexpand(true)
+                .css_classes(["app-tile", "tile-btn"])
+                .build();
+            style::name(&b, &format!("{name}. {sub}"));
+            b
+        };
+        let own = tile("alp:alp", &t("pair.app.own"), &t("pair.app.own.d"), "own");
+        let other_name = texts.fill("pair.app.other", &[("app", &t("phone.app.name"))]);
+        let others = tile("alp:pics", &other_name, &t("pair.app.other.d"), "other");
+        let apps = gtk4::Box::builder()
+            .spacing(style::px(18))
+            .homogeneous(true)
+            .margin_top(style::px(16))
+            .build();
+        apps.append(&own);
+        apps.append(&others);
+        let leave = style::button("go-previous-symbolic", &t("common.back"), &["pill"]);
+        let choose_foot = gtk4::Box::builder().build();
+        choose_foot.append(&leave);
+        let choose = style::panel_pinned(
+            &[
+                phone_hero().upcast_ref(),
+                label(&t("phone.title"), &["title-1"]).upcast_ref(),
+                label(&t("pair.wifi"), &["lead"]).upcast_ref(),
+                apps.upcast_ref(),
+            ],
+            choose_foot.upcast_ref(),
+            720,
+        );
+        stack.add_named(&choose, Some("pair-choose"));
         let im = ImmichPage::new(&texts, stack);
 
         // Approve page.
@@ -281,9 +362,15 @@ impl PairUi {
             let u = ui.clone();
             back.connect_clicked(move |_| {
                 u.close_qr();
+                u.open();
+            });
+            let u = ui.clone();
+            leave.connect_clicked(move |_| {
                 let from = u.qr_from.borrow().clone();
                 u.stack.set_visible_child_name(&from);
             });
+            let u = ui.clone();
+            own.connect_clicked(move |_| u.open_qr());
         }
         {
             let u = ui.clone();
@@ -292,7 +379,7 @@ impl PairUi {
         ui.im.wire(&ui);
         {
             let u = ui.clone();
-            again.connect_clicked(move |_| u.open());
+            again.connect_clicked(move |_| u.open_qr());
         }
         {
             let u = ui.clone();
@@ -314,12 +401,17 @@ impl PairUi {
         });
     }
 
-    /// Shows a new pairing QR (from Settings).
+    /// "Connect your phone": which app. No phone can pair from here yet.
     pub fn open(self: &Rc<Self>) {
         let from = self.stack.visible_child_name().map(|s| s.to_string());
         if let Some(f) = from.filter(|f| !f.starts_with("pair-")) {
             *self.qr_from.borrow_mut() = f;
         }
+        self.stack.set_visible_child_name("pair-choose");
+    }
+
+    /// Shows a new pairing QR: the pairing window opens.
+    fn open_qr(self: &Rc<Self>) {
         self.stop_tick();
         *self.cells.borrow_mut() = None;
         self.qr.queue_draw();
@@ -486,7 +578,9 @@ impl PairUi {
                 if page.as_deref() != Some("pair-approve") {
                     let back = match page.as_deref() {
                         // A phone that scanned the QR: afterwards to Settings.
-                        Some("pair-qr" | "pair-immich") | None => self.qr_from.borrow().clone(),
+                        Some("pair-qr" | "pair-immich" | "pair-choose") | None => {
+                            self.qr_from.borrow().clone()
+                        }
                         Some(p) => p.to_string(),
                     };
                     *self.back_to.borrow_mut() = back;
@@ -713,6 +807,13 @@ fn mono(text: &str) -> gtk4::Label {
     l
 }
 
+/// The phone in its grey square, on each page of "Connect your phone".
+fn phone_hero() -> gtk4::Image {
+    let i = style::hero("alp:phone", Tone::Blue);
+    i.add_css_class("plain");
+    i
+}
+
 /// A numbered step: the number in a circle, then its content.
 fn step(n: usize, parts: &[&gtk4::Widget]) -> gtk4::Box {
     let row = gtk4::Box::builder().spacing(14).build();
@@ -934,8 +1035,13 @@ impl ImmichPage {
         foot.append(&mains);
         let page = style::panel_pinned(
             &[
-                style::hero("phone-symbolic", Tone::Violet).upcast_ref(),
-                label(&t("phone.title"), &["title-1"]).upcast_ref(),
+                phone_hero().upcast_ref(),
+                label(
+                    &texts.fill("pair.app.other", &[("app", &t("phone.app.name"))]),
+                    &["title-1"],
+                )
+                .upcast_ref(),
+                label(&t("pair.wifi"), &["lead"]).upcast_ref(),
                 stages.upcast_ref(),
             ],
             foot.upcast_ref(),
