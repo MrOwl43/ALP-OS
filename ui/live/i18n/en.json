@@ -2189,7 +2189,7 @@
  "name3.sub": "This name appears on your phone and on this computer.",
  "name3.label": "Archive name",
  "name3.hint": "Bill's ALP-Archive",
- "name3.later": "You can change it later in Settings. Choose a name your family will recognise, such as your surname.",
+ "name3.later": "You can change it later in Settings.",
  "name3.why": "Type a name.",
  "name3.next": "Click Continue to choose your password.",
  "name3.rename": "Rename archive",
@@ -2542,5 +2542,7 @@
  "install.way.full.laptop": "Install on this laptop",
  "disk.map.live": "ALP-OS LIVE",
  "disk.tip": "Here you choose the hard disk or SSD that will hold your photos and files: your own ALP-Archive! The system itself is kept separate.",
- "install.pick.hint": "Click a hard disk to choose it."
+ "install.pick.hint": "Click a hard disk to choose it.",
+ "name3.help": "Choose a name your family will recognise, such as your surname.",
+ "restored.keep": "Keep using the USB stick"
 }

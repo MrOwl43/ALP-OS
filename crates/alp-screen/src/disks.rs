@@ -854,10 +854,7 @@ impl DisksUi {
         label: &str,
         pw: Zeroizing<String>,
     ) {
-        let shade = gtk4::Box::builder()
-            .hexpand(true)
-            .vexpand(true)
-            .build();
+        let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
         let (me, d1, est1, label1) = (self.clone(), d.clone(), est.clone(), label.to_string());
         let pw = Rc::new(pw);
         let shade2 = shade.clone();

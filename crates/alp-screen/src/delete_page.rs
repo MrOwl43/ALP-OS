@@ -186,7 +186,8 @@ impl DeletePage {
             (true, false) => (900, -1),
             _ => (620, -1),
         };
-        self.frame.set_size_request(style::px(wide), style::px(high));
+        self.frame
+            .set_size_request(style::px(wide), style::px(high));
         let inner = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))

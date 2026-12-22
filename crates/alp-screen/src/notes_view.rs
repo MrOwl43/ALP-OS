@@ -394,14 +394,7 @@ mod tests {
         assert_eq!(count(&v, Category::Alerts), 2);
         assert_eq!(count(&v, Category::Network), 1);
         let days: Vec<&Day> = v.groups.iter().map(|g| &g.day).collect();
-        assert_eq!(
-            days,
-            [
-                &Day::Today,
-                &Day::Yesterday,
-                &Day::Ago("3".into())
-            ]
-        );
+        assert_eq!(days, [&Day::Today, &Day::Yesterday, &Day::Ago("3".into())]);
         let today: Vec<&str> = v.groups[0].rows.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(today, ["a", "b", "c", "f"]);
         assert!(v.can_clear && !v.history_heading && v.empty_key.is_none());

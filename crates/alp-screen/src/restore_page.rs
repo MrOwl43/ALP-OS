@@ -95,9 +95,11 @@ pub struct RestoreUi {
 }
 
 fn toggle(label: &str, icon: &str) -> gtk4::ToggleButton {
-    let b = gtk4::ToggleButton::builder().css_classes(["pill"]).build();
+    let b = gtk4::ToggleButton::builder()
+        .css_classes(["pill", "tab-btn"])
+        .build();
     let row = gtk4::Box::builder()
-        .spacing(style::px(8))
+        .spacing(style::px(7))
         .halign(gtk4::Align::Center)
         .build();
     row.append(&gtk4::Image::from_icon_name(icon));
@@ -197,6 +199,8 @@ impl RestoreUi {
             "accessories-text-editor-symbolic",
         );
         let tabs = pair(&tab_pw, &tab_words);
+        tabs.set_homogeneous(false);
+        tabs.set_spacing(style::px(6));
         tab_pw.set_active(true);
 
         let pw = gtk4::PasswordEntry::builder()
@@ -236,7 +240,7 @@ impl RestoreUi {
         );
         let fail_line = style::Note::new("bad", "");
         let fail_retry = style::button(
-            "view-refresh-symbolic",
+            "go-next-symbolic",
             &t.t("common.tryagain"),
             &["suggested-action", "pill"],
         );

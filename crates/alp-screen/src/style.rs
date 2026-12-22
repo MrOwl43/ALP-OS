@@ -64,7 +64,7 @@ const DARK: &str = "
 @define-color a_veil rgba(10,15,24,0.48);
 @define-color a_step #83baff; @define-color a_rule #424242; @define-color a_tile #404040;
 @define-color h_gr #173a28; @define-color h_or #4a3318; @define-color h_bl #17314f;
-@define-color h_pu #33204a; @define-color h_lm #2b3410;
+@define-color h_go #473814; @define-color h_pu #33204a; @define-color h_lm #2b3410;
 @define-color i_ok #57e389; @define-color i_warn #f5c211; @define-color i_or #ff9a3d;
 @define-color i_bad #ff7b63; @define-color i_blue #62a0ea; @define-color i_vio #dc8add;
 @define-color i_tea #33d1c9; @define-color i_lime #bbdb4d;
@@ -84,7 +84,7 @@ const LIGHT: &str = "
 @define-color a_veil rgba(255,255,255,0.5);
 @define-color a_step #185fae; @define-color a_rule #e2e2e2; @define-color a_tile #ffffff;
 @define-color h_gr #d3f1df; @define-color h_or #fbe5cc; @define-color h_bl #d8e6fa;
-@define-color h_pu #ead9f3; @define-color h_lm #eaf2c0;
+@define-color h_go #fff2c9; @define-color h_pu #ead9f3; @define-color h_lm #eaf2c0;
 @define-color i_ok #1f8a4c; @define-color i_warn #9a6700; @define-color i_or #b85c00;
 @define-color i_bad #c4351c; @define-color i_blue #1a5fb4; @define-color i_vio #8a3fb0;
 @define-color i_tea #0b7a75; @define-color i_lime #5c7300;
@@ -216,6 +216,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .chip.tone-blue { background-color: alpha(#62a0ea, 0.15); color: @i_blue; }
 .chip.tone-violet { background-color: alpha(#dc8add, 0.15); color: @i_vio; }
 .chip.tone-teal { background-color: alpha(#33d1c9, 0.15); color: @i_tea; }
+.chip.tone-orange { background-color: alpha(#ffa348, 0.15); }
 .chip.tone-lime { background-color: @h_lm; color: @i_lime; }
 .chip.tone-grey { background-color: @a_surf2; color: @a_sub; }
 
@@ -231,6 +232,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .hero-badge.tone-blue { background-color: @h_bl; color: @i_blue; }
 .hero-badge.tone-violet { background-color: @h_pu; color: @i_vio; }
 .hero-badge.tone-teal { background-color: alpha(#33d1c9, 0.18); color: @i_tea; }
+.hero-badge.tone-warn.gold { background-color: @h_go; color: #f5c211; }
 .hero-badge.tone-lime { background-color: @h_lm; color: @i_lime; }
 .hero-badge.plain { background-color: @a_hero; }
 /* Welcome: the computer itself, without a tile */
@@ -515,6 +517,8 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 /* Keyboard focus */
 .alp *:focus:focus-visible { outline: 3px solid #62a0ea; outline-offset: 2px; }
 .alp text:focus:focus-visible { outline: none; }
+/* A page that only scrolls has nothing to press in it: no ring round it all. */
+.alp scrolledwindow:focus:focus-visible, .alp viewport:focus:focus-visible { outline: none; }
 .alp entry:focus-within, .alp passwordentry:focus-within { outline: 2px solid #62a0ea; outline-offset: 1px; }
 
 /* Progress */
@@ -582,7 +586,10 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 
 /* The recovery words: one card per word, its number on a blue disc */
 .paper { background: none; color: @a_txt; border: none; padding: 0; }
-.word-cell { background-color: @a_surf; border-radius: 10px; padding: 7px 12px; }
+.word-cell { background-color: @a_surf; border-radius: 10px; padding: 9px 12px; }
+box.pill-chip.words-keep { margin-top: 4px; }
+box.pill-chip.words-keep label { font-size: 11.4pt; }
+.panel label.home-more { font-size: 12pt; margin-top: -19px; }
 .paper .word-n { background-color: #3584e4; color: #ffffff; font-size: 9.6pt; font-weight: 700; border-radius: 99px;
   min-width: 24px; min-height: 24px; }
 .paper .word { font-size: 12pt; font-weight: 600; color: @a_txt; }
@@ -683,9 +690,17 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: @a_acc; background-color: @a_sel; }
 .alp row.pick-row { border: 1px solid @a_rule; }
 .alp row.pick-row.sel { border-color: @a_acc; background-color: @a_sel; }
-.alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 6px 14px; min-height: 40px; font-weight: normal; }
+.alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 5px 14px; min-height: 40px; font-weight: normal; }
 .alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
-label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
+box.pill-chip.ready-big { padding: 5px 16px; }
+box.pill-chip.ready-big label { font-size: 12pt; }
+.panel .lead.hl { background-color: alpha(@a_txt, 0.15); border-radius: 8px; padding: 5px 14px; margin-top: -4px; margin-bottom: 0; }
+.sum-row label.heading { font-size: 12pt; font-weight: 650; }
+.sum-row label.sum-value { font-size: 10.6pt; color: @a_sub; }
+.sum-row .pill-chip, .sum-row .pill-chip label { font-size: 9.25pt; }
+.tick label { font-size: 11pt; }
+.alp button.tab-btn.pill { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; }
+
 .alp .infobox button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #3584e4; color: #ffffff; }
 .infobox label.heading, .opt label.heading, .next-box label.heading { font-size: 12pt; }
 .opt label.heading { font-size: 12.6pt; }
@@ -697,7 +712,7 @@ label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
 .next-dot { padding: 5px; border-radius: 99px; background-color: alpha(#62a0ea, 0.2); }
 .next-box.open .next-dot { background-color: alpha(#bbdb4d, 0.22); }
 /* The gap between a page's title and its line, as the demo has it. */
-.panel .lead { margin-top: -5px; margin-bottom: 3px; }
+.panel .lead { margin-top: -5px; margin-bottom: 7px; }
 .alp button.big-btn.pill { min-height: 26px; padding: 11px 28px; font-size: 12.6pt; }
 /* "What happens next": a card with a stripe in the choice's colour */
 .next-box { background-color: @a_surf; border-radius: 14px; padding: 12px 18px; border-left: 6px solid #3584e4; }
@@ -1195,6 +1210,8 @@ pub enum Tone {
     Teal,
     /// The demo's yellow-green of an open padlock ("Not encrypted").
     Lime,
+    /// The orange of the ALP-OS disk in the summary.
+    Orange,
     Grey,
 }
 
@@ -1210,6 +1227,7 @@ impl Tone {
             Tone::Violet => ("#dc8add", "#8a3fb0"),
             Tone::Teal => ("#33d1c9", "#0b7a75"),
             Tone::Lime => ("#bbdb4d", "#5c7300"),
+            Tone::Orange => ("#ffa348", "#b05000"),
             Tone::Grey => ("#c4c6cc", "#4a4a52"),
         };
         match look {
@@ -1227,11 +1245,12 @@ impl Tone {
             Tone::Violet => "tone-violet",
             Tone::Teal => "tone-teal",
             Tone::Lime => "tone-lime",
+            Tone::Orange => "tone-orange",
             Tone::Grey => "tone-grey",
         }
     }
 
-    pub const ALL: [Tone; 8] = [
+    pub const ALL: [Tone; 9] = [
         Tone::Ok,
         Tone::Warn,
         Tone::Bad,
@@ -1239,6 +1258,7 @@ impl Tone {
         Tone::Violet,
         Tone::Teal,
         Tone::Lime,
+        Tone::Orange,
         Tone::Grey,
     ];
 

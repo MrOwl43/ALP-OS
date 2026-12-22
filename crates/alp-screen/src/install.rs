@@ -568,9 +568,7 @@ impl InstallUi {
     ) -> Rc<Self> {
         let t = &texts;
         // Choose.
-        let choose = adw::PreferencesPage::builder()
-            .css_classes(["ask"])
-            .build();
+        let choose = adw::PreferencesPage::builder().css_classes(["ask"]).build();
         // 1. How it is set up (demo 0.28 "where").
         let place_group = adw::PreferencesGroup::new();
         let tiles = way_tiles::WayTiles::new(t);

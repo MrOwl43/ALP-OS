@@ -222,9 +222,8 @@ impl WayTiles {
         self.lead.set_label(&say("install.how.sub"));
         let quiet = glib::markup_escape_text(&say("install.best.d"));
         let safe = glib::markup_escape_text(&t.t("install.best.safe"));
-        self.about.set_markup(&format!(
-            "<span alpha=\"73%\">{quiet}</span> <b>{safe}</b>"
-        ));
+        self.about
+            .set_markup(&format!("<span alpha=\"73%\">{quiet}</span> <b>{safe}</b>"));
         self.full.set_label(&say("install.way.full"));
     }
 }

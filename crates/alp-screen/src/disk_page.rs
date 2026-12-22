@@ -601,10 +601,7 @@ impl DiskPage {
         let (classes, icon) = match b.tone {
             Tone::Plain => (vec!["suggested-action"], "alp:check"),
             Tone::Delete => (vec!["destructive-action"], "alp:trash"),
-            Tone::Restore => (
-                vec!["restore-action", "pill"],
-                "alp:recov",
-            ),
+            Tone::Restore => (vec!["restore-action", "pill"], "alp:recov"),
         };
         let btn = style::button(icon, &b.label, &classes);
         btn.add_css_class("disk-do");
@@ -729,10 +726,7 @@ impl DiskPage {
             return;
         };
         w.icon = icon;
-        let shade = gtk4::Box::builder()
-            .hexpand(true)
-            .vexpand(true)
-            .build();
+        let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
         let me = self.clone();
         let disk = disk.to_string();
         let action = action.clone();
