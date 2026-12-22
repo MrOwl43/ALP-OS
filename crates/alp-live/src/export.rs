@@ -701,7 +701,8 @@ pub fn start(
             Err((s, at)) => (at, Some(s)),
         };
         eprintln!(
-            "alpd: export: {} of {} files, {} there already, {} not read, {} too large, {}",
+            "alpd: {}export: {} of {} files, {} there already, {} not read, {} too large, {}",
+            secret::log_word(secret.as_ref()),
             at.files,
             at.all_files,
             at.same,

@@ -201,6 +201,32 @@ pub fn disk_names() -> Vec<String> {
     })
 }
 
+/// The whole disk a partition is on, as the kernel calls it: `sdb` for
+/// `sdb1`.
+pub fn disk_of_part(part: &str) -> Option<String> {
+    let at = fs::canonicalize(Path::new("/sys/class/block").join(part)).ok()?;
+    let disk = if at.join("partition").exists() {
+        at.parent()?
+    } else {
+        at.as_path()
+    };
+    Some(disk.file_name()?.to_str()?.to_string())
+}
+
+/// The connected disks of the pool, as the kernel calls them (for the
+/// screen's graphs of what they read and write).
+pub fn devices() -> Vec<String> {
+    record()
+        .map(|r| {
+            r.members
+                .iter()
+                .filter_map(|u| by_partuuid(u))
+                .filter_map(|p| disk_of_part(p.strip_prefix("/dev/")?))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Open the pool again now? Only when the last open was refused because
 /// disks were not connected and every disk is connected now (a USB disk
 /// plugged in, or found, after [`open`] stopped waiting). Any other

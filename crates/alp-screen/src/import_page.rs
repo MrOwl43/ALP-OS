@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::import_view::{self, Folder, ImportView, Stage, Ticks, count};
+use alp_screen::picker_view::{Mode, card_folders};
 use alp_screen::set::Media;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::dialogs::Ctx;
 use crate::export_page::menu_row;
+use crate::export_page::picker::{Picker, Start};
 use crate::style::{self, Tone};
 
 /// The page's name in the stack.
@@ -39,6 +41,8 @@ pub struct ImportUi {
     /// The next look is for the Secret folder.
     secret: Cell<bool>,
     on_folder: OpenFolder,
+    /// "Open in Finder": files chosen one by one.
+    picker: Rc<Picker>,
 }
 
 /// A row as in the demo: icon, bold words, a line under it. Names of disks
@@ -96,7 +100,18 @@ impl ImportUi {
             .spacing(style::px(12))
             .halign(gtk4::Align::End)
             .build();
-        let me = Rc::new(ImportUi {
+        let me = Rc::new_cyclic(|weak: &std::rc::Weak<Self>| ImportUi {
+            picker: {
+                let back = || {
+                    let w = weak.clone();
+                    move || {
+                        if let Some(me) = w.upgrade() {
+                            me.ctx.stack.set_visible_child_name(PAGE);
+                        }
+                    }
+                };
+                Picker::new(ctx, "import3-picker", back(), back())
+            },
             ctx: ctx.clone(),
             list,
             foot,
@@ -173,6 +188,11 @@ impl ImportUi {
         }
         self.stopping.set(false);
         self.draw(&v);
+        // The card is gone, or something else is done with it now: there is
+        // nothing left to choose from.
+        if self.picker.on_screen() && !matches!(v.stage, Stage::Found { .. }) {
+            self.ctx.stack.set_visible_child_name(PAGE);
+        }
     }
 
     fn moving(&self, s: &Stage) -> String {
@@ -308,6 +328,22 @@ impl ImportUi {
             Stage::Found { folders, known } => {
                 if let Some(m) = using {
                     let mut disks = vec![self.disk_row(m, v.sum)];
+                    if let Some(r) = disks.first()
+                        && !folders.is_empty()
+                    {
+                        let (me, m, f) = (self.clone(), m.clone(), folders.clone());
+                        r.add_suffix(&self.button(&t.t("picker.open"), false, move || {
+                            me.picker.open(Start {
+                                mode: Mode::Import,
+                                source: Some(
+                                    m.label.clone().unwrap_or_else(|| me.ctx.t("import3.disk")),
+                                ),
+                                from: Some(m.id.clone()),
+                                folders: card_folders(&f),
+                                to: None,
+                            });
+                        }));
+                    }
                     disks.extend(self.other_disks(&v.disks, &m.id));
                     disks.extend(self.save_in(v, Some(&m.id)));
                     let rows: Vec<&gtk4::Widget> = disks.iter().map(|r| r.upcast_ref()).collect();

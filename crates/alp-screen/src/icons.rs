@@ -62,6 +62,7 @@ pub const UI: &[&str] = &[
     "tag",
     "trash",
     "trashw",
+    "up",
     "usb",
     "usbs",
     "vol",
@@ -298,6 +299,33 @@ pub fn one_colour(id: &str, svg: &str) -> String {
             "currentColor",
         ),
     }
+}
+
+/// The drawing in two colours only: `ink`, and `paper` where it has parts
+/// in colours of its own (the small mark on a folder).
+pub fn two_colours(svg: &str, ink: &str, paper: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(i) = rest.find("\"#") {
+        let (before, at) = rest.split_at(i + 1);
+        out.push_str(before);
+        let hex = at
+            .get(..7)
+            .filter(|h| at[7..].starts_with('"') && h[1..].chars().all(|c| c.is_ascii_hexdigit()));
+        match hex {
+            Some(h) => {
+                out.push_str(paper);
+                rest = &at[h.len()..];
+            }
+            // Three digits: the black and white of a mask.
+            None => {
+                out.push('#');
+                rest = &at[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("currentColor", ink)
 }
 
 /// `svg` drawn in `color` (a CSS colour such as `#242424`) at `px` x `px`:

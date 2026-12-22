@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
-use alp_live::media;
+use alp_live::{logsave, media};
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
@@ -182,6 +182,24 @@ pub fn eject(b: &Value) -> Result<Response, Fail> {
     Ok(Response::json(200, &json!({})))
 }
 
+/// `POST log/save {media, lines}`: the screen's messages as a text file on
+/// the disk, without anything that looks like a secret.
+pub fn log_save(b: &Value) -> Result<Response, Fail> {
+    let id = media_id(b)?;
+    let lines = b["lines"]
+        .as_array()
+        .filter(|l| !l.is_empty() && l.len() <= logsave::MOST_LINES)
+        .and_then(|l| {
+            l.iter()
+                .map(|l| l.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| Fail::new("request.json", "\"lines\" must be a list of lines."))?;
+    let file = logsave::save(&id, &lines)?;
+    forget_state();
+    Ok(Response::json(200, &json!({"file": file})))
+}
+
 /// `%XX` decoding of one query value (`encodeURIComponent`); `None` on a
 /// broken escape or text that is not UTF-8.
 pub fn url_decode(s: &str) -> Option<String> {
@@ -255,6 +273,114 @@ pub(crate) fn file_headers(size: u64, range: Option<(u64, u64)>) -> Vec<(&'stati
     h
 }
 
+/// A picture without a small one inside is sent whole up to this size.
+const SMALL_MAX: u64 = 3 << 20;
+/// Where a camera puts the small picture: in the first part of the file.
+const SMALL_HEAD: u64 = 128 << 10;
+
+/// A small picture of a photo for a grid, without reading the photo: the one
+/// the camera put inside it, or the photo itself when that is small too.
+pub(crate) fn small_picture(mut f: std::fs::File, ct: &'static str) -> Result<Response, Fail> {
+    let none = || Fail::new("media.type", "There is no small picture of this file.");
+    if !ct.starts_with("image/") {
+        return Err(none());
+    }
+    let unreadable = |e: std::io::Error| {
+        eprintln!("alpd: small picture: {}", e.kind());
+        Fail::new("media.unreadable", "This file could not be read.")
+    };
+    let mut body = Vec::new();
+    let size = f.metadata().map_err(unreadable)?.len();
+    (&mut f)
+        .take(SMALL_HEAD)
+        .read_to_end(&mut body)
+        .map_err(unreadable)?;
+    let mut ct = ct;
+    if let Some(small) = camera_small(&body) {
+        // The small picture lies as the camera was held; how to turn it is
+        // written only beside it.
+        ct = match camera_turned(&body) {
+            90 => "image/jpeg; turn=90",
+            180 => "image/jpeg; turn=180",
+            270 => "image/jpeg; turn=270",
+            _ => "image/jpeg",
+        };
+        body = small.to_vec();
+    } else if size <= SMALL_MAX {
+        f.take(SMALL_MAX)
+            .read_to_end(&mut body)
+            .map_err(unreadable)?;
+    } else {
+        return Err(none());
+    }
+    Ok(Response {
+        status: 200,
+        content_type: ct,
+        headers: file_headers(body.len() as u64, None),
+        body,
+    })
+}
+
+/// The Exif part of a JPEG (`b`: the file's beginning), after its name.
+fn exif(b: &[u8]) -> Option<&[u8]> {
+    let mut at = 2;
+    if b.get(..2)? != [0xff, 0xd8] {
+        return None;
+    }
+    while let [0xff, kind, hi, lo] = *b.get(at..at + 4)? {
+        let len = usize::from(u16::from_be_bytes([hi, lo])).max(2);
+        // The picture itself begins: no more notes.
+        if kind == 0xda {
+            return None;
+        }
+        let part = b.get(at + 4..at + 2 + len)?;
+        if kind == 0xe1
+            && let Some(p) = part.strip_prefix(b"Exif\0\0")
+        {
+            return Some(p);
+        }
+        at += 2 + len;
+    }
+    None
+}
+
+/// The JPEG inside the Exif part. Only finds where it starts and ends; what
+/// is in it is read by the screen.
+fn camera_small(b: &[u8]) -> Option<&[u8]> {
+    let part = exif(b)?;
+    let start = part.windows(3).position(|w| w == [0xff, 0xd8, 0xff])?;
+    let end = part.windows(2).rposition(|w| w == [0xff, 0xd9])? + 2;
+    part.get(start..end).filter(|p| p.len() > 100)
+}
+
+/// How far the photo has to be turned to the right (0, 90, 180, 270).
+fn camera_turned(b: &[u8]) -> u16 {
+    let read = || {
+        let e = exif(b)?;
+        let little = e.starts_with(b"II");
+        let two = |at: usize| {
+            let b = <[u8; 2]>::try_from(e.get(at..at + 2)?).ok()?;
+            Some(if little {
+                u16::from_le_bytes(b)
+            } else {
+                u16::from_be_bytes(b)
+            })
+        };
+        let (a, z) = (usize::from(two(4)?), usize::from(two(6)?));
+        let list = if little { a | z << 16 } else { a << 16 | z };
+        (0..usize::from(two(list)?).min(200))
+            .map(|n| list + 2 + n * 12)
+            .find(|at| two(*at) == Some(0x0112))
+            .and_then(|at| two(at + 8))
+    };
+    match read() {
+        Some(3) => 180,
+        Some(6) => 90,
+        Some(8) => 270,
+        _ => 0,
+    }
+}
+
 /// `Sec-Fetch-Dest`, when the browser sends it, is an image, a video or a
 /// fetch: the file is never a page of its own (stage F review F3).
 pub fn dest_ok(req: &Request) -> bool {
@@ -282,6 +408,9 @@ pub fn file(req: &Request) -> Result<Response, Fail> {
         .ok_or_else(|| Fail::new("media.type", "This kind of file cannot be opened here."))?;
     let m = media::opened(&id)?;
     let mut f = m.open(&names.join("/"))?;
+    if query_param(&req.query, "small").is_some() {
+        return small_picture(f, ct);
+    }
     let unreadable = |e: std::io::Error| {
         eprintln!("alpd: media file on {id}: {}", e.kind());
         Fail::new("media.unreadable", "This file could not be read.")
@@ -325,6 +454,46 @@ pub fn file(req: &Request) -> Result<Response, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_small_picture_a_camera_put_inside() {
+        let small = [&[0xff, 0xd8, 0xff, 0xdb][..], &[7; 200], &[0xff, 0xd9]].concat();
+        // Turned by 90 degrees (6), one entry in the list at 8.
+        let list = [
+            &[0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0][..],
+            &[0; 4],
+        ]
+        .concat();
+        let exif = [
+            b"Exif\0\0MM\0*\0\0\0\x08".as_slice(),
+            &list,
+            &small,
+            &[0; 9],
+        ]
+        .concat();
+        let part = |kind: u8, p: &[u8]| {
+            let mut v = vec![0xff, kind];
+            v.extend(u16::try_from(p.len() + 2).unwrap().to_be_bytes());
+            v.extend(p);
+            v
+        };
+        let jpeg = |parts: &[Vec<u8>]| [&[0xff, 0xd8][..], &parts.concat(), &[0; 50]].concat();
+        let good = jpeg(&[part(0xe0, b"JFIF\0"), part(0xe1, &exif)]);
+        assert_eq!(camera_small(&good), Some(&small[..]));
+        assert_eq!(camera_turned(&good), 90);
+        assert_eq!(camera_turned(b"\xff\xd8"), 0);
+        // Without one, cut off, or not a JPEG: none, and never a panic.
+        assert_eq!(camera_small(&jpeg(&[part(0xe0, b"JFIF\0")])), None);
+        assert_eq!(
+            camera_small(&jpeg(&[part(0xda, b""), part(0xe1, &exif)])),
+            None
+        );
+        for n in 0..good.len() {
+            let _ = (camera_small(&good[..n]), camera_turned(&good[..n]));
+        }
+        assert_eq!(camera_small(&[0xff, 0xd8, 0xff, 0xe1, 0, 0, 0, 0]), None);
+        assert_eq!(camera_small(b"\x89PNG"), None);
+    }
 
     #[test]
     fn only_previewed_kinds_by_extension() {

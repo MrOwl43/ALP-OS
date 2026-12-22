@@ -41,6 +41,7 @@ sun
 tag
 trash
 trashw
+up
 usb
 usbs
 vol

@@ -44,7 +44,7 @@ impl FileType {
         }
     }
 
-    fn from_word(w: &str) -> FileType {
+    pub fn from_word(w: &str) -> FileType {
         FileType::ALL
             .into_iter()
             .find(|k| k.word() == w)
@@ -324,6 +324,45 @@ pub fn folder_key(q: &Query, name: &str) -> Option<&'static str> {
     }
 }
 
+/// The small mark on the folder `name` inside `path` (the demo's
+/// `folder25`): what device it is from, else what kind of files it holds.
+/// A folder of a day takes the mark of the folder it is in.
+pub fn folder_mark(path: &[String], name: &str) -> &'static str {
+    let around = || std::iter::once(name).chain(path.iter().rev().map(String::as_str));
+    let device = |n: &str| {
+        let l = n.to_lowercase();
+        // By the start of a word: "Videos" is no EOS.
+        let any = |w: &[&str]| {
+            l.split(|c: char| !c.is_alphanumeric())
+                .any(|x| w.iter().any(|w| x.starts_with(w)))
+        };
+        if any(&["iphone", "pixel", "galaxy", "phone", "samsung", "xiaomi"]) {
+            Some("phone")
+        } else if any(&[
+            "eos", "canon", "nikon", "sony", "camera", "lumix", "gopro", "fuji",
+        ]) {
+            Some("camera")
+        } else if any(&["laptop", "macbook", "thinkpad"]) {
+            Some("laptop")
+        } else {
+            None
+        }
+    };
+    let kind = |n: &str| match FileType::ALL.iter().find(|k| k.folder() == n) {
+        Some(FileType::Photo) => Some("pics"),
+        Some(FileType::Video) => Some("film"),
+        Some(FileType::Document) => Some("doc"),
+        Some(FileType::Other) => Some("tag"),
+        None if n == "Imported" => Some("imp"),
+        None if n == "Music" => Some("vol"),
+        None => None,
+    };
+    around()
+        .find_map(device)
+        .or_else(|| around().find_map(kind))
+        .unwrap_or("doc")
+}
+
 /// Every text key this module and its page name (checked against en.json).
 pub const KEYS: &[&str] = &[
     "files3.title",
@@ -456,5 +495,22 @@ mod tests {
         for k in KEYS {
             assert!(t.get(k).is_some(), "{k}");
         }
+    }
+
+    #[test]
+    fn a_folder_carries_the_mark_of_what_it_holds() {
+        let p = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(folder_mark(&[], "Photos"), "pics");
+        assert_eq!(folder_mark(&[], "Videos"), "film");
+        assert_eq!(folder_mark(&[], "Imported"), "imp");
+        assert_eq!(folder_mark(&p(&["Photos"]), "Bill's Pixel"), "phone");
+        assert_eq!(folder_mark(&p(&["Imported"]), "EOS_DIGITAL"), "camera");
+        // A day takes the mark of what it is in.
+        assert_eq!(
+            folder_mark(&p(&["Photos", "Bill's Pixel"]), "2026-12-01"),
+            "phone"
+        );
+        assert_eq!(folder_mark(&p(&["Videos"]), "2026-12-01"), "film");
+        assert_eq!(folder_mark(&[], "Taxes"), "doc");
     }
 }

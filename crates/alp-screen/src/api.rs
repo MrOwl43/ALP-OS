@@ -207,6 +207,31 @@ impl Client {
         )
     }
 
+    /// A small picture of a file for a grid: of the archive (`key` as for
+    /// [`Client::view_file`]) or of the disk `media` (`{path: [names]}`).
+    pub fn view_small(
+        &self,
+        media: Option<&str>,
+        key: &Value,
+        max: usize,
+    ) -> Result<(String, Vec<u8>), ApiError> {
+        let q = match (media, key["gallery"].as_str(), &key["at"], &key["path"]) {
+            (Some(m), _, _, p) if p.is_array() => format!(
+                "live/media/file?media={}&path={}",
+                percent_encode(m),
+                percent_encode(&p.to_string())
+            ),
+            (None, Some(id), _, _) => {
+                format!("live/files/view?gallery={}", percent_encode(id))
+            }
+            (None, None, at, _) if at.is_array() => {
+                format!("live/files/view?at={}", percent_encode(&at.to_string()))
+            }
+            _ => return Err(ApiError::unreachable()),
+        };
+        self.get_raw(&format!("{q}&small=1"), max, "media.unreadable")
+    }
+
     /// One face picture for Settings > People (`faces/face`): the photo
     /// service's preview of `asset`, a JPEG. alpd serves only photos named
     /// in the last review.

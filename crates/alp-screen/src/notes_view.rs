@@ -243,6 +243,41 @@ pub fn notes_view<'a>(list: &'a [Msg], q: &Query, now: u64, offset: i64) -> Note
     }
 }
 
+/// The most one saved log may be (alpd reads no larger question).
+const LOG_BYTES: usize = 44 << 10;
+
+/// The messages as lines of a file ("Save log to USB"), newest first:
+/// `2026-12-22 14:05 | Alerts | The disk is nearly full | …`. `when` writes a
+/// time, `name` a category. alpd takes out what looks like a secret. What
+/// has to do with the Secret folder is left out: the file is given to others.
+pub fn log_lines(
+    list: &[Msg],
+    head: &str,
+    when: &dyn Fn(u64) -> String,
+    name: &dyn Fn(Category) -> String,
+) -> Vec<String> {
+    let mut rows: Vec<&Msg> = list
+        .iter()
+        .filter(|m| !m.key.as_deref().is_some_and(|k| k.starts_with("secret.")))
+        .collect();
+    rows.sort_by_key(|m| std::cmp::Reverse(m.time));
+    let mut out = vec![head.to_string(), String::new()];
+    let mut bytes = head.len();
+    for m in rows {
+        let mut l = format!("{} | {} | {}", when(m.time), name(category(m)), m.text);
+        for more in [&m.detail, &m.code].into_iter().flatten() {
+            l = format!("{l} | {more}");
+        }
+        // Quotes and line ends take two in the question.
+        bytes += 2 * l.len().min(1000) + 8;
+        if bytes > LOG_BYTES * 5 / 4 || out.len() >= 400 {
+            break;
+        }
+        out.push(l.chars().take(900).collect());
+    }
+    out
+}
+
 /// Every text key this module names (checked against en.json).
 pub const KEYS: &[&str] = &[
     "notes3.title",
@@ -258,6 +293,10 @@ pub const KEYS: &[&str] = &[
     "notes3.history.view",
     "notes3.clear",
     "notes3.save",
+    "notes3.save.which",
+    "notes3.save.none",
+    "notes3.save.busy",
+    "notes3.save.done",
     "notes3.today",
     "notes3.yesterday",
     "notes3.empty",
@@ -424,6 +463,32 @@ mod tests {
         assert_eq!(v.groups[0].day, Day::Yesterday);
         let v = notes_view(&l, &Query::default(), NOW, 2 * 3600);
         assert_eq!(v.groups[0].day, Day::Today);
+    }
+
+    #[test]
+    fn a_log_file_is_newest_first_and_not_too_long() {
+        let mut l = list();
+        l[2].detail = Some("WD, 12 GB free".into());
+        let when = |t: u64| format!("t{}", NOW - t);
+        let name = |c: Category| format!("{c:?}");
+        let f = log_lines(&l, "ALP-OS 0.3.0", &when, &name);
+        assert_eq!(f[0], "ALP-OS 0.3.0");
+        assert_eq!(f[2], "t60 | Network | Connected to Home");
+        assert_eq!(
+            f[4],
+            "t3600 | Alerts | The disk is nearly full | WD, 12 GB free"
+        );
+        assert_eq!(f.len(), 8);
+        // Not a word of the Secret folder.
+        l[2].key = Some("secret.not_deleted".into());
+        assert_eq!(log_lines(&l, "", &when, &name).len(), 7);
+        let long: Vec<Msg> = (0..300)
+            .map(|n| msg("x", NOW - n, Lv::Info, None, &"\"".repeat(2000)))
+            .collect();
+        let f = log_lines(&long, "", &when, &name);
+        // As the question to alpd, with its limit of 64 KiB.
+        assert!(serde_json::to_string(&f).unwrap().len() < 63 << 10);
+        assert!(f.len() > 20);
     }
 
     #[test]

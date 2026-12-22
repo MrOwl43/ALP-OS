@@ -232,7 +232,7 @@ impl List {
     }
 
     /// The photo service's ids of these imported files.
-    pub fn ids_of(&self, at: &HashSet<PathBuf>) -> Vec<String> {
+    pub fn ids_in(&self, at: &HashSet<PathBuf>) -> Vec<String> {
         let mut ids = Vec::new();
         if !at.is_empty() {
             self.each(&mut |a| {
@@ -255,6 +255,19 @@ impl List {
             })?;
         }
         Ok(())
+    }
+
+    /// The same for many files at once.
+    pub fn ids_of(&self, at: &[&Path]) -> HashMap<PathBuf, String> {
+        let mut ids = HashMap::new();
+        if !at.is_empty() {
+            self.each(&mut |a| {
+                if let Some(p) = a.at.filter(|p| at.contains(&p.as_path())) {
+                    ids.insert(p, a.id);
+                }
+            });
+        }
+        ids
     }
 
     /// Read the whole gallery. `now`: the time before it began. `go_on`:

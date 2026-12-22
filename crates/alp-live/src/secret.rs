@@ -325,6 +325,12 @@ fn now() -> std::sync::MutexGuard<'static, Now> {
 #[derive(Debug)]
 pub struct Hold(());
 
+/// Begins a log line about work in the folder, so that
+/// [`crate::live::boot_log_text`] knows it and leaves it out.
+pub(crate) fn log_word(way: Option<&Hold>) -> &'static str {
+    if way.is_some() { "secret folder: " } else { "" }
+}
+
 impl Drop for Hold {
     fn drop(&mut self) {
         // This thread's last folder is kept open by the reader; one in here

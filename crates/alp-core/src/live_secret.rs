@@ -41,7 +41,7 @@ pub fn view(_in: &Hold, req: &Request) -> Result<Response, Fail> {
     let at = query_param(&req.query, "at")
         .and_then(|p| serde_json::from_str::<Value>(&p).ok())
         .unwrap_or_default();
-    show(&secret::files(), &place(&at)?)
+    show(&secret::files(), &place(&at)?, false)
 }
 
 /// `POST secret/remove {at}`: delete one file for good.

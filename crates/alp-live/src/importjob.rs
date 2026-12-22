@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::fail::{Fail, display_safe};
-use crate::import::{self, At, Facts, Folders, Found, Places, Stop};
+use crate::import::{self, At, Facts, Folders, Found, Page, Places, Stop, Wish};
 use crate::layout::{Day, Source};
+use crate::pick::Picked;
 use crate::secret::{self, Hold};
 use crate::{archive, immich, index, media, secret_move};
 
@@ -283,9 +284,68 @@ pub fn for_secret() -> bool {
     job().as_ref().is_some_and(|j| j.secret)
 }
 
-/// Import what [`look`] found: all of it, or only the folders `picked` (by
-/// their place in `state.import.folders`). `secret`: as at [`look`].
-pub fn start(picked: Option<&[usize]>, secret: Option<Hold>) -> Result<(), Fail> {
+/// What of a look's finds is imported.
+#[derive(Debug, Clone)]
+pub enum Choice {
+    All,
+    /// By their place in `state.import.folders`.
+    Folders(Vec<usize>),
+    /// Chosen one by one, or by the picker's filters.
+    Files(Picked<Wish>),
+}
+
+/// The list of the last look, while it waits for the person's choice.
+/// `secret`: as at [`look`].
+fn waiting(secret: Option<&Hold>) -> Result<(Places, Folders), Fail> {
+    ready()?;
+    found(job().as_ref(), secret.is_some())
+        .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))
+}
+
+/// What was looked up for the Secret folder is told only to who is in it.
+fn found(j: Option<&Job>, secret: bool) -> Option<(Places, Folders)> {
+    j.filter(|j| j.phase == Phase::Found && j.secret == secret)
+        // Only the notes are read, not the disk.
+        .map(|j| {
+            (
+                places(Path::new("/nonexistent"), &j.same, j.secret),
+                j.folders.clone(),
+            )
+        })
+}
+
+fn known_folders(f: &Folders, w: &[Wish]) -> Result<(), Fail> {
+    if w.iter()
+        .any(|w| w.folder.is_some_and(|n| n >= f.list.len()))
+    {
+        return Err(Fail::new("request.json", "\"folder\" is not known."));
+    }
+    Ok(())
+}
+
+/// One page of what the last look found, for the picker.
+pub fn list(w: &Wish, groups: &[Wish], offset: u64, secret: Option<&Hold>) -> Result<Page, Fail> {
+    let (p, f) = waiting(secret)?;
+    known_folders(&f, std::slice::from_ref(w))?;
+    known_folders(&f, groups)?;
+    Ok(f.page(&p, w, groups, offset))
+}
+
+/// How many photos and videos a choice is, and how much.
+pub fn sum(picked: &Picked<Wish>, secret: Option<&Hold>) -> Result<(u64, u64), Fail> {
+    let (p, f) = waiting(secret)?;
+    known_folders(&f, &picked.groups)?;
+    Ok(f.sum(&p, picked))
+}
+
+/// The calendar day of a file's date on a disk.
+pub fn day_here(secs: i64, zone: i64) -> Day {
+    day_of(secs.saturating_add(zone))
+}
+
+/// Import what [`look`] found: all of it, or only what was chosen.
+/// `secret`: as at [`look`].
+pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
     ready()?;
     let (media, same, label, folders) = {
         let mut g = job();
@@ -293,11 +353,25 @@ pub fn start(picked: Option<&[usize]>, secret: Option<Hold>) -> Result<(), Fail>
             .as_mut()
             .filter(|j| j.phase == Phase::Found && j.secret == secret.is_some())
             .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))?;
-        if picked.is_some_and(|p| p.is_empty() || p.iter().any(|n| *n >= j.folders.list.len())) {
-            return Err(Fail::new(
-                "import.nothing",
-                "Choose at least one folder to import.",
-            ));
+        match &picked {
+            Choice::All => {}
+            Choice::Folders(p) => {
+                if p.is_empty() || p.iter().any(|n| *n >= j.folders.list.len()) {
+                    return Err(Fail::new(
+                        "import.nothing",
+                        "Choose at least one folder to import.",
+                    ));
+                }
+            }
+            Choice::Files(p) => {
+                known_folders(&j.folders, &p.groups)?;
+                if p.is_empty() {
+                    return Err(Fail::new(
+                        "import.nothing",
+                        "Choose at least one file to import.",
+                    ));
+                }
+            }
         }
         j.phase = Phase::Running;
         j.started = Some(Instant::now());
@@ -332,12 +406,14 @@ pub fn start(picked: Option<&[usize]>, secret: Option<Hold>) -> Result<(), Fail>
             return Err(f);
         }
     };
-    let picked = picked.map(<[usize]>::to_vec);
     std::thread::spawn(move || {
         let p = places(&m.root, &same, secret.is_some());
-        if let Some(n) = picked
-            && let Err(e) = folders.pick(&p, &n)
-        {
+        let kept = match &picked {
+            Choice::All => Ok(()),
+            Choice::Folders(n) => folders.pick(&p, n).map(|_| ()),
+            Choice::Files(f) => folders.pick_files(&p, f).map(|_| ()),
+        };
+        if let Err(e) = kept {
             update(|j| {
                 j.phase = Phase::Stopped;
                 j.why = Some(why(&Stop::Archive(e.to_string())));
@@ -370,7 +446,8 @@ pub fn start(picked: Option<&[usize]>, secret: Option<Hold>) -> Result<(), Fail>
             Ok(a) | Err((_, a)) => *a,
         };
         eprintln!(
-            "alpd: import: {} photos, {} videos, {} there already, {} not read, {}",
+            "alpd: {}import: {} photos, {} videos, {} there already, {} not read, {}",
+            secret::log_word(secret.as_ref()),
             at.photos,
             at.videos,
             at.same,
@@ -402,7 +479,7 @@ pub fn start(picked: Option<&[usize]>, secret: Option<Hold>) -> Result<(), Fail>
 }
 
 /// Seconds to add to UTC for the server's time zone now.
-pub(crate) fn zone_seconds() -> i64 {
+pub fn zone_seconds() -> i64 {
     Command::new("date")
         .arg("+%z")
         .output()
@@ -676,6 +753,20 @@ mod tests {
         assert_eq!(d(1_704_067_199), (2023, 12, 31));
         assert_eq!(d(0), (1971, 1, 1));
         assert_eq!(d(i64::MAX / 2), (1971, 1, 1));
+    }
+
+    #[test]
+    fn a_look_for_the_secret_folder_is_told_only_there() {
+        for secret in [true, false] {
+            let j = Job {
+                phase: Phase::Found,
+                secret,
+                ..Job::default()
+            };
+            assert!(found(Some(&j), secret).is_some());
+            assert!(found(Some(&j), !secret).is_none());
+        }
+        assert!(found(None, false).is_none());
     }
 
     #[test]

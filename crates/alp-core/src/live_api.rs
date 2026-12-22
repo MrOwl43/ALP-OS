@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
+use alp_live::importjob::Choice;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
     importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
@@ -2683,6 +2684,15 @@ impl Live {
         secret::enter(self.console_session().as_deref(), false)
     }
 
+    /// For what a look found: when that goes into the Secret folder, only
+    /// while the folder is open for this screen.
+    fn import_way(&self) -> Result<Option<secret::Hold>, Fail> {
+        self.need_open()?;
+        importjob::for_secret()
+            .then(|| self.secret_enter())
+            .transpose()
+    }
+
     /// `secret/…` (ADR 0037): only on the screen's own socket, and only for
     /// a signed-in console (both checked before this).
     fn secret_route(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
@@ -2904,16 +2914,19 @@ impl Live {
             return;
         }
         let me = Arc::clone(self);
-        let days = live::pool_check_days();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(poolcheck::EVERY);
-                poolcheck::tick(
-                    me.archive_busy() || immich_restore::working() || Self::copying(),
-                    days,
-                );
+                me.pool_check_look();
             }
         });
+    }
+
+    fn pool_check_look(&self) {
+        poolcheck::tick(
+            self.archive_busy() || immich_restore::working() || Self::copying(),
+            live::pool_check_days(),
+        );
     }
 
     pub fn watch_space(self: &Arc<Self>) {
@@ -3037,13 +3050,15 @@ impl Live {
         Ok(Response::json(202, &json!({})))
     }
 
-    /// `POST media/import/start {folders?}`: copy what the last look found,
-    /// all of it or only those of `state.import.folders` (by number).
+    /// `POST media/import/start {folders?}` or `{picked}`: copy what the last
+    /// look found, all of it, or only those of `state.import.folders` (by
+    /// number), or the files chosen one by one.
     fn import_start(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let picked = match b.get("folders") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(
+            _ if !b["picked"].is_null() => Choice::Files(live_files::import_picked(&b["picked"])?),
+            None | Some(Value::Null) => Choice::All,
+            Some(v) => Choice::Folders(
                 v.as_array()
                     .and_then(|a| {
                         a.iter()
@@ -3056,10 +3071,8 @@ impl Live {
             ),
         };
         self.import_may()?;
-        let way = importjob::for_secret()
-            .then(|| self.secret_enter())
-            .transpose()?;
-        importjob::start(picked.as_deref(), way)?;
+        let way = self.import_way()?;
+        importjob::start(picked, way)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -3415,12 +3428,28 @@ impl Live {
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
             "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
             "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
+            // "Check all files for damage" (demo 0.28 Backup Disk).
+            "archive/check" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|_| poolcheck::ask())
+                .map(|()| {
+                    // At once, not at the watch's next look.
+                    self.pool_check_look();
+                    Response::json(202, &json!({}))
+                }),
+            "archive/check/stop" if post => self.need_open().map(|()| {
+                poolcheck::ask_stop();
+                Response::json(200, &json!({}))
+            }),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
             "archive/test-old" if post => self
                 .need_stick_setup()
                 .and_then(|()| self.archive_test_old(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
+            // "Save log to USB": the screen's messages as a text file.
+            "log/save" if post => body(req).and_then(|b| live_media::log_save(&b)),
             "disks/eject" if post => self.disks_eject(req),
             "prefs" if post => self.prefs_set(req),
             "clock/sync" if post => body(req).and_then(|_| {
@@ -3571,6 +3600,13 @@ impl Live {
             // Import (ADR 0051): look through a disk, then copy.
             "media/import/look" if post => self.import_look(req),
             "media/import/start" if post => self.import_start(req),
+            // The picker: single files of what the look found.
+            "media/import/list" if post => self
+                .import_way()
+                .and_then(|way| live_files::import_list(way.as_ref(), &body(req)?)),
+            "media/import/sum" if post => self
+                .import_way()
+                .and_then(|way| live_files::import_sum(way.as_ref(), &body(req)?)),
             "media/import/stop" if post => {
                 importjob::ask_stop();
                 Ok(Response::json(200, &json!({})))
@@ -3722,10 +3758,13 @@ impl Live {
             | "archive/create"
             | "archive/create-pool"
             | "archive/name"
+            | "archive/check"
+            | "archive/check/stop"
             | "archive/reopen-pool"
             | "archive/test-old"
             | "disks"
             | "events"
+            | "log/save"
             | "disks/eject"
             | "prefs"
             | "clock/sync"
@@ -3774,6 +3813,8 @@ impl Live {
             | "secret/returned/delete"
             | "media/import/look"
             | "media/import/start"
+            | "media/import/list"
+            | "media/import/sum"
             | "media/import/stop"
             | "archive/cancel"
             | "password/check"
@@ -4431,6 +4472,12 @@ impl Live {
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
                 "disks": pool::disk_names(),
+                // The same as the kernel calls them (graphs of what they
+                // read and write).
+                "devices": match place.as_ref() {
+                    Some(p) => pool::disk_of_part(&p.name).into_iter().collect(),
+                    None => pool::devices(),
+                },
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
@@ -6861,6 +6908,7 @@ const FEATURES: &[&str] = &[
     "recovery_commit",
     "disks",
     "events",
+    "log_save",
     "disk_check",
     "disk_eject",
     "status_levels",
@@ -6870,7 +6918,9 @@ const FEATURES: &[&str] = &[
     "archive_import",
     "archive_files",
     "archive_export",
+    "pick_files",
     "archive_name",
+    "archive_check",
     "clock",
     "gallery_session",
     "clock_sync",
@@ -7557,6 +7607,7 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
             }
         }
     }
+    v["archive"]["devices"] = json!([]);
     if let Some(disks) = v["archive"]["disks"].as_array_mut() {
         for d in disks {
             if let Some(s) = d.as_str().map(mask) {

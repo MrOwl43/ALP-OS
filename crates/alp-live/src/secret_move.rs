@@ -675,7 +675,7 @@ impl From for Real {
 
     fn ids(&mut self, at: &HashSet<PathBuf>) -> Result<Vec<String>, String> {
         (self.fresh)()?;
-        Ok(Self::list().ids_of(at))
+        Ok(Self::list().ids_in(at))
     }
 
     fn delete(&mut self, ids: &[String]) -> Result<(), String> {
