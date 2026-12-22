@@ -490,6 +490,44 @@ pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
     cards_for(&list, page, None)
 }
 
+/// Greyed once the password is saved: what the disk would need is the other
+/// kind of setup (a restore instead of a new archive, encrypted or not).
+pub const OTHER_KIND: &str = "other_kind";
+
+/// The disks as a setup whose password is saved may still use them. `reopen`:
+/// a restore was picked (or a new archive), `encrypted`: how the saved setup
+/// is protected; `None`: not settled. A button that would need the other
+/// kind goes, and a card without any left is greyed with the reason.
+pub fn same_kind(
+    disks: &[Disk],
+    way: StickWay,
+    reopen: Option<bool>,
+    encrypted: Option<bool>,
+) -> Vec<Disk> {
+    let key = way.page().key();
+    let mut list = disks.to_vec();
+    for d in &mut list {
+        if d.offers.is_null() || d.hidden(key) || d.locked_why(key).is_some() {
+            continue;
+        }
+        let old_encrypted = d.old_encrypted;
+        let fits = |a: &Value| {
+            let restore = a["do"].as_str() == Some("restore");
+            reopen.is_none_or(|k| k == restore)
+                && (!restore || encrypted.is_none_or(|e| e == old_encrypted))
+        };
+        let actions = d.offers.get_mut(key).and_then(|o| o.get_mut("actions"));
+        let Some(actions) = actions.and_then(Value::as_array_mut) else {
+            continue;
+        };
+        actions.retain(fits);
+        if actions.is_empty() {
+            d.offers[key] = serde_json::json!({"show": "locked", "why": OTHER_KIND});
+        }
+    }
+    list
+}
+
 /// A card's answer in the stick's setup, before the password is sent: the
 /// disk is erased and prepared (or opened again) only after "Ready to set
 /// up". Any delete was confirmed in the delete wizard on the card, so that
@@ -958,6 +996,27 @@ mod tests {
             assert!(c.old_archives.is_empty());
             assert_eq!(locked_why(&c, "sdd").as_deref(), Some(RESTORE_SEVERAL));
             assert!(stick_pick(&d, StickWay::Restore, "sdd", &json!({"do": "restore"})).is_none());
+        }
+    }
+
+    #[test]
+    fn a_saved_password_greys_the_cards_of_the_other_kind() {
+        let restore = json!({"do": "restore"});
+        for enc in [false, true] {
+            let d = stick_home(enc);
+            // The same kind stays as it was.
+            let same = same_kind(&d, StickWay::Restore, Some(true), Some(enc));
+            assert!(stick_pick(&same, StickWay::Restore, "sdd", &restore).is_some());
+            let other = same_kind(&d, StickWay::Restore, Some(true), Some(!enc));
+            let c = stick_cards(&other, StickWay::Restore);
+            assert!(c.old_archives.is_empty());
+            assert_eq!(locked_why(&c, "sdd").as_deref(), Some(OTHER_KIND));
+            assert!(stick_pick(&other, StickWay::Restore, "sdd", &restore).is_none());
+            // A new archive was picked: the old one is not restored now.
+            let new = same_kind(&d, StickWay::Live, Some(false), Some(enc));
+            assert!(stick_pick(&new, StickWay::Live, "sdd", &restore).is_none());
+            // Nothing settled yet: nothing changes.
+            assert_eq!(same_kind(&d, StickWay::Restore, None, None), d);
         }
     }
 
