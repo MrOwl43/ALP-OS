@@ -2387,6 +2387,11 @@ pub fn encrypt_cleanup() -> Result<(), String> {
         walk(&plain, Path::new(""), &mut files, &mut dirs, &mut other)
             .map_err(|e| e.to_string())?;
         for f in &files {
+            // Immich rewrites these marker files at every start, so they
+            // always differ by now; they hold no photo.
+            if f.file_name().is_some_and(|n| n == ".immich") {
+                continue;
+            }
             let a = file_sha256(&plain.join(f)).map_err(|e| e.to_string())?;
             let b = file_sha256(&Path::new(FILES_MNT).join(f))
                 .map_err(|e| format!("{}: {e}; the open copy was kept", f.display()))?;

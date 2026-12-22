@@ -126,7 +126,7 @@ test-vm-ui:
     tests/vm/t-term-01.sh {{image}}
 
 # T-IMMICH-01 (with T-PAIR-02), T-IMMICH-02 (the gallery on a new stick),
-# T-FORMAT-01 (the format test set) and T-LIVE-03 need the photo service.
+# T-FORMAT-01 (the format test set) need the photo service; T-LIVE-03 does not.
 test-vm-immich:
     tests/vm/t-immich-01.sh {{image}}
     tests/vm/t-immich-02.sh {{image}}

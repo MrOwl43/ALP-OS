@@ -514,7 +514,7 @@ fn status_for(key: &str) -> u16 {
         "immich.starting" => 503,
         "locked" | "index.exists" | "state.not_ready" => 409,
         "password.wrong" | "recovery.wrong" | "disk.locked" => 403,
-        "disk.open" => 409,
+        "disk.open" | "encrypt.off" => 409,
         "prefs.invalid" | "setup.invalid" => 422,
         "display.busy" | "display.no_pending" => 409,
         "clock.synced" | "clock.no_zone" => 409,
@@ -1790,9 +1790,17 @@ impl Live {
         }
     }
 
-    /// `POST archive/encrypt` (ADR 0018, T41): an unprotected stick becomes
-    /// encrypted with the ALP password (level 2: the console password).
+    /// `POST archive/encrypt` (ADR 0018, T41): only goes on with a run that
+    /// was cut off. New runs are refused (owner 2026-12-12, ADR 0036).
     fn archive_encrypt(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        // A run that stopped (power cut, a failure) can be started again.
+        if index::encrypt_step().is_none() || index::plain() {
+            return Err(Fail::new(
+                "encrypt.off",
+                "Encrypting an archive that already has photos comes in a later version. Nothing was changed.",
+            ));
+        }
+        self.need_open()?;
         let b = body(req)?;
         let pw = zeroize::Zeroizing::new(
             field(&b, "password")?
@@ -1800,22 +1808,10 @@ impl Live {
                 .ok_or_else(|| Fail::new("request.json", "\"password\" must be text."))?
                 .to_string(),
         );
-        // A run that stopped (power cut, a failure) can be started again.
-        let retry = index::encrypt_step().is_some() && !index::plain();
-        if !index::plain() && !retry {
-            return Err(Fail::new(
-                "encrypt.not_plain",
-                "This ALPArchive is encrypted already.",
-            ));
-        }
         if archive::record().is_none() {
             return Err(not_open());
         }
-        if retry || index::protection() == "console" {
-            self.check_password(&pw)?;
-        } else {
-            index::check_password(&pw)?;
-        }
+        self.check_password(&pw)?;
         if Job::running(&lock(&self.archive_job)) {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
@@ -2541,7 +2537,7 @@ impl Live {
             // `discard` is the Live UI developer's name for it (docs/plans/live-ui-0.2.4.md).
             "recovery/cancel" | "recovery/discard" if post => body(req).map(|_| self.recovery_cancel()),
             "recovery/check" if post => self.need_open().and_then(|()| self.recovery_check(req)),
-            "archive/encrypt" if post => self.need_open().and_then(|()| self.archive_encrypt(req)),
+            "archive/encrypt" if post => self.archive_encrypt(req),
             "archive/recover" if post => self.need_open().and_then(|()| self.archive_recover(req)),
             "gallery/delete" if post => self
                 .need_open()
@@ -2597,6 +2593,10 @@ impl Live {
             }),
             "clock/base" if post => self.clock_base(req),
             // UX strategy 0.2.89: the way out of a gallery that did not start.
+            "gallery/restart" if post && index::encrypting() => Err(Fail::new(
+                "encrypt.running",
+                "The archive is being encrypted. The photo service starts by itself when that is done.",
+            )),
             "gallery/restart" if post => {
                 // A loader that failed or never finished is restarted with
                 // the unpack unit (it brings the photo service along,
@@ -3587,13 +3587,15 @@ impl Live {
             }
             let since = *c.starting_since.get_or_insert_with(Instant::now);
             // Nobody started it (e.g. alpd restarted): start it, at
-            // most once a minute, never while paused for space.
+            // most once a minute, never while paused for space or while the
+            // archive is being copied (phones would write into the copy).
             if self.require_index
                 && since.elapsed() > Duration::from_secs(20)
                 && c.kicked
                     .is_none_or(|k| k.elapsed() > Duration::from_secs(60))
                 && !*lock(&self.paused)
                 && lock(&self.power_job).is_none()
+                && !index::encrypting()
                 && immich::unit_inactive()
             {
                 eprintln!("alpd: the photo service was not running; starting it");
@@ -7297,6 +7299,19 @@ mod tests {
             Some("recovery.check_required")
         );
         assert_eq!(STORE.load(Ordering::SeqCst), 3, "nothing committed");
+    }
+
+    /// Encrypting an archive in place is switched off (owner 2026-12-12):
+    /// a new run is refused before anything is asked or changed.
+    #[test]
+    fn encrypt_later_is_refused() {
+        let l = live("encrypt-off");
+        let b = r#"{"password": "alpha-test-password-1"}"#;
+        assert_eq!(
+            key(&call(&l, "POST", "archive/encrypt", b)),
+            (409, Some("encrypt.off"))
+        );
+        assert!(lock(&l.archive_job).is_none(), "no job was started");
     }
 
     #[test]

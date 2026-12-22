@@ -31,7 +31,6 @@ pub struct AccountUi {
     rec_replace: gtk4::Button,
     rec_make: gtk4::Button,
     enc_row: adw::ActionRow,
-    enc_btn: gtk4::Button,
     last: RefCell<Option<(Account, bool, bool, String)>>,
     /// The state's newest account facts, for the flows.
     now: RefCell<Account>,
@@ -125,8 +124,6 @@ impl AccountUi {
         group.add(&rec_row);
 
         let enc_row = crate::icon_row(&ctx.t("set.enc"), "system-lock-screen-symbolic", Tone::Teal);
-        let enc_btn = suffix(&ctx.t("enc.row.go"), "go-next-symbolic");
-        enc_row.add_suffix(&enc_btn);
         group.add(&enc_row);
         page.add(&group);
 
@@ -166,7 +163,6 @@ impl AccountUi {
             rec_replace: rec_replace.clone(),
             rec_make: rec_make.clone(),
             enc_row,
-            enc_btn: enc_btn.clone(),
             last: RefCell::new(None),
             now: RefCell::new(Account::default()),
             watching: Cell::new(false),
@@ -184,8 +180,6 @@ impl AccountUi {
             rec_replace.connect_clicked(move |b| u.replace_recovery(b));
             let u = ui.clone();
             rec_make.connect_clicked(move |_| u.setup.open_recovery(None));
-            let u = ui.clone();
-            enc_btn.connect_clicked(move |_| u.encrypt_step1());
             let c = ctx.clone();
             run_done.connect_clicked(move |_| c.back_to("password"));
         }
@@ -230,7 +224,6 @@ impl AccountUi {
             t.t("set.recovery.none")
         });
         self.enc_row.set_subtitle(&t.t(&a.protection_key()));
-        self.enc_btn.set_visible(a.can_encrypt_later());
         *self.last.borrow_mut() = Some(key);
     }
 
