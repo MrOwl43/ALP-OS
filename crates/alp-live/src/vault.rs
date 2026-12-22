@@ -355,7 +355,10 @@ fn mount_at(p: &Place, args: &[String], password: Option<&str>) -> Result<(), Er
         Some(EXIT_WRONG_PASSWORD) => Err(Error::WrongPassword),
         _ => Err(Error::Failed(format!(
             "gocryptfs could not open the folder ({status}): {}",
-            crate::fail::display_safe(err.trim(), 300)
+            crate::fail::display_safe(
+                &hide(err.trim(), password.unwrap_or_default().as_bytes()),
+                300
+            )
         ))),
     }
 }
@@ -431,6 +434,9 @@ pub fn secret_mount_args(
         "gocryptfs".into(),
         "-q".into(),
         "-noexec".into(),
+        // What it says about files in there stays in its own file in memory,
+        // not in the journal, which is saved to disks.
+        "-nosyslog".into(),
         "-fsname".into(),
         "alp-secret".into(),
         "-config".into(),

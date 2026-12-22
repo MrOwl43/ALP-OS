@@ -1002,9 +1002,14 @@ the archive's disk; allowed file systems only).
     finished), `still_open` (could not be unmounted, tried again), `deleting`; `min_password`, `closes_in` (seconds). Only while `open`: `move {phase, files, all_files, bytes, all_bytes, failed,
     seconds_left, returned, error}`; `returned`: moved photos the gallery has again. While it is not open, `state.import` and
     `state.export` of the folder keep numbers only.
+  - Over TCP these are `404 request.not_found`, and `state.secret` is `null`.
+  - `state.secret.damaged` (while `locked`): it cannot be opened with any password; it stays as it is. `state.secret.look_only` (while
+    `open`): `null`, `disk` (one of the archive's disks is missing) or `key` (its key file is not as ALP-OS wrote it): only looking and
+    `secret/out`; everything that changes it is `409 secret.look_only`.
+  - `409 secret.maintenance`: not while the maintenance terminal runs.
   - `POST secret/create {password}`: the folder's own new password, the only way in (`422 secret.password_short`,
     `secret.password_letters`, `secret.password_same`: it is the ALP-OS Password). `409 secret.exists`.
-  - `POST secret/unlock {password}`: `403 password.wrong` (counted with the sign-in's). `POST secret/password {password, new}`:
+  - `POST secret/unlock {password}`: `403 password.wrong` (counted by itself, also over a restart). `POST secret/password {password, new}`:
     another password. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
   - `POST secret/list`, `GET secret/view?at=…`, `POST secret/find`: as `files/list`, `files/view`, `files/export/find`. `POST secret/out {media, …}`
     or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for

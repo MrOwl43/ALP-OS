@@ -10548,6 +10548,17 @@ mod tests {
         }
         assert_eq!(call(&l, "GET", "secret/view", "").0, 403);
         assert_eq!(call(&l, "POST", "secret/view", "{}").0, 405);
+        // Over TCP, where any program of this computer can ask, there is no
+        // such thing at all.
+        crate::console::as_tcp(|| {
+            for r in ROUTES {
+                let v = call(&l, "POST", &format!("secret/{r}"), "{}");
+                assert_eq!(key(&v), (404, Some("request.not_found")), "{r}");
+            }
+            assert_eq!(call(&l, "GET", "secret/view", "").0, 404);
+            assert_eq!(l.state(true)["secret"], Value::Null);
+        });
+        assert_ne!(l.state(true)["secret"], Value::Null);
         // Deleting needs a confirmation that was given for it, once.
         let v = call(&l, "POST", "secret/delete", r#"{"confirm": "x"}"#);
         assert_eq!(key(&v), (409, Some("format.confirm_stale")));
@@ -10559,6 +10570,17 @@ mod tests {
             r#"{"media": "x", "into": "secret"}"#,
         );
         assert_ne!(v.0, 202);
+    }
+
+    #[test]
+    fn wrong_tries_are_waited_for_again_after_a_restart() {
+        assert_eq!(Tries::after(0).wait(), 0);
+        assert_eq!(Tries::after(4).wait(), 0);
+        for (n, secs) in [(5, 30), (6, 60), (40, 3600)] {
+            let t = Tries::after(n);
+            assert_eq!(t.failures, n);
+            assert!((secs - 1..=secs).contains(&t.wait()), "{n}: {}", t.wait());
+        }
     }
 
     #[test]

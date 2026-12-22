@@ -122,6 +122,15 @@ pub fn on_tcp() -> bool {
     ON_TCP.get()
 }
 
+/// `f` as if its request came over TCP.
+#[cfg(test)]
+pub(crate) fn as_tcp<T>(f: impl FnOnce() -> T) -> T {
+    ON_TCP.set(true);
+    let r = f();
+    ON_TCP.set(false);
+    r
+}
+
 /// The only routes the phone socket serves: the two pairing calls and the
 /// gallery gate. Exact paths; anything else (a query string is already cut
 /// off, a trailing slash or a different case is a different path) is `false`.
