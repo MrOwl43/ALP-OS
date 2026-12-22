@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod about_view;
+pub mod add_disk_view;
 pub mod api;
 pub mod backup_status;
 pub mod bootpage;
