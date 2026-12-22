@@ -835,7 +835,9 @@ What alpd did to disks, oldest first: the last 200 events since alpd started. Be
 
 ### `POST /api/v1/live/log/save` → 200 `{ "file": "ALP-OS log 2026-12-22.txt" }` (feature `log_save`)
 
-Body `{"media": "<id from state.media>", "lines": ["…"]}` (1 to 400 lines). Writes the screen's messages as a text file into the root of the disk (exFAT, FAT32 or NTFS), never over a file that is there, and lets go of the disk again. alpd takes out of every line what looks like a secret (`alp_live::logsave::clean`): recovery words in a row, keys and tokens, codes in groups, what follows `?` or `#` in a link, and what follows `password:`, `token=` and the like. `409 media.busy`, `409 export.busy`, `422 export.disk`, `500 log.save`.
+Body `{"media": "<id from state.media>", "messages": [{"time": 1793900000, "category": "network" | "system" | "alerts" | "access", "level": "info" | "warn" | "bad", "text": "<key of en.json>" | null, "key": "<error key>" | null, "code": "ALP-STO-122" | null}]}` (at most 400). Writes the screen's messages as a text file into the root of the disk (exFAT, FAT32 or NTFS), never over a file that is there, and lets go of the disk again.
+
+A password can never be in this file (owner, 2026-12-22), so there is no free text in the request that could reach it. alpd writes only names it knows, with the words compiled into it: the text of `en.json` with "…" for every `{…}`, the error key when it is one of alpd's, the code and its title when it is in the catalog, and the time when it is a likely one. Everything else is dropped (`alp_live::logsave`). `409 media.busy`, `409 export.busy`, `422 export.disk`, `500 log.save`.
 
 ### `POST /api/v1/live/disks/eject` → 200 `{}` (feature `disk_eject`, T58)
 
@@ -1016,8 +1018,9 @@ the archive's disk; allowed file systems only).
   `export.archive`.
 - **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
   photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
-  `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place and goes on by itself
-  when the computer is idle. `state.archive.check`: `{state: "none" | "running" | "paused", asked, percent, last, repaired, lost}`.
+  `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
+  by itself for a day (`held`). Both only wake the watch; no request looks at the disks. `state.archive.check`:
+  `{state: "none" | "running" | "paused", asked, held, percent, last, repaired, lost}`.
 - **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
   archive. `files/list` with `flat: true` answers without folders; each file then has an `id` (16 hex digits), its
   `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:

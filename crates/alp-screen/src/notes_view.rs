@@ -10,6 +10,8 @@
 //! and icon; these categories only sort the page. Demo 0.27 also had a
 //! CPU category; demo 0.28 dropped it, and 0.28 wins.
 
+use serde_json::{Value, json};
+
 use crate::set::{Lv, Msg};
 
 /// A category button.
@@ -243,35 +245,37 @@ pub fn notes_view<'a>(list: &'a [Msg], q: &Query, now: u64, offset: i64) -> Note
     }
 }
 
-/// The most one saved log may be (alpd reads no larger question).
-const LOG_BYTES: usize = 44 << 10;
+/// Messages of one log at most, as alpd takes them.
+const LOG_MOST: usize = 400;
 
-/// The messages as lines of a file ("Save log to USB"), newest first:
-/// `2026-12-22 14:05 | Alerts | The disk is nearly full | …`. `when` writes a
-/// time, `name` a category. alpd takes out what looks like a secret.
-pub fn log_lines(
-    list: &[Msg],
-    head: &str,
-    when: &dyn Fn(u64) -> String,
-    name: &dyn Fn(Category) -> String,
-) -> Vec<String> {
+/// The messages for "Save log to USB", newest first: only names ALP-OS
+/// knows (the text's key, the error, the code), never the words themselves.
+/// Free text can hold what somebody typed, so it does not leave the screen.
+pub fn log_messages(list: &[Msg], key_of: &dyn Fn(&str) -> Option<String>) -> Vec<Value> {
     let mut rows: Vec<&Msg> = list.iter().collect();
     rows.sort_by_key(|m| std::cmp::Reverse(m.time));
-    let mut out = vec![head.to_string(), String::new()];
-    let mut bytes = head.len();
-    for m in rows {
-        let mut l = format!("{} | {} | {}", when(m.time), name(category(m)), m.text);
-        for more in [&m.detail, &m.code].into_iter().flatten() {
-            l = format!("{l} | {more}");
-        }
-        // Quotes and line ends take two in the question.
-        bytes += 2 * l.len().min(1000) + 8;
-        if bytes > LOG_BYTES * 5 / 4 || out.len() >= 400 {
-            break;
-        }
-        out.push(l.chars().take(900).collect());
-    }
-    out
+    rows.into_iter()
+        .take(LOG_MOST)
+        .map(|m| {
+            json!({
+                "time": m.time,
+                "category": match category(m) {
+                    Category::Network => "network",
+                    Category::System | Category::All => "system",
+                    Category::Alerts => "alerts",
+                    Category::Access => "access",
+                },
+                "level": match m.level {
+                    Lv::Info => "info",
+                    Lv::Warn => "warn",
+                    Lv::Bad => "bad",
+                },
+                "text": key_of(&m.text),
+                "key": m.key,
+                "code": m.code,
+            })
+        })
+        .collect()
 }
 
 /// Every text key this module names (checked against en.json).
@@ -462,26 +466,30 @@ mod tests {
     }
 
     #[test]
-    fn a_log_file_is_newest_first_and_not_too_long() {
+    fn a_log_has_names_and_no_words() {
         let mut l = list();
-        l[2].detail = Some("WD, 12 GB free".into());
-        let when = |t: u64| format!("t{}", NOW - t);
-        let name = |c: Category| format!("{c:?}");
-        let f = log_lines(&l, "ALP-OS 0.3.0", &when, &name);
-        assert_eq!(f[0], "ALP-OS 0.3.0");
-        assert_eq!(f[2], "t60 | Network | Connected to Home");
-        assert_eq!(
-            f[4],
-            "t3600 | Alerts | The disk is nearly full | WD, 12 GB free"
-        );
-        assert_eq!(f.len(), 8);
-        let long: Vec<Msg> = (0..300)
-            .map(|n| msg("x", NOW - n, Lv::Info, None, &"\"".repeat(2000)))
+        l[2].detail = Some("the password is hunter2".into());
+        l[2].code = Some("ALP-STO-002".into());
+        let mut odd = msg("odd", NOW, Lv::Bad, Some("media.busy"), "I typed hunter2");
+        odd.step = Some("hunter2".into());
+        l.push(odd);
+        let key = |t: &str| (t == "The disk is nearly full").then(|| "st.full".to_string());
+        let m = log_messages(&l, &key);
+        assert_eq!(m.len(), l.len());
+        let times: Vec<u64> = m.iter().filter_map(|m| m["time"].as_u64()).collect();
+        assert!(times.is_sorted_by(|a, b| a >= b));
+        assert!(!json!(m).to_string().contains("hunter2"));
+        assert!(m[0]["text"].is_null() && m[0]["key"] == "media.busy");
+        assert!(m.iter().any(|m| m["text"] == "st.full"
+            && m["code"] == "ALP-STO-002"
+            && m["category"] == "alerts"));
+        // As alpd's limit of a question, 64 KiB.
+        let long: Vec<Msg> = (0..900)
+            .map(|n| msg("x", NOW - n, Lv::Info, Some("password.wrong"), "x"))
             .collect();
-        let f = log_lines(&long, "", &when, &name);
-        // As the question to alpd, with its limit of 64 KiB.
-        assert!(serde_json::to_string(&f).unwrap().len() < 63 << 10);
-        assert!(f.len() > 20);
+        let m = log_messages(&long, &|_| Some("a.key.of.some.length.in.the.texts".into()));
+        assert_eq!(m.len(), 400);
+        assert!(json!(m).to_string().len() < 64 << 10);
     }
 
     #[test]

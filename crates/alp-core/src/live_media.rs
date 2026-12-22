@@ -182,20 +182,32 @@ pub fn eject(b: &Value) -> Result<Response, Fail> {
     Ok(Response::json(200, &json!({})))
 }
 
-/// `POST log/save {media, lines}`: the screen's messages as a text file on
-/// the disk, without anything that looks like a secret.
-pub fn log_save(b: &Value) -> Result<Response, Fail> {
+/// `POST log/save {media, messages}`: the screen's messages as a text file on
+/// the disk. Only names come in, never text ([`logsave`]). `known`: is it
+/// one of alpd's errors? `zone`: the time zone of the screen.
+pub fn log_save(
+    b: &Value,
+    known: &dyn Fn(&str) -> bool,
+    zone: Option<&str>,
+) -> Result<Response, Fail> {
     let id = media_id(b)?;
-    let lines = b["lines"]
+    let messages: Vec<logsave::Message> = b["messages"]
         .as_array()
-        .filter(|l| !l.is_empty() && l.len() <= logsave::MOST_LINES)
-        .and_then(|l| {
-            l.iter()
-                .map(|l| l.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
+        .filter(|l| l.len() <= logsave::MOST)
+        .ok_or_else(|| Fail::new("request.json", "\"messages\" must be a list."))?
+        .iter()
+        .map(|m| logsave::Message::read(m, known))
+        .collect();
+    // The offset is asked once for every day there is.
+    let days = std::cell::RefCell::new(std::collections::HashMap::new());
+    let offset = |t: u64| {
+        let day = t / 86_400;
+        *days.borrow_mut().entry(day).or_insert_with(|| {
+            zone.and_then(|z| alp_live::clock::zone_offset(z, t).ok())
+                .unwrap_or(0)
         })
-        .ok_or_else(|| Fail::new("request.json", "\"lines\" must be a list of lines."))?;
-    let file = logsave::save(&id, &lines)?;
+    };
+    let file = logsave::save(&id, &messages, &offset)?;
     forget_state();
     Ok(Response::json(200, &json!({"file": file})))
 }
