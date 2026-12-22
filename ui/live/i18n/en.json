@@ -896,7 +896,7 @@
  "set.earlier.skip": "Not needed",
  "set.earlier.leave": "Go on without them",
  "set.earlier.leave.title": "Go on without the settings from before?",
- "set.earlier.leave.d": "Your photos and files stay as they are. The settings kept on the archive are replaced by the ones of this system.",
+ "set.earlier.leave.d": "Your photos and files stay as they are. The settings kept on the archive are replaced by the ones of this system. Phones that were paired before must be paired again.",
  "set.earlier.ask": "Bring back the settings from before",
  "set.earlier.ask.d": "Type the ALP-OS Password of the system that used this archive before.",
  "set.earlier.label": "Password from before",

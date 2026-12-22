@@ -13,8 +13,13 @@
 //!   Password. Without an ALP-OS Password there is no backup: nothing is
 //!   ever written readable.
 //!
-//! Never in it: the ALP-OS Password, the words, a key of the archive, a
-//! Wi-Fi password, anything about the Secret folder or faces.
+//! Beside the settings it holds what paired phones need to go on
+//! ([`crate::phonekeys`]). That part stands on its own: damaged, it is left
+//! out, and the settings still come back.
+//!
+//! Never in it: the ALP-OS Password, the phones' password, the words, a key
+//! of the archive, a Wi-Fi password, anything about the Secret folder or
+//! faces.
 //!
 //! Whose backup is on the archive: an index that made it or took it back
 //! holds [`TAKEN_REL`]. Without that note the backup is from an earlier
@@ -31,7 +36,7 @@ use std::time::{Duration, Instant};
 use alp_crypto::keys::UnlockKey;
 use alp_storage::backup_box::{BackupBox, By};
 use alp_storage::pool::{Run, System};
-use serde_json::{Value, json};
+use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::work::{self, Kind};
@@ -56,6 +61,10 @@ const RETRY: Duration = Duration::from_secs(3600);
 pub struct Settings<'a> {
     pub now: &'a dyn Fn() -> Value,
     pub take_back: &'a dyn Fn(&Value) -> Result<(), String>,
+    /// The phones' part as JSON text (`phonekeys::kept`).
+    pub phones: &'a dyn Fn() -> Option<Zeroizing<String>>,
+    /// It comes back. What fails there is said there: nothing waits for it.
+    pub phones_back: &'a dyn Fn(&Value),
 }
 
 /// The archive is also closed by `alpctl` (its unit's stop), so a lock
@@ -179,24 +188,24 @@ impl Place {
     }
 }
 
-/// The content of a backup with these settings.
-fn content(settings: &Value) -> Zeroizing<Vec<u8>> {
+/// The content of a backup now.
+fn content(s: &Settings) -> Zeroizing<Vec<u8>> {
+    let phones = (s.phones)();
+    let phones = phones.as_ref().map_or("null", |p| p.as_str());
+    let settings = (s.now)();
     Zeroizing::new(
-        json!({"version": VERSION, "settings": settings})
-            .to_string()
-            .into_bytes(),
+        format!(r#"{{"version":{VERSION},"settings":{settings},"phones":{phones}}}"#).into_bytes(),
     )
 }
 
-/// The settings in a backup's content. A later version's are taken too:
-/// each setting is checked on its own when it is taken back.
-fn settings_in(content: &[u8]) -> Result<Value, String> {
+/// The settings and the phones' part in a backup's content. A later
+/// version's are taken too: each setting is checked on its own when it is
+/// taken back.
+fn parts_in(content: &[u8]) -> Result<(Value, Value), String> {
     let mut v: Value = serde_json::from_slice(content)
         .map_err(|_| "the settings' backup cannot be read".to_string())?;
-    match v.get_mut("settings").map(Value::take) {
-        Some(s @ Value::Object(_)) => Ok(s),
-        _ => Err("the settings' backup holds no settings".into()),
-    }
+    let mut part = |k: &str| v.get_mut(k).map(Value::take).unwrap_or_default();
+    Ok((part("settings"), part("phones")))
 }
 
 /// Every minute: takes an earlier system's settings back where that needs
@@ -221,7 +230,7 @@ fn step(p: &Place, s: &Settings, m: &mut Memory, r: &mut dyn Run) -> Result<(), 
         if p.earlier() {
             restore(p, s, &p.read_in_pool()?)?;
         }
-        let now = content(&(s.now)());
+        let now = content(s);
         if m.written.as_ref() == Some(&now) {
             return Ok(());
         }
@@ -243,7 +252,7 @@ fn step(p: &Place, s: &Settings, m: &mut Memory, r: &mut dyn Run) -> Result<(), 
     let Some(key) = kept_key(p) else {
         return Ok(());
     };
-    let now = content(&(s.now)());
+    let now = content(s);
     if m.written.as_ref() == Some(&now) {
         return Ok(());
     }
@@ -313,7 +322,7 @@ fn with_password(
     // A new key each time: whoever kept the old container and its key
     // cannot open the new one.
     let key = UnlockKey::generate().map_err(|e| e.to_string())?;
-    let now = content(&(s.now)());
+    let now = content(s);
     write(|| {
         p.make_dir()?;
         let old = kept;
@@ -339,10 +348,16 @@ fn kept_key(p: &Place) -> Option<UnlockKey> {
 }
 
 fn restore(p: &Place, s: &Settings, found: &[u8]) -> Result<(), String> {
-    match settings_in(found) {
-        Ok(settings) => {
-            (s.take_back)(&settings)?;
-            eprintln!("alpd: the settings kept on the archive were taken back");
+    match parts_in(found) {
+        Ok((settings, mut phones)) => {
+            if settings.is_object() {
+                (s.take_back)(&settings)?;
+                eprintln!("alpd: the settings kept on the archive were taken back");
+            }
+            if phones.is_object() {
+                (s.phones_back)(&phones);
+            }
+            crate::phonekeys::wipe(&mut phones);
         }
         // Damaged: nothing to take back, and no reason to keep it.
         Err(e) => eprintln!("alpd: {e}"),
@@ -400,6 +415,7 @@ mod tests {
     use super::*;
     use alp_storage::backup_box::MAPPER;
     use alp_storage::pool::Out;
+    use serde_json::json;
     use std::cell::RefCell;
 
     /// cryptsetup as `backup_box` uses it: the two slots stand in a file
@@ -499,6 +515,8 @@ mod tests {
         }
     }
 
+    const PHONES: &str = r#"{"files":{},"remote":false}"#;
+
     /// Runs `f` with settings that start as `v`; what they are afterwards.
     fn with(v: Value, f: impl FnOnce(&Settings) -> Result<(), String>) -> Value {
         let at = RefCell::new(v);
@@ -508,6 +526,8 @@ mod tests {
                 at.replace(k.clone());
                 Ok(())
             },
+            phones: &|| Some(Zeroizing::new(PHONES.into())),
+            phones_back: &|k| assert_eq!(k.to_string(), PHONES),
         })
         .unwrap();
         at.into_inner()
@@ -532,7 +552,7 @@ mod tests {
         let got = with(json!({"x": 3}), |s| step(&b, s, &mut memory(), &mut r));
         assert_eq!(got, json!({"x": 3}));
         assert_eq!(
-            settings_in(&b.read_in_pool().unwrap()).unwrap(),
+            parts_in(&b.read_in_pool().unwrap()).unwrap().0,
             json!({"x": 3})
         );
     }
@@ -607,7 +627,7 @@ mod tests {
             let got = with(json!({"x": 1}), |s| step(&a, s, &mut memory(), &mut r));
             assert_eq!(got, json!({"x": 1}));
             assert_eq!(
-                settings_in(&a.read_in_pool().unwrap()).unwrap(),
+                parts_in(&a.read_in_pool().unwrap()).unwrap().0,
                 json!({"x": 1})
             );
         }

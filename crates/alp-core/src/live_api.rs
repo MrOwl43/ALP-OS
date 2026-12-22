@@ -12,8 +12,8 @@ use alp_live::fail::Fail;
 use alp_live::importjob::Choice;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
-    importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
-    recovery, secret, secret_move, sysbackup, update, wifi, wifidriver,
+    importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck, prefs, qr,
+    reboot_schedule, recovery, secret, secret_move, sysbackup, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -380,7 +380,49 @@ impl KeptSettings {
         f(&sysbackup::Settings {
             now: &|| lock(&self.prefs).backup_json(),
             take_back: &|kept| self.take_back(kept),
+            phones: &|| phonekeys::kept(lock(&self.prefs).remote_access),
+            phones_back: &|kept| self.phones_back(kept),
         })
+    }
+
+    /// Phones paired before go on without pairing again. Whatever fails
+    /// here is only logged: they can be paired again.
+    fn phones_back(&self, kept: &Value) {
+        let back = match phonekeys::take_back(kept) {
+            Ok(Some(b)) => b,
+            Ok(None) => {
+                eprintln!("alpd: phones are paired with this system; those from before stay out");
+                return;
+            }
+            Err(e) => {
+                eprintln!("alpd: the phones from before must be paired again: {e}");
+                return;
+            }
+        };
+        eprintln!("alpd: phones paired before can connect again");
+        if let Some(relay) = back.remote.filter(|_| live_tunnel::available()) {
+            let mut p = lock(&self.prefs);
+            let mut next = p.clone();
+            next.remote_access = true;
+            next.remote_relay = relay;
+            match next.save_to(&self.file) {
+                Ok(()) => *p = next,
+                Err(e) => eprintln!("alpd: remote access stays off: {e}"),
+            }
+        }
+        // The certificate, nginx and the tunnel take the keys; slow, and
+        // the backup's lock is held here.
+        std::thread::spawn(|| {
+            if live_tunnel::available() {
+                // `watch_tunnel` starts it again with the key from before.
+                live_tunnel::stop();
+            }
+            let _ = immich::certificate_for(&live::addresses(&live::ports()));
+            if let Err(e) = pairing::write_map() {
+                eprintln!("alpd: device allowlist: {}", e.message);
+            }
+            systemctl(&["try-reload-or-restart", "nginx.service"]);
+        });
     }
 
     fn take_back(&self, kept: &Value) -> Result<(), String> {
@@ -2645,6 +2687,9 @@ impl Live {
                         Err(e) => eprintln!("alpd: phone: idle devices not checked: {}", e.message),
                     }
                     last_idle = Some(Instant::now());
+                }
+                if index::is_open() && immich::state() == immich::State::Ready {
+                    immich::sign_out_removed();
                 }
                 if index::is_open() {
                     // Failures are logged by tls::ensure; the phone screen shows them.

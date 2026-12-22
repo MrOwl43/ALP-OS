@@ -33,6 +33,7 @@ pub mod logsave;
 pub mod media;
 pub mod name;
 pub mod pairing;
+pub mod phonekeys;
 pub mod pick;
 pub mod pool;
 pub mod poolcheck;

@@ -97,8 +97,7 @@ member). The owner chose on 2026-12-22 to give every member a key slot for the A
   disk, also a USB disk kept elsewhere; before, only the system disk exposed it. The words slots had
   the same exposure already, and the slots use the same argon2id cost as the index. The setup text
   keeps saying "use a password you do not use anywhere else".
-- **Still to build:** the paired phones in the backup (plan `docs/plans/0.3-restore-adr0041.md`).
-  The restore screens and the settings' backup are built (below).
+- The restore screens, the settings' backup and the paired phones in it are built (below).
   No marker yet records "the password opens this archive"; a later step adds one.
 
 ## Amendment 2026-12-22: how the settings' backup is kept (`alp-live` `sysbackup.rs`)
@@ -112,7 +111,7 @@ member). The owner chose on 2026-12-22 to give every member a key slot for the A
   ALP-OS Password (argon2id, 256 MiB). It is made when the password is typed, and made again, with a new
   key, after a password change. A system without an ALP-OS Password keeps no backup: nothing is ever
   written readable.
-- **Never in it:** the ALP-OS Password, the words, any key of the archive, Wi-Fi passwords, and anything
+- **Never in it:** the ALP-OS Password, the phones' password, the words, any key of the archive, Wi-Fi passwords, and anything
   about the Secret folder or faces. Left out too: what belongs to one computer (screen size and mode,
   its hardware clock).
 - **No index header and no database pointer:** the new index gets the archive's key by the restore path
@@ -126,6 +125,26 @@ member). The owner chose on 2026-12-22 to give every member a key slot for the A
   go on without them.
 - **Taking back:** each setting is checked like a request; one that was already chosen on the new system
   stays as chosen there.
+
+## Amendment 2026-12-22 (owner decision): paired phones go on after a restore (`alp-live` `phonekeys.rs`)
+
+The owner decided that phones which were paired keep working on the new system without pairing again, and that the data in the
+archive comes first: a phones' part that is damaged or fails is left out, and the phones are paired again.
+
+- **What is kept,** in the same backup as the settings and encrypted like them: the server's identity key, its CA (key, certificate and
+  number), the remote access key with its number and relay, the signed list of phones, "only paired phones", and whether remote access was on.
+- **No password:** the ALP-OS Password and the phones' password are not in it. A phone stays signed in at the photo service because its
+  sign-in comes back with the gallery's own database. The new system makes its own phones' password for phones that are added later;
+  that no longer signs out the ones that came back.
+- **Taking back:** the keys are checked with openssl first (each is the kind it should be, and the CA's certificate fits its key), then they take
+  the place of the new system's own, the list of phones last. A power cut before that starts it again. A new system that has a
+  phone paired already takes nothing back: its phones know its new identity.
+- **A removed phone stays out.** The list of phones is newer than the gallery's database can be, so a sign-in of a removed phone that came back
+  with an older database is ended. Signing a phone out also asks for a new backup of the database.
+- **Not on the way to the archive:** the photos and files are opened before and without it; settings are taken back even when the phones' part cannot be.
+- **Security, new exposure:** who opens the backup can pose as this server to its phones and let a phone in. On an encrypted archive that needs
+  what opens the archive itself. On one without encryption it needs the ALP-OS Password, which can be guessed offline from the
+  container (argon2id, 256 MiB); the photos on such a disk are readable anyway. The CA can only vouch for `alparchive.local` and private addresses.
 
 ## Amendment 2026-12-22: restoring an archive that is on more than one disk (`alp-storage` `whole.rs`)
 

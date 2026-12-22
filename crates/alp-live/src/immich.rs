@@ -545,7 +545,10 @@ pub fn remove_device(id: &str) -> Result<(), Fail> {
     as_family(|auth| {
         let r = call("DELETE", &format!("/sessions/{id}"), auth, None)?;
         match r.status {
-            200..=299 => Ok(()),
+            200..=299 => {
+                crate::immich_restore::backup_again();
+                Ok(())
+            }
             400 | 404 => Err(Fail::new(
                 "phone.device_unknown",
                 "This device is not known.",
@@ -801,7 +804,20 @@ fn ensure_phone_password() -> Result<Zeroizing<String>, Fail> {
 pub fn new_phone_password() -> Result<(), Fail> {
     let _ = fs::remove_file(family_phone_marker());
     let _ = fs::remove_file(phone_password_file());
-    set_family_password()
+    set_family_password()?;
+    // A new password does not end the sessions of phones signed in with
+    // the old one: end them all (alpd's key is no session).
+    as_family(|auth| {
+        let r = call("DELETE", "/sessions", auth, None)?;
+        match r.status {
+            200..=299 => Ok(()),
+            s => Err(failed(format!(
+                "The photo service did not sign the phones out (answer {s})."
+            ))),
+        }
+    })?;
+    crate::immich_restore::backup_again();
+    Ok(())
 }
 
 /// Sign in as `email`, run `f` with the bearer header, sign out.
@@ -825,8 +841,9 @@ fn signed_in<T>(email: &str, pw: &str, f: impl FnOnce(&str) -> Result<T, Fail>) 
 
 /// Make the family account, or give it the phone password. Then keep only
 /// a key of the family account for alpd's own calls, never the password.
-/// When the account already existed its phones are signed out (they sign
-/// in again with the phone password). The ALP-OS Password is not an
+/// When the account already existed (the gallery came back on a new system,
+/// ADR 0025) its phones stay signed in: they go on without pairing again
+/// (ADR 0041). The ALP-OS Password is not an
 /// argument on purpose: it never reaches the photo service.
 pub fn set_family_password() -> Result<(), Fail> {
     let main = ensure_phone_password()?;
@@ -834,7 +851,6 @@ pub fn set_family_password() -> Result<(), Fail> {
     let key = admin_key()?;
     let auth = api_key_header(&key);
     let id = family_id(&key)?;
-    let existed = id.is_some();
     let r = match id {
         Some(id) => call(
             "PUT",
@@ -882,11 +898,6 @@ pub fn set_family_password() -> Result<(), Fail> {
             .ok_or_else(|| failed(key_refused(r.status, r.json().as_ref())))
     })?;
     write_secret(&family_key_path(), &family_key)?;
-    if existed {
-        // A new password does not end the sessions of phones signed in with
-        // the old one: end them all (the new key is no session).
-        let _ = call("DELETE", "/sessions", &api_key_header(&family_key), None);
-    }
     write_secret(&family_phone_marker(), "1\n")?;
     let _ = fs::remove_file(family_password_path());
     Ok(())
@@ -1338,6 +1349,10 @@ fn family_devices(id: &str, auth: &str) -> Option<Vec<Device>> {
 /// already: a sign-in that stays (photo service down) is only a row the
 /// owner can remove by hand.
 pub fn sign_out_pairing(serial: &str) {
+    sign_out_pairings(&[serial]);
+}
+
+fn sign_out_pairings(serials: &[&str]) {
     let Ok(k) = fs::read_to_string(key_path()).map(|k| Zeroizing::new(k.trim().to_string())) else {
         return;
     };
@@ -1347,7 +1362,7 @@ pub fn sign_out_pairing(serial: &str) {
     let mine = family_devices(&id, &api_key_header(&k))
         .unwrap_or_default()
         .into_iter()
-        .filter(|d| d.pairing.as_deref() == Some(serial));
+        .filter(|d| d.pairing.as_deref().is_some_and(|p| serials.contains(&p)));
     for d in mine {
         if let Err(e) = remove_device(&d.id) {
             eprintln!(
@@ -1355,6 +1370,21 @@ pub fn sign_out_pairing(serial: &str) {
                 e.key
             );
         }
+    }
+}
+
+/// Signs out what a phone that was removed is still signed in with: the
+/// gallery's database may have come back from a backup made before the
+/// phone was removed (ADR 0041).
+pub fn sign_out_removed() {
+    let all = crate::pairing::devices();
+    let gone: Vec<&str> = all
+        .iter()
+        .filter(|d| d.revoked)
+        .map(|d| d.serial.as_str())
+        .collect();
+    if !gone.is_empty() {
+        sign_out_pairings(&gone);
     }
 }
 
