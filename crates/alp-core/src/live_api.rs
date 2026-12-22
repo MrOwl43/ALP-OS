@@ -583,6 +583,25 @@ fn stick_in_setup(require_index: bool, lock_state: &str) -> Result<(), Fail> {
     }
 }
 
+/// The few routes that answer before the console is signed in. Every other
+/// one is refused there, so a new route is closed unless it is added here.
+fn open_to_all(route: &str) -> bool {
+    matches!(
+        route,
+        "state"
+            | "unlock"
+            | "password/setup"
+            | "console/signin"
+            | "console/lock"
+            // The maintenance login's own password is asked on tty2.
+            | "console/tty2"
+            | "power/off"
+            // A phone that is pairing (ADR 0017): its token is the credential.
+            | "pair/v1/request"
+            | "pair/v1/status"
+    )
+}
+
 fn locked() -> Fail {
     Fail::new(
         "locked",
@@ -3334,21 +3353,7 @@ impl Live {
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
         }
-        let free = matches!(
-            route,
-            "state"
-                | "unlock"
-                | "password/setup"
-                | "console/signin"
-                | "console/lock"
-                // The maintenance login's own password is asked on tty2.
-                | "console/tty2"
-                | "power/off"
-                // A phone that is pairing (ADR 0017): its token is the credential.
-                | "pair/v1/request"
-                | "pair/v1/status"
-        );
-        if !free && !self.console_open(req, true) {
+        if !open_to_all(route) && !self.console_open(req, true) {
             return err(&Fail::new("console.locked", "Sign in first."));
         }
         let r: Result<Response, Fail> = match route {
@@ -10419,6 +10424,27 @@ mod tests {
         assert_eq!(s, 202);
         wait(&l);
         assert_eq!(ERASE.load(Ordering::SeqCst), 1, "erased");
+    }
+
+    /// The person's files, photos and messages: nobody gets at them, or
+    /// changes them, without the ALP-OS Password.
+    #[test]
+    fn files_photos_and_the_log_wait_for_the_password() {
+        for route in [
+            "home/background",
+            "home/background/photo",
+            "archive/check",
+            "archive/check/stop",
+            "log/save",
+            "files/list",
+            "files/view",
+            "files/export/find",
+            "files/export/start",
+            "media/import/list",
+        ] {
+            assert!(!open_to_all(route), "{route}");
+        }
+        assert!(open_to_all("console/signin"));
     }
 
     /// ADR 0057: every route needs the signed-in console, and the folder
