@@ -45,13 +45,13 @@ fn line(s: &str, classes: &[&str]) -> gtk4::Label {
 }
 
 /// The disk and the bin it goes to (demo 0.28's picture, standing still).
-fn scene() -> gtk4::Box {
+fn scene(disk: &str) -> gtk4::Box {
     let b = gtk4::Box::builder()
         .spacing(style::px(36))
         .halign(gtk4::Align::Center)
         .css_classes(["wiz-scene"])
         .build();
-    b.append(&style::glyph("alp:exthdd", Tone::Grey, 60));
+    b.append(&style::glyph(disk, Tone::Grey, 60));
     b.append(&style::icon("go-next-symbolic", 22));
     b.append(&style::glyph("alp:trash", Tone::Grey, 60));
     b
@@ -168,7 +168,7 @@ impl DeletePage {
             }
             Page::Stop => {
                 inner.append(&style::glyph("alp:stophand", Tone::Bad, 150));
-                inner.append(&scene());
+                inner.append(&scene(w.icon));
                 inner.append(&line(
                     &format!("You are about to DELETE {}.", w.what()),
                     &["title-3"],
@@ -180,7 +180,7 @@ impl DeletePage {
                 inner.append(&row);
             }
             Page::LastChance => {
-                inner.append(&scene());
+                inner.append(&scene(w.icon));
                 inner.append(&line(text::LAST_TITLE, &["title-1"]));
                 let why = gtk4::Box::builder()
                     .spacing(style::px(6))

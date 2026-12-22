@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Settings > All disks, as in demo 0.28: every disk connected, what it is
+//! and what is on it. Nothing here changes a disk; the button opens the
+//! Disks page (behind the password).
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use alp_screen::model::home::size;
+use alp_screen::set::{self, DiskItem};
+use gtk4::prelude::*;
+use libadwaita::prelude::*;
+
+use crate::dialogs::Ctx;
+use crate::style::{self, Tone};
+
+pub struct AllDisks {
+    ctx: Ctx,
+    pub root: gtk4::Box,
+    list: gtk4::ListBox,
+    note: style::Note,
+    asked: Cell<bool>,
+}
+
+impl AllDisks {
+    /// The list; read again each time the tab opens.
+    pub fn new(ctx: &Ctx) -> Rc<Self> {
+        let list = gtk4::ListBox::builder()
+            .css_classes(["boxed-list"])
+            .selection_mode(gtk4::SelectionMode::None)
+            .build();
+        let note = style::Note::new("", "");
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .build();
+        root.append(&list);
+        root.append(&note.root);
+        let u = Rc::new(AllDisks {
+            ctx: ctx.clone(),
+            root,
+            list,
+            note,
+            asked: Cell::new(false),
+        });
+        // The page keeps it: it lives as long as Settings.
+        let v = u.clone();
+        u.root.connect_map(move |_| v.load());
+        u
+    }
+
+    fn load(self: &Rc<Self>) {
+        if self.asked.replace(true) {
+            return;
+        }
+        let u = self.clone();
+        self.ctx.run(
+            |c| c.get("live/disks"),
+            move |r| {
+                u.asked.set(false);
+                match r {
+                    Ok(v) => u.show(&set::disks(&v)),
+                    Err(e) => u.note.say("bad", &u.ctx.texts.err(&e.key, &e.message)),
+                }
+            },
+        );
+    }
+
+    fn show(&self, disks: &[DiskItem]) {
+        while let Some(c) = self.list.first_child() {
+            self.list.remove(&c);
+        }
+        self.note.set("");
+        self.list.set_visible(!disks.is_empty());
+        for d in disks {
+            let row = crate::icon_row(
+                &gtk4::glib::markup_escape_text(&d.title()),
+                if d.kind == "internal" {
+                    "drive-harddisk-symbolic"
+                } else {
+                    "drive-removable-media-symbolic"
+                },
+                Tone::Blue,
+            );
+            let kind = match d.kind.as_str() {
+                k @ ("stick" | "internal") => format!("disks.kind.{k}"),
+                _ => "disks.kind.external".to_string(),
+            };
+            row.set_subtitle(&format!("{} · {}", self.ctx.t(&kind), size(d.size_bytes)));
+            let (key, tone) = holds(d);
+            row.add_suffix(
+                &gtk4::Label::builder()
+                    .label(self.ctx.t(key))
+                    .css_classes(["pill-chip", tone.class()])
+                    .valign(gtk4::Align::Center)
+                    .build(),
+            );
+            self.list.append(&row);
+        }
+    }
+}
+
+/// What is on the disk, in the demo's words.
+fn holds(d: &DiskItem) -> (&'static str, Tone) {
+    match d.role.as_str() {
+        "system" => ("alldisks.system", Tone::Blue),
+        "backup" => ("alldisks.archive", Tone::Ok),
+        _ if d.parts.is_empty() => ("alldisks.empty", Tone::Grey),
+        _ => ("alldisks.files", Tone::Grey),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_disk_says_what_is_on_it() {
+        let v = json!({"disks": [
+            {"id": "a", "name": "sda", "model": "Stick", "kind": "stick", "role": "system", "size_bytes": 1, "parts": []},
+            {"id": "b", "name": "sdb", "model": "WD", "kind": "external", "role": "backup", "size_bytes": 1, "parts": []},
+            {"id": "c", "name": "sdc", "model": "New", "kind": "external", "role": "other", "size_bytes": 1, "parts": []},
+            {"id": "d", "name": "sdd", "model": "Old", "kind": "external", "role": "other", "size_bytes": 1,
+             "parts": [{"partuuid": "p", "label": "X", "name": "sdd1", "fs": "ntfs", "size_bytes": 1}]}]});
+        let mut keys: Vec<_> = set::disks(&v).iter().map(|d| holds(d).0).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "alldisks.archive",
+                "alldisks.empty",
+                "alldisks.files",
+                "alldisks.system"
+            ]
+        );
+    }
+}

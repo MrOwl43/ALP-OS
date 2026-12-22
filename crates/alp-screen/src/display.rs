@@ -55,7 +55,26 @@ impl DisplayUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
         page.set_vexpand(true);
-        // The screen first: resolution and scale (owner, 0.2.87).
+        // As in demo 0.28: Appearance, then the display settings.
+        let looks = adw::PreferencesGroup::builder()
+            .title(ctx.t("disp.look"))
+            .build();
+        looks.add(&appearance::look_row(ctx, "disp.theme"));
+        let bg = crate::icon_row(
+            &ctx.t("set.homebg"),
+            "image-x-generic-symbolic",
+            Tone::Violet,
+        );
+        bg.set_subtitle(&ctx.t("set.homebg.d"));
+        let pick = gtk4::Box::builder()
+            .spacing(style::px(6))
+            .valign(gtk4::Align::Center)
+            .build();
+        pick.append(&style::icon("object-select-symbolic", 16));
+        pick.append(&gtk4::Label::new(Some(&ctx.t("bg.blue"))));
+        bg.add_suffix(&pick);
+        looks.add(&bg);
+        page.add(&looks);
         let screen = ScreenRows::new(ctx);
         page.add(&screen.group);
 
@@ -131,20 +150,6 @@ impl DisplayUi {
         natural.add_prefix(&style::chip("input-touchpad-symbolic", Tone::Grey, 20));
         g.add(&natural);
 
-        let bg = crate::icon_row(
-            &ctx.t("set.homebg"),
-            "image-x-generic-symbolic",
-            Tone::Violet,
-        );
-        bg.set_subtitle(&ctx.t("set.homebg.d"));
-        let pick = gtk4::Box::builder()
-            .spacing(style::px(6))
-            .valign(gtk4::Align::Center)
-            .build();
-        pick.append(&style::icon("object-select-symbolic", 16));
-        pick.append(&gtk4::Label::new(Some(&ctx.t("bg.blue"))));
-        bg.add_suffix(&pick);
-        g.add(&bg);
         page.add(&g);
 
         let ui = Rc::new(DisplayUi {
@@ -357,11 +362,9 @@ impl ScreenRows {
     }
 
     fn build(ctx: &Ctx, compact: bool) -> Rc<Self> {
-        let t = &ctx.texts;
         let group = adw::PreferencesGroup::new();
         if !compact {
-            group.set_title(&crate::setup::text(t, "disp.screen", "Screen"));
-            group.add(&appearance::look_row(ctx));
+            group.set_title(&ctx.t("disp.settings"));
         }
         let res = adw::ComboRow::builder()
             .title(ctx.t("set.res"))
@@ -373,16 +376,9 @@ impl ScreenRows {
         if compact {
             res.set_subtitle("");
         }
-        if !compact {
-            group.add(&res);
-        }
         let scale = adw::ComboRow::builder()
-            .title(crate::setup::text(t, "disp.scale", "Scale"))
-            .subtitle(crate::setup::text(
-                t,
-                "disp.scale.d",
-                "Makes text and controls bigger or smaller.",
-            ))
+            .title(ctx.t("disp.size"))
+            .subtitle(ctx.t("disp.scale.d"))
             .model(&gtk4::StringList::new(&[]))
             .build();
         scale.add_prefix(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
@@ -391,6 +387,7 @@ impl ScreenRows {
         }
         if !compact {
             group.add(&scale);
+            group.add(&res);
         }
         let note = style::Note::new("bad", "");
         note.root.set_margin_top(style::px(8));

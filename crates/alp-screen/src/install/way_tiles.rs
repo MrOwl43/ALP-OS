@@ -95,6 +95,9 @@ impl WayTiles {
         words.append(&style::text(&t.t("install.best.d"), &["dim-label"], false));
         let line = gtk4::Box::builder().spacing(style::px(18)).build();
         let pic = style::glyph("alp:search", Tone::Grey, 36);
+        // White on its blue tile in both looks.
+        pic.add_css_class("on-colour");
+        style::set_icon(&pic, "alp:search");
         pic.add_css_class("way-best-icon");
         pic.set_valign(gtk4::Align::Center);
         line.append(&pic);

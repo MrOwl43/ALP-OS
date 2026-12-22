@@ -473,7 +473,10 @@ pub mod install {
     /// them. The list is left out only when the person has already said yes
     /// to everything the plan deletes: each disk is the one the cards showed
     /// (name, model, exact size and what is on it), and it is empty or went
-    /// through the delete screens (`confirmed`). Anything else is shown.
+    /// through the delete screens (`confirmed`). A disk with a system on it
+    /// (Windows, macOS) comes without its contents in the list; the delete
+    /// screens named that system, so there the yes counts for the same disk.
+    /// Anything else is shown.
     pub fn plan_was_agreed(p: &Plan, shown: &[Disk], confirmed: &[String]) -> bool {
         !p.erases.is_empty()
             && p.erases.len() == p.erase_ids.len()
@@ -482,7 +485,8 @@ pub mod install {
                 shown.iter().any(|d| {
                     d.name == *name
                         && d.size_bytes > 0
-                        && d.contents == *contents
+                        && (d.contents == *contents
+                            || (!d.usable && d.contents.is_empty() && confirmed.contains(name)))
                         && p.erase_ids.iter().any(|(n, model, bytes)| {
                             n == name && *model == d.model && *bytes == d.size_bytes
                         })
@@ -2915,6 +2919,7 @@ mod tests {
             model: model.into(),
             size_bytes: bytes,
             contents: on.iter().map(|s| s.to_string()).collect(),
+            usable: true,
             ..Disk::default()
         };
         let shown = [
@@ -2934,6 +2939,23 @@ mod tests {
         ] {
             assert!(!ok(&p, &[other, shown[1].clone()], &yes));
         }
+        // A Windows disk is listed without its contents: the yes on its own
+        // delete screens counts, and only that.
+        let windows = Disk {
+            usable: false,
+            ..disk("sdb", "WD", 2000, &[])
+        };
+        let listed = [shown[0].clone(), windows.clone()];
+        assert!(ok(&p, &listed, &yes));
+        assert!(!ok(&p, &listed, &[]));
+        let swapped = Disk {
+            size_bytes: 2001,
+            ..windows
+        };
+        assert!(!ok(&p, &[shown[0].clone(), swapped], &yes));
+        // An empty disk that got files since is not that case.
+        let was_empty = disk("sdb", "WD", 2000, &[]);
+        assert!(!ok(&p, &[shown[0].clone(), was_empty], &yes));
         // A disk the cards never showed; no token; nothing to delete.
         assert!(!ok(&p, &shown[..1], &yes));
         let mut q = p.clone();

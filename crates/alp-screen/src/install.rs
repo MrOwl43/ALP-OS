@@ -25,6 +25,7 @@
 //!   picked. A full install with another empty disk inside then asks
 //!   "Add a second hard disk?" (second copy by default, or all the space).
 
+mod second;
 mod way_tiles;
 
 use std::cell::RefCell;
@@ -120,7 +121,9 @@ enum View {
     /// "Add a second hard disk?" (demo 0.28): after an archive card, in a
     /// full install with another empty disk inside.
     Second,
-    /// "Find the best option for me" (S5): alp-installer's advice.
+    /// "Find the best option" (demo 0.28): the disks we found.
+    Found,
+    /// Then alp-installer's advice (S5).
     Best,
 }
 
@@ -280,10 +283,14 @@ pub struct InstallUi {
     system_delete: RefCell<Option<String>>,
     /// "Add a second hard disk?": the disks, and the two ways to use them.
     second_group: adw::PreferencesGroup,
+    /// The picture and the line under it ("Your first disk is …").
+    second_head: adw::PreferencesGroup,
+    second_line: gtk4::Label,
+    second_hero: gtk4::Image,
     second_rows: RefCell<Vec<(String, adw::ActionRow, gtk4::CheckButton)>>,
     space_group: adw::PreferencesGroup,
-    mirror: gtk4::CheckButton,
-    all_space: gtk4::CheckButton,
+    mirror: gtk4::ToggleButton,
+    all_space: gtk4::ToggleButton,
     mode: std::cell::Cell<Mode>,
     view: std::cell::Cell<View>,
     title: gtk4::Label,
@@ -299,6 +306,9 @@ pub struct InstallUi {
     /// The advice alpd sent with the disk list (`best`), and its page.
     best: RefCell<Value>,
     best_group: adw::PreferencesGroup,
+    /// "Disks we found" over the advice.
+    found_group: adw::PreferencesGroup,
+    found_rows: RefCell<Vec<adw::ActionRow>>,
     best_rows: RefCell<Vec<adw::ActionRow>>,
     keep_os: gtk4::Switch,
     keep_os_row: adw::ActionRow,
@@ -522,7 +532,16 @@ impl InstallUi {
             .map(|w| (w, tiles.check(w)))
             .into();
         // "Find the best option for me": the advice, recommended first.
-        let best_group = adw::PreferencesGroup::builder().visible(false).build();
+        // As in demo 0.28: the disks we found, then what we suggest.
+        let found_group = adw::PreferencesGroup::builder()
+            .title(t.t("install.best.found"))
+            .description(t.t("install.best.connect"))
+            .visible(false)
+            .build();
+        let best_group = adw::PreferencesGroup::builder()
+            .title(t.t("install.best.suggest"))
+            .visible(false)
+            .build();
         let keep_os = gtk4::Switch::builder().valign(gtk4::Align::Center).build();
         let keep_os_row = adw::ActionRow::builder()
             .title(text(
@@ -588,49 +607,17 @@ impl InstallUi {
         cards_group.add(&cards.root);
         // "Add a second hard disk?" (demo 0.28).
         let second_group = adw::PreferencesGroup::builder().visible(false).build();
+        let second_head = adw::PreferencesGroup::builder().visible(false).build();
+        let second_line = style::text("", &["dim-label"], true);
+        second_head.add(&second_line);
         let space_group = adw::PreferencesGroup::builder().visible(false).build();
-        let mirror = gtk4::CheckButton::new();
-        let all_space = gtk4::CheckButton::new();
-        all_space.set_group(Some(&mirror));
-        mirror.set_active(true);
-        let mirror_row = adw::ActionRow::builder()
-            .title(text(t, "install.two.mirror", "Keep a second copy (safer)"))
-            .subtitle(text(
-                t,
-                "install.two.mirror.d",
-                "Both disks hold the same photos and files.",
-            ))
-            .subtitle_lines(0)
-            .build();
-        mirror_row.add_prefix(&mirror);
-        mirror_row.set_activatable_widget(Some(&mirror));
-        let space_help = style::Help::new(
-            "",
-            &text(
-                t,
-                "install.two.all.help",
-                "If one disk breaks, the files on it are lost.",
-            ),
-        );
-        let all_row = adw::ActionRow::builder()
-            .title(text(t, "install.two.all", "Use all the space"))
-            .subtitle(text(
-                t,
-                "install.two.all.d",
-                "You get the space of both disks.",
-            ))
-            .subtitle_lines(0)
-            .build();
-        all_row.add_prefix(&all_space);
-        all_row.add_suffix(&space_help.button);
-        all_row.set_activatable_widget(Some(&all_space));
-        for r in [&mirror_row, &all_row] {
-            r.add_css_class("big-choice");
-            space_group.add(r);
-        }
+        let (ways, mirror, all_space) = second::ways(&texts);
+        space_group.add(&ways);
         choose.add(&place_group);
+        choose.add(&found_group);
         choose.add(&best_group);
         choose.add(&cards_group);
+        choose.add(&second_head);
         choose.add(&second_group);
         choose.add(&space_group);
         choose.add(&system_group);
@@ -673,6 +660,14 @@ impl InstallUi {
                 next.upcast_ref(),
             ],
         );
+
+        // Only this question has a picture over its title, as in the demo.
+        let second_hero = style::hero("alp:hdd", Tone::Blue);
+        second_hero.set_visible(false);
+        second_hero.set_margin_top(style::px(10));
+        if let Some(b) = title.parent().and_downcast::<gtk4::Box>() {
+            b.insert_child_after(&second_hero, title.prev_sibling().as_ref());
+        }
 
         // Confirm.
         let confirm = adw::PreferencesPage::new();
@@ -804,6 +799,9 @@ impl InstallUi {
             cards_on: std::cell::Cell::new(false),
             system_delete: RefCell::new(None),
             second_group,
+            second_head,
+            second_line,
+            second_hero,
             second_rows: RefCell::new(Vec::new()),
             space_group,
             mirror: mirror.clone(),
@@ -820,6 +818,8 @@ impl InstallUi {
             best_row: best_row.clone(),
             best: RefCell::new(Value::Null),
             best_group,
+            found_group,
+            found_rows: RefCell::new(Vec::new()),
             best_rows: RefCell::new(Vec::new()),
             keep_os: keep_os.clone(),
             keep_os_row,
@@ -872,6 +872,10 @@ impl InstallUi {
                         return;
                     }
                     (View::Best, _) => {
+                        u.show_view(View::Found);
+                        return;
+                    }
+                    (View::Found, _) => {
                         u.show_view(View::Place);
                         return;
                     }
@@ -973,6 +977,10 @@ impl InstallUi {
                             ch.all_space = u.all_space.is_active();
                         }
                     }
+                    View::Found => {
+                        u.show_view(View::Best);
+                        return;
+                    }
                     View::Best => return,
                     View::System | View::Photos => {}
                 }
@@ -1072,7 +1080,7 @@ impl InstallUi {
             // can make a mirror of two disks; the cards pick one).
             View::Photos if self.keep_running.get() => None,
             View::Photos => Some(Page::FullArchive),
-            View::Place | View::Second | View::Best => None,
+            View::Place | View::Second | View::Found | View::Best => None,
         }
     }
 
@@ -1090,6 +1098,8 @@ impl InstallUi {
             };
             self.cards.show_cards(c, page);
         }
+        self.second_hero.set_visible(v == View::Second);
+        self.second_head.set_visible(v == View::Second);
         self.second_group.set_visible(v == View::Second);
         if v != View::Second {
             self.space_group.set_visible(false);
@@ -1117,27 +1127,20 @@ impl InstallUi {
             .unwrap_or_else(|| first.clone());
         self.title
             .set_label(&text(t, "install.two.title", "Add a second hard disk?"));
-        self.second_group.set_description(Some(
+        self.second_line.set_label(
             &text(
                 t,
                 "install.two.sub",
                 "Your ALP-Archive can use two hard disks. Your first disk is {name}.",
             )
             .replace("{name}", &first_name),
-        ));
+        );
         for (_, r, _) in self.second_rows.borrow_mut().drain(..) {
             self.second_group.remove(&r);
         }
         let list = disk_cards::second_disks(&self.disks.borrow(), &first, system.as_deref());
         for c in list {
-            let row = adw::ActionRow::builder()
-                .title(&c.title)
-                .subtitle(format!("{} \u{b7} {}", c.kind, c.size))
-                .build();
-            let check = gtk4::CheckButton::new();
-            row.add_prefix(&disk_icon(c.kind == "USB"));
-            row.add_prefix(&check);
-            row.set_activatable_widget(Some(&check));
+            let (row, check) = second::row(t, &c);
             let (u, name) = (self.clone(), c.disk.clone());
             check.connect_toggled(move |b| {
                 // One second disk at most; a second click takes it away.
@@ -1178,10 +1181,62 @@ impl InstallUi {
         self.next.set_sensitive(true);
     }
 
+    /// "Disks we found": each disk, where it is and what is on it.
+    fn sync_found(&self) {
+        let mut rows = self.found_rows.borrow_mut();
+        for r in rows.drain(..) {
+            self.found_group.remove(&r);
+        }
+        let t = &self.texts;
+        for d in self.disks.borrow().iter() {
+            let name = if d.model.is_empty() {
+                &d.name
+            } else {
+                &d.model
+            };
+            let inside = d.internal.unwrap_or(!d.usb);
+            let (key, disk_name) = install::plain_contents(&d.contents);
+            let on_it = match d.reason.as_ref() {
+                _ if d.reopenable => t.t("install.best.old"),
+                Some((k, s)) if d.contents.is_empty() && !d.usable => text(t, k, s),
+                _ => {
+                    let words = t.t_or(&format!("disk.has.{key}"), "disk.has.files");
+                    match disk_name {
+                        Some(n) => format!("{words} ({n})"),
+                        None => words,
+                    }
+                }
+            };
+            let row = adw::ActionRow::builder()
+                .title(gtk4::glib::markup_escape_text(&format!(
+                    "{name} · {}",
+                    d.size
+                )))
+                .subtitle(gtk4::glib::markup_escape_text(&format!(
+                    "{} · {on_it}",
+                    t.t(if inside {
+                        "install.best.inside"
+                    } else {
+                        "install.best.plugged"
+                    })
+                )))
+                .subtitle_lines(0)
+                .build();
+            row.add_prefix(&style::chip(
+                if inside { "alp:disk" } else { "alp:usbs" },
+                Tone::Blue,
+                20,
+            ));
+            self.found_group.add(&row);
+            rows.push(row);
+        }
+    }
+
     /// "Find the best option for me": alpd's advice (`best`), the
     /// recommended way first; Choose ticks that way on the first page.
     /// Nothing is changed by looking.
     fn sync_best(self: &Rc<Self>) {
+        self.sync_found();
         for r in self.best_rows.borrow_mut().drain(..) {
             self.best_group.remove(&r);
         }
@@ -1265,17 +1320,32 @@ impl InstallUi {
                 .subtitle_lines(0)
                 .build();
             if i == 0 {
-                row.add_suffix(&style::text(
-                    &text(t, "install.best.rec", "Recommended"),
-                    &["disk-chip", "chip-ok"],
-                    false,
-                ));
+                row.add_suffix(
+                    &gtk4::Label::builder()
+                        .label(t.t("install.best.rec"))
+                        .css_classes(["pill-chip", "tone-ok"])
+                        .valign(gtk4::Align::Center)
+                        .build(),
+                );
             }
             let choose = gtk4::Button::builder()
                 .label(text(t, "install.best.choose", "Choose"))
                 .valign(gtk4::Align::Center)
-                .css_classes(["pill", "suggested-action"])
+                .css_classes(if i == 0 {
+                    vec!["pill", "suggested-action"]
+                } else {
+                    vec!["pill"]
+                })
                 .build();
+            row.add_prefix(&style::chip(
+                match way {
+                    Way::Full => "alp:laptoptop",
+                    Way::Internal => "alp:hddin",
+                    _ => "alp:usbalp",
+                },
+                Tone::Blue,
+                24,
+            ));
             let u = self.clone();
             choose.connect_clicked(move |_| {
                 let check = match way {
@@ -1384,7 +1454,7 @@ impl InstallUi {
             }
             let u = ui.clone();
             ui.best_row
-                .connect_clicked(move |_| u.show_view(View::Best));
+                .connect_clicked(move |_| u.show_view(View::Found));
             let u = ui.clone();
             ui.keep_os.connect_active_notify(move |_| u.sync_best());
         }
@@ -1525,6 +1595,25 @@ impl InstallUi {
         self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
     }
 
+    /// Another card, picked after the password was saved (the first disk
+    /// could not be prepared): the setup's summary is behind, so the
+    /// plan is shown for confirming; nothing starts by itself.
+    fn ask_erase(self: &Rc<Self>, p: &StickPick) {
+        self.mode.set(Mode::Pool);
+        self.pre.set(false);
+        self.pending_erase.borrow_mut().take();
+        self.card_erase.set(true);
+        self.stick_kind.set(Some(false));
+        *self.choice.borrow_mut() = Choice {
+            data: vec![p.disk.disk.clone()],
+            delete_os: p.delete_os.then(|| p.disk.disk.clone()),
+            internal: Some(p.internal),
+            ..Choice::default()
+        };
+        let body = self.body();
+        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+    }
+
     /// The restore picked on a stick card, after the password was sent:
     /// planned again, then started when the plan erases nothing and opens
     /// that disk ([`install::reopen_starts_unasked`]); else refused.
@@ -1546,13 +1635,13 @@ impl InstallUi {
     }
 
     /// A stick card's pick, checked with its plan: on to the password (or,
-    /// with the password saved, applied at once and planned again).
+    /// with the password saved, planned and shown for confirming).
     fn stick_checked(self: &Rc<Self>, p: StickPick) {
         if self.stick_after_pw.get() {
             if p.reopen {
                 self.reopen_picked(&p.disk.disk, p.encrypted);
             } else {
-                self.erase_card(std::slice::from_ref(&p.disk), p.delete_os, Some(p.internal));
+                self.ask_erase(&p);
             }
         } else if let Some(f) = self.on_stick_pick.borrow().as_ref() {
             f(p);
@@ -1574,8 +1663,8 @@ impl InstallUi {
     }
 
     /// The stick's cards again, after the password was saved and the
-    /// picked disk could not be prepared (`why`): another card applies at
-    /// once.
+    /// picked disk could not be prepared (`why`): another card is asked
+    /// about before anything is erased.
     pub fn show_stick_failure(self: &Rc<Self>, why: &str) {
         self.mode.set(Mode::Setup);
         self.pre.set(false);
@@ -1786,6 +1875,13 @@ impl InstallUi {
     /// Shows one question of the choose page.
     fn show_view(self: &Rc<Self>, v: View) {
         let t = &self.texts;
+        // Another question starts at its top, not where the last one was
+        // scrolled to.
+        if self.view.get() != v
+            && let Some(p) = self.stack.child_by_name("install")
+        {
+            style::scroll_top(&p);
+        }
         self.view.set(v);
         self.title.set_label(&match v {
             View::Place => text(
@@ -1793,7 +1889,7 @@ impl InstallUi {
                 "install.how.title",
                 "How do you want to set up ALP-OS and Archive?",
             ),
-            View::Best => text(t, "install.best", "Find the best option for me"),
+            View::Found | View::Best => t.t("install.best.page"),
             View::System => text(
                 t,
                 "install.system.title2",
@@ -1809,6 +1905,7 @@ impl InstallUi {
         self.title.set_visible(true);
         self.place_group.set_visible(v == View::Place);
         self.best_group.set_visible(v == View::Best);
+        self.found_group.set_visible(v == View::Found);
         self.system_group.set_visible(v == View::System);
         self.data_group.set_visible(v == View::Photos);
         let old = !self.reopen_checks.borrow().is_empty();
@@ -1843,7 +1940,23 @@ impl InstallUi {
             self.data_group.set_visible(false);
             self.reopen_group.set_visible(false);
         }
-        style::set_button_text(&self.next, &text(t, "common.continue", "Continue"));
+        // On the archive's cards the button is the way without a disk of its
+        // own: it says so, and stands back (the demo's "Add a hard disk
+        // later" there).
+        let no_disk = cards && v == View::Photos && !self.keep_running.get();
+        style::set_button_text(
+            &self.next,
+            &if no_disk {
+                t.t("install.keep.system")
+            } else {
+                text(t, "common.continue", "Continue")
+            },
+        );
+        if no_disk {
+            self.next.remove_css_class("suggested-action");
+        } else {
+            self.next.add_css_class("suggested-action");
+        }
         // A card page starts with no disk picked (Back from "Add a second
         // hard disk?" or a Refresh must not keep a hidden answer): only
         // the system disk and its confirmed delete stay.
@@ -1858,7 +1971,7 @@ impl InstallUi {
             ch.delete_os = kept.filter(|k| ch.system.as_deref() == Some(k.as_str()));
         }
         self.sync_cards(v);
-        if v == View::Best {
+        if matches!(v, View::Found | View::Best) {
             self.sync_best();
         }
         self.sync_rows();
@@ -1876,6 +1989,7 @@ impl InstallUi {
                     || self.place_keep.is_active()
                     || self.place_ways.iter().any(|(_, c)| c.is_active())
             }
+            View::Found => !self.disks.borrow().is_empty(),
             View::Best => false,
             View::System => ch.system.is_some(),
             // First start, or installing (setup v3): none ticked keeps the
@@ -2359,6 +2473,9 @@ impl InstallUi {
                         "install.keep.no_disk",
                         "To keep running from this USB stick, ALPArchive needs a second disk for your photos. Plug in a USB disk, then press Refresh.",
                     )
+                } else if self.cards_on.get() {
+                    // The cards have buttons, no ticks (demo 0.28's line).
+                    self.texts.t("install.keep.click")
                 } else {
                     text(
                         &self.texts,
@@ -2376,7 +2493,10 @@ impl InstallUi {
                     "install.on_system",
                     "Your photos will be kept on the system disk.",
                 );
-                self.on_system.say("warn", &short);
+                // Not `say`: this stands there from the start, so the page
+                // must not open scrolled down to it.
+                self.on_system.kind("warn");
+                self.on_system.set(&short);
                 self.on_system_help.set(&why, &format!("{short} {why}"));
             }
             None => self.on_system.set(""),

@@ -59,16 +59,19 @@ fn pill(words: &str, class: &str, icon: Option<(&str, style::Tone)>) -> gtk4::Bo
 
 /// The demo's picture of a disk: by kind, with a cable when it is plugged
 /// in from outside.
-fn drive_icon(c: &Card, size: i32) -> gtk4::Image {
-    let name = match (c.kind.as_str(), c.outside) {
+fn drive_name(c: &Card) -> &'static str {
+    match (c.kind.as_str(), c.outside) {
         _ if matches!(c.locked.as_deref(), Some("start_stick" | "boot_stick")) => "alp:usb",
         ("Card", _) => "alp:sd",
         ("SSD", true) => "alp:extssd",
         ("SSD", false) => "alp:ssd",
         (_, true) => "alp:exthdd",
         (_, false) => "alp:hdd",
-    };
-    let i = style::glyph(name, style::Tone::Blue, size);
+    }
+}
+
+fn drive_icon(c: &Card, size: i32) -> gtk4::Image {
+    let i = style::glyph(drive_name(c), style::Tone::Blue, size);
     i.set_valign(gtk4::Align::Center);
     i
 }
@@ -410,9 +413,10 @@ impl DiskPage {
         let title = c.title.clone();
         let action = b.action.clone();
         let deletes = b.deletes();
+        let drive = drive_name(c);
         btn.connect_clicked(move |_| {
             if deletes {
-                me.confirm_delete(&disk, &title, &action);
+                me.confirm_delete(&disk, &title, drive, &action);
             } else {
                 (me.on_pick)(&disk, &action);
             }
@@ -498,10 +502,17 @@ impl DiskPage {
     /// Runs the delete wizard over the cards; reports the pick only once
     /// it is confirmed. A list alpd sent without LAST CHANCE! is refused
     /// by the wizard, and nothing is reported.
-    fn confirm_delete(self: &Rc<Self>, disk: &str, title: &str, action: &Value) {
-        let Some(w) = alp_screen::delete_wizard::Wizard::from_offer(action, title) else {
+    fn confirm_delete(
+        self: &Rc<Self>,
+        disk: &str,
+        title: &str,
+        icon: &'static str,
+        action: &Value,
+    ) {
+        let Some(mut w) = alp_screen::delete_wizard::Wizard::from_offer(action, title) else {
             return;
         };
+        w.icon = icon;
         let shade = gtk4::Box::builder()
             .css_classes(["wiz-shade"])
             .hexpand(true)

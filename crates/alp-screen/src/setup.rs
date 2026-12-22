@@ -26,7 +26,7 @@ use crate::where_page::Pick;
 
 mod lock_page;
 pub(crate) mod milestones;
-mod summary;
+pub(crate) mod summary;
 
 use summary::{Change, Line};
 

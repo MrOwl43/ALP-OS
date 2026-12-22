@@ -168,6 +168,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .chip.tone-blue { background-color: alpha(#62a0ea, 0.15); color: @i_blue; }
 .chip.tone-violet { background-color: alpha(#dc8add, 0.15); color: @i_vio; }
 .chip.tone-teal { background-color: alpha(#33d1c9, 0.15); color: @i_tea; }
+.chip.tone-lime { background-color: @h_lm; color: @i_lime; }
 .chip.tone-grey { background-color: @a_surf2; color: @a_sub; }
 
 /* The icon at the top of a page: a 92 px tile */
@@ -254,7 +255,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .disk-page label.path-word { color: @a_cbt; font-weight: 600; }
 .disk-card-locked { opacity: 0.55; }
 .disk-page button label, .disk-page .disk-card-archive button label { color: inherit; }
-.disk-page button.suggested-action label, .disk-page button.destructive-action label { color: #ffffff; }
+.glass button.suggested-action label, .disk-page button.suggested-action label, .disk-page button.destructive-action label { color: #ffffff; }
 .disk-page button.restore-action label, .disk-page button.restore-action image { color: #111111; }
 .disk-page .disk-card-archive button.help-btn label { color: #333333; }
 .alp .disk-page .disk-card-archive button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #e4e4e1; }
@@ -367,14 +368,14 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .cat-side { background: transparent; border: none; }
 .cat-side viewport, .cat-list { background: transparent; }
 .cat-list { padding: 4px 10px 4px 0; }
-.cat-list row { min-height: 36px; border-radius: 10px; padding: 0 10px; margin-bottom: 0; background: none; }
+.alp .cat-list row { min-height: 38px; border-radius: 10px; padding: 0 10px; margin-bottom: 0; background: none; }
 .cat-list row label { font-size: 11.5pt; }
 .cat-list row:hover { background-color: @a_surf; }
 .cat-list row:selected { background-color: @a_surf2; }
 .cat-list row:selected label { color: @a_txt; }
 .cat-list .chip { border-radius: 8px; padding: 4px; background: none; }
 /* Group headings in the Settings list (System, ALP-OS, Disks, Advanced) */
-.cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 6px; }
+.alp .cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 6px; }
 .cat-list row.cat-head:hover { background: none; }
 .cat-list row.cat-head label { font-size: 8.7pt; font-weight: 700; letter-spacing: 1px; color: @a_mut; }
 
@@ -506,6 +507,8 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 2px solid transparent; border-radius: 16px; padding: 18px 14px; font-weight: normal; }
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: #3584e4; background-color: @a_sel; }
+.alp row.pick-row { border: 2px solid transparent; }
+.alp row.pick-row.sel { border-color: #3584e4; background-color: @a_sel; }
 .alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 6px 14px; min-height: 40px; font-weight: normal; }
 .alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
 label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }

@@ -15,12 +15,12 @@ use super::ScreenRows;
 use crate::dialogs::Ctx;
 use crate::style::{self, Look, Tone};
 
-/// The Appearance row. It shows the look now, also after the other row
+/// The Appearance row (Welcome) or Theme (Settings), by its `title` key. It shows the look now, also after the other row
 /// (Settings) changed it.
-pub fn look_row(ctx: &Ctx) -> adw::ComboRow {
+pub fn look_row(ctx: &Ctx, title: &str) -> adw::ComboRow {
     let t = &ctx.texts;
     let row = adw::ComboRow::builder()
-        .title(ctx.t("disp.look"))
+        .title(ctx.t(title))
         .model(&gtk4::StringList::new(&[
             &t.t("disp.look.dark"),
             &t.t("disp.look.light"),

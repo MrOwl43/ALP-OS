@@ -32,6 +32,8 @@ pub struct DiskUi {
     used: gtk4::Label,
     space_group: adw::PreferencesGroup,
     enc_group: adw::PreferencesGroup,
+    /// "Not encrypted" or "Encrypted" beside the disk's name.
+    lock: gtk4::Label,
     last: RefCell<Option<(ArchiveDisk, Account)>>,
 }
 
@@ -45,6 +47,12 @@ impl DiskUi {
         resume.set_valign(gtk4::Align::Center);
         style::name(&resume, &ctx.t("rem.where"));
         place.add_suffix(&resume);
+        let lock = gtk4::Label::builder()
+            .css_classes(["pill-chip"])
+            .valign(gtk4::Align::Center)
+            .visible(false)
+            .build();
+        place.add_suffix(&lock);
         let top = adw::PreferencesGroup::new();
         let problem = style::Note::new("bad", "");
         top.add(&problem.root);
@@ -121,6 +129,7 @@ impl DiskUi {
             used,
             space_group,
             enc_group,
+            lock,
             last: RefCell::new(None),
         })
     }
@@ -161,23 +170,34 @@ impl DiskUi {
             );
             self.resume.set_visible(d.can_resume());
             self.space_group.set_visible(false);
+            self.lock.set_visible(false);
             self.enc_group.set_visible(false);
         } else {
             let place = d.place.clone().unwrap_or_else(|| t.t("set.disk"));
             self.place.set_title(&glib_escape(&place));
-            self.place.set_subtitle(&t.fill(
-                "set.disk.d",
-                &[
-                    ("free", &size(d.free)),
-                    ("size", &size(d.size)),
-                    ("health", &t.t(&format!("health.{}", d.health))),
-                ],
+            self.place.set_subtitle(&format!(
+                "{} · {}",
+                t.t("set.disk.home"),
+                t.t(&format!("health.{}", d.health))
             ));
+            let enc = a.encrypted();
+            self.lock.set_label(&t.t(if enc {
+                "summary.encrypted"
+            } else {
+                "summary.open"
+            }));
+            (if enc { Tone::Blue } else { Tone::Lime }).apply(&self.lock);
+            self.lock.set_visible(true);
             self.resume.set_visible(false);
             let pct = d.percent();
             let line = t.fill(
-                "set.disk.used",
-                &[("used", &size(d.used())), ("pct", &pct.to_string())],
+                "set.disk.space",
+                &[
+                    ("used", &size(d.used())),
+                    ("free", &size(d.free)),
+                    ("size", &size(d.size)),
+                    ("pct", &pct.to_string()),
+                ],
             );
             self.bar.set_fraction(f64::from(pct.min(100)) / 100.0);
             self.bar

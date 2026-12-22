@@ -692,7 +692,7 @@ impl StartUi {
             rows.update(&self.last.borrow());
             // Demo 0.28: Appearance, Language, Text size.
             self.facts
-                .insert(&crate::display::appearance::look_row(&ctx), 3);
+                .insert(&crate::display::appearance::look_row(&ctx, "disp.look"), 3);
             self.facts
                 .append(&crate::display::appearance::size_row(&ctx, &rows));
             self.screen_slot.append(&rows.group);

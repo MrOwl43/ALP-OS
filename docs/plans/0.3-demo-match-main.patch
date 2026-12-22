@@ -1,5 +1,5 @@
 diff --git a/crates/alp-screen/src/main.rs b/crates/alp-screen/src/main.rs
-index ab08075..4cd2234 100644
+index ab08075..ea61adf 100644
 --- a/crates/alp-screen/src/main.rs
 +++ b/crates/alp-screen/src/main.rs
 @@ -108,7 +108,6 @@ struct Ui {
@@ -158,7 +158,39 @@ index ab08075..4cd2234 100644
                  tone.apply(&ui.lock.badge);
                  ui.gallery.close();
                  ui.msgs.close();
-@@ -1973,10 +1982,10 @@ impl Tile {
+@@ -1711,16 +1720,14 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+     let notes_page = page(());
+     let notes = notes_page::NotesPage::new(ctx);
+     {
+-        let g = adw::PreferencesGroup::builder()
+-            .title(texts.t("notes3.title"))
+-            .build();
++        let g = adw::PreferencesGroup::new();
+         g.add(&notes.root);
+         notes_page.add(&g);
+     }
+     let all_disks_page = page(());
+     {
+         let row = icon_row(
+-            &texts.t("set3.tab.disks"),
++            &texts.t("disk.actions"),
+             "drive-multidisk-symbolic",
+             Tone::Ok,
+         );
+@@ -1739,6 +1746,12 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box,
+         b.connect_clicked(move |b| a.open_disks(b));
+         row.add_suffix(&b);
+         row.set_activatable_widget(Some(&b));
++        // Every disk connected (demo 0.28), then its own page.
++        let every = adw::PreferencesGroup::builder()
++            .title(texts.t("alldisks.title"))
++            .build();
++        every.add(&disks::all::AllDisks::new(ctx).root);
++        all_disks_page.add(&every);
+         let g = adw::PreferencesGroup::new();
+         g.add(&row);
+         all_disks_page.add(&g);
+@@ -1973,10 +1986,10 @@ impl Tile {
                  gtk4::Orientation::Horizontal
              })
              .spacing(if big { 4 } else { 16 })
@@ -173,7 +205,7 @@ index ab08075..4cd2234 100644
              .valign(gtk4::Align::Center)
              .vexpand(true)
              .build();
-@@ -1987,8 +1996,8 @@ impl Tile {
+@@ -1987,8 +2000,8 @@ impl Tile {
              gtk4::Align::Start
          });
          chip.set_margin_bottom(if big { 12 } else { 0 });
@@ -184,7 +216,7 @@ index ab08075..4cd2234 100644
          // At most two lines under the name (UX gate 0.2.87): the value and
          // one short note, each on one line, cut with "…" (the full text is
          // in the tooltip and the spoken label).
-@@ -2004,7 +2013,7 @@ impl Tile {
+@@ -2004,7 +2017,7 @@ impl Tile {
              .spacing(style::px(4))
              .hexpand(true)
              .build();
@@ -193,7 +225,7 @@ index ab08075..4cd2234 100644
          name.set_wrap(false);
          name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
          words.append(&name);
-@@ -2013,6 +2022,14 @@ impl Tile {
+@@ -2013,6 +2026,14 @@ impl Tile {
          inner.append(&chip);
          inner.append(&words);
          frame.append(&inner);
@@ -208,7 +240,7 @@ index ab08075..4cd2234 100644
          Tile {
              frame,
              chip,
-@@ -2043,51 +2060,6 @@ impl Tile {
+@@ -2043,51 +2064,6 @@ impl Tile {
      }
  }
  
@@ -260,7 +292,7 @@ index ab08075..4cd2234 100644
  /// The home page, right on the wallpaper as in the 0.2.6 console: the
  /// status disc, headline and buttons centred on top, the glass tiles below,
  /// using the whole screen.
-@@ -2096,52 +2068,51 @@ fn home_layout(
+@@ -2096,52 +2072,51 @@ fn home_layout(
      buttons: &[&gtk4::Button],
      alert: &gtk4::Box,
      reminders: &gtk4::Box,
