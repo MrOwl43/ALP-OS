@@ -20,7 +20,11 @@ ConditionPathIsMountPoint=/run/alp/immich/originals
 
 [Pod]
 PodName=immich
-Network=pasta
+# -T,3003: the pod's 127.0.0.1:3003 is forwarded to the host's, where
+# alp-ml (smart search, ADR 0056) listens while it is on. VERIFY on CI
+# (T-IMMICH-01: the pod still starts) and on a box: `podman exec
+# immich-server curl -s http://127.0.0.1:3003/ping` prints pong.
+Network=pasta:-T,3003
 PublishPort=127.0.0.1:2283:2283
 # Upstream compose: shm_size 128mb for Postgres; /dev/shm is the pod's.
 ShmSize=128m

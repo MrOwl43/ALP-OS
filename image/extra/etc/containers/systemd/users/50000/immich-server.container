@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Immich server v3.3.3 (ADR 0015). Machine learning is off and not shipped.
+# Immich server v3.3.3 (ADR 0015). Immich's own machine learning is not
+# shipped; smart search uses alp-ml on the host (ADR 0056), off until the
+# person turns it on.
 # Media: /data is the index's thumbnails and videos (stick); upload,
 # library and backups are the originals on the archive (bind-mounted at
 # /run/alp/immich/originals by `alpctl live immich prepare`).
@@ -32,7 +34,10 @@ Pod=immich.pod
 EnvironmentFile=/run/alp/immich/db.env
 Environment=DB_HOSTNAME=127.0.0.1 DB_USERNAME=postgres DB_DATABASE_NAME=immich REDIS_HOSTNAME=127.0.0.1
 Environment=IMMICH_CONFIG_FILE=/config/immich.json IMMICH_TRUSTED_PROXIES=127.0.0.1 IMMICH_LOG_LEVEL=log NO_COLOR=true
-Volume=/usr/share/alp/immich/immich.json:/config/immich.json:ro
+# The settings: the image's own (/usr/share/alp/immich/immich.json), copied
+# to /run by `alpctl live immich prepare`; alpd rewrites the copy when smart
+# search is turned on or off (ADR 0056, crates/alp-core/src/live_ml.rs).
+Volume=/run/alp/immich/immich.json:/config/immich.json:ro
 Volume=/var/lib/immich/data:/data
 Volume=/run/alp/immich/originals/upload:/data/upload
 Volume=/run/alp/immich/originals/library:/data/library
