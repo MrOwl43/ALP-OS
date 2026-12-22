@@ -272,7 +272,7 @@ for (const sc of [1, 1.25, 1.5, 1.75, 2]) {   // without the feature prefs, so t
   await done(page, "recovery-no-replace-on-old-alpd");
 }
 // 11. Disks (T58): every disk of the computer; the stick and the archive are viewable with Format locked; the computer's
-//     own disk is offline; only an unlocked external disk offers Format, Eject and Check for errors
+//     own disk is offline; only an unlocked external disk offers Format, Eject and Check health
 for (const q of ["", "&features=recovery_commit,events"]) {
   const page = await open(q + "&screen=disks");
   await page.waitForSelector(".dm-item");
@@ -288,8 +288,8 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   if (q && !(await page.locator(".dm-off .dm-item.off").count())) page.errors.push("old alpd: internal disk not offline");
   if (!q) await page.click("button.dm-item:has-text('Ultra')");
   if (!q && !(await page.locator(".dm-acts button:has-text('Delete everything')").count())) page.errors.push("the external disk has no Delete");
-  if (!q) for (const b of ["Eject", "Check for errors"]) if (!(await page.locator(`.dm-acts button:has-text('${b}')`).count())) page.errors.push("no " + b);
-  if (!q) { await page.click(".dm-acts button:has-text('Check for errors')"); await page.waitForSelector(".dm-check"); }
+  if (!q) for (const b of ["Safely remove", "Check health"]) if (!(await page.locator(`.dm-acts button:has-text('${b}')`).count())) page.errors.push("no " + b);
+  if (!q) { await page.click(".dm-acts button:has-text('Check health')"); await page.waitForSelector(".dm-check"); }
   await done(page, "disks" + (q ? "-old-alpd" : ""));
 }
 // 12. stage F Files: read only; names as text; paging; previews; refused disk; eject
@@ -497,7 +497,7 @@ async function typePw(page) {
   if (!(await page.locator("input[value=yes]").isDisabled())) page.errors.push("encryption offered for a folder beside files");
   await page.locator("#card button.primary[type=submit]").click(); await slide(page); await page.waitForTimeout(500);
   if ((await view(page)) !== "summary") page.errors.push("no summary page");
-  if (!(await text(page)).includes("Kept as it is")) page.errors.push("summary does not say the disk is kept");
+  if (!(await text(page)).includes("Files kept")) page.errors.push("summary does not say the disk is kept");
   await page.locator("#card button.primary").click(); await page.waitForTimeout(3000);
   if ((await view(page)) === "summary") page.errors.push("summary did not set up");
   await done(page, "setup-0289-folder");
