@@ -57,6 +57,18 @@ Defaults chosen where the owner's words leave room (each can change before the s
    a folder gets ` (2)`, ` (3)` before the extension (`free_name`).
 8. Computer backup (`Computers/`) keeps its own folder tree and is not placed by this module.
 
+## Addition, 2026-12-22 (owner decision): what Files shows
+
+- Photos from phones keep the layout of the photo service on the disk in 0.3. The owner agreed to that as long
+  as Files shows date folders by year, month and day, and the files are easy to reach.
+- Files therefore shows device, year, month and day in every top folder, `Files from devices` included, whatever
+  the number of files: `Photos / Pixel 8 / 2026 / 12 / 2026-12-10`. Files without a date stay in `No date`.
+  An export writes the same folders to the other disk.
+- This is only the view (`alp_live::filelist::dated`). Nothing in the archive moves, and the day rule above (day
+  folders on the disk over 100 files) stays as it is.
+- A whole month at once: a search or a format in the open month shows the files of all its days; the menu of
+  folders where single files are chosen stops at the month.
+
 ## Consequences
 
 - The sorter and the imports (T74, T75) call `layout::month_folders`, read a `MonthState` for
