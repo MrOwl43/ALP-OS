@@ -13,6 +13,7 @@ members = [
     "crates/alp-live",
     "crates/alp-screen",
     "crates/alp-faces",
+    "crates/alp-ml",
 ]
 
 [workspace.package]
@@ -57,6 +58,7 @@ alp-storage = { path = "crates/alp-storage", version = "=0.0.0" }
 alp-hw = { path = "crates/alp-hw", version = "=0.0.0" }
 alp-live = { path = "crates/alp-live", version = "=0.0.0" }
 alp-network = { path = "crates/alp-network", version = "=0.0.0" }
+alp-faces = { path = "crates/alp-faces", version = "=0.0.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

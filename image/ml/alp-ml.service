@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Smart search (ADR 0056): the model server the photo service asks to turn
+# a preview or a search text into numbers. It reads no files but its models:
+# the photo service sends it each preview, and keeps the numbers in its own
+# database inside the encrypted index. It listens only on 127.0.0.1:3003.
+# The photo service reaches it from its pod through pasta's outbound port
+# forward (VERIFY, see docs/plans/0.3-smart-search.md, wiring item 4).
+# Lowest CPU and disk priority, so backups and people using the box come
+# first; models are dropped from memory after 10 idle minutes.
+# Not installed yet: the image build copies this to /usr/lib/systemd/system
+# and the program to /usr/bin (wiring).
+[Unit]
+Description=ALPArchive smart search model server
+After=network.target
+ConditionPathExists=/run/alp/ml.env
+
+[Service]
+Type=simple
+User=alp-ml
+Group=alp-ml
+# alpd writes ALP_ML_RATING (the box's hardware rating, ADR 0050) here when
+# smart search is turned on; no file, no start.
+EnvironmentFile=/run/alp/ml.env
+ExecStart=/usr/bin/alp-ml serve --rating ${ALP_ML_RATING} --threads 2 --idle-minutes 10
+Restart=on-failure
+RestartSec=30
+
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=idle
+IOWeight=idle
+# Small model loaded (both sides): roughly 1 GB. VERIFY on the box; the
+# medium model needs about 2.5 GB, raise these if it is ever shipped.
+MemoryHigh=1200M
+MemoryMax=1800M
+TasksMax=32
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# VERIFY on the box that ONNX Runtime's CPU code needs no writable code.
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+UMask=0077
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+# Nothing of the archive, the index or the disks is reachable.
+TemporaryFileSystem=/var/lib
+InaccessiblePaths=-/srv -/mnt -/media -/boot -/efi
