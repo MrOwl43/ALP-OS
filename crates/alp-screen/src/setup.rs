@@ -1489,6 +1489,7 @@ impl SetupUi {
                     restore.rpw_new_box.upcast_ref(),
                     restore.rpw_note.root.upcast_ref(),
                     restore.rpw_go.upcast_ref(),
+                    restore.rpw_back.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -2077,6 +2078,19 @@ impl SetupUi {
                 ui.restore.rpw_new1.connect_changed(move |_| tick());
                 ui.restore.rpw_new2.connect_changed(move |_| t2());
             }
+            // The rpw page's Back: the restore page again, words kept.
+            let u = ui.clone();
+            ui.restore.rpw_back.connect_clicked(move |_| {
+                if u.words_busy.get() || !u.restore.pre.get() {
+                    return;
+                }
+                u.restore.wipe_rpw();
+                u.restore.tab.set(alp_screen::restore_view::Tab::Words);
+                u.show_restore_form(true);
+                u.restore.back.set_visible(true);
+                u.words_note.set("");
+                u.stack.set_visible_child_name(PAGES[6]);
+            });
             // Before any password (the stick's cards): Back to the cards.
             let u = ui.clone();
             ui.restore.back.connect_clicked(move |_| {
@@ -3206,6 +3220,14 @@ impl SetupUi {
     /// made, or the next step). Failed: the Where page shows why.
     pub fn pick_applied(&self, ok: bool) {
         if !ok {
+            // A restore checked before the password ends here: its secret
+            // never opens another disk (review of 75d3f3c, item 1).
+            if self.restore.pre.replace(false) {
+                self.restore.auto.set(false);
+                self.restore.kept_old.set(false);
+                self.words_busy.set(false);
+                self.wipe_typed();
+            }
             self.sending.set(false);
             self.show_saving(false);
             let _ = self.tx.send(Msg::Refresh);
@@ -4072,7 +4094,7 @@ impl SetupUi {
                         self.restore.fail_line.say("bad", why);
                         PAGES[10]
                     }
-                } else if self.restore.auto.replace(false) && !self.words_busy.get() {
+                } else if !self.words_busy.get() && self.restore.auto.replace(false) {
                     // Checked before the password (demo order): open it
                     // now with the same secret and this computer's password.
                     self.restore.pre.set(false);

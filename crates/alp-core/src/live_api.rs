@@ -3960,11 +3960,23 @@ impl Live {
     }
 
     /// `POST archive/test-old {disk, words, passphrase?}` or `{disk,
-    /// password}` (restore screen, demo 0.28 order, owner 2026-12-22): on
-    /// the stick, before this system has a password, does this open the
-    /// encrypted old archive on `disk`? Read only (`pool::test_old`); a
-    /// wrong answer counts like a wrong password. `{"opens": bool}`.
+    /// password}` (restore screen, demo 0.28 order, owner 2026-12-22):
+    /// before this system has a password (setup state: on the stick, or an
+    /// installed system's first start), does this open the encrypted old
+    /// archive on `disk`? Read only (`pool::test_old`, only disks that are
+    /// an old ALP-Archive); one check at a time; a wrong answer counts
+    /// like a wrong password, a right one resets the count.
+    /// `{"opens": bool}`.
     fn archive_test_old(&self, req: &Request) -> Result<Response, Fail> {
+        // One check at a time: guesses sent at once would all pass the
+        // wait before the first failure counts (review of 75d3f3c, item 2).
+        static TESTING: Mutex<()> = Mutex::new(());
+        let _one = TESTING.try_lock().map_err(|_| {
+            Fail::new(
+                "archive.busy",
+                "ALPArchive is still checking the last answer. Please wait a moment.",
+            )
+        })?;
         let b = body(req)?;
         let disk = field(&b, "disk")?
             .as_str()
@@ -4001,14 +4013,15 @@ impl Live {
             pool::test_old(&disk, pool::OldSecret::Password(&pw))
         };
         match res {
-            Ok(true) => Ok(Response::json(200, &json!({"opens": true}))),
+            Ok(true) => {
+                *lock(&self.tries) = Tries::default();
+                Ok(Response::json(200, &json!({"opens": true})))
+            }
             Ok(false) => {
                 lock(&self.tries).failed();
                 Ok(Response::json(200, &json!({"opens": false})))
             }
-            Err(e) if e == pool::NO_PASSWORD_SLOT => {
-                Err(Fail::new("restore.no_password_slot", e))
-            }
+            Err(e) if e == pool::NO_PASSWORD_SLOT => Err(Fail::new("restore.no_password_slot", e)),
             Err(e) => Err(Fail::new("archive.failed", e)),
         }
     }

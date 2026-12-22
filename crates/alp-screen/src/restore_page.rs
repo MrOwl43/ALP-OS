@@ -40,6 +40,8 @@ pub struct RestoreUi {
     pub rpw_go: gtk4::Button,
     /// The restore page's Back (to the stick's cards), before any password.
     pub back: gtk4::Button,
+    /// The rpw page's Back (to the restore page, the words kept).
+    pub rpw_back: gtk4::Button,
     /// Before this system has a password (the stick's cards): the restore
     /// page checks the secret with `archive/test-old`; nothing is set up yet.
     pub pre: Cell<bool>,
@@ -184,6 +186,8 @@ impl RestoreUi {
         let back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
         back.set_halign(gtk4::Align::Start);
         back.set_visible(false);
+        let rpw_back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        rpw_back.set_halign(gtk4::Align::Start);
 
         let tab_pw = toggle(
             &text(t, "restore.tab.pw", "ALP-OS Password"),
@@ -269,6 +273,7 @@ impl RestoreUi {
             rpw_note,
             rpw_go,
             back,
+            rpw_back,
             pre: Cell::new(false),
             disk: std::cell::RefCell::new(String::new()),
             auto: Cell::new(false),

@@ -688,29 +688,45 @@ pub fn test_old(disk: &str, secret: OldSecret) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The partitions of `disk` (a kernel name, letters and digits only), all
-/// LUKS (an encrypted old archive's members), as `/dev/` paths.
+/// The partitions of `disk` (a kernel name, letters and digits only), as
+/// `/dev/` paths, only when the disk is an encrypted old ALP-Archive by the
+/// same rule as the stick's cards (`reopenable_encrypted`: GPT, every
+/// partition `alp-data` LUKS of the `alp-pool`, nothing mounted). Any
+/// other LUKS disk (say the owner's own encrypted USB disk) is refused, so
+/// guesses are never tried against it (review of 75d3f3c, item 3).
 fn old_members(disk: &str) -> Result<Vec<String>, String> {
     if disk.is_empty() || !disk.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err("not a disk name".into());
     }
-    let dir = Path::new("/sys/block").join(disk);
-    let mut parts: Vec<String> = fs::read_dir(&dir)
-        .map_err(|_| "that disk is not connected".to_string())?
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.starts_with(disk) && n.len() > disk.len())
-        .collect();
-    parts.sort();
-    if parts.is_empty() {
+    let _ = run("udevadm", &["settle", "--timeout=30"]);
+    // The installer's own lsblk columns (alp-installer LSBLK_LIST_ARGS),
+    // for this one disk.
+    let dev = format!("/dev/{disk}");
+    let json = output(
+        "lsblk",
+        &[
+            "--json",
+            "--bytes",
+            "--tree",
+            "--output",
+            "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
+            &dev,
+        ],
+    )
+    .map_err(|_| "that disk is not connected".to_string())?;
+    let disks = inspect::blockdev::parse_lsblk(&json)
+        .map_err(|_| "that disk could not be read".to_string())?;
+    let d = disks
+        .iter()
+        .find(|d| d.name == disk)
+        .ok_or_else(|| "that disk is not connected".to_string())?;
+    if !inspect::blockdev::reopenable_encrypted(d) {
         return Err("that disk does not hold an encrypted ALP-Archive".into());
     }
-    let devs: Vec<String> = parts.iter().map(|p| format!("/dev/{p}")).collect();
-    for d in &devs {
-        if member_tags(d).is_none_or(|(t, _)| t != "crypto_LUKS") {
-            return Err("that disk does not hold an encrypted ALP-Archive".into());
-        }
-    }
-    Ok(devs)
+    Ok(d.partitions
+        .iter()
+        .map(|p| format!("/dev/{}", p.name))
+        .collect())
 }
 
 /// [`reopen`] with the ALP-OS Password instead of the words (ADR 0041,
