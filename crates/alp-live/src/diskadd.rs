@@ -220,6 +220,8 @@ pub fn refusal(rec: Option<&Record>, open: bool, degraded: bool) -> Option<&'sta
     match rec {
         // A folder on a disk (ALP-OS Live): no pool to add a disk to.
         None => Some("folder"),
+        // Open only to look, with a disk lost: nothing is ever written to it.
+        Some(r) if r.lost > 0 => Some("look_only"),
         Some(r) if r.adding.is_some() => Some("adding"),
         Some(r) if r.members.len() != 1 => Some("two_disks"),
         Some(_) if !open || degraded => Some("not_open"),
@@ -1162,6 +1164,10 @@ mod tests {
             ..one
         };
         assert_eq!(refusal(Some(&two), true, false), Some("two_disks"));
+        // Of a pair whose other disk is lost, whatever the mount says.
+        let mut left = one_disk();
+        left.lost = 1;
+        assert_eq!(refusal(Some(&left), true, false), Some("look_only"));
     }
 
     /// Until everything is on both disks, nothing may call it two copies;

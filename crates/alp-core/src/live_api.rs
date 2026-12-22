@@ -8182,6 +8182,7 @@ fn old_failed(e: String) -> Fail {
     let key = match e.as_str() {
         pool::NO_PASSWORD_SLOT => "restore.no_password_slot",
         pool::OLD_COPIES => "restore.copies",
+        pool::LEFT_IT => "restore.left_it",
         _ => "archive.failed",
     };
     Fail::new(key, e)

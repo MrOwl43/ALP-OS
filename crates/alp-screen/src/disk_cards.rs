@@ -599,6 +599,13 @@ pub struct StickPick {
 }
 
 impl StickPick {
+    /// Every disk of the archive, the chosen one first.
+    pub fn disk_names(&self) -> Vec<String> {
+        let mut v = self.old_names();
+        v.extend(self.second.iter().map(|(d, _)| d.disk.clone()));
+        v
+    }
+
     /// This restore with every disk of its archive, as alpd found them
     /// (`archive/test-old`); `None` when one of them was not on the cards
     /// (the disks changed meanwhile).
@@ -1166,6 +1173,7 @@ mod tests {
                 );
                 let body = stick_plan_body(&both);
                 assert_eq!(body["reopen"].as_array().unwrap().len(), 2);
+                assert_eq!(both.disk_names(), both.old_names());
                 assert_eq!(body["data"], json!([]));
                 let plan = |l: &[&str]| {
                     install::plan(&json!({"erases": [], "reopen": l, "confirm_token": "ab"}))

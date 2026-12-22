@@ -78,7 +78,11 @@ terabytes, so a copy takes hours to days, on a computer that people use, turn of
 
 - An ALP-OS from before this decision opens such an archive as long as both disks are connected, and
   ignores `adding`; it does not go on copying.
-- Restoring an archive (ADR 0041) on another computer while it is half copied needs both disks.
+- Restoring an archive (ADR 0041) on another computer while it is half copied asks for both disks, and
+  copying goes on there. If the new disk is lost, the first one alone opens to look and to copy out,
+  because it holds everything; the new disk alone is refused.
+- A disk that left the archive still says that it is one of two. A restore goes by the disk that was
+  changed last, so it is not taken for a part of the archive, and nothing is said to be missing.
 - The gallery's database gets checksums once a second disk joins, as in a two-disk setup; the
   gallery restarts for it.
 - A disk that shows up as a copy of the archive's own (a cloned disk) stops the start: ALP-OS says to

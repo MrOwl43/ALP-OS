@@ -142,8 +142,43 @@ pub fn release(left: &[Left], r: &mut dyn Run) {
     }
 }
 
+/// Does the archive that is open at `mnt` hold everything without its `lost`
+/// disks? One of them may have been joining (ADR 0058): not every file is
+/// on both then, but the first disk has them all.
+pub fn all_here(mnt: &str, lost: usize, r: &mut dyn Run) -> Result<bool> {
+    let df = run(r, "btrfs", &["filesystem", "df", mnt])?;
+    if holds_all(&df, lost) {
+        return Ok(true);
+    }
+    let usage = run(r, "btrfs", &["device", "usage", "--raw", mnt])?;
+    Ok(lost == 1 && missing_only_doubles(&usage))
+}
+
+/// `btrfs device usage`: is everything on the missing disk also on another?
+fn missing_only_doubles(usage: &str) -> bool {
+    let mut away = 0;
+    let mut here = true;
+    let mut doubles = true;
+    for l in usage.lines() {
+        if l.contains(", ID: ") {
+            here = l.starts_with('/');
+            away += usize::from(!here);
+            continue;
+        }
+        let Some((kind, _)) = l.trim().split_once(':') else {
+            continue;
+        };
+        if let Some((_, way)) = kind.split_once(',')
+            && !here
+        {
+            doubles &= way == "RAID1";
+        }
+    }
+    away == 1 && doubles
+}
+
 /// Does what is left hold everything? `df`: `btrfs filesystem df`.
-pub fn holds_all(df: &str, lost: usize) -> bool {
+fn holds_all(df: &str, lost: usize) -> bool {
     let mut data = false;
     for l in df.lines() {
         let Some((what, rest)) = l.trim().split_once(", ") else {
@@ -309,6 +344,73 @@ mod tests {
             "{read} {kept} {closed} {same}"
         );
         assert!(holds_all(&df, 1) && !holds_all(&df, 2), "{df}");
+    }
+
+    /// ADR 0058: a second disk was joining when the computer broke, and one
+    /// of the two is lost as well. Needs root and loop devices.
+    #[test]
+    fn half_way_to_a_second_disk_only_the_first_one_has_everything() {
+        let d = std::env::temp_dir().join(format!("alp-look-half-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("m")).unwrap();
+        let at = d.to_string_lossy().into_owned();
+        let made = sh(&format!(
+            "cd {at}; truncate -s 1G a b; A=$(losetup -f --show a); B=$(losetup -f --show b); \
+             trap 'umount m || true; losetup -d $A $B' EXIT; \
+             mkfs.btrfs -q -L {LABEL} -d single -m dup $A; mount -t btrfs $A m; \
+             for i in 1 2 3 4; do dd if=/dev/urandom of=m/$i bs=1M count=80; done; sync; \
+             btrfs device add -f $B m; btrfs balance start -f -mconvert=raid1 -dconvert=raid1,limit=1 m"
+        ));
+        if !made {
+            eprintln!("skipped: no root, loop devices or Btrfs here");
+            let _ = fs::remove_dir_all(&d);
+            return;
+        }
+        let mnt = d.join("m").to_string_lossy().into_owned();
+        let mut said = Vec::new();
+        for (disk, all) in [("a", true), ("b", false)] {
+            assert!(sh(&format!("cd {at}; losetup -f --show {disk} > dev")));
+            let dev = fs::read_to_string(d.join("dev"))
+                .unwrap()
+                .trim()
+                .to_string();
+            let left = [Left {
+                dev: dev.clone(),
+                key: None,
+            }];
+            let r = &mut System;
+            // The kernel may refuse the second one: that is no archive either.
+            let here = open(&left, &mnt, r).and_then(|()| all_here(&mnt, 1, r));
+            let df = run(r, "btrfs", &["filesystem", "df", &mnt]).unwrap_or_default();
+            let read = sh(&format!("cd {at}; cat m/1 m/2 m/3 m/4 >/dev/null"));
+            sh(&format!("umount {mnt}"));
+            release(&left, r);
+            sh(&format!("losetup -d {dev}; sync"));
+            said.push((here.unwrap_or(false), all, read, df));
+        }
+        let _ = fs::remove_dir_all(&d);
+        for (here, all, read, df) in said {
+            assert_eq!(here, all, "{df}");
+            assert!(read || !all, "{df}");
+            assert!(!all || !holds_all(&df, 1), "nothing was half way: {df}");
+        }
+    }
+
+    #[test]
+    fn what_the_missing_disk_holds_is_read_from_the_usage() {
+        let usage = |away: &str| {
+            format!(
+                "/dev/loop0, ID: 1\n   Device size: 9\n   Data,single: 8\n   Data,RAID1: 8\n\n\
+                 <missing disk>, ID: 2\n   Device size: 0\n   Device slack: 0\n   {away}\n   Unallocated: 7\n"
+            )
+        };
+        assert!(missing_only_doubles(&usage("Data,RAID1: 8")));
+        assert!(!missing_only_doubles(&usage("Data,single: 8")));
+        assert!(!missing_only_doubles(&usage("Data,RAID0: 8")));
+        assert!(!missing_only_doubles(
+            "/dev/loop0, ID: 1\n   Data,single: 8\n"
+        ));
+        assert!(!missing_only_doubles(""));
     }
 
     #[test]

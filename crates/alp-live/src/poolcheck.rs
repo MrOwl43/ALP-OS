@@ -607,6 +607,7 @@ mod tests {
     fn a_check_waits_only_while_a_disk_joins_or_leaves() {
         use crate::pool::{AddStep, Adding, Record};
         let at = |step| Record {
+            lost: 0,
             fs_uuid: "f".into(),
             data_profile: "single".into(),
             members: vec!["a".into()],

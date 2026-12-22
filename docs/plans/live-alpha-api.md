@@ -1153,7 +1153,7 @@ key is `recovery.wrong` when the words do not open every disk (nothing
 changed; counts as a failed try), else `archive.failed`. A retry resumes.
 
 **An archive on more than one disk (ADR 0041).** `POST archive/test-old {disk, words|password}` (`{disk}` alone without encryption) answers
-`{opens, disks, missing}`: the connected disks of that archive and how many are not. A `create-pool` or `reopen-pool` job fails with
+`{opens, disks, missing}`: the connected disks of that archive and how many are not; `restore.left_it` when `disk` was taken out of its archive (ADR 0058). A `create-pool` or `reopen-pool` job fails with
 `restore.one_missing` while one is missing, and changes nothing. With `{"without_lost": true}` it opens what is left, only to look and to copy
 out; `restore.not_all_left` when that does not hold every file. Such an archive carries `error` `archive.look_only` (`ALP-STO-001`).
 
@@ -1614,7 +1614,7 @@ the computer usually helps.").
   - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
   - `archive.safety` (0.3, ADR 0055): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.
   - `archive.adding` (0.3, ADR 0058), `null` unless a second disk is joining or leaving: `{"state", "why", "percent", "bytes_done", "bytes_total", "seconds_left", "disk", "first", "can_leave"}`. `state`: `starting`, `copying`, `paused` (`why`: `busy`, `work`), `reopening`, `closed`, `away`, `trouble` (`why`: `new_disk`, `no_room`, `damaged`, `other`), `checking` (`why`: `held` when the person stopped it), `leaving` (with any of these `why`). `disk`: the new one; `first`: the one with the full copy. `safety.disks` stays `one_disk` until it is done.
-  - `archive.add_disk_refused`: why no disk can be added now (`folder`, `adding`, `two_disks`, `not_open`), `null` when it can.
+  - `archive.add_disk_refused`: why no disk can be added now (`folder`, `adding`, `two_disks`, `look_only`, `not_open`), `null` when it can.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.

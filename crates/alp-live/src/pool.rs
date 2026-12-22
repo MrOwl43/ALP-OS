@@ -943,8 +943,15 @@ pub fn whole_old(disk: &str, secret: Option<OldSecret>) -> Result<Option<WholeOl
     }
     let (mut disks, missing) = whole::of_archive(&first.archive, &found)?;
     disks.dedup();
+    if !disks.iter().any(|n| n == disk) {
+        return Err(LEFT_IT.into());
+    }
     Ok(Some(WholeOld { disks, missing }))
 }
+
+/// The chosen disk was taken out of its archive (ADR 0058), which is on
+/// another connected disk.
+pub const LEFT_IT: &str = "this disk is no part of its archive any more";
 
 /// What the member `dev` says about its archive; `None`: `secret` does not
 /// open it.
@@ -1044,7 +1051,7 @@ fn open_left(
     look::open(&left, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
     let seen = (|| {
         let df = output("btrfs", &["filesystem", "df", TOP_MNT])?;
-        if !look::holds_all(&df, lost) {
+        if !look::all_here(TOP_MNT, lost, &mut System).map_err(|e| e.to_string())? {
             return Err(NOT_ALL_LEFT.to_string());
         }
         rec.data_profile = data_profile_of(&df).ok_or("the archive could not be read")?;
@@ -1273,7 +1280,15 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
     show_immich()?;
     crate::userhome::show(TOP_MNT);
     let mut rec = adopted_record(seed, fs_uuid, data_profile, encrypted);
-    if half_copied(&df) {
+    // Right after the disk joined nothing is on both yet, but the copying is
+    // under way: two disks used as one large space have none.
+    let copying = || {
+        matches!(
+            alp_storage::grow::balance(TOP_MNT, &mut System),
+            Some(b) if b != alp_storage::grow::Balance::None
+        )
+    };
+    if half_copied(&df) || (devs.len() == 2 && rec.data_profile != "raid1" && copying()) {
         go_on_copying(&mut rec, devs)?;
     }
     fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;

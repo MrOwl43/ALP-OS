@@ -22,6 +22,10 @@ pub struct Member {
     pub of: usize,
     /// Which of them this one is.
     pub number: u64,
+    /// The disk's own id: two with the same one are copies of each other.
+    pub id: String,
+    /// Goes up with every change of the archive.
+    pub age: u64,
 }
 
 /// The secret an encrypted member is opened with.
@@ -58,6 +62,8 @@ fn parse(text: &str) -> Option<Member> {
         archive: value("fsid")?.to_ascii_lowercase(),
         of: value("num_devices")?.parse().ok()?,
         number: value("dev_item.devid")?.parse().ok()?,
+        id: value("dev_item.uuid")?.to_ascii_lowercase(),
+        age: value("generation")?.parse().ok()?,
     };
     (m.of > 0).then_some(m)
 }
@@ -136,23 +142,31 @@ fn close(r: &mut dyn Run) -> Result<()> {
 }
 
 /// Of `found` (a name and what it says), the ones of `archive`, and how
-/// many of its disks are not there.
+/// many of its disks are not there. A disk that left the archive (ADR 0058)
+/// still says that it is one of two: what the newest one says counts.
 pub fn of_archive(
     archive: &str,
     found: &[(String, Member)],
 ) -> std::result::Result<(Vec<String>, usize), &'static str> {
-    let ours: Vec<_> = found.iter().filter(|(_, m)| m.archive == archive).collect();
-    let mut numbers: Vec<u64> = ours.iter().map(|(_, m)| m.number).collect();
-    numbers.sort_unstable();
-    numbers.dedup();
-    if numbers.len() != ours.len() {
-        return Err(COPIES);
+    let mut ours: Vec<_> = found.iter().filter(|(_, m)| m.archive == archive).collect();
+    ours.sort_by_key(|(_, m)| std::cmp::Reverse(m.age));
+    let of = ours.first().map_or(0, |(_, m)| m.of);
+    let mut kept: Vec<&(String, Member)> = Vec::new();
+    for o in ours.into_iter().filter(|(_, m)| m.of == of) {
+        match kept.iter().find(|k| k.1.number == o.1.number) {
+            Some(k) if k.1.id == o.1.id => return Err(COPIES),
+            // It left, and another disk took its place.
+            Some(_) => {}
+            None => kept.push(o),
+        }
     }
-    let of = ours.iter().map(|(_, m)| m.of).max().unwrap_or(0);
-    Ok((
-        ours.iter().map(|(n, _)| n.clone()).collect(),
-        of.saturating_sub(ours.len()),
-    ))
+    // As they were found: the disk that was asked about comes first.
+    let names = found
+        .iter()
+        .filter(|f| kept.iter().any(|k| std::ptr::eq(*k, *f)))
+        .map(|(n, _)| n.clone())
+        .collect();
+    Ok((names, of.saturating_sub(kept.len())))
 }
 
 /// How many disks are missing beside `members`? `None`: they are not
@@ -175,13 +189,15 @@ mod tests {
             archive: archive.into(),
             of,
             number,
+            id: format!("{archive}{number}"),
+            age: 9,
         }
     }
 
     const SUPER: &str = "superblock: bytenr=65536, device=/dev/x\n\
         csum_type\t\t0 (crc32c)\nmagic\t\t\t_BHRfS_M [match]\n\
         fsid\t\t\tBEA1778A-89af-4ded-9bef-cd865dd25662\nmetadata_uuid\t\t00000000\n\
-        num_devices\t\t2\ndev_item.uuid\t\t11\n\
+        generation\t\t9\nchunk_root_generation\t7\nnum_devices\t\t2\ndev_item.uuid\t\tBEA1778A-89af-4ded-9bef-cd865dd256622\n\
         dev_item.fsid\t\t22 [match]\ndev_item.devid\t\t2\n";
 
     #[test]
@@ -227,6 +243,35 @@ mod tests {
         assert_eq!(of_archive("a", &f[..2]), Ok((vec!["sdb".into()], 1)));
         let copy = [f[0].clone(), ("sde".into(), m("a", 2, 1))];
         assert_eq!(of_archive("a", &copy), Err(COPIES));
+    }
+
+    /// ADR 0058: a disk was added, and the archive went back to one disk.
+    /// The one that left still says that it is the second of two.
+    #[test]
+    fn a_disk_that_left_the_archive_is_no_part_of_it() {
+        let old = |mut m: Member, id: &str| {
+            m.age = 5;
+            m.id = id.into();
+            m
+        };
+        let left = ("sdb".to_string(), old(m("a", 2, 2), "left"));
+        let first = ("sda".to_string(), m("a", 1, 1));
+        let whole = Ok((vec!["sda".to_string()], 0));
+        assert_eq!(of_archive("a", &[first.clone(), left.clone()]), whole);
+        assert_eq!(of_archive("a", &[left.clone(), first.clone()]), whole);
+        assert_eq!(missing(&[first.1, left.1.clone()]), None);
+        // By itself it says so: one is missing beside it.
+        assert_eq!(missing(std::slice::from_ref(&left.1)), Some(1));
+        // Another disk took its place.
+        let pair = [
+            left.clone(),
+            ("sda".into(), m("a", 2, 1)),
+            ("sdc".into(), m("a", 2, 2)),
+        ];
+        assert_eq!(
+            of_archive("a", &pair),
+            Ok((vec!["sda".into(), "sdc".into()], 0))
+        );
     }
 
     /// Slot 3 opens with "right".

@@ -599,6 +599,7 @@ mod tests {
             members: vec!["a".into(), "b".into()],
             names: vec!["Old".into(), "New".into()],
             encrypted: false,
+            lost: 0,
             adding: Some(Adding {
                 part: "b".into(),
                 name: "New".into(),

@@ -1973,8 +1973,13 @@ impl InstallUi {
     fn scenario_title(&self) -> String {
         let after = self.after_scenario.borrow().clone();
         let s = match after {
-            Some(After::Stick(p)) if p.reopen => Scenario::Restore { disk: p.disk.disk },
-            Some(After::Stick(p)) => Scenario::Live { disk: p.disk.disk },
+            Some(After::Stick(p)) if p.reopen => Scenario::Restore {
+                disks: p.disk_names(),
+                lost: p.without_lost,
+            },
+            Some(After::Stick(p)) => Scenario::Live {
+                disks: p.disk_names(),
+            },
             _ => {
                 let ch = self.choice.borrow();
                 let system = ch.system.clone().unwrap_or_default();
