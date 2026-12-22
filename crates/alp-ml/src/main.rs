@@ -2,7 +2,7 @@
 //! `alp-ml`: the smart search model server (ADR 0056).
 //!
 //! alp-ml serve [--listen ADDR] [--models DIR] [--runtime LIB] [--threads N]
-//!              [--idle-minutes N] [--rating N]
+//!              [--idle-minutes N] [--rating N] [--memory-bytes N]
 //! alp-ml check [--models DIR] [--rating N]
 //! alp-ml tokens [--models DIR] TEXT
 //! alp-ml embed-text [--models DIR] [--runtime LIB] [--rating N] TEXT
@@ -11,7 +11,9 @@
 //!
 //! `serve` only listens on a loopback address. `--rating` (the box's
 //! hardware rating, ADR 0050) picks the model: none below 4, small for 4
-//! to 6, medium for 7 and up. Without it, the small model is used.
+//! to 6, medium for 7 and up, stepped down when the memory (MemTotal, or
+//! `--memory-bytes`) cannot hold it (ADR 0056). Without `--rating`, the
+//! small model is used.
 //! `tokens`, `embed-text` and `embed-image` are for checking the models
 //! against the reference (Gary's test task).
 
@@ -32,6 +34,7 @@ struct Args {
     threads: usize,
     idle_minutes: u64,
     rating: Option<u8>,
+    memory: Option<u64>,
     url: String,
     rest: Vec<String>,
 }
@@ -51,6 +54,7 @@ fn parse() -> Result<Args, String> {
         threads: 2,
         idle_minutes: 10,
         rating: None,
+        memory: None,
         url: immich_config::DEFAULT_URL.to_string(),
         rest: Vec::new(),
     };
@@ -73,6 +77,13 @@ fn parse() -> Result<Args, String> {
                 }
                 a.rating = Some(r);
             }
+            "--memory-bytes" => {
+                a.memory = Some(
+                    val("--memory-bytes")?
+                        .parse()
+                        .map_err(|_| "bad --memory-bytes")?,
+                );
+            }
             "--url" => a.url = val("--url")?,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => a.rest.push(arg),
@@ -81,12 +92,20 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
-/// The model for the box, or None when the rating is too low.
-fn chosen(a: &Args) -> Option<Spec> {
-    match a.rating {
-        Some(r) => models::for_rating(r),
-        None => Some(models::SMALL),
-    }
+/// The model for the box, or None when the rating or the memory is too low.
+fn chosen(a: &Args) -> Result<Option<Spec>, String> {
+    let Some(r) = a.rating else {
+        return Ok(Some(models::SMALL));
+    };
+    let memory = match a.memory {
+        Some(m) => m,
+        None => std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .as_deref()
+            .and_then(models::mem_total)
+            .ok_or("cannot read MemTotal from /proc/meminfo; give --memory-bytes")?,
+    };
+    Ok(models::for_box(r, memory))
 }
 
 fn engine(a: &Args, spec: Spec) -> Result<engine::Onnx, String> {
@@ -107,7 +126,7 @@ fn one_arg(a: &Args, what: &str) -> Result<String, String> {
 }
 
 fn need_model(a: &Args) -> Result<Spec, String> {
-    chosen(a).ok_or_else(|| "smart search is off for ratings below 4".into())
+    chosen(a)?.ok_or_else(|| "smart search is off: rating below 4 or memory under 3.5 GB".into())
 }
 
 fn run(a: &Args) -> Result<(), String> {
@@ -186,7 +205,7 @@ fn run(a: &Args) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             let mut cfg: serde_json::Value =
                 serde_json::from_str(&input).map_err(|e| e.to_string())?;
-            immich_config::apply(&mut cfg, chosen(a).as_ref(), &a.url)?;
+            immich_config::apply(&mut cfg, chosen(a)?.as_ref(), &a.url)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?

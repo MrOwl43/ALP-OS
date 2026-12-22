@@ -45,6 +45,14 @@ works in the gallery only".
 
    The Immich names are ones Immich already knows with the same number count, so its
    database and search work unchanged.
+
+   **Memory floor.** The rating adds up memory, threads, AVX2 and an SSD, so a 4 GB machine
+   can rate 8 and a 2 GB one 7. The rating stays as it is; next to it, the model steps down
+   when the memory (the kernel's MemTotal) cannot hold it: the medium model needs 7.5 GB
+   ("8 GB"), the small one 3.5 GB ("4 GB"), below that none
+   (`alp_ml::models::for_box`). These floors are estimates: the photo service and its
+   database take about 1.5 GB, the system and the screen about 1 GB, the small model about
+   1 GB and the medium about 2 GB. VERIFY with Gary's memory figures.
 3. **Both models ship in 0.3** (owner, 2026-12-22): the image is about 1.3 GB larger
    (412 MB small + 888 MB medium). Each box loads only the model for its rating.
 4. The switch (Settings, Advanced, "Smart search") is **on by default** for ratings 4 and

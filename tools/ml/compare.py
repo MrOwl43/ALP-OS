@@ -28,6 +28,8 @@ TIERS = {  # dir, picture side, a rating that picks it
     "small": ("siglip2-base-224", 224, "5"),
     "medium": ("siglip2-large-256", 256, "8"),
 }
+# The test machine may have under 7.5 GB; the medium model is wanted anyway.
+FORCE = ["--memory-bytes", "16000000000"]
 tier, alp, models, lib, photos = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
 sub_dir, side, rating = TIERS[tier]
 d = f"{models}/{sub_dir}"
@@ -38,7 +40,7 @@ fail = 0
 
 
 def run(*args):
-    out = subprocess.run([alp, *args, "--models", models, "--runtime", lib, "--rating", rating],
+    out = subprocess.run([alp, *args, "--models", models, "--runtime", lib, "--rating", rating, *FORCE],
                          capture_output=True, text=True)
     if out.returncode:
         raise SystemExit(f"alp-ml {args[0]} failed: {out.stderr}")
