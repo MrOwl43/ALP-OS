@@ -4,7 +4,7 @@
 //! Pages stand on a plain background (no floating window, no wallpaper):
 //! a 92 px icon tile, the title and one line in the middle, then rows that
 //! are cards of their own; one blue main button. Home and the lock screen
-//! have the demo's diagonal gradient, and tiles with a border in their own
+//! have the colour the person chose or their own photo, and tiles with a border in their own
 //! colour. The two colour sets are the demo's `#frame` variables, as named
 //! colours ([`DARK`], [`LIGHT`]); every rule of the style sheet uses those
 //! names, so a page never sets a colour itself.
@@ -19,6 +19,7 @@
 //! Icons: the demo's own ([`glyph`], [`chip`], [`hero`]) and the Adwaita symbolic set
 //! (package adwaita-icon-theme).
 
+use alp_screen::colours::Colours;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -55,8 +56,8 @@ const DARK: &str = "
 @define-color a_cat #ffd166; @define-color a_cr #4d1d1f; @define-color a_crt #ff9a8a;
 @define-color a_cb #17314f; @define-color a_cbt #9cc4f5; @define-color a_vio #dc8add;
 @define-color a_tea #5ff5e6; @define-color a_hero #303030;
+@define-color a_veil rgba(10,15,24,0.48);
 @define-color a_rule #424242; @define-color a_tile #404040;
-@define-color a_g1 #16233f; @define-color a_g2 #2b2150; @define-color a_g3 #3a2147;
 @define-color h_gr #173a28; @define-color h_or #4a3318; @define-color h_bl #17314f;
 @define-color h_pu #33204a; @define-color h_lm #2b3410;
 @define-color i_ok #57e389; @define-color i_warn #f5c211; @define-color i_or #ff9a3d;
@@ -75,8 +76,8 @@ const LIGHT: &str = "
 @define-color a_cat #7a5200; @define-color a_cr #fde0dd; @define-color a_crt #a3191b;
 @define-color a_cb #dcebff; @define-color a_cbt #134f9e; @define-color a_vio #7b3fc4;
 @define-color a_tea #006666; @define-color a_hero #e4e4e1;
+@define-color a_veil rgba(255,255,255,0.5);
 @define-color a_rule #e2e2e2; @define-color a_tile #ffffff;
-@define-color a_g1 #dbe7fb; @define-color a_g2 #e4dcf7; @define-color a_g3 #f3dcec;
 @define-color h_gr #d3f1df; @define-color h_or #fbe5cc; @define-color h_bl #d8e6fa;
 @define-color h_pu #ead9f3; @define-color h_lm #eaf2c0;
 @define-color i_ok #1f8a4c; @define-color i_warn #9a6700; @define-color i_or #b85c00;
@@ -85,8 +86,8 @@ const LIGHT: &str = "
 ";
 
 const CSS: &str = r#"
-@define-color accent_bg_color #3584e4;
-@define-color accent_fg_color #ffffff;
+@define-color accent_bg_color @a_acc;
+@define-color accent_fg_color @a_acc_fg;
 @define-color accent_color @a_cbt;
 @define-color window_bg_color @a_bg;
 @define-color window_fg_color @a_txt;
@@ -130,8 +131,14 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .warning { color: @a_cat; }
 .success { color: @a_cgt; }
 
-/* Home and the lock screen: the demo's quiet diagonal gradient */
-.home-scroll, .lock-page { background-image: linear-gradient(135deg, @a_g1 0%, @a_g2 55%, @a_g3 100%); }
+/* Home and the lock screen: the colour the person chose, or their photos
+   behind Home with a veil over them, so that every word can be read. */
+.home-scroll { background-color: @a_home; }
+.lock-page { background-color: @a_lock; }
+.home-scroll.photo { background-color: transparent; }
+.home-scroll.photo .glass, .home-scroll.photo .home-state { background-color: alpha(@a_tile, 0.86); }
+.home-scroll.photo .glass .dim-label, .home-scroll.photo .glass .caption-up { color: @a_txt; }
+.home-scroll.photo .sect { color: @a_txt; font-weight: 700; }
 
 /* Top bar (demo 0.28): one solid line, 52 px; power on the left, the
    setup's progress or the clock in the middle, the switches on the right. */
@@ -164,12 +171,20 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .footbar { background-color: @a_top; min-height: 76px; padding: 0 22px; color: @a_txt;
   border-top: 1px solid rgba(0,0,0,0.2); }
 .footbar label { color: @a_txt; }
-.footbar button.suggested-action label, .footbar button.destructive-action label { color: #ffffff; }
+.footbar button.suggested-action label { color: @a_acc_fg; }
+.footbar button.destructive-action label { color: #ffffff; }
 .footbar .error { color: @a_crt; }
 .footbar .dim-label { color: @a_txt; font-weight: 600; }
 .alp .footbar button.pill { min-height: 46px; }
 .alp .footbar button.suggested-action { min-width: 166px; }
 .alp .footbar button.back-btn { min-width: 120px; }
+
+/* Settings > Display: the colours to choose from */
+.alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 30px; min-height: 30px; padding: 0; border-radius: 99px;
+  border: 2px solid @a_line; box-shadow: none; outline-offset: 2px; }
+.alp button.swatch.on { outline: 2px solid @a_txt; }
+.alp button.swatch:focus-visible { outline: 3px solid @a_cbt; }
+.wall-veil { background-color: @a_veil; }
 
 /* Status colours (text and glyphs) */
 .tone-ok { color: @a_cgt; }
@@ -275,7 +290,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .disk-page label.path-word { color: @a_cbt; font-weight: 600; }
 .disk-card-locked { opacity: 0.55; }
 .disk-page button label, .disk-page .disk-card-archive button label { color: inherit; }
-.glass button.suggested-action label, .disk-page button.suggested-action label, .disk-page button.destructive-action label { color: #ffffff; }
+.glass button.suggested-action label, .disk-page button.suggested-action label { color: @a_acc_fg; }
+.disk-page button.destructive-action label { color: #ffffff; }
 .disk-page button.restore-action label, .disk-page button.restore-action image { color: #111111; }
 .disk-page .disk-card-archive button.help-btn label { color: #333333; }
 .alp .disk-page .disk-card-archive button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #e4e4e1; }
@@ -338,9 +354,9 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_hov; }
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: @a_surf2; color: @a_txt; }
 .alp row button:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: @a_hov; }
-.alp button.suggested-action, .alp row button.suggested-action { background-color: #3584e4; color: #ffffff; box-shadow: none; font-weight: 600; }
+.alp button.suggested-action, .alp row button.suggested-action { background-color: @a_acc; color: @a_acc_fg; box-shadow: none; font-weight: 600; }
 .alp button.suggested-action:hover, .alp row button.suggested-action:hover { background-color: #4a93ec; }
-.alp button.suggested-action:disabled { background-color: alpha(#3584e4, 0.4); color: alpha(#ffffff, 0.75); opacity: 1; }
+.alp button.suggested-action:disabled { background-color: alpha(@a_acc, 0.4); color: alpha(@a_acc_fg, 0.75); opacity: 1; }
 .alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
 .alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
 .alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.4); color: alpha(#ffffff, 0.75); opacity: 1; }
@@ -402,7 +418,7 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) {
   min-width: 24px; min-height: 24px; padding: 0; border-radius: 99px;
   background-color: @a_surf2; color: @a_txt; font-weight: 700; }
-.alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #3584e4; color: #ffffff; }
+.alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: @a_acc; color: @a_acc_fg; }
 .advice { font-size: 10.5pt; font-weight: 600; }
 .advice.tone-warn { color: @a_cat; }
 .advice.tone-ok { color: @a_cgt; }
@@ -414,7 +430,7 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 
 /* Slide to confirm */
 .alp scale trough { min-height: 10px; border-radius: 99px; background-color: @a_surf2; }
-.alp scale highlight { border-radius: 99px; background-color: #3584e4; }
+.alp scale highlight { border-radius: 99px; background-color: @a_acc; }
 .alp scale slider { min-width: 30px; min-height: 30px; margin: -10px; background-color: #ffffff;
   border-radius: 99px; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 
@@ -526,9 +542,9 @@ label.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: 
 /* Choices as two cards side by side (encrypt or not, one disk or two) */
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 2px solid transparent; border-radius: 16px; padding: 18px 14px; font-weight: normal; }
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
-.alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: #3584e4; background-color: @a_sel; }
+.alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: @a_acc; background-color: @a_sel; }
 .alp row.pick-row { border: 2px solid transparent; }
-.alp row.pick-row.sel { border-color: #3584e4; background-color: @a_sel; }
+.alp row.pick-row.sel { border-color: @a_acc; background-color: @a_sel; }
 .alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 6px 14px; min-height: 40px; font-weight: normal; }
 .alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
 label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
@@ -624,7 +640,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.files-secret { border: 1.5px dashed @i_vio; color: @i_vio; font-weight: 600; margin-top: 2px; }
 .alp button.files-tool { min-height: 26px; padding: 4px 12px; background-color: @a_surf2; color: @a_txt; }
 .alp button.files-tool:hover { background-color: @a_hov; }
-.alp button.files-tool:checked { background-color: #3584e4; color: #ffffff; }
+.alp button.files-tool:checked { background-color: @a_acc; color: @a_acc_fg; }
 .alp .files-tools dropdown > button { min-height: 26px; padding: 4px 10px; }
 .alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
 .files-tools entry { min-height: 34px; }
@@ -644,7 +660,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .pick-grid > child { border-radius: 14px; padding: 5px; background: none; }
 .pick-cell { padding: 8px; border-radius: 12px; border: 2px solid transparent; background-color: @a_surf; }
 .pick-grid > child:hover .pick-cell:not(.on) { border-color: @a_line; }
-.pick-cell.on { border-color: #3584e4; background-color: mix(@a_surf, #3584e4, 0.13); }
+.pick-cell.on { border-color: @a_acc; background-color: mix(@a_surf, @a_acc, 0.13); }
 .pick-picture { border-radius: 6px; background-color: @a_surf2; }
 .pick-tick { min-width: 20px; min-height: 20px; border-radius: 999px; border: 1px solid #ffffff;
   background-color: rgba(24,25,29,0.47); color: #ffffff; margin: 5px; }
@@ -656,7 +672,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .pick-side listview { background: transparent; }
 .pick-side listview > row { border-radius: 10px; padding: 7px 6px; min-height: 0; }
 .pick-side listview > row:hover { background-color: @a_surf2; }
-.pick-frame { border: 1px solid #3584e4; border-radius: 4px; background-color: rgba(53,132,228,0.15); }
+.pick-frame { border: 1px solid @a_acc; border-radius: 4px; background-color: alpha(@a_acc, 0.15); }
 "#;
 
 /// Opens a done setup step again (main.rs), with the words for its
@@ -673,6 +689,7 @@ thread_local! {
     static SCALE: Cell<f64> = const { Cell::new(1.0) };
     static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
     static LOOK: Cell<Look> = const { Cell::new(Look::Dark) };
+    static COLOURS: Cell<Colours> = const { Cell::new(Colours::DEFAULT) };
     /// The demo icons drawn so far (image, id, size at 1.0, colour), drawn
     /// again when the look or the scale changes.
     static DRAWN: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
@@ -743,17 +760,38 @@ pub fn scale_css(css: &str, scale: f64) -> String {
     out
 }
 
+/// Light only: the tiles of Home have a black border, as in the demo.
+const LIGHT_HOME: &str = "
+.home-scroll:not(.photo) .glass { border-color: #000000; }
+";
+
 /// The whole style sheet of one look at one scale.
-fn sheet(look: Look, scale: f64) -> String {
-    let colours = match look {
-        Look::Dark => DARK,
-        Look::Light => LIGHT,
+fn sheet(look: Look, colours: Colours, scale: f64) -> String {
+    let (names, more) = match look {
+        Look::Dark => (DARK, ""),
+        Look::Light => (LIGHT, LIGHT_HOME),
     };
-    scale_css(&format!("{colours}{CSS}"), scale)
+    let own = colours.css(look == Look::Dark);
+    scale_css(&format!("{names}{own}{CSS}{more}"), scale)
+}
+
+/// The colours chosen now.
+pub fn colours() -> Colours {
+    COLOURS.get()
+}
+
+/// Changes the chosen colours of the whole screen at once; returns false
+/// when they did not change.
+pub fn set_colours(c: Colours) -> bool {
+    if COLOURS.replace(c) == c {
+        return false;
+    }
+    load_css();
+    true
 }
 
 fn load_css() {
-    let css = sheet(LOOK.get(), scale());
+    let css = sheet(LOOK.get(), COLOURS.get(), scale());
     PROVIDER.with(|p| {
         let mut p = p.borrow_mut();
         let prov = p.get_or_insert_with(|| {
@@ -1884,7 +1922,7 @@ mod tests {
     #[test]
     fn the_whole_sheet_scales() {
         for look in [super::Look::Dark, super::Look::Light] {
-            let s = super::sheet(look, 2.0);
+            let s = super::sheet(look, super::Colours::DEFAULT, 2.0);
             assert!(s.contains("min-height: 84px"));
             assert!(!s.contains("min-height: 42px"));
         }

@@ -1,0 +1,16 @@
+diff --git a/crates/alp-screen/src/main.rs b/crates/alp-screen/src/main.rs
+index e1cb53b..169890d 100644
+--- a/crates/alp-screen/src/main.rs
++++ b/crates/alp-screen/src/main.rs
+@@ -555,7 +555,10 @@ fn build(app: &adw::Application) {
+     // 125%: the bottom buttons must stay reachable, UX gate 0.2.89).
+     let home_scroll = style::scroll(&home_page);
+     home_scroll.add_css_class("home-scroll");
+-    stack.add_named(&home_scroll, Some("home"));
++    stack.add_named(
++        &display::wallpaper::behind(&ctx, &home_scroll),
++        Some("home"),
++    );
+     stack.add_named(&settings_page, Some("settings"));
+     let gallery = photos::PhotosUi::new(&texts);
+     stack.add_named(&gallery.page, Some("gallery"));

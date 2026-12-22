@@ -302,7 +302,8 @@ pub fn import_picked(v: &Value) -> Result<Picked<import::Wish>, Fail> {
     picked(v, &wish)
 }
 
-fn key(k: &Key) -> Value {
+/// A file as the screen gets it and gives it back.
+pub fn key(k: &Key) -> Value {
     match k {
         Key::Gallery(id) => json!({"gallery": id}),
         Key::Archive(at) => match at.iter().map(|n| n.to_str()).collect::<Option<Vec<_>>>() {
@@ -449,6 +450,23 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
         .and_then(|p| serde_json::from_str::<Value>(&p).ok())
         .ok_or_else(no_view)
         .and_then(|v| path_names(&v))?;
+    archive_view(&at, small)
+}
+
+/// A picture of one file of the archive's list.
+pub fn picture(k: &Key) -> Result<Response, Fail> {
+    match k {
+        Key::Gallery(id) => immich::asset_preview(id).map(|(ct, body)| send(ct, body)),
+        Key::Archive(at) => at
+            .iter()
+            .map(|n| n.to_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(no_view)
+            .and_then(|at| archive_view(&at, false)),
+    }
+}
+
+fn archive_view(at: &[String], small: bool) -> Result<Response, Fail> {
     // Only the person's own folders; never the photo service's store.
     if at.len() < 2 || !layout::TOP_FOLDERS.contains(&at[0].as_str()) {
         return Err(no_view());

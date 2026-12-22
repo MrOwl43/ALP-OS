@@ -29,6 +29,8 @@ pub enum Mode {
     Gallery,
     /// A card or disk plugged in.
     Import,
+    /// One photo for the background of Home.
+    Photo,
 }
 
 /// One file of a page.
@@ -45,6 +47,8 @@ pub struct Item {
     pub group: Option<usize>,
     /// What alpd wants back for a small picture; null: there is none.
     pub small: Value,
+    /// What alpd calls the file itself.
+    pub key: Value,
 }
 
 /// Everything a filter finds.
@@ -86,6 +90,7 @@ impl Filters {
             _ => json!({
                 "path": self.folder.as_ref().map(|f| f.path.clone()).unwrap_or_default(),
                 "device": self.device, "format": self.format, "search": search,
+                "kind": (mode == Mode::Photo).then_some("photo"),
                 "pictures": mode == Mode::Gallery, "flat": true, "sort": "date",
             }),
         }
@@ -166,6 +171,7 @@ impl Page {
                     } else {
                         f["key"].clone()
                     },
+                    key: f["key"].clone(),
                 })
                 .filter(|i| !i.id.is_empty())
                 .collect(),
@@ -247,6 +253,13 @@ impl Chosen {
         if self.ids.remove(id) {
             self.files.retain(|f| f.id != id);
         }
+    }
+
+    /// Only this one (a background is one photo).
+    pub fn only(&mut self, i: &Item) {
+        *self = Chosen::default();
+        // Never full: it is empty.
+        let _ = self.put(i);
     }
 
     pub fn toggle(&mut self, i: &Item) -> Result<(), Full> {
@@ -353,6 +366,7 @@ impl Chosen {
 /// "Import 3 files", "Export 1 file".
 pub fn go_words(t: &Texts, mode: Mode, n: u64) -> String {
     let key = match mode {
+        Mode::Photo => return t.t("picker.photo.use"),
         Mode::Import => "import3.go",
         _ => "picker.export",
     };
@@ -393,6 +407,8 @@ pub fn archive_folders(dirs: &[Vec<String>], t: &Texts) -> Vec<Folder> {
 /// Every text key of the picker (checked against en.json).
 pub const KEYS: &[&str] = &[
     "picker.finder",
+    "picker.photo",
+    "picker.photo.use",
     "picker.gallery",
     "picker.archive",
     "picker.devices",
@@ -430,6 +446,7 @@ mod tests {
             day: "2026-12-10".into(),
             group,
             small: Value::Null,
+            key: Value::Null,
         }
     }
 

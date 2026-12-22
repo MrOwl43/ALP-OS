@@ -6,10 +6,13 @@
 //! background.
 
 pub mod appearance;
+mod looks;
+pub mod wallpaper;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use alp_screen::colours::Colours;
 use alp_screen::set::{self, DisplayPrefs, LocalPrefs, Mode};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -37,6 +40,7 @@ pub struct DisplayUi {
     idle_plain: adw::ActionRow,
     natural: adw::SwitchRow,
     screen: Rc<ScreenRows>,
+    own: Rc<looks::Looks>,
     last: RefCell<Option<(DisplayPrefs, LocalPrefs)>>,
     /// A control is being set from the state, not by the person.
     quiet: Cell<bool>,
@@ -50,6 +54,8 @@ pub fn apply_scale(w: &Value) {
     // No saved choice: the size alpd suggests for this screen.
     style::set_scale(p.scale.or(p.auto_scale).unwrap_or(1.0));
     style::set_dark(p.dark);
+    style::set_colours(Colours::from_state(w));
+    wallpaper::update(w);
 }
 
 impl DisplayUi {
@@ -61,20 +67,10 @@ impl DisplayUi {
             .title(ctx.t("disp.look"))
             .build();
         looks.add(&appearance::look_row(ctx, "disp.theme"));
-        let bg = crate::icon_row(
-            &ctx.t("set.homebg"),
-            "image-x-generic-symbolic",
-            Tone::Violet,
-        );
-        bg.set_subtitle(&ctx.t("set.homebg.d"));
-        let pick = gtk4::Box::builder()
-            .spacing(style::px(6))
-            .valign(gtk4::Align::Center)
-            .build();
-        pick.append(&style::icon("object-select-symbolic", 16));
-        pick.append(&gtk4::Label::new(Some(&ctx.t("bg.blue"))));
-        bg.add_suffix(&pick);
-        looks.add(&bg);
+        let own = looks::Looks::new(ctx);
+        for r in own.rows() {
+            looks.add(r);
+        }
         page.add(&looks);
         let screen = ScreenRows::new(ctx);
         page.add(&screen.group);
@@ -165,6 +161,7 @@ impl DisplayUi {
             idle_plain,
             natural,
             screen,
+            own,
             last: RefCell::new(None),
             quiet: Cell::new(false),
         });
@@ -279,6 +276,7 @@ impl DisplayUi {
     pub fn update(self: &Rc<Self>, w: &Value, local: LocalPrefs) {
         apply_scale(w);
         self.screen.update(w);
+        self.own.update(w);
         let p = DisplayPrefs::from_state(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), local)) {
             return;

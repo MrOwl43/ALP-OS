@@ -225,6 +225,15 @@ impl Client {
         self.get_raw(&format!("{q}&small=1"), max, "media.unreadable")
     }
 
+    /// The person's own photo behind Home, or the `n`th of their folder.
+    pub fn home_photo(&self, n: u64, max: usize) -> Result<(String, Vec<u8>), ApiError> {
+        self.get_raw(
+            &format!("live/home/background/photo?n={n}"),
+            max,
+            "home.no_photos",
+        )
+    }
+
     /// One face picture for Settings > People (`faces/face`): the photo
     /// service's preview of `asset`, a JPEG. alpd serves only photos named
     /// in the last review.
