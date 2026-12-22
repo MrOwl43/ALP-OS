@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod archive;
+pub mod backlight;
 pub mod chain;
 pub mod clock;
 pub mod disks;
@@ -23,6 +24,7 @@ pub mod import;
 pub mod importjob;
 pub mod index;
 pub mod job;
+pub mod keyboard;
 pub mod layout;
 pub mod leftovers;
 pub mod live;
@@ -39,6 +41,8 @@ pub mod reboot_schedule;
 pub mod recovery;
 pub mod secret;
 pub mod secret_move;
+pub mod sound;
+pub mod speedtest;
 pub mod target;
 pub mod tls;
 pub mod update;

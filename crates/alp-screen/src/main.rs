@@ -1733,6 +1733,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     // Automatic or a fixed address (ADR 0045); a waiting change on top.
     let net_ip = network::NetworkUi::new(ctx);
     network_page.add(&net_ip.wait_group);
+    network_page.add(&net_ip.speed_group);
     network_page.add(&net_ip.group);
 
     // Advanced: install on this computer (only while running from a stick).
@@ -1769,9 +1770,9 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     heading.set_margin_start(12);
     heading.set_margin_top(style::px(24));
     heading.set_margin_bottom(style::px(4));
-    // The two tabs demo 0.28 added that have no page of their own yet
+    // The tab demo 0.28 added that has no page of its own yet
     // (`settings_tabs::Tab::page_today`): All disks opens Advanced > Disks
-    // (behind the password), Sound says "Coming soon".
+    // (behind the password).
     // Notifications and logs (0.3 S17): the list itself, drawn from
     // `notes_view`; the activity log window is one button on it.
     let notes_page = page(());
@@ -1813,13 +1814,9 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         g.add(&row);
         all_disks_page.add(&g);
     }
+    // Volume, output and a test sound (ADR 0059).
     let sound_page = page(());
-    {
-        let g = adw::PreferencesGroup::builder()
-            .description(texts.t("set3.soon"))
-            .build();
-        sound_page.add(&g);
-    }
+    sound_page.add(&display::sound::ui(ctx).group);
     let page_of = |id: &str| -> Option<&adw::PreferencesPage> {
         Some(match id {
             "display" => &display_page,

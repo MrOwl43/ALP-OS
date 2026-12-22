@@ -74,6 +74,8 @@ pub struct TimeUi {
     sync: gtk4::Button,
     pub zone: adw::ActionRow,
     pub zone_btn: gtk4::Button,
+    /// The keyboard layouts (ADR 0059).
+    keyboard: Rc<crate::display::keyboard::KeyboardUi>,
     /// The line under the clock row's title: the time, then what the last
     /// "Sync now" said.
     extra: RefCell<String>,
@@ -115,6 +117,10 @@ impl TimeUi {
         g.add(&zone);
         g.add(&clock);
         page.add(&g);
+        let keyboard = crate::display::keyboard::KeyboardUi::new(ctx);
+        page.add(&keyboard.wait_group);
+        page.add(&keyboard.group);
+        page.add(&keyboard.switch_group);
 
         let ui = Rc::new(TimeUi {
             ctx: ctx.clone(),
@@ -123,6 +129,7 @@ impl TimeUi {
             sync,
             zone,
             zone_btn,
+            keyboard,
             extra: RefCell::new(String::new()),
             syncing: Cell::new(false),
             last: RefCell::new(None),
@@ -133,6 +140,7 @@ impl TimeUi {
     }
 
     pub fn update(&self, w: &Value) {
+        self.keyboard.update(w);
         self.sync.set_visible(set::has(w, "clock_sync"));
         self.clock
             .set_visible(set::has(w, "clock") || w["clock"].is_object());
@@ -243,6 +251,8 @@ impl TimeUi {
 pub struct PowerUi {
     pub page: adw::PreferencesPage,
     battery: adw::ActionRow,
+    /// "Turn the screen off after" (ADR 0059).
+    off: Rc<crate::display::screenoff::OffRow>,
     ctx: Ctx,
 }
 
@@ -274,7 +284,10 @@ impl PowerUi {
             Tone::Ok,
         );
         battery.set_visible(false);
+        // In the demo's order: battery, the screen, then the power buttons.
+        let off = crate::display::screenoff::OffRow::new(ctx);
         g.add(&battery);
+        g.add(&off.row);
         g.add(&both);
         page.add(&g);
         {
@@ -306,11 +319,13 @@ impl PowerUi {
         Rc::new(PowerUi {
             page,
             battery,
+            off,
             ctx: ctx.clone(),
         })
     }
 
     pub fn update(&self, w: &Value) {
+        self.off.update(w);
         match about::battery_now(w, &self.ctx.texts) {
             Some(t) => {
                 self.battery.set_subtitle(&t);

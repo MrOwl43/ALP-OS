@@ -20,6 +20,8 @@ use zeroize::Zeroizing;
 use crate::dialogs::{self, Ctx};
 use crate::style::{self, Tone};
 
+mod speed;
+
 pub struct NetworkUi {
     ctx: Ctx,
     /// "Address settings": the kept mode and Change.
@@ -27,6 +29,9 @@ pub struct NetworkUi {
     mode_row: adw::ActionRow,
     /// "Keep the new network setting?" while a change waits.
     pub wait_group: adw::PreferencesGroup,
+    /// "Internet speed".
+    pub speed_group: adw::PreferencesGroup,
+    speed: Rc<speed::Speed>,
     wait_row: adw::ActionRow,
     left: Cell<u64>,
     address: RefCell<String>,
@@ -70,11 +75,14 @@ impl NetworkUi {
         wait_row.add_suffix(&keep);
         wait_group.add(&wait_row);
 
+        let speed = speed::Speed::new(ctx);
         let ui = Rc::new(NetworkUi {
             ctx: ctx.clone(),
             group,
             mode_row,
             wait_group,
+            speed_group: speed.group.clone(),
+            speed,
             wait_row,
             left: Cell::new(0),
             address: RefCell::new(String::new()),
@@ -105,6 +113,7 @@ impl NetworkUi {
 
     /// Reads the state.
     pub fn update(&self, w: &Value) {
+        self.speed.update(w);
         self.group.set_visible(netset::offered(w));
         self.mode_row
             .set_subtitle(&self.ctx.t(if netset::manual(w) {

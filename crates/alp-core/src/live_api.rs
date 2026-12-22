@@ -492,6 +492,12 @@ pub struct Live {
     revert_after: Duration,
     /// Settings > Network (ADR 0045): kept settings and a waiting change.
     net: network::Net,
+    /// The built-in screen's brightness (ADR 0059).
+    panel: screen::Panel,
+    /// Keyboard layouts and a change being tried (ADR 0059).
+    keyboard: keyboard::Keyboard,
+    /// The volume and where the sound plays (ADR 0059).
+    speakers: speakers::Speakers,
 }
 
 /// A screen mode change waiting for `display/mode/keep`.
@@ -1118,6 +1124,9 @@ impl Live {
             randr: display::randr,
             revert_after: Duration::from_secs(15),
             net: network::Net::new(),
+            panel: screen::Panel::new(),
+            keyboard: keyboard::Keyboard::new(),
+            speakers: speakers::Speakers::new(),
         })
     }
 
@@ -3415,20 +3424,7 @@ impl Live {
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
         }
-        let free = matches!(
-            route,
-            "state"
-                | "unlock"
-                | "password/setup"
-                | "console/signin"
-                | "console/lock"
-                // The maintenance login's own password is asked on tty2.
-                | "console/tty2"
-                | "power/off"
-                // A phone that is pairing (ADR 0017): its token is the credential.
-                | "pair/v1/request"
-                | "pair/v1/status"
-        );
+        let free = free_route(route);
         if !free && !self.console_open(req, true) {
             return err(&Fail::new("console.locked", "Sign in first."));
         }
@@ -3604,6 +3600,15 @@ impl Live {
             "display/mode" if post => self.display_mode(req),
             "display/mode/keep" if post => self.display_keep(req),
             "display/mode/revert" if post => self.display_revert(req),
+            "display/brightness" if post => self.brightness_set(req),
+            "keyboard" if get => self.keyboard_choices(),
+            "keyboard" if post => self.keyboard_set(req),
+            "keyboard/keep" if post => self.keyboard_keep(req),
+            "keyboard/revert" if post => self.keyboard_revert(req),
+            "keyboard/next" if post => self.keyboard_next(req),
+            "network/speed" if post => self.speed_test(req),
+            "sound" if post => self.sound_set(req),
+            "sound/test" if post => self.sound_test(req),
             "disks/check" if post => self.disks_check(req),
             "disks/prepare" if post => self.need_open().and_then(|()| self.disks_prepare(req)),
             "disks/format/estimate" if post => {
@@ -3899,6 +3904,14 @@ impl Live {
             | "display/mode"
             | "display/mode/keep"
             | "display/mode/revert"
+            | "display/brightness"
+            | "keyboard"
+            | "keyboard/keep"
+            | "keyboard/revert"
+            | "keyboard/next"
+            | "network/speed"
+            | "sound"
+            | "sound/test"
             | "disks/check"
             | "disks/prepare"
             | "disks/format/estimate"
@@ -4012,6 +4025,11 @@ impl Live {
         }
         // External disks for Files (stage F): only for a signed-in console.
         v["media"] = if open { live_media::state() } else { json!([]) };
+        if !open {
+            // It names the monitor.
+            v["sound"] = Value::Null;
+            v["speed_test"] = Value::Null;
+        }
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
         v["export"] = if open { export::json() } else { Value::Null };
@@ -4394,6 +4412,9 @@ impl Live {
     /// alpd restart, and set the kept mode each time the kiosk (cage)
     /// starts, when the same screen is connected.
     pub fn watch_display(self: &Arc<Self>) {
+        self.restore_brightness();
+        self.restore_keyboard();
+        self.watch_sound();
         if !display::modes_supported() {
             return;
         }
@@ -4537,6 +4558,9 @@ impl Live {
             "update": self.update_json(),
             "install": live_install::state_json(),
             "display": display::state_json(),
+            "keyboard": self.keyboard_state(),
+            "sound": self.sound_state(),
+            "speed_test": alp_live::speedtest::state_json(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
@@ -7036,6 +7060,26 @@ fn setup_busy() -> Fail {
     )
 }
 
+/// What a locked screen may ask for: the rest needs the console's sign-in.
+fn free_route(route: &str) -> bool {
+    matches!(
+        route,
+        "state"
+            | "unlock"
+            | "password/setup"
+            | "console/signin"
+            | "console/lock"
+            // The maintenance login's own password is asked on tty2.
+            | "console/tty2"
+            // The layout switch, where the password is typed (ADR 0059).
+            | "keyboard/next"
+            | "power/off"
+            // A phone that is pairing (ADR 0017): its token is the credential.
+            | "pair/v1/request"
+            | "pair/v1/status"
+    )
+}
+
 /// Server capabilities announced in the state (`features`).
 const FEATURES: &[&str] = &[
     "connection_check",
@@ -7068,6 +7112,8 @@ const FEATURES: &[&str] = &[
     "restore_ask",
     "network_settings",
     "password_change",
+    "screen_brightness",
+    "speed_test",
 ];
 
 /// [`FEATURES`], plus `display_modes` when the image has `wlr-randr` and
@@ -7076,6 +7122,15 @@ fn features() -> Vec<&'static str> {
     let mut f = FEATURES.to_vec();
     if display::modes_supported() {
         f.push("display_modes");
+    }
+    if std::path::Path::new("/usr/share/X11/xkb/rules/alp").exists() {
+        f.push("keyboard_layouts");
+    }
+    if alp_live::sound::supported() {
+        f.push("sound");
+    }
+    if display::off_supported() {
+        f.push("screen_off");
     }
     if live_terminal::available() {
         f.push("terminal");
@@ -7911,6 +7966,14 @@ mod tests {
 
     use super::*;
 
+    /// A [`live`] with some of its parts replaced, for the tests of the
+    /// modules beside this file.
+    pub(super) fn live_with(name: &str, change: impl FnOnce(&mut Live)) -> Arc<Live> {
+        let mut l = Arc::try_unwrap(live(name)).ok().unwrap();
+        change(&mut l);
+        Arc::new(l)
+    }
+
     fn live(name: &str) -> Arc<Live> {
         let d = std::env::temp_dir().join(format!("alpd-chain-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -7935,6 +7998,8 @@ mod tests {
             clock_set: fake_clock_set,
             revert_after: Duration::from_millis(300),
             net: network::Net::for_test(name, network::test_ports),
+            keyboard: keyboard::Keyboard::for_test(name),
+            speakers: speakers::Speakers::new(),
             ..Arc::try_unwrap(l).ok().unwrap()
         })
     }
@@ -8147,7 +8212,7 @@ mod tests {
         assert_eq!(cookie(&r, COOKIE), Some("xyz"));
     }
 
-    fn call(l: &Arc<Live>, method: &str, path: &str, body: &str) -> (u16, Value) {
+    pub(super) fn call(l: &Arc<Live>, method: &str, path: &str, body: &str) -> (u16, Value) {
         let r = l.handle(&Request {
             method: method.into(),
             path: format!("{PREFIX}{path}"),
@@ -8457,7 +8522,7 @@ mod tests {
     const RECOVERY15: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address";
     const CHAIN8: &str = "abandon abandon abandon abandon abandon abandon abandon ability";
 
-    fn key(v: &(u16, Value)) -> (u16, Option<&str>) {
+    pub(super) fn key(v: &(u16, Value)) -> (u16, Option<&str>) {
         (v.0, v.1["error"]["key"].as_str())
     }
 
@@ -10985,6 +11050,13 @@ mod live_api_random_hex_tests;
 #[path = "live_api_network.rs"]
 mod network;
 
+#[path = "live_api_keyboard.rs"]
+mod keyboard;
+#[path = "live_api_sound.rs"]
+mod speakers;
+
+#[path = "live_api_screen.rs"]
+mod screen;
 #[path = "live_api_work.rs"]
 mod work_list;
 
