@@ -31,7 +31,8 @@ only. The gallery's window on this computer has a button that opens the same fol
    done. Locking the screen, signing out and 5 minutes without use end the looking at once; a running copy goes to its end
    first, unless the person stops it. Turning off, closing the archive, Start over, encrypting later and a new start of
    alpd close it; while the archive is encrypted later or deleted nobody opens, changes or deletes the folder. When it cannot be unmounted the screen says that it is still open.
-5. **Its lists are in it:** the catalog, the notes of imports, exports and moves. The log has numbers only. The archive's own notes about
+5. **Its lists are in it:** the catalog, the notes of imports, exports and moves. The log has numbers only, and the logs that
+   are saved to a disk or shown in the Terminal leave its lines out. The archive's own notes about
    imported disks and exports keep a hash of each file, not its name.
 6. **Moving from the archive:** files go in lots, with what belongs to them (same folder, same name before the dot). Copy, put the whole lot
    on the disk (`syncfs` below gocryptfs, which never syncs the small file that every folder of it needs), drop the caches, read every
@@ -49,6 +50,11 @@ only. The gallery's window on this computer has a button that opens the same fol
 9. **The key file is checked** before it is used: whoever had the disk could change its settings so that gocryptfs keeps new names readable.
 10. **Another password** needs the one before. The old wrapper can stay in old blocks of Btrfs or an SSD: when somebody else knows the
    old password, copy the files out, delete the folder and make a new one.
+
+11. **Its work is on the live panel (ADR 0061) in general words:** "Moving files", "Deleting files", "Reading the list of your
+   files", and imports and exports as for any other files. No kind, text or number there names the folder.
+12. **The file picker** (Export, Import) shows the archive's files only. Exporting out of the folder has the filters, not the picker. The
+   list of what a look found for the folder is given only while the folder is open.
 
 ## What it does not promise
 

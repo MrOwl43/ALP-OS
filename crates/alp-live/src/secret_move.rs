@@ -886,6 +886,7 @@ fn end(why: Option<(&'static str, String)>) {
 }
 
 fn work(l: &Lists, fresh: Fresh, again: bool) {
+    let line = crate::work::begin(crate::work::Kind::MoveFiles);
     let to = places();
     let mut from = Real { fresh };
     let first = l.read::<(usize, At)>(&l.at()).unwrap_or_default().1;
@@ -904,7 +905,10 @@ fn work(l: &Lists, fresh: Fresh, again: bool) {
         },
         cancel: &CANCEL,
         close: &CLOSE,
-        say: &mut |at| update(|j| j.at = at),
+        say: &mut |at| {
+            update(|j| j.at = at);
+            line.bytes(at.bytes, at.all_bytes);
+        },
         at: At::default(),
         again,
     };
@@ -927,6 +931,11 @@ fn work(l: &Lists, fresh: Fresh, again: bool) {
         if res.is_ok() { "done" } else { "stopped" }
     );
     end(res.as_ref().err().map(why));
+    match res {
+        Ok(()) => line.done(),
+        Err(End::Asked) => line.stopped(),
+        Err(_) => line.failed(),
+    }
 }
 
 fn why(e: &End) -> (&'static str, String) {
@@ -972,12 +981,23 @@ pub fn look_for_returned(hold: Hold) {
     CANCEL_LOOK.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let _hold = hold;
-        match returned(&lists().sums(), &places(), &mut |s| {
+        let sums = lists().sums();
+        if !sums.exists() {
+            return;
+        }
+        let line = crate::work::begin(crate::work::Kind::FileList);
+        match returned(&sums, &places(), &mut |s| {
             immich::have(s).map_err(|f| f.message)
         }) {
-            Ok(found) => *back() = found,
+            Ok(found) => {
+                *back() = found;
+                line.done();
+            }
             // It asks again at the next opening.
-            Err(e) => eprintln!("alpd: secret folder: the gallery was not asked: {e}"),
+            Err(e) => {
+                eprintln!("alpd: secret folder: the gallery was not asked: {e}");
+                line.failed();
+            }
         }
     });
 }
@@ -1034,9 +1054,16 @@ fn read_sums(f: fs::File) -> impl Iterator<Item = (String, (String, u64))> {
 pub fn delete_returned(hold: Hold) {
     std::thread::spawn(move || {
         let _hold = hold;
+        let line = crate::work::begin(crate::work::Kind::DeleteFiles);
         match delete_those() {
-            Ok(n) => eprintln!("alpd: secret folder: {n} photos that came back were deleted"),
-            Err(f) => eprintln!("alpd: secret folder: they were not deleted: {}", f.message),
+            Ok(n) => {
+                eprintln!("alpd: secret folder: {n} photos that came back were deleted");
+                line.done();
+            }
+            Err(f) => {
+                eprintln!("alpd: secret folder: they were not deleted: {}", f.message);
+                line.failed();
+            }
         }
     });
 }

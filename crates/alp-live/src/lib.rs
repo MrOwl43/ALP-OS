@@ -47,3 +47,4 @@ pub mod wifi;
 pub mod wifidriver;
 pub mod wipe;
 pub mod wordcheck;
+pub mod work;

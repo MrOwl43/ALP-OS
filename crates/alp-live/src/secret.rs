@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use crate::fail::Fail;
 use crate::vault::{self, Error};
-use crate::{archive, export, importjob, index, pool, secret_move};
+use crate::{archive, export, importjob, index, pool, secret_move, work};
 
 /// The folder in the archive, one that is being made, and one that is being
 /// deleted.
@@ -252,6 +252,14 @@ fn clear_gone(files: &Path) {
     }
 }
 
+fn has_gone(files: &Path) -> bool {
+    fs::read_dir(files)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|f| is_gone(&f.file_name()))
+}
+
 fn is_gone(name: &std::ffi::OsStr) -> bool {
     name.to_str()
         .and_then(|n| n.strip_prefix(GONE))
@@ -266,9 +274,19 @@ fn clear_beside() {
         let _one = ONE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let files = Path::new(archive::FILES_MNT);
+        if !has_gone(files) {
+            return;
+        }
+        let line = work::begin(work::Kind::DeleteFiles);
         CLEARING.store(true, Ordering::Relaxed);
-        clear_gone(Path::new(archive::FILES_MNT));
+        clear_gone(files);
         CLEARING.store(false, Ordering::Relaxed);
+        if has_gone(files) {
+            line.failed();
+        } else {
+            line.done();
+        }
     });
 }
 

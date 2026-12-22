@@ -1040,7 +1040,8 @@ the archive's disk; allowed file systems only).
   `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
   `pictures: true` (photos and videos only), `dirs: true` (the menu of folders in `dirs`, at most 300), `groups`.
   `POST media/import/list {folder, format, search, offset, groups}` → the same for what the last look found (`folder`: a
-  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`.
+  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`; when that look was for the Secret folder, this,
+  `sum` and `start` answer `403 secret.locked` while the folder is not open.
 - **A choice** is `picked: {files: [id], groups: [filter], except: [[id, n]]}`: single files (at most 3000), everything a
   filter finds (at most 40 groups; a filter is what the list takes), and files taken out of the first `n` groups. `group` in
   a list is the last of the `groups` asked with that finds the file. `files/export/find {picked}` → `{files, bytes, chosen}`
