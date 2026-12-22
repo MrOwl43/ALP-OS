@@ -17,6 +17,9 @@ alp-hw.workspace = true
 alp-live.workspace = true
 # Settings > Network (ADR 0045).
 alp-network.workspace = true
+# Smart search: which model this computer uses and when it may start (ADR
+# 0056, 0060). Without its `onnx` feature: no model runs in alpd.
+alp-ml.workspace = true
 # JSON bodies of the console API.
 serde_json.workspace = true
 # Wipes Wi-Fi passwords from memory after use.

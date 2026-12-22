@@ -15,6 +15,7 @@ pub mod fail;
 pub mod filelist;
 pub mod format;
 pub mod gallerylist;
+pub mod gpu;
 pub mod http;
 pub mod immich;
 pub mod immich_restore;

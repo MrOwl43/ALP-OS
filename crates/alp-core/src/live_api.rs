@@ -408,6 +408,8 @@ pub struct Live {
     wifi_job: Mutex<Option<Job>>,
     /// Installing or removing a Wi-Fi driver (ADR 0042).
     driver_job: Mutex<Option<Job>>,
+    /// The graphics card for smart search (ADR 0060).
+    cards: cards::Cards,
     archive_job: Mutex<Option<Job>>,
     /// Updates in place (ADR 0026): what the last check found, and the job
     /// of a check or of writing a new version.
@@ -1031,6 +1033,7 @@ impl Live {
             chain,
             wifi_job: Mutex::new(None),
             driver_job: Mutex::new(None),
+            cards: cards::Cards::new(),
             archive_job: Mutex::new(None),
             update: Mutex::new(UpdateCache::default()),
             networks: Mutex::new(Vec::new()),
@@ -1231,6 +1234,8 @@ impl Live {
         if !again {
             lock(&self.confirms).clear();
         }
+        drop(c);
+        self.card_seen();
         r
     }
 
@@ -3092,6 +3097,7 @@ impl Live {
             "network/settings/revert" if post => self.net_revert(req),
             "drivers/install" if post => self.driver(req, true),
             "drivers/remove" if post => self.driver(req, false),
+            p if post && p.starts_with("gpu/") => self.card_route(p, req),
             // A reset erasing the stick, or the restart after it: a new
             // setup or install would race the erase or be cut by the
             // restart (review S1).
@@ -3389,6 +3395,12 @@ impl Live {
             | "wifi/connect"
             | "drivers/install"
             | "drivers/remove"
+            | "gpu/install"
+            | "gpu/remove"
+            | "gpu/not-now"
+            | "gpu/use"
+            | "gpu/retry"
+            | "gpu/picture-ok"
             | "archive/candidates"
             | "archive/create"
             | "archive/create-pool"
@@ -3989,6 +4001,7 @@ impl Live {
                 .collect::<Vec<_>>(),
                 "drivers_job": lock(&self.driver_job).as_ref().map(Job::json),
             },
+            "gpu": self.card_json(),
             "system": {"battery": lock(&self.battery).clone(), "release": release(), "build": build()},
             "pairing": pairing_v,
             "power": match lock(&self.power_job).as_ref() {
@@ -10288,6 +10301,9 @@ mod live_api_random_hex_tests;
 
 #[path = "live_api_network.rs"]
 mod network;
+
+#[path = "live_api_gpu.rs"]
+mod cards;
 
 #[cfg(test)]
 #[path = "live_api_status_table.rs"]
