@@ -38,5 +38,7 @@ Licenses are taken from each package's Debian copyright file or GitHub's license
 | openssl | 3.5.7 (Debian trixie, VERIFY in the manifest) | snapshot | Apache-2.0 | device CA and server certificate (`alp-live-tls`) |
 | iroh, iroh-base, iroh-relay (crates) | =1.4.1 | `tunnel/Cargo.toml` + `tunnel/Cargo.lock` (own workspace) | MIT OR Apache-2.0; 11 dependencies under ISC, BSD-2/3-Clause, Zlib, CDLA-Permissive-2.0, each named in `tunnel/deny.toml` (owner decision 10, 2026-12-01) | remote access: alp-tunnel (ADR 0033); never linked into alpd |
 | tokio (crate, tunnel workspace) | =1.54.1 | `tunnel/Cargo.toml` + lockfile | MIT | alp-tunnel's runtime (ADR 0033) |
+| YuNet face detector | 2023mar (OpenCV Zoo) | not shipped yet; SHA-256 TBD in `crates/alp-faces/src/model.rs` | MIT (model card); training data WIDER FACE, CC BY-NC-ND 4.0 (VERIFY) | finds faces for People (ADR 0052) |
+| AuraFace recognition model | v1, recognition file only (Hugging Face fal/AuraFace-v1) | not shipped yet; SHA-256 TBD in `crates/alp-faces/src/model.rs` | Apache-2.0 (model card); training set unnamed ("commercial dataset"); the repository's InsightFace files are research-only and not used | recognises faces for People (ADR 0052) |
 | iroh-relay (program, tests only) | 1.4.1 | `cargo install --locked` in CI (T-REMOTE-01) | MIT OR Apache-2.0 | dev-mode relay for the remote-access test; not in the image |
 | musl-tools | 1.2.5-3build1 | `tests/ci/build-tools.lock` | MIT | musl-gcc for alp-tunnel's static build (ring's C parts) |

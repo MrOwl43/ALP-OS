@@ -14,6 +14,10 @@ by the ML service from Immich's Hugging Face account:
 | Smart search (type "beach", "dog") | CLIP `ViT-B-32__openai` | OpenAI's CLIP repository is MIT; the model card calls "any deployed use case" out of scope (a recommendation, not a licence term). The Immich card states no licence. | Unclear; avoid as the default. |
 | Smart search, alternative | OpenCLIP models trained on LAION-2B (e.g. `ViT-B-32__laion2b_s34b_b79k`) | Model card licence field: `mit`; same out-of-scope wording; LAION does not recommend its data for "ready-to-go industrial products". | **Probably yes** (MIT), with the out-of-scope wording noted. Each multilingual model needs its own check (none shows a licence in Immich's collection). |
 
+## Update 2026-12-22
+
+Face recognition with free models (YuNet + AuraFace) and a family layer: ADR 0052.
+
 ## Recommendation
 
 1. Face recognition stays off in every ALP-OS build. Turning it on needs a

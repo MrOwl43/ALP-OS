@@ -12,6 +12,7 @@ members = [
     "crates/alpctl",
     "crates/alp-live",
     "crates/alp-screen",
+    "crates/alp-faces",
 ]
 
 [workspace.package]
