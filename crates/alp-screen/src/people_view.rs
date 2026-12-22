@@ -256,16 +256,43 @@ impl Action {
     }
 }
 
+/// Characters that change the direction of the text around them. A name
+/// with one could turn a whole sentence around (or hide part of it).
+pub fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// A typed name, trimmed and checked; the error is a text key.
 pub fn clean_name(s: &str) -> Result<String, &'static str> {
     let name = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         return Err("people3.name.empty");
     }
-    if name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
+    if name.chars().count() > MAX_NAME
+        || name.chars().any(|c| c.is_control() || is_direction_mark(c))
+    {
         return Err("people3.name.bad");
     }
     Ok(name)
+}
+
+/// A name to put inside a sentence: kept apart (first strong isolate), so
+/// a Hebrew name in an English sentence, or the other way round, never
+/// turns the sentence around or moves its full stop.
+pub fn isolate(name: &str) -> String {
+    let clean: String = name.chars().filter(|c| !is_direction_mark(*c)).collect();
+    format!("\u{2068}{clean}\u{2069}")
+}
+
+/// A name shown alone (a row's title): isolated, after a mark in the
+/// page's direction, so the row stays aligned like the page whatever the
+/// name's language.
+pub fn title(name: &str, rtl: bool) -> String {
+    format!(
+        "{}{}",
+        if rtl { '\u{200F}' } else { '\u{200E}' },
+        isolate(name)
+    )
 }
 
 /// The line under the switch, as a text key and its values.
@@ -435,6 +462,27 @@ mod tests {
         assert_eq!(clean_name("a\nb"), Ok("a b".into()));
         assert_eq!(clean_name("a\u{1b}b"), Err("people3.name.bad"));
         assert_eq!(clean_name(&"x".repeat(61)), Err("people3.name.bad"));
+    }
+
+    #[test]
+    fn names_never_turn_the_text_around() {
+        let he = "סבתא רינה";
+        assert_eq!(isolate(he), "\u{2068}סבתא רינה\u{2069}");
+        // A sentence that starts with a Hebrew name still starts with the
+        // English words' direction: the first strong letter outside the
+        // isolate is Latin.
+        let s = format!("{} was removed.", isolate(he));
+        let first = s
+            .trim_start_matches(|c: char| c != '\u{2069}')
+            .chars()
+            .find(|c| c.is_alphabetic());
+        assert_eq!(first, Some('w'));
+        assert_eq!(title(he, false), "\u{200E}\u{2068}סבתא רינה\u{2069}");
+        assert_eq!(title("Dana", true), "\u{200F}\u{2068}Dana\u{2069}");
+        // Marks inside a stored name are dropped, typed ones refused.
+        assert_eq!(isolate("a\u{202E}b"), "\u{2068}ab\u{2069}");
+        assert_eq!(clean_name("a\u{202E}b"), Err("people3.name.bad"));
+        assert_eq!(clean_name("x\u{2069}"), Err("people3.name.bad"));
     }
 
     #[test]

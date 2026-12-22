@@ -21,7 +21,6 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::dialogs::{self, Confirm, Ctx, Danger};
-use crate::pages::row;
 use crate::style::{self, Tone};
 
 /// Largest face picture read from alpd (a preview JPEG).
@@ -63,16 +62,16 @@ impl PeoplePage {
             .subtitle(ctx.t("people3.off.sub"))
             .use_markup(false)
             .build();
-        switch.add_prefix(&style::chip("avatar-default-symbolic", Tone::Blue, 22));
+        switch.add_prefix(&chip("person", Tone::Blue));
         top.add(&switch);
         page.add(&top);
 
         let about = adw::PreferencesGroup::new();
         for (k, icon, tone) in [
-            ("people3.private", "system-lock-screen-symbolic", Tone::Ok),
-            ("people3.slow", "preferences-system-time-symbolic", Tone::Blue),
+            ("people3.private", "lockC", Tone::Ok),
+            ("people3.slow", "clock", Tone::Blue),
         ] {
-            about.add(&row(&ctx.t(k), "", icon, tone));
+            about.add(&demo_row(&ctx.t(k), "", icon, tone));
         }
         page.add(&about);
 
@@ -99,10 +98,10 @@ impl PeoplePage {
             &page,
         );
 
-        let entry = row(
+        let entry = demo_row(
             &ctx.t("people3.title"),
             &ctx.t("people3.row.off"),
-            "avatar-default-symbolic",
+            "person",
             Tone::Blue,
         );
         let open = style::button("go-next-symbolic", &ctx.t("set.open"), &[]);
@@ -327,10 +326,10 @@ impl PeoplePage {
             ));
         }
         let row = self.face_row(
-            &self.ctx.fill("people3.q.title", &[("name", &q.name)]),
+            &self.ctx.fill("people3.q.title", &[("name", &people_view::isolate(&q.name))]),
             &lines.join(" "),
             q.face.as_ref(),
-            &self.ctx.fill("people3.face.of", &[("name", &q.name)]),
+            &self.ctx.fill("people3.face.of", &[("name", &people_view::isolate(&q.name))]),
         );
         for reply in Reply::ALL {
             let classes: &[&str] = if reply == Reply::Yes {
@@ -424,10 +423,10 @@ impl PeoplePage {
     fn draw_people(self: &Rc<Self>, r: &Review) {
         self.people.set_visible(true);
         if r.people.is_empty() {
-            let none = row(
+            let none = demo_row(
                 &self.ctx.t("people3.people.none"),
                 &self.ctx.t("people3.people.none.d"),
-                "avatar-default-symbolic",
+                "person",
                 Tone::Grey,
             );
             self.add(&self.people, &none);
@@ -446,10 +445,10 @@ impl PeoplePage {
             )
         });
         let row = self.face_row(
-            &p.name,
+            &people_view::title(&p.name, rtl()),
             &sub,
             p.face.as_ref(),
-            &self.ctx.fill("people3.face.of", &[("name", &p.name)]),
+            &self.ctx.fill("people3.face.of", &[("name", &people_view::isolate(&p.name))]),
         );
         let rename = Self::small(&self.ctx.t("people3.rename"), &[]);
         let delete = Self::small(&self.ctx.t("people3.delete"), &[]);
@@ -464,7 +463,11 @@ impl PeoplePage {
 
     fn ask_rename(self: &Rc<Self>, person: u64, name: &str) {
         let d = adw::AlertDialog::new(
-            Some(&self.ctx.fill("people3.rename.title", &[("name", name)])),
+            Some(
+                &self
+                    .ctx
+                    .fill("people3.rename.title", &[("name", &people_view::isolate(name))]),
+            ),
             None,
         );
         let entry = gtk4::Entry::builder()
@@ -496,7 +499,7 @@ impl PeoplePage {
 
     fn ask_delete(self: &Rc<Self>, from: &gtk4::Button, person: u64, name: &str) {
         let me = self.clone();
-        let name = name.to_owned();
+        let name = people_view::isolate(name);
         dialogs::ask_password(&self.ctx, from, "people3.delete.pw", move |_pw| {
             let v = [("name", name.as_str())];
             me.erase_page(
@@ -523,7 +526,7 @@ impl PeoplePage {
             .overflow(gtk4::Overflow::Hidden)
             .build();
         frame.update_property(&[gtk4::accessible::Property::Label(label)]);
-        let img = style::icon("avatar-default-symbolic", size / 2);
+        let img = style::demo_icon("person", size / 2, Tone::Grey.ink());
         // The icon sits in the middle of the square until the face is read.
         img.set_size_request(style::px(size), style::px(size));
         frame.append(&img);
@@ -555,6 +558,36 @@ impl PeoplePage {
         );
         frame.upcast()
     }
+}
+
+/// The page's direction (the language's), for names shown alone.
+fn rtl() -> bool {
+    gtk4::Widget::default_direction() == gtk4::TextDirection::Rtl
+}
+
+/// One of the demo's built-in icons on a tinted square, as `pages::row`
+/// draws a theme icon.
+fn chip(id: &str, tone: Tone) -> gtk4::Image {
+    // White on the tinted square, as `.chip` draws theme icons.
+    let i = style::demo_icon(id, 22, "#ffffff");
+    i.add_css_class("chip");
+    i.add_css_class(tone.class());
+    i.set_halign(gtk4::Align::Start);
+    i.set_valign(gtk4::Align::Center);
+    i
+}
+
+/// A settings row (as `pages::row`) with a demo icon.
+fn demo_row(title: &str, subtitle: &str, icon: &str, tone: Tone) -> adw::ActionRow {
+    let r = adw::ActionRow::builder()
+        .title(title)
+        .use_markup(false)
+        .build();
+    if !subtitle.is_empty() {
+        r.set_subtitle(subtitle);
+    }
+    r.add_prefix(&chip(icon, tone));
+    r
 }
 
 /// The face's square, cut from the full picture.

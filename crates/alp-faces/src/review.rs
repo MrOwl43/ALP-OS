@@ -60,7 +60,7 @@ impl fmt::Display for ReviewError {
         match self {
             Self::BadName => write!(
                 f,
-                "a name needs 1 to {MAX_NAME} characters, no control characters"
+                "a name needs 1 to {MAX_NAME} characters, no control or direction characters"
             ),
             Self::NoSuchPerson(p) => write!(f, "no person {p}"),
             Self::NoSuchGroup => write!(f, "that group is no longer suggested"),
@@ -81,7 +81,11 @@ impl From<ApiError> for ReviewError {
 /// A name as the family typed it: trimmed, inner spaces folded, checked.
 pub fn clean_name(s: &str) -> Result<String, ReviewError> {
     let name = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
+    let direction = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    if name.is_empty()
+        || name.chars().count() > MAX_NAME
+        || name.chars().any(|c| c.is_control() || direction(c))
+    {
         return Err(ReviewError::BadName);
     }
     Ok(name)
@@ -569,6 +573,9 @@ mod tests {
         assert_eq!(clean_name("סבתא רינה").unwrap(), "סבתא רינה");
         assert!(clean_name("   ").is_err());
         assert!(clean_name("a\u{7}b").is_err());
+        // Marks that turn text around (they could hide part of a name).
+        assert!(clean_name("a\u{202E}b").is_err());
+        assert!(clean_name("a\u{2066}b").is_err());
         assert!(clean_name(&"x".repeat(MAX_NAME + 1)).is_err());
         assert!(clean_name(&"ש".repeat(MAX_NAME)).is_ok());
     }
