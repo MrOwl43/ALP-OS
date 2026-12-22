@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0056 — Smart search with SigLIP2 and our own model server
 
-- **Status:** accepted in part (owner, 2026-12-22: "start, I want as much smart search as
-  possible in my test"); items marked *owner decision* wait for the owner
+- **Status:** accepted (owner, 2026-12-22: "start, I want as much smart search as possible
+  in my test"; both models in 0.3: "גם הבינוני"; on by default for ratings 4 and up)
 - **Date:** 2026-12-22
 - **Spec reference:** block 8 (gallery), ADR 0015 (Immich, ML off), ADR 0039 (search),
   ADR 0050 (hardware rating), ADR 0052 (faces), `docs/research/ai-photo-search-licences.md`
@@ -45,11 +45,10 @@ works in the gallery only".
 
    The Immich names are ones Immich already knows with the same number count, so its
    database and search work unchanged.
-3. *Owner decision:* the 0.3 image carries the **small model only** (image about 412 MB
-   larger); boxes rated 7-10 use the small one too until the medium model ships. Shipping
-   both makes the image about 1.3 GB larger.
-4. *Owner decision:* the switch (Settings, Advanced, "Smart search") is **on by default** for
-   ratings 4 and up, and absent below 4. Turning it off stops the server and the photo
+3. **Both models ship in 0.3** (owner, 2026-12-22): the image is about 1.3 GB larger
+   (412 MB small + 888 MB medium). Each box loads only the model for its rating.
+4. The switch (Settings, Advanced, "Smart search") is **on by default** for ratings 4 and
+   up, and absent below 4 (owner, 2026-12-22). Turning it off stops the server and the photo
    service's smart search; the numbers already stored stay in the encrypted index until the
    person chooses to remove them.
 5. Nothing is downloaded on the box. Models go into the image and are checked again before
@@ -61,11 +60,12 @@ works in the gallery only".
 ## Consequences
 
 - **Hebrew is not measured.** SigLIP2 is trained on many languages and its tokenizer has
-  Hebrew pieces; how well "כלב" or "חוף" finds photos is unknown until Gary's test (step 4 in
-  `docs/plans/0.3-smart-search.md`). If Hebrew is poor, a later step can translate the query
+  Hebrew pieces; how well "כלב" or "חוף" finds photos is unknown until Gary's test (step 5 in
+  `docs/plans/0.3-smart-search.md`, for both models). If Hebrew is poor, a later step can translate the query
   on the box before searching.
 - **Changing the model means a new index.** Numbers from one model mean nothing to another:
-  going from small to medium makes the photo service work through the whole library again.
+  a box whose rating moves between 6 and 7 (more memory, a new disk) changes model, and the
+  photo service works through the whole library again.
   Immich resizes its table when the number count changes; whether it also starts the full
   run by itself is not checked (VERIFY), so alpd starts it ("smart search, all photos")
   after a model change.

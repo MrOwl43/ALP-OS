@@ -6,7 +6,7 @@ SigLIP2 files (ADR 0056).
 
 Needs a venv with: tokenizers, onnxruntime==1.21.1, numpy, Pillow.
 Usage:
-    compare.py <alp-ml binary> <models dir> <runtime lib> <photo.jpg>...
+    compare.py small|medium <alp-ml binary> <models dir> <runtime lib> <photo.jpg>...
 Checks:
   1. token ids: identical for every test text (English, Hebrew, mixed);
   2. text numbers: closeness at least 0.999 to the reference;
@@ -24,8 +24,13 @@ from tokenizers import Tokenizer
 
 TEXTS = ["dog", "a red car", "the beach at sunset", "כלב", "מכונית אדומה", "חוף ים בשקיעה",
          "my dog on the beach", "הכלב שלי בחוף", "Snow in JERUSALEM 2024", "  two   spaces "]
-alp, models, lib, photos = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
-d = f"{models}/siglip2-base-224"
+TIERS = {  # dir, picture side, a rating that picks it
+    "small": ("siglip2-base-224", 224, "5"),
+    "medium": ("siglip2-large-256", 256, "8"),
+}
+tier, alp, models, lib, photos = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+sub_dir, side, rating = TIERS[tier]
+d = f"{models}/{sub_dir}"
 tok = Tokenizer.from_file(f"{d}/tokenizer.json")
 text_s = ort.InferenceSession(f"{d}/text_model_int8.onnx")
 vis_s = ort.InferenceSession(f"{d}/vision_model_int8.onnx")
@@ -33,7 +38,8 @@ fail = 0
 
 
 def run(*args):
-    out = subprocess.run([alp, *args, "--models", models, "--runtime", lib], capture_output=True, text=True)
+    out = subprocess.run([alp, *args, "--models", models, "--runtime", lib, "--rating", rating],
+                         capture_output=True, text=True)
     if out.returncode:
         raise SystemExit(f"alp-ml {args[0]} failed: {out.stderr}")
     return json.loads(out.stdout)
@@ -60,12 +66,12 @@ for t in TEXTS:
         print(f"{'ok  ' if c >= 0.999 else 'FAIL'} text numbers {t!r}: closeness {c:.5f}")
 
 for p in photos:
-    img = Image.open(p).convert("RGB").resize((224, 224), Image.BILINEAR)
+    img = Image.open(p).convert("RGB").resize((side, side), Image.BILINEAR)
     x = (np.asarray(img, dtype=np.float32) / 127.5 - 1.0).transpose(2, 0, 1)[None]
     r = vis_s.run(["pooler_output"], {"pixel_values": x})[0]
     c = float(unit(r) @ unit(run("embed-image", p)))
     fail += c < 0.99
     print(f"{'ok  ' if c >= 0.99 else 'FAIL'} picture numbers {p}: closeness {c:.4f}")
 
-print("ALL OK" if not fail else f"{fail} FAILED")
+print(f"{tier}: " + ("ALL OK" if not fail else f"{fail} FAILED"))
 raise SystemExit(1 if fail else 0)

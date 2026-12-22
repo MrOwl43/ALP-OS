@@ -75,8 +75,8 @@ pub const SMALL: Spec = Spec {
     tokenizer: GEMMA_TOKENIZER,
 };
 
-/// Medium: ratings 7 to 10. About 888 MB more on disk. Not in the 0.3
-/// image unless the owner decides so (ADR 0056).
+/// Medium: ratings 7 to 10. About 888 MB more on disk; in the 0.3 image
+/// with the small one (owner, ADR 0056).
 /// VERIFY that its tokenizer.json is the same file as the small model's
 /// (Gary's test, step 1); if not, pin its own.
 pub const MEDIUM: Spec = Spec {

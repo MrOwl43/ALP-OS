@@ -29,10 +29,12 @@ Nice=19
 IOSchedulingClass=idle
 CPUWeight=idle
 IOWeight=idle
-# Small model loaded (both sides): roughly 1 GB. VERIFY on the box; the
-# medium model needs about 2.5 GB, raise these if it is ever shipped.
-MemoryHigh=1200M
-MemoryMax=1800M
+# One model is loaded, chosen by the rating: the small one (ratings 4 to
+# 6) takes roughly 1 GB with both sides loaded, the medium one (7 to 10)
+# roughly 2 GB. These limits fit the medium one; boxes rated 7 and up
+# have 8 GB or more. VERIFY both figures on a box (Gary's test, step 5).
+MemoryHigh=2500M
+MemoryMax=3G
 TasksMax=32
 
 NoNewPrivileges=yes
