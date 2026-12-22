@@ -67,7 +67,8 @@ pub fn start() -> bool {
         t.error = None;
     }
     std::thread::spawn(|| {
-        let r = measure();
+        let r = crate::job::caught(measure)
+            .unwrap_or_else(|| Err(Fail::new("speed.failed", "The test did not finish.")));
         let mut t = now();
         t.running = false;
         match r {

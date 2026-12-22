@@ -81,6 +81,27 @@ impl End {
     }
 }
 
+/// Runs `then` if this thread falls (a panic) while the answer is held: a
+/// job must end in words then too, never say "running" for ever. Take it
+/// first in the thread, so that every lock is free again when it runs.
+#[must_use]
+pub fn if_it_falls(then: impl FnOnce()) -> impl Drop {
+    struct Fall<F: FnOnce()>(Option<F>);
+    impl<F: FnOnce()> Drop for Fall<F> {
+        fn drop(&mut self) {
+            if let Some(then) = self.0.take().filter(|_| std::thread::panicking()) {
+                then();
+            }
+        }
+    }
+    Fall(Some(then))
+}
+
+/// `work`, or `None` when it fell (a panic).
+pub fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+}
+
 /// Speed over a sliding window of recent samples.
 #[derive(Debug, Clone)]
 pub struct Meter {
@@ -415,6 +436,30 @@ pub fn read_last() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_job_that_falls_ends_in_words() {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static ENDED: AtomicU8 = AtomicU8::new(0);
+        let end = || {
+            ENDED.fetch_add(1, Ordering::SeqCst);
+        };
+        std::thread::spawn(move || {
+            let _fell = super::if_it_falls(end);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(ENDED.load(Ordering::SeqCst), 0);
+        let r = std::thread::spawn(move || {
+            let _fell = super::if_it_falls(end);
+            panic!("a bug");
+        })
+        .join();
+        assert!(r.is_err());
+        assert_eq!(ENDED.load(Ordering::SeqCst), 1);
+        assert_eq!(super::caught(|| 1), Some(1));
+        assert_eq!(super::caught(|| -> u8 { panic!("a bug") }), None);
+    }
+
     use super::*;
 
     #[test]

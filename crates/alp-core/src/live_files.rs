@@ -80,7 +80,8 @@ fn refresh() {
         r.now = Some(0);
     }
     std::thread::spawn(|| {
-        let res = read_gallery();
+        let res = alp_live::job::caught(read_gallery)
+            .unwrap_or_else(|| Err("it stopped because of an error".into()));
         let mut r = reading();
         r.now = None;
         r.looked = Some(Instant::now());

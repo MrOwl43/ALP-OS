@@ -17,7 +17,7 @@ use alp_live::{
 };
 use serde_json::{Value, json};
 
-use crate::console::{Request, Response};
+use crate::console::{Body, Request, Response};
 use crate::live_admin_shell;
 use crate::live_faces;
 use crate::live_files;
@@ -902,10 +902,8 @@ fn setup_progress(b: &Value) -> Result<Response, Fail> {
     Ok(Response::json(200, &json!({"setup": setup_json()})))
 }
 
-fn body(req: &Request) -> Result<Value, Fail> {
-    serde_json::from_slice::<Value>(&req.body)
-        .ok()
-        .filter(Value::is_object)
+fn body(req: &Request) -> Result<Body, Fail> {
+    req.json()
         .ok_or_else(|| Fail::new("request.json", "The request is not valid JSON."))
 }
 
@@ -1486,7 +1484,13 @@ impl Live {
                 }
             };
             let say = |m: &str| set(&|j| j.message = m.to_string());
-            match wifidriver::install(&pci_id, &say) {
+            let r = job::caught(|| wifidriver::install(&pci_id, &say));
+            match r.unwrap_or_else(|| {
+                Err(Fail::new(
+                    "driver.failed",
+                    "The driver could not be installed. Please try again.",
+                ))
+            }) {
                 Ok(()) => set(&|j| {
                     j.state = "done";
                     j.message = "Wi-Fi works now.".into();
@@ -1573,6 +1577,11 @@ impl Live {
                 }
                 Ok(None) => {}
                 Err(e) => eprintln!("alpd: an interrupted password change is not settled: {e}"),
+            }
+            // Typed just before a change that ran meanwhile: an old password
+            // is written nowhere again.
+            if index::check(&proof).is_err() {
+                return;
             }
             // The maintenance login follows every right typed password, so
             // a change cut before it (or a failed mkpasswd) heals here.
@@ -2968,17 +2977,17 @@ impl Live {
                 eprintln!("alpd: the Secret folder was deleted");
                 Ok(ok())
             }
-            "secret/list" => live_secret::list(&self.secret_enter()?, &body(req)?),
-            "secret/find" => live_secret::find(&self.secret_enter()?, &body(req)?),
+            "secret/list" => live_secret::list(&self.secret_enter()?, &*body(req)?),
+            "secret/find" => live_secret::find(&self.secret_enter()?, &*body(req)?),
             "secret/view" => live_secret::view(&self.secret_enter()?, req),
-            "secret/remove" => live_secret::remove(&self.secret_enter()?, &body(req)?),
-            "secret/out" => live_secret::out(self.secret_enter()?, &body(req)?),
+            "secret/remove" => live_secret::remove(&self.secret_enter()?, &*body(req)?),
+            "secret/out" => live_secret::out(self.secret_enter()?, &*body(req)?),
             "secret/move" => {
                 let b = body(req)?;
                 self.import_may()?;
                 live_secret::start_move(self.secret_enter()?, &b)
             }
-            "secret/move/find" => live_secret::find_move(&self.secret_enter()?, &body(req)?),
+            "secret/move/find" => live_secret::find_move(&self.secret_enter()?, &*body(req)?),
             "secret/move/go-on" => {
                 body(req)?;
                 self.import_may()?;
@@ -3405,14 +3414,14 @@ impl Live {
 
     fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
         let r = self.password_set_up(req)?;
-        keep_new_name(&body(req)?);
+        keep_new_name(&*body(req)?);
         Ok(r)
     }
 
     /// `POST archive/name {name, password}` (feature `archive_name`):
     /// "Rename archive" (demo 0.28, Backup Disk).
     fn archive_name(&self, req: &Request) -> Result<Response, Fail> {
-        let name = new_name(&body(req)?, "name")?
+        let name = new_name(&*body(req)?, "name")?
             .flatten()
             .ok_or_else(name_refused)?;
         let pw = password_field(req)?;
@@ -3901,10 +3910,10 @@ impl Live {
             // The picker: single files of what the look found.
             "media/import/list" if post => self
                 .import_way()
-                .and_then(|way| live_files::import_list(way.as_ref(), &body(req)?)),
+                .and_then(|way| live_files::import_list(way.as_ref(), &*body(req)?)),
             "media/import/sum" if post => self
                 .import_way()
-                .and_then(|way| live_files::import_sum(way.as_ref(), &body(req)?)),
+                .and_then(|way| live_files::import_sum(way.as_ref(), &*body(req)?)),
             "media/import/stop" if post => {
                 importjob::ask_stop();
                 Ok(Response::json(200, &json!({})))
@@ -4209,6 +4218,10 @@ impl Live {
         let mut v = self.full_state();
         v["setup"]["place"] = setup_place(&v).into();
         v["system"]["temperature_c"] = temperature_c(Path::new("/sys")).into();
+        if !open {
+            // Before the alerts: some name a disk.
+            mask_disks(&mut v["archive"]);
+        }
         let list = alerts(&v, *lock(&self.archive_health));
         v["status"] = status_of(&list);
         v["alerts"] = Value::Array(list);
@@ -4314,18 +4327,20 @@ impl Live {
     fn update_check(self: &Arc<Self>) -> Result<Response, Fail> {
         let job = self.update_start("update.check", "Looking for a new version…")?;
         let me = Arc::clone(self);
-        std::thread::spawn(move || match update::check() {
-            Ok(status) => {
-                {
-                    let mut u = lock(&me.update);
-                    u.checked = true;
-                    u.newer = status.newer;
+        std::thread::spawn(move || {
+            match job::caught(update::check).unwrap_or_else(|| Err(update_fell())) {
+                Ok(status) => {
+                    {
+                        let mut u = lock(&me.update);
+                        u.checked = true;
+                        u.newer = status.newer;
+                    }
+                    me.update_end(Ok("Checked."));
                 }
-                me.update_end(Ok("Checked."));
-            }
-            Err(e) => {
-                eprintln!("alpd: update check: {}", e.message);
-                me.update_end(Err(e));
+                Err(e) => {
+                    eprintln!("alpd: update check: {}", e.message);
+                    me.update_end(Err(e));
+                }
             }
         });
         Ok(Response::json(202, &json!({"job": job.json()})))
@@ -4349,13 +4364,15 @@ impl Live {
         let job = self.update_start("update.apply", &format!("Downloading version {shown}…"))?;
         let me = Arc::clone(self);
         std::thread::spawn(move || {
-            let r = update::apply(&version, &mut |percent| {
-                if let Some(j) = lock(&me.update).job.as_mut() {
-                    j.percent = Some(percent);
-                    j.moved = Instant::now();
-                }
+            let r = job::caught(|| {
+                update::apply(&version, &mut |percent| {
+                    if let Some(j) = lock(&me.update).job.as_mut() {
+                        j.percent = Some(percent);
+                        j.moved = Instant::now();
+                    }
+                })
             });
-            match r {
+            match r.unwrap_or_else(|| Err(update_fell())) {
                 Ok(()) => {
                     if let Some(n) = lock(&me.update).newer.as_mut() {
                         n.state = update::NewerState::Installed;
@@ -5147,7 +5164,13 @@ impl Live {
                 }
             };
             let progress = |m: &str| set(&|j| j.message = m.to_string());
-            let note = match wifi::connect(&dev, &net, &password, &progress) {
+            let r = job::caught(|| wifi::connect(&dev, &net, &password, &progress));
+            let note = match r.unwrap_or_else(|| {
+                Err(Fail::new(
+                    "wifi.failed",
+                    "ALPArchive could not join this network. Please try again.",
+                ))
+            }) {
                 Ok(n) => n,
                 Err(e) => {
                     set(&|j| {
@@ -5962,20 +5985,33 @@ impl Live {
     ) -> Result<(), job::End> {
         let started = Instant::now();
         let mut gate = job::LogGate::default();
-        let res = work(&mut |u| {
-            let text = {
-                let mut g = lock(&self.archive_job);
-                let Some(j) = g.as_mut() else { return };
-                j.apply(u);
-                gate.pass(started.elapsed(), u.step, Duration::from_secs(15))
-                    .then(|| j.text())
-            };
-            if let Some(t) = text {
-                eprintln!("{}", job::log_line(id, u));
-                if self.require_index {
-                    job::save_last(&t);
+        // A bug in the work ends the job in words: the slot is free again,
+        // and what the caller does after a failure still runs.
+        let res = job::caught(|| {
+            work(&mut |u| {
+                let text = {
+                    let mut g = lock(&self.archive_job);
+                    let Some(j) = g.as_mut() else { return };
+                    j.apply(u);
+                    gate.pass(started.elapsed(), u.step, Duration::from_secs(15))
+                        .then(|| j.text())
+                };
+                if let Some(t) = text {
+                    eprintln!("{}", job::log_line(id, u));
+                    if self.require_index {
+                        job::save_last(&t);
+                    }
                 }
-            }
+            })
+        })
+        .unwrap_or_else(|| {
+            // Start over shows its message as it is.
+            let says = if id == "reset" {
+                "Start over stopped because of an error in ALP-OS. Please try again."
+            } else {
+                FELL
+            };
+            Err(job::End::failed(fell_code(id), "", says))
         });
         eprintln!("{}", job::end_line(id, &res, started.elapsed().as_secs()));
         res
@@ -6130,7 +6166,7 @@ impl Live {
         if self.require_reset_confirm {
             // The password was checked in this same request; the format also
             // needs the single-use "last chance" token (review S1).
-            let given = field(&body(req)?, "confirm")
+            let given = field(&*body(req)?, "confirm")
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
@@ -6319,13 +6355,14 @@ impl Live {
                     j.apply(u);
                 }
             };
-            let res = match &key {
+            let res = job::caught(|| match &key {
                 RecoveryInput::Legacy(k) => archive::recover(&partuuid, k, &mut say),
                 RecoveryInput::Secret(s) => recovery::open(&partuuid, s, &mut say),
                 RecoveryInput::Password(p) => {
                     archive::recover_with_password(&partuuid, p, &mut say)
                 }
-            };
+            })
+            .unwrap_or_else(|| Err(FELL.into()));
             if res.is_ok() {
                 // Not under the job lock: `GET state` must never wait.
                 systemctl(&["start", "alp-live-archive.service"]);
@@ -7460,7 +7497,7 @@ fn signin_falls_back(key: &str) -> bool {
 
 /// `pts` of a terminal start: the number of the screen's pty (ADR 0047).
 fn pts_field(req: &Request) -> Result<u32, Fail> {
-    crate::live_pty::pts_of(&body(req)?).ok_or_else(|| {
+    crate::live_pty::pts_of(&*body(req)?).ok_or_else(|| {
         Fail::new(
             "request.json",
             "\"pts\" must be the number of the terminal window's pty.",
@@ -7550,6 +7587,30 @@ fn random_hex() -> zeroize::Zeroizing<String> {
         return zeroize::Zeroizing::new(String::new());
     }
     zeroize::Zeroizing::new(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// What a job that ended by a bug says.
+const FELL: &str = "the work stopped because of an error in ALP-OS";
+
+/// Its code: the one the job's own failures have.
+fn fell_code(id: &str) -> &'static str {
+    match id {
+        "archive.encrypt" => archive::CODE_ENCRYPT,
+        "archive.reopen" => pool::CODE_REOPEN,
+        "disk.check" => archive::CODE_TEST,
+        "disk.prepare" => archive::CODE_PREPARE_DISK,
+        "disk.format" => alp_live::format::CODE_FORMAT_FAILED,
+        "reset" => archive::CODE_RESET,
+        _ if disk_add::keeps_open(id) => diskadd::CODE,
+        _ => archive::CODE_PREPARE,
+    }
+}
+
+fn update_fell() -> Fail {
+    Fail::new(
+        "update.failed",
+        "The update stopped because of an error. Please try again.",
+    )
 }
 
 /// First character, then `•` (at most 8): names on the lock screen.
@@ -8012,6 +8073,34 @@ fn link_phones(pairing: &mut Value, phone: &mut Value) {
     }
 }
 
+/// The archive's disks by their first letter only, in its own words too.
+fn mask_disks(archive: &mut Value) {
+    let mut said = Vec::new();
+    for k in ["disks", "missing_disks"] {
+        let list = archive.get_mut(k).and_then(Value::as_array_mut);
+        for d in list.into_iter().flatten() {
+            if let Some(s) = d.as_str().map(mask) {
+                said.push((d.as_str().unwrap_or_default().to_string(), s.clone()));
+                *d = s.into();
+            }
+        }
+    }
+    if archive["adding"].is_object() {
+        for k in ["disk", "first"] {
+            if let Some(s) = archive["adding"][k].as_str().map(mask) {
+                archive["adding"][k] = s.into();
+            }
+        }
+    }
+    if let Some(m) = archive["error"]["message"].as_str() {
+        let mut m = m.to_string();
+        for (name, short) in said.iter().filter(|(n, _)| !n.is_empty()) {
+            m = m.replace(name, short);
+        }
+        archive["error"]["message"] = m.into();
+    }
+}
+
 fn locked_view(v: &mut Value, hide: &[&str]) {
     v["console"]["state"] = "locked".into();
     v["console"]["hidden"] = json!(hide);
@@ -8053,13 +8142,7 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
     }
     v["home_photos"] = Value::Null;
     v["archive"]["devices"] = json!([]);
-    if let Some(disks) = v["archive"]["disks"].as_array_mut() {
-        for d in disks {
-            if let Some(s) = d.as_str().map(mask) {
-                *d = s.into();
-            }
-        }
-    }
+    mask_disks(&mut v["archive"]);
     if let Some(ports) = v["network"]["ports"].as_array_mut() {
         for p in ports {
             if let Some(s) = p["ssid"].as_str().map(mask) {
@@ -8491,7 +8574,7 @@ mod tests {
         let r = l.handle(&Request {
             method: method.into(),
             path: format!("{PREFIX}{path}"),
-            body: body.as_bytes().to_vec(),
+            body: body.as_bytes().to_vec().into(),
             ..Request::default()
         });
         (r.status, serde_json::from_slice(&r.body).unwrap())
@@ -8506,7 +8589,7 @@ mod tests {
         let r = l.handle(&Request {
             method: "POST".into(),
             path: format!("{PREFIX}console/signin"),
-            body: br#"{"password": "right password"}"#.to_vec(),
+            body: br#"{"password": "right password"}"#.to_vec().into(),
             headers,
             ..Request::default()
         });
@@ -8571,7 +8654,7 @@ mod tests {
         Request {
             method: "POST".into(),
             path: format!("{PREFIX}console/signin"),
-            body: format!(r#"{{"password": "{pw}"}}"#).into_bytes(),
+            body: format!(r#"{{"password": "{pw}"}}"#).into_bytes().into(),
             ..Request::default()
         }
     }
@@ -8684,7 +8767,7 @@ mod tests {
         let req = |body: &str| Request {
             method: "POST".into(),
             path: format!("{PREFIX}install/words/commit"),
-            body: body.as_bytes().to_vec(),
+            body: body.as_bytes().to_vec().into(),
             ..Request::default()
         };
         let e = l
@@ -10611,7 +10694,7 @@ mod tests {
         let req = |b: &str| Request {
             method: "POST".into(),
             path: format!("{PREFIX}reset"),
-            body: b.as_bytes().to_vec(),
+            body: b.as_bytes().to_vec().into(),
             ..Request::default()
         };
         for b in [
@@ -11002,7 +11085,7 @@ mod tests {
         let r = l.handle(&Request {
             method: "POST".into(),
             path: format!("{PREFIX}password/check"),
-            body: br#"{"password": "right password"}"#.to_vec(),
+            body: br#"{"password": "right password"}"#.to_vec().into(),
             ..Request::default()
         });
         assert_eq!(r.status, 200);
@@ -11125,6 +11208,41 @@ mod tests {
             vec![Some("Etc/GMT-7".to_string()), None]
         );
         let _ = std::fs::remove_file(&l.prefs_file);
+    }
+
+    /// The names of the archive's disks are not sent to a locked console,
+    /// not inside a sentence either.
+    #[test]
+    fn a_locked_console_gets_no_disk_names() {
+        let mut a = json!({
+            "disks": ["WDC Red (2.0 TB)"], "missing_disks": ["WDC Red (2.0 TB)"],
+            "adding": {"state": "away", "disk": "Seagate (4.0 TB)", "first": "WDC Red (2.0 TB)"},
+            "error": {"message": "The archive could not be opened because WDC Red (2.0 TB) is not connected."}});
+        mask_disks(&mut a);
+        let said = format!("{a} {:?}", disk_add::alert_of(&a["adding"]));
+        assert!(!said.contains("Red") && !said.contains("Seagate"), "{said}");
+        assert!(
+            said.contains("because W•••••••• is not connected"),
+            "{said}"
+        );
+        // Nothing there: nothing made up.
+        let mut none = json!({"state": "none", "disks": [], "adding": null, "error": null});
+        let before = none.clone();
+        mask_disks(&mut none);
+        assert_eq!(none, before);
+    }
+
+    /// A job whose work falls (a bug) is not "running" for ever.
+    #[test]
+    fn a_job_that_falls_fails() {
+        let l = live("job-falls");
+        *lock(&l.archive_job) = Some(Job::start("disk.format", "erase", "Erasing", Some(0)));
+        let res = l.drive("disk.format", |_| panic!("a bug"));
+        assert!(
+            matches!(&res, Err(job::End::Failed { code, .. }) if *code == alp_live::format::CODE_FORMAT_FAILED)
+        );
+        l.finish(&res);
+        assert!(!Job::running(&lock(&l.archive_job)));
     }
 
     /// What the person chose to hide on the lock screen is not sent to a

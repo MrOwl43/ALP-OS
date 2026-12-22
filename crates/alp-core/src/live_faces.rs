@@ -386,8 +386,9 @@ impl Call {
 
 /// The `password` field (wiped from memory when dropped).
 fn password(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
-    let b: Value = serde_json::from_slice(&req.body)
-        .map_err(|_| Fail::new("request.json", "The request is not valid JSON."))?;
+    let b = req
+        .json()
+        .ok_or_else(|| Fail::new("request.json", "The request is not valid JSON."))?;
     b["password"]
         .as_str()
         .filter(|p| !p.is_empty())
@@ -529,9 +530,7 @@ pub fn parse_call(route: &str, req: &Request) -> Result<Call, Fail> {
     let post = req.method == "POST";
     let wrong = || Fail::new("request.not_found", "Not found.");
     let body = || {
-        serde_json::from_slice::<Value>(&req.body)
-            .ok()
-            .filter(Value::is_object)
+        req.json()
             .ok_or_else(|| Fail::new("request.json", "The request is not valid JSON."))
     };
     let s = |x: &str| x.to_string();
@@ -771,7 +770,7 @@ mod tests {
         Request {
             method: method.into(),
             query: query.into(),
-            body: body.as_bytes().to_vec(),
+            body: body.as_bytes().to_vec().into(),
             ..Request::default()
         }
     }

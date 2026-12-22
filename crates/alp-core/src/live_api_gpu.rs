@@ -782,7 +782,7 @@ mod tests {
             let r = self.l.handle(&Request {
                 method: "POST".into(),
                 path: format!("{PREFIX}{path}"),
-                body: b.as_bytes().to_vec(),
+                body: b.as_bytes().to_vec().into(),
                 ..Request::default()
             });
             (r.status, serde_json::from_slice(&r.body).unwrap())

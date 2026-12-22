@@ -3,7 +3,8 @@
 
 Config: `image/extra/etc/nginx/nginx.conf` (owner: security). It replaces
 Debian's `nginx.conf` entirely: no `sites-enabled` (Debian's default site on
-port 80 is never loaded), no dynamic modules, no port 80.
+port 80 is never loaded), no dynamic modules. Port 80 serves the certificate
+page and, while the stock app is allowed, the Immich API (below).
 
 VERIFIED against the pinned snapshot 20261016T023245Z: nginx
 1.26.3-3+deb13u7 (built with ssl, realip, http_v2; `--error-log-path=stderr`;

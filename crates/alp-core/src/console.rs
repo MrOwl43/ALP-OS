@@ -19,9 +19,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
+use zeroize::{Zeroize, Zeroizing};
+
 pub const ORIGIN: &str = "http://127.0.0.1:8411";
 const HOSTS: [&str; 2] = ["127.0.0.1:8411", "localhost:8411"];
 const MAX_HEAD: usize = 16 << 10;
+/// Bytes read at once.
+const CHUNK: usize = 4096;
 pub const MAX_BODY: usize = 64 << 10;
 /// `frame-src`: only the gallery proxy (nginx on 8412, `immich.gallery_url`)
 /// and the Terminal (ttyd, feature `terminal`) on loopback, shown under
@@ -37,7 +42,8 @@ pub struct Request {
     pub query: String,
     /// Lower-case names.
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    /// Can hold a typed password: wiped when the request ends.
+    pub body: Zeroizing<Vec<u8>>,
 }
 
 impl Request {
@@ -46,6 +52,52 @@ impl Request {
             .iter()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// The body as a JSON object.
+    pub fn json(&self) -> Option<Body> {
+        serde_json::from_slice(&self.body)
+            .ok()
+            .map(Body)
+            .filter(|b| b.is_object())
+    }
+}
+
+/// A request's JSON. It can hold a typed password, so every text in it is
+/// wiped when it goes, and it is never printed.
+pub struct Body(Value);
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Body(<not shown>)")
+    }
+}
+
+impl std::ops::Deref for Body {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Body {
+    fn deref_mut(&mut self) -> &mut Value {
+        &mut self.0
+    }
+}
+
+impl Drop for Body {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+fn wipe(v: &mut Value) {
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(a) => a.iter_mut().for_each(wipe),
+        Value::Object(o) => o.values_mut().for_each(wipe),
+        _ => {}
     }
 }
 
@@ -312,8 +364,10 @@ fn content_type(p: &Path) -> &'static str {
 
 fn read_request(s: &mut impl Read) -> Result<Request, Response> {
     let bad = |m: &str| Response::error(400, "request.bad", m);
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
+    // A body can hold a typed password. Every buffer it passes through is
+    // wiped, and none grows: a buffer that grows leaves a copy behind.
+    let mut buf = Zeroizing::new(Vec::with_capacity(MAX_HEAD + 2 * CHUNK));
+    let mut chunk = Zeroizing::new([0u8; CHUNK]);
     let head_end = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break i;
@@ -326,7 +380,7 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
             ));
         }
         let n = s
-            .read(&mut chunk)
+            .read(&mut chunk[..])
             .map_err(|_| bad("Request not complete."))?;
         if n == 0 {
             return Err(bad("Request not complete."));
@@ -351,7 +405,7 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
         path: path.to_string(),
         query: query.to_string(),
         headers,
-        body: Vec::new(),
+        body: Zeroizing::default(),
     };
     if req.header("transfer-encoding").is_some() {
         return Err(Response::error(
@@ -371,10 +425,12 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
             "Request too large.",
         ));
     }
-    let mut body = buf[head_end + 4..].to_vec();
+    let first = &buf[head_end + 4..];
+    let mut body = Zeroizing::new(Vec::with_capacity(len.max(first.len()) + CHUNK));
+    body.extend_from_slice(first);
     while body.len() < len {
         let n = s
-            .read(&mut chunk)
+            .read(&mut chunk[..])
             .map_err(|_| bad("Request not complete."))?;
         if n == 0 {
             return Err(bad("Request not complete."));
@@ -427,6 +483,33 @@ fn write_response(s: &mut impl Write, r: &Response) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_requests_json_is_never_printed_and_can_be_wiped() {
+        let r = Request {
+            body: br#"{"password": "right password", "a": ["x", {"b": "y"}], "n": 1}"#
+                .to_vec()
+                .into(),
+            ..Request::default()
+        };
+        let mut b = r.json().unwrap();
+        assert_eq!(b["password"], "right password");
+        assert!(!format!("{b:?}").contains("right"));
+        wipe(&mut b);
+        assert_eq!(
+            *b,
+            serde_json::json!({"password": "", "a": ["", {"b": ""}], "n": 1})
+        );
+        let not = |b: &[u8]| {
+            Request {
+                body: b.to_vec().into(),
+                ..Request::default()
+            }
+            .json()
+            .is_none()
+        };
+        assert!(not(b"") && not(b"[]") && not(b"{"));
+    }
+
     use super::*;
 
     fn server(dir: &Path) -> Server {
@@ -562,7 +645,7 @@ mod tests {
             (r.method.as_str(), r.path.as_str(), r.query.as_str()),
             ("POST", "/api/v1/x", "a=1")
         );
-        assert_eq!(r.body, b"{}");
+        assert_eq!(**r.body, *b"{}");
         let big = format!(
             "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
             MAX_BODY + 1
