@@ -231,6 +231,19 @@ impl Action {
         }
     }
 
+    /// Turning off and removing a person erase names: alpd checks the
+    /// ALP-OS Password again (as for deleting photos), so the body carries it.
+    pub fn needs_password(&self) -> bool {
+        matches!(self, Action::TurnOff | Action::Delete { .. })
+    }
+
+    /// [`Action::body`] with the typed password, for [`Action::needs_password`].
+    pub fn body_with_password(&self, password: &str) -> Value {
+        let mut b = self.body();
+        b["password"] = json!(password);
+        b
+    }
+
     /// The `alp-faces` arguments alpd runs for it (one argument each, no
     /// shell). Names were checked by [`clean_name`] on the screen; alpd
     /// checks them again, and `alp-faces` a third time.
@@ -453,6 +466,17 @@ mod tests {
         // The name stays one argument, spaces and all.
         assert_eq!(n.args(), ["name-group", G, "Avi Cohen"]);
         assert_eq!(Action::TurnOff.args(), ["off"]);
+        // Only the two that erase names carry the password.
+        assert!(Action::TurnOff.needs_password() && d.needs_password());
+        assert!(!a.needs_password() && !n.needs_password() && !Action::TurnOn.needs_password());
+        assert_eq!(
+            d.body_with_password("pw"),
+            json!({"person": 4, "forget_faces": true, "password": "pw"})
+        );
+        assert_eq!(
+            Action::TurnOff.body_with_password("pw"),
+            json!({"password": "pw"})
+        );
     }
 
     #[test]
