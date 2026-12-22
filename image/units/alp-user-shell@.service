@@ -47,7 +47,7 @@ ExecStartPre=+/usr/lib/alp/alp-pty-check %i
 # Its own containers storage.conf and containers.conf, written as the user
 # when missing (never by root inside the user's home).
 ExecStartPre=/usr/lib/alp/alp-user-prepare
-ExecStart=-/usr/bin/env -i HOME=/var/home/alp-user USER=alp-user LOGNAME=alp-user SHELL=/bin/bash TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --rcfile /usr/lib/alp/alp-user.bashrc -i
+ExecStart=-/usr/bin/env -i CONTAINERS_CONF_OVERRIDE=/usr/lib/alp/alp-user-containers.conf HOME=/var/home/alp-user USER=alp-user LOGNAME=alp-user SHELL=/bin/bash TERM=xterm-256color COLORTERM=truecolor LANG=C.UTF-8 XDG_RUNTIME_DIR=/run/user/58415 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/58415/bus PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin /bin/bash --noprofile --rcfile /usr/lib/alp/alp-user.bashrc -i
 Restart=no
 KillSignal=SIGHUP
 TimeoutStopSec=5s

@@ -10,7 +10,8 @@
 # for every program and an empty /run, /var and /dev: it cannot reach a disk or
 # a setting of this computer. Needs root or passwordless sudo, python3, setpriv,
 # unshare; the binaries from `cargo build` (ALP_BIN, default target/debug).
-# Not covered: what needs a real disk (T-NOLOG-01 and the crates' unit tests
+# Not covered: new recovery words (alpd makes none here, because every program
+# that comes before them fails), what needs a real disk (T-NOLOG-01 and the crates' unit tests
 # have the text of those programs), and the screen's own process.
 # shellcheck disable=SC2206 # MODES is a list of words
 set -euo pipefail
@@ -259,7 +260,8 @@ s = (out / "secrets").read_text().split("\n")[:4]
 marks = set()
 for t in [*s, s[2].replace(" ", "-"), *s[2].split()]:
     b = t.encode()
-    marks |= {t, base64.b64encode(b).decode()[:-4], b.hex(), urllib.parse.quote(t), json.dumps(t)[1:-1], t[:14]}
+    marks |= {t, base64.b64encode(b).decode()[:-4], b.hex(), urllib.parse.quote(t), json.dumps(t)[1:-1], t[:14],
+              ", ".join(str(x) for x in b)}  # {:?} of the bytes
 (out / "marks").write_text("\n".join(sorted(m for m in marks if len(m) >= 6)) + "\n")
 print(len(routes), "routes")
 P

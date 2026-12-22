@@ -332,7 +332,7 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   const src = await page.locator("iframe.termframe").getAttribute("src"), sb = await page.locator("iframe.termframe").getAttribute("sandbox");
   if (!/^http:\/\/127\.0\.0\.1:8413\//.test(src)) page.errors.push("terminal frame address: " + src);
   if (/allow-(popups|top-navigation|downloads|modals)/.test(sb)) page.errors.push("terminal sandbox too open: " + sb);
-  if (!(await page.locator("text=The names of the programs you run here are kept in the system log, never what you type after them. The Terminal closes when the screen locks").count())) page.errors.push("no command log line");
+  if (!(await page.locator("text=What you type here is not kept in any log. The Terminal closes when the screen locks").count())) page.errors.push("no command log line");
   if (await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage)).then((x) => /8413/.test(x))) page.errors.push("terminal address stored");
   await page.screenshot({ path: path.join(out, "stagef-terminal.png") });
   await page.click("[data-back], .bar .back >> nth=0").catch(() => {});

@@ -6,9 +6,14 @@ their tests) and fails on:
      (`eprintln!("{pw}")`, `format!("{}", token.as_str())`);
   2. `#[derive(Debug)]` on a type with a plain text field named like one
      (write the Debug by hand, or hold it in `Zeroizing`);
-  3. a program started with one in its arguments or environment: every user of
-     the computer can read those, and the journal keeps them with each line
-     the program logs. Secrets go to a program's input.
+  3. a program started with one in its arguments or environment, also through
+     a helper of ours (`run("x", &["--pass", pw])`): every user of the computer
+     can read those, and the journal keeps them with each line the program
+     logs. Secrets go to a program's input;
+  4. a whole request's or answer's body in a print, `.expect(pw)`, and a secret
+     written to standard error or straight to a file.
+It goes by names, so it finds the slip, not a secret under another name; the
+running tests (T-NOLOG-01, T-NOLOG-02) search the logs themselves.
 What a format macro may build from a secret (a line for a program's input, a
 request's header) stands in no-secret-prints.allow, one reviewed line each:
 `<file>: <the text, white space joined>`; so does a type whose `token` only
@@ -21,14 +26,18 @@ import re
 import sys
 
 NAME = (r"(?:[a-z0-9]+_)*(?:password|passwd|passphrase|pass|pw|secret|secrets|words|phrase|psk|token|cookie|"
-        r"bearer|authorization|api_key|qr_text|unlock_key|pool_key|hunter)")
+        r"bearer|authorization|api_key|qr_text|unlock_key|pool_key|pwd|pin|passcode|seed|hunter)")
+KEYS = r"password|passphrase|secret|token|words|recovery_key|key"
 # Ends in the secret itself: not `pw.len()`, `words_check`, `token_path()`.
 VALUE = re.compile(
     rf"(?<![\w\"])(?:\w+\s*\.\s*)*{NAME}(?:\s*\.\s*(?:as_str|as_ref|as_deref|to_string|clone|trim|join|as_bytes|"
     rf"unwrap_or_default|unwrap|borrow|expose|to_owned|lines|iter)\s*\([^()]*\))*\s*(?:\[[^\]]*\]\s*)?(?=[,)}}\]?]|:(?!:)|$)")
-PRINTS = "eprintln|println|eprint|print|dbg|panic|unreachable|todo|log|info|warn|error|debug|trace"
+PRINTS = "eprintln|println|eprint|print|dbg|panic|unreachable|todo|assert|assert_eq|assert_ne|log|info|warn|error|debug|trace"
 MACRO = re.compile(rf"\b({PRINTS}|format|write|writeln|format_args)!\s*([(\[{{])")
 CALL = re.compile(r"\.\s*(args?|envs?)\s*(\()")
+# Our own helpers: a list that begins with a text, and holds a secret.
+LIST = re.compile(r"&\s*(\[)\s*\"")
+OUT = re.compile(r"\.\s*(expect)\s*(\()|\b(stderr\(\)(?:\.lock\(\))?\s*\.\s*write_all|fs::write)\s*(\()")
 CLOSE = {"(": ")", "[": "]", "{": "}"}
 
 
@@ -84,7 +93,7 @@ STRING = re.compile(r'"(?:\\.|[^"\\])*"', re.S)
 
 # What `hide` takes out is no longer in the text (alp-crypto, hide.rs), and
 # `log_word` gives a fixed word: whether the secret folder is meant.
-HIDE = re.compile(r"\b(?:hide|log_word)\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
+HIDE = re.compile(r"\b(?:hide|hide_bytes|log_word)\((?![^()]*,\s*(?:b\"\"|&\[\])\s*\))(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
 
 
 def secret_in(text):
@@ -94,8 +103,14 @@ def secret_in(text):
         for name in re.findall(r"(?<!\{)\{([a-z_0-9]+)[}:]", s.replace("{{", "")):
             if re.fullmatch(NAME, name):
                 return name
-    m = VALUE.search(STRING.sub('""', text) + ")")
+    m = VALUE.search(STRING.sub('""', text) + ")") or re.search(rf'\[\s*"(?:{KEYS})"\s*\]', text)
     return m[0].strip() if m else None
+
+
+def whole(text):
+    """A body as a whole: nobody looked at what it holds."""
+    m = re.search(r"\b\w+\.body\b(?!\s*\.\s*(?:len|is_empty)\b)", text)
+    return m[0] if m else None
 
 
 def without_tests(src):
@@ -116,11 +131,21 @@ def check(src):
         if s := secret_in(b):
             text = " ".join(f"{m[1]}!({b})".split())
             yield line(m.start()), "format" if m[1] in ("format", "format_args") else "print", s, text
+        elif m[1] not in ("format", "format_args", "write", "writeln") and (s := whole(b)):
+            yield line(m.start()), "print", s, " ".join(f"{m[1]}!({b})".split())
     for m in CALL.finditer(src):
         b = body(src, m.start(2))
         # What a format macro inside builds is looked at above, and again here.
         if s := secret_in(b):
             yield line(m.start()), "argument", s, " ".join(f".{m[1]}({b})".split())
+    for m in LIST.finditer(src):
+        b = body(src, m.start(1))
+        if s := secret_in(b):
+            yield line(m.start()), "argument", s, " ".join(f"&[{b}]".split())
+    for m in OUT.finditer(src):
+        name, at = (m[1], m.start(2)) if m[1] else (m[3], m.start(4))
+        if s := secret_in(body(src, at)):
+            yield line(m.start()), "file" if name == "fs::write" else "print", s, " ".join(f"{name}({body(src, at)})".split())
     for m in re.finditer(r"#\[derive\([^\]]*\bDebug\b[^\]]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?"
                          r"(?:struct|enum)\s+(\w+)[^;{(]*(\{)", src):
         b = body(src, m.start(2))
@@ -140,6 +165,14 @@ def self_test():
         'fn a() { c.args(["--passphrase", pw]); }': "argument",
         'fn a() { c.arg(&password).arg("x"); }': "argument",
         'fn a() { c.env("PW", secret); }': "argument",
+        'fn a() { run("iwctl", &["--passphrase", pw]); }': "argument",
+        'fn a() { eprintln!("{}", v["password"]); }': "print",
+        'fn a() { eprintln!("{:?}", String::from_utf8_lossy(&req.body)); }': "print",
+        'fn a() { x.expect(passphrase); }': "print",
+        'fn a() { assert!(ok, "{pw}"); }': "print",
+        'fn a() { io::stderr().write_all(pw.as_bytes()); }': "print",
+        'fn a() { fs::write(path, pw); }': "file",
+        'fn a() { eprintln!("{}", hide(pw, b"")); }': "print",
         "#[derive(Debug, Clone)]\npub struct A {\n  /// x\n  pub password: Option<String>,\n}": "derive(Debug)",
     }
     good = [
@@ -150,7 +183,8 @@ def self_test():
         '// eprintln!("{pw}")\nfn a() {}',
         '#[cfg(test)]\nmod tests { fn a() { println!("{pw}"); } }',
         "#[derive(Debug)]\nstruct A { password: Zeroizing<String>, words_key: String }",
-        'fn a() { c.args(["mkpasswd", "--stdin"]); }',
+        'fn a() { c.args(["mkpasswd", "--stdin"]); run("mkpasswd", &["--stdin"], pw); }',
+        'fn a() { eprintln!("{} bytes", r.body.len()); x.expect("a password"); }',
         'fn a() { eprintln!("{}export: {n}", secret::log_word(secret.as_ref())); }',
         'fn a() { eprintln!("{}", hide(said.trim(), secret.as_bytes())); }',
     ]
@@ -181,7 +215,7 @@ def main():
         files += 1
         for at, kind, name, text in check(f.read_text()):
             key = f"{f.relative_to(root)}: {text}"
-            if kind in ("format", "derive(Debug)") and key in allow:
+            if kind in ("format", "derive(Debug)", "file") and key in allow:
                 used.add(key)
                 continue
             # On the screen "words" are mostly a sentence; typed recovery words

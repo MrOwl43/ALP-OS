@@ -26,9 +26,10 @@ example (`docs/docs/administration/reverse-proxy.md` @ v3.3.3).
 - Login rate limit 10/min per address (burst 5, then 429); 64 connections
   per address.
 - Logs: only 4xx/5xx to the journal, never a query string, headers or
-  bodies; the path only for `/api`, `/.well-known`, `/alp`, `/` and the
-  certificate, `(other)` for the rest. The error log keeps only `emerg`: its
-  other lines hold the request with its query (ADR 0062). `upstream=` says
+  bodies; of the path only the part that stands in a fixed list
+  (`/api/assets`, not what follows it), `(other)` for the rest. nginx's own
+  troubles go to the error log, what goes wrong with a request does not: those
+  lines hold the request with its query (ADR 0062). `upstream=` says
   what it used to: `502` with `upstream=502` is the photo service not up.
 
 ## Delete guard (403)

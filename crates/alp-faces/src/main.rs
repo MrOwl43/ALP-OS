@@ -84,6 +84,7 @@ const USAGE: &str =
     "usage: alp-faces check-models|scan|eval|on|off|status|sync|delete-person [options] ...";
 
 fn main() -> ExitCode {
+    alp_live::hide::quiet_panics();
     let mut argv = std::env::args().skip(1);
     let cmd = argv.next().unwrap_or_default();
     let args = match parse(argv) {

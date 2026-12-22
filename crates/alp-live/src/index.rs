@@ -26,7 +26,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use alp_crypto::hide::hide;
+use alp_crypto::hide::hide_bytes;
 use alp_hw::inspect;
 
 use crate::archive::STATE_DIR;
@@ -155,11 +155,10 @@ fn run_stdin_at(
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     } else {
-        let said = String::from_utf8_lossy(&o.stderr);
         Err(format!(
             "{cmd} failed ({}): {}",
             o.status,
-            hide(said.trim(), secret.as_bytes())
+            hide_bytes(o.stderr.trim_ascii(), secret.as_bytes())
         ))
     }
 }
