@@ -370,6 +370,12 @@ technician = "The monthly btrfs scrub (crates/alp-live/src/poolcheck.rs, unit al
 
 # ----------------------------------------------------------------- KEY
 
+[ALP-STO-128]
+severity = "action"
+title = "The second hard disk was not added, or copying to it stopped"
+action = "Your photos are safe on the first hard disk. Check that both hard disks are connected and that the first one has some free space, then try again in Settings > Backup Disk."
+technician = "btrfs device add or balance (convert to raid1, or back to single) failed (crates/alp-live/src/diskadd.rs, ADR 0058). The first disk holds everything at any moment. Logs: journalctl -b -u 'alp-pool-copy@*' -u alpd; /run/alp/pool-copy.failed; btrfs balance status and btrfs device stats on /run/alp/pool."
+
 [ALP-KEY-001]
 severity = "action"
 title = "Save your recovery key"

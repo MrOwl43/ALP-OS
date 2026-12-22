@@ -453,3 +453,239 @@ fn next_one(f: Facts) -> Step {
         _ => Step::Wait,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn what_is_on_both_disks_is_read_from_btrfs() {
+        let half = "Data, single: total=8388608, used=3000\n\
+                    Data, RAID1: total=1073741824, used=1000\n\
+                    System, RAID1: total=8388608, used=16384\n\
+                    Metadata, DUP: total=1073741824, used=0\n\
+                    GlobalReserve, single: total=3407872, used=0\n";
+        let k = parse_kept(half).unwrap();
+        assert_eq!((k.both, k.one), (17384, 3000));
+        assert!(!k.mirrored() && !k.single());
+        assert_eq!(k.percent(), 85);
+
+        let done = "Data, RAID1: total=1, used=1\nSystem, RAID1: total=1, used=1\n\
+                    Metadata, RAID1: total=1, used=1\nGlobalReserve, single: total=9, used=0\n";
+        let k = parse_kept(done).unwrap();
+        assert!(k.mirrored());
+        assert_eq!(k.percent(), 100);
+        let one = "Data, single: total=1, used=1\nSystem, DUP: total=1, used=1\n\
+                   Metadata, DUP: total=1, used=1\n";
+        assert!(parse_kept(one).unwrap().single());
+        // Words nobody expected decide nothing.
+        assert_eq!(parse_kept(""), None);
+        assert_eq!(parse_kept("Data, single: total=x, used=1"), None);
+        assert_eq!(parse_kept("Data, RAID1: total=1, used=1\n"), None);
+    }
+
+    /// An empty single piece still open for new files is not "finished".
+    #[test]
+    fn it_is_a_mirror_only_without_any_single_piece() {
+        let k = Kept {
+            both: 10,
+            one: 0,
+            one_room: GIB,
+            both_room: GIB,
+        };
+        assert!(!k.mirrored());
+        assert_eq!(k.percent(), 99);
+        assert!(!Kept::default().mirrored() && !Kept::default().single());
+    }
+
+    #[test]
+    fn the_disks_and_a_missing_one_are_read() {
+        let two = "Label: 'alp-pool'  uuid: x\n\
+                   \tTotal devices 2 FS bytes used 147456\n\
+                   \tdevid    1 size 3000 used 2000 path /dev/loop0\n\
+                   \tdevid    2 size 4000 used 100 path /dev/loop1\n";
+        let d = parse_devices(two).unwrap();
+        assert_eq!(d[1].id, 2);
+        assert_eq!(d[0].taken, 2000);
+        assert_eq!(d[1].path.as_deref(), Some("/dev/loop1"));
+        let gone = two.replace("path /dev/loop1", "path /dev/loop1 MISSING");
+        assert_eq!(parse_devices(&gone).unwrap()[1].path, None);
+        let gone = two.replace(
+            "size 4000 used 100 path /dev/loop1",
+            "size 0 used 0 path  MISSING",
+        );
+        assert_eq!(parse_devices(&gone).unwrap()[1].path, None);
+        // One line short: never half an answer.
+        assert_eq!(
+            parse_devices(&two.replace("devid    2", "other    2")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_conversion_is_read() {
+        let is = parse_balance;
+        assert_eq!(
+            is("No balance found on '/run/alp/pool'\n"),
+            Some(Balance::None)
+        );
+        assert_eq!(
+            is("Balance on '/run/alp/pool' is running\n0 out of about 3 chunks"),
+            Some(Balance::Running)
+        );
+        assert_eq!(
+            is("Balance on '/run/alp/pool' is running, pause requested\n"),
+            Some(Balance::Running)
+        );
+        assert_eq!(
+            is("Balance on '/run/alp/pool' is paused\n1 out of"),
+            Some(Balance::Paused)
+        );
+        assert_eq!(is(""), None);
+        assert_eq!(is("ERROR: something"), None);
+    }
+
+    #[test]
+    fn only_the_new_disks_errors_count() {
+        let stats = "[/dev/a].write_io_errs    3\n[/dev/a].flush_io_errs    0\n\
+                     [/dev/b].write_io_errs    2\n[/dev/b].flush_io_errs    1\n";
+        assert_eq!(errors_of(stats, "/dev/b"), 3);
+        assert_eq!(errors_of(stats, "/dev/c"), 0);
+    }
+
+    #[test]
+    fn a_disk_must_hold_what_is_there_and_some_more() {
+        assert_eq!(needed(0), GIB);
+        assert_eq!(needed(100 * GIB), 106 * GIB);
+        assert_eq!(room_to_work(4000 * GIB), 3 * GIB);
+        assert_eq!(room_to_work(10 * GIB), GIB);
+    }
+
+    fn both(balance: Balance) -> Facts {
+        Facts {
+            way: Way::Both,
+            disks: 2,
+            kept: Kept {
+                both: 1,
+                one: 1,
+                one_room: 1,
+                both_room: 1,
+            },
+            balance,
+            here: true,
+            lost: false,
+            reopened: false,
+            may_work: true,
+            working: false,
+        }
+    }
+
+    const ALL: [Balance; 3] = [Balance::None, Balance::Running, Balance::Paused];
+    const MIRROR: Kept = Kept {
+        both: 1,
+        one: 0,
+        one_room: 0,
+        both_room: 1,
+    };
+
+    #[test]
+    fn copying_starts_goes_on_and_ends() {
+        let f = |b| next(both(b));
+        assert_eq!(f(Balance::None), Step::Start);
+        assert_eq!(f(Balance::Running), Step::Wait);
+        assert_eq!(f(Balance::Paused), Step::Resume);
+        let done = |b| Facts {
+            kept: MIRROR,
+            ..both(b)
+        };
+        assert_eq!(next(done(Balance::None)), Step::Finish);
+        assert_eq!(next(done(Balance::Running)), Step::Wait);
+    }
+
+    /// New files go to both disks only while a conversion is there: without
+    /// one the pool is never left alone, whatever keeps copying from working.
+    #[test]
+    fn a_conversion_is_always_there() {
+        for working in [false, true] {
+            let f = Facts {
+                may_work: false,
+                working,
+                ..both(Balance::None)
+            };
+            assert_eq!(next(f), Step::Hold);
+            let f = Facts {
+                balance: Balance::Running,
+                ..f
+            };
+            assert_eq!(next(f), Step::Pause);
+        }
+    }
+
+    /// A disk that is away, or was, gets nothing and is never called done.
+    #[test]
+    fn a_disk_that_was_away_is_never_finished() {
+        for b in ALL {
+            for (here, lost) in [(false, true), (false, false), (true, true)] {
+                for working in [false, true] {
+                    for reopened in [false, true] {
+                        let s = next(Facts {
+                            kept: MIRROR,
+                            here,
+                            lost,
+                            working,
+                            reopened,
+                            ..both(b)
+                        });
+                        assert!(matches!(s, Step::Pause | Step::Wait | Step::Reopen));
+                        if working || reopened || !here {
+                            assert_ne!(s, Step::Reopen);
+                        }
+                    }
+                }
+            }
+        }
+        let back = Facts {
+            lost: true,
+            ..both(Balance::Paused)
+        };
+        assert_eq!(next(back), Step::Reopen);
+    }
+
+    #[test]
+    fn a_disk_that_btrfs_does_not_count_yet_joins() {
+        let f = Facts {
+            disks: 1,
+            ..both(Balance::None)
+        };
+        assert_eq!(next(f), Step::Join);
+        assert_eq!(next(Facts { working: true, ..f }), Step::Wait);
+    }
+
+    #[test]
+    fn the_way_back_ends_with_one_disk() {
+        let f = Facts {
+            way: Way::One,
+            here: false,
+            ..both(Balance::None)
+        };
+        assert_eq!(next(f), Step::Start);
+        let single = Kept {
+            both: 0,
+            one: 1,
+            one_room: 1,
+            both_room: 0,
+        };
+        assert_eq!(next(Facts { kept: single, ..f }), Step::Finish);
+        assert_eq!(
+            next(Facts {
+                may_work: false,
+                ..f
+            }),
+            Step::Wait
+        );
+        // The disk is out already, only the record was not written.
+        assert_eq!(next(Facts { disks: 1, ..f }), Step::Finish);
+    }
+}
