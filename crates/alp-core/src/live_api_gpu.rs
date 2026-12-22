@@ -101,17 +101,19 @@ fn install_model(s: &Spec) -> Model {
     }
 }
 
-/// Computed once: neither the rating nor the memory changes while ALP-OS
+/// The rating and the memory, computed once: neither changes while ALP-OS
 /// runs.
+fn this_computer() -> Option<(u8, u64)> {
+    static IT: std::sync::OnceLock<Option<(u8, u64)>> = std::sync::OnceLock::new();
+    *IT.get_or_init(|| {
+        let (r, _) = live::hardware().ok()?;
+        Some((alp_hw::rating::rate(&r).score, r.ram_bytes))
+    })
+}
+
 fn this_computers_model() -> Option<Model> {
-    static MODEL: std::sync::OnceLock<Option<Model>> = std::sync::OnceLock::new();
-    MODEL
-        .get_or_init(|| {
-            let (r, _) = live::hardware().ok()?;
-            let rating = alp_hw::rating::rate(&r).score;
-            models::for_box(rating, r.ram_bytes).map(|s| install_model(&s))
-        })
-        .clone()
+    let (rating, memory) = this_computer()?;
+    models::for_box(rating, memory).map(|s| install_model(&s))
 }
 
 /// The lines the units need for this card, from the image to `/run`.
@@ -124,8 +126,13 @@ fn unit_parts(card: Option<&Card>) {
         let to = Path::new(d).join("50-card.conf");
         let _ = std::fs::remove_file(&to);
         if let Some(p) = part {
+            // The check needs the rating also while smart search is off.
+            let rating = this_computer().map_or(0, |c| c.0);
             let r = std::fs::create_dir_all(d)
-                .and_then(|()| std::fs::copy(Path::new(UNIT_PARTS).join(p), &to));
+                .and_then(|()| std::fs::read_to_string(Path::new(UNIT_PARTS).join(p)))
+                .and_then(|t| {
+                    std::fs::write(&to, format!("{t}Environment=ALP_ML_RATING={rating}\n"))
+                });
             if let Err(e) = r {
                 eprintln!("alpd: graphics card: {}: {e}", to.display());
             }

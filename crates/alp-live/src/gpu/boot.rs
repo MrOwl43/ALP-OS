@@ -29,7 +29,9 @@ const SCREEN_WAIT: Duration = Duration::from_secs(15);
 
 /// Drawn by the processor into plain buffers: NVIDIA's own drawing parts
 /// are not installed for the screen, so nothing may look for them.
-const SCREEN_ENV_TEXT: &str = "WLR_RENDERER=pixman\nGSK_RENDERER=cairo\n";
+/// The gallery's web view draws its pages the same way (VERIFY on the card).
+const SCREEN_ENV_TEXT: &str =
+    "WLR_RENDERER=pixman\nGSK_RENDERER=cairo\nWEBKIT_DISABLE_DMABUF_RENDERER=1\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Load {
@@ -91,6 +93,9 @@ pub struct Did {
     pub loaded: Load,
     /// Technical words when NVIDIA's driver was tried and did not start.
     pub trouble: Option<String>,
+    /// Not even `nouveau` could be loaded: the unit fails and tries it once
+    /// more.
+    pub dark: bool,
 }
 
 impl Did {
@@ -160,6 +165,7 @@ pub fn run(cards: &[Card], modules: Option<&str>, dir: &Path, m: &dyn Machine) -
                 return Did {
                     loaded: load,
                     trouble: None,
+                    dark: false,
                 };
             }
             Err((why, e)) => {
@@ -173,9 +179,11 @@ pub fn run(cards: &[Card], modules: Option<&str>, dir: &Path, m: &dyn Machine) -
             }
         }
     }
+    let mut dark = false;
     if load != Load::Nothing
         && let Err(e) = m.modprobe(&["nouveau"])
     {
+        dark = true;
         trouble = Some(format!(
             "{}nouveau: {e}",
             trouble.map_or_else(String::new, |t| t + "; ")
@@ -188,6 +196,7 @@ pub fn run(cards: &[Card], modules: Option<&str>, dir: &Path, m: &dyn Machine) -
             Load::Nouveau
         },
         trouble,
+        dark,
     }
 }
 
@@ -298,7 +307,7 @@ pub fn main() -> i32 {
         let _ = fs::remove_file(SCREEN_ENV);
     }
     println!("alp-gpu: {}", did.json());
-    i32::from(did.trouble.is_some())
+    i32::from(did.dark)
 }
 
 #[cfg(test)]

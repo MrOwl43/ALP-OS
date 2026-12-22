@@ -57,7 +57,7 @@ _build dir: _stage
 # trixie; the Live UI (ui/live, without the browser-only mock) for alpd.
 _stage:
     CARGO_PROFILE_RELEASE_STRIP=symbols RUSTFLAGS="--remap-path-prefix={{justfile_directory()}}=/alp-os --remap-path-prefix=$HOME/.cargo=/cargo" \
-        tests/lib/locks.sh cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p alpctl -p alp-core -p alp-installer
+        tests/lib/locks.sh cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p alpctl -p alp-core -p alp-installer -p alp-live
     # The installed version's own programs (mkosi.profiles/installed): the
     # installer (static, like alpctl) and the native screen, built against
     # the image's own GTK in a pinned container (tools/build-screen.sh).
@@ -67,7 +67,8 @@ _stage:
         mkdir -p target/alp-installed-tree/usr/lib/alp && cp -r --no-preserve=mode,ownership image/install-layout target/alp-installed-tree/usr/lib/alp/install-layout && \
         tools/build-screen.sh target/alp-screen && \
         install -D -m 0755 target/alp-screen/alp-screen target/alp-installed-tree/usr/lib/alp/alp-screen && \
-        {{just_executable()}} _stage-faces; fi
+        {{just_executable()}} _stage-faces && \
+        {{just_executable()}} _stage-gpu; fi
     rm -rf target/alp-image-tree
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpctl target/alp-image-tree/usr/bin/alpctl
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpd target/alp-image-tree/usr/bin/alpd
@@ -113,6 +114,27 @@ _stage-faces:
     install -D -m 0644 image/faces/alp-faces.sysusers.conf target/alp-installed-tree/usr/lib/sysusers.d/alp-faces.conf
     install -D -m 0644 image/faces/alp-faces-sync.service target/alp-installed-tree/usr/lib/systemd/system/alp-faces-sync.service
     install -D -m 0644 image/faces/alp-faces-sync.timer target/alp-installed-tree/usr/lib/systemd/system/alp-faces-sync.timer
+
+# Graphics cards for smart search (ADR 0060): the program that gives a card
+# its driver at every start, NVIDIA's open kernel modules for the image's
+# kernel (built once for each kernel and driver, kept in out/), and ONNX
+# Runtime with Vulkan. The units and settings are in the profile's extra/.
+_stage-gpu:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    install -D -m 0755 target/x86_64-unknown-linux-musl/release/alp-gpu target/alp-installed-tree/usr/bin/alp-gpu
+    key=$(cat image/gpu/driver.lock image/gpu/build-modules.sh image/mkosi.conf | sha256sum | cut -c1-16)
+    kept="{{out}}/gpu-modules/$key"
+    if [[ ! -e $kept ]]; then
+        mkdir -p "{{out}}/gpu-modules"
+        image/gpu/build-modules.sh "$kept.$$"
+        mv -T "$kept.$$" "$kept"
+    fi
+    cp -r --no-preserve=mode,ownership "$kept/." target/alp-installed-tree/
+    image/gpu/fetch-runtime.sh "{{out}}/gpu-runtime" "{{out}}/gpu-runtime/files"
+    for f in libonnxruntime.so.1.27.0 LICENSE ThirdPartyNotices.txt; do
+        install -D -m 0644 "{{out}}/gpu-runtime/files/$f" "target/alp-installed-tree/usr/lib/alp/gpu/$f"
+    done
 
 # VM scenarios (docs/qa/live-alpha-test-plan.md): T-CORE (boot, verity, budget),
 # T-BOOT-03 tampered root, T-LIVE-01 hardware report and read-only disks,

@@ -21,7 +21,10 @@ Group=alp-ml
 # alpd writes ALP_ML_RATING (the box's hardware rating, ADR 0050) here when
 # smart search is turned on; no file, no start.
 EnvironmentFile=/run/alp/ml.env
-ExecStart=/usr/bin/alp-ml serve --rating ${ALP_ML_RATING} --threads 2 --idle-minutes 10
+# Set while a graphics card looks at the photos (ADR 0060): alpd adds
+# /usr/lib/alp/gpu/nvidia.conf or amd.conf to this unit then.
+Environment=ALP_ML_CARD_ARGS=
+ExecStart=/usr/bin/alp-ml serve --rating ${ALP_ML_RATING} --threads 2 --idle-minutes 10 $ALP_ML_CARD_ARGS
 Restart=on-failure
 RestartSec=30
 
