@@ -504,7 +504,7 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .alp button.suggested-action:disabled { background-color: @a_dis; color: @a_dis_fg; opacity: 1; filter: none; }
 .alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
 .alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
-.alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.42); color: alpha(#ffffff, 0.6); opacity: 1; filter: none; }
+.alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.42); color: alpha(#ffffff, 0.75); opacity: 1; filter: none; }
 .alp button.flat { color: @a_cbt; }
 .alp .topbar button.flat { color: @a_txt; }
 /* A quiet link ("Set up later", "Later"): plain weight, no frame */
