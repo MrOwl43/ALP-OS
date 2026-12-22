@@ -4,11 +4,12 @@
 //! open it with the ALP-OS Password or the 12 recovery words, watch it
 //! being opened, then done or failed.
 //!
-//! The screen's order differs from the demo in one point: alpd needs this
-//! computer's ALP-OS Password before an archive can be opened (the new
-//! index holds the archive's key), so "Do you remember your ALP-OS
-//! Password?" is asked on the password page, before the restore page, not
-//! after the words.
+//! Demo order (owner 2026-12-22): the secret is checked first, read-only,
+//! with `archive/test-old` ([`test_body`]); opened with the words, "Do you
+//! remember your ALP-OS Password?" follows at once (No: a new one is a
+//! must). Only then is this computer set up with that password and the
+//! archive opened for real (`archive/reopen-pool`, [`body`]); a new
+//! password goes to the disks only once the archive is open.
 //!
 //! Pure: nothing here keeps or prints a password or a word. [`body`] builds
 //! the request; the caller wipes it after sending.
@@ -25,9 +26,9 @@ pub enum Tab {
 }
 
 /// The tabs of the restore page. `remembers`: the answer to "Do you
-/// remember your ALP-OS Password?" on the password page (`None`: not asked,
-/// for example after a restart, so both are offered). "No, set a new one"
-/// leaves only the words: the new password cannot open the old disks.
+/// remember your ALP-OS Password?" (`None`: not asked, so both are
+/// offered). "No, set a new one" leaves only the words: the new password
+/// cannot open the old disks.
 pub fn tabs(remembers: Option<bool>) -> &'static [Tab] {
     match remembers {
         Some(false) => &[Tab::Words],
@@ -115,18 +116,35 @@ pub fn body(tab: Tab, words: &str, passphrase: &str, password: Option<&str>) -> 
     }
 }
 
+/// The `archive/test-old` body: the old archive's disk and one secret,
+/// never both (a read-only check before this computer has a password).
+pub fn test_body(disk: &str, tab: Tab, words: &str, passphrase: &str, password: &str) -> Value {
+    let mut b = match tab {
+        Tab::Password => body(Tab::Password, "", "", Some(password)),
+        Tab::Words => body(Tab::Words, words, passphrase, None),
+    };
+    b["disk"] = json!(disk);
+    b
+}
+
+/// Did `archive/test-old` say the secret opens the archive?
+pub fn opens(answer: &Value) -> bool {
+    answer.get("opens").and_then(Value::as_bool) == Some(true)
+}
+
 /// The restored page's password line (demo `restored`). Opened with the
-/// words, the password chosen in this setup is the one: it signs in to
-/// this computer, and alpd moves the disks' password slots to it (with the
-/// words, or at the next sign-in). Opened with the password, it is the one
-/// from before (review S2: never name a password that no longer signs in).
-pub fn password_line(by: Tab) -> (&'static str, &'static str) {
+/// password, or with the words and "Yes, I remember it" (`kept_old`), it
+/// is the one from before. Otherwise the password chosen in this setup is
+/// the one: it signs in to this computer, and alpd moves the disks'
+/// password slots to it. Review S2: never name a password that no longer
+/// signs in.
+pub fn password_line(by: Tab, kept_old: bool) -> (&'static str, &'static str) {
     match by {
-        Tab::Words => (
+        Tab::Words if !kept_old => (
             "restored.pw.new",
             "Use the ALP-OS Password you chose in this setup. It now opens your archive too.",
         ),
-        Tab::Password => (
+        _ => (
             "restored.pw.old",
             "Use the ALP-OS Password you used before.",
         ),
@@ -198,7 +216,22 @@ mod tests {
 
     #[test]
     fn the_password_line_says_which_password_opens_it() {
-        assert_eq!(password_line(Tab::Words).0, "restored.pw.new");
-        assert_eq!(password_line(Tab::Password).0, "restored.pw.old");
+        assert_eq!(password_line(Tab::Words, false).0, "restored.pw.new");
+        assert_eq!(password_line(Tab::Words, true).0, "restored.pw.old");
+        assert_eq!(password_line(Tab::Password, false).0, "restored.pw.old");
+    }
+
+    #[test]
+    fn the_check_sends_the_disk_and_one_secret() {
+        let b = test_body("sdb", Tab::Password, "a b", "pp", "old pw");
+        assert_eq!(b, json!({"disk": "sdb", "password": "old pw"}));
+        let b = test_body("sdb", Tab::Words, "a b", "pp", "old pw");
+        assert_eq!(
+            b,
+            json!({"disk": "sdb", "words": "a b", "passphrase": "pp"})
+        );
+        assert!(opens(&json!({"opens": true})));
+        assert!(!opens(&json!({"opens": false})));
+        assert!(!opens(&json!({})));
     }
 }

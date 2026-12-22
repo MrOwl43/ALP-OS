@@ -3,11 +3,14 @@
 //! `restoring`, `restored`, `restorefail`); the logic is in
 //! [`alp_screen::restore_view`], the flow in `setup.rs`.
 //!
-//! - On the password page, for an encrypted old archive picked on the
-//!   stick: "Do you remember your ALP-OS Password?" (Yes, I remember it /
-//!   No, set a new one).
+//! Demo 0.28 order (owner 2026-12-22), for an encrypted old archive picked
+//! on the stick:
 //! - The restore page (`setup-words`): two tabs, the ALP-OS Password or the
-//!   12 recovery words; while the archive opens, the three steps.
+//!   12 recovery words, checked against the disks without changing them;
+//!   while it is checked and later opened, the three steps.
+//! - Opened with the words: `setup-rpw`, "Do you remember your ALP-OS
+//!   Password?" (Yes: the old one, checked too; No: a new one, which goes to
+//!   the disks only once the archive is open).
 //! - `setup-restored` and `setup-restorefail`: the end, good or not.
 //!
 //! No password or word is kept here: the entries are emptied once sent.
@@ -23,10 +26,33 @@ use crate::style;
 
 /// The restore page's parts and what the person chose there.
 pub struct RestoreUi {
-    /// Password page: the "remember?" question.
+    /// The rpw page: the "remember?" question, the old password (Yes) or
+    /// the new one twice (No), its line and Continue.
     pub remember: gtk4::Box,
     pub remember_yes: gtk4::ToggleButton,
     pub remember_no: gtk4::ToggleButton,
+    pub rpw_old_box: gtk4::Box,
+    pub rpw_old: gtk4::PasswordEntry,
+    pub rpw_new_box: gtk4::Box,
+    pub rpw_new1: gtk4::PasswordEntry,
+    pub rpw_new2: gtk4::PasswordEntry,
+    pub rpw_note: style::Note,
+    pub rpw_go: gtk4::Button,
+    /// The restore page's Back (to the stick's cards), before any password.
+    pub back: gtk4::Button,
+    /// Before this system has a password (the stick's cards): the restore
+    /// page checks the secret with `archive/test-old`; nothing is set up yet.
+    pub pre: Cell<bool>,
+    /// The old archive's disk (kernel name) while `pre`.
+    pub disk: std::cell::RefCell<String>,
+    /// Once alpd asks for the old archive (Step::Words), open it at once
+    /// with what was checked.
+    pub auto: Cell<bool>,
+    /// Opened with the words and "Yes, I remember it": the old password
+    /// stays the one (the restored page says so).
+    pub kept_old: Cell<bool>,
+    /// The restore page's "No way back" line (hidden while `pre`).
+    pub why: std::cell::OnceCell<gtk4::Widget>,
     /// Restore page: the two tabs.
     pub tabs: gtk4::Box,
     pub tab_pw: gtk4::ToggleButton,
@@ -100,7 +126,6 @@ impl RestoreUi {
         let remember = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
-            .visible(false)
             .build();
         remember.append(&pair(&remember_yes, &remember_no));
         for b in [&remember_yes, &remember_no] {
@@ -113,6 +138,52 @@ impl RestoreUi {
             });
         }
         remember_yes.set_active(true);
+        let rpw_old = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let rpw_old_box = style::field(&text(t, "rpw.old.label", "Old ALP-OS Password"), &rpw_old);
+        let rpw_new1 = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let rpw_new2 = gtk4::PasswordEntry::builder()
+            .show_peek_icon(true)
+            .hexpand(true)
+            .build();
+        let rpw_new_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .visible(false)
+            .build();
+        rpw_new_box.append(&style::field(
+            &text(t, "rpw.new1", "New ALP-OS Password"),
+            &rpw_new1,
+        ));
+        rpw_new_box.append(&style::field(
+            &text(t, "rpw.new2", "Type the new password again"),
+            &rpw_new2,
+        ));
+        rpw_new_box.append(
+            &style::Note::new(
+                "",
+                &text(
+                    t,
+                    "rpw.new.hint",
+                    "The new password replaces the old one once your archive is open.",
+                ),
+            )
+            .root,
+        );
+        let rpw_note = style::Note::new("", "");
+        let rpw_go = style::button(
+            "go-next-symbolic",
+            &t.t("common.continue"),
+            &["suggested-action", "pill"],
+        );
+        let back = style::button("go-previous-symbolic", &t.t("common.back"), &["pill"]);
+        back.set_halign(gtk4::Align::Start);
+        back.set_visible(false);
 
         let tab_pw = toggle(
             &text(t, "restore.tab.pw", "ALP-OS Password"),
@@ -190,6 +261,19 @@ impl RestoreUi {
             remember,
             remember_yes,
             remember_no,
+            rpw_old_box,
+            rpw_old,
+            rpw_new_box,
+            rpw_new1,
+            rpw_new2,
+            rpw_note,
+            rpw_go,
+            back,
+            pre: Cell::new(false),
+            disk: std::cell::RefCell::new(String::new()),
+            auto: Cell::new(false),
+            kept_old: Cell::new(false),
+            why: std::cell::OnceCell::new(),
             tabs,
             tab_pw,
             tab_words,
@@ -248,8 +332,16 @@ impl RestoreUi {
         self.tabs.set_visible(tabs.len() > 1);
     }
 
-    /// Empties the typed password.
+    /// Empties the typed passwords.
     pub fn wipe(&self) {
+        self.wipe_rpw();
         self.pw.set_text("");
+    }
+
+    /// Empties the rpw page's passwords.
+    pub fn wipe_rpw(&self) {
+        for e in [&self.rpw_old, &self.rpw_new1, &self.rpw_new2] {
+            e.set_text("");
+        }
     }
 }

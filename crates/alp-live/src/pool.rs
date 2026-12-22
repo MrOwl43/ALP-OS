@@ -654,6 +654,65 @@ pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     reopen_with(secret, ReopenBy::Words, say)
 }
 
+/// What [`test_old`] checks against an old archive's disks.
+pub enum OldSecret<'a> {
+    /// The recovery words' unlock secret.
+    Words(&'a str),
+    /// The ALP-OS Password from before (its key slots, ADR 0041).
+    Password(&'a str),
+}
+
+/// Restore screen, before this system has a password (demo 0.28 order,
+/// owner 2026-12-22): does `secret` open the encrypted old archive on
+/// `disk` (kernel name)? Read only: `cryptsetup open --test-passphrase` on
+/// each member; nothing is written, opened or kept. An archive made before
+/// 0.3 (no password slot) answers [`NO_PASSWORD_SLOT`] for a password.
+pub fn test_old(disk: &str, secret: OldSecret) -> Result<bool, String> {
+    let devs = old_members(disk)?;
+    for dev in &devs {
+        let ok = match secret {
+            OldSecret::Words(s) => pool::recovery_slot_opens(&mut System, dev, s),
+            OldSecret::Password(p) => {
+                let used = pool::keyslots(&mut System, dev).map_err(|e| e.to_string())?;
+                if !pool::PASSWORD_SLOTS.iter().any(|s| used.contains(s)) {
+                    return Err(NO_PASSWORD_SLOT.into());
+                }
+                pool::password_slot_of(&mut System, dev, p).map(|s| s.is_some())
+            }
+        }
+        .map_err(|e| e.to_string())?;
+        if !ok {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The partitions of `disk` (a kernel name, letters and digits only), all
+/// LUKS (an encrypted old archive's members), as `/dev/` paths.
+fn old_members(disk: &str) -> Result<Vec<String>, String> {
+    if disk.is_empty() || !disk.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("not a disk name".into());
+    }
+    let dir = Path::new("/sys/block").join(disk);
+    let mut parts: Vec<String> = fs::read_dir(&dir)
+        .map_err(|_| "that disk is not connected".to_string())?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with(disk) && n.len() > disk.len())
+        .collect();
+    parts.sort();
+    if parts.is_empty() {
+        return Err("that disk does not hold an encrypted ALP-Archive".into());
+    }
+    let devs: Vec<String> = parts.iter().map(|p| format!("/dev/{p}")).collect();
+    for d in &devs {
+        if member_tags(d).is_none_or(|(t, _)| t != "crypto_LUKS") {
+            return Err("that disk does not hold an encrypted ALP-Archive".into());
+        }
+    }
+    Ok(devs)
+}
+
 /// [`reopen`] with the ALP-OS Password instead of the words (ADR 0041,
 /// owner 2026-12-22): every member must have a password slot that
 /// `password` opens; a wrong password (or an archive made before 0.3,

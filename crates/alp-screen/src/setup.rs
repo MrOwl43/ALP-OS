@@ -59,7 +59,13 @@ pub(crate) fn step_name(page: &str) -> &'static str {
         p if p == PAGES[7] || p == PAGES[8] => "setup.name.protect",
         p if p == PAGES[0] => "step.3",
         p if p == PAGES[1] || p == crate::where_page::PAGE => "step.4",
-        p if p == PAGES[6] || p == PAGES[9] || p == PAGES[10] || p == PAGES[2] || p == PAGES[3] => {
+        p if p == PAGES[6]
+            || p == PAGES[9]
+            || p == PAGES[10]
+            || p == PAGES[11]
+            || p == PAGES[2]
+            || p == PAGES[3] =>
+        {
             "step.5"
         }
         _ => "step.6",
@@ -88,7 +94,8 @@ pub(crate) fn page_step(page: &str, place: bool, of: usize) -> usize {
             || p == PAGES[1]
             || p == PAGES[6]
             || p == PAGES[9]
-            || p == PAGES[10] =>
+            || p == PAGES[10]
+            || p == PAGES[11] =>
         {
             6 + stick
         }
@@ -139,6 +146,15 @@ pub enum SetupMsg {
     PoolStarted(Result<Value, ApiError>),
     /// `archive/reopen-pool` answered (the job then shows in the state).
     Reopen(Result<Value, ApiError>),
+    /// `archive/test-old` answered for the restore page's secret (a typed
+    /// password comes back, to set this computer up with it).
+    TestOld(
+        Result<Value, ApiError>,
+        alp_screen::restore_view::Tab,
+        Zeroizing<String>,
+    ),
+    /// `archive/test-old` answered for the rpw page's old password.
+    RpwOld(Result<Value, ApiError>, Zeroizing<String>),
     RecoveryMade(Result<Value, ApiError>),
     Committed(Result<Value, ApiError>),
     /// Skip (recovery) or finish: the answer only matters when it failed.
@@ -190,7 +206,7 @@ pub type NameHook = Rc<dyn Fn(String)>;
 pub type FlagHook = Rc<dyn Fn(bool)>;
 
 /// The pages this module adds to the stack.
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 12] = [
     "setup-password",
     "setup-pool",
     "setup-recovery",
@@ -203,6 +219,8 @@ const PAGES: [&str; 11] = [
     // ADR 0041 (demo 0.28 `restored`, `restorefail`).
     "setup-restored",
     "setup-restorefail",
+    // Demo 0.28 `rpw`: "Do you remember your ALP-OS Password?".
+    "setup-rpw",
 ];
 
 pub struct SetupUi {
@@ -890,7 +908,6 @@ impl SetupUi {
                     "You type it to sign in. Write it down and keep it somewhere safe.",
                 ),
                 &[
-                    restore.remember.upcast_ref(),
                     pw_form.upcast_ref(),
                     pw_set_box.upcast_ref(),
                     pw_none_box.upcast_ref(),
@@ -1363,6 +1380,14 @@ impl SetupUi {
             ),
         );
         let _ = restore.foot.set(words_foot.root.clone().upcast());
+        let _ = restore.why.set(
+            why_line(
+                t,
+                "setup.noback.reopen",
+                "No way back from here: ALP-OS is already installed with this disk kept, and your ALP-OS Password is saved.",
+            )
+            .upcast(),
+        );
         stack.add_named(
             &page(
                 t,
@@ -1382,12 +1407,8 @@ impl SetupUi {
                     words_note.root.upcast_ref(),
                     words_go.upcast_ref(),
                     words_foot.root.upcast_ref(),
-                    why_line(
-                        t,
-                        "setup.noback.reopen",
-                        "No way back from here: ALP-OS is already installed with this disk kept, and your ALP-OS Password is saved.",
-                    )
-                    .upcast_ref(),
+                    restore.why.get().expect("set above"),
+                    restore.back.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1447,6 +1468,31 @@ impl SetupUi {
                 crate::style::SETUP_W,
             ),
             Some(PAGES[10]),
+        );
+        // 2e. Opened with the words: "Do you remember your ALP-OS
+        // Password?" (demo 0.28 `rpw`; owner 2026-12-22: right away, and a
+        // new one is a must when it is forgotten).
+        stack.add_named(
+            &page(
+                t,
+                2,
+                ("dialog-password-symbolic", Tone::Blue),
+                &text(t, "rpw.title", "Do you remember your ALP-OS Password?"),
+                &text(
+                    t,
+                    "rpw.sub",
+                    "Your recovery words open your archive. Now choose the password for this computer.",
+                ),
+                &[
+                    restore.remember.upcast_ref(),
+                    restore.rpw_old_box.upcast_ref(),
+                    restore.rpw_new_box.upcast_ref(),
+                    restore.rpw_note.root.upcast_ref(),
+                    restore.rpw_go.upcast_ref(),
+                ],
+                crate::style::SETUP_W,
+            ),
+            Some(PAGES[11]),
         );
 
         // 3. Recovery code: the password, then the words on a "paper".
@@ -1998,14 +2044,50 @@ impl SetupUi {
             ui.restore.remember_yes.connect_toggled(move |b| {
                 if b.is_active() {
                     u.restore.remembers.set(Some(true));
-                    u.sync_restore_pw();
+                    u.sync_rpw();
                 }
             });
             let u = ui.clone();
             ui.restore.remember_no.connect_toggled(move |b| {
                 if b.is_active() {
                     u.restore.remembers.set(Some(false));
-                    u.sync_restore_pw();
+                    u.sync_rpw();
+                }
+            });
+            let u = ui.clone();
+            ui.restore.rpw_go.connect_clicked(move |_| u.rpw_continue());
+            for e in [&ui.restore.rpw_old, &ui.restore.rpw_new2] {
+                let u = ui.clone();
+                e.connect_activate(move |_| u.rpw_continue());
+            }
+            {
+                let u = ui.clone();
+                let (a, b, go) = (
+                    ui.restore.rpw_new1.clone(),
+                    ui.restore.rpw_new2.clone(),
+                    ui.restore.rpw_go.clone(),
+                );
+                let tick = move || {
+                    if u.restore.remembers.get() == Some(false) {
+                        let c = alp_screen::password_rules::check(&a.text(), &b.text());
+                        go.set_sensitive(c.ok());
+                    }
+                };
+                let t2 = tick.clone();
+                ui.restore.rpw_new1.connect_changed(move |_| tick());
+                ui.restore.rpw_new2.connect_changed(move |_| t2());
+            }
+            // Before any password (the stick's cards): Back to the cards.
+            let u = ui.clone();
+            ui.restore.back.connect_clicked(move |_| {
+                if u.words_busy.get() {
+                    return;
+                }
+                u.forget_answers();
+                u.wipe_typed();
+                let hook = u.back_to_cards.borrow().clone();
+                if let Some(f) = hook {
+                    f();
                 }
             });
             let u = ui.clone();
@@ -2177,7 +2259,6 @@ impl SetupUi {
     /// The password page for the answer given: the fields, or "already
     /// set" (or none chosen) with Change.
     fn sync_pw_page(&self) {
-        self.sync_restore_pw();
         let pw = self.pw_choice();
         let set = setup::password_set(pw);
         self.pw_none_box.set_visible(false);
@@ -2367,6 +2448,13 @@ impl SetupUi {
         self.encrypt.set(None);
         self.no_pw.set(false);
         self.restore.remembers.set(None);
+        self.restore.pre.set(false);
+        self.restore.auto.set(false);
+        self.restore.kept_old.set(false);
+        self.restore.back.set_visible(false);
+        if let Some(w) = self.restore.why.get() {
+            w.set_visible(true);
+        }
         let forget = self.on_forget.borrow_mut().take();
         if let Some(f) = &forget {
             f();
@@ -2670,10 +2758,56 @@ impl SetupUi {
             // the plain index, as before. Never asked on the protect page.
             self.encrypt.set(Some(p.encrypted));
         }
-        self.restore.remembers.set(p.encrypted.then_some(true));
-        self.restore.remember_yes.set_active(true);
+        let pre = p.reopen && p.encrypted;
+        let disk = p.disk.disk.clone();
         *self.chosen.borrow_mut() = Some(Pick::Card(p));
-        self.next_question();
+        if pre {
+            // Demo 0.28 order (owner 2026-12-22): the old password or the
+            // 12 words first, checked without changing anything; the
+            // password for this computer comes after.
+            self.start_pre_restore(&disk);
+        } else {
+            self.next_question();
+        }
+    }
+
+    /// The restore page before this computer has a password: both tabs,
+    /// the password field, Back to the cards.
+    fn start_pre_restore(&self, disk: &str) {
+        self.restore.pre.set(true);
+        *self.restore.disk.borrow_mut() = disk.to_string();
+        self.restore.remembers.set(None);
+        self.restore.remember_yes.set_active(true);
+        self.restore.wipe();
+        self.words_busy.set(false);
+        self.words_answered.set(false);
+        self.words_note.say(
+            "",
+            &text(
+                &self.texts,
+                "restore.note",
+                "Nothing on the disks changes until your password or your words are right.",
+            ),
+        );
+        self.restore
+            .tab
+            .set(alp_screen::restore_view::Tab::Password);
+        self.show_restore_form(true);
+        self.restore.back.set_visible(true);
+        if let Some(w) = self.restore.why.get() {
+            w.set_visible(false);
+        }
+        if let Some(w) = self.stack.child_by_name(PAGES[6]) {
+            let (n, of) = self.step_of(PAGES[6]);
+            style::set_steps(
+                &w,
+                n,
+                of,
+                &step_words(&self.texts, n, of, step_name(PAGES[6])),
+            );
+        }
+        self.stack.set_visible_child_name(PAGES[6]);
+        self.restore.pw.grab_focus();
     }
 
     /// Is the archive's disk picked on the 0.3 stick cards?
@@ -3174,6 +3308,10 @@ impl SetupUi {
                 held
             }
         };
+        if self.restore.pre.get() {
+            self.test_old(tab, words, pp, password);
+            return;
+        }
         self.restore.wipe();
         self.restore
             .sent
@@ -3210,6 +3348,246 @@ impl SetupUi {
             }
             SetupMsg::Reopen(r)
         });
+    }
+
+    /// Before this computer has a password: is the secret right? A
+    /// read-only check of the old archive's disks (`archive/test-old`);
+    /// the three steps show meanwhile. The words stay on the screen for
+    /// the real opening; a typed password comes back with the answer.
+    fn test_old(
+        &self,
+        tab: alp_screen::restore_view::Tab,
+        words: Zeroizing<String>,
+        pp: Zeroizing<String>,
+        password: Option<Zeroizing<String>>,
+    ) {
+        use alp_screen::restore_view;
+        self.restore.pw.set_text("");
+        self.words_busy.set(true);
+        self.words_answered.set(false);
+        self.words_note.set("");
+        self.show_restore_form(false);
+        self.restore.back.set_visible(false);
+        self.restore.show_step(0);
+        let disk = self.restore.disk.borrow().clone();
+        self.call(move |c| {
+            let pw = password.unwrap_or_default();
+            let mut body = restore_view::test_body(&disk, tab, &words, &pp, &pw);
+            let r = c.post_slow("live/archive/test-old", &body);
+            for k in ["words", "passphrase", "password"] {
+                if let Some(Value::String(s)) = body.get_mut(k) {
+                    zeroize::Zeroize::zeroize(s);
+                }
+            }
+            SetupMsg::TestOld(r, tab, pw)
+        });
+    }
+
+    /// `archive/test-old` answered for the restore page.
+    fn tested_old(
+        &self,
+        r: Result<Value, ApiError>,
+        tab: alp_screen::restore_view::Tab,
+        pw: Zeroizing<String>,
+    ) {
+        use alp_screen::restore_view::{Tab, opens};
+        self.words_busy.set(false);
+        if !self.restore.pre.get() {
+            return;
+        }
+        let t = &self.texts;
+        let wrong = |key: &str, fallback: &str, to: Tab| {
+            self.restore.tab.set(to);
+            self.show_restore_form(true);
+            self.restore.back.set_visible(true);
+            self.words_answered.set(true);
+            self.words_note.say("bad", &text(t, key, fallback));
+            self.stack.set_visible_child_name(PAGES[6]);
+        };
+        match r {
+            Ok(v) if opens(&v) => match tab {
+                // The old password opens it: it becomes this computer's
+                // password too; on to opening the archive.
+                Tab::Password => {
+                    self.restore.kept_old.set(true);
+                    self.send_restore_password(pw);
+                }
+                // The words open it: "Do you remember your ALP-OS
+                // Password?" at once.
+                Tab::Words => self.show_rpw(),
+            },
+            Ok(_) => match tab {
+                Tab::Password => wrong(
+                    "restore.pw.wrong.pre",
+                    "That is not your ALP-OS Password. Try again, or use your 12 recovery words.",
+                    Tab::Password,
+                ),
+                Tab::Words => wrong(
+                    "reopen.wrong",
+                    "These words do not open this archive. Nothing was changed. Please check each word and try again.",
+                    Tab::Words,
+                ),
+            },
+            Err(e) if e.key == "restore.no_password_slot" => wrong(
+                "restore.pw.none",
+                "This archive was made with an older version: it opens only with its 12 recovery words.",
+                Tab::Words,
+            ),
+            Err(e) => {
+                self.restore.tab.set(tab);
+                self.show_restore_form(true);
+                self.restore.back.set_visible(true);
+                self.words_answered.set(true);
+                self.words_note.say("bad", &error_text(t, &e));
+                self.stack.set_visible_child_name(PAGES[6]);
+            }
+        }
+    }
+
+    /// The rpw page: Yes (the old password) or No (a new one, a must).
+    fn show_rpw(&self) {
+        self.restore.wipe_rpw();
+        self.restore.rpw_note.set("");
+        self.restore.remembers.set(Some(true));
+        self.restore.remember_yes.set_active(true);
+        self.sync_rpw();
+        if let Some(w) = self.stack.child_by_name(PAGES[11]) {
+            let (n, of) = self.step_of(PAGES[11]);
+            style::set_steps(
+                &w,
+                n,
+                of,
+                &step_words(&self.texts, n, of, step_name(PAGES[11])),
+            );
+        }
+        self.stack.set_visible_child_name(PAGES[11]);
+        self.restore.rpw_old.grab_focus();
+    }
+
+    /// The rpw page for the answer: the old password's field, or the new
+    /// one twice (Continue only once both ticks are met).
+    fn sync_rpw(&self) {
+        let new = self.restore.remembers.get() == Some(false);
+        self.restore.rpw_old_box.set_visible(!new);
+        self.restore.rpw_new_box.set_visible(new);
+        self.restore.rpw_note.set("");
+        self.restore.wipe_rpw();
+        self.restore.rpw_go.set_sensitive(!new);
+        if self.stack.visible_child_name().as_deref() == Some(PAGES[11]) {
+            if new {
+                self.restore.rpw_new1.grab_focus();
+            } else {
+                self.restore.rpw_old.grab_focus();
+            }
+        }
+    }
+
+    /// Continue on the rpw page.
+    fn rpw_continue(&self) {
+        if self.words_busy.get() || !self.restore.pre.get() {
+            return;
+        }
+        let t = &self.texts;
+        if self.restore.remembers.get() == Some(false) {
+            let a = Zeroizing::new(self.restore.rpw_new1.text().to_string());
+            let b = Zeroizing::new(self.restore.rpw_new2.text().to_string());
+            if !alp_screen::password_rules::check(&a, &b).ok() {
+                self.restore.rpw_note.say(
+                    "bad",
+                    &text(
+                        t,
+                        "rpw.new.bad",
+                        "Use at least 8 characters, and type the same password twice.",
+                    ),
+                );
+                return;
+            }
+            self.restore.wipe_rpw();
+            self.restore.kept_old.set(false);
+            self.send_restore_password(a);
+            return;
+        }
+        let old = Zeroizing::new(self.restore.rpw_old.text().to_string());
+        if old.is_empty() {
+            self.restore.rpw_note.say(
+                "bad",
+                &text(t, "restore.pw.missing", "Please type your ALP-OS Password."),
+            );
+            self.restore.rpw_old.grab_focus();
+            return;
+        }
+        self.restore.wipe_rpw();
+        self.words_busy.set(true);
+        self.restore.rpw_go.set_sensitive(false);
+        self.restore.rpw_note.say(
+            "",
+            &text(t, "restore.checking.pw", "Checking your password…"),
+        );
+        let disk = self.restore.disk.borrow().clone();
+        self.call(move |c| {
+            use alp_screen::restore_view::{Tab, test_body};
+            let mut body = test_body(&disk, Tab::Password, "", "", &old);
+            let r = c.post_slow("live/archive/test-old", &body);
+            if let Some(Value::String(s)) = body.get_mut("password") {
+                zeroize::Zeroize::zeroize(s);
+            }
+            SetupMsg::RpwOld(r, old)
+        });
+    }
+
+    /// The old password was checked on the rpw page.
+    fn rpw_checked(&self, r: Result<Value, ApiError>, pw: Zeroizing<String>) {
+        self.words_busy.set(false);
+        self.restore.rpw_go.set_sensitive(true);
+        if !self.restore.pre.get() {
+            return;
+        }
+        let t = &self.texts;
+        match r {
+            Ok(v) if alp_screen::restore_view::opens(&v) => {
+                self.restore.kept_old.set(true);
+                self.send_restore_password(pw);
+            }
+            Ok(_) => {
+                self.restore.rpw_note.say(
+                    "bad",
+                    &text(
+                        t,
+                        "rpw.old.wrong",
+                        "That is not your ALP-OS Password. Try again, or choose to set a new one.",
+                    ),
+                );
+                self.restore.rpw_old.grab_focus();
+            }
+            // Made before 0.3: no old password on the disks to check, so a
+            // new one is chosen.
+            Err(e) if e.key == "restore.no_password_slot" => {
+                self.restore.remember_no.set_active(true);
+                self.restore.rpw_note.say(
+                    "warn",
+                    &text(
+                        t,
+                        "rpw.old.none",
+                        "This archive was made with an older version and keeps no password. Please choose a new one.",
+                    ),
+                );
+            }
+            Err(e) => self.restore.rpw_note.say("bad", &error_text(t, &e)),
+        }
+    }
+
+    /// The secret was right and the password for this computer is known:
+    /// set this computer up with it (an encrypted index); once alpd asks
+    /// for the old archive, it is opened at once (`show`, Step::Words).
+    fn send_restore_password(&self, pw: Zeroizing<String>) {
+        self.restore.auto.set(true);
+        self.words_answered.set(false);
+        *self.held.borrow_mut() = Some(pw);
+        self.send_password();
+        self.show_restore_form(false);
+        self.restore.back.set_visible(false);
+        self.restore.show_step(0);
+        self.stack.set_visible_child_name(PAGES[6]);
     }
 
     /// The restore page shows `tab` (the password field only when the
@@ -3274,63 +3652,17 @@ impl SetupUi {
         }
     }
 
-    /// An encrypted old archive was picked on the stick's cards: the
-    /// password page asks "Do you remember your ALP-OS Password?" first.
+    /// An old archive was picked on the stick's cards (an encrypted one
+    /// never reaches the summary: its restore page comes first).
     fn restore_card(&self) -> bool {
         matches!(&*self.chosen.borrow(), Some(Pick::Card(c)) if c.reopen)
-    }
-
-    fn restore_asks_pw(&self) -> bool {
-        matches!(&*self.chosen.borrow(), Some(Pick::Card(c)) if c.reopen && c.encrypted)
-    }
-
-    /// The password page's title, lead and "remember?" row for a restore.
-    fn sync_restore_pw(&self) {
-        let on = self.restore_asks_pw();
-        self.restore.remember.set_visible(on);
-        let Some(p) = self.stack.child_by_name(PAGES[0]) else {
-            return;
-        };
-        let t = &self.texts;
-        let (title, lead) = match (on, self.restore.remembers.get()) {
-            (false, _) => (
-                t.t("pw.title"),
-                text(
-                    t,
-                    "pw.lead",
-                    "You type it to sign in. Write it down and keep it somewhere safe.",
-                ),
-            ),
-            (true, Some(false)) => (
-                text(t, "rpw.title", "Do you remember your ALP-OS Password?"),
-                text(
-                    t,
-                    "rpw.new",
-                    "Choose a new ALP-OS Password. You open your archive with your 12 recovery words; then the new password replaces the old one.",
-                ),
-            ),
-            (true, _) => (
-                text(t, "rpw.title", "Do you remember your ALP-OS Password?"),
-                text(
-                    t,
-                    "rpw.old",
-                    "Type the ALP-OS Password you used before, twice. It opens your archive.",
-                ),
-            ),
-        };
-        if let Some(l) = style::find_class(&p, "title-1").and_downcast::<gtk4::Label>() {
-            l.set_label(&title);
-        }
-        if let Some(l) = style::find_class(&p, "lead").and_downcast::<gtk4::Label>() {
-            l.set_label(&lead);
-        }
     }
 
     /// The restored page's password line, and its Continue ready.
     fn show_restored(&self) {
         use alp_screen::restore_view::password_line;
         let (by, _) = self.restore.sent.get();
-        let (key, fallback) = password_line(by);
+        let (key, fallback) = password_line(by, self.restore.kept_old.get());
         self.restore
             .done_pw
             .say("ok", &text(&self.texts, key, fallback));
@@ -3494,7 +3826,9 @@ impl SetupUi {
     pub fn show(&self, step: Option<&Step>) -> bool {
         let visible = self.stack.visible_child_name();
         let on_setup = visible.as_deref().is_some_and(|v| PAGES.contains(&v));
-        if !matches!(step, Some(Step::Words { .. })) {
+        // Before this computer has a password the restore page keeps the
+        // words typed there, for the real opening.
+        if !matches!(step, Some(Step::Words { .. })) && !self.restore.pre.get() {
             self.wipe_typed();
         }
         // The held password only lives while the password step lasts.
@@ -3532,6 +3866,12 @@ impl SetupUi {
             )
         ) {
             self.setup_pw.borrow_mut().take();
+        }
+        // The restore page before this computer has a password (checking
+        // the secret, the rpw page, then setting the password up): it
+        // stays until alpd asks for the old archive.
+        if self.restore.pre.get() && !matches!(step, None | Some(Step::Words { .. })) {
+            return true;
         }
         // Restored, and setup has nothing more to ask: the restored page
         // first, until Continue.
@@ -3732,6 +4072,17 @@ impl SetupUi {
                         self.restore.fail_line.say("bad", why);
                         PAGES[10]
                     }
+                } else if self.restore.auto.replace(false) && !self.words_busy.get() {
+                    // Checked before the password (demo order): open it
+                    // now with the same secret and this computer's password.
+                    self.restore.pre.set(false);
+                    if let Some(w) = self.restore.why.get() {
+                        w.set_visible(true);
+                    }
+                    self.show_restore_form(false);
+                    self.restore.show_step(0);
+                    self.reopen();
+                    PAGES[6]
                 } else {
                     self.show_restore_form(true);
                     PAGES[6]
@@ -3871,6 +4222,20 @@ impl SetupUi {
                         }
                     }
                     // Type it again; the answers given stay.
+                    // The restore's password (checked or new): its page again.
+                    Err(e) if self.restore.auto.replace(false) => {
+                        self.sending.set(false);
+                        self.setup_pw.borrow_mut().take();
+                        if self.restore.tab.get() == alp_screen::restore_view::Tab::Password {
+                            self.show_restore_form(true);
+                            self.restore.back.set_visible(true);
+                            self.words_note.say("bad", &error_text(t, &e));
+                            self.stack.set_visible_child_name(PAGES[6]);
+                        } else {
+                            self.show_rpw();
+                            self.restore.rpw_note.say("bad", &error_text(t, &e));
+                        }
+                    }
                     Err(e) => {
                         self.sending.set(false);
                         self.setup_pw.borrow_mut().take();
@@ -3896,6 +4261,8 @@ impl SetupUi {
                     }
                 }
             }
+            SetupMsg::TestOld(r, tab, pw) => self.tested_old(r, tab, pw),
+            SetupMsg::RpwOld(r, pw) => self.rpw_checked(r, pw),
             SetupMsg::Reopen(r) => {
                 self.words_busy.set(false);
                 match r {

@@ -2564,6 +2564,9 @@ impl Live {
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
             "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
+            "archive/test-old" if post => self
+                .need_stick_setup()
+                .and_then(|()| self.archive_test_old(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
             "disks/eject" if post => self.disks_eject(req),
@@ -2794,6 +2797,7 @@ impl Live {
             | "archive/create"
             | "archive/create-pool"
             | "archive/reopen-pool"
+            | "archive/test-old"
             | "disks"
             | "events"
             | "disks/eject"
@@ -3953,6 +3957,60 @@ impl Live {
             }),
             archive::RECOVERY_WRONG,
         )
+    }
+
+    /// `POST archive/test-old {disk, words, passphrase?}` or `{disk,
+    /// password}` (restore screen, demo 0.28 order, owner 2026-12-22): on
+    /// the stick, before this system has a password, does this open the
+    /// encrypted old archive on `disk`? Read only (`pool::test_old`); a
+    /// wrong answer counts like a wrong password. `{"opens": bool}`.
+    fn archive_test_old(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let disk = field(&b, "disk")?
+            .as_str()
+            .ok_or_else(|| Fail::new("request.json", "\"disk\" must be text."))?
+            .to_string();
+        let res = if let Some(w) = b.get("words") {
+            let typed = zeroize::Zeroizing::new(
+                w.as_str()
+                    .ok_or_else(|| Fail::new("request.json", "\"words\" must be text."))?
+                    .to_string(),
+            );
+            let passphrase = zeroize::Zeroizing::new(
+                b.get("passphrase")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            self.password_wait()?;
+            let RecoveryInput::Secret(secret) = recovery_input(&typed, &passphrase)? else {
+                return Err(Fail::new(
+                    "recovery.old_archive",
+                    "This is an old 64-letter key; this archive opens with its recovery words.",
+                ));
+            };
+            pool::test_old(&disk, pool::OldSecret::Words(&secret))
+        } else {
+            let pw = zeroize::Zeroizing::new(
+                field(&b, "password")?
+                    .as_str()
+                    .ok_or_else(|| Fail::new("request.json", "\"password\" must be text."))?
+                    .to_string(),
+            );
+            self.password_wait()?;
+            pool::test_old(&disk, pool::OldSecret::Password(&pw))
+        };
+        match res {
+            Ok(true) => Ok(Response::json(200, &json!({"opens": true}))),
+            Ok(false) => {
+                lock(&self.tries).failed();
+                Ok(Response::json(200, &json!({"opens": false})))
+            }
+            Err(e) if e == pool::NO_PASSWORD_SLOT => {
+                Err(Fail::new("restore.no_password_slot", e))
+            }
+            Err(e) => Err(Fail::new("archive.failed", e)),
+        }
     }
 
     /// The `archive.reopen` job: `open` with its progress; `wrong` is the
@@ -6980,6 +7038,30 @@ mod tests {
             key(&call(&l, "POST", "archive/reopen-pool", &j)).1,
             Some("archive.no_pool_plan")
         );
+    }
+
+    #[test]
+    fn test_old_reads_only_named_disks() {
+        let l = live("test-old");
+        assert_eq!(
+            key(&call(&l, "POST", "archive/test-old", "{}")).1,
+            Some("request.json")
+        );
+        let j = json!({"disk": "sdz", "password": 5}).to_string();
+        assert_eq!(
+            key(&call(&l, "POST", "archive/test-old", &j)).1,
+            Some("request.json")
+        );
+        // Never a path: only a kernel disk name reaches cryptsetup.
+        for disk in ["../sda", "sda/sda1", ""] {
+            let j = json!({"disk": disk, "password": "Old-password-1"}).to_string();
+            assert_eq!(
+                key(&call(&l, "POST", "archive/test-old", &j)).1,
+                Some("archive.failed"),
+                "{disk}"
+            );
+        }
+        assert_eq!(key(&call(&l, "GET", "archive/test-old", "")).0, 405);
     }
 
     #[test]
