@@ -154,6 +154,24 @@ pub fn opens(answer: &Value) -> bool {
     answer.get("opens").and_then(Value::as_bool) == Some(true)
 }
 
+/// The disks `archive/test-old` found for the archive, and how many of its
+/// disks it could not open or find.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OldDisks {
+    pub disks: Vec<String>,
+    pub missing: u64,
+}
+
+pub fn old_disks(answer: &Value) -> OldDisks {
+    let names = answer["disks"].as_array().into_iter().flatten();
+    OldDisks {
+        disks: names
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect(),
+        missing: answer["missing"].as_u64().unwrap_or(0),
+    }
+}
+
 /// The restored page's password line (demo `restored`). Opened with the
 /// password, or with the words and "Yes, I remember it" (`kept_old`), it
 /// is the one from before. Otherwise the password chosen in this setup is

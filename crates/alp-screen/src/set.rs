@@ -226,6 +226,9 @@ pub struct Account {
     /// Strong protection with an extra passphrase.
     pub serious: bool,
     pub password_reopen: bool,
+    /// Settings an earlier system kept on the archive wait for the
+    /// password of then (ADR 0041).
+    pub earlier: bool,
     /// alpd's `archive.encrypted` for an open archive: an installed pool
     /// says itself whether its files are locked (owner 2026-11-29).
     pub locked: Option<bool>,
@@ -243,6 +246,7 @@ impl Account {
             recovery_made: s(&w["archive"]["recovery_made"]),
             serious: w["archive"]["serious"].as_bool().unwrap_or(false),
             password_reopen: w["archive"]["password_reopen"].as_bool().unwrap_or(true),
+            earlier: w["archive"]["earlier_settings"].as_bool().unwrap_or(false),
             locked: w["archive"]["encrypted"].as_bool(),
             on_pool: w["pool"].as_str() == Some("made"),
         }
@@ -543,6 +547,9 @@ fn all_reminders(w: &Value) -> Vec<(&'static str, &'static str)> {
     }
     if open && acc.protection.as_deref() == Some("password") && !acc.password_reopen {
         r.push(("pwreopen", "rem.pwreopen"));
+    }
+    if open && acc.earlier {
+        r.push(("earlier", "rem.earlier"));
     }
     r
 }
@@ -2008,6 +2015,12 @@ mod tests {
             "archive": {"state": "open", "password_reopen": false},
             "phone": {"paired": true}
         });
+        let earlier = json!({
+            "network": {"online": true}, "lock": {"protection": "none"},
+            "archive": {"state": "open", "encrypted": false, "earlier_settings": true},
+            "phone": {"paired": true}
+        });
+        assert_eq!(reminders(&earlier), [("earlier", "rem.earlier")]);
         // No words yet on an encrypted archive: recovery first, then this.
         let r: Vec<&str> = reminders(&reopen).iter().map(|x| x.0).collect();
         assert_eq!(r, ["recovery", "pwreopen"]);

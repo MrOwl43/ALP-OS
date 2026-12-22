@@ -7,11 +7,13 @@
 //! key is handed to `cryptsetup` only through `PoolKey::write_key_file`.
 //! Implementation arrives with block 4.
 
+pub mod backup_box;
 pub mod password_change;
 pub mod pool;
 pub mod restart_unlock;
 pub mod scrub;
 pub mod seed_check;
+pub mod whole;
 
 use alp_hw::{
     Confirmed, DiskInfo, DiskReplacement, ExpansionPlan, MountedPool, PoolHealth, PoolId, PoolKey,

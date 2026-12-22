@@ -26,6 +26,8 @@ use alp_hw::firstboot::FirstbootSeed;
 use alp_hw::{HwError, inspect};
 use alp_storage::pool::{self, Opened, System};
 use alp_storage::seed_check;
+use alp_storage::whole;
+pub use alp_storage::whole::COPIES as OLD_COPIES;
 
 use crate::archive::{ARCHIVE_UID, FILES_MNT, KeepCheck, POOL_MNT, STATE_DIR};
 
@@ -284,7 +286,7 @@ pub fn disk_name(by_id: &str, size_bytes: u64) -> String {
     }
 }
 
-fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -375,6 +377,11 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
 
 fn is_mounted(at: &str) -> bool {
     run("mountpoint", &["-q", at]).is_ok()
+}
+
+/// Is the pool's top level mounted ([`TOP_MNT`])?
+pub(crate) fn top_is_there() -> bool {
+    is_mounted(TOP_MNT)
 }
 
 /// `@archive` at [`FILES_MNT`] (owned by the archive user, as on Live).
@@ -694,6 +701,7 @@ pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
 }
 
 /// What [`test_old`] checks against an old archive's disks.
+#[derive(Clone, Copy)]
 pub enum OldSecret<'a> {
     /// The recovery words' unlock secret.
     Words(&'a str),
@@ -734,38 +742,136 @@ pub fn test_old(disk: &str, secret: OldSecret) -> Result<bool, String> {
 /// other LUKS disk (say the owner's own encrypted USB disk) is refused, so
 /// guesses are never tried against it (review of 75d3f3c, item 3).
 fn old_members(disk: &str) -> Result<Vec<String>, String> {
-    if disk.is_empty() || !disk.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("not a disk name".into());
+    let d = listed(Some(disk))?
+        .into_iter()
+        .find(|d| d.name == disk)
+        .ok_or_else(|| "that disk is not connected".to_string())?;
+    if !inspect::blockdev::reopenable_encrypted(&d) {
+        return Err("that disk does not hold an encrypted ALP-Archive".into());
     }
+    Ok(partitions(&d))
+}
+
+fn partitions(d: &inspect::blockdev::Disk) -> Vec<String> {
+    d.partitions
+        .iter()
+        .map(|p| format!("/dev/{}", p.name))
+        .collect()
+}
+
+/// `disk` (a kernel name, letters and digits only) or every disk, as the
+/// installer lists them.
+fn listed(disk: Option<&str>) -> Result<Vec<inspect::blockdev::Disk>, String> {
+    let dev = match disk {
+        Some(d) if d.is_empty() || !d.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            return Err("not a disk name".into());
+        }
+        d => d.map(|d| format!("/dev/{d}")),
+    };
     let _ = run("udevadm", &["settle", "--timeout=30"]);
-    // The installer's own lsblk columns (alp-installer LSBLK_LIST_ARGS),
-    // for this one disk.
-    let dev = format!("/dev/{disk}");
-    let json = output(
-        "lsblk",
-        &[
-            "--json",
-            "--bytes",
-            "--tree",
-            "--output",
-            "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
-            &dev,
-        ],
-    )
-    .map_err(|_| "that disk is not connected".to_string())?;
-    let disks = inspect::blockdev::parse_lsblk(&json)
-        .map_err(|_| "that disk could not be read".to_string())?;
-    let d = disks
+    // The installer's own lsblk columns (alp-installer LSBLK_LIST_ARGS).
+    let mut args = vec![
+        "--json",
+        "--bytes",
+        "--tree",
+        "--output",
+        "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
+    ];
+    args.extend(dev.as_deref());
+    let json = output("lsblk", &args).map_err(|_| "that disk is not connected".to_string())?;
+    inspect::blockdev::parse_lsblk(&json).map_err(|_| "that disk could not be read".to_string())
+}
+
+/// The disks of the old archive that `disk` is one of, and how many of them
+/// are not connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeOld {
+    pub disks: Vec<String>,
+    pub missing: usize,
+}
+
+/// Which connected disks make up the old archive on `disk`? Read only
+/// ([`whole`]): an encrypted archive's disks are found with `secret`, tried
+/// only on disks that hold an encrypted ALP-Archive. `None`: `secret` does
+/// not open `disk`.
+pub fn whole_old(disk: &str, secret: Option<OldSecret>) -> Result<Option<WholeOld>, String> {
+    let all = listed(None)?;
+    let d = all
         .iter()
         .find(|d| d.name == disk)
         .ok_or_else(|| "that disk is not connected".to_string())?;
-    if !inspect::blockdev::reopenable_encrypted(d) {
-        return Err("that disk does not hold an encrypted ALP-Archive".into());
+    if !inspect::blockdev::reopenable(d) {
+        return Err("that disk does not hold an ALP-Archive".into());
     }
-    Ok(d.partitions
-        .iter()
-        .map(|p| format!("/dev/{}", p.name))
-        .collect())
+    let encrypted = inspect::blockdev::reopenable_encrypted(d);
+    if encrypted != secret.is_some() {
+        return Err("an encrypted archive opens with its password or words only".into());
+    }
+    let read = |d: &inspect::blockdev::Disk| -> Result<Option<Vec<whole::Member>>, String> {
+        partitions(d)
+            .iter()
+            .map(|p| old_member(p, secret))
+            .collect()
+    };
+    let Some(ours) = read(d)? else {
+        return Ok(None);
+    };
+    let Some(first) = ours.first().cloned() else {
+        return Ok(None);
+    };
+    let mut found: Vec<(String, whole::Member)> =
+        ours.into_iter().map(|m| (d.name.clone(), m)).collect();
+    for other in all.iter().filter(|o| o.name != d.name) {
+        if !inspect::blockdev::reopenable(other)
+            || inspect::blockdev::reopenable_encrypted(other) != encrypted
+        {
+            continue;
+        }
+        // A disk that cannot be read is not one of ours as far as we can
+        // tell; if it is, one is missing and nothing starts.
+        if let Ok(Some(members)) = read(other) {
+            found.extend(members.into_iter().map(|m| (other.name.clone(), m)));
+        }
+    }
+    let (mut disks, missing) = whole::of_archive(&first.archive, &found)?;
+    disks.dedup();
+    Ok(Some(WholeOld { disks, missing }))
+}
+
+/// What the member `dev` says about its archive; `None`: `secret` does not
+/// open it.
+fn old_member(dev: &str, secret: Option<OldSecret>) -> Result<Option<whole::Member>, String> {
+    let r = &mut System;
+    match secret {
+        None => whole::member(r, dev).map(Some),
+        Some(OldSecret::Words(s)) => whole::member_inside(r, dev, whole::Secret::Words(s)),
+        Some(OldSecret::Password(s)) => whole::member_inside(r, dev, whole::Secret::Password(s)),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Before anything of an old archive is changed or mounted: are `devs` all
+/// of one archive, each a different disk of it, and none missing? A member
+/// this start has open already is read where it is open.
+fn prove_whole(devs: &[String], secret: Option<OldSecret>) -> Result<(), String> {
+    let mut members = Vec::with_capacity(devs.len());
+    for (i, d) in devs.iter().enumerate() {
+        let open = format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX);
+        let m = if secret.is_some() && Path::new(&open).exists() {
+            old_member(&open, None)?
+        } else {
+            old_member(d, secret)?
+        };
+        members.push(m.ok_or("a disk could not be opened to check it")?);
+    }
+    if whole::one_whole(&members) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the chosen disks are not one whole archive ({} chosen)",
+            devs.len()
+        ))
+    }
 }
 
 /// [`reopen`] with the ALP-OS Password instead of the words (ADR 0041,
@@ -840,6 +946,15 @@ fn reopen_with(secret: &str, by: ReopenBy, say: &mut dyn FnMut(&str)) -> Result<
             }
         }
     }
+    // Then all of them together, before the first change: a disk of another
+    // archive, or one of two, would only show once the keys were replaced.
+    prove_whole(
+        &devs,
+        Some(match by {
+            ReopenBy::Words => OldSecret::Words(secret),
+            ReopenBy::Password => OldSecret::Password(secret),
+        }),
+    )?;
     let key = pool_key(true)?;
     say("Giving your disks this computer's key…");
     let tmp = Path::new("/run/alp");
@@ -870,6 +985,7 @@ fn reopen_plain(seed: &FirstbootSeed, say: &mut dyn FnMut(&str)) -> Result<(), S
         .iter()
         .map(|f| format!("/dev/{}", f.partition))
         .collect();
+    prove_whole(&devs, None)?;
     say("Opening your archive…");
     let members: Vec<(String, bool)> = devs.iter().map(|d| (d.clone(), true)).collect();
     pool::open_plain(&members, 0, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
@@ -1302,6 +1418,7 @@ pub fn password_changed() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     PASSWORD_SYNCED.store(false, std::sync::atomic::Ordering::SeqCst);
+    crate::sysbackup::password_changed();
 }
 
 /// ADR 0041 (owner 2026-12-22): give every member of an encrypted pool a
@@ -1372,6 +1489,8 @@ pub fn close() -> Result<(), String> {
     let Some(rec) = record() else {
         return Ok(());
     };
+    // The settings' backup is a file on the pool: none is open from here on.
+    let _backup = crate::sysbackup::hold();
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();

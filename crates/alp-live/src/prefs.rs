@@ -385,6 +385,35 @@ impl Prefs {
         v
     }
 
+    /// What the archive keeps of the settings (`sysbackup`): not what
+    /// belongs to this computer's screen, clock or network.
+    pub fn backup_json(&self) -> Value {
+        let mut v = self.json();
+        if let Some(m) = v.as_object_mut() {
+            for k in ["ui_scale", "clock_local"] {
+                m.remove(k);
+            }
+        }
+        // Only a real choice is kept.
+        v["work_panel"] = self.work_panel.into();
+        v
+    }
+
+    /// Settings kept on an archive come back: each one on its own, so one
+    /// this version does not know changes nothing else. What was already
+    /// chosen on this system stays.
+    pub fn take_back(&mut self, kept: &Value) {
+        let fresh = Self::default().backup_json();
+        let now = self.backup_json();
+        for (k, v) in kept.as_object().into_iter().flatten() {
+            if !v.is_null() && fresh.get(k).is_some() && now[k] == fresh[k] {
+                let mut one = serde_json::Map::new();
+                one.insert(k.clone(), v.clone());
+                let _ = self.apply(&Value::Object(one));
+            }
+        }
+    }
+
     /// `POST prefs`: any subset of the known keys. Everything is checked
     /// first; one wrong key or value changes nothing.
     pub fn apply(&mut self, body: &Value) -> Result<(), String> {
@@ -505,6 +534,54 @@ mod tests {
         assert!(p.json().get("remote_relay").is_none());
         let bad = Prefs::parse(r#"{"remote_access": true, "remote_relay": "http://x.example/"}"#);
         assert!(bad.remote_access && bad.remote_relay.is_empty());
+    }
+
+    #[test]
+    fn kept_settings_come_back_where_nothing_was_chosen() {
+        let mut old = Prefs {
+            ui_scale: Some(150),
+            clock_local: true,
+            remote_access: true,
+            remote_relay: "https://relay.example.org/".into(),
+            ..Prefs::default()
+        };
+        old.apply(
+            &json!({"time_zone": "Etc/GMT-2", "ui_dark": false, "idle_lock_seconds": 900,
+                "lock_hide": ["phones"], "work_panel": false}),
+        )
+        .unwrap();
+        let mut kept = old.backup_json();
+        for no in [
+            "ui_scale",
+            "clock_local",
+            "mode",
+            "remote_relay",
+            "remote_access",
+        ] {
+            assert!(kept.get(no).is_none(), "{no}");
+        }
+        // One of a later version, and one that is no longer allowed.
+        kept["later"] = json!({"a": 1});
+        kept["home_background"] = json!("green");
+        let mut new = Prefs::default();
+        new.apply(&json!({"time_zone": "Etc/GMT-1"})).unwrap();
+        new.take_back(&kept);
+        assert_eq!(new.time_zone.as_deref(), Some("Etc/GMT-1"), "just chosen");
+        assert_eq!((new.ui_dark, new.idle_lock_seconds), (false, 900));
+        assert_eq!(
+            (new.lock_hide.clone(), new.work_panel),
+            (vec!["phones"], Some(false))
+        );
+        assert_eq!(
+            (new.ui_scale, new.clock_local, new.remote_access),
+            (None, false, false)
+        );
+        assert_eq!(new.home_background, "blue");
+        let same = new.clone();
+        for odd in [json!(null), json!([1]), json!("x")] {
+            new.take_back(&odd);
+        }
+        assert_eq!(new, same);
     }
 
     #[test]
