@@ -213,7 +213,7 @@ pub fn list_cut(secret: Option<Hold>) {
     let Some(all) = p.notes.parent().map(Path::to_path_buf) else {
         return;
     };
-    if !import::was_cut(&all) {
+    if !import::was_cut(&all, &p.catalog) {
         return;
     }
     std::thread::spawn(move || {

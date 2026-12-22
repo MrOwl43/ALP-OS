@@ -322,8 +322,90 @@ pub(crate) fn not_listing() -> Option<std::sync::MutexGuard<'static, ()>> {
 
 /// Was an import from any disk (`all`: the folder of the notes about them)
 /// cut off while files got their names?
-pub(crate) fn was_cut(all: &Path) -> bool {
-    cut(all).next().is_some()
+pub(crate) fn was_cut(all: &Path, catalog: &Path) -> bool {
+    cut(all).next().is_some() || relist(catalog).exists()
+}
+
+/// Is there when the catalog lost lines ([`mend_lists`]): every folder is
+/// looked through then.
+fn relist(catalog: &Path) -> PathBuf {
+    catalog.with_extension("relist")
+}
+
+/// A list in the Secret folder that a power cut tore. gocryptfs writes a
+/// list's last block again for every line that is added, and a disk that is
+/// not Btrfs can keep half of that: then the block cannot be read, and
+/// nothing can be added to the list any more.
+fn is_torn(list: &Path) -> std::io::Result<bool> {
+    const EIO: i32 = 5;
+    let mut f = fs::File::open(list)?;
+    let len = f.metadata()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(8192)))?;
+    match std::io::copy(&mut f, &mut std::io::sink()) {
+        Ok(_) => Ok(false),
+        Err(e) if e.raw_os_error() == Some(EIO) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// What is before the part that cannot be read stays ([`is_torn`]).
+fn mend_tail(list: &Path) -> std::io::Result<()> {
+    let mut f = fs::File::open(list)?;
+    let mut block = [0u8; 4096];
+    let new = list.with_extension("mended");
+    let mut out = fs::File::create(&new)?;
+    let mut line = Vec::new();
+    // Block by block, so that all of the last good one is had.
+    while let Ok(n @ 1..) = f.read(&mut block) {
+        line.extend_from_slice(&block[..n]);
+        // Whole lines only.
+        if let Some(at) = line.iter().rposition(|b| *b == b'\n') {
+            out.write_all(&line[..=at])?;
+            line.drain(..=at);
+        }
+    }
+    out.sync_all()?;
+    fs::rename(&new, list)?;
+    fs::File::open(list.parent().unwrap_or(list))?.sync_all()
+}
+
+/// Mends every list in the folder `notes` and below ([`is_torn`]). The files
+/// that the catalog lost get their lines again in [`list_cut`].
+pub(crate) fn mend_lists(notes: &Path, catalog: &Path) -> std::io::Result<()> {
+    for e in fs::read_dir(notes)?.flatten() {
+        let at = e.path();
+        let t = e.file_type()?;
+        if t.is_dir() {
+            mend_lists(&at, catalog)?;
+        } else if t.is_file() && is_torn(&at)? {
+            if at == catalog {
+                // Before it is mended: a power cut in between loses nothing.
+                let mark = relist(catalog);
+                fs::write(&mark, "")?;
+                fs::File::open(&mark)?.sync_all()?;
+            }
+            mend_tail(&at)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every folder of the archive that can hold the person's files.
+fn all_folders(archive: &Path) -> std::io::Result<HashSet<PathBuf>> {
+    let (mut all, mut todo) = (HashSet::new(), vec![PathBuf::new()]);
+    while let Some(d) = todo.pop() {
+        for e in open_dir(archive, &d).and_then(fs::read_dir)? {
+            let e = e?;
+            let name = e.file_name();
+            if e.file_type()?.is_dir()
+                && !(d.as_os_str().is_empty() && name.as_bytes().starts_with(b"."))
+            {
+                todo.push(d.join(name));
+            }
+        }
+        all.insert(d);
+    }
+    Ok(all)
 }
 
 fn cut(all: &Path) -> impl Iterator<Item = PathBuf> + use<> {
@@ -352,8 +434,19 @@ pub(crate) fn list_cut(
         return Ok(0);
     }
     let mut n = 0;
-    for note in cut(all).collect::<Vec<_>>() {
-        let folders: HashSet<PathBuf> = lines(&note).filter_map(|l| unword(&l)).collect();
+    let every = relist(catalog);
+    for note in every
+        .exists()
+        .then(|| every.clone())
+        .into_iter()
+        .chain(cut(all))
+        .collect::<Vec<_>>()
+    {
+        let folders: HashSet<PathBuf> = if note == every {
+            all_folders(archive)?
+        } else {
+            lines(&note).filter_map(|l| unword(&l)).collect()
+        };
         // What is on the list of those folders, by number: one can hold very
         // many.
         let mut there: HashSet<u64> = HashSet::new();
@@ -1969,7 +2062,7 @@ mod tests {
             let no = AtomicBool::new(false);
             list_cut(all, &t.p.archive, &t.p.catalog, &|| busy, &no).unwrap()
         };
-        assert!(was_cut(t.p.notes.parent().unwrap()));
+        assert!(was_cut(t.p.notes.parent().unwrap(), &t.p.catalog));
         assert_eq!(cut(true), 0, "not while another one writes the list");
         assert_eq!((cut(false), cut(false)), (1, 0));
         let mut names = Vec::new();
@@ -1994,6 +2087,11 @@ mod tests {
         was.sort();
         assert_eq!(now, was);
         assert!(!open.exists());
+        // The list lost lines: the whole archive is looked through.
+        fs::write(&t.p.catalog, &one).unwrap();
+        fs::write(relist(&t.p.catalog), "").unwrap();
+        assert_eq!((cut(false), cut(false)), (1, 0));
+        assert!(!relist(&t.p.catalog).exists());
     }
 
     #[test]

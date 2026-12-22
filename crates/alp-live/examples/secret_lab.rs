@@ -212,7 +212,12 @@ fn step(what: &str, args: &[String]) -> Result<(), String> {
         }
         "list-cut" => {
             alp_live::importjob::list_cut(Some(inside()?));
-            std::thread::sleep(Duration::from_millis(500));
+            // Its marks go when it is done.
+            let n = secret::notes();
+            let marks = [n.join("files.relist"), n.join("import/lab/into")];
+            while marks.iter().any(|m| m.exists()) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             Ok(())
         }
         "password" => secret::change(&pw, &new).map_err(text),

@@ -217,7 +217,8 @@ def cut(p):
         try: os.kill(i, signal.SIGSTOP)
         except ProcessLookupError: pass
     copy(f"{OUT}/run/pool.img", f"{OUT}/run/pool.cut"); copy(f"{OUT}/run/index.img", f"{OUT}/run/index.cut")
-    p.kill(); subprocess.run(["pkill", "-9", "-f", "gocryptfs .*-fsname alp-secret"]); p.wait(); detach_all()
+    if p.poll() is None: p.kill()
+    subprocess.run(["pkill", "-9", "-f", "gocryptfs .*-fsname alp-secret"]); p.wait(); detach_all()
     for f in ("pool", "index"): os.replace(f"{OUT}/run/{f}.cut", f"{OUT}/run/{f}.img")
     attach(f"{OUT}/run/pool.img", FILES); attach(f"{OUT}/run/index.img", INDEX)
 

@@ -754,6 +754,8 @@ fn mount(password: &str, look_only: bool) -> Result<(), Error> {
     }
     if new {
         res = res.and_then(|()| importjob::settle());
+    } else if let Err(e) = import::mend_lists(&notes(), &catalog()) {
+        eprintln!("alpd: secret folder: its lists: {}", e.kind());
     }
     res.map_err(|e| {
         let _ = vault::secret_unmount(at);
@@ -1324,6 +1326,76 @@ mod tests {
             assert!(!f.at.join("password.odd").exists());
             let _ = fs::remove_dir_all(d);
         }
+    }
+
+    #[test]
+    fn a_torn_list_is_mended() {
+        if !there("gocryptfs") || !there("fusermount3") {
+            return;
+        }
+        let d = dir("torn");
+        let f = Folder::make(&d, PW, || Ok(())).unwrap();
+        let at = d.join("open");
+        fs::create_dir(&at).unwrap();
+        let mounted = |yes: bool| {
+            let mut c = if yes {
+                let mut c = Command::new("gocryptfs");
+                c.args(["-q", "-nosyslog", "-config"])
+                    .args([&f.conf(), &f.data(), &at]);
+                c
+            } else {
+                let mut c = Command::new("fusermount3");
+                c.arg("-u").arg(&at);
+                c
+            };
+            let mut c = c
+                .stdin(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            c.stdin.take().unwrap().write_all(PW.as_bytes()).unwrap();
+            c.wait().unwrap().success()
+        };
+        if !mounted(true) {
+            assert!(std::env::var_os("ALP_REQUIRE_GOCRYPTFS").is_none());
+            return;
+        }
+        let list = at.join("files.catalog");
+        let line = |n: usize| format!("{n:064} 3 2024-01-05 Other/{n}.jpg\n");
+        let text: String = (0..200).map(line).collect();
+        fs::write(&list, &text).unwrap();
+        assert!(mounted(false));
+        // Half of the last block, as a power cut leaves it on ext4.
+        let file = fs::read_dir(f.data())
+            .unwrap()
+            .flatten()
+            .find(|e| e.metadata().unwrap().len() > 4096)
+            .unwrap()
+            .path();
+        let len = fs::metadata(&file).unwrap().len();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(len - 40)
+            .unwrap();
+        assert!(mounted(true));
+        assert!(fs::read(&list).is_err(), "as torn as on the disk");
+        import::mend_lists(&at, &list).unwrap();
+        let now = fs::read_to_string(&list).unwrap();
+        assert!(text.starts_with(&now) && now.ends_with('\n') && now.lines().count() > 100);
+        assert!(
+            at.join("files.relist").exists(),
+            "the lost lines are looked for"
+        );
+        // And it takes lines again.
+        let mut o = fs::OpenOptions::new().append(true).open(&list).unwrap();
+        o.write_all(line(1000).as_bytes()).unwrap();
+        drop(o);
+        import::mend_lists(&at, &list).unwrap();
+        assert!(fs::read_to_string(&list).unwrap().ends_with(&line(1000)));
+        assert!(mounted(false));
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

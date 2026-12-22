@@ -7,7 +7,7 @@
 #   sudo tests/live/secret-lab/run.sh /path/to/a/work/folder bases
 #   sudo tests/live/secret-lab/run.sh /path/to/a/work/folder move 20
 #
-# then also: imports, exports, passwords, deletes, makes, fulls, pulls (LAB_FS=ext4), twice.
+# then also: imports, exports, passwords, deletes, makes, fulls, pulls (LAB_FS=ext4), twice, leaks.
 # Needs root, gocryptfs, FUSE, loop devices, mkfs.btrfs and mkfs.ext4, and about 3 GB of room.
 # Everything is mounted in namespaces of its own: nothing of this computer's is touched.
 # Before: cargo build --release -p alp-live --example secret_lab

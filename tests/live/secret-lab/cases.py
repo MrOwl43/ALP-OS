@@ -94,7 +94,8 @@ def rounds(n, op, args, base, T, low=.0):
     random.seed(int(os.environ.get("SEED", "1")))
     for i in range(n):
         how = "cut" if i % 3 else "kill"
-        d = random.uniform(low, T + .2)
+        # Every other one near the end, where names change.
+        d = random.uniform(max(low, T * .8) if i % 2 else low, T + .2)
         done = broken(op, args, d, how, base)
         print(i, how, "%.2f" % d, "ended" if done else "", flush=True)
         yield how, done
@@ -105,9 +106,10 @@ def imports(n):
     T, r = full("in", args=(f"{LAB}/src",)); print("whole import %.1fs" % T); detach_all()
     arch = before()
     for how, done in rounds(n, "in", (f"{LAB}/src",), "base", T, .8):
-        f, names, _, _ = look()
+        run("list-cut"); f, names, _, _ = look()
         assert set(f.values()) <= src, "a torn file under a photo's name"
         off = [x for x in f if x not in {p for p, _, _ in names}]
+        assert not off, f"on no list: {off[:3]}"
         r = run("in", f"{LAB}/src"); f, names, lists, rest = look()
         assert set(f.values()) == src, "not all is in"
         check_list(f, names); assert len(f) == len(set(f.values())) == len(names), (len(f), len(names))
@@ -163,7 +165,7 @@ def exports(n):
     def disk(img):
         os.makedirs(m, exist_ok=True); return sh("losetup", "-f", "--show", img).stdout.strip()
     def on(): d = disk(f"{OUT}/run/disk.img"); sh("mount", d, m); return d
-    def off(d): sh("umount", m); sh("losetup", "-d", d)
+    def off(d): sh("umount", m); sh("losetup", "-d", d, check=False)
     p = f"{OUT}/base/disk.img"; open(p, "w").truncate(6 << 30); sh("mkfs.ext4", "-q", "-F", p)
     copy(p, f"{OUT}/run/disk.img"); d = on()
     T, r = full("out", base="full", args=(m,)); print("whole export %.1fs" % T, r.stdout.strip()); off(d); detach_all()
@@ -175,7 +177,8 @@ def exports(n):
         try: q.wait(t)
         except subprocess.TimeoutExpired: pass
         if how == "cut":
-            os.kill(q.pid, 19); copy(f"{OUT}/run/disk.img", f"{OUT}/run/disk.cut"); cut(q)
+            if q.poll() is None: os.kill(q.pid, 19)
+            copy(f"{OUT}/run/disk.img", f"{OUT}/run/disk.cut"); cut(q)
             off(d); os.replace(f"{OUT}/run/disk.cut", f"{OUT}/run/disk.img"); d = on()
         else: q.kill(); q.wait()
         def got(): return {a: h for a, h in tree(m, skip=("lost+found",)).items() if ".part" not in a and "alp-part" not in a.lower()}
@@ -252,3 +255,32 @@ def twice(_=0):
     assert "move_busy" in r.stdout and "secret.busy" in r.stdout; detach_all(); print("twice ALL GOOD")
 
 CASES.update(fulls=fulls, pulls=pulls, twice=twice)
+
+def leaks(_=0):
+    """After a move and an import into it: what is left outside of the folder, in files and in old blocks."""
+    orig = before(); M, S = chosen_of(orig); photos = f"{LAB}/photos.list"
+    begin(); r = run("move", photos); r2 = run("in", f"{LAB}/src/home"); logs = r.stderr + r2.stderr
+    ids = [l.split(" ")[0] for l in open(photos)]
+    words = {"name": [b"M_00", b"Mxxxxx", "Mתמונה".encode(), b"M%d7", b"M_big"], "sum": [h.encode() for h in list(M.values())[:200]],
+             "photo id": [i.encode() for i in ids], "password": [PW.encode()]}
+    for top in (INDEX, FILES, "/run/alp"):
+        for d, ds, fs in os.walk(top):
+            ds[:] = [x for x in ds if x not in (".alp-secret",)]
+            for f in fs:
+                p = os.path.join(d, f); b = open(p, "rb").read() if os.path.isfile(p) else b""
+                for k, ws in words.items():
+                    n = sum(1 for w in ws if w in b or w in p.encode())
+                    if n: print(f"left: {k} ({n}) in {p}")
+    for k, ws in words.items():
+        assert not any(w.decode("utf-8") in logs for w in ws), f"{k} in the log"
+    os.sync(); detach_all()
+    for img in ("index", "pool"):
+        b = open(f"{OUT}/run/{img}.img", "rb"); hits = {k: 0 for k in words}; keep = b""
+        while c := b.read(64 << 20):
+            if c.count(0) == len(c): continue
+            for k, ws in words.items(): hits[k] += sum((keep + c).count(w) for w in ws[:20])
+            keep = c[-300:]
+        print("old blocks of", img, hits)
+    print("log:", logs.strip()[:400]); print("leaks done")
+
+CASES["leaks"] = leaks

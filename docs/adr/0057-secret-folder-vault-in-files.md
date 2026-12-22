@@ -25,18 +25,20 @@ only. The gallery's window on this computer has a button that opens the same fol
    know what losing it means. There is no other wrapper: not the ALP-OS Password, not the recovery words, no reset. Nothing about
    the key is in the index, a log or the settings backup. Changing the ALP-OS Password does not touch the folder.
    The key file is kept twice (`password.spare`): those few bytes are all that stands between the person and every file in it.
-   A lost or changed one is made again from the other; what was replaced is kept beside it until the password changes.
+   A lost or changed one is made again from the other; what was replaced is kept beside it until the password changes. When both look
+   right but differ, one is damaged: the password that is typed decides which one stays.
 3. **Open means mounted for root alone** at `/run/alp/secret`: no `allow_other`, `nosuid,nodev,noexec`, in a systemd scope of its
    own. The photo service, the phones, the Terminal and the web server do not see it. The API is on the screen's own
    socket only (over TCP `secret/…` is answered 404, and the state says nothing of the folder), for the console session
    that typed the password, for 5 minutes after its last use. The maintenance terminal is root and could read an open folder: it
-   closes the folder when it starts, and the folder cannot be opened while it runs. A program that somebody leaves running from there could still
+   closes the folder when it starts, and the folder cannot be opened while it runs. The same holds for the maintenance login (tty2). A program that somebody leaves running from there could still
    read it at a later opening, as could anyone who controls ALP-OS itself.
 4. **Closed means unmounted,** never lazily. Every reader and every job holds the folder; it is unmounted when the last one is
    done. Locking the screen, signing out and 5 minutes without use end the looking at once; a running copy goes to its end
    first, unless the person stops it. Turning off, closing the archive, Start over, encrypting later and a new start of
    alpd close it; while the archive is encrypted later or deleted nobody opens, changes or deletes the folder. When it cannot be unmounted the screen says that it is still open.
-5. **Its lists are in it:** the catalog, the notes of imports, exports and moves. The log has numbers only, and the logs that
+5. **Its lists are in it:** the catalog, the notes of imports, exports and moves. A power cut can tear the end of one (gocryptfs on a disk that is
+   not Btrfs) or come before a file is on its list: at the next opening the lists are mended and such files are looked for. The log has numbers only, and the logs that
    are saved to a disk or shown in the Terminal leave its lines out. What gocryptfs says about it goes to a file in memory, not to the journal. The archive's own notes about
    imported disks and exports keep a hash of each file, not its name.
 6. **Moving from the archive:** files go in lots, with what belongs to them (same folder, same name before the dot). Copy, put the whole lot
