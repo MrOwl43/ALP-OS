@@ -228,6 +228,7 @@ struct SettingsUi {
 }
 
 fn main() -> glib::ExitCode {
+    alp_crypto::hide::quiet_panics();
     // `alp-screen --web <kind> [--safe]`: Photos or Terminal in their own
     // window process (webproc.rs).
     let args: Vec<String> = std::env::args().skip(1).collect();
