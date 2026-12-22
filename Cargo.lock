@@ -97,6 +97,7 @@ version = "0.0.0"
 name = "alp-screen"
 version = "0.0.0"
 dependencies = [
+ "alp-crypto",
  "gtk4",
  "libadwaita",
  "qrcodegen",

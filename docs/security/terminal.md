@@ -18,7 +18,7 @@ Live line's Chromium kiosk. For `alp-user`, see the section at the end.
 - **The sandbox.** `alp-terminal.service`: an empty, read-only `/run`, with `/var/lib`, `/var/log` and the mount points hidden, no capabilities, no new namespaces, and other users' processes hidden.
 - **Netlink is allowed in the sandbox.** ttyd's libwebsockets finds the address of `--interface lo` with `getifaddrs()`, which reads rtnetlink. Without `AF_NETLINK` that call fails and libwebsockets binds to every address (0.0.0.0) instead of failing (4.3.3, `lws_interface_to_sa`; seen in T-TERM-01). The firewall still dropped 8413 from the network, but the bind must be loopback on its own. Netlink lets the shell read links and addresses (`ip addr`); changing them needs `CAP_NET_ADMIN`, which the unit does not have. T-TERM-01 checks that ttyd listens on 127.0.0.1:8413 only.
 - **Only ttyd's port can be bound.** `SocketBindAllow=tcp:8413` and `SocketBindDeny=any`, so the shell cannot listen on a port it picks. systemd never filters port 0, so a random free port is still possible; the firewall drops it from the network. T-TERM-01 checks that binds to tcp and udp 8499 fail, which also proves that this systemd has the BPF support the setting needs. It also checks that ttyd's only listener is 127.0.0.1:8413.
-- **The command log is not part of it.** It is a record kept in good faith, and it is easy to get around (T4).
+- **Nothing typed is logged** (T4, ADR 0062), so no log is part of the protection.
 
 ## ttyd comes from upstream, not Debian
 

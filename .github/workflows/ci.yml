@@ -70,6 +70,13 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev
       - run: cargo clippy -p alp-screen --features gui --all-targets --locked -- -D warnings
       - run: cargo test -p alp-screen --features gui --locked
+      # T-NOLOG-01/02 (ADR 0062): no password, key or code in a log. The
+      # image's terminals, sudo and nginx, and the real alpd with stand-in
+      # programs, in their own namespaces.
+      - run: sudo apt-get install -y -q --no-install-recommends nginx-light openssl
+      - run: cargo build -p alp-core -p alpctl --locked
+      - run: sudo tests/ci/t-nolog-01.sh
+      - run: sudo ALP_BIN="$PWD/target/debug" tests/ci/t-nolog-02.sh
 
   supply-chain:
     runs-on: ubuntu-24.04
@@ -134,6 +141,7 @@ jobs:
       - run: tests/ci/check-network.sh
       - run: tests/ci/check-terminal.sh
       - run: tests/ci/check-boot.sh
+      - run: python3 -I tests/ci/check-no-secret-prints.py --self-test && python3 -I tests/ci/check-no-secret-prints.py
       - run: python3 -I tests/lib/mdns-probe.py --self-test
       - run: python3 -I tools/split-spec.py --check
       - name: Error codes are append-only

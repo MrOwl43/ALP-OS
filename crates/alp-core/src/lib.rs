@@ -4,6 +4,9 @@
 //! Today: the contracts in [`state`] (ADR 0004) and, for ALP-OS Live, the
 //! console listener ([`console`]) with the live API ([`live_api`]).
 
+/// No secret in a log (ADR 0062), for the installer too.
+pub use alp_live::hide;
+
 pub mod console;
 pub mod firstboot;
 pub mod live_admin_shell;

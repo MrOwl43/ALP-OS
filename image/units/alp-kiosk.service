@@ -27,6 +27,8 @@ UtmpIdentifier=tty1
 UtmpMode=user
 RuntimeDirectory=alp-kiosk
 RuntimeDirectoryMode=0700
+# No memory dump: passwords are typed here (ADR 0062).
+LimitCORE=0
 Environment=HOME=/run/alp-kiosk XDG_SESSION_TYPE=wayland WLR_RENDERER_ALLOW_SOFTWARE=1
 # Wait for a KMS device (drivers load from udev); none after 30 s = no
 # working graphics: fail, so the text screen takes over.
