@@ -503,7 +503,7 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true})
+                   "ui_dark": true, "work_panel": true})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

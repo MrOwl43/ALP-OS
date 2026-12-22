@@ -27,6 +27,11 @@ const LOOKS: u8 = 2;
 /// Photos that came from a phone are "arriving" for this long.
 const ARRIVING: Duration = Duration::from_secs(60);
 
+/// A service that found nothing to do ends within this: no line for it.
+const UNIT_AFTER: Duration = Duration::from_secs(10);
+
+/// Since when each running service of [`work::UNITS`] was seen.
+static UNITS_SINCE: Mutex<BTreeMap<&'static str, Instant>> = Mutex::new(BTreeMap::new());
 /// The last time a signed-in screen asked.
 static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 static QUEUES: Mutex<Queues> = Mutex::new(Queues {
@@ -335,7 +340,10 @@ impl Live {
             found.extend(lock(&ARRIVALS).line(now));
         }
         for (kind, unit) in work::UNITS {
-            if work::unit_runs(unit) {
+            let mut since = lock(&UNITS_SINCE);
+            if !work::unit_runs(unit) {
+                since.remove(unit);
+            } else if since.entry(unit).or_insert(now).elapsed() >= UNIT_AFTER {
                 found.push(Line::running(*kind));
             }
         }
@@ -383,7 +391,7 @@ mod tests {
         let look = Some(Kind::ImportLook);
         let phase = |p: &str, key: Option<&str>| {
             of_copy(
-                &json!({"phase": p, "label": "OMRYS PHOTOS", "bytes": 250, "all_bytes": 1000,
+                &json!({"phase": p, "label": "FAMILY PHOTOS", "bytes": 250, "all_bytes": 1000,
                     "files": 1, "all_files": 2, "seconds_left": 9,
                     "error": key.map(|k| json!({"key": k, "message": "m"}))}),
                 look,
@@ -407,7 +415,7 @@ mod tests {
         );
         assert!(phase("none", None).is_empty());
         let answer = work::json(&phase("running", None)).to_string();
-        assert!(!answer.contains("OMRY"), "{answer}");
+        assert!(!answer.contains("FAMILY"), "{answer}");
     }
 
     #[test]

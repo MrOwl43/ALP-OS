@@ -31,6 +31,7 @@ mod network;
 mod notes_page;
 mod pages;
 mod pairing;
+mod people_page;
 mod phones;
 mod photos;
 mod power;

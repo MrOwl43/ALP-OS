@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "alp-ml"
+description = "Smart search for the photo archive: a small Immich-compatible model server (ADR 0056)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The ONNX Runtime backend and the `alp-ml` program. Without it the crate
+# holds only the parts that need no model: tokenizer, picture preparation,
+# the HTTP and form parsing, and the photo service's settings.
+onnx = ["dep:ort", "alp-faces/onnx"]
+
+[dependencies]
+# Reads the tokenizer file and the photo service's JSON settings.
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Runs the SigLIP2 text and picture models (ADR 0056).
+ort = { workspace = true, optional = true }
+# Reuses the face crate's picture type and resize; with `onnx`, also its
+# runtime start, pinned-file check and JPEG decoding. No dependencies of
+# its own without `onnx`.
+alp-faces = { workspace = true }
+
+[[bin]]
+name = "alp-ml"
+path = "src/main.rs"
+required-features = ["onnx"]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Pins the stand-in models' SHA-256 in the ignored glue test.
+bitcoin_hashes = { workspace = true }
