@@ -62,7 +62,7 @@ const DARK: &str = "
 @define-color a_cb #17314f; @define-color a_cbt #9cc4f5; @define-color a_vio #dc8add;
 @define-color a_tea #5ff5e6; @define-color a_hero #303030;
 @define-color a_veil rgba(10,15,24,0.48);
-@define-color a_rule #424242; @define-color a_tile #404040;
+@define-color a_step #83baff; @define-color a_rule #424242; @define-color a_tile #404040;
 @define-color h_gr #173a28; @define-color h_or #4a3318; @define-color h_bl #17314f;
 @define-color h_pu #33204a; @define-color h_lm #2b3410;
 @define-color i_ok #57e389; @define-color i_warn #f5c211; @define-color i_or #ff9a3d;
@@ -82,7 +82,7 @@ const LIGHT: &str = "
 @define-color a_cb #dcebff; @define-color a_cbt #134f9e; @define-color a_vio #7b3fc4;
 @define-color a_tea #006666; @define-color a_hero #e4e4e1;
 @define-color a_veil rgba(255,255,255,0.5);
-@define-color a_rule #e2e2e2; @define-color a_tile #ffffff;
+@define-color a_step #185fae; @define-color a_rule #e2e2e2; @define-color a_tile #ffffff;
 @define-color h_gr #d3f1df; @define-color h_or #fbe5cc; @define-color h_bl #d8e6fa;
 @define-color h_pu #ead9f3; @define-color h_lm #eaf2c0;
 @define-color i_ok #1f8a4c; @define-color i_warn #9a6700; @define-color i_or #b85c00;
@@ -249,12 +249,14 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 /* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
 .cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
 /* Delete screens: red-and-white striped frame on STOP and LAST CHANCE */
-.hazard-frame { padding: 16px; border-radius: 16px;
+.hazard-frame { padding: 13px; border-radius: 16px;
   background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 22px, #d4202c 22px, #d4202c 44px); }
-.hazard-inner { padding: 16px 24px 12px 24px; border-radius: 12px; background-color: #16080a; color: #ffffff; }
-.wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 13pt; border-radius: 7px; padding: 3px 12px; }
-.wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13pt; border-radius: 10px; padding: 8px 18px; }
-.hazard-inner label.wiz-why { color: #ffb3a8; }
+.hazard-inner { padding: 12px 22px; border-radius: 12px; background-color: #16080a; color: #ffffff; }
+.wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 15.8pt; border-radius: 7px; padding: 3px 12px; }
+.wiz-what { font-size: 15.8pt; font-weight: 600; }
+.wiz-last { font-size: 13.2pt; }
+.wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13.7pt; border-radius: 10px; padding: 9px 18px; }
+.hazard-inner label.wiz-why { color: #ffb3a8; font-size: 13.2pt; }
 .stage-words { font-size: 10.5pt; font-weight: 600; color: @a_txt; margin-top: 4px; }
 
 .scene-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 16px; padding: 20px 28px 22px 28px; }
@@ -275,7 +277,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .comes-in .boxed-list > row:nth-child(5), .comes-in > flowboxchild:nth-child(5), .comes-in .fact-row:nth-child(5) { animation-delay: 140ms; }
 .comes-in .boxed-list > row:nth-child(n+6), .comes-in > flowboxchild:nth-child(n+6), .comes-in .fact-row:nth-child(n+6) { animation-delay: 175ms; }
 .wiz-popup { animation: dialog-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-.wiz-btn { min-height: 44px; font-weight: 700; }
+.alp button.wiz-btn.pill { min-height: 30px; min-width: 82px; padding: 10px 34px; font-size: 13.8pt; font-weight: 600; }
+.alp .hazard-inner > button.wiz-btn.pill { min-width: 56px; padding: 9px 28px; font-size: 12.6pt; }
 .hazard-inner label, .wiz-popup-inner label { color: #ffffff; }
 .hazard-inner .wiz-unsure label, .hazard-inner label.wiz-unsure { color: #b10c1b; }
 .hazard-inner .wiz-backup label, .hazard-inner label.wiz-backup { color: #34151a; }
@@ -287,24 +290,53 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 /* One ring round the whole line, not a second one round its box. */
 .alp checkbutton:focus:focus-visible > check, .alp checkbutton:focus:focus-visible > radio { outline: none; }
 .alp .hazard-inner button.destructive-action { background-color: #d4202c; }
-.hazard-inner check { min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
+.hazard-inner check { margin-right: 6px; min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
 .hazard-inner check:checked { color: #d4202c; }
 /* The first popup and the Live notice: a dialog with a yellow top edge */
 .wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #26262b; }
 .wiz-popup-inner { padding: 26px 36px; }
 .wiz-shade { background-color: rgba(0,0,0,0.7); }
+.wiz-page { background-color: @a_bg; }
+
+/* The setup's questions: less air between the title, its line and what
+   follows than a libadwaita page has */
+preferencespage.ask > scrolledwindow > viewport > clamp > box { margin: 8px 12px 18px 12px; border-spacing: 16px; }
+label.pick-hint { font-size: 11pt; color: @a_sub; }
 
 /* The disk pages */
 .disk-page label { color: @a_txt; }
 .disk-page .dim-label { color: @a_sub; }
-.disk-step { color: @a_cbt; font-weight: 700; }
-.disk-page label.disk-step { color: @a_cbt; }
-.disk-section { margin-top: 12px; }
+.disk-page label.disk-step { color: @a_step; font-size: 11pt; font-weight: 700; letter-spacing: 0.3px; }
+.disk-section { margin-top: 4px; }
+.disk-section label { font-size: 11.6pt; font-weight: 600; }
+.disk-title { font-size: 20.75pt; font-weight: 700; }
+.pair-bar { min-width: 19px; min-height: 6px; border-radius: 99px; background-color: alpha(@a_txt, 0.13); }
+.pair-bar.now { background-color: @a_step; }
+.pair-bar.was { background-color: alpha(@a_step, 0.46); }
+.disk-name { font-size: 12.7pt; font-weight: 700; }
+.disk-kind { font-size: 10pt; font-weight: 500; }
+.disk-card-big .disk-name { font-size: 15.6pt; }
+.disk-card-big .disk-kind { font-size: 12pt; }
+.disk-art { padding: 8px; }
+.disk-art-row { padding: 2px; }
+.disk-free { font-size: 10.3pt; }
+.disk-card-big .disk-free { font-size: 12pt; }
+.disk-ring { min-width: 20px; min-height: 20px; border: 6px solid alpha(@a_txt, 0.13); border-radius: 99px; }
+.disk-ring.big { min-width: 26px; min-height: 26px; border-width: 8px; }
+.disk-bar { min-height: 5px; border-radius: 9px; background-color: alpha(@a_txt, 0.13); }
+.disk-bar.big { min-height: 7px; }
+.disk-page flowboxchild { padding: 0; }
+.disk-fold { border-top: 1px solid @a_line; padding-top: 10px; margin-top: 2px; }
+.alp .disk-page button.disk-fold-head { min-height: 32px; padding: 0 2px; background: none; box-shadow: none; }
+.disk-page .disk-fold-head image { color: @a_sub; }
+.disk-page .disk-fold-head label { color: @a_sub; font-size: 11.6pt; font-weight: 600; }
+.disk-page .disk-count { background-color: @a_surf2; border-radius: 7px; padding: 2px 6px; font-size: 9.75pt; font-weight: 700; }
+.alp .disk-page button.disk-do { min-height: 26px; padding: 8px 13px; border-radius: 10px; font-size: 10.5pt; font-weight: 600; }
 .disk-card { padding: 10px 16px 10px 23px; border-radius: 14px; background-color: @a_surf; border: 1px solid @a_rule;
   background-repeat: no-repeat; background-size: 9px 100%; background-position: left center;
   background-image: linear-gradient(@a_surf2, @a_surf2); }
 .disk-card:hover { background-color: @a_surf2; }
-.disk-card-big { padding: 20px 22px 18px 28px; border-radius: 19px; min-width: 290px; }
+.disk-card-big { padding: 22px 24px 22px 23px; border-radius: 19px; min-width: 290px; }
 .disk-card-rec { background-image: linear-gradient(#57e389, #57e389); }
 .disk-card-system { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 6px, #d4202c 6px, #d4202c 12px); }
 .disk-card-archive { background-image: none; background-color: #ffffff; border-radius: 0; padding: 7px 12px 7px 18px;
@@ -316,18 +348,21 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .disk-page .disk-card-archive .chip-enc label { color: #1b4f9c; }
 .disk-page .disk-card-archive .chip-open { background-color: #bbdb4d; }
 .disk-page .disk-card-archive .chip-open label { color: #233300; }
-.disk-legend { padding: 10px 0; border-top: 1px solid @a_line; }
+.disk-legend { margin-top: 12px; padding: 10px 0; border-top: 1px solid @a_line; }
 .leg { min-width: 20px; min-height: 12px; border-radius: 3px; background-color: @a_surf2; }
 .leg-rec { background-color: #57e389; }
 .leg-old { background-image: repeating-linear-gradient(45deg, #2fbf71 0px, #2fbf71 4px, #d6dad7 4px, #d6dad7 8px); }
 .leg-sys { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 4px, #d4202c 4px, #d4202c 8px); }
 .leg-off { background-color: #555555; }
-.path-map { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 17px; padding: 5px 13px; min-width: 286px; }
+.path-map { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 17px; padding: 3px 13px; min-width: 286px; }
+.path-line { min-height: 54px; }
+.path-line + .path-line { border-top: 1px solid @a_rule; }
+.disk-page .path-done { background-color: #1a8752; color: #ffffff; border-radius: 99px; min-width: 15px; min-height: 15px; font-size: 7.5pt; font-weight: 700; margin: 9px 0 0 9px; }
+.path-arrow { min-height: 1px; background-color: @a_rule; }
+.path-point { color: @a_step; margin-left: -8px; }
 .path-no { min-width: 24px; min-height: 24px; border-radius: 99px; background-color: @a_cb; font-size: 9.8pt; font-weight: 700; }
 .disk-page label.path-no { color: @a_cbt; }
-.path-no.done { background-color: #1a8752; }
-.disk-page label.path-no.done { color: #ffffff; }
-.disk-page label.path-word { color: @a_cbt; font-weight: 600; }
+.disk-page label.path-word { color: @a_step; font-size: 9.75pt; font-weight: 700; }
 .disk-card-locked { opacity: 0.55; }
 .disk-page button label, .disk-page .disk-card-archive button label { color: inherit; }
 .glass button.suggested-action label, .disk-page button.suggested-action label { color: @a_acc_fg; }
@@ -335,7 +370,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .disk-page button.restore-action label, .disk-page button.restore-action image { color: #111111; }
 .disk-page .disk-card-archive button.help-btn label { color: #333333; }
 .alp .disk-page .disk-card-archive button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #e4e4e1; }
-.disk-chip { padding: 2px 10px; border-radius: 999px; font-weight: 600; font-size: 0.82em; }
+.disk-chip { padding: 4px 9px; min-height: 18px; border-radius: 999px; font-weight: 600; font-size: 9.6pt; }
+.disk-card-big .disk-chip { font-size: 10.6pt; }
 .disk-page .chip-ok { background-color: @a_cg; }
 .disk-page .chip-ok label { color: @a_cgt; }
 .disk-page .disk-card-archive .chip-ok { background-color: #e6f6ec; }
@@ -611,41 +647,58 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 
 /* How to set up: solid tiles in the way's own colour */
 .alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
-  background-color: @a_surf; border: 2px solid @a_line; border-radius: 15px; padding: 14px 20px; font-weight: normal; }
+  background-color: @a_surf; border: 2px solid @a_line; border-radius: 15px; padding: 14px 20px; min-height: 66px; font-weight: normal; }
 .alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_sel; border-color: #62a0ea; }
 .way-best-name { font-size: 15pt; font-weight: 700; }
-.way-best-icon { background-color: #2969bd; border-radius: 15px; padding: 13px; }
+.way-best-icon { background-color: #2969bd; border-radius: 15px; padding: 12px; }
+.way-best-d { font-size: 11.6pt; }
+.way-lead { font-size: 12.75pt; color: @a_sub; }
+.way-or { font-size: 10.5pt; color: @a_sub; }
+.way-pic { padding: 7px; }
+.way-down { font-size: 13.5pt; color: #ffffff; }
+.way-down.way-restore { color: #06201f; }
 .alp button.way-tile:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
-  border-radius: 14px; padding: 13px 12px 15px 12px; min-height: 120px; color: #ffffff; font-weight: normal; border: 3px solid transparent; }
+  border-radius: 14px; padding: 13px 12px 9px 12px; min-height: 126px; color: #ffffff; font-weight: normal; border: 3px solid transparent; }
 .alp button.way-tile.way-full:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #2969bd; }
 .alp button.way-tile.way-live:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #187452; }
 .alp button.way-tile.way-restore:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #f4c84f; color: #06201f; }
 .alp button.way-tile.way-internal:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #ae4d1d; }
 .alp button.way-tile.way-portable:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #944a99; }
 .alp button.way-tile.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { border-color: @a_bg; outline: 3px solid @a_txt; outline-offset: 0; }
-.way-kind { font-size: 9pt; font-weight: 600; }
-.way-name { font-size: 12.8pt; font-weight: 700; }
+.way-kind { font-size: 8.7pt; font-weight: 600; margin-bottom: 15px; }
+.way-name { font-size: 12.75pt; font-weight: 700; min-height: 42px; margin-bottom: 6px; }
 .way-sub { font-size: 10.5pt; }
 .way-chosen { background-color: #ffffff; color: #202022; border-radius: 99px; padding: 3px 10px; font-size: 9.8pt; font-weight: 700; }
-.alp button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background: none; color: #ffffff; border: 1.5px solid rgba(255,255,255,0.55); }
+.alp button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 25px; min-height: 25px; background: none; color: #ffffff; border: 1.5px solid rgba(255,255,255,0.55); }
 .alp overlay > button.way-restore + button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { color: #06201f; border-color: rgba(6,32,31,0.55); }
 .way-details { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 14px 18px; }
-.way-more { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 10px 14px; }
+.way-more { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 9px 16px; }
 .way-more title { min-height: 30px; font-weight: 600; }
+.way-more title > expander { -gtk-icon-source: -gtk-icontheme("go-next-symbolic"); -gtk-icon-size: 14px; min-width: 14px; min-height: 14px; margin-right: 8px; color: @a_sub; }
+.way-more title > expander:checked { -gtk-icon-transform: rotate(90deg); }
 
 /* Choices as two cards side by side (encrypt or not, one disk or two) */
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 2px solid transparent; border-radius: 16px; padding: 18px 14px; font-weight: normal; }
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
 .alp button.opt:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: @a_acc; background-color: @a_sel; }
-.alp row.pick-row { border: 2px solid transparent; }
+.alp row.pick-row { border: 1px solid @a_rule; }
 .alp row.pick-row.sel { border-color: @a_acc; background-color: @a_sel; }
 .alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 6px 14px; min-height: 40px; font-weight: normal; }
 .alp button.sum-row:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_surf2; }
 label.pill-chip.ready-big { font-size: 12pt; padding: 5px 16px; }
-.infobox .help-btn { background-color: #3584e4; color: #ffffff; }
+.alp .infobox button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #3584e4; color: #ffffff; }
+.infobox label.heading, .opt label.heading, .next-box label.heading { font-size: 12pt; }
+.opt label.heading { font-size: 12.6pt; }
+.opt label.dim-label { font-size: 10.6pt; }
 .infobox { background-color: mix(@a_surf, @a_txt, 0.12); border-radius: 12px; padding: 8px 16px; }
-.fact-row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 10px 14px; }
-.next-dot { padding: 6px; border-radius: 99px; background-color: alpha(currentColor, 0.2); }
+.fact-row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 12px 14px; }
+.fact-row label.heading { font-size: 12pt; font-weight: 650; }
+.fact-row label.row-line { font-size: 10.6pt; color: @a_sub; }
+.next-dot { padding: 5px; border-radius: 99px; background-color: alpha(#62a0ea, 0.2); }
+.next-box.open .next-dot { background-color: alpha(#bbdb4d, 0.22); }
+/* The gap between a page's title and its line, as the demo has it. */
+.panel .lead { margin-top: -5px; margin-bottom: 3px; }
+.alp button.big-btn.pill { min-height: 26px; padding: 11px 28px; font-size: 12.6pt; }
 /* "What happens next": a card with a stripe in the choice's colour */
 .next-box { background-color: @a_surf; border-radius: 14px; padding: 12px 18px; border-left: 6px solid #3584e4; }
 .next-box.open { border-left-color: #bbdb4d; }
@@ -674,6 +727,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .slide-knob image { color: #ffffff; }
 /* The ring is inside the knob: outside it, the edge of the bar cut it off. */
 .alp .slide-knob:focus:focus-visible { outline: 3px solid #ffffff; outline-offset: -6px; }
+.slide-track:disabled { opacity: 0.55; }
 .slide-track.done { background-color: #d4202c; }
 .slide-track.done .slide-text { color: #ffffff; }
 .danger-box { border-radius: 12px; padding: 12px 14px; border: none; background-color: @a_surf; }
@@ -1315,6 +1369,9 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
         // On the light green of Import: its dark green.
         _ if i.has_css_class("grass") => ("#184418", false),
         _ if i.has_css_class("on-lime") => ("#233300", false),
+        _ if i.has_css_class("on-sky") => ("#1b4f9c", false),
+        // The disks of the setup are one blue in both looks.
+        _ if i.has_css_class("disk-blue") => ("#3584e4", LOOK.get() == Look::Dark),
         _ if i.has_css_class("on-yellow") => ("#06201f", false),
         Tone::Warn if i.has_css_class("ring") => ("#b36b00", false),
         Tone::Bad if i.has_css_class("ring") => ("#c4000f", false),

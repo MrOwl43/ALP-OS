@@ -399,7 +399,7 @@ mod tests {
             [
                 &Day::Today,
                 &Day::Yesterday,
-                &Day::Date("2025-12-19".into())
+                &Day::Ago("3".into())
             ]
         );
         let today: Vec<&str> = v.groups[0].rows.iter().map(|m| m.id.as_str()).collect();

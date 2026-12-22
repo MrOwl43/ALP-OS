@@ -30,7 +30,7 @@ pub struct LockPage {
 impl LockPage {
     pub fn new(t: &Texts) -> Self {
         let root = column(0);
-        let choose = column(14);
+        let choose = column(12);
         let attention = column(8);
         root.append(&choose);
         root.append(&attention);
@@ -114,21 +114,24 @@ impl LockPage {
         }
         let unlocked = gtk4::Button::builder()
             .label(t.t("lockp.att.back"))
-            .css_classes(["pill"])
+            .css_classes(["pill", "big-btn"])
             .build();
         let understood = gtk4::Button::builder()
             .label(t.t("lockp.att.go"))
-            .css_classes(["suggested-action", "pill"])
+            .css_classes(["suggested-action", "pill", "big-btn"])
             .build();
         let acts = gtk4::Box::builder()
             .spacing(style::px(12))
             .halign(gtk4::Align::Center)
-            .margin_top(style::px(10))
+            .margin_top(style::px(8))
             .build();
         acts.append(&unlocked);
         acts.append(&understood);
         attention.append(&acts);
         attention.set_visible(false);
+        // Narrower than the page, as in the demo.
+        attention.set_margin_start(style::px(80));
+        attention.set_margin_end(style::px(80));
 
         LockPage {
             root,
@@ -185,7 +188,8 @@ fn next_box(t: &Texts, open: bool, lines: &[(&str, &str)]) -> gtk4::Box {
     b.append(&style::text(&t.t("lockp.next"), &["heading"], false));
     for (icon, key) in lines {
         let line = gtk4::Box::builder().spacing(style::px(12)).build();
-        let i = style::glyph(icon, if open { Tone::Lime } else { Tone::Blue }, 16);
+        line.set_margin_top(style::px(12));
+        let i = style::glyph(icon, if open { Tone::Lime } else { Tone::Blue }, 18);
         i.add_css_class("next-dot");
         i.set_valign(gtk4::Align::Center);
         line.append(&i);

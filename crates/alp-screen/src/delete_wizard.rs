@@ -196,6 +196,19 @@ impl Wizard {
         }
     }
 
+    /// [`Wizard::what`] with what goes and where from between two `*`, for
+    /// heavier words.
+    pub fn what_marked(&self) -> String {
+        let disk = self.disk.replace('*', " ");
+        match &self.loss {
+            Loss::Os(_) if self.from_settings => format!("*everything* on *{disk}*"),
+            Loss::Os(os) => format!("*{os}* from *{disk}*"),
+            Loss::Files => format!("*all files* on *{disk}*"),
+            Loss::OldArchive => format!("*the old ALP-Archive* on *{disk}*"),
+            Loss::Unknown => format!("*everything* on *{disk}*"),
+        }
+    }
+
     /// Title and text of the first popup.
     pub fn popup(&self) -> (String, String) {
         match &self.loss {

@@ -62,6 +62,11 @@ impl Chip {
             Chip::NotAvailable => "Not available",
         }
     }
+
+    /// Windows or macOS is on the disk: the card has the warning edge.
+    pub fn system(self) -> bool {
+        matches!(self, Chip::HasWindows | Chip::HasMacOs)
+    }
 }
 
 /// The colour of a card's button.

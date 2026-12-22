@@ -855,7 +855,6 @@ impl DisksUi {
         pw: Zeroizing<String>,
     ) {
         let shade = gtk4::Box::builder()
-            .css_classes(["wiz-shade"])
             .hexpand(true)
             .vexpand(true)
             .build();

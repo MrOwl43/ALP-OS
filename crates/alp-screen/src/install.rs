@@ -322,6 +322,11 @@ pub struct InstallUi {
     title: gtk4::Label,
     refresh: gtk4::Button,
     place_group: adw::PreferencesGroup,
+    tiles: way_tiles::WayTiles,
+    /// The questions' page, for its width and its place on the screen.
+    choose: adw::PreferencesPage,
+    /// "Click a hard disk to choose it." in the bar under the cards.
+    pick_hint: gtk4::Label,
     place_install: gtk4::CheckButton,
     place_keep: gtk4::CheckButton,
     /// The other ways (Restore, and under More options: inside this
@@ -447,7 +452,7 @@ fn page_with(
     let outer = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    let w = style::window(&b, 1120);
+    let w = style::window(&b, 1146);
     w.set_vexpand(true);
     outer.set_vexpand(true);
     outer.append(&w);
@@ -563,7 +568,9 @@ impl InstallUi {
     ) -> Rc<Self> {
         let t = &texts;
         // Choose.
-        let choose = adw::PreferencesPage::new();
+        let choose = adw::PreferencesPage::builder()
+            .css_classes(["ask"])
+            .build();
         // 1. How it is set up (demo 0.28 "where").
         let place_group = adw::PreferencesGroup::new();
         let tiles = way_tiles::WayTiles::new(t);
@@ -691,8 +698,23 @@ impl InstallUi {
         }
         let choose_note = gtk4::Label::builder()
             .css_classes(["error"])
+            .visible(false)
             .wrap(true)
             .build();
+        let pick_hint = gtk4::Label::builder()
+            .label(t.t("install.pick.hint"))
+            .css_classes(["pick-hint"])
+            .visible(false)
+            .wrap(true)
+            .build();
+        {
+            // What went wrong takes its place.
+            let h = pick_hint.clone();
+            choose_note.connect_label_notify(move |n| {
+                n.set_visible(!n.label().is_empty());
+                h.set_opacity(if n.label().is_empty() { 1.0 } else { 0.0 });
+            });
+        }
         // Cancel or Back: at the left end of the bottom bar (demo 0.28).
         let cancel = style::button(
             "go-previous-symbolic",
@@ -722,6 +744,7 @@ impl InstallUi {
                 cancel.upcast_ref(),
                 refresh.upcast_ref(),
                 choose_note.upcast_ref(),
+                pick_hint.upcast_ref(),
                 next.upcast_ref(),
             ],
         );
@@ -881,6 +904,9 @@ impl InstallUi {
             title,
             refresh: refresh.clone(),
             place_group,
+            tiles,
+            choose: choose.clone(),
+            pick_hint: pick_hint.clone(),
             place_install: place_install.clone(),
             place_keep: place_keep.clone(),
             place_ways: place_ways.clone(),
@@ -1306,12 +1332,9 @@ impl InstallUi {
         self.space_group.set_visible(picked);
         // The two ways below speak for themselves once a disk is picked.
         self.second_why.root.set_visible(!picked);
-        // One disk is possible, not what is recommended: it stands back.
-        if picked {
-            self.next.add_css_class("suggested-action");
-        } else {
-            self.next.remove_css_class("suggested-action");
-        }
+        // Blue in both answers, as in the demo; what is recommended stands
+        // in the note over it.
+        self.next.add_css_class("suggested-action");
         style::set_button_text(
             &self.next,
             &if picked {
@@ -2149,6 +2172,7 @@ impl InstallUi {
         self.scenario.group.set_visible(v == View::Scenario);
         self.title.set_visible(true);
         self.place_group.set_visible(v == View::Place);
+        self.tiles.name_computer(t);
         self.best_group.set_visible(v == View::Best);
         self.found_group.set_visible(v == View::Found);
         self.system_group.set_visible(v == View::System);
@@ -2181,6 +2205,25 @@ impl InstallUi {
         self.choose_note.set_label("");
         // 0.3 cards replace the lists when alpd sent the disk rules.
         let cards = self.cards_on.get() && self.card_page().is_some();
+        self.pick_hint.set_visible(cards);
+        // As wide as the demo's page, and in the middle of the screen while
+        // it is shorter than that; the ways stand at the top.
+        style::widen(
+            &self.choose,
+            match v {
+                View::Place => 936,
+                View::System if cards => 1144,
+                View::Second => 664,
+                _ => 984,
+            },
+        );
+        if let Some(b) = self.choose.parent() {
+            b.set_valign(if v == View::Place {
+                gtk4::Align::Fill
+            } else {
+                gtk4::Align::Center
+            });
+        }
         if cards || v == View::Second {
             self.system_group.set_visible(false);
             self.data_group.set_visible(false);

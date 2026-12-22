@@ -1465,7 +1465,7 @@
  "install.reason.start_stick": "Your USB stick",
  "install.how.sub": "Not sure? We can check this computer and suggest a setup.",
  "install.best": "Find the best option for me",
- "install.best.d": "We look at this computer and the disks plugged in. Nothing is changed.",
+ "install.best.d": "We look at this computer and the disks plugged in.",
  "install.best.rec": "Recommended",
  "install.way.more": "More options",
  "install.best.keep": "Keep the system on this computer?",
@@ -2018,7 +2018,7 @@
  "lockp.att.2.d": "Nobody can recover your ALP-Archive, not even us.",
  "lockp.att.3.d": "Keep recovery words safe, and away from this computer.",
  "lockp.att.4": "What happens next",
- "lockp.att.4.d": "On the next screen you choose a password. Then you get your 12 recovery words.",
+ "lockp.att.4.d": "On the next screens you choose a name and a password. Then you get your 12 recovery words.",
  "lockp.att.back": "Go back to unlocked files",
  "lockp.att.go": "I understand. Continue",
  "setup.name.ready": "Check your choices",
@@ -2535,5 +2535,12 @@
  "dm.rename.confirm": "Your password to rename this disk",
  "dm.rename.now": "Writing the new name…",
  "dm.room": "Room left",
- "dm.rename.label": "New name"
+ "dm.rename.label": "New name",
+ "install.how.sub.laptop": "Not sure? We can check this laptop and suggest a setup.",
+ "install.best.d.laptop": "We look at this laptop and the disks plugged in.",
+ "install.best.safe": "Nothing is changed.",
+ "install.way.full.laptop": "Install on this laptop",
+ "disk.map.live": "ALP-OS LIVE",
+ "disk.tip": "Here you choose the hard disk or SSD that will hold your photos and files: your own ALP-Archive! The system itself is kept separate.",
+ "install.pick.hint": "Click a hard disk to choose it."
 }
