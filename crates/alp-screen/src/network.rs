@@ -29,8 +29,7 @@ pub struct NetworkUi {
     mode_row: adw::ActionRow,
     /// "Keep the new network setting?" while a change waits.
     pub wait_group: adw::PreferencesGroup,
-    /// "Internet speed". Allowed unread until main.rs shows it.
-    #[allow(dead_code)]
+    /// "Internet speed".
     pub speed_group: adw::PreferencesGroup,
     speed: Rc<speed::Speed>,
     wait_row: adw::ActionRow,

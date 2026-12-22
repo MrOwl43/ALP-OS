@@ -20,8 +20,6 @@ use crate::style::{self, Tone};
 pub struct SoundUi {
     ctx: Ctx,
     /// The page's content: `sound_page.add(&sound::ui(ctx).group)`.
-    /// Allowed unread until main.rs shows it.
-    #[allow(dead_code)]
     pub group: adw::PreferencesGroup,
     volume: adw::ActionRow,
     scale: gtk4::Scale,
