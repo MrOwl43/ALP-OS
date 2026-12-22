@@ -637,6 +637,25 @@ fn total_devices(show: &str) -> Option<usize> {
 /// (`pool::rekey_with_recovery`); the recovery slots stay, so the same
 /// words keep working. Safe to run again after a power cut.
 pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    reopen_with(secret, ReopenBy::Words, say)
+}
+
+/// [`reopen`] with the ALP-OS Password instead of the words (ADR 0041,
+/// owner 2026-12-22): every member must have a password slot that
+/// `password` opens; a wrong password (or an archive made before 0.3,
+/// with no password slot yet) answers [`crate::archive::PASSWORD_WRONG`]
+/// and changes nothing. The password and recovery slots stay.
+pub fn reopen_with_password(password: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    reopen_with(password, ReopenBy::Password, say)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReopenBy {
+    Words,
+    Password,
+}
+
+fn reopen_with(secret: &str, by: ReopenBy, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     if record().is_some() {
         return open().map(drop);
     }
@@ -658,11 +677,26 @@ pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     if let Some(why) = reopen_refusal(&tags) {
         return Err(why);
     }
-    say("Checking your recovery code…");
-    // Every member first: a wrong code never changes any disk.
-    for d in &devs {
-        if !pool::recovery_slot_opens(&mut System, d, secret).map_err(|e| e.to_string())? {
-            return Err(crate::archive::RECOVERY_WRONG.into());
+    // Every member first: a wrong code or password never changes any disk.
+    match by {
+        ReopenBy::Words => {
+            say("Checking your recovery code…");
+            for d in &devs {
+                if !pool::recovery_slot_opens(&mut System, d, secret).map_err(|e| e.to_string())? {
+                    return Err(crate::archive::RECOVERY_WRONG.into());
+                }
+            }
+        }
+        ReopenBy::Password => {
+            say("Checking your password…");
+            for d in &devs {
+                if pool::password_slot_of(&mut System, d, secret)
+                    .map_err(|e| e.to_string())?
+                    .is_none()
+                {
+                    return Err(crate::archive::PASSWORD_WRONG.into());
+                }
+            }
         }
     }
     let key = pool_key(true)?;
@@ -670,7 +704,11 @@ pub fn reopen(secret: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let tmp = Path::new("/run/alp");
     fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
     for d in &devs {
-        pool::rekey_with_recovery(&mut System, d, secret, &key, tmp).map_err(|e| e.to_string())?;
+        match by {
+            ReopenBy::Words => pool::rekey_with_recovery(&mut System, d, secret, &key, tmp),
+            ReopenBy::Password => pool::rekey_with_password(&mut System, d, secret, &key, tmp),
+        }
+        .map_err(|e| e.to_string())?;
     }
     say("Opening your archive…");
     let members: Vec<(String, bool)> = devs.iter().map(|d| (d.clone(), true)).collect();
@@ -1002,6 +1040,93 @@ pub fn recovery_check(secret: &str) -> Result<bool, String> {
         }
     }
     Ok(false)
+}
+
+/// What [`password_sync`] does on one member, from its used key slots and
+/// the password slot the typed password opens (`None`: none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PasswordPlan {
+    /// A password slot removed first: both were taken by older passwords.
+    pub kill_before: Option<u8>,
+    /// The slot that gets the password.
+    pub add: Option<u8>,
+    /// The other password slot, removed once the password's own slot is
+    /// there and tested (an older password).
+    pub kill_after: Option<u8>,
+}
+
+/// Plan for one member. Only slots 3 and 4 are ever named: slot 0 (the
+/// pool key) and the recovery slots always stay, so whatever a power cut
+/// leaves, the member still opens with the index's key and the words.
+pub fn password_plan(used: &[u8], opens: Option<u8>) -> PasswordPlan {
+    let [a, b] = pool::PASSWORD_SLOTS;
+    let other = |s: u8| if s == a { b } else { a };
+    let in_use = |s: u8| used.contains(&s);
+    match opens {
+        Some(s) => PasswordPlan {
+            kill_after: Some(other(s)).filter(|o| in_use(*o)),
+            ..PasswordPlan::default()
+        },
+        None => match [a, b].into_iter().find(|s| !in_use(*s)) {
+            Some(free) => PasswordPlan {
+                kill_before: None,
+                add: Some(free),
+                kill_after: Some(other(free)).filter(|o| in_use(*o)),
+            },
+            None => PasswordPlan {
+                kill_before: Some(b),
+                add: Some(b),
+                kill_after: Some(a),
+            },
+        },
+    }
+}
+
+/// Done once this run of alpd (the password only changes with a restart
+/// of the screen's flow, which types it again).
+static PASSWORD_SYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// ADR 0041 (owner 2026-12-22): give every member of an encrypted pool a
+/// key slot for the ALP-OS `password` (already checked against the index),
+/// so the password alone opens the archive after the system disk is lost,
+/// as the words do. Adds the new slot and tests it before an older
+/// password's slot is removed. Nothing to do for an unencrypted pool, or
+/// while the archive is not open (the pool key comes from the index).
+pub fn password_sync(password: &str) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if PASSWORD_SYNCED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let Some(rec) = record().filter(|r| r.encrypted) else {
+        return Ok(());
+    };
+    if !crate::archive::is_open() {
+        return Ok(());
+    }
+    if password.is_empty() || password.contains('\n') {
+        return Err("the password must be one non-empty line".into());
+    }
+    let devs = all_members(&rec)?;
+    let key = pool_key(false)?;
+    for d in &devs {
+        let used = pool::keyslots(&mut System, d).map_err(|e| e.to_string())?;
+        let opens = pool::password_slot_of(&mut System, d, password).map_err(|e| e.to_string())?;
+        let plan = password_plan(&used, opens);
+        if let Some(k) = plan.kill_before {
+            pool::remove_password(&mut System, d, k).map_err(|e| e.to_string())?;
+        }
+        if let Some(n) = plan.add {
+            pool::add_password(&mut System, d, &key, password, n).map_err(|e| e.to_string())?;
+            if !pool::test_password(&mut System, d, password, n).map_err(|e| e.to_string())? {
+                return Err(format!("the new password slot of {d} does not open"));
+            }
+        }
+        if let Some(k) = plan.kill_after {
+            pool::remove_password(&mut System, d, k).map_err(|e| e.to_string())?;
+        }
+    }
+    PASSWORD_SYNCED.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 /// Lock: the archive view first, then the pool.
@@ -1681,6 +1806,40 @@ mod tests {
             "Evil? x (1 GB)"
         );
     }
+    #[test]
+    fn the_password_slot_plan_never_leaves_a_member_without_it() {
+        // Already there: only an older password's slot goes.
+        assert_eq!(password_plan(&[0, 1, 3], Some(3)), PasswordPlan::default());
+        assert_eq!(
+            password_plan(&[0, 1, 3, 4], Some(4)),
+            PasswordPlan { kill_after: Some(3), ..Default::default() }
+        );
+        // Not there: the free slot first, then the old one.
+        assert_eq!(
+            password_plan(&[0, 1], None),
+            PasswordPlan { add: Some(3), ..Default::default() }
+        );
+        assert_eq!(
+            password_plan(&[0, 1, 3], None),
+            PasswordPlan { kill_before: None, add: Some(4), kill_after: Some(3) }
+        );
+        // Both taken by other passwords (a cut during an earlier change).
+        assert_eq!(
+            password_plan(&[0, 1, 3, 4], None),
+            PasswordPlan { kill_before: Some(4), add: Some(4), kill_after: Some(3) }
+        );
+        // Slot 0 and the recovery slots are never named.
+        for used in [&[0u8, 1, 2][..], &[0, 2, 3], &[0, 1, 2, 3, 4]] {
+            for opens in [None, Some(3), Some(4)] {
+                let p = password_plan(used, opens);
+                for s in [p.kill_before, p.add, p.kill_after].into_iter().flatten() {
+                    assert!(pool::PASSWORD_SLOTS.contains(&s), "{used:?} {opens:?} {p:?}");
+                }
+                assert!(p.add.is_none() || p.add != p.kill_after);
+            }
+        }
+    }
+
     #[test]
     fn recovery_state_file() {
         assert_eq!(

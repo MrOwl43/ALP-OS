@@ -492,6 +492,12 @@ pub fn close(members: usize, mnt: &str, r: &mut dyn Run) -> Result<()> {
 /// key (luksFormat); these functions refuse any other slot.
 pub const RECOVERY_SLOTS: [u8; 2] = [1, 2];
 
+/// The ALP-OS Password's key slots on every member of an encrypted pool
+/// (ADR 0041, owner 2026-12-22): the password alone opens the archive
+/// after the system disk is lost, as the words do. Two slots so that a
+/// new password is added and tested before the old one is removed.
+pub const PASSWORD_SLOTS: [u8; 2] = [3, 4];
+
 fn recovery_slot(slot: u8) -> Result<String> {
     if RECOVERY_SLOTS.contains(&slot) {
         Ok(slot.to_string())
@@ -499,6 +505,17 @@ fn recovery_slot(slot: u8) -> Result<String> {
         Err(HwError {
             code: CODE_OPEN,
             detail: format!("key slot {slot} is not a recovery slot"),
+        })
+    }
+}
+
+fn password_slot(slot: u8) -> Result<String> {
+    if PASSWORD_SLOTS.contains(&slot) {
+        Ok(slot.to_string())
+    } else {
+        Err(HwError {
+            code: CODE_OPEN,
+            detail: format!("key slot {slot} is not a password slot"),
         })
     }
 }
@@ -545,10 +562,27 @@ pub fn add_recovery(
     slot: u8,
 ) -> Result<()> {
     let n = recovery_slot(slot)?;
+    add_secret(r, dev, key, secret, &n)
+}
+
+/// Add the ALP-OS `password` to member `dev` in password `slot` (3 or 4),
+/// unlocking with the pool key; as [`add_recovery`], both on stdin.
+pub fn add_password(
+    r: &mut dyn Run,
+    dev: &str,
+    key: &PoolKey,
+    password: &str,
+    slot: u8,
+) -> Result<()> {
+    let n = password_slot(slot)?;
+    add_secret(r, dev, key, password, &n)
+}
+
+fn add_secret(r: &mut dyn Run, dev: &str, key: &PoolKey, secret: &str, n: &str) -> Result<()> {
     if secret.is_empty() || secret.contains('\n') {
         return Err(HwError {
             code: CODE_OPEN,
-            detail: "the recovery secret must be one non-empty line".into(),
+            detail: "the secret must be one non-empty line".into(),
         });
     }
     let mut input = key_bytes(key);
@@ -585,12 +619,23 @@ pub fn add_recovery(
 /// (action_luksKillSlot ignores "Nothing to read on input").
 pub fn remove_recovery(r: &mut dyn Run, dev: &str, slot: u8) -> Result<()> {
     let n = recovery_slot(slot)?;
+    kill_slot(r, dev, slot, &n)
+}
+
+/// Remove password `slot` (3 or 4) from `dev` if it is in use. Slot 0 and
+/// the recovery slots stay, so the member always keeps a way in.
+pub fn remove_password(r: &mut dyn Run, dev: &str, slot: u8) -> Result<()> {
+    let n = password_slot(slot)?;
+    kill_slot(r, dev, slot, &n)
+}
+
+fn kill_slot(r: &mut dyn Run, dev: &str, slot: u8, n: &str) -> Result<()> {
     if !keyslots(r, dev)?.contains(&slot) {
         return Ok(());
     }
     let out = r.run(
         "cryptsetup",
-        &owned(&["luksKillSlot", "--batch-mode", dev, &n]),
+        &owned(&["luksKillSlot", "--batch-mode", dev, n]),
         None,
     );
     if !out.ok {
@@ -603,6 +648,35 @@ pub fn remove_recovery(r: &mut dyn Run, dev: &str, slot: u8) -> Result<()> {
 /// (`--test-passphrase`); the secret goes on stdin up to its newline.
 pub fn test_recovery(r: &mut dyn Run, dev: &str, secret: &str, slot: u8) -> Result<bool> {
     let n = recovery_slot(slot)?;
+    test_slot(r, dev, secret, &n)
+}
+
+/// Does `password` open password `slot` (3 or 4) of `dev`? Nothing opened.
+pub fn test_password(r: &mut dyn Run, dev: &str, password: &str, slot: u8) -> Result<bool> {
+    let n = password_slot(slot)?;
+    test_slot(r, dev, password, &n)
+}
+
+/// The password slot of `dev` that `password` opens, if any.
+pub fn password_slot_of(r: &mut dyn Run, dev: &str, password: &str) -> Result<Option<u8>> {
+    if password.is_empty() || password.contains('\n') {
+        return Ok(None);
+    }
+    let used = keyslots(r, dev)?;
+    for slot in PASSWORD_SLOTS {
+        if used.contains(&slot) && test_password(r, dev, password, slot)? {
+            return Ok(Some(slot));
+        }
+    }
+    Ok(None)
+}
+
+fn test_slot(r: &mut dyn Run, dev: &str, secret: &str, n: &str) -> Result<bool> {
+    // cryptsetup reads up to the first newline: "ab\ncd" would be tested
+    // as "ab". Such a secret opens nothing.
+    if secret.is_empty() || secret.contains('\n') {
+        return Ok(false);
+    }
     let mut input = Zeroizing::new(secret.as_bytes().to_vec());
     input.push(b'\n');
     let out = r.run(
@@ -679,6 +753,37 @@ pub fn rekey_with_recovery(
     key: &PoolKey,
     tmp_dir: &std::path::Path,
 ) -> Result<()> {
+    rekey_with(r, dev, secret, key, tmp_dir, Auth::Words)
+}
+
+/// As [`rekey_with_recovery`], authorised by the ALP-OS Password's slot
+/// (ADR 0041: restore with the old password). The password and recovery
+/// slots stay, so the person keeps the same password and words; only the
+/// pool key in slot 0 (which went with the lost index) is new.
+pub fn rekey_with_password(
+    r: &mut dyn Run,
+    dev: &str,
+    password: &str,
+    key: &PoolKey,
+    tmp_dir: &std::path::Path,
+) -> Result<()> {
+    rekey_with(r, dev, password, key, tmp_dir, Auth::Password)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Auth {
+    Words,
+    Password,
+}
+
+fn rekey_with(
+    r: &mut dyn Run,
+    dev: &str,
+    secret: &str,
+    key: &PoolKey,
+    tmp_dir: &std::path::Path,
+    auth: Auth,
+) -> Result<()> {
     if secret.is_empty() || secret.contains('\n') {
         return Err(HwError {
             code: CODE_OPEN,
@@ -704,10 +809,16 @@ pub fn rekey_with_recovery(
     if used.contains(&0) && opens_with_key(r, dev, &key)? {
         return Ok(());
     }
-    if !recovery_slot_opens(r, dev, secret)? {
+    // Only the slots that stay count: a secret that opened slot 0 alone
+    // would leave the member with no way in after slot 0 is cleared.
+    let opens = match auth {
+        Auth::Words => recovery_slot_opens(r, dev, secret)?,
+        Auth::Password => password_slot_of(r, dev, secret)?.is_some(),
+    };
+    if !opens {
         return Err(HwError {
             code: CODE_OPEN,
-            detail: format!("the recovery words open no recovery slot of {dev}"),
+            detail: format!("the secret opens no recovery or password slot of {dev}"),
         });
     }
     if used.contains(&0) {
@@ -1496,6 +1607,87 @@ mod tests {
         assert_eq!(sent.len(), 64 + "s3cret-hex".len() + 1);
         assert_eq!(&sent[..64], key_bytes(&key).as_slice());
         assert_eq!(&sent[64..], b"s3cret-hex\n");
+    }
+
+    #[test]
+    fn password_slots_only_and_on_stdin() {
+        let key = PoolKey::generate().unwrap();
+        let mut m = Mock::default();
+        // The pool key's slot and the words' slots are never touched.
+        for bad in [0u8, 1, 2, 5] {
+            assert!(add_password(&mut m, "/dev/vdb1", &key, "pw", bad).is_err());
+            assert!(remove_password(&mut m, "/dev/vdb1", bad).is_err());
+            assert!(test_password(&mut m, "/dev/vdb1", "pw", bad).is_err());
+        }
+        assert!(m.calls.is_empty());
+        assert!(add_password(&mut m, "/dev/vdb1", &key, "a\nb", 3).is_err());
+        assert!(add_password(&mut m, "/dev/vdb1", &key, "", 3).is_err());
+        // A password with a newline opens nothing (cryptsetup would test
+        // only its first line).
+        assert!(!test_password(&mut m, "/dev/vdb1", "a\nb", 3).unwrap());
+        assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "a\nb").unwrap(), None);
+        assert!(m.calls.is_empty());
+        add_password(&mut m, "/dev/vdb1", &key, "Pw-Secret1", 4).unwrap();
+        let args = m.ran("cryptsetup")[0].clone();
+        assert!(args.contains(&"--new-key-slot=4".to_string()), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("Pw-Secret1")));
+        let sent = m.key_seen.last().unwrap();
+        assert_eq!(&sent[..64], key_bytes(&key).as_slice());
+        assert_eq!(&sent[64..], b"Pw-Secret1\n");
+    }
+
+    #[test]
+    fn password_slot_found_only_among_slots_three_and_four() {
+        let mut m = Mock::default();
+        m.dump
+            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n  4: luks2\n".into());
+        assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), Some(4));
+        let tested: Vec<_> = m
+            .ran("cryptsetup")
+            .into_iter()
+            .filter(|a| a[0] == "open")
+            .collect();
+        assert_eq!(tested.len(), 1);
+        assert!(tested[0].contains(&"--key-slot=4".to_string()));
+        m.words_wrong.insert("/dev/vdb1".into());
+        assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), None);
+        // No password slot at all: nothing is tested.
+        let mut m = Mock::default();
+        m.dump.insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
+        assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), None);
+        assert!(!m.ran("cryptsetup").iter().any(|a| a[0] == "open"));
+    }
+
+    #[test]
+    fn rekey_with_the_password_keeps_its_slot_and_the_words() {
+        let tmp = std::env::temp_dir().join(format!("alp-rekey-pw-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let key = PoolKey::generate().unwrap();
+        let ops = |m: &Mock| -> Vec<String> {
+            m.ran("cryptsetup").into_iter().map(|a| a[0].clone()).collect()
+        };
+        // No password slot (an archive made before 0.3): slot 0 stays.
+        let mut m = Mock::default();
+        m.dump.insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
+        m.key_wrong.insert("/dev/vdb1".into());
+        assert!(rekey_with_password(&mut m, "/dev/vdb1", "pw", &key, &tmp).is_err());
+        assert!(!ops(&m).contains(&"luksKillSlot".to_string()));
+        // A password slot that opens: slot 0 cleared and re-added; only
+        // slot 0 is ever killed.
+        let mut m = Mock::default();
+        m.dump
+            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n  3: luks2\n".into());
+        m.key_wrong.insert("/dev/vdb1".into());
+        rekey_with_password(&mut m, "/dev/vdb1", "pw", &key, &tmp).unwrap();
+        let kills: Vec<_> = m
+            .ran("cryptsetup")
+            .into_iter()
+            .filter(|a| a[0] == "luksKillSlot")
+            .collect();
+        assert_eq!(kills.len(), 1);
+        assert_eq!(kills[0].last().unwrap(), "0");
+        assert_eq!(ops(&m).last().unwrap(), "luksAddKey");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

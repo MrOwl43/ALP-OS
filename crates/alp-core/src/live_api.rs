@@ -1151,6 +1151,11 @@ impl Live {
             if let Err(e) = archive::bind_password(&typed) {
                 eprintln!("alpd: password reopening not set: {e}");
             }
+            // ADR 0041: the password's key slot on every disk of an
+            // encrypted pool (archives made before 0.3 get it here).
+            if let Err(e) = pool::password_sync(&typed) {
+                eprintln!("alpd: password key on the archive disks not set: {e}");
+            }
         });
         self.start_family_worker();
     }
@@ -3849,8 +3854,34 @@ impl Live {
     /// seed names with the recovery words and give them the new pool
     /// key. Every disk is checked with the words before anything changes,
     /// so a wrong code changes nothing. Runs as the `archive.reopen` job.
+    ///
+    /// `{password}` instead of `words` (ADR 0041, owner 2026-12-22): the
+    /// ALP-OS Password from before opens the disks' password slots; it
+    /// must be the password this system was just set up with (checked as
+    /// sign-in, with its back-off), so nothing new is asked.
     fn archive_reopen_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        if b.get("words").is_none()
+            && let Some(p) = b.get("password")
+        {
+            let pw = zeroize::Zeroizing::new(
+                p.as_str()
+                    .ok_or_else(|| Fail::new("request.json", "\"password\" must be text."))?
+                    .to_string(),
+            );
+            if !pool::seed_reopen() {
+                return Err(Fail::new(
+                    "archive.no_pool_plan",
+                    "There is no old archive from the installation to open.",
+                ));
+            }
+            self.check_password(&pw)?;
+            return self.reopen_pool_job(
+                "Checking your password…",
+                Box::new(move |say| pool::reopen_with_password(&pw, say)),
+                archive::PASSWORD_WRONG,
+            );
+        }
         let typed = zeroize::Zeroizing::new(
             field(&b, "words")?
                 .as_str()
@@ -3876,12 +3907,23 @@ impl Live {
                 "This is an old 64-letter key; this archive opens with its recovery words.",
             ));
         };
-        let job = Job::start(
-            "archive.reopen",
-            "checking",
+        self.reopen_pool_job(
             "Checking your recovery words…",
-            Some(0),
-        );
+            Box::new(move |say| pool::reopen(&secret, say)),
+            archive::RECOVERY_WRONG,
+        )
+    }
+
+    /// The `archive.reopen` job: `open` with its progress; `wrong` is the
+    /// answer that means the words or password did not open the disks
+    /// (counted like a wrong password).
+    fn reopen_pool_job(
+        self: &Arc<Self>,
+        first: &str,
+        open: ReopenFn,
+        wrong: &'static str,
+    ) -> Result<Response, Fail> {
+        let job = Job::start("archive.reopen", "checking", first, Some(0));
         {
             let mut j = lock(&self.archive_job);
             if Job::running(&j) {
@@ -3892,17 +3934,13 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let res = me.drive("archive.reopen", |say| {
-                pool::reopen(&secret, &mut |m| say(&job::Update::step("opening", m, 50))).map_err(
-                    |e| job::End::Failed {
+                open(&mut |m| say(&job::Update::step("opening", m, 50))).map_err(|e| {
+                    job::End::Failed {
                         code: pool::CODE_REOPEN,
-                        step: if e == archive::RECOVERY_WRONG {
-                            "words"
-                        } else {
-                            "opening"
-                        },
+                        step: if e == wrong { "words" } else { "opening" },
                         message: e,
-                    },
-                )
+                    }
+                })
             });
             match &res {
                 Ok(()) => {
@@ -6270,6 +6308,10 @@ fn clock_json() -> Value {
     })
 }
 
+
+/// Opens the old pool for the `archive.reopen` job, with its progress.
+type ReopenFn = Box<dyn FnOnce(&mut dyn FnMut(&str)) -> Result<(), String> + Send>;
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -6855,6 +6897,18 @@ mod tests {
             Some("archive.no_pool_plan")
         );
         assert_eq!(key(&call(&l, "GET", "archive/reopen-pool", "")).0, 405);
+        // With the old ALP-OS Password instead (ADR 0041): text only, and
+        // nothing is checked without a plan to reopen.
+        let j = json!({"password": 5}).to_string();
+        assert_eq!(
+            key(&call(&l, "POST", "archive/reopen-pool", &j)).1,
+            Some("request.json")
+        );
+        let j = json!({"password": "Old-password-1"}).to_string();
+        assert_eq!(
+            key(&call(&l, "POST", "archive/reopen-pool", &j)).1,
+            Some("archive.no_pool_plan")
+        );
     }
 
     #[test]

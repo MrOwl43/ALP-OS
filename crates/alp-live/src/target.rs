@@ -579,6 +579,12 @@ fn prepare_inside(
         say("Adding your recovery code…");
         crate::pool::recovery_bind(s).map_err(|e| failed(format!("the recovery code: {e}")))?;
     }
+    if protection != Protection::None {
+        // ADR 0041: the password alone also opens an encrypted archive
+        // (nothing to do for an unencrypted one).
+        say("Adding your password to the archive disks…");
+        crate::pool::password_sync(password).map_err(|e| failed(format!("the password key: {e}")))?;
+    }
     Ok(())
 }
 
