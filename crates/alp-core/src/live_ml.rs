@@ -17,9 +17,11 @@
 //! - Turning on or off loses nothing (the numbers the photo service keeps
 //!   stay in the encrypted index), so neither asks for the password again;
 //!   Advanced asked for it on the way in.
-//! - Background work (the model server starting, the photo service going
-//!   through the photos) shows in `ml/status`; the live activity panel of
-//!   ADR 0061 should report it from there (TODO, see the plan).
+//! - Background work is on the live panel (ADR 0061): turning on as
+//!   "Starting smart search" ([`Ml::spawn_on`]), with the gate's wait when
+//!   it waits; the look at the photos afterwards is the photo service's
+//!   `smartSearch` queue, which the panel reads by itself. `ml/status`
+//!   says the same on the Smart search row.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +29,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
+use alp_live::work::{self, Kind, Wait, Work};
 use alp_live::{http, immich, index};
 use alp_ml::models::{self, Spec};
 use alp_ml::switch::{
@@ -140,6 +143,9 @@ pub struct Ml {
     working: Arc<AtomicBool>,
     /// The last step that failed, until the next on or off.
     failed: Arc<Mutex<Option<String>>>,
+    /// The live panel's line (ADR 0061) while turning on waits for the
+    /// start gate (the graphics card): kept so the line stays.
+    held: Arc<Mutex<Option<Work>>>,
 }
 
 static LIVE: LazyLock<Ml> = LazyLock::new(|| Ml::new(Arc::new(Real)));
@@ -150,6 +156,7 @@ impl Ml {
             sys,
             working: Arc::new(AtomicBool::new(false)),
             failed: Arc::new(Mutex::new(None)),
+            held: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -203,11 +210,16 @@ impl Ml {
                         "alpd: smart search: turned on from the screen ({})",
                         switch::size_name(&m)
                     );
-                    self.spawn(move |sys| run_on(sys, r, &m, gate()));
+                    self.spawn_on(r, m);
                 } else {
                     eprintln!("alpd: smart search: turned off from the screen");
                     // Forget first, so the answer and the tick see "off".
                     self.sys.remove(ENABLED_PATH);
+                    // Turning off is quick (the server restarts on its
+                    // own): no line; a line still waiting for the gate ends.
+                    if let Some(w) = lock(&self.held).take() {
+                        w.stopped();
+                    }
                     self.spawn(|sys| run_off(sys).map(|()| Outcome::Done));
                 }
                 Ok(Response::json(202, &self.status_json(model.as_ref())))
@@ -226,6 +238,52 @@ impl Ml {
                 Err(e) => {
                     eprintln!("alpd: smart search: {CODE_FAILED}: {e}");
                     *lock(&failed) = Some(e);
+                }
+            }
+            working.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Turning on in the background, on the live panel (ADR 0061) as
+    /// "Starting smart search": the model server starts and the photo
+    /// service restarts to use it. Its look at the photos afterwards is
+    /// the photo service's `smartSearch` queue, which the panel reads by
+    /// itself (`live_api_work.rs`). No line while the photo service does
+    /// not run: then nothing long happens now.
+    fn spawn_on(&self, rating: u8, model: Spec) {
+        let (sys, working, failed, held) = (
+            self.sys.clone(),
+            self.working.clone(),
+            self.failed.clone(),
+            self.held.clone(),
+        );
+        std::thread::spawn(move || {
+            let w = lock(&held).take().or_else(|| {
+                sys.photos_running()
+                    .then(|| work::begin(Kind::SmartSearchStart))
+            });
+            if let Some(w) = &w {
+                w.goes_on();
+            }
+            match run_on(sys.as_ref(), rating, &model, gate()) {
+                Ok(Outcome::Waiting(key)) => {
+                    eprintln!("alpd: smart search: waiting ({key})");
+                    let w = w.unwrap_or_else(|| work::begin(Kind::SmartSearchStart));
+                    w.waits(Wait::GraphicsCard);
+                    *lock(&held) = Some(w);
+                }
+                Ok(o) => {
+                    eprintln!("alpd: smart search: {o:?}");
+                    if let Some(w) = w {
+                        w.done();
+                    }
+                }
+                Err(e) => {
+                    eprintln!("alpd: smart search: {CODE_FAILED}: {e}");
+                    *lock(&failed) = Some(e);
+                    if let Some(w) = w {
+                        w.failed();
+                    }
                 }
             }
             working.store(false, Ordering::SeqCst);
@@ -310,7 +368,7 @@ impl Ml {
                     self.working.store(false, Ordering::SeqCst);
                     return;
                 };
-                self.spawn(move |sys| run_on(sys, r, &m, gate()));
+                self.spawn_on(r, m);
             }
         }
     }
@@ -838,6 +896,44 @@ mod tests {
             None
         );
         ml.settle();
+    }
+
+    /// The panel's lines of this kind, as `state.work` shows them.
+    fn panel(kind: &str) -> Vec<Value> {
+        work::json(&[])
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["kind"] == kind)
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn turning_on_is_on_the_live_panel_and_says_when_it_failed() {
+        // Only this test reports this kind; the board is shared.
+        let f = Fake::new(true);
+        f.index_fails.store(true, Ordering::SeqCst);
+        let ml = Ml::new(f.clone());
+        ml.handle("on", &req("POST", "{}"), Some(5), MEM, true)
+            .unwrap();
+        ml.settle();
+        let l = panel("smart_search_start");
+        assert!(
+            l.iter().any(|l| l["state"] == "failed"),
+            "a failed start stays visible as failed: {l:?}"
+        );
+        // No photo service: nothing long happens now, so no new line.
+        let before = panel("smart_search_start").len();
+        let g = Fake::new(false);
+        let ml = Ml::new(g.clone());
+        ml.handle("on", &req("POST", "{}"), Some(5), MEM, true)
+            .unwrap();
+        ml.settle();
+        assert_eq!(panel("smart_search_start").len(), before);
+        // The words "Starting smart search" exist.
+        let texts = include_str!("../../../ui/live/i18n/en.json");
+        assert!(texts.contains("\"work.smart_search_start\""));
     }
 
     #[test]
