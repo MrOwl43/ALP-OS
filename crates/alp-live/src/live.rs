@@ -852,8 +852,9 @@ const BOOT_UNITS: [&str; 14] = [
 
 /// The boot log: what still waits (jobs), what failed, the state of
 /// ALPArchive's units and their messages, warnings of the whole system.
-/// No secrets: ALPArchive never logs passwords or keys, and nginx logs
-/// paths without query strings.
+/// No secrets: ALPArchive never logs passwords or keys, nginx logs paths
+/// without query strings, and lines about the Secret folder are left out
+/// ([`for_others`]).
 pub fn boot_log_text(now: &str) -> String {
     let mut t = format!("ALPArchive boot log, {now} (updated every minute)\n\n== Version ==\n");
     t += &fs::read_to_string("/usr/lib/alp/build").unwrap_or_else(|_| "(unknown)\n".into());
@@ -914,7 +915,22 @@ pub fn boot_log_text(now: &str) -> String {
             "300",
         ],
     );
-    t + "\n"
+    for_others(&t) + "\n"
+}
+
+/// A log that others get to read, without the lines that tell of the Secret
+/// folder: that there is one, and when it was used.
+fn for_others(text: &str) -> String {
+    let about = |l: &str| {
+        let l = l.to_ascii_lowercase();
+        ["secret folder", "alp-secret", "gocryptfs-secret"]
+            .iter()
+            .any(|w| l.contains(w))
+    };
+    text.split('\n')
+        .filter(|l| !about(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The Terminal's log page (docs/plans/live-terminal.md, review T6).
@@ -992,6 +1008,14 @@ pub fn boot_log() -> i32 {
 
 #[cfg(test)]
 mod boot_log_tests {
+    #[test]
+    fn nothing_of_the_secret_folder_is_given_away() {
+        let t = "a\n12:00 alpd: the Secret folder was opened\n\
+            12:01 systemd: Started alp-secret-folder.scope.\n\
+            12:02 alpd: secret folder: 3 of 3 files moved\nb\n";
+        assert_eq!(super::for_others(t), "a\nb\n");
+    }
+
     #[test]
     fn screen_lines_use_the_kernel_log_of_this_boot_only() {
         use super::SCREEN_LOG_ARGS as a;
@@ -1105,7 +1129,7 @@ pub fn diag_text(now: &str) -> String {
         &["-b", "-k", "--no-pager", "-o", "short-iso", "-n", "20000"],
     );
     t += &last_lines(&kernel, kernel_line_relevant, 300);
-    t + "\n"
+    for_others(&t) + "\n"
 }
 
 /// The diagnosis's Wi-Fi part: device, driver, whether WPA3 is switched

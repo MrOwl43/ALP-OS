@@ -19,7 +19,8 @@ damage check, the photo service's queues, the backup of the gallery's database).
    and only while a signed-in screen looks.
 2. **The list has no field for words.** A line is a kind, a state, what it waits for, a percentage and the time left. So no
    name, path or number of files can reach the panel, whatever a part reports. `state.work` is `null` on a locked screen.
-   The Secret folder has no kind.
+   The Secret folder has no kind of its own: its work shows as
+   "Moving files", "Deleting files" and the like (ADR 0057).
 3. **A panel under Home, not over it.** Home gets shorter and scrolls, so no button is covered. Three lines at the most
    ("Show n more"), and only one when Home would have to scroll otherwise. It is not there when nothing runs.
 4. **Hide** hides the panel, never the work, and says so for 10 seconds with "Show again". What was on the panel then does

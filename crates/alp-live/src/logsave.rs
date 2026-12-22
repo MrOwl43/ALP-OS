@@ -9,6 +9,7 @@
 //! ALP-OS, an error, a code), and only a name that ALP-OS knows is written,
 //! with ALP-OS's own words for it. What those words were filled with (names,
 //! addresses, numbers) becomes "…". A [`Line`] can be made of nothing else.
+//! A message about the Secret folder (ADR 0057) gets no line at all.
 
 use std::collections::HashMap;
 use std::fs;
@@ -86,27 +87,35 @@ const LEVELS: [(&str, &str); 3] = [("info", "Info"), ("warn", "Attention"), ("ba
 impl Message {
     /// From `{time, category, level, text, key, code}`. A name ALP-OS does
     /// not know is dropped, never passed on. `known`: is it the name of one of
-    /// alpd's errors?
-    pub fn read(v: &Value, known: &dyn Fn(&str) -> bool) -> Self {
+    /// alpd's errors? `None`: it is about the Secret folder.
+    pub fn read(v: &Value, known: &dyn Fn(&str) -> bool) -> Option<Self> {
         let of = |list: &[(&'static str, &'static str)], k: &str| {
             v[k].as_str()
                 .and_then(|w| list.iter().find(|x| x.0 == w))
                 .map_or("", |x| x.1)
         };
-        Self {
+        let text = v["text"]
+            .as_str()
+            .and_then(|k| texts().get(k))
+            .map(String::as_str);
+        if text.is_some_and(|t| t.contains("Secret "))
+            || ["text", "key"]
+                .iter()
+                .any(|k| v[k].as_str().is_some_and(|w| w.starts_with("secret.")))
+        {
+            return None;
+        }
+        Some(Self {
             time: v["time"].as_u64().filter(|t| *t >= OLDEST).unwrap_or(0),
             category: of(&CATEGORIES, "category"),
             level: of(&LEVELS, "level"),
-            text: v["text"]
-                .as_str()
-                .and_then(|k| texts().get(k))
-                .map(String::as_str),
+            text,
             key: v["key"]
                 .as_str()
                 .filter(|k| known(k) || texts().contains_key(&format!("err.{k}")))
                 .map(str::to_string),
             code: v["code"].as_str().and_then(catalog_title),
-        }
+        })
     }
 }
 
@@ -225,7 +234,7 @@ mod tests {
     }
 
     fn lines(v: &[Value]) -> Vec<String> {
-        let m: Vec<Message> = v.iter().map(|v| Message::read(v, &known)).collect();
+        let m: Vec<Message> = v.iter().filter_map(|v| Message::read(v, &known)).collect();
         file(&m, 1_766_412_300, &|_| 7200)
             .into_iter()
             .map(|l| l.0)
@@ -282,6 +291,19 @@ mod tests {
                 assert_eq!(lines(&[m])[3], "… | …", "{field}: {secret}");
             }
         }
+    }
+
+    #[test]
+    fn nothing_tells_of_the_secret_folder() {
+        for m in [
+            json!({"text": "secret.deleted"}),
+            json!({"key": "secret.not_deleted", "time": 1_766_412_300}),
+            json!({"text": "secret.locked", "key": "media.busy"}),
+        ] {
+            assert_eq!(lines(std::slice::from_ref(&m)).len(), 3, "{m}");
+        }
+        assert!(texts().iter().all(|(k, t)| !t.contains("Secret folder")
+            || Message::read(&json!({"text": k}), &known).is_none()));
     }
 
     #[test]

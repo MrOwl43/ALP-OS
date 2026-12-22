@@ -2286,6 +2286,10 @@ pub fn encrypt_precheck() -> Result<(), String> {
 /// The caller stopped Immich; the index is encrypted already.
 pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> {
     let rec = record().ok_or("no archive set up yet")?;
+    // It is copied as it is on the disk, encrypted by its own key.
+    // Nobody opens or changes it until that is done.
+    let _shut = crate::secret::keep_shut();
+    crate::secret::shut()?;
     let dir = Path::new(HOST_MNT).join(DIR);
     let plain = dir.join(PLAIN);
     let partial = dir.join(DATA_PARTIAL);
@@ -2979,6 +2983,7 @@ pub fn close() -> Result<(), String> {
 /// go of the disk; or an old archive's bind mount and Btrfs), close an old
 /// archive and detach our loop devices; the disk stays mounted.
 fn release() -> Result<(), String> {
+    crate::secret::shut()?;
     crate::vault::unmount(Path::new(FILES_MNT))?;
     if is_mounted(POOL_MNT) {
         run("umount", &[POOL_MNT])?;
@@ -3025,6 +3030,24 @@ fn encrypted_on_top() -> Result<(), String> {
             "the encrypted archive is not what {FILES_MNT} shows ({other:?}); nothing was copied or deleted"
         )),
     }
+}
+
+/// Everything that was written to the archive is on its disks, also what
+/// gocryptfs writes for itself and never syncs.
+pub fn settle() -> Result<(), String> {
+    for at in [FILES_MNT, POOL_MNT, HOST_MNT] {
+        if is_mounted(at) {
+            run("sync", &["-f", at])?;
+        }
+    }
+    Ok(())
+}
+
+/// [`settle`], and what is read next comes from the disks, not from memory.
+pub fn settle_and_forget() -> Result<(), String> {
+    settle()?;
+    let _ = fs::write("/proc/sys/vm/drop_caches", "1");
+    Ok(())
 }
 
 fn is_mounted(at: &str) -> bool {

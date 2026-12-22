@@ -34,6 +34,7 @@ use crate::format;
 use crate::job::{End, Meter, Progress, Update};
 use crate::pool::{self, AddStep, Adding, Record, TOP_MNT, by_partuuid};
 use crate::poolcheck::{Load, systemctl};
+use crate::secret;
 use crate::work::{self, Kind, Wait, Work};
 
 /// How often [`tick`] is called.
@@ -386,7 +387,7 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
             ));
             let r = &mut System;
             let m = grow::lock_member(&dev, 1, key, r).map_err(|e| locking(e.to_string()))?;
-            lock_like_first(&dev, key, with, slot).map_err(|e| {
+            lock_like_first(&dev, key, with, slot, r).map_err(|e| {
                 close_mapping();
                 locking(e)
             })?;
@@ -459,8 +460,8 @@ fn lock_like_first(
     key: &alp_crypto::keys::PoolKey,
     with: &Secrets,
     slot: Option<u8>,
+    r: &mut dyn store::Run,
 ) -> Result<(), String> {
-    let r = &mut System;
     let e = |e: alp_hw::HwError| e.to_string();
     let pw = store::PASSWORD_SLOTS[0];
     store::add_password(r, dev, key, with.password, pw).map_err(e)?;
@@ -1030,6 +1031,15 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
 /// Close the archive and open it again: btrfs takes a disk back only then.
 /// The gallery is away for a minute.
 pub fn reopen() {
+    // The Secret folder keeps the archive open, and alpd is the one that is
+    // in it: it closes here, and stays closed until the archive is back.
+    // Whoever is still in there gets a minute.
+    let _shut = secret::keep_shut();
+    if !(0..3).any(|_| secret::shut().is_ok()) {
+        eprintln!("alpd: second disk: the archive is in use; it opens again later");
+        retry();
+        return;
+    }
     eprintln!("alpd: second disk: opening the archive again");
     systemctl(&["stop", crate::immich::UNIT]);
     // Its start brings the photo service back (Wants=).
@@ -1085,6 +1095,55 @@ mod tests {
         Part {
             partuuid: "BBBB".into(),
             ..crate::archive::Part::default()
+        }
+    }
+
+    /// Says no from the `left`th call on, and remembers every command line.
+    struct Lock {
+        left: usize,
+        lines: String,
+        typed: Vec<Vec<u8>>,
+    }
+
+    impl store::Run for Lock {
+        fn run(&mut self, program: &str, args: &[String], stdin: Option<&[u8]>) -> store::Out {
+            self.lines += &format!("{program} {}\n", args.join(" "));
+            self.typed.extend(stdin.map(<[u8]>::to_vec));
+            let ok = self.left > 0;
+            self.left = self.left.saturating_sub(1);
+            store::Out {
+                ok,
+                code: Some(if ok { 0 } else { 2 }),
+                stdout: String::new(),
+                stderr: if ok { "" } else { "No key available" }.into(),
+            }
+        }
+    }
+
+    /// Neither the password nor the words are ever in a command line, or in
+    /// what is said (and logged) when the new disk cannot be locked.
+    #[test]
+    fn what_opens_the_new_disk_is_never_said() {
+        const PW: &str = "Tuba-93 Kiwi-41";
+        const WORDS: &str = "zebra vivid quiz";
+        let key = alp_crypto::keys::PoolKey::generate().unwrap();
+        let with = Secrets {
+            password: PW,
+            words: Some(WORDS),
+        };
+        for left in 0..=4 {
+            let mut r = Lock {
+                left,
+                lines: String::new(),
+                typed: Vec::new(),
+            };
+            let said = lock_like_first("/dev/x1", &key, &with, Some(1), &mut r);
+            assert_eq!(said.is_ok(), left == 4, "{left}");
+            let shown = format!("{said:?}{}", r.lines);
+            for w in PW.split(' ').chain(WORDS.split(' ')) {
+                assert!(!shown.contains(w), "{left}: {shown}");
+            }
+            assert!(r.typed[0].windows(PW.len()).any(|t| t == PW.as_bytes()));
         }
     }
 

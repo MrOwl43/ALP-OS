@@ -136,6 +136,15 @@ impl Asset {
     }
 }
 
+/// One writer at a time: a reading, or deleted photos leaving the list.
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn writes() -> std::sync::MutexGuard<'static, ()> {
+    WRITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The list's files.
 pub struct List {
     /// Everything at the last full reading.
@@ -222,6 +231,32 @@ impl List {
         id
     }
 
+    /// The photo service's ids of these imported files.
+    pub fn ids_in(&self, at: &HashSet<PathBuf>) -> Vec<String> {
+        let mut ids = Vec::new();
+        if !at.is_empty() {
+            self.each(&mut |a| {
+                if a.at.as_ref().is_some_and(|p| at.contains(p)) {
+                    ids.push(a.id);
+                }
+            });
+        }
+        ids
+    }
+
+    /// Take photos that were deleted for good out of the list, with all it
+    /// says about them.
+    pub fn without(&self, gone: &HashSet<String>) -> std::io::Result<()> {
+        let _one = writes();
+        for at in [&self.all, &self.changes] {
+            crate::import::without(at, &|l| {
+                let id = l.strip_prefix("gone ").unwrap_or(l);
+                gone.contains(id.split(' ').next().unwrap_or_default())
+            })?;
+        }
+        Ok(())
+    }
+
     /// The same for many files at once.
     pub fn ids_of(&self, at: &[&Path]) -> HashMap<PathBuf, String> {
         let mut ids = HashMap::new();
@@ -243,6 +278,7 @@ impl List {
         ask: Ask,
         go_on: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), String> {
+        let _one = writes();
         let io = |e: std::io::Error| e.to_string();
         if let Some(d) = self.all.parent() {
             fs::create_dir_all(d).map_err(io)?;
@@ -315,6 +351,7 @@ impl List {
     /// Read what changed since the last time. `false`: too much, or never
     /// read: the whole gallery has to be read.
     pub fn read_changes(&self, now: &str, ask: Ask) -> Result<bool, String> {
+        let _one = writes();
         let since = lines(&self.since).next();
         let (Some(since), true) = (since, self.complete()) else {
             return Ok(false);

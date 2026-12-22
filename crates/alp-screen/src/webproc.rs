@@ -127,7 +127,7 @@ pub fn start(
         Rc::new(Cell::new(false)),
         Rc::new(Cell::new(false)),
         Rc::new(Cell::new(false)),
-        Rc::new(Cell::new(false)),
+        Rc::new(Cell::new(None)),
     );
     if let Some(out) = proc.stdout_pipe() {
         read_signs(out, touched.clone(), home.clone());
@@ -140,11 +140,9 @@ pub fn start(
                 return;
             }
             let exited = p.has_exited();
-            let how = if home.get() {
-                Ended::Home
-            } else {
+            let how = home.get().unwrap_or_else(|| {
                 webview::ended(exited, if exited { p.exit_status() } else { 0 })
-            };
+            });
             if how == Ended::Stopped {
                 let why = if exited {
                     format!("exit status {}", p.exit_status())
@@ -170,9 +168,9 @@ pub fn start(
     })
 }
 
-/// Reads what the web window says on its stdout: "touch" (used) and
-/// "home" (Home pressed; it exits next).
-fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<bool>>) {
+/// Reads what the web window says on its stdout: "touch" (used), "home"
+/// (Home pressed) or "secret" (Secret folder pressed); it exits after those.
+fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<Option<Ended>>>) {
     let s2 = s.clone();
     s.read_bytes_async(
         256,
@@ -184,8 +182,8 @@ fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<bool>>
                 return;
             }
             let text = String::from_utf8_lossy(&b);
-            if text.contains("home") {
-                home.set(true);
+            if let Some(to) = webview::goes_to(&text) {
+                home.set(Some(to));
             }
             touched.set(true);
             read_signs(s2, touched, home);
@@ -293,6 +291,25 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
         .css_classes(["topbar"])
         .start_widget(&start)
         .build();
+    if kind == Kind::Gallery {
+        // The same folder as on the Files page (owner, 2026-12-22). It opens
+        // on the main screen: nothing of it ever reaches the photo service
+        // or this web view.
+        let inside = gtk4::Box::builder().spacing(style::px(8)).build();
+        inside.append(&style::glyph("alp:lockC", style::Tone::Violet, 18));
+        inside.append(&gtk4::Label::new(Some(&texts.t("files3.secret"))));
+        let b = gtk4::Button::builder()
+            .child(&inside)
+            .css_classes(["flat", "gallery-secret"])
+            .build();
+        style::name(&b, &texts.t("files3.secret"));
+        b.set_tooltip_text(Some(&texts.t("files3.secret.ask")));
+        b.connect_clicked(|_| {
+            say("secret");
+            std::process::exit(0);
+        });
+        bar.set_end_widget(Some(&b));
+    }
     let shell = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();

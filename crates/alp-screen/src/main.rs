@@ -38,6 +38,7 @@ mod power;
 mod restore_page;
 mod saver;
 mod search_page;
+mod secret_page;
 mod setup;
 mod style;
 mod termwin;
@@ -963,6 +964,8 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         ui.gallery
             .set_on_home(move || u.stack.set_visible_child_name("home"));
+        let u = ui.clone();
+        ui.gallery.set_on_secret(move || u.files3.open_secret());
     }
     {
         // "Restart gallery" (UX strategy 0.2.89): alpd restarts the photo

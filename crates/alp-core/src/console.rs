@@ -424,6 +424,10 @@ mod tests {
             "/api/v1/live/pair/v1/create",
             "/api/v1/live/gallery/gate/",
             "/api/v1/live/gallery/key",
+            // The Secret folder (ADR 0057) is never on the network.
+            "/api/v1/live/secret/list",
+            "/api/v1/live/secret/view",
+            "/api/v1/live/secret/unlock",
             "/api/v1/live//gallery/gate",
             "/api/v1/live/../live/state",
             "/api/v1/live/gallery/gate/../../state",

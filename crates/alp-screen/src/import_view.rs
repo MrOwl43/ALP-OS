@@ -71,6 +71,10 @@ pub struct ImportView {
     pub using: Option<String>,
     /// What is on it: `324 files · 5.1 GB`.
     pub sum: Option<(u64, u64)>,
+    /// It goes into the Secret folder.
+    pub secret: bool,
+    /// The Secret folder is open, so it can be chosen.
+    pub secret_open: bool,
 }
 
 /// What the person did on the page.
@@ -233,6 +237,8 @@ pub fn import_view(state: &Value, t: &Texts) -> ImportView {
         disks,
         using,
         sum,
+        secret: i["secret"] == true,
+        secret_open: state["secret"]["phase"] == "open",
     }
 }
 

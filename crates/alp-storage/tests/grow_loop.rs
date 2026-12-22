@@ -138,11 +138,17 @@ impl Lab {
         }
     }
 
-    /// The files' checksums, by name.
+    /// The files' checksums, by name: hidden folders and what is in them too.
     fn sums(&self) -> String {
         sh(
             "sh",
-            &["-c", &format!("cd {}/@archive && sha256sum *", self.mnt)],
+            &[
+                "-c",
+                &format!(
+                    "cd {}/@archive && find . -type f -exec sha256sum {{}} +",
+                    self.mnt
+                ),
+            ],
         )
     }
 
@@ -297,7 +303,11 @@ fn one_disk(lab: &Lab, mib: usize) -> (String, String) {
     for i in 0..12 {
         lab.write(&format!("f{i}"), mib);
     }
+    // A locked folder inside the archive is files like any others.
+    fs::create_dir_all(format!("{}/@archive/.alp-secret/data/d", lab.mnt)).unwrap();
+    lab.write(".alp-secret/data/d/x", 20);
     let sums = lab.sums();
+    assert!(sums.contains("/.alp-secret/data/d/x"));
     (a, sums)
 }
 

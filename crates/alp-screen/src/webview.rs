@@ -101,8 +101,21 @@ pub fn read_handoff(kind: Kind, url: &str, session: &str) -> Option<(String, Opt
 pub enum Ended {
     /// The person pressed Home (or Back): exit status 0.
     Home,
+    /// The person pressed Secret folder in the gallery window. The folder
+    /// itself opens on the main screen, never in a web page.
+    Secret,
     /// Anything else: a crash, a kill, an error.
     Stopped,
+}
+
+/// What the web window says before it ends ([`Ended::Home`], or where else
+/// the person goes); `None`: only that it was used.
+pub fn goes_to(said: &str) -> Option<Ended> {
+    if said.contains("secret") {
+        Some(Ended::Secret)
+    } else {
+        said.contains("home").then_some(Ended::Home)
+    }
 }
 
 /// `exited`: the process ended by itself (not by a signal); `status`: its
@@ -205,6 +218,9 @@ mod tests {
 
     #[test]
     fn only_a_clean_exit_means_home() {
+        assert_eq!(goes_to("touch\n"), None);
+        assert_eq!(goes_to("touch\nhome\n"), Some(Ended::Home));
+        assert_eq!(goes_to("touch\nsecret\n"), Some(Ended::Secret));
         assert_eq!(ended(true, 0), Ended::Home);
         assert_eq!(ended(true, 1), Ended::Stopped);
         // Killed by a signal (SIGABRT from g_error, SIGSEGV, SIGKILL).
