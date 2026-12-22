@@ -2124,5 +2124,17 @@
  "notes3.save.which": "Which disk should the log be saved to?",
  "notes3.save.none": "Plug in a USB stick or an external disk first (exFAT, FAT32 or NTFS), then press Save log to USB again.",
  "notes3.save.busy": "Saving the log to {disk}…",
- "notes3.save.done": "The log was saved to {disk} as {file}. You can unplug it now. Passwords, recovery words and keys are left out."
+ "notes3.save.done": "The log was saved to {disk} as {file}. You can unplug it now. Passwords, recovery words and keys are left out.",
+ "check3.title": "Check all files for damage",
+ "check3.go": "Check now",
+ "check3.never": "Reads every file and looks for damage. ALP-OS does this once a month by itself. It can take hours on a large disk, and you can go on working.",
+ "check3.begins": "The check begins in a moment.",
+ "check3.running": "Checking your files: {pct}%. You can leave this page and go on working.",
+ "check3.waits": "Checked {pct}% so far. It goes on when the other work on the disk is done.",
+ "check3.paused": "Checked {pct}% so far. It goes on by itself when nobody uses the computer.",
+ "check3.good": "Last checked on {day}. No damage was found.",
+ "check3.repaired": "Last checked on {day}. Some damage was found and repaired.",
+ "check3.lost": "Last checked on {day}. Some files are damaged and have no good copy. Keep a second copy of your archive on another disk.",
+ "disk3.reading": "Reading now · {speed}",
+ "disk3.writing": "Writing now · {speed}"
 }

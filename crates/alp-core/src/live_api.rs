@@ -2619,19 +2619,22 @@ impl Live {
             return;
         }
         let me = Arc::clone(self);
-        let days = live::pool_check_days();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(poolcheck::EVERY);
-                poolcheck::tick(
-                    me.archive_busy()
-                        || immich_restore::working()
-                        || importjob::working()
-                        || export::working(),
-                    days,
-                );
+                me.pool_check_look();
             }
         });
+    }
+
+    fn pool_check_look(&self) {
+        poolcheck::tick(
+            self.archive_busy()
+                || immich_restore::working()
+                || importjob::working()
+                || export::working(),
+            live::pool_check_days(),
+        );
     }
 
     pub fn watch_space(self: &Arc<Self>) {
@@ -3120,6 +3123,20 @@ impl Live {
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
             "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
             "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
+            // "Check all files for damage" (demo 0.28 Backup Disk).
+            "archive/check" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|_| poolcheck::ask())
+                .map(|()| {
+                    // At once, not at the watch's next look.
+                    self.pool_check_look();
+                    Response::json(202, &json!({}))
+                }),
+            "archive/check/stop" if post => self.need_open().map(|()| {
+                poolcheck::ask_stop();
+                Response::json(200, &json!({}))
+            }),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
             "archive/test-old" if post => self
                 .need_stick_setup()
@@ -3407,6 +3424,8 @@ impl Live {
             | "archive/create"
             | "archive/create-pool"
             | "archive/name"
+            | "archive/check"
+            | "archive/check/stop"
             | "archive/reopen-pool"
             | "archive/test-old"
             | "disks"
@@ -4094,6 +4113,12 @@ impl Live {
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
                 "disks": pool::disk_names(),
+                // The same as the kernel calls them (graphs of what they
+                // read and write).
+                "devices": match place.as_ref() {
+                    Some(p) => pool::disk_of_part(&p.name).into_iter().collect(),
+                    None => pool::devices(),
+                },
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
@@ -6531,6 +6556,7 @@ const FEATURES: &[&str] = &[
     "archive_export",
     "pick_files",
     "archive_name",
+    "archive_check",
     "clock",
     "gallery_session",
     "clock_sync",
@@ -7213,6 +7239,7 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
             }
         }
     }
+    v["archive"]["devices"] = json!([]);
     if let Some(disks) = v["archive"]["disks"].as_array_mut() {
         for d in disks {
             if let Some(s) = d.as_str().map(mask) {

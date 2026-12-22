@@ -98,7 +98,7 @@ impl ExportUi {
             .build();
         page.append(&style::panel_pinned(
             &[
-                style::hero("alp:exp", Tone::Blue).upcast_ref(),
+                style::hero("alp:up", Tone::Blue).upcast_ref(),
                 style::text(&ctx.t("export3.title"), &["title-1"], true).upcast_ref(),
                 style::text(&ctx.t("export3.sub"), &["lead"], true).upcast_ref(),
                 note.root.upcast_ref(),

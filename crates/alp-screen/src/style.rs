@@ -629,6 +629,12 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
 .files-tools entry { min-height: 34px; }
 .alp button.files-crumb { min-height: 24px; padding: 0 6px; }
+/* The small moving graphs (demo 0.28 spark) */
+.spark-card { padding: 12px 14px; border-radius: 12px; background-color: @a_surf; }
+.spark-blue { color: @i_blue; }
+.spark-teal { color: @i_tea; }
+.spark-green { color: @i_ok; }
+.spark-orange { color: @i_or; }
 .files-grid, .files-list { background: transparent; }
 .files-grid > child { border-radius: 10px; }
 .alp .files-list > row { min-height: 0; padding: 7px 8px; }
@@ -1147,6 +1153,14 @@ pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
     i.set_accessible_role(gtk4::AccessibleRole::Presentation);
     paint_demo_icon(&i, id, size, color);
     i
+}
+
+/// The demo's icon `id` in two colours only (the mark on a folder).
+pub fn two_colour_icon(id: &str, size: i32, ink: &str, paper: &str) -> Option<gtk4::gdk::Texture> {
+    let svg = alp_screen::icons::svg(alp_screen::icons::known(id)?, dark())?;
+    let svg = alp_screen::icons::two_colours(svg, ink, paper);
+    let drawn = alp_screen::icons::tinted(&svg, ink, (px(size) * 3).max(1) as u32);
+    gtk4::gdk::Texture::from_bytes(&glib::Bytes::from_owned(drawn.into_bytes())).ok()
 }
 
 /// Draws one of the demo's icons into `i` again (another icon or colour,

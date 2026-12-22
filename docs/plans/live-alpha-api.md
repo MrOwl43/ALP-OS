@@ -1014,6 +1014,10 @@ the archive's disk; allowed file systems only).
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
+  photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
+  `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place and goes on by itself
+  when the computer is idle. `state.archive.check`: `{state: "none" | "running" | "paused", asked, percent, last, repaired, lost}`.
 - **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
   archive. `files/list` with `flat: true` answers without folders; each file then has an `id` (16 hex digits), its
   `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
