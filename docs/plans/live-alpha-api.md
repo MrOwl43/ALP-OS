@@ -991,6 +991,16 @@ the archive's disk; allowed file systems only).
   `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
   `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
   `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.
+- `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
+  demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
+  key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
+  files. `path`: folders as the page shows them (`Photos`, `Videos`, `Documents`, `Other`, `Imported`:
+  device, year, month; `Files from devices`: device, day), empty for all. `kind`: `photo`, `video`,
+  `document`, `other`; `sort`: `name`, `date`, `kind`, `size`. With `search`, `format` or `device` the
+  files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
+  `reading`: the gallery is read for the first time and the list still grows (photos so far).
+- `GET files/view?gallery=<id>` or `?at=<JSON list, URL-encoded>` → a picture of a photo or video
+  (`image/jpeg`, `image/png`, `image/webp`), or the first 256 KiB of a text file. `422 media.type`: nothing to show.
 - `GET media/file?media=<id>&path=<JSON list, URL-encoded>`: only on an open disk;
   `GET` only (no `HEAD`); only `.jpg .jpeg .png .gif .webp .bmp .mp4 .m4v .mov .webm`
   and, always as `text/plain; charset=utf-8`, `.txt .log .md .csv .json .xml .ini

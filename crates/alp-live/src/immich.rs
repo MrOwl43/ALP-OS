@@ -1061,6 +1061,60 @@ fn as_family<T>(f: impl FnOnce(&str) -> Result<T, Fail>) -> Result<T, Fail> {
     signed_in(FAMILY_EMAIL, &pw, f)
 }
 
+/// The gallery's photos and videos for our own list (`gallerylist`): the
+/// photo service's search, with the family's key.
+pub fn search_assets(q: &Value) -> Result<Value, String> {
+    let k = family_key().ok_or("the gallery is not set up yet")?;
+    let r = call("POST", "/search/metadata", &api_key_header(&k), Some(q))
+        .map_err(|f| f.message.clone())?;
+    r.json().filter(|_| r.status == 200).ok_or(format!(
+        "the photo service did not search (answer {})",
+        r.status
+    ))
+}
+
+/// How many photos and videos the gallery shows.
+pub fn asset_count() -> Option<u64> {
+    let k = family_key()?;
+    ["timeline", "archive"]
+        .iter()
+        .map(|v| {
+            let r = call(
+                "GET",
+                &format!("/assets/statistics?isTrashed=false&visibility={v}"),
+                &api_key_header(&k),
+                None,
+            )
+            .ok()?;
+            r.json().filter(|_| r.status == 200)?["total"].as_u64()
+        })
+        .sum()
+}
+
+/// A photo or a picture of a video, as large as a screen: what it is and
+/// its bytes. The photo service made it, so also of HEIC and RAW.
+pub fn asset_preview(id: &str) -> Result<(&'static str, Vec<u8>), Fail> {
+    let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
+    let k = family_key().ok_or_else(|| failed("the gallery is not set up yet"))?;
+    let r = call(
+        "GET",
+        &format!("/assets/{id}/thumbnail?size=preview"),
+        &api_key_header(&k),
+        None,
+    )?;
+    let kind = match r.body.get(..12) {
+        Some([0xff, 0xd8, 0xff, ..]) => "image/jpeg",
+        Some([0x89, b'P', b'N', b'G', ..]) => "image/png",
+        Some([b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P']) => "image/webp",
+        _ => "",
+    };
+    if r.status == 200 && !kind.is_empty() {
+        Ok((kind, r.body))
+    } else {
+        Err(failed(format!("no preview (answer {})", r.status)))
+    }
+}
+
 /// Move the family's photos `ids` to Immich's trash (kept 30 days).
 pub fn trash_assets(ids: &[String]) -> Result<usize, Fail> {
     as_family(|auth| {

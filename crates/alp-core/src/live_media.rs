@@ -201,7 +201,7 @@ pub fn url_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn query_param(q: &str, key: &str) -> Option<String> {
+pub(crate) fn query_param(q: &str, key: &str) -> Option<String> {
     q.split('&')
         .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key))
         .and_then(|(_, v)| url_decode(v))
@@ -240,7 +240,7 @@ pub fn byte_range(header: Option<&str>, size: u64, cap: u64) -> Result<Option<(u
 
 /// Headers of a file answer; the console adds `Cache-Control: no-store`
 /// and `X-Content-Type-Options: nosniff` to every answer (console.rs).
-fn file_headers(size: u64, range: Option<(u64, u64)>) -> Vec<(&'static str, String)> {
+pub(crate) fn file_headers(size: u64, range: Option<(u64, u64)>) -> Vec<(&'static str, String)> {
     let mut h = vec![
         ("Content-Disposition", "inline".to_string()),
         (

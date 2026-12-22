@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
 use crate::live_admin_shell;
+use crate::live_files;
 use crate::live_install;
 use crate::live_media;
 use crate::live_target;
@@ -2750,6 +2751,14 @@ impl Live {
             // GET only: a HEAD answer would carry the body (review N2).
             "media/file" if req.method == "GET" => live_media::file(req),
             "media/eject" if post => body(req).and_then(|b| live_media::eject(&b)),
+            // The archive's own files (demo 0.28 Files), read only.
+            "files/list" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::list(&b)),
+            "files/view" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_files::view(req))
+            }
             // Import (ADR 0051): look through a disk, then copy.
             "media/import/look" if post => self.import_look(req),
             "media/import/start" if post => self.import_start(req),
@@ -2919,6 +2928,8 @@ impl Live {
             | "media/list"
             | "media/file"
             | "media/eject"
+            | "files/list"
+            | "files/view"
             | "media/import/look"
             | "media/import/start"
             | "media/import/stop"
@@ -5855,6 +5866,7 @@ const FEATURES: &[&str] = &[
     "idle_lock_pref",
     "media_files",
     "archive_import",
+    "archive_files",
     "clock",
     "gallery_session",
     "clock_sync",

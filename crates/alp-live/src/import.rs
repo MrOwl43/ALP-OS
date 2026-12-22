@@ -119,7 +119,7 @@ pub struct Places {
 }
 
 /// A path as one word: any name a disk can hold.
-fn word(p: &Path) -> String {
+pub(crate) fn word(p: &Path) -> String {
     let mut out = String::new();
     for &b in p.as_os_str().as_bytes() {
         if b.is_ascii_graphic() && b != b'%' {
@@ -131,7 +131,7 @@ fn word(p: &Path) -> String {
     out
 }
 
-fn unword(w: &str) -> Option<PathBuf> {
+pub(crate) fn unword(w: &str) -> Option<PathBuf> {
     let b = w.as_bytes();
     let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
     while i < b.len() {
@@ -556,7 +556,7 @@ fn open_dir(root: &Path, rel: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Opens a normal file of the disk, never through a link.
-fn open_file(root: &Path, rel: &Path) -> std::io::Result<fs::File> {
+pub fn open_file(root: &Path, rel: &Path) -> std::io::Result<fs::File> {
     const O_NONBLOCK: i32 = 0o4_000;
     let dir = open_dir(root, rel.parent().unwrap_or(Path::new("")))?;
     let f = fs::OpenOptions::new()
@@ -618,6 +618,19 @@ impl Catalog {
             list: BufWriter::new(f),
             end,
         })
+    }
+
+    /// Every file on the list, one after the other: size, day, path. For
+    /// the Files page; the list may be written meanwhile.
+    pub fn each(at: &Path, say: &mut dyn FnMut(u64, Option<Day>, PathBuf)) {
+        for l in lines(at) {
+            let w: Vec<&str> = l.split(' ').collect();
+            if let [_, size, day, path] = w[..]
+                && let (Ok(size), Some(path)) = (size.parse(), unword(path))
+            {
+                say(size, Day::parse(day), path);
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
