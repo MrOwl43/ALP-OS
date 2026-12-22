@@ -315,6 +315,9 @@ pub struct Busy {
     pub install: bool,
     pub update: bool,
     pub encrypting: bool,
+    /// An import, an export or the photo service's restore. It would go on
+    /// after the restart, but no routine restart is worth the interruption.
+    pub copying: bool,
     pub power: bool,
 }
 
@@ -333,6 +336,9 @@ pub fn skip_reason(b: &Busy) -> Option<String> {
     }
     if b.encrypting {
         return Some("the archive is being encrypted".into());
+    }
+    if b.copying {
+        return Some("files are being copied".into());
     }
     b.archive_job.map(|j| {
         let what = match j {
@@ -572,6 +578,13 @@ mod tests {
                 ..Busy::default()
             })
             .contains("encrypted")
+        );
+        assert!(
+            r(Busy {
+                copying: true,
+                ..Busy::default()
+            })
+            .contains("copied")
         );
         assert!(
             r(Busy {

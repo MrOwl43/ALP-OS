@@ -31,6 +31,18 @@ pub fn capacity_low_percent() -> u64 {
         .unwrap_or(10)
 }
 
+/// `scrub_interval_days` from the hardware profile (default 30, at least a
+/// week: a check of a full archive can take days).
+pub fn pool_check_days() -> u32 {
+    fs::read_to_string(PROFILE)
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("scrub_interval_days")?.as_integer())
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(30)
+        .max(7)
+}
+
 /// The hardware check for the API: report and checks against the profile.
 pub fn hardware() -> Result<(HwReport, Vec<Check>), String> {
     let min = fs::read_to_string(PROFILE)
@@ -1192,19 +1204,28 @@ pub fn file_name(machine: &str, now: &str) -> String {
 
 /// RFC 3339 UTC time, e.g. `2026-10-19T09:41:00Z`.
 pub fn now_rfc3339() -> String {
+    rfc3339_ago(0)
+}
+
+/// The time `ago` seconds before now, as [`now_rfc3339`] writes it.
+pub fn rfc3339_ago(ago: u64) -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let d = now_utc(); // YYYY-MM-DD HH:MM UTC
+        .map_or(0, |d| d.as_secs())
+        .saturating_sub(ago);
+    let d = utc(secs); // YYYY-MM-DD HH:MM UTC
     format!("{}T{}:{:02}Z", &d[..10], &d[11..16], secs % 60)
 }
 
 /// `YYYY-MM-DD HH:MM UTC` from the system clock (civil-from-days, Howard
 /// Hinnant's public-domain algorithm).
 fn now_utc() -> String {
-    let secs = SystemTime::now()
+    utc(SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+        .map_or(0, |d| d.as_secs()))
+}
+
+fn utc(secs: u64) -> String {
     let (days, rem) = ((secs / 86400) as i64, secs % 86400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

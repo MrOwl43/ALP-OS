@@ -1,0 +1,878 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The 0.3 Files page (S16, demo 0.28 `files`), drawn from the pure model
+//! [`alp_screen::files_view`]: the side list, the tool row, the crumbs and
+//! the files as icons or as a list. alpd answers in pages; the rows are
+//! drawn only while they are in view, so a folder of thousands scrolls
+//! like a short one.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use alp_screen::files_view::{
+    self, FileItem, FileType, Layout, Place, Query, Shown, Sort, crumbs, folder_key,
+};
+use alp_screen::import_view::size;
+use gtk4::prelude::*;
+use gtk4::{gdk, gio, glib};
+use serde_json::Value;
+
+use crate::dialogs::Ctx;
+use crate::export_page::ExportUi;
+use crate::import_page::ImportUi;
+use crate::style::{self, Tone};
+
+/// The page's name in the stack.
+pub const PAGE: &str = "files3";
+/// A picture is read up to this many bytes.
+const PICTURE_MAX: usize = 32 * 1024 * 1024;
+/// While the list still grows it is asked for again this often.
+const GROWS: Duration = Duration::from_secs(3);
+
+/// A row of the page.
+#[derive(Clone)]
+enum Row {
+    /// Its name, and the words shown for it.
+    Folder(String, String),
+    File(FileItem),
+}
+
+pub struct FilesUi {
+    ctx: Ctx,
+    import: Rc<ImportUi>,
+    export: Rc<ExportUi>,
+    query: RefCell<Query>,
+    layout: Cell<Layout>,
+    shown: RefCell<Shown>,
+    /// Bumped on every new question: a late answer is dropped.
+    seq: Cell<u32>,
+    /// The menus are being filled, not used.
+    filling: Cell<bool>,
+    rows: gio::ListStore,
+    side: gtk4::Box,
+    crumbs: gtk4::Box,
+    /// The files, "nothing here", or one file opened.
+    main: gtk4::Stack,
+    looks: gtk4::Stack,
+    icons_btn: gtk4::ToggleButton,
+    list_btn: gtk4::ToggleButton,
+    sort: gtk4::DropDown,
+    kind: gtk4::DropDown,
+    format: gtk4::DropDown,
+    search: gtk4::SearchEntry,
+    nothing: gtk4::Label,
+    reading: gtk4::Label,
+    more: gtk4::Button,
+    note: style::Note,
+    view: gtk4::Box,
+}
+
+fn icon_of(kind: FileType) -> (&'static str, Tone) {
+    match kind {
+        FileType::Photo => ("pics", Tone::Blue),
+        FileType::Video => ("film", Tone::Teal),
+        FileType::Document => ("doc", Tone::Blue),
+        FileType::Other => ("tag", Tone::Violet),
+    }
+}
+
+fn place_icon(p: &Place) -> (&'static str, Tone) {
+    if !p.label_is_key {
+        let l = p.label.to_lowercase();
+        let phone = ["iphone", "pixel", "galaxy", "phone", "samsung", "xiaomi"];
+        return if phone.iter().any(|w| l.contains(w)) {
+            ("phone", Tone::Bad)
+        } else {
+            ("pics", Tone::Blue)
+        };
+    }
+    match FileType::ALL.iter().find(|k| k.label_key() == p.label) {
+        Some(k) => icon_of(*k),
+        None => ("folder", Tone::Warn),
+    }
+}
+
+fn clear(b: &gtk4::Box) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
+}
+
+fn col(space: i32) -> gtk4::Box {
+    gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(space))
+        .build()
+}
+
+/// A row's icon. Drawn once for all rows: thousands go by while scrolling.
+fn drawn(id: &'static str, px: i32, tone: Tone) -> gtk4::Image {
+    type Drawn = HashMap<(&'static str, i32, bool), Option<gdk::Paintable>>;
+    thread_local! {
+        static DRAWN: RefCell<Drawn> = RefCell::default();
+    }
+    let size = style::px(px);
+    let p = DRAWN.with(|d| {
+        d.borrow_mut()
+            .entry((id, size, style::look() == style::Look::Dark))
+            .or_insert_with(|| style::glyph(&format!("alp:{id}"), tone, px).paintable())
+            .clone()
+    });
+    let i = gtk4::Image::builder()
+        .pixel_size(size)
+        .accessible_role(gtk4::AccessibleRole::Presentation)
+        .build();
+    i.set_paintable(p.as_ref());
+    i
+}
+
+/// One line of text that never makes the page wider.
+fn line(words: &str, classes: &[&str], width: i32) -> gtk4::Label {
+    gtk4::Label::builder()
+        .label(words)
+        .css_classes(classes.to_vec())
+        .xalign(0.0)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .width_request(style::px(width))
+        .build()
+}
+
+fn row_of(item: &glib::Object) -> Option<Row> {
+    let i = item.downcast_ref::<gtk4::ListItem>()?.item()?;
+    let b = i.downcast_ref::<glib::BoxedAnyObject>()?;
+    Some(b.borrow::<Row>().clone())
+}
+
+fn set_child(item: &glib::Object, w: Option<&gtk4::Widget>, words: &str) {
+    if let Some(i) = item.downcast_ref::<gtk4::ListItem>() {
+        i.set_child(w);
+        i.set_accessible_label(words);
+    }
+}
+
+fn menu(t: &Ctx, name: &str, words: &[String]) -> gtk4::DropDown {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let d = gtk4::DropDown::from_strings(&words);
+    style::name(&d, &t.t(name));
+    d
+}
+
+impl FilesUi {
+    pub fn new(ctx: &Ctx, on_back: impl Fn() + 'static) -> Rc<Self> {
+        Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
+            let go = |f: fn(&Rc<Self>)| {
+                let w = weak.clone();
+                move || {
+                    if let Some(me) = w.upgrade() {
+                        f(&me);
+                    }
+                }
+            };
+            let import = {
+                let w = weak.clone();
+                ImportUi::new(ctx, go(|me| me.open()), move |at| {
+                    if let Some(me) = w.upgrade() {
+                        me.open_folder(&at);
+                    }
+                })
+            };
+
+            let export = ExportUi::new(ctx, go(|me| me.open()));
+
+            // The tool row.
+            let toggle = |key: &str| {
+                let b = gtk4::ToggleButton::builder().label(ctx.t(key)).build();
+                b.add_css_class("flat");
+                b.add_css_class("files-tool");
+                b
+            };
+            let icons_btn = toggle("files3.icons");
+            let list_btn = toggle("files3.list");
+            list_btn.set_group(Some(&icons_btn));
+            icons_btn.set_active(true);
+            let sort = menu(ctx, "files3.sort", &Sort::ALL.map(|s| ctx.t(s.label_key())));
+            let mut kinds = vec![ctx.t("files3.types.all")];
+            kinds.extend(FileType::ALL.map(|k| ctx.t(k.label_key())));
+            let kind = menu(ctx, "files3.types", &kinds);
+            let format = menu(ctx, "files3.formats", &[ctx.t("files3.formats.all")]);
+            let search = gtk4::SearchEntry::builder()
+                .placeholder_text(ctx.t("files3.search"))
+                .hexpand(true)
+                .search_delay(400)
+                .build();
+            style::name(&search, &ctx.t("files3.search"));
+            let transfer = |icon: &str, key: &str| {
+                let b = gtk4::Box::builder().spacing(style::px(6)).build();
+                b.append(&style::glyph(&format!("alp:{icon}"), Tone::Grey, 16));
+                b.append(&gtk4::Label::new(Some(&ctx.t(key))));
+                gtk4::Button::builder()
+                    .child(&b)
+                    .css_classes(["flat", "files-tool"])
+                    .build()
+            };
+            let get = transfer("imp", "files3.import");
+            let put = transfer("exp", "files3.export");
+            let tools = gtk4::Box::builder()
+                .spacing(style::px(8))
+                .css_classes(["files-tools"])
+                .build();
+            for w in [
+                icons_btn.upcast_ref::<gtk4::Widget>(),
+                list_btn.upcast_ref(),
+                sort.upcast_ref(),
+                kind.upcast_ref(),
+                format.upcast_ref(),
+                search.upcast_ref(),
+                get.upcast_ref(),
+                put.upcast_ref(),
+            ] {
+                w.set_valign(gtk4::Align::Center);
+                tools.append(w);
+            }
+
+            // The files, two looks over the same rows.
+            let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
+            let grid = {
+                let f = gtk4::SignalListItemFactory::new();
+                let t = ctx.texts.clone();
+                f.connect_bind(move |_, i| {
+                    let Some(r) = row_of(i) else { return };
+                    let (id, color, name) = match &r {
+                        Row::Folder(_, words) => ("folder", Tone::Warn, words.clone()),
+                        Row::File(x) => {
+                            let (id, color) = icon_of(x.kind);
+                            (id, color, x.name.clone())
+                        }
+                    };
+                    let b = col(6);
+                    b.set_margin_top(style::px(8));
+                    b.set_margin_bottom(style::px(8));
+                    b.append(&drawn(id, 44, color));
+                    let l = gtk4::Label::builder()
+                        .label(&name)
+                        .wrap(true)
+                        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                        .lines(2)
+                        .ellipsize(gtk4::pango::EllipsizeMode::End)
+                        .justify(gtk4::Justification::Center)
+                        .width_chars(12)
+                        .max_width_chars(14)
+                        .build();
+                    b.append(&l);
+                    set_child(i, Some(b.upcast_ref()), &spoken(&t, &r));
+                });
+                f.connect_unbind(|_, i| set_child(i, None, ""));
+                gtk4::GridView::builder()
+                    .model(&gtk4::NoSelection::new(Some(rows.clone())))
+                    .factory(&f)
+                    .min_columns(3)
+                    .max_columns(5)
+                    .single_click_activate(true)
+                    .css_classes(["files-grid"])
+                    .build()
+            };
+            let list = {
+                let f = gtk4::SignalListItemFactory::new();
+                let t = ctx.texts.clone();
+                f.connect_bind(move |_, i| {
+                    let Some(r) = row_of(i) else { return };
+                    let b = gtk4::Box::builder().spacing(style::px(10)).build();
+                    let (id, color, name, kind, day, bytes) = match &r {
+                        Row::Folder(_, words) => (
+                            "folder",
+                            Tone::Warn,
+                            words.clone(),
+                            "files3.kind.folder",
+                            String::new(),
+                            String::new(),
+                        ),
+                        Row::File(x) => {
+                            let (id, color) = icon_of(x.kind);
+                            let bytes = (x.size_bytes > 0).then(|| size(x.size_bytes));
+                            (
+                                id,
+                                color,
+                                x.name.clone(),
+                                x.kind.one_key(),
+                                x.day.clone(),
+                                bytes.unwrap_or_default(),
+                            )
+                        }
+                    };
+                    b.append(&drawn(id, 22, color));
+                    let n = line(&name, &[], 120);
+                    n.set_hexpand(true);
+                    b.append(&n);
+                    b.append(&line(&t.t(kind), &["dim-label"], 90));
+                    b.append(&line(&day, &["dim-label"], 100));
+                    b.append(&line(&bytes, &["dim-label"], 80));
+                    set_child(i, Some(b.upcast_ref()), &spoken(&t, &r));
+                });
+                f.connect_unbind(|_, i| set_child(i, None, ""));
+                gtk4::ListView::builder()
+                    .model(&gtk4::NoSelection::new(Some(rows.clone())))
+                    .factory(&f)
+                    .single_click_activate(true)
+                    .show_separators(true)
+                    .css_classes(["files-list"])
+                    .build()
+            };
+            let looks = gtk4::Stack::builder()
+                .vhomogeneous(false)
+                .vexpand(true)
+                .build();
+            looks.add_named(&style::scroll(&grid), Some("icons"));
+            looks.add_named(&style::scroll(&list), Some("list"));
+            for (view, at) in [
+                (grid.upcast_ref::<gtk4::Widget>(), "grid"),
+                (list.upcast_ref::<gtk4::Widget>(), "list"),
+            ] {
+                let w = weak.clone();
+                let press = move |n: u32| {
+                    if let Some(me) = w.upgrade() {
+                        me.press(n);
+                    }
+                };
+                match at {
+                    "grid" => {
+                        if let Some(g) = view.downcast_ref::<gtk4::GridView>() {
+                            g.connect_activate(move |_, n| press(n));
+                        }
+                    }
+                    _ => {
+                        if let Some(l) = view.downcast_ref::<gtk4::ListView>() {
+                            l.connect_activate(move |_, n| press(n));
+                        }
+                    }
+                }
+            }
+            let nothing = style::text("", &["dim-label"], true);
+            nothing.set_vexpand(true);
+            let view = col(10);
+            let main = gtk4::Stack::builder()
+                .vhomogeneous(false)
+                .vexpand(true)
+                .build();
+            main.add_named(&looks, Some("files"));
+            main.add_named(&nothing, Some("nothing"));
+            main.add_named(&style::scroll(&view), Some("view"));
+
+            let note = style::Note::new("bad", "");
+            let reading = style::text("", &["dim-label"], false);
+            reading.set_visible(false);
+            let more = gtk4::Button::builder()
+                .halign(gtk4::Align::Center)
+                .css_classes(["flat", "files-tool"])
+                .visible(false)
+                .build();
+            let crumbs = gtk4::Box::builder().spacing(style::px(2)).build();
+            let title = style::text(&ctx.t("files3.title"), &["title-2"], false);
+            let right = col(10);
+            right.set_hexpand(true);
+            for w in [
+                title.upcast_ref::<gtk4::Widget>(),
+                tools.upcast_ref(),
+                crumbs.upcast_ref(),
+                note.root.upcast_ref(),
+                reading.upcast_ref(),
+                main.upcast_ref(),
+                more.upcast_ref(),
+                style::text(&ctx.t("files3.note"), &["caption", "dim-label"], false).upcast_ref(),
+            ] {
+                right.append(w);
+            }
+            let side = col(2);
+            side.set_width_request(style::px(190));
+            let side_scroll = style::scroll(&side);
+            side_scroll.set_width_request(style::px(200));
+            side_scroll.set_hexpand(false);
+            let both = gtk4::Box::builder()
+                .spacing(style::px(18))
+                .vexpand(true)
+                .build();
+            both.append(&side_scroll);
+            both.append(&right);
+            let done = gtk4::Button::builder()
+                .label(ctx.t("files3.done"))
+                .css_classes(["suggested-action", "pill"])
+                .halign(gtk4::Align::End)
+                .build();
+            done.connect_clicked(move |_| on_back());
+            let inside = col(12);
+            for s in [
+                gtk4::prelude::WidgetExt::set_margin_top,
+                gtk4::prelude::WidgetExt::set_margin_bottom,
+                gtk4::prelude::WidgetExt::set_margin_start,
+                gtk4::prelude::WidgetExt::set_margin_end,
+            ] {
+                s(&inside, style::px(18));
+            }
+            inside.append(&both);
+            inside.append(&done);
+            let page = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .build();
+            page.append(&style::window(&inside, 1180));
+            ctx.stack.add_named(&page, Some(PAGE));
+
+            // What the tools do.
+            {
+                let i = import.clone();
+                get.connect_clicked(move |_| i.open());
+                let f = go(|me| {
+                    let q = me.query.borrow().clone();
+                    me.export.open(&q.path, q.kind, &q.search);
+                });
+                put.connect_clicked(move |_| f());
+                let w = weak.clone();
+                icons_btn.connect_toggled(move |b| {
+                    if let Some(me) = w.upgrade() {
+                        me.set_layout(if b.is_active() {
+                            Layout::Icons
+                        } else {
+                            Layout::List
+                        });
+                    }
+                });
+                for d in [&sort, &kind, &format] {
+                    let w = weak.clone();
+                    d.connect_selected_notify(move |_| {
+                        if let Some(me) = w.upgrade() {
+                            me.menus_changed();
+                        }
+                    });
+                }
+                let w = weak.clone();
+                search.connect_search_changed(move |s| {
+                    if let Some(me) = w.upgrade()
+                        && !me.filling.get()
+                        && me.query.borrow().search != s.text().as_str()
+                    {
+                        me.query.borrow_mut().search = s.text().to_string();
+                        me.load(true);
+                    }
+                });
+                let f = go(|me| me.load(false));
+                more.connect_clicked(move |_| f());
+            }
+            FilesUi {
+                ctx: ctx.clone(),
+                import,
+                export,
+                query: RefCell::default(),
+                layout: Cell::default(),
+                shown: RefCell::default(),
+                seq: Cell::new(0),
+                filling: Cell::new(false),
+                rows,
+                side,
+                crumbs,
+                main,
+                looks,
+                icons_btn,
+                list_btn,
+                sort,
+                kind,
+                format,
+                search,
+                nothing,
+                reading,
+                more,
+                note,
+                view,
+            }
+        })
+    }
+
+    pub fn open(self: &Rc<Self>) {
+        self.ctx.stack.set_visible_child_name(PAGE);
+        self.load(true);
+    }
+
+    fn open_folder(self: &Rc<Self>, path: &[String]) {
+        self.query.borrow_mut().open(path);
+        self.open();
+    }
+
+    /// alpd's state changed (every few seconds).
+    pub fn update(&self, state: &Value) {
+        self.import.update(state);
+        self.export.update(state);
+    }
+
+    fn set_layout(&self, l: Layout) {
+        self.layout.set(l);
+        self.looks.set_visible_child_name(match l {
+            Layout::Icons => "icons",
+            Layout::List => "list",
+        });
+        self.icons_btn.set_active(l == Layout::Icons);
+        self.list_btn.set_active(l == Layout::List);
+    }
+
+    fn menus_changed(self: &Rc<Self>) {
+        if self.filling.get() {
+            return;
+        }
+        {
+            let mut q = self.query.borrow_mut();
+            q.sort = Sort::ALL
+                .get(self.sort.selected() as usize)
+                .copied()
+                .unwrap_or_default();
+            let after = |d: &gtk4::DropDown| (d.selected() as usize).checked_sub(1);
+            q.kind = after(&self.kind).and_then(|n| FileType::ALL.get(n).copied());
+            q.format =
+                after(&self.format).and_then(|n| self.shown.borrow().formats.get(n).cloned());
+        }
+        self.load(true);
+    }
+
+    /// Ask alpd: the open folder from its start, or its next rows.
+    fn load(self: &Rc<Self>, from_start: bool) {
+        let my = self.seq.get() + 1;
+        self.seq.set(my);
+        let offset = if from_start {
+            0
+        } else {
+            self.shown.borrow().next
+        };
+        let ask = self.query.borrow().ask(offset);
+        self.more.set_sensitive(false);
+        let me = self.clone();
+        self.ctx.post("live/files/list", ask, move |r| {
+            if me.seq.get() != my {
+                return;
+            }
+            me.more.set_sensitive(true);
+            match r {
+                Ok(v) => {
+                    me.note.set("");
+                    let page = Shown::read(&v);
+                    let old = me.shown.borrow().clone();
+                    if from_start {
+                        me.shown.replace(page);
+                    } else {
+                        me.shown.borrow_mut().add(page);
+                    }
+                    me.draw(&old, from_start);
+                    if me.shown.borrow().reading.is_some() {
+                        me.again(my);
+                    }
+                }
+                Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+            }
+        });
+    }
+
+    /// The list still grows: ask again in a while, if nothing else was.
+    fn again(self: &Rc<Self>, my: u32) {
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(GROWS, move || {
+            if let Some(me) = w.upgrade()
+                && me.seq.get() == my
+                && me.ctx.stack.visible_child_name().as_deref() == Some(PAGE)
+                && me.main.visible_child_name().as_deref() != Some("view")
+            {
+                me.load(true);
+            }
+        });
+    }
+
+    fn draw(self: &Rc<Self>, old: &Shown, from_start: bool) {
+        let t = &self.ctx.texts;
+        let q = self.query.borrow().clone();
+        let s = self.shown.borrow().clone();
+        self.draw_menus(&q, &s);
+        self.draw_side(&q, &s);
+        self.draw_crumbs(&q);
+        // The same files again (while the list grows): nothing moves.
+        let kept = if from_start { 0 } else { old.files.len() };
+        if !from_start
+            || s.folders != old.folders
+            || s.files != old.files
+            || self.rows.n_items() == 0
+        {
+            if from_start {
+                self.rows.remove_all();
+                for f in &s.folders {
+                    let words = folder_key(&q, f).map_or_else(|| f.clone(), |k| t.t(k));
+                    self.rows
+                        .append(&glib::BoxedAnyObject::new(Row::Folder(f.clone(), words)));
+                }
+            }
+            let new: Vec<glib::BoxedAnyObject> = s.files[kept.min(s.files.len())..]
+                .iter()
+                .map(|f| glib::BoxedAnyObject::new(Row::File(f.clone())))
+                .collect();
+            self.rows.extend_from_slice(&new);
+        }
+        self.reading.set_visible(s.reading.is_some());
+        if let Some(n) = s.reading {
+            self.reading
+                .set_label(&t.fill("files3.reading", &[("n", &n.to_string())]));
+        }
+        let left = s.all.saturating_sub(s.files.len() as u64);
+        self.more.set_visible(s.more && left > 0);
+        self.more
+            .set_label(&t.fill("files3.more", &[("n", &left.to_string())]));
+        let asked = !q.search.trim().is_empty() || q.kind.is_some() || q.format.is_some();
+        self.nothing.set_label(&t.t(if asked {
+            "files3.nothing"
+        } else {
+            "files3.none"
+        }));
+        self.main
+            .set_visible_child_name(if s.empty() { "nothing" } else { "files" });
+        clear(&self.view);
+    }
+
+    fn draw_menus(&self, q: &Query, s: &Shown) {
+        self.filling.set(true);
+        if self.search.text() != q.search {
+            self.search.set_text(&q.search);
+        }
+        let mut formats = vec![self.ctx.t("files3.formats.all")];
+        formats.extend(s.formats.iter().map(|f| f.to_uppercase()));
+        let now: Vec<String> = self
+            .format
+            .model()
+            .into_iter()
+            .flat_map(|m| {
+                (0..m.n_items())
+                    .filter_map(move |i| m.item(i).and_downcast::<gtk4::StringObject>())
+                    .map(|o| o.string().to_string())
+            })
+            .collect();
+        if now != formats {
+            let words: Vec<&str> = formats.iter().map(String::as_str).collect();
+            self.format.set_model(Some(&gtk4::StringList::new(&words)));
+        }
+        let place = |n: Option<usize>| n.map_or(0, |n| n as u32 + 1);
+        self.format.set_selected(place(
+            s.formats.iter().position(|f| Some(f) == q.format.as_ref()),
+        ));
+        self.kind
+            .set_selected(place(FileType::ALL.iter().position(|k| Some(*k) == q.kind)));
+        self.sort
+            .set_selected(Sort::ALL.iter().position(|x| *x == q.sort).unwrap_or(0) as u32);
+        self.filling.set(false);
+    }
+
+    fn draw_side(self: &Rc<Self>, q: &Query, s: &Shown) {
+        let t = &self.ctx.texts;
+        let v = files_view::side(&s.devices, q);
+        clear(&self.side);
+        let heading = |key: &str| {
+            let l = style::text(&t.t(key), &["caption-up"], false);
+            l.set_margin_top(style::px(8));
+            l.set_margin_start(style::px(8));
+            self.side.append(&l);
+        };
+        let place = |p: &Place| {
+            let words = if p.label_is_key {
+                t.t(&p.label)
+            } else {
+                p.label.clone()
+            };
+            let (id, color) = place_icon(p);
+            let b = self.side_button(id, color, &words);
+            if p.on {
+                b.add_css_class("on");
+            }
+            let (me, path) = (self.clone(), p.path.clone());
+            b.connect_clicked(move |_| me.open_folder(&path));
+            self.side.append(&b);
+        };
+        heading("files3.favorites");
+        v.favorites.iter().for_each(place);
+        if !v.devices.is_empty() {
+            let b = gtk4::Button::builder()
+                .label(format!("{} ›", t.t("files3.from_devices")))
+                .css_classes(["flat", "files-side", "files-side-title"])
+                .build();
+            if let Some(l) = b.child().and_downcast::<gtk4::Label>() {
+                l.set_xalign(0.0);
+            }
+            let me = self.clone();
+            b.connect_clicked(move |_| me.open_folder(&[files_view::DEVICES.to_string()]));
+            self.side.append(&b);
+            v.devices.iter().for_each(place);
+        }
+        heading("files3.private");
+        let secret = self.side_button("lockC", Tone::Violet, &t.t("files3.secret"));
+        secret.add_css_class("files-secret");
+        let me = self.clone();
+        secret.connect_clicked(move |_| me.note.say("", &me.ctx.t("files3.secret.later")));
+        self.side.append(&secret);
+    }
+
+    fn side_button(&self, icon: &str, tone: Tone, words: &str) -> gtk4::Button {
+        let b = gtk4::Box::builder().spacing(style::px(8)).build();
+        b.append(&style::glyph(&format!("alp:{icon}"), tone, 18));
+        b.append(&line(words, &[], 0));
+        let b = gtk4::Button::builder()
+            .child(&b)
+            .css_classes(["flat", "files-side"])
+            .build();
+        style::name(&b, words);
+        b
+    }
+
+    fn draw_crumbs(self: &Rc<Self>, q: &Query) {
+        let t = &self.ctx.texts;
+        clear(&self.crumbs);
+        let crumb = |words: &str, path: Vec<String>| {
+            let b = gtk4::Button::builder()
+                .label(words)
+                .css_classes(["flat", "files-crumb"])
+                .build();
+            let me = self.clone();
+            b.connect_clicked(move |_| me.open_folder(&path));
+            self.crumbs.append(&b);
+        };
+        crumb(&t.t("files3.title"), Vec::new());
+        for (i, (name, path)) in crumbs(q).into_iter().enumerate() {
+            self.crumbs.append(&gtk4::Label::new(Some("›")));
+            let words = match (i, name.as_str()) {
+                (0, files_view::DEVICES) => t.t("files3.from_devices"),
+                (0, n) => folder_key(&Query::default(), n).map_or(name.clone(), |k| t.t(k)),
+                _ => name.clone(),
+            };
+            crumb(&words, path);
+        }
+        let s = q.search.trim();
+        if !s.is_empty() {
+            self.crumbs.append(&gtk4::Label::new(Some("›")));
+            self.crumbs.append(&line(
+                &t.fill("files3.search.crumb", &[("q", s)]),
+                &["dim-label"],
+                0,
+            ));
+        }
+    }
+
+    fn press(self: &Rc<Self>, n: u32) {
+        let r = self
+            .rows
+            .item(n)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .map(|b| b.borrow::<Row>().clone());
+        match r {
+            Some(Row::Folder(name, _)) => {
+                self.query.borrow_mut().enter(&name);
+                self.load(true);
+            }
+            Some(Row::File(f)) => self.show_file(&f),
+            None => {}
+        }
+    }
+
+    /// One file, large: a picture of a photo or video, or a text.
+    fn show_file(self: &Rc<Self>, f: &FileItem) {
+        let ctx = &self.ctx;
+        let my = self.seq.get() + 1;
+        self.seq.set(my);
+        clear(&self.view);
+        let top = gtk4::Box::builder().spacing(style::px(10)).build();
+        let back = style::button("go-previous-symbolic", &ctx.t("files.back"), &[]);
+        let me = self.clone();
+        back.connect_clicked(move |_| {
+            me.seq.set(me.seq.get() + 1);
+            me.main.set_visible_child_name("files");
+            clear(&me.view);
+            me.more.set_visible(me.shown.borrow().more);
+            me.more.set_sensitive(true);
+        });
+        top.append(&back);
+        let words = col(2);
+        let name = line(&f.name, &["title-3"], 0);
+        name.set_hexpand(true);
+        words.append(&name);
+        let facts: Vec<String> = [
+            ctx.t(f.kind.one_key()),
+            f.day.clone(),
+            if f.size_bytes > 0 {
+                size(f.size_bytes)
+            } else {
+                String::new()
+            },
+            f.device.clone(),
+        ]
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .collect();
+        words.append(&line(&facts.join(" · "), &["dim-label"], 0));
+        top.append(&words);
+        self.view.append(&top);
+        self.main.set_visible_child_name("view");
+        self.more.set_visible(false);
+        back.grab_focus();
+        let wait = gtk4::Spinner::builder()
+            .spinning(true)
+            .vexpand(true)
+            .build();
+        self.view.append(&wait);
+        let key = f.key.clone();
+        let (me, video) = (self.clone(), f.kind == FileType::Video);
+        let spoken = f.name.clone();
+        ctx.run(
+            move |c| {
+                if key.is_null() {
+                    return None;
+                }
+                c.view_file(&key, PICTURE_MAX).ok()
+            },
+            move |r| {
+                if me.seq.get() != my {
+                    return;
+                }
+                me.view.remove(&wait);
+                let say = |key: &str| me.view.append(&style::text(&me.ctx.t(key), &[], false));
+                match r {
+                    Some((kind, bytes)) if kind.starts_with("text/") => {
+                        let t = gtk4::Label::builder()
+                            .label(String::from_utf8_lossy(&bytes).replace('\0', "\u{fffd}"))
+                            .selectable(true)
+                            .wrap(true)
+                            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                            .xalign(0.0)
+                            .css_classes(["monospace"])
+                            .build();
+                        me.view.append(&t);
+                    }
+                    Some((_, bytes)) => {
+                        match gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
+                            Ok(t) => {
+                                let p = gtk4::Picture::for_paintable(&t);
+                                p.set_content_fit(gtk4::ContentFit::Contain);
+                                p.set_size_request(-1, style::px(380));
+                                p.set_vexpand(true);
+                                p.update_property(&[gtk4::accessible::Property::Label(&spoken)]);
+                                me.view.append(&p);
+                                if video {
+                                    say("files.novideo");
+                                }
+                            }
+                            Err(_) => say("files.unreadable"),
+                        }
+                    }
+                    None => say("files3.noview"),
+                }
+            },
+        );
+    }
+}
+
+/// A row as a screen reader says it.
+fn spoken(t: &alp_screen::i18n::Texts, r: &Row) -> String {
+    match r {
+        Row::Folder(_, words) => format!("{words}, {}", t.t("files3.kind.folder")),
+        Row::File(f) => [f.name.clone(), t.t(f.kind.one_key()), f.day.clone()]
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}

@@ -178,17 +178,33 @@ impl Client {
         path: &[String],
         max: usize,
     ) -> Result<(String, Vec<u8>), ApiError> {
-        let q = format!(
-            "live/media/file?media={}&path={}",
-            percent_encode(media),
-            percent_encode(&serde_json::to_string(path).unwrap_or_default())
-        );
+        self.get_bytes(
+            &format!(
+                "live/media/file?media={}&path={}",
+                percent_encode(media),
+                percent_encode(&serde_json::to_string(path).unwrap_or_default())
+            ),
+            max,
+        )
+    }
+
+    /// A picture or the beginning of a text of the archive itself
+    /// (`live/files/view`); `key` as `live/files/list` gave it.
+    pub fn view_file(&self, key: &Value, max: usize) -> Result<(String, Vec<u8>), ApiError> {
+        let (k, v) = match (key["gallery"].as_str(), &key["at"]) {
+            (Some(id), _) => ("gallery", id.to_string()),
+            (None, at) => ("at", at.to_string()),
+        };
+        self.get_bytes(&format!("live/files/view?{k}={}", percent_encode(&v)), max)
+    }
+
+    fn get_bytes(&self, q: &str, max: usize) -> Result<(String, Vec<u8>), ApiError> {
         let cookie = self
             .session
             .lock()
             .ok()
             .and_then(|s| s.as_ref().map(|c| c.to_string()));
-        let mut req = request("GET", &q, None, cookie.as_deref());
+        let mut req = request("GET", q, None, cookie.as_deref());
         req.truncate(req.len() - 2);
         req += &format!("Range: bytes=0-{}\r\n\r\n", max.saturating_sub(1));
         let mut s = self.connect()?;

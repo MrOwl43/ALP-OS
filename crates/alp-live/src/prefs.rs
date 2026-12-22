@@ -81,7 +81,8 @@ pub struct Prefs {
     /// Scheduled restart (ADR 0053), off by default; its time of day is
     /// in `time_zone`.
     pub reboot: Option<crate::reboot_schedule::Schedule>,
-    /// Dark look (the top bar's light/dark switch, demo 0.28); off: light.
+    /// Dark look (the top bar's light/dark switch); on by default, as the
+    /// demo (0.28) starts.
     pub ui_dark: bool,
 }
 
@@ -100,7 +101,7 @@ impl Default for Prefs {
             remote_relay: String::new(),
             home_hide: Vec::new(),
             reboot: None,
-            ui_dark: false,
+            ui_dark: true,
         }
     }
 }
@@ -423,13 +424,13 @@ mod tests {
     }
 
     #[test]
-    fn the_dark_look_is_off_by_default_kept_and_checked() {
+    fn the_dark_look_is_on_by_default_kept_and_checked() {
         let mut p = Prefs::default();
-        assert_eq!(p.json()["ui_dark"], false);
-        p.apply(&json!({"ui_dark": true})).unwrap();
-        assert!(Prefs::parse(&p.file_json().to_string()).ui_dark, "kept");
+        assert_eq!(p.json()["ui_dark"], true);
+        p.apply(&json!({"ui_dark": false})).unwrap();
+        assert!(!Prefs::parse(&p.file_json().to_string()).ui_dark, "kept");
         assert!(p.apply(&json!({"ui_dark": "yes"})).is_err());
-        assert!(p.ui_dark, "a wrong value changes nothing");
+        assert!(!p.ui_dark, "a wrong value changes nothing");
     }
 
     #[test]
@@ -471,7 +472,7 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": false})
+                   "ui_dark": true})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

@@ -2,7 +2,7 @@
 //! `/api/v1/live/...` for ALP-OS Live (contract: docs/plans/live-alpha-api.md).
 //! The logic is in the `alp-live` crate, shared with `alpctl`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,13 +10,15 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::{
-    admin, archive, chain, clock, disks, display, events, format, immich, immich_restore, index,
-    job, live, pairing, pool, prefs, qr, reboot_schedule, recovery, update, wifi, wifidriver,
+    admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
+    importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
+    recovery, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
 use crate::live_admin_shell;
+use crate::live_files;
 use crate::live_install;
 use crate::live_media;
 use crate::live_target;
@@ -503,6 +505,11 @@ fn status_for(key: &str) -> u16 {
         | "setup.busy"
         | "archive.not_creating"
         | "archive.not_open"
+        | "import.busy"
+        | "import.nothing"
+        | "import.unplugged"
+        | "export.busy"
+        | "export.nothing"
         | "update.busy"
         | "update.unsupported"
         | "update.none"
@@ -515,7 +522,7 @@ fn status_for(key: &str) -> u16 {
         "locked" | "index.exists" | "state.not_ready" => 409,
         "password.wrong" | "recovery.wrong" | "disk.locked" => 403,
         "disk.open" => 409,
-        "prefs.invalid" | "setup.invalid" => 422,
+        "prefs.invalid" | "setup.invalid" | "archive.name" => 422,
         "display.busy" | "display.no_pending" => 409,
         "clock.synced" | "clock.no_zone" => 409,
         "clock.sync" | "clock.not_set" => 500,
@@ -537,7 +544,7 @@ fn status_for(key: &str) -> u16 {
         "disk.refused" => 422,
         "media.not_found" => 404,
         "media.not_open" | "media.busy" => 409,
-        "media.refused" | "media.type" => 422,
+        "media.refused" | "media.type" | "export.disk" => 422,
         "media.too_large" => 413,
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
@@ -553,7 +560,7 @@ fn status_for(key: &str) -> u16 {
         "tunnel.relay" | "tunnel.relay_unreachable" | "tunnel.not_checked" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
         "tunnel.failed" => 500,
-        "terminal.failed" | "console.tty2" => 500,
+        "terminal.failed" | "console.tty2" | "archive.name_failed" => 500,
         "index.missing" => 404,
         "index.failed" => 500,
         "internal" | "immich.failed" | "reset.failed" => 500,
@@ -1882,7 +1889,7 @@ impl Live {
         } else {
             index::check_password(&pw)?;
         }
-        if Job::running(&lock(&self.archive_job)) {
+        if Job::running(&lock(&self.archive_job)) || importjob::working() || export::working() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
         let job = self.start_encrypt(pw);
@@ -1911,6 +1918,10 @@ impl Live {
         std::thread::spawn(move || {
             let res = me.drive("archive.encrypt", |say| {
                 let failed = |e: String| job::End::failed(archive::CODE_ENCRYPT, "encrypting", e);
+                // Only a run that has not begun can still be refused.
+                if index::encrypt_step().is_none() {
+                    archive::encrypt_precheck().map_err(failed)?;
+                }
                 index::set_encrypt_step(Some("index")).map_err(failed)?;
                 systemctl(&["stop", immich::UNIT]);
                 // The unpack holds the index (its home bind) and must not
@@ -2260,7 +2271,30 @@ impl Live {
                 .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
     }
 
+    /// Background: the monthly damage check of the photo disks, only while
+    /// nothing else works ([`poolcheck`]).
+    fn watch_pool_check(self: &Arc<Self>) {
+        if !self.require_index {
+            return;
+        }
+        let me = Arc::clone(self);
+        let days = live::pool_check_days();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(poolcheck::EVERY);
+                poolcheck::tick(
+                    me.archive_busy()
+                        || immich_restore::working()
+                        || importjob::working()
+                        || export::working(),
+                    days,
+                );
+            }
+        });
+    }
+
     pub fn watch_space(self: &Arc<Self>) {
+        self.watch_pool_check();
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             loop {
@@ -2349,6 +2383,65 @@ impl Live {
         Ok(())
     }
 
+    /// `POST media/import/look {media, folders?}`: what is on the disk (or in
+    /// these folders, each a list of names) that the archive lacks.
+    fn import_look(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let media = field(&b, "media")?
+            .as_str()
+            .ok_or_else(|| Fail::new("request.json", "\"media\" must be text."))?
+            .to_string();
+        let folders = b
+            .get("folders")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if folders.len() > 1000 {
+            return Err(Fail::new("request.json", "Give at most 1000 folders."));
+        }
+        let only = folders
+            .iter()
+            .map(|f| live_media::path_names(f).map(|n| n.iter().collect()))
+            .collect::<Result<Vec<PathBuf>, Fail>>()?;
+        self.import_may()?;
+        importjob::look(&media, only)?;
+        Ok(Response::json(202, &json!({})))
+    }
+
+    /// `POST media/import/start {folders?}`: copy what the last look found,
+    /// all of it or only those of `state.import.folders` (by number).
+    fn import_start(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let picked = match b.get("folders") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_array()
+                    .and_then(|a| {
+                        a.iter()
+                            .map(|n| n.as_u64().and_then(|n| usize::try_from(n).ok()))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| {
+                        Fail::new("request.json", "\"folders\" must be a list of numbers.")
+                    })?,
+            ),
+        };
+        self.import_may()?;
+        importjob::start(picked.as_deref())?;
+        Ok(Response::json(202, &json!({})))
+    }
+
+    /// Nothing is added to an archive at risk, or while something else owns
+    /// it (an encryption, a repair, switching off).
+    fn import_may(&self) -> Result<(), Fail> {
+        self.need_open()?;
+        self.not_critical()?;
+        if self.archive_busy() {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+        Ok(())
+    }
+
     fn need_open(&self) -> Result<(), Fail> {
         if !self.require_index || index::is_open() {
             Ok(())
@@ -2394,7 +2487,39 @@ impl Live {
     }
 
     fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
+        let r = self.password_set_up(req)?;
+        keep_new_name(&body(req)?);
+        Ok(r)
+    }
+
+    /// `POST archive/name {name, password}` (feature `archive_name`):
+    /// "Rename archive" (demo 0.28, Backup Disk).
+    fn archive_name(&self, req: &Request) -> Result<Response, Fail> {
+        let name = new_name(&body(req)?, "name")?
+            .flatten()
+            .ok_or_else(name_refused)?;
+        let pw = password_field(req)?;
+        self.check_password(&pw)?;
+        if !archive::is_open() {
+            return Err(Fail::new("archive.not_open", "The archive is not open."));
+        }
+        // An encryption copies every file and compares them at the end.
+        if Job::running(&lock(&self.archive_job)) {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+        name::rename(&name).map_err(|e| {
+            eprintln!("alpd: rename the archive: {e}");
+            Fail::new(
+                "archive.name_failed",
+                "The new name could not be saved. The archive keeps its name.",
+            )
+        })?;
+        Ok(Response::json(200, &json!({"name": name})))
+    }
+
+    fn password_set_up(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        new_name(&b, "archive_name")?;
         // One setup at a time, and never while a reset is still erasing the
         // stick: setup may finish a cut-off wipe itself, and two wipes of the
         // same partition destroy the new index (QA review 0.2.5, finding 1).
@@ -2652,6 +2777,7 @@ impl Live {
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
             "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
+            "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
             "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
             "archive/test-old" if post => self
                 .need_stick_setup()
@@ -2735,9 +2861,16 @@ impl Live {
                         &b,
                         self.require_index && index::lock_state() == "setup",
                     )?;
+                    new_name(&b, "archive_name")?;
                     Ok(b)
                 })
-                .and_then(|b| live_install::start(&b))
+                .and_then(|b| {
+                    let v = live_install::start(&b)?;
+                    // On this system's own storage: carried to the
+                    // installed one with the settings (target.rs).
+                    keep_new_name(&b);
+                    Ok(v)
+                })
                 .map(|v| Response::json(202, &json!({"install": v}))),
             // Setup v3 (ADR 0034): the installed disks' archive, prepared
             // from the stick before the restart (live_target.rs).
@@ -2752,6 +2885,39 @@ impl Live {
             // GET only: a HEAD answer would carry the body (review N2).
             "media/file" if req.method == "GET" => live_media::file(req),
             "media/eject" if post => body(req).and_then(|b| live_media::eject(&b)),
+            // The archive's own files (demo 0.28 Files), read only.
+            "files/list" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::list(&b)),
+            "files/view" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_files::view(req))
+            }
+            // Export (demo 0.28): copy what a search finds to a disk.
+            "files/export/find" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::export_find(&b)),
+            "files/export/start" if post => self
+                .need_open()
+                .and_then(|()| {
+                    if self.archive_busy() {
+                        return Err(Fail::new("archive.busy", "The archive is busy."));
+                    }
+                    body(req)
+                })
+                .and_then(|b| live_files::export_start(&b)),
+            "files/export/stop" if post => {
+                export::ask_stop();
+                Ok(Response::json(200, &json!({})))
+            }
+            // Import (ADR 0051): look through a disk, then copy.
+            "media/import/look" if post => self.import_look(req),
+            "media/import/start" if post => self.import_start(req),
+            "media/import/stop" if post => {
+                importjob::ask_stop();
+                Ok(Response::json(200, &json!({})))
+            }
             "password/check" if post => password_field(req)
                 .and_then(|pw| self.check_password(&pw))
                 .map(|()| Response::json(200, &json!({}))),
@@ -2800,7 +2966,7 @@ impl Live {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
-                let uri = lock(&self.pairing).open(&addrs, "ALPArchive", now)?;
+                let uri = lock(&self.pairing).open(&addrs, &phone_name(), now)?;
                 Ok(Response::json(200, &json!({
                     "uri": uri, "qr_svg": qr::svg(&uri),
                     "expires_in": pairing::WINDOW.as_secs(),
@@ -2885,6 +3051,7 @@ impl Live {
             | "archive/candidates"
             | "archive/create"
             | "archive/create-pool"
+            | "archive/name"
             | "archive/reopen-pool"
             | "archive/test-old"
             | "disks"
@@ -2914,6 +3081,14 @@ impl Live {
             | "media/list"
             | "media/file"
             | "media/eject"
+            | "files/list"
+            | "files/view"
+            | "files/export/find"
+            | "files/export/start"
+            | "files/export/stop"
+            | "media/import/look"
+            | "media/import/start"
+            | "media/import/stop"
             | "archive/cancel"
             | "password/check"
             | "reset"
@@ -2983,6 +3158,9 @@ impl Live {
         }
         // External disks for Files (stage F): only for a signed-in console.
         v["media"] = if open { live_media::state() } else { json!([]) };
+        // It names the disk, so only for a signed-in console too.
+        v["import"] = if open { importjob::json() } else { Value::Null };
+        v["export"] = if open { export::json() } else { Value::Null };
         v
     }
 
@@ -3521,7 +3699,10 @@ impl Live {
     fn archive_state(&self) -> Value {
         let job = lock(&self.archive_job).clone();
         let none_json = |state: &str, error: Option<Value>| {
+            // Nothing open: the next archive's name is read again.
+            name::closed();
             json!({"state": state, "place": null, "size_bytes": 0, "free_bytes": 0, "space": "ok",
+                   "name": null,
                    "disks": pool::disk_names(),
                    "job": job.as_ref().map(Job::json), "error": error, "recovery": "none",
                    "serious": index::is_open() && (self.serious)()})
@@ -3548,6 +3729,8 @@ impl Live {
                 free_bytes,
             } => json!({
                 "state": "open",
+                // What the family calls it (name.rs); `null`: no name yet.
+                "name": name::of_open(),
                 "place": place_json(place.as_ref(), &pool::disk_names()),
                 // Every disk the archive is on, by name (owner report
                 // 0.2.93: a two-disk copy named neither disk).
@@ -3560,6 +3743,9 @@ impl Live {
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
                 "serious": (self.serious)(),
+                // The damage check of the photo disks (`null` without a
+                // pool): "running", "paused" (goes on when idle) or "none".
+                "check": poolcheck::json(),
                 // Locked files (owner 2026-11-29): only then is there a
                 // recovery code. The pool says so in its record, Live's
                 // archive in its format; the level only without either.
@@ -3580,6 +3766,7 @@ impl Live {
                 Opening::Running => {
                     let mut v = none_json("opening", None);
                     v["missing_disks"] = json!(missing);
+                    v["name"] = json!(name::last_seen());
                     v
                 }
                 opening => {
@@ -3622,6 +3809,7 @@ impl Live {
                         Some(fail_json(&Fail::new("archive.missing", why))),
                     );
                     v["missing_disks"] = json!(missing);
+                    v["name"] = json!(name::last_seen());
                     v
                 }
             },
@@ -4830,6 +5018,13 @@ impl Live {
         std::thread::spawn(move || {
             let mut what = String::new();
             let res = me.drive("reset", |say| {
+                if !importjob::stop(IMPORT_STOP) || !export::stop(IMPORT_STOP) {
+                    return Err(job::End::failed(
+                        archive::CODE_RESET,
+                        "deleting",
+                        "an import or export did not stop; nothing was deleted",
+                    ));
+                }
                 what = (me.wipe)(bound.as_deref(), erase, say)
                     .map_err(|f| job::End::failed(archive::CODE_RESET, "erasing", f.message))?;
                 Ok(())
@@ -5220,6 +5415,7 @@ impl Live {
             install: live_install::running() || live_target::active(),
             update: Job::running(&lock(&self.update).job),
             encrypting: index::encrypting(),
+            copying: importjob::working() || export::working() || immich_restore::working(),
             power: lock(&self.power_job).is_some(),
         }
     }
@@ -5335,6 +5531,13 @@ impl Live {
             }
         };
         let stop = |unit: &str, secs: u64| bounded("systemctl", &["stop", unit], secs);
+        // An import ends after the file it copies now; it goes on later.
+        if !importjob::stop(IMPORT_STOP) {
+            eprintln!("alpd: import: still copying at the end");
+        }
+        if !export::stop(IMPORT_STOP) {
+            eprintln!("alpd: export: still copying at the end");
+        }
         // Photos came in since the last backup of the gallery's database:
         // one more, so that a new stick can bring the gallery back.
         step(self, "immich", "Stopping the photo service…", 10, &|| {
@@ -5932,6 +6135,9 @@ fn restart_after_reset(res: &Result<(), job::End>, real: bool) -> bool {
 /// backup disk) stays on the screen before the restart starts.
 const RESET_RESTART_PAUSE: Duration = Duration::from_secs(8);
 
+/// How long an import may take to stop (it looks after every megabyte).
+const IMPORT_STOP: Duration = Duration::from_secs(20);
+
 /// Held while `password/setup` runs (see there).
 static SETUP: Mutex<()> = Mutex::new(());
 
@@ -5955,6 +6161,10 @@ const FEATURES: &[&str] = &[
     "prefs",
     "idle_lock_pref",
     "media_files",
+    "archive_import",
+    "archive_files",
+    "archive_export",
+    "archive_name",
     "clock",
     "gallery_session",
     "clock_sync",
@@ -6063,6 +6273,48 @@ fn pts_field(req: &Request) -> Result<u32, Fail> {
             "\"pts\" must be the number of the terminal window's pty.",
         )
     })
+}
+
+/// The archive's name in `field` of a request: `None` when
+/// the request says nothing about it, `Some(None)` for `null` or an empty
+/// text (no name).
+fn new_name(b: &Value, field: &str) -> Result<Option<Option<String>>, Fail> {
+    match b.get(field) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(Some(None)),
+        Some(Value::String(s)) => name::clean(s)
+            .map(|n| Some(Some(n)))
+            .ok_or_else(name_refused),
+        Some(_) => Err(name_refused()),
+    }
+}
+
+fn name_refused() -> Fail {
+    Fail::new(
+        "archive.name",
+        format!("Choose a name of 1 to {} characters.", name::MAX),
+    )
+}
+
+/// The name typed in setup waits for the archive. Setup never fails over
+/// it: the archive can be named later in Settings.
+fn keep_new_name(b: &Value) {
+    if let Ok(Some(n)) = new_name(b, "archive_name")
+        && let Err(e) = name::choose(n.as_deref())
+    {
+        eprintln!("alpd: the archive's name was not kept: {e}");
+    }
+}
+
+/// What a phone being paired calls this archive.
+fn phone_name() -> String {
+    archive::is_open()
+        .then(name::of_open)
+        .flatten()
+        .map(|n| name::for_code(&n))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "ALPArchive".into())
 }
 
 fn password_field(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
@@ -6311,6 +6563,17 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             "action",
             "The ALP-OS USB stick is still connected. Remove it, then restart the server so it starts from its own disk.",
             Some("ALP-BOOT-002"),
+        ));
+    }
+    if st["archive"]["check"]["lost"]
+        .as_u64()
+        .is_some_and(|n| n > 0)
+    {
+        v.push(alert(
+            "archive.damaged",
+            "now",
+            "Some saved files are damaged. Keep the originals on your phone or computer and copy the damaged ones again.",
+            Some(poolcheck::CODE),
         ));
     }
     match archive_health {
@@ -6568,6 +6831,8 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
         v["phone"]["last_upload"] = Value::Null;
     }
     v["hardware"]["report_file"] = Value::Null;
+    // What the family calls it: their own surname, often.
+    v["archive"]["name"] = Value::Null;
     if let Some(place) = v["archive"]["place"].as_object_mut() {
         for k in ["name", "label"] {
             if let Some(s) = place.get(k).and_then(Value::as_str).map(mask) {
@@ -6950,7 +7215,7 @@ mod tests {
     fn lock_screen_hides_names() {
         let mut v = json!({"console": {"state": "open"}, "hardware": {"report_file": "hw.txt"},
             "archive": {"place": {"name": "sdb1", "label": "My Passport"},
-                        "disks": ["WDC Blue (500 GB)", "SanDisk (31 GB)"]},
+                        "disks": ["WDC Blue (500 GB)", "SanDisk (31 GB)"], "name": "Family"},
             "network": {"ports": [{"ssid": "Home"}, {"ssid": null}]},
             "phone": {"server_url": "https://x", "account": "family@x", "photos": 3},
             "chain": {"chain_id": "ab"}});
@@ -6958,6 +7223,7 @@ mod tests {
         assert_eq!(v["console"]["state"], "locked");
         assert_eq!(v["archive"]["place"]["label"], "M••••••••");
         assert_eq!(v["archive"]["place"]["name"], "s•••");
+        assert!(v["archive"]["name"].is_null());
         assert_eq!(v["archive"]["disks"], json!(["W••••••••", "S••••••••"]));
         assert_eq!(v["network"]["ports"][0]["ssid"], "H•••");
         assert!(v["network"]["ports"][1]["ssid"].is_null());
@@ -7635,6 +7901,40 @@ mod tests {
     }
 
     #[test]
+    fn renaming_the_archive_needs_a_name_and_the_password() {
+        let l = live("rename");
+        let ask = |b: &str, status: u16, word: &str| {
+            let r = call(&l, "POST", "archive/name", b);
+            assert_eq!(key(&r), (status, Some(word)), "{b}");
+        };
+        for bad in [
+            r#"{"password": "right"}"#.to_string(),
+            r#"{"name": "  ", "password": "right"}"#.to_string(),
+            r#"{"name": 5, "password": "right"}"#.to_string(),
+            json!({"name": "x".repeat(41), "password": "right"}).to_string(),
+        ] {
+            ask(&bad, 422, "archive.name");
+        }
+        ask(r#"{"name": "Family"}"#, 400, "request.json");
+        let wrong = r#"{"name": "Family", "password": "wrong"}"#;
+        ask(wrong, 403, "password.wrong");
+    }
+
+    #[test]
+    fn a_setup_request_says_what_the_archive_is_called() {
+        let ask = |b: Value| new_name(&b, "archive_name");
+        let long = json!({"archive_name": "x".repeat(41)});
+        assert_eq!(ask(long).unwrap_err().key, "archive.name");
+        assert_eq!(ask(json!({"name": 5})).unwrap(), None);
+        assert_eq!(ask(json!({"archive_name": null})).unwrap(), Some(None));
+        assert_eq!(
+            ask(json!({"archive_name": " Family "})).unwrap(),
+            Some(Some("Family".to_string()))
+        );
+        assert_eq!(phone_name(), "ALPArchive");
+    }
+
+    #[test]
     fn chain_joins_are_rate_limited() {
         let l = live("joinlimit");
         let bad = json!({"words": [CHAIN8.replace("ability", "abandon")]}).to_string();
@@ -7827,6 +8127,8 @@ mod tests {
             (409, Some("archive.not_creating"))
         );
         let cancel = start_job(&l);
+        // The step ends only once the test has asked twice.
+        let (asked, twice) = std::sync::mpsc::channel::<()>();
         let me = Arc::clone(&l);
         let worker = std::thread::spawn(move || {
             let res = me.drive("archive.create", |say| {
@@ -7837,6 +8139,7 @@ mod tests {
                     say(&archive::checking_update(done, 8 << 30, Some(4_000_000)));
                     std::thread::sleep(Duration::from_millis(20));
                 }
+                let _ = twice.recv();
                 Err(job::End::Cancelled)
             });
             me.finish(&res);
@@ -7869,6 +8172,7 @@ mod tests {
         assert_eq!((s, c["job"]["state"].as_str()), (202, Some("cancelling")));
         // Asking twice is fine.
         assert_eq!(call(&l, "POST", "archive/cancel", "{}").0, 202);
+        asked.send(()).unwrap();
         assert_eq!(worker.join().unwrap(), Err(job::End::Cancelled));
         let (_, st) = call(&l, "GET", "state", "");
         assert_eq!(st["archive"]["job"]["state"], "cancelled");
@@ -8291,6 +8595,20 @@ mod tests {
         assert_eq!(
             (s["level"].as_str(), s["code"].as_str()),
             (Some("critical"), Some("ALP-STO-117"))
+        );
+        // Damage without a good copy; repaired places are no alert.
+        let a = alerts(
+            &json!({"archive": {"check": {"repaired": 4, "lost": 0}}}),
+            None,
+        );
+        assert!(a.is_empty());
+        let a = alerts(
+            &json!({"archive": {"check": {"repaired": 4, "lost": 1}}}),
+            None,
+        );
+        assert_eq!(
+            (a[0]["level"].as_str(), a[0]["code"].as_str()),
+            (Some("now"), Some("ALP-STO-127"))
         );
         // Every error answer carries its level.
         assert_eq!(

@@ -9,6 +9,7 @@
 
 pub mod pool;
 pub mod restart_unlock;
+pub mod scrub;
 pub mod seed_check;
 
 use alp_hw::{

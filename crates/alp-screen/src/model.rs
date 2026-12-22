@@ -468,6 +468,32 @@ pub mod install {
                 .all(|(name, ..)| disks.iter().any(|e| e.disk == *name))
     }
 
+    /// Demo 0.28 has no list of disks between the disk cards and the next
+    /// question: "Ready to set up" names them, and only that page sends
+    /// them. The list is left out only when the person has already said yes
+    /// to everything the plan deletes: each disk is the one the cards showed
+    /// (name, model, exact size and what is on it), and it is empty or went
+    /// through the delete screens (`confirmed`). A disk with a system on it
+    /// (Windows, macOS) comes without its contents in the list; the delete
+    /// screens named that system, so there the yes counts for the same disk.
+    /// Anything else is shown.
+    pub fn plan_was_agreed(p: &Plan, shown: &[Disk], confirmed: &[String]) -> bool {
+        !p.erases.is_empty()
+            && p.erases.len() == p.erase_ids.len()
+            && !p.confirm_token.is_empty()
+            && p.erases.iter().all(|(name, _, _, contents)| {
+                shown.iter().any(|d| {
+                    d.name == *name
+                        && d.size_bytes > 0
+                        && (d.contents == *contents
+                            || (!d.usable && d.contents.is_empty() && confirmed.contains(name)))
+                        && p.erase_ids.iter().any(|(n, model, bytes)| {
+                            n == name && *model == d.model && *bytes == d.size_bytes
+                        })
+                }) && (contents.is_empty() || confirmed.contains(name))
+            })
+    }
+
     #[derive(Debug, Clone, PartialEq, Default)]
     pub struct Job {
         pub running: bool,
@@ -592,79 +618,32 @@ pub mod setup {
         NoPassword,
     }
 
-    /// Encryption needs a system password (owner 2026-12-05).
+    /// Encryption needs a system password (owner 2026-12-05). One not
+    /// chosen yet is fine: the lock page comes before it (demo 0.28), and
+    /// setup asks for it next.
     pub fn can_encrypt(pw: PwChoice) -> bool {
-        pw == PwChoice::Set
+        pw != PwChoice::NoPassword
     }
 
-    /// The protect page (flow diagram 1, owner 2026-12-12; UX gate pass 1:
-    /// one question per view). It opens on "stays unlocked"; the
-    /// locked-padlock button starts the encrypt path: explanation, then
-    /// the slide, then the ALP-OS Password typed again, and only then the
-    /// the recovery words.
+    /// The lock page (demo 0.28): the question with its two cards, and
+    /// "Pay Attention!" when the files are to be encrypted.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ProtectView {
-        /// Open padlock: keep the archive unlocked (the default), slide.
-        Unlocked,
-        /// Locked padlock: what encryption does, one sentence and a "?".
-        Explain,
-        /// Locked padlock: the red warning and the slide.
-        Slide,
-        /// The ALP-OS Password typed again.
-        Password,
+    pub enum LockView {
+        /// "Do you want to lock your ALP-Archive?", unlocked by default.
+        Choose,
+        /// "Pay Attention!": what opens an encrypted archive.
+        Attention,
     }
 
-    /// The view the protect page opens on, every time.
-    pub fn protect_start() -> ProtectView {
-        ProtectView::Unlocked
-    }
-
-    /// The view after Continue on the encrypt path (`None`: the answer is
-    /// given, the page is done).
-    pub fn protect_next(view: ProtectView) -> Option<ProtectView> {
-        use ProtectView::*;
-        match view {
-            Explain => Some(Slide),
-            Slide => Some(Password),
-            Unlocked | Password => None,
-        }
+    /// The view after Continue (`None`: the answer is given, the page is
+    /// done). An encrypted archive is only chosen after "Pay Attention!".
+    pub fn lock_next(view: LockView, encrypt: bool) -> Option<LockView> {
+        (view == LockView::Choose && encrypt).then_some(LockView::Attention)
     }
 
     /// The view Back goes to (`None`: leave the page).
-    pub fn protect_back(view: ProtectView) -> Option<ProtectView> {
-        use ProtectView::*;
-        match view {
-            Unlocked => None,
-            Explain => Some(Unlocked),
-            Slide => Some(Explain),
-            Password => Some(Slide),
-        }
-    }
-
-    /// The slide shows on these views only.
-    pub fn protect_has_slide(view: ProtectView) -> bool {
-        matches!(view, ProtectView::Unlocked | ProtectView::Slide)
-    }
-
-    /// Continue on the protect page: a slide view needs the slide at its
-    /// end, the password view a typed password (checked on press).
-    pub fn protect_can_go(view: ProtectView, slid: bool, typed: bool) -> bool {
-        match view {
-            ProtectView::Unlocked | ProtectView::Slide => slid,
-            ProtectView::Explain => true,
-            ProtectView::Password => typed,
-        }
-    }
-
-    /// Why Continue cannot be pressed yet (a text key), shown beside it.
-    pub fn protect_why(view: ProtectView, slid: bool, typed: bool) -> Option<&'static str> {
-        if protect_can_go(view, slid, typed) {
-            None
-        } else if view == ProtectView::Password {
-            Some("protect.why.pw")
-        } else {
-            Some("protect.why.slide")
-        }
+    pub fn lock_back(view: LockView) -> Option<LockView> {
+        (view == LockView::Attention).then_some(LockView::Choose)
     }
 
     /// The whole disk on the stick (a pool, also a mirror of two) is always
@@ -897,6 +876,9 @@ pub mod setup {
     /// itself).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum PwPage {
+        /// What the archive is called (demo 0.28 `name`), before the
+        /// password.
+        Name,
         /// Type the password (twice).
         Password,
         /// Where the photos are kept (the Where page, before-password form).
@@ -925,23 +907,28 @@ pub mod setup {
         pub place: bool,
         /// The disk question was answered (a disk, the whole disk, or Later).
         pub chosen: bool,
+        /// The new archive still has to be named. Never for an old one that
+        /// is opened again: it has its own name.
+        pub unnamed: bool,
         /// Encrypt or keep open was answered.
         pub encrypt: bool,
     }
 
-    /// Setup order (0.2.89 spec 4.1, owner 2026-12-12): where the archive
-    /// goes first, then the ALP-OS Password, then encrypt or keep open.
+    /// Setup order (demo 0.28): where the archive goes first, then encrypt
+    /// or keep open, then its name and the ALP-OS Password.
     pub fn password_page(a: PwAnswers) -> PwPage {
         if a.saving {
             PwPage::Saving
         } else if a.place && !a.chosen {
             PwPage::Where
+        } else if !a.encrypt {
+            PwPage::Protect
+        } else if a.unnamed {
+            PwPage::Name
         } else if !a.held {
             PwPage::Password
-        } else if a.encrypt {
-            PwPage::Summary
         } else {
-            PwPage::Protect
+            PwPage::Summary
         }
     }
 
@@ -2203,37 +2190,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn protect_page_opens_unlocked_and_words_need_slide_and_password() {
-        use super::setup::{
-            ProtectView::*, protect_back, protect_can_go, protect_has_slide, protect_next,
-            protect_start, protect_why,
-        };
-        assert_eq!(protect_start(), Unlocked);
-        // Unlocked: the slide alone confirms.
-        assert!(!protect_can_go(Unlocked, false, false));
-        assert!(protect_can_go(Unlocked, true, false));
-        assert_eq!(protect_next(Unlocked), None);
-        // Encrypt path: explanation, slide, password, in that order only.
-        assert_eq!(protect_next(Explain), Some(Slide));
-        assert_eq!(protect_next(Slide), Some(Password));
-        assert_eq!(protect_next(Password), None);
-        assert!(protect_can_go(Explain, false, false));
-        assert!(!protect_can_go(Slide, false, true));
-        assert!(protect_can_go(Slide, true, false));
-        assert!(!protect_can_go(Password, true, false));
-        assert!(protect_can_go(Password, false, true));
-        // Back walks the same path back to the unlocked view, then leaves.
-        assert_eq!(protect_back(Password), Some(Slide));
-        assert_eq!(protect_back(Slide), Some(Explain));
-        assert_eq!(protect_back(Explain), Some(Unlocked));
-        assert_eq!(protect_back(Unlocked), None);
-        // One question per view: the slide only where it is the question.
-        assert!(protect_has_slide(Unlocked) && protect_has_slide(Slide));
-        assert!(!protect_has_slide(Explain) && !protect_has_slide(Password));
-        // A disabled Continue says why.
-        assert_eq!(protect_why(Slide, false, false), Some("protect.why.slide"));
-        assert_eq!(protect_why(Password, true, false), Some("protect.why.pw"));
-        assert_eq!(protect_why(Explain, false, false), None);
+    fn encrypting_always_passes_pay_attention() {
+        use super::setup::{LockView::*, lock_back, lock_next};
+        // Keeping the files unlocked: the answer at once.
+        assert_eq!(lock_next(Choose, false), None);
+        // Encrypting: first what opens the archive, then the answer.
+        assert_eq!(lock_next(Choose, true), Some(Attention));
+        assert_eq!(lock_next(Attention, true), None);
+        assert_eq!(lock_back(Attention), Some(Choose));
+        assert_eq!(lock_back(Choose), None);
     }
 
     #[test]
@@ -2948,6 +2913,71 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_is_agreed_only_for_the_disks_shown_and_confirmed() {
+        use super::install::{Disk, plan, plan_was_agreed as ok};
+        let p = plan(&json!({
+            "confirm_token": "t",
+            "erases": [
+                {"name": "sda", "model": "Toshiba", "size": "1 TB", "size_bytes": 1000, "contents": []},
+                {"name": "sdb", "model": "WD", "size": "2 TB", "size_bytes": 2000, "contents": ["Windows"]}
+            ]
+        }));
+        let disk = |name: &str, model: &str, bytes: u64, on: &[&str]| Disk {
+            name: name.into(),
+            model: model.into(),
+            size_bytes: bytes,
+            contents: on.iter().map(|s| s.to_string()).collect(),
+            usable: true,
+            ..Disk::default()
+        };
+        let shown = [
+            disk("sda", "Toshiba", 1000, &[]),
+            disk("sdb", "WD", 2000, &["Windows"]),
+        ];
+        let yes = ["sdb".to_string()];
+        assert!(ok(&p, &shown, &yes));
+        // Not through the delete screens, or another disk was.
+        assert!(!ok(&p, &shown, &[]));
+        assert!(!ok(&p, &shown, &["sda".to_string()]));
+        // Swapped under the same name, or something new on it.
+        for other in [
+            disk("sda", "Seagate", 1000, &[]),
+            disk("sda", "Toshiba", 1001, &[]),
+            disk("sda", "Toshiba", 1000, &["Files"]),
+        ] {
+            assert!(!ok(&p, &[other, shown[1].clone()], &yes));
+        }
+        // A Windows disk is listed without its contents: the yes on its own
+        // delete screens counts, and only that.
+        let windows = Disk {
+            usable: false,
+            ..disk("sdb", "WD", 2000, &[])
+        };
+        let listed = [shown[0].clone(), windows.clone()];
+        assert!(ok(&p, &listed, &yes));
+        assert!(!ok(&p, &listed, &[]));
+        let swapped = Disk {
+            size_bytes: 2001,
+            ..windows
+        };
+        assert!(!ok(&p, &[shown[0].clone(), swapped], &yes));
+        // An empty disk that got files since is not that case.
+        let was_empty = disk("sdb", "WD", 2000, &[]);
+        assert!(!ok(&p, &[shown[0].clone(), was_empty], &yes));
+        // A disk the cards never showed; no token; nothing to delete.
+        assert!(!ok(&p, &shown[..1], &yes));
+        let mut q = p.clone();
+        q.confirm_token.clear();
+        assert!(!ok(&q, &shown, &yes));
+        let mut q = p.clone();
+        q.erase_ids.pop();
+        assert!(!ok(&q, &shown, &yes));
+        q.erases.clear();
+        q.erase_ids.clear();
+        assert!(!ok(&q, &shown, &yes));
+    }
+
+    #[test]
     fn the_confirmed_disks_start_only_when_the_fresh_plan_erases_exactly_them() {
         use super::install::{plan, plan_starts_unasked as ok};
         use super::place::Erasable;
@@ -3232,8 +3262,8 @@ mod tests {
             "archive": {"encrypted": false}})));
     }
 
-    /// Laptop report 0.2.88 (stick, first start), in the 0.2.89 order:
-    /// disk step ("Later"), password, encrypt. The password is asked once,
+    /// Laptop report 0.2.88 (stick, first start), in the order of demo
+    /// 0.28: disk step ("Later"), encrypt, password. The password is asked once,
     /// the answers survive every state read while it is saved, and nothing
     /// moves on by itself before it is saved.
     #[test]
@@ -3248,17 +3278,32 @@ mod tests {
         };
         // Nothing answered yet: where the archive goes, first.
         assert_eq!(password_page(stick), PwPage::Where);
-        // A place chosen: the password form, then encrypt or keep open.
+        // A place chosen: encrypt or keep open, then the password form.
         let placed = PwAnswers {
             chosen: true,
             ..stick
         };
-        assert_eq!(password_page(placed), PwPage::Password);
+        assert_eq!(password_page(placed), PwPage::Protect);
+        // A new archive is named before the password, after the lock
+        // question; a password typed before stays.
+        for held in [false, true] {
+            let a = PwAnswers {
+                unnamed: true,
+                encrypt: true,
+                held,
+                ..placed
+            };
+            assert_eq!(password_page(a), PwPage::Name);
+            assert_eq!(
+                password_page(PwAnswers { chosen: false, ..a }),
+                PwPage::Where
+            );
+        }
         let later = PwAnswers {
-            held: true,
+            encrypt: true,
             ..placed
         };
-        assert_eq!(password_page(later), PwPage::Protect);
+        assert_eq!(password_page(later), PwPage::Password);
         // A password typed before the place (Back to the place page) does
         // not skip the place question.
         let typed = PwAnswers {
@@ -3272,11 +3317,11 @@ mod tests {
         let saving = PwAnswers {
             held: false,
             saving: true,
-            encrypt: true,
             ..later
         };
         assert_eq!(password_page(saving), PwPage::Saving);
-        // An installed system has no disk question.
+        // An installed system has no disk question; a password typed
+        // before never skips the lock question.
         let installed = PwAnswers {
             held: true,
             ..PwAnswers::default()
@@ -3368,7 +3413,8 @@ mod tests {
         use super::setup::{PwChoice, can_encrypt, encrypt_after, password_set};
         assert!(can_encrypt(PwChoice::Set));
         assert!(!can_encrypt(PwChoice::NoPassword));
-        assert!(!can_encrypt(PwChoice::Unset));
+        // Asked before the password (demo 0.28), which setup then needs.
+        assert!(can_encrypt(PwChoice::Unset));
         // No password clears "encrypt", and only that.
         assert_eq!(encrypt_after(PwChoice::NoPassword, Some(true)), None);
         assert_eq!(

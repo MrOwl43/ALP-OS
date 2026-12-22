@@ -7,9 +7,7 @@
 //! About page ([`crate::about::specs`]) stays below the cards.
 //!
 //! Pure model over alpd's state; the Updates row is
-//! [`crate::about::update_view`], unchanged. The demo's "Archive name" row
-//! needs an alpd field for the name, which does not exist yet, so it is
-//! left out ([`AboutView::archive_name`] stays `None` until then).
+//! [`crate::about::update_view`], unchanged.
 
 use serde_json::Value;
 
@@ -55,6 +53,8 @@ pub struct AboutView {
     pub password_set: bool,
     /// `None`: no archive yet (no ALP-Archive card).
     pub security: Option<Security>,
+    /// What the family calls the archive (`archive.name`); `None`: it has
+    /// no name yet.
     pub archive_name: Option<String>,
     /// Show the Installation card ("Install on this computer").
     pub offer_install: bool,
@@ -94,6 +94,11 @@ pub fn security(w: &Value) -> Option<Security> {
     })
 }
 
+/// The archive's name as alpd says it (hidden while the screen is locked).
+pub fn archive_name(w: &Value) -> Option<String> {
+    text(&w["archive"]["name"])
+}
+
 pub fn about_view(w: &Value) -> AboutView {
     let stick = w["hardware"]["on_stick"].as_bool() == Some(true);
     AboutView {
@@ -104,7 +109,7 @@ pub fn about_view(w: &Value) -> AboutView {
             Some("password" | "strong")
         ),
         security: security(w),
-        archive_name: None,
+        archive_name: archive_name(w),
         // The installer must be there to offer it (`install.available`).
         offer_install: stick && w["install"]["available"].as_bool() == Some(true),
     }
@@ -119,6 +124,8 @@ pub const KEYS: &[&str] = &[
     "about3.pw.set",
     "about3.pw.none",
     "about3.archive",
+    "about3.name.none",
+    "name3.label",
     "about3.sec.title",
     "about3.sec.cannot",
     "about3.sec.encrypted",
@@ -149,6 +156,10 @@ mod tests {
         assert_eq!(a.security.unwrap().chip, Chip::NotEncrypted);
         assert!(!a.offer_install);
         assert_eq!(a.archive_name, None);
+        let mut w = w;
+        w["archive"]["name"] = json!("Bill's ALP-Archive");
+        let a = about_view(&w);
+        assert_eq!(a.archive_name.as_deref(), Some("Bill's ALP-Archive"));
     }
 
     #[test]

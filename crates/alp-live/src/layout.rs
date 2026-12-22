@@ -53,6 +53,23 @@ pub const UNKNOWN_DEVICE: &str = "Unknown device";
 /// files (owner, 2026-12-22: "day only if there are over 100 files").
 pub const DAY_SPLIT_OVER: usize = 100;
 
+/// The Files page's folder for what was imported (demo 0.28).
+pub const IMPORTED: &str = "Imported";
+
+/// A folder of an import as the Files page shows it, by device, year and
+/// month (demo 0.28): `Cameras/Canon EOS/2026/2026-12/2026-12-10` is
+/// `Imported/Canon EOS/2026/12`. `None` for any other folder.
+pub fn shown(folder: &Path) -> Option<PathBuf> {
+    let mut c = folder.iter().map(|c| c.to_str());
+    let top = c.next()??;
+    if ![CAMERAS, OTHER_FILES].contains(&top) {
+        return None;
+    }
+    let (device, year, month) = (c.next()??, c.next()??, c.next()??);
+    let month = month.strip_prefix(year)?.strip_prefix('-')?;
+    Some([IMPORTED, device, year, month].iter().collect())
+}
+
 /// Longest device or camera folder name, in characters.
 pub const NAME_MAX_CHARS: usize = 64;
 
@@ -520,6 +537,16 @@ mod tests {
     }
 
     #[test]
+    fn an_import_as_the_files_page_shows_it() {
+        let s = |f: &str| shown(Path::new(f)).map(|p| p.to_string_lossy().into_owned());
+        let want = Some("Imported/Canon EOS/2026/12".to_string());
+        assert_eq!(s("Cameras/Canon EOS/2026/2026-12"), want);
+        assert_eq!(s("Cameras/Canon EOS/2026/2026-12/2026-12-10"), want);
+        assert_eq!(s("Phones/Pixel/2026/2026-12"), None);
+        assert_eq!(s("Cameras/Canon EOS/2026"), None);
+    }
+
+    #[test]
     fn days_are_real_calendar_days() {
         assert!(Day::new(2024, 2, 29).is_some());
         assert!(Day::new(2023, 2, 29).is_none());
@@ -672,7 +699,7 @@ mod tests {
     #[test]
     fn phone_backup_goes_by_device_then_year_and_month_without_days() {
         let src = Source::Phone {
-            device: "Omry's Pixel".into(),
+            device: "Bill's Pixel".into(),
         };
         let files: Vec<_> = (0..250)
             .map(|i| {
@@ -688,7 +715,7 @@ mod tests {
         assert!(
             folders(&p)
                 .iter()
-                .all(|f| f == "Phones/Omry's Pixel/2025/2025-03")
+                .all(|f| f == "Phones/Bill's Pixel/2025/2025-03")
         );
         assert!(p.mixed.is_empty());
     }

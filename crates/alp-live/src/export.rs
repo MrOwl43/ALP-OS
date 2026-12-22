@@ -1,0 +1,808 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Copy files out of the archive to a disk of the person's (demo 0.28
+//! `export`). The archive is only read. On the disk everything goes into
+//! one folder of ours, by device, year and month; nothing that is there is
+//! changed or deleted.
+//!
+//! Made for hundreds of gigabytes: files are taken from the lists one by
+//! one, only names are held in memory, and an export that stopped (the disk
+//! unplugged or full, a power cut) goes on where it was: what is safely on
+//! the disk is on a list of ours and is not copied again.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::fail::Fail;
+use crate::filelist::{File, Key};
+use crate::import::{open_file, word};
+use crate::layout::clean_name;
+use crate::{archive, immich, index, media};
+
+/// The folder on the person's disk.
+pub const FOLDER: &str = "ALP-Archive files";
+/// A copy under way; also what a power cut leaves behind.
+const PART: &str = ".alp-copy.part";
+const BLOCK: usize = 1 << 20;
+/// Room that stays free on the disk.
+const KEEP_FREE: u64 = 32 << 20;
+/// FAT32's largest file.
+const FAT32_MAX: u64 = u32::MAX as u64;
+/// The disk is asked to keep what it has after so much, or so many files.
+const KEEP_BYTES: u64 = 512 << 20;
+const KEEP_FILES: usize = 500;
+
+/// Why an export ended before its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stop {
+    Asked,
+    /// The person's disk is gone or cannot be written.
+    Disk(String),
+    /// No room left on it; so much more is needed.
+    Full {
+        more: u64,
+    },
+    /// The archive was closed.
+    Archive,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct At {
+    pub files: u64,
+    pub all_files: u64,
+    pub bytes: u64,
+    pub all_bytes: u64,
+    /// On the disk from an earlier export.
+    pub same: u64,
+    /// Could not be read from the archive.
+    pub failed: u64,
+    /// Too large for a FAT32 disk.
+    pub large: u64,
+}
+
+/// One file to copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// Folder of the archive it is under, and its place there.
+    pub root: PathBuf,
+    pub at: PathBuf,
+    pub name: String,
+    /// Its folder on the disk, below [`FOLDER`].
+    pub folder: PathBuf,
+    pub size: u64,
+}
+
+impl Item {
+    /// The files of one entry of the Files page: itself, and the moving
+    /// half of a live photo. `live`: name and place of that half.
+    pub fn of(f: &File, live: &dyn Fn(&str) -> Option<(String, PathBuf)>) -> Vec<Item> {
+        let mut folder = PathBuf::from(clean_name(&f.device, "Unknown device"));
+        if let Some(d) = f.day {
+            folder.push(d.year_folder());
+            folder.push(format!("{:02}", d.month()));
+        }
+        let one = |root: &str, at: PathBuf, name: &str, size| Item {
+            root: root.into(),
+            at,
+            name: clean_name(name, "file"),
+            folder: folder.clone(),
+            size,
+        };
+        let mut v = Vec::new();
+        match (&f.key, &f.store) {
+            (Key::Archive(at), _) => {
+                v.push(one(archive::FILES_MNT, at.clone(), &f.name, f.size));
+            }
+            (Key::Gallery(_), Some(at)) => {
+                v.push(one(immich::ORIGINALS, at.clone(), &f.name, f.size));
+            }
+            // Its place is not known: counted as not read.
+            (Key::Gallery(_), None) => {
+                v.push(one(immich::ORIGINALS, "-".into(), &f.name, f.size));
+            }
+        }
+        if let Some((name, at)) = f.live.as_deref().and_then(live) {
+            // Beside its photo, under the photo's name.
+            let ext = crate::filelist::extension(&name);
+            let stem = f.name.rsplit_once('.').map_or(f.name.as_str(), |(s, _)| s);
+            v.push(one(
+                immich::ORIGINALS,
+                at,
+                &format!("{stem}.{}", if ext.is_empty() { "mov" } else { &ext }),
+                0,
+            ));
+        }
+        v
+    }
+
+    fn line(&self) -> String {
+        word(&self.root.join(&self.at))
+    }
+}
+
+/// The disk's side of an export.
+pub struct Target<'a> {
+    pub root: &'a Path,
+    pub fat32: bool,
+    /// Free room now.
+    pub free: &'a dyn Fn() -> u64,
+    /// Everything written is really on the disk.
+    pub keep: &'a dyn Fn() -> Result<(), String>,
+    /// Our list of what is safely on it.
+    pub done: &'a Path,
+}
+
+enum Copied {
+    New,
+    Same,
+    Failed,
+    Large,
+}
+
+struct Work<'a> {
+    t: &'a Target<'a>,
+    cancel: &'a AtomicBool,
+    known: HashSet<String>,
+    /// Copied since the last [`Work::keep`].
+    fresh: Vec<String>,
+    fresh_bytes: u64,
+    at: At,
+}
+
+/// Gives every item to what it is called with, until that says `false`.
+type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(Item) -> bool);
+
+/// Copy every file `each` gives. `all`: how many and how much that is.
+pub fn run(
+    t: &Target,
+    all: (u64, u64),
+    each: Each,
+    cancel: &AtomicBool,
+    say: &mut dyn FnMut(At),
+) -> Result<At, (Stop, At)> {
+    let known = fs::File::open(t.done)
+        .map(|f| BufReader::new(f).lines().map_while(Result::ok).collect())
+        .unwrap_or_default();
+    let mut w = Work {
+        t,
+        cancel,
+        known,
+        fresh: Vec::new(),
+        fresh_bytes: 0,
+        at: At {
+            all_files: all.0,
+            all_bytes: all.1,
+            ..At::default()
+        },
+    };
+    say(w.at);
+    let mut stop = None;
+    each(&mut |i: Item| match w.one(&i, say) {
+        Ok(c) => {
+            w.at.files += 1;
+            match c {
+                Copied::New => {}
+                Copied::Same => w.at.same += 1,
+                Copied::Failed => w.at.failed += 1,
+                Copied::Large => w.at.large += 1,
+            }
+            say(w.at);
+            true
+        }
+        Err(s) => {
+            stop = Some(s);
+            false
+        }
+    });
+    let kept = w.keep();
+    match (stop, kept) {
+        (Some(s), _) | (None, Err(s)) => Err((s, w.at)),
+        (None, Ok(())) => Ok(w.at),
+    }
+}
+
+fn disk(e: std::io::Error) -> Stop {
+    match e.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            Stop::Full { more: 0 }
+        }
+        _ => Stop::Disk(e.to_string()),
+    }
+}
+
+impl Work<'_> {
+    /// Make what was copied safe, then note it: never the other way round.
+    fn keep(&mut self) -> Result<(), Stop> {
+        if self.fresh.is_empty() {
+            return Ok(());
+        }
+        (self.t.keep)().map_err(Stop::Disk)?;
+        let mut text = self.fresh.join("\n");
+        text.push('\n');
+        let note = || {
+            if let Some(d) = self.t.done.parent() {
+                fs::create_dir_all(d)?;
+            }
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.t.done)?;
+            f.write_all(b"\n")?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        };
+        if let Err(e) = note() {
+            // Only a later export would copy these again.
+            eprintln!("alpd: export: the list was not kept: {e}");
+        }
+        self.fresh.clear();
+        self.fresh_bytes = 0;
+        Ok(())
+    }
+
+    fn one(&mut self, i: &Item, say: &mut dyn FnMut(At)) -> Result<Copied, Stop> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Asked);
+        }
+        let folder = self.t.root.join(FOLDER).join(&i.folder);
+        let Ok(mut src) = open_file(&i.root, &i.at) else {
+            if fs::read_dir(&i.root).is_err() {
+                return Err(Stop::Archive);
+            }
+            self.at.bytes += i.size;
+            return Ok(Copied::Failed);
+        };
+        let m = src.metadata().map_err(|_| Stop::Archive)?;
+        let size = m.len();
+        // What the list did not know yet (the half of a live photo).
+        self.at.all_bytes = (self.at.all_bytes + size).saturating_sub(i.size);
+        let before = self.at.bytes;
+        let there = |n: u32| folder.join(numbered(&i.name, n));
+        let line = format!("{size} {}", i.line());
+        if self.known.contains(&line) {
+            for n in 1..50 {
+                match fs::metadata(there(n)) {
+                    Ok(t) if t.is_file() && t.len() == size => {
+                        self.at.bytes = before + size;
+                        return Ok(Copied::Same);
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        if self.t.fat32 && size > FAT32_MAX {
+            self.at.bytes = before + size;
+            return Ok(Copied::Large);
+        }
+        let free = (self.t.free)();
+        if free < size + KEEP_FREE {
+            let rest = self.at.all_bytes.saturating_sub(before) + KEEP_FREE;
+            return Err(Stop::Full {
+                more: rest.saturating_sub(free),
+            });
+        }
+        fs::create_dir_all(&folder).map_err(disk)?;
+        // The first free name; the very same file under one is a file that
+        // an earlier export copied but could not note any more.
+        let mut to = None;
+        for n in 1..10_000 {
+            let at = there(n);
+            match fs::metadata(&at) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    to = Some(at);
+                    break;
+                }
+                Err(e) => return Err(disk(e)),
+                Ok(t) if t.is_file() && t.len() == size => {
+                    if self.equal(&mut src, &at)? {
+                        self.note(line, size);
+                        self.at.bytes = before + size;
+                        return Ok(Copied::Same);
+                    }
+                }
+                Ok(_) => {}
+            }
+        }
+        let to = to.ok_or_else(|| Stop::Disk("no free name".into()))?;
+        let part = folder.join(PART);
+        let mut out = fs::File::create(&part).map_err(disk)?;
+        let mut buf = vec![0u8; BLOCK];
+        let mut all = 0u64;
+        let mut read_ok = true;
+        let res = loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                break Err(Stop::Asked);
+            }
+            let n = match src.read(&mut buf) {
+                Ok(0) => break Ok(()),
+                Ok(n) => n,
+                Err(_) => {
+                    read_ok = false;
+                    break Ok(());
+                }
+            };
+            if let Err(e) = out.write_all(&buf[..n]) {
+                break Err(disk(e));
+            }
+            all += n as u64;
+            self.at.bytes = before + all;
+            say(self.at);
+        };
+        if res.is_err() || !read_ok || all != size {
+            drop(out);
+            let _ = fs::remove_file(&part);
+            self.at.bytes = before + if res.is_err() { 0 } else { size };
+            return res.map(|()| Copied::Failed);
+        }
+        if let Ok(t) = m.modified() {
+            let _ = out.set_times(fs::FileTimes::new().set_modified(t));
+        }
+        drop(out);
+        fs::rename(&part, &to).map_err(disk)?;
+        self.at.bytes = before + size;
+        self.note(line, size);
+        if self.fresh.len() >= KEEP_FILES || self.fresh_bytes >= KEEP_BYTES {
+            self.keep()?;
+        }
+        Ok(Copied::New)
+    }
+
+    fn note(&mut self, line: String, size: u64) {
+        self.fresh.push(line);
+        self.fresh_bytes += size;
+    }
+
+    /// Is the file at `there` the same as `src`? Leaves `src` at its start.
+    fn equal(&self, src: &mut fs::File, there: &Path) -> Result<bool, Stop> {
+        use std::io::Seek;
+        let mut other = fs::File::open(there).map_err(disk)?;
+        let (mut a, mut b) = (vec![0u8; BLOCK], vec![0u8; BLOCK]);
+        let same = loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Stop::Asked);
+            }
+            let Ok(n) = src.read(&mut a) else { break false };
+            if n == 0 {
+                break true;
+            }
+            if other.read_exact(&mut b[..n]).is_err() || a[..n] != b[..n] {
+                break false;
+            }
+        };
+        src.rewind().map_err(|_| Stop::Archive)?;
+        Ok(same)
+    }
+}
+
+/// `IMG_1.jpg`, `IMG_1 (2).jpg`, …
+fn numbered(name: &str, n: u32) -> String {
+    if n == 1 {
+        return name.into();
+    }
+    match name.rsplit_once('.').filter(|(s, _)| !s.is_empty()) {
+        Some((stem, ext)) => format!("{stem} ({n}).{ext}"),
+        None => format!("{name} ({n})"),
+    }
+}
+
+// ------------------------------------------------------------------ alpd
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Running,
+    Done,
+    Stopped,
+}
+
+#[derive(Debug)]
+struct Job {
+    phase: Phase,
+    media: String,
+    label: String,
+    at: At,
+    why: Option<(&'static str, String)>,
+    started: Instant,
+}
+
+static JOB: Mutex<Option<Job>> = Mutex::new(None);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
+    JOB.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn update(f: impl FnOnce(&mut Job)) {
+    if let Some(j) = job().as_mut() {
+        f(j);
+    }
+}
+
+pub fn working() -> bool {
+    job().as_ref().is_some_and(|j| j.phase == Phase::Running)
+}
+
+pub fn ask_stop() {
+    CANCEL.store(true, Ordering::Relaxed);
+}
+
+/// Ask it to stop and wait for it. `true`: nothing is copied any more.
+pub fn stop(wait: Duration) -> bool {
+    let t = Instant::now();
+    while working() {
+        ask_stop();
+        if t.elapsed() >= wait {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    true
+}
+
+fn why(s: &Stop) -> (&'static str, String) {
+    match s {
+        Stop::Asked => (
+            "export.stopped",
+            "Stopped. The files copied so far are on the disk.".into(),
+        ),
+        Stop::Disk(e) => {
+            eprintln!("alpd: export: {e}");
+            (
+                "export.gone",
+                "The disk was unplugged or cannot be written. Plug it in again and export once more; nothing is copied twice.".into(),
+            )
+        }
+        Stop::Full { more } => (
+            "export.full",
+            format!(
+                "The disk needs {} GB more free room for the rest.",
+                more.div_ceil(1_000_000_000).max(1)
+            ),
+        ),
+        Stop::Archive => (
+            "export.archive",
+            "Your archive was closed. Open it and export once more; nothing is copied twice."
+                .into(),
+        ),
+    }
+}
+
+/// Gives every file wanted to what it is called with, which says `false`
+/// when no more are needed.
+pub type Files = Box<dyn FnMut(&mut dyn FnMut(File) -> bool) + Send>;
+
+/// Copy `files` (so many, so much) to the disk `media`.
+pub fn start(media: &str, all: (u64, u64), mut files: Files) -> Result<(), Fail> {
+    if !index::is_open() || !archive::is_open() {
+        return Err(Fail::new(
+            "archive.not_open",
+            "Your archive is not ready. Check that all its disks are plugged in.",
+        ));
+    }
+    if all.0 == 0 {
+        return Err(Fail::new(
+            "export.nothing",
+            "No files were found to export.",
+        ));
+    }
+    if crate::importjob::uses(media) {
+        return Err(Fail::new(
+            "media.busy",
+            "Photos are being imported from this disk. Stop the import first.",
+        ));
+    }
+    let (label, same) = media::known_as(media)?;
+    {
+        let mut j = job();
+        if j.as_ref().is_some_and(|j| j.phase == Phase::Running) {
+            return Err(Fail::new("export.busy", "An export is running already."));
+        }
+        *j = Some(Job {
+            phase: Phase::Running,
+            media: media.into(),
+            label,
+            at: At {
+                all_files: all.0,
+                all_bytes: all.1,
+                ..At::default()
+            },
+            why: None,
+            started: Instant::now(),
+        });
+        CANCEL.store(false, Ordering::Relaxed);
+    }
+    let w = match media::mount_rw(media) {
+        Ok(w) => w,
+        Err(f) => {
+            *job() = None;
+            return Err(f);
+        }
+    };
+    std::thread::spawn(move || {
+        let root = w.root.clone();
+        let at_text = root.to_string_lossy().into_owned();
+        let done = index::path("alp/export").join(same);
+        let t = Target {
+            root: &root,
+            fat32: w.fat32,
+            free: &|| index::usage(&at_text).map_or(0, |(_, free)| free),
+            keep: &|| keep(&at_text),
+            done: &done,
+        };
+        let res = run(
+            &t,
+            all,
+            &mut |copy| {
+                files(&mut |f| {
+                    Item::of(&f, &immich::asset_file)
+                        .into_iter()
+                        .all(&mut *copy)
+                })
+            },
+            &CANCEL,
+            &mut |at| update(|j| j.at = at),
+        );
+        let ended = w.finish();
+        let (at, stopped) = match res {
+            Ok(at) => (at, ended.err().map(Stop::Disk)),
+            Err((s, at)) => (at, Some(s)),
+        };
+        eprintln!(
+            "alpd: export: {} of {} files, {} there already, {} not read, {} too large, {}",
+            at.files,
+            at.all_files,
+            at.same,
+            at.failed,
+            at.large,
+            if stopped.is_none() { "done" } else { "stopped" }
+        );
+        update(|j| {
+            j.at = at;
+            j.phase = if stopped.is_none() {
+                Phase::Done
+            } else {
+                Phase::Stopped
+            };
+            j.why = stopped.as_ref().map(why);
+        });
+    });
+    Ok(())
+}
+
+/// Everything written to the disk at `at` is really on it.
+fn keep(at: &str) -> Result<(), String> {
+    let o = Command::new("sync")
+        .args(["--file-system", at])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if o.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+    }
+}
+
+/// `state.export`: only for a signed-in console (it names the disk).
+pub fn json() -> Value {
+    let g = job();
+    let Some(j) = g.as_ref() else {
+        return json!({"phase": "none"});
+    };
+    let copied = j.at.bytes;
+    let left = (j.phase == Phase::Running && copied > 0)
+        .then(|| copied / j.started.elapsed().as_secs().max(1))
+        .filter(|s| *s > 0)
+        .map(|s| j.at.all_bytes.saturating_sub(copied) / s);
+    json!({
+        "phase": match j.phase {
+            Phase::Running => "running",
+            Phase::Done => "done",
+            Phase::Stopped => "stopped",
+        },
+        "media": j.media, "label": j.label, "folder": FOLDER,
+        "files": j.at.files, "all_files": j.at.all_files,
+        "bytes": copied, "all_bytes": j.at.all_bytes,
+        "same": j.at.same, "failed": j.at.failed, "large": j.at.large,
+        "seconds_left": left,
+        "error": j.why.as_ref().map(|(k, m)| json!({"key": k, "message": m})),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Day;
+
+    struct Two {
+        d: PathBuf,
+    }
+
+    impl Two {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("alp-export-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            for x in ["archive", "disk"] {
+                fs::create_dir_all(d.join(x)).unwrap();
+            }
+            Self { d }
+        }
+
+        fn item(&self, at: &str, body: Option<&str>) -> Item {
+            if let Some(b) = body {
+                let p = self.d.join("archive").join(at);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, b).unwrap();
+            }
+            Item {
+                root: self.d.join("archive"),
+                at: at.into(),
+                name: Path::new(at)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                folder: "Pixel/2026/12".into(),
+                size: body.map_or(3, |b| b.len() as u64),
+            }
+        }
+
+        fn run(
+            &self,
+            items: &[Item],
+            free: u64,
+            keep: &dyn Fn() -> Result<(), String>,
+        ) -> Result<At, (Stop, At)> {
+            let disk = self.d.join("disk");
+            let done = self.d.join("notes/done");
+            let t = Target {
+                root: &disk,
+                fat32: false,
+                free: &|| free,
+                keep,
+                done: &done,
+            };
+            let bytes = items.iter().map(|i| i.size).sum();
+            run(
+                &t,
+                (items.len() as u64, bytes),
+                &mut |copy| {
+                    let _ = items.iter().cloned().all(copy);
+                },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+        }
+
+        fn has(&self) -> Vec<(String, String)> {
+            let at = self.d.join("disk").join(FOLDER).join("Pixel/2026/12");
+            let mut v: Vec<_> = fs::read_dir(at)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        fs::read_to_string(e.path()).unwrap(),
+                    )
+                })
+                .collect();
+            v.sort();
+            v
+        }
+    }
+
+    impl Drop for Two {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.d);
+        }
+    }
+
+    const ROOM: u64 = KEEP_FREE + (1 << 20);
+
+    #[test]
+    fn two_photos_of_one_name_and_again() {
+        let t = Two::new("names");
+        let items = [
+            t.item("a/IMG_1.jpg", Some("one")),
+            t.item("b/IMG_1.jpg", Some("two")),
+            t.item("b/gone.jpg", None),
+        ];
+        let at = t.run(&items, ROOM, &|| Ok(())).unwrap();
+        assert_eq!((at.files, at.same, at.failed), (3, 0, 1));
+        assert_eq!(at.bytes, at.all_bytes);
+        let two = [
+            ("IMG_1 (2).jpg".to_string(), "two".to_string()),
+            ("IMG_1.jpg".to_string(), "one".to_string()),
+        ];
+        assert_eq!(t.has(), two);
+        // Once more: nothing is copied twice, with our notes or without.
+        assert_eq!(t.run(&items, ROOM, &|| Ok(())).unwrap().same, 2);
+        fs::remove_dir_all(t.d.join("notes")).unwrap();
+        assert_eq!(t.run(&items, ROOM, &|| Ok(())).unwrap().same, 2);
+        assert_eq!(t.has(), two);
+    }
+
+    #[test]
+    fn what_was_not_kept_is_not_noted() {
+        let t = Two::new("kept");
+        let items = [t.item("a.jpg", Some("one"))];
+        let (s, _) = t
+            .run(&items, ROOM, &|| Err("unplugged".into()))
+            .unwrap_err();
+        assert_eq!(s, Stop::Disk("unplugged".into()));
+        assert!(!t.d.join("notes/done").exists());
+        // The copy was only half there after all: it is made again.
+        let at = t.d.join("disk").join(FOLDER).join("Pixel/2026/12/a.jpg");
+        fs::write(&at, "o\0\0").unwrap();
+        let done = t.run(&items, ROOM, &|| Ok(())).unwrap();
+        assert_eq!(done.same, 0);
+        assert_eq!(t.has()[0], ("a (2).jpg".into(), "one".into()));
+    }
+
+    #[test]
+    fn a_full_disk_stops_before_the_file() {
+        let t = Two::new("full");
+        let items = [t.item("a.jpg", Some("one"))];
+        let (s, at) = t.run(&items, KEEP_FREE + 2, &|| Ok(())).unwrap_err();
+        assert_eq!((s, at.files), (Stop::Full { more: 1 }, 0));
+        assert!(t.has().is_empty());
+    }
+
+    #[test]
+    fn links_in_the_archive_are_not_followed() {
+        let t = Two::new("links");
+        fs::write(t.d.join("secret"), "secret").unwrap();
+        std::os::unix::fs::symlink(t.d.join("secret"), t.d.join("archive/x.jpg")).unwrap();
+        assert_eq!(
+            t.run(&[t.item("x.jpg", None)], ROOM, &|| Ok(()))
+                .unwrap()
+                .failed,
+            1
+        );
+        assert!(t.has().is_empty());
+    }
+
+    #[test]
+    fn where_each_file_goes() {
+        let mut f = File {
+            key: Key::Gallery("x".into()),
+            name: "IMG:1.HEIC".into(),
+            kind: crate::filelist::Kind::Photo,
+            size: 5,
+            day: Day::new(2026, 12, 10),
+            device: "Apple iPhone 15".into(),
+            store: Some("upload/a/b.heic".into()),
+            live: Some("y".into()),
+        };
+        let live = |id: &str| (id == "y").then(|| ("z.MOV".into(), "upload/a/c.mov".into()));
+        let v = Item::of(&f, &live);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].folder, Path::new("Apple iPhone 15/2026/12"));
+        assert_eq!(
+            (v[0].name.as_str(), v[1].name.as_str()),
+            ("IMG 1.HEIC", "IMG 1.mov")
+        );
+        assert_eq!(v[1].at, Path::new("upload/a/c.mov"));
+        f.day = None;
+        f.live = None;
+        f.device = "../x".into();
+        let v = Item::of(&f, &live);
+        assert_eq!(v[0].folder.components().count(), 1);
+        assert!(!v[0].folder.to_string_lossy().contains('/'));
+    }
+
+    #[test]
+    fn numbers_go_before_the_extension() {
+        assert_eq!(numbered("a.b.jpg", 1), "a.b.jpg");
+        assert_eq!(numbered("a.b.jpg", 3), "a.b (3).jpg");
+        assert_eq!(numbered("Read me", 2), "Read me (2)");
+    }
+}

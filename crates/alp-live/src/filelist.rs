@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What the Files page shows (demo 0.28 `files`): the archive's files as
+//! folders by kind, device, year and month, sorted, filtered and searched.
+//!
+//! The folders are a view, not the disk's own (ADR 0051 keeps those): a
+//! photo is found under Photos, under Imported when it was imported, and
+//! under Files from devices. Two lists feed it, both read from the disk as
+//! a stream: what was imported (`import::Catalog`) and the gallery's own
+//! photos and videos (`gallerylist`). In memory are only the rows of the
+//! page asked for, so a million files cost no more than a thousand.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::gallerylist::List;
+use crate::import::Catalog;
+use crate::layout::{self, Day};
+
+pub const DEVICES: &str = "Files from devices";
+/// Files of a camera or phone that says nothing about itself.
+const NO_DEVICE: &str = layout::UNKNOWN_DEVICE;
+/// The folder of files without a day.
+const NO_DATE: &str = "No date";
+/// Rows of one page, and how far down a person can go.
+pub const PAGE: usize = 200;
+pub const DEEPEST: usize = 20_000;
+/// Formats and devices named at most.
+const MOST_NAMES: usize = 200;
+
+/// The page's four kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Document,
+    Other,
+    Photo,
+    Video,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Photo, Kind::Video, Kind::Document, Kind::Other];
+
+    pub fn of(name: &str) -> Kind {
+        match layout::Kind::of(name) {
+            layout::Kind::Photo => return Kind::Photo,
+            layout::Kind::Video => return Kind::Video,
+            _ => {}
+        }
+        match extension(name).as_str() {
+            "pdf" | "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "xls" | "xlsx" | "ods"
+            | "csv" | "ppt" | "pptx" | "odp" | "pages" | "numbers" | "key" | "epub" => {
+                Kind::Document
+            }
+            _ => Kind::Other,
+        }
+    }
+
+    /// Its folder.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Kind::Photo => "Photos",
+            Kind::Video => "Videos",
+            Kind::Document => "Documents",
+            Kind::Other => "Other",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Photo => "photo",
+            Kind::Video => "video",
+            Kind::Document => "document",
+            Kind::Other => "other",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.word() == w)
+    }
+}
+
+/// The lower-case letters after the last dot (`""` for none).
+pub fn extension(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && (1..=10).contains(&ext.len())
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            ext.to_ascii_lowercase()
+        }
+        _ => String::new(),
+    }
+}
+
+/// Where a file is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Key {
+    /// In the archive's own folders.
+    Archive(PathBuf),
+    /// In the photo service, by its id.
+    Gallery(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub key: Key,
+    pub name: String,
+    pub kind: Kind,
+    pub size: u64,
+    pub day: Option<Day>,
+    pub device: String,
+    /// In the photo service's store (`gallerylist::Asset`), and the moving
+    /// half of a live photo.
+    pub store: Option<PathBuf>,
+    pub live: Option<String>,
+}
+
+impl File {
+    /// Its folder below the page's folder `top`, or `None` when it is not
+    /// in there.
+    fn under(&self, top: &str) -> Option<Vec<String>> {
+        let there = match top {
+            DEVICES => {
+                return Some(vec![
+                    self.device.clone(),
+                    self.day.map_or(NO_DATE.into(), Day::day_folder),
+                ]);
+            }
+            layout::IMPORTED => matches!(self.key, Key::Archive(_)),
+            top => self.kind.folder() == top,
+        };
+        there.then(|| match self.day {
+            Some(d) => vec![
+                self.device.clone(),
+                d.year_folder(),
+                format!("{:02}", d.month()),
+            ],
+            None => vec![self.device.clone(), NO_DATE.into()],
+        })
+    }
+
+    /// Its folders below the page's open folder `path`; `None`: not in it.
+    fn below(&self, path: &[String]) -> Option<Vec<String>> {
+        let Some((top, open)) = path.split_first() else {
+            return Some(Vec::new());
+        };
+        let mut at = self.under(top)?;
+        (at.len() >= open.len() && at[..open.len()] == *open).then(|| at.split_off(open.len()))
+    }
+
+    /// Every word is in its name, kind, device or day.
+    fn matches(&self, words: &[String]) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let hay = format!(
+            "{} {} {} {}",
+            self.name,
+            self.kind.word(),
+            self.device,
+            self.day.map_or(String::new(), Day::day_folder)
+        )
+        .to_lowercase();
+        words.iter().all(|w| hay.contains(w.as_str()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    #[default]
+    Name,
+    /// Newest first.
+    Date,
+    Kind,
+    /// Largest first.
+    Size,
+}
+
+impl Sort {
+    pub fn from_word(w: &str) -> Option<Self> {
+        Some(match w {
+            "name" => Self::Name,
+            "date" => Self::Date,
+            "kind" => Self::Kind,
+            "size" => Self::Size,
+            _ => return None,
+        })
+    }
+
+    fn order(self, a: &File, b: &File) -> Ordering {
+        let name = || {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.key.cmp(&b.key))
+        };
+        match self {
+            Self::Name => name(),
+            Self::Date => b.day.cmp(&a.day).then_with(name),
+            Self::Kind => a.kind.cmp(&b.kind).then_with(name),
+            Self::Size => b.size.cmp(&a.size).then_with(name),
+        }
+    }
+}
+
+/// What the page asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ask {
+    /// The open folder; empty: all files.
+    pub path: Vec<String>,
+    pub search: String,
+    pub kind: Option<Kind>,
+    pub format: Option<String>,
+    /// Only this phone, camera or computer (Export).
+    pub device: Option<String>,
+    pub sort: Sort,
+    pub offset: usize,
+}
+
+impl Ask {
+    /// Files are listed without folders: a search, or all of one format.
+    fn flat(&self) -> bool {
+        !self.search.trim().is_empty() || self.format.is_some() || self.device.is_some()
+    }
+
+    fn words(&self) -> Vec<String> {
+        self.search
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Is the file wanted, whatever its folder?
+    fn wants(&self, f: &File, words: &[String]) -> bool {
+        self.kind.is_none_or(|k| k == f.kind)
+            && self
+                .format
+                .as_ref()
+                .is_none_or(|x| extension(&f.name) == *x)
+            && self.device.as_ref().is_none_or(|d| *d == f.device)
+            && f.matches(words)
+    }
+}
+
+/// One page of the answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Page {
+    /// The folders here and how many files each holds.
+    pub folders: Vec<(String, u64)>,
+    pub files: Vec<File>,
+    /// All files here (not only this page's), and their size.
+    pub all: u64,
+    pub bytes: u64,
+    pub more: bool,
+    /// For the menus: every format and device of the archive.
+    pub formats: Vec<String>,
+    pub devices: Vec<String>,
+}
+
+/// Gives every file to what it is called with.
+pub type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(File));
+
+/// Every file of the archive, one after the other.
+pub fn each(catalog: &Path, gallery: &List, say: &mut dyn FnMut(File)) {
+    Catalog::each(catalog, &mut |size, day, at| {
+        let Some(name) = at.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return;
+        };
+        let device = at
+            .iter()
+            .nth(1)
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_else(|| NO_DEVICE.into());
+        say(File {
+            kind: Kind::of(&name),
+            key: Key::Archive(at),
+            name,
+            size,
+            day,
+            device,
+            store: None,
+            live: None,
+        });
+    });
+    gallery.each(&mut |a| {
+        // Imported files are in the catalog already.
+        if a.at.is_none() {
+            say(File {
+                kind: Kind::of(&a.name),
+                key: Key::Gallery(a.id),
+                name: a.name,
+                size: a.size,
+                day: a.day,
+                device: if a.device.is_empty() {
+                    NO_DEVICE.into()
+                } else {
+                    a.device
+                },
+                store: a.store,
+                live: a.live,
+            });
+        }
+    });
+}
+
+/// Answers `ask` from the files `each` gives.
+pub fn page(ask: &Ask, each: Each) -> Page {
+    let words = ask.words();
+    let flat = ask.flat();
+    let offset = ask.offset.min(DEEPEST);
+    let keep = offset + PAGE;
+    let mut p = Page::default();
+    let mut folders: BTreeMap<String, u64> = BTreeMap::new();
+    let mut formats = BTreeSet::new();
+    let mut devices = BTreeSet::new();
+    let mut best: Vec<File> = Vec::new();
+    each(&mut |f: File| {
+        if formats.len() < MOST_NAMES {
+            let x = extension(&f.name);
+            if !x.is_empty() && !formats.contains(&x) {
+                formats.insert(x);
+            }
+        }
+        if devices.len() < MOST_NAMES && !devices.contains(&f.device) {
+            devices.insert(f.device.clone());
+        }
+        // Where it is below the open folder.
+        let rest = match f.below(&ask.path) {
+            None => return,
+            Some(_) if ask.path.is_empty() => None,
+            Some(rest) => Some(rest.first().cloned()),
+        };
+        if !ask.wants(&f, &words) {
+            return;
+        }
+        if !flat {
+            match rest {
+                None => {
+                    // The top: its kind, and Imported beside.
+                    *folders.entry(f.kind.folder().into()).or_default() += 1;
+                    if matches!(f.key, Key::Archive(_)) {
+                        *folders.entry(layout::IMPORTED.into()).or_default() += 1;
+                    }
+                    return;
+                }
+                Some(Some(next)) => {
+                    *folders.entry(next).or_default() += 1;
+                    return;
+                }
+                Some(None) => {}
+            }
+        }
+        p.all += 1;
+        p.bytes += f.size;
+        best.push(f);
+        // Only the rows of this page and those before it stay.
+        if best.len() >= keep * 2 + 1000 {
+            best.sort_by(|a, b| ask.sort.order(a, b));
+            best.truncate(keep);
+        }
+    });
+    best.sort_by(|a, b| ask.sort.order(a, b));
+    p.files = best.into_iter().skip(offset).take(PAGE).collect();
+    p.more = p.all > (offset + p.files.len()) as u64 && offset + PAGE < DEEPEST;
+    p.folders = folders.into_iter().collect();
+    p.folders.sort_by_key(|(n, _)| n.to_lowercase());
+    p.formats = formats.into_iter().collect();
+    p.devices = devices.into_iter().collect();
+    p
+}
+
+/// Every file that `ask` finds in its folder and below, one after the other
+/// and in no order (Export).
+pub fn found(ask: &Ask, each: Each, say: &mut dyn FnMut(File)) {
+    let words = ask.words();
+    each(&mut |f| {
+        if ask.wants(&f, &words) && f.below(&ask.path).is_some() {
+            say(f);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(name: &str, imported: bool, size: u64, day: &str, device: &str) -> File {
+        File {
+            key: if imported {
+                Key::Archive(Path::new("Cameras").join(name))
+            } else {
+                Key::Gallery(name.into())
+            },
+            kind: Kind::of(name),
+            name: name.into(),
+            size,
+            day: Day::parse(day),
+            device: device.into(),
+            store: None,
+            live: None,
+        }
+    }
+
+    fn files() -> Vec<File> {
+        vec![
+            f("IMG_2.jpg", false, 4, "2026-12-10", "Pixel"),
+            f("img_1.jpg", false, 5, "2026-12-11", "Pixel"),
+            f("VID.mp4", false, 100, "2026-11-01", "Pixel"),
+            f("R6.CR3", true, 30, "2026-12-10", "Canon EOS"),
+            f("Letter.pdf", true, 1, "2025-01-02", "WD Elements"),
+            f("old.jpg", false, 2, "", "Unknown device"),
+        ]
+    }
+
+    fn ask(path: &str) -> Ask {
+        Ask {
+            path: path
+                .split('/')
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect(),
+            ..Ask::default()
+        }
+    }
+
+    fn get(a: &Ask) -> (Vec<String>, Vec<String>) {
+        let p = page(a, &mut |say| files().into_iter().for_each(say));
+        (
+            p.folders.iter().map(|(n, c)| format!("{n} {c}")).collect(),
+            p.files.into_iter().map(|f| f.name).collect(),
+        )
+    }
+
+    #[test]
+    fn folders_as_in_the_demo() {
+        let none: Vec<String> = vec![];
+        assert_eq!(
+            get(&ask("")).0,
+            ["Documents 1", "Imported 2", "Photos 4", "Videos 1"]
+        );
+        assert_eq!(
+            get(&ask("Photos")).0,
+            ["Canon EOS 1", "Pixel 2", "Unknown device 1"]
+        );
+        assert_eq!(get(&ask("Photos/Pixel")).0, ["2026 2"]);
+        assert_eq!(get(&ask("Photos/Pixel/2026")).0, ["12 2"]);
+        assert_eq!(
+            get(&ask("Photos/Pixel/2026/12")),
+            (none.clone(), vec!["img_1.jpg".into(), "IMG_2.jpg".into()])
+        );
+        assert_eq!(get(&ask("Photos/Unknown device/No date")).1, ["old.jpg"]);
+        assert_eq!(get(&ask("Imported/Canon EOS/2026/12")).1, ["R6.CR3"]);
+        assert_eq!(
+            get(&ask("Files from devices/Pixel")).0,
+            ["2026-11-01 1", "2026-12-10 1", "2026-12-11 1"]
+        );
+        assert_eq!(get(&ask("Secrets")), (none.clone(), none));
+    }
+
+    #[test]
+    fn search_filters_and_sorts() {
+        let a = |f: &dyn Fn(&mut Ask)| {
+            let mut a = ask("");
+            f(&mut a);
+            get(&a).1
+        };
+        assert_eq!(a(&|a| a.search = "PIXEL 2026-12".into()).len(), 2);
+        assert_eq!(a(&|a| a.search = "photo canon".into()), ["R6.CR3"]);
+        assert_eq!(a(&|a| a.format = Some("pdf".into())), ["Letter.pdf"]);
+        assert_eq!(
+            a(&|a| {
+                a.device = Some("Pixel".into());
+                a.sort = Sort::Size;
+            }),
+            ["VID.mp4", "img_1.jpg", "IMG_2.jpg"]
+        );
+        assert_eq!(
+            a(&|a| {
+                a.search = "jpg".into();
+                a.sort = Sort::Date;
+            }),
+            ["img_1.jpg", "IMG_2.jpg", "old.jpg"]
+        );
+        // A search looks below the open folder only.
+        let mut below = ask("Imported");
+        below.search = "e".into();
+        assert_eq!(get(&below).1.len(), 2);
+    }
+
+    #[test]
+    fn an_export_takes_a_folder_with_all_below() {
+        let got = |a: &Ask| {
+            let mut n = Vec::new();
+            found(a, &mut |say| files().into_iter().for_each(say), &mut |f| {
+                n.push(f.name)
+            });
+            n.len()
+        };
+        assert_eq!(got(&ask("")), 6);
+        assert_eq!(got(&ask("Photos/Pixel")), 2);
+        let mut a = ask("Photos");
+        a.device = Some("Canon EOS".into());
+        assert_eq!(got(&a), 1);
+    }
+
+    #[test]
+    fn long_folders_come_in_pages() {
+        let many = |say: &mut dyn FnMut(File)| {
+            for n in (0..5000).rev() {
+                say(f(&format!("{n:04}.jpg"), false, 1, "2026-12-01", "P"));
+            }
+        };
+        let mut a = ask("Photos/P/2026/12");
+        let p = page(&a, &mut |s| many(s));
+        assert_eq!(
+            (p.all, p.bytes, p.files.len(), p.more),
+            (5000, 5000, PAGE, true)
+        );
+        assert_eq!(p.files[0].name, "0000.jpg");
+        a.offset = 4900;
+        let p = page(&a, &mut |s| many(s));
+        assert_eq!((p.files.len(), p.more), (100, false));
+        assert_eq!(p.files[0].name, "4900.jpg");
+    }
+
+    #[test]
+    fn extensions() {
+        for (n, x) in [
+            ("a.JPG", "jpg"),
+            (".hidden", ""),
+            ("a.", ""),
+            ("a.tar.gz", "gz"),
+            ("Mr. Long name", ""),
+        ] {
+            assert_eq!(extension(n), x, "{n}");
+        }
+    }
+}

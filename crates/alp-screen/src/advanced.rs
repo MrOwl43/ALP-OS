@@ -179,7 +179,13 @@ impl AdvancedUi {
             b.set_valign(gtk4::Align::Center);
             b
         };
-        let tools = adw::PreferencesGroup::new();
+        // The groups of demo 0.28: phones and gallery, disks and archive,
+        // system, reset and delete.
+        let group = |key: &str| adw::PreferencesGroup::builder().title(ctx.t(key)).build();
+        let phones_group = group("adv.g.phones");
+        page.add(&phones_group);
+        let tools = group("adv.g.disks");
+        let system = group("adv.g.system");
         let disks_row = row(
             &ctx.t("set.disks"),
             &ctx.t("set.disks.d"),
@@ -208,7 +214,7 @@ impl AdvancedUi {
         term_row.set_visible(false);
         tools.add(&disks_row);
         tools.add(&files_row);
-        tools.add(&term_row);
+        system.add(&term_row);
         // The activity log (0.2.88 messages): every message, also the cleared ones.
         let log_row = row(
             &ctx.t("msg.log.title"),
@@ -223,14 +229,14 @@ impl AdvancedUi {
         });
         log_row.add_suffix(&log_btn);
         log_row.set_activatable_widget(Some(&log_btn));
-        tools.add(&log_row);
+        system.add(&log_row);
         page.add(&tools);
+        page.add(&system);
 
         // Phones (owner 2026-12-12): the stock Immich app is allowed by
         // default until the ALPArchive app ships; then the default turns
         // off. Turning it on weakens protection: password, warning, slide.
         // Turning it off is at once.
-        let phones_group = adw::PreferencesGroup::new();
         let immich_app = adw::SwitchRow::builder()
             .title(text(&ctx.texts, "set.immichapp", "Allow the Immich app"))
             .subtitle(esc(&text(&ctx.texts,
@@ -246,7 +252,6 @@ impl AdvancedUi {
         );
         immich_app.add_suffix(&style::Help::new(&risk, &risk).button);
         phones_group.add(&immich_app);
-        page.add(&phones_group);
 
         // Scheduled restart (owner 2026-12-21, ADR 0053).
         let reboot = {
@@ -358,7 +363,7 @@ impl AdvancedUi {
             .build();
         page.add(&drivers);
 
-        let danger_group = adw::PreferencesGroup::new();
+        let danger_group = group("adv.g.reset");
         let reset_row = row(
             &ctx.t("admin.reset"),
             &ctx.t("admin.reset.d"),

@@ -1,0 +1,550 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The Import page (demo 0.28 `import`), drawn from the pure model
+//! [`alp_screen::import_view`]. The copy itself runs in alpd; leaving the
+//! page does not stop it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use alp_screen::import_view::{self, Folder, ImportView, Stage, Ticks, count};
+use alp_screen::set::Media;
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use serde_json::{Value, json};
+
+use crate::dialogs::Ctx;
+use crate::style::{self, Tone};
+
+/// The page's name in the stack.
+pub const PAGE: &str = "import3";
+
+type Hook = Rc<dyn Fn()>;
+type OpenFolder = Rc<dyn Fn(Vec<String>)>;
+
+pub struct ImportUi {
+    ctx: Ctx,
+    /// Everything between the title and the buttons.
+    list: gtk4::Box,
+    foot: gtk4::Box,
+    note: style::Note,
+    /// The line that changes while the import works.
+    sub: RefCell<Option<adw::ActionRow>>,
+    shown: RefCell<Option<ImportView>>,
+    ticks: Rc<RefCell<Ticks>>,
+    /// Asked alpd for something; its state does not show it yet.
+    stopping: Cell<bool>,
+    on_back: Hook,
+    on_folder: OpenFolder,
+}
+
+/// A row as in the demo: icon, bold words, a line under it. Names of disks
+/// and folders are never read as markup.
+pub fn row(icon: &str, tone: Tone, title: &str, sub: &str) -> adw::ActionRow {
+    let r = adw::ActionRow::builder()
+        .use_markup(false)
+        .title(title)
+        .subtitle(sub)
+        .title_lines(2)
+        .subtitle_lines(3)
+        .build();
+    r.add_prefix(&style::chip(icon, tone, 20));
+    r
+}
+
+pub fn boxed(rows: &[&gtk4::Widget]) -> gtk4::ListBox {
+    let l = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    for r in rows {
+        l.append(*r);
+    }
+    l
+}
+
+fn clear(b: &gtk4::Box) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
+}
+
+/// The same page, only the numbers moved on.
+fn same_page(a: &ImportView, b: &ImportView) -> bool {
+    a.disks == b.disks
+        && matches!(
+            (&a.stage, &b.stage),
+            (Stage::Looking { .. }, Stage::Looking { .. })
+                | (Stage::Copying { .. }, Stage::Copying { .. })
+        )
+}
+
+impl ImportUi {
+    pub fn new(
+        ctx: &Ctx,
+        on_back: impl Fn() + 'static,
+        on_folder: impl Fn(Vec<String>) + 'static,
+    ) -> Rc<Self> {
+        let list = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .build();
+        let foot = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .halign(gtk4::Align::End)
+            .build();
+        let me = Rc::new(ImportUi {
+            ctx: ctx.clone(),
+            list,
+            foot,
+            note: style::Note::new("bad", ""),
+            sub: RefCell::new(None),
+            shown: RefCell::new(None),
+            ticks: Rc::default(),
+            stopping: Cell::new(false),
+            on_back: Rc::new(on_back),
+            on_folder: Rc::new(on_folder),
+        });
+        let page = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
+        page.append(&style::panel_pinned(
+            &[
+                style::hero("alp:imp", Tone::Ok).upcast_ref(),
+                style::text(&ctx.t("import3.title"), &["title-1"], true).upcast_ref(),
+                style::text(&ctx.t("import3.sub"), &["lead"], true).upcast_ref(),
+                me.note.root.upcast_ref(),
+                me.list.upcast_ref(),
+            ],
+            me.foot.upcast_ref(),
+            760,
+        ));
+        ctx.stack.add_named(&page, Some(PAGE));
+        me
+    }
+
+    /// Shows the page. With one disk plugged in, it is looked through at
+    /// once, as the demo does; reading changes nothing on it.
+    pub fn open(self: &Rc<Self>) {
+        self.note.set("");
+        self.ctx.stack.set_visible_child_name(PAGE);
+        let v = self.shown.borrow().clone();
+        if let Some(v) = v
+            && matches!(v.stage, Stage::Choose | Stage::Done { .. })
+            && let [only] = &v.disks[..]
+        {
+            self.look(&only.id);
+        }
+    }
+
+    /// alpd's state changed (every few seconds).
+    pub fn update(self: &Rc<Self>, state: &Value) {
+        let v = import_view::import_view(state, &self.ctx.texts);
+        let old = self.shown.replace(Some(v.clone()));
+        if old.as_ref() == Some(&v) {
+            return;
+        }
+        if old.as_ref().is_some_and(|o| same_page(o, &v)) {
+            if let Some(r) = self.sub.borrow().as_ref() {
+                r.set_subtitle(&self.moving(&v.stage));
+            }
+            return;
+        }
+        // Another card, or looked through again: every folder is ticked.
+        let folders = |v: &ImportView| match &v.stage {
+            Stage::Found { folders, .. } => Some(folders.clone()),
+            _ => None,
+        };
+        if folders(&v) != old.as_ref().and_then(folders) {
+            *self.ticks.borrow_mut() = Ticks::default();
+        }
+        self.stopping.set(false);
+        self.draw(&v);
+    }
+
+    fn moving(&self, s: &Stage) -> String {
+        let t = &self.ctx.texts;
+        match s {
+            Stage::Looking { files } => count(t, "import3.files", *files),
+            Stage::Copying { .. } if self.stopping.get() => t.t("import3.stopping"),
+            Stage::Copying {
+                files,
+                all,
+                seconds_left,
+            } => {
+                let of = t.fill(
+                    "import3.of",
+                    &[("n", &files.to_string()), ("all", &all.to_string())],
+                );
+                match import_view::left(t, *seconds_left) {
+                    Some(l) => format!("{of} · {l}"),
+                    None => of,
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn ask(self: &Rc<Self>, path: &'static str, body: Value) {
+        self.note.set("");
+        let me = self.clone();
+        self.ctx.post(path, body, move |r| {
+            if let Err(e) = r {
+                me.stopping.set(false);
+                me.note.say("bad", &me.ctx.err_text(&e));
+            }
+            me.ctx.refresh();
+        });
+    }
+
+    fn look(self: &Rc<Self>, media: &str) {
+        self.ask("live/media/import/look", json!({"media": media}));
+    }
+
+    /// A button of the footer or a row.
+    fn button(&self, words: &str, main: bool, f: impl Fn() + 'static) -> gtk4::Button {
+        let b = gtk4::Button::builder()
+            .label(words)
+            .css_classes(if main {
+                &["suggested-action", "pill"][..]
+            } else {
+                &["pill"][..]
+            })
+            .valign(gtk4::Align::Center)
+            .build();
+        b.connect_clicked(move |_| f());
+        b
+    }
+
+    fn disk_row(&self, m: &Media, sum: Option<(u64, u64)>) -> adw::ActionRow {
+        let t = &self.ctx.texts;
+        let name = m.label.clone().unwrap_or_else(|| t.t("import3.disk"));
+        let sub = match sum {
+            Some((files, bytes)) => format!(
+                "{} · {}",
+                count(t, "import3.files", files),
+                import_view::size(bytes)
+            ),
+            None => m
+                .size_bytes
+                .filter(|b| *b > 0)
+                .map(import_view::size)
+                .unwrap_or_default(),
+        };
+        row("media-removable-symbolic", Tone::Blue, &name, &sub)
+    }
+
+    fn draw(self: &Rc<Self>, v: &ImportView) {
+        let t = self.ctx.texts.clone();
+        clear(&self.list);
+        clear(&self.foot);
+        *self.sub.borrow_mut() = None;
+        let back = self.on_back.clone();
+        self.foot
+            .append(&self.button(&t.t("import3.back"), false, move || back()));
+        let using = v.disks.iter().find(|m| Some(&m.id) == v.using.as_ref());
+        let add = |w: &gtk4::Widget| self.list.append(w);
+        let copied = {
+            let n = style::Note::new(
+                "",
+                &format!("{} {}", t.t("import3.copied"), t.t("import3.copied.sub")),
+            );
+            n.root
+        };
+        let sorts = boxed(&[row(
+            "folder-symbolic",
+            Tone::Violet,
+            &t.t("import3.sorts"),
+            &t.t("import3.sorts.sub"),
+        )
+        .upcast_ref()]);
+        let work = |title: &str| {
+            let r = row("emblem-synchronizing-symbolic", Tone::Blue, title, "");
+            r.set_subtitle(&self.moving(&v.stage));
+            r.add_suffix(&gtk4::Spinner::builder().spinning(true).build());
+            *self.sub.borrow_mut() = Some(r.clone());
+            r
+        };
+        match &v.stage {
+            Stage::Nothing => add(boxed(&[row(
+                "media-removable-symbolic",
+                Tone::Grey,
+                &t.t("import3.nothing"),
+                &t.t("import3.nothing.sub"),
+            )
+            .upcast_ref()])
+            .upcast_ref()),
+            Stage::Choose => {
+                add(self.choices(&v.disks).upcast_ref());
+                add(copied.upcast_ref());
+                add(sorts.upcast_ref());
+            }
+            Stage::Looking { .. } => {
+                if let Some(m) = using {
+                    add(boxed(&[self.disk_row(m, None).upcast_ref()]).upcast_ref());
+                }
+                add(boxed(&[work(&t.t("import3.looking")).upcast_ref()]).upcast_ref());
+            }
+            Stage::Found { folders, known } => {
+                if let Some(m) = using {
+                    let mut disks = vec![self.disk_row(m, v.sum)];
+                    disks.extend(self.other_disks(&v.disks, &m.id));
+                    let rows: Vec<&gtk4::Widget> = disks.iter().map(|r| r.upcast_ref()).collect();
+                    add(boxed(&rows).upcast_ref());
+                }
+                add(copied.upcast_ref());
+                if folders.is_empty() {
+                    add(style::text(&t.t("import3.nonew"), &[], false).upcast_ref());
+                }
+                if *known > 0 {
+                    add(
+                        style::text(&count(&t, "import3.known", *known), &["dim-label"], false)
+                            .upcast_ref(),
+                    );
+                }
+                if !folders.is_empty() {
+                    let go = self.button("", true, || {});
+                    self.folders(folders, &go);
+                    add(sorts.upcast_ref());
+                    let (me, f) = (self.clone(), folders.clone());
+                    go.connect_clicked(move |b| {
+                        b.set_sensitive(false);
+                        let (picked, _) = me.ticks.borrow().picked(&f);
+                        me.ask("live/media/import/start", json!({"folders": picked}));
+                    });
+                    self.foot.append(&go);
+                }
+            }
+            Stage::Copying { .. } => {
+                if let Some(m) = using {
+                    let r = self.disk_row(m, None);
+                    add(boxed(&[r.upcast_ref()]).upcast_ref());
+                }
+                add(copied.upcast_ref());
+                let r = work(&t.t("import3.copying"));
+                add(boxed(&[r.upcast_ref()]).upcast_ref());
+                add(style::text(&t.t("import3.leave"), &["dim-label"], false).upcast_ref());
+                let me = self.clone();
+                let stop = self.button(&t.t("import3.stop"), false, || {});
+                stop.connect_clicked(move |b| {
+                    b.set_sensitive(false);
+                    me.stopping.set(true);
+                    if let Some(r) = me.sub.borrow().as_ref() {
+                        r.set_subtitle(&me.ctx.t("import3.stopping"));
+                    }
+                    me.ask("live/media/import/stop", json!({}));
+                });
+                self.foot.append(&stop);
+            }
+            Stage::Done {
+                files,
+                same,
+                failed,
+                folder,
+                folders,
+            } => {
+                let title = if *files == 0 {
+                    t.t("import3.done.none")
+                } else {
+                    count(&t, "import3.done", *files)
+                };
+                let mut sub = Vec::new();
+                match folder {
+                    Some(f) => sub.push(t.fill("import3.into", &[("folder", &f.join(" / "))])),
+                    None if *folders > 1 => {
+                        sub.push(t.fill("import3.into.many", &[("n", &folders.to_string())]));
+                    }
+                    None => {}
+                }
+                if *same > 0 {
+                    sub.push(count(&t, "import3.same", *same));
+                }
+                if *failed > 0 {
+                    sub.push(count(&t, "import3.failed", *failed));
+                }
+                let tone = if *failed > 0 { Tone::Warn } else { Tone::Ok };
+                let r = row("object-select-symbolic", tone, &title, &sub.join(" "));
+                if *folders > 0 {
+                    let (go, at) = (
+                        self.on_folder.clone(),
+                        folder
+                            .clone()
+                            .unwrap_or_else(|| vec!["Imported".to_string()]),
+                    );
+                    r.add_suffix(&self.button(&t.t("import3.open"), false, move || go(at.clone())));
+                }
+                add(boxed(&[r.upcast_ref()]).upcast_ref());
+                self.look_again(v, using, &t.t("import3.more"));
+            }
+            Stage::Stopped { key, why, files } => {
+                let mut sub = vec![t.err(key, why)];
+                if *files > 0 {
+                    sub.push(count(&t, "import3.done", *files) + ".");
+                }
+                add(boxed(&[row(
+                    "dialog-warning-symbolic",
+                    Tone::Warn,
+                    &t.t("import3.stopped"),
+                    &sub.join(" "),
+                )
+                .upcast_ref()])
+                .upcast_ref());
+                self.look_again(v, using, &t.t("import3.again"));
+            }
+        }
+        // The keyboard starts on the last button, the one that goes on; but
+        // never on Stop, where a second press of Enter would land.
+        let first = matches!(v.stage, Stage::Copying { .. });
+        if self.ctx.stack.visible_child_name().as_deref() == Some(PAGE)
+            && let Some(b) = if first {
+                self.foot.first_child()
+            } else {
+                self.foot.last_child()
+            }
+        {
+            b.grab_focus();
+        }
+    }
+
+    /// A button that looks through the same disk again; without that disk,
+    /// the others to choose from.
+    fn look_again(self: &Rc<Self>, v: &ImportView, using: Option<&Media>, words: &str) {
+        match using {
+            Some(m) => {
+                let (me, id) = (self.clone(), m.id.clone());
+                self.foot
+                    .append(&self.button(words, true, move || me.look(&id)));
+            }
+            None if !v.disks.is_empty() => self.list.append(&self.choices(&v.disks)),
+            None => {}
+        }
+    }
+
+    fn choices(self: &Rc<Self>, disks: &[Media]) -> gtk4::ListBox {
+        let rows = self.other_disks(disks, "");
+        boxed(
+            &rows
+                .iter()
+                .map(|r| r.upcast_ref::<gtk4::Widget>())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// Rows with "Choose" for every disk but `not`.
+    fn other_disks(self: &Rc<Self>, disks: &[Media], not: &str) -> Vec<adw::ActionRow> {
+        disks
+            .iter()
+            .filter(|m| m.id != not)
+            .map(|m| {
+                let r = self.disk_row(m, None);
+                let (me, id) = (self.clone(), m.id.clone());
+                let b = self.button(&self.ctx.t("import3.choose"), false, move || me.look(&id));
+                r.add_suffix(&b);
+                r.set_activatable_widget(Some(&b));
+                r
+            })
+            .collect()
+    }
+
+    /// The folders with their ticks, a search and "Select all / none".
+    fn folders(self: &Rc<Self>, folders: &[Folder], go: &gtk4::Button) {
+        let t = self.ctx.texts.clone();
+        let tools = gtk4::Box::builder().spacing(style::px(8)).build();
+        let search = gtk4::SearchEntry::builder()
+            .placeholder_text(t.t("import3.search"))
+            .hexpand(true)
+            .text(self.ticks.borrow().search.as_str())
+            .build();
+        style::name(&search, &t.t("import3.search"));
+        tools.append(&search);
+        let list = boxed(&[]);
+        let nomatch = style::text(&t.t("import3.nomatch"), &["dim-label"], false);
+        let mut checks = Vec::new();
+        for f in folders {
+            let r = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(f.name.as_str())
+                .subtitle(f.what.as_str())
+                .build();
+            let c = gtk4::CheckButton::builder()
+                .active(self.ticks.borrow().on(f))
+                .valign(gtk4::Align::Center)
+                .build();
+            style::name(&c, &format!("{}, {}", f.name, f.what));
+            r.add_prefix(&style::chip("folder-symbolic", Tone::Warn, 16));
+            r.add_prefix(&c);
+            r.add_suffix(
+                &gtk4::Label::builder()
+                    .label(import_view::size(f.bytes))
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+            r.set_activatable_widget(Some(&c));
+            list.append(&r);
+            checks.push((r, c));
+        }
+        let checks = Rc::new(checks);
+        let folders = Rc::new(folders.to_vec());
+        // The main button says how many files that is.
+        let say = {
+            let (ticks, folders, go, t) = (
+                self.ticks.clone(),
+                folders.clone(),
+                go.clone(),
+                self.ctx.texts.clone(),
+            );
+            Rc::new(move || {
+                let (_, n) = ticks.borrow().picked(&folders);
+                go.set_label(&count(&t, "import3.go", n));
+                go.set_sensitive(n > 0);
+            })
+        };
+        say();
+        for (f, (_, c)) in folders.iter().zip(checks.iter()) {
+            let (ticks, say, n) = (self.ticks.clone(), say.clone(), f.n);
+            c.connect_toggled(move |c| {
+                if c.is_active() {
+                    ticks.borrow_mut().off.remove(&n);
+                } else {
+                    ticks.borrow_mut().off.insert(n);
+                }
+                say();
+            });
+        }
+        for (key, on) in [("import3.all", true), ("import3.none", false)] {
+            let checks = checks.clone();
+            tools.append(&self.button(&t.t(key), false, move || {
+                for (_, c) in checks.iter() {
+                    c.set_active(on);
+                }
+            }));
+        }
+        let see = {
+            let (ticks, folders, checks, list, nomatch) = (
+                self.ticks.clone(),
+                folders,
+                checks,
+                list.clone(),
+                nomatch.clone(),
+            );
+            move || {
+                let ticks = ticks.borrow();
+                let seen: Vec<usize> = ticks.seen(&folders).iter().map(|f| f.n).collect();
+                for (f, (r, _)) in folders.iter().zip(checks.iter()) {
+                    r.set_visible(seen.contains(&f.n));
+                }
+                list.set_visible(!seen.is_empty());
+                nomatch.set_visible(seen.is_empty());
+            }
+        };
+        see();
+        let ticks = self.ticks.clone();
+        search.connect_search_changed(move |s| {
+            ticks.borrow_mut().search = s.text().to_string();
+            see();
+        });
+        self.list.append(&tools);
+        self.list.append(&list);
+        self.list.append(&nomatch);
+    }
+}

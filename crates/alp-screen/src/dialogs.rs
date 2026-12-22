@@ -297,7 +297,7 @@ fn wait(ctx: &Ctx, note: &Rc<style::Note>, go: &gtk4::Button, secs: u64) {
 /// mirrors in a right-to-left layout.
 pub struct Slide {
     pub root: gtk4::Box,
-    knob: gtk4::Box,
+    knob: gtk4::Image,
     fill: gtk4::Box,
     label: gtk4::Label,
     track: gtk4::Overlay,
@@ -332,13 +332,13 @@ impl Slide {
             .valign(gtk4::Align::Center)
             .can_target(false)
             .build();
-        let knob = gtk4::Box::builder()
-            .css_classes(["slide-knob"])
-            .halign(gtk4::Align::Start)
-            .valign(gtk4::Align::Center)
-            .focusable(true)
-            .build();
-        knob.append(&style::icon("go-next-symbolic", 22));
+        // An image, not a box: Tab skips a GTK box even when it can take
+        // the focus, so the slide could not be reached from the keyboard.
+        let knob = style::icon("go-next-symbolic", 22);
+        knob.add_css_class("slide-knob");
+        knob.set_halign(gtk4::Align::Start);
+        knob.set_valign(gtk4::Align::Center);
+        knob.set_focusable(true);
         knob.set_accessible_role(gtk4::AccessibleRole::Slider);
         knob.update_property(&[
             gtk4::accessible::Property::Label(label),
@@ -351,7 +351,7 @@ impl Slide {
         track.set_child(Some(&fill));
         track.add_overlay(&lbl);
         track.add_overlay(&knob);
-        let hint = style::text(&texts.t("slide.hint"), &["dim-label"], true);
+        let hint = style::text(&texts.t("slide.hold"), &["dim-label", "caption"], true);
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(6))
@@ -440,8 +440,66 @@ impl Slide {
                 glib::Propagation::Stop
             });
         }
+        // Enter or Space held for two seconds fills it (demo 0.28); let go
+        // early, it goes back.
+        let since: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
+        let hold = gtk4::EventControllerKey::new();
+        {
+            let (s2, since) = (s.clone(), since.clone());
+            hold.connect_key_pressed(move |_, key, _, _| {
+                use alp_screen::holdkey;
+                use gtk4::gdk::Key;
+                if !matches!(key, Key::Return | Key::KP_Enter | Key::space) {
+                    return glib::Propagation::Proceed;
+                }
+                if s2.done.get() || since.get().is_some() {
+                    return glib::Propagation::Stop;
+                }
+                since.set(Some(std::time::Instant::now()));
+                let (s3, since) = (s2.clone(), since.clone());
+                glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                    let Some(t) = since.get() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let ms = t.elapsed().as_millis() as u64;
+                    s3.set(holdkey::value_after(ms) / 100.0);
+                    if holdkey::confirmed(ms) {
+                        since.set(None);
+                        s3.finish();
+                        return glib::ControlFlow::Break;
+                    }
+                    glib::ControlFlow::Continue
+                });
+                glib::Propagation::Stop
+            });
+        }
+        let let_go = {
+            let (s2, since) = (s.clone(), since);
+            move || {
+                if since.take().is_some() && !s2.done.get() {
+                    s2.set(0.0);
+                }
+            }
+        };
+        {
+            let f = let_go.clone();
+            hold.connect_key_released(move |_, _, _, _| f());
+        }
+        // Away from the knob, or the page gone: the hold is over.
+        let focus = gtk4::EventControllerFocus::new();
+        focus.connect_leave(move |_| let_go());
         knob.add_controller(keys);
+        knob.add_controller(hold);
+        knob.add_controller(focus);
         s
+    }
+
+    /// Greyed and out of reach until the page's ticks are set.
+    pub fn set_open(&self, open: bool) {
+        self.track.set_sensitive(open);
+        if !open && !self.done.get() {
+            self.set(0.0);
+        }
     }
 
     /// The knob's travel in pixels.

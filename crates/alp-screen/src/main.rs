@@ -16,10 +16,13 @@ mod disk;
 mod disk_page;
 mod disks;
 mod display;
+mod export_page;
 mod files;
+mod files3;
 mod gallery;
 mod health;
 mod home3;
+mod import_page;
 mod install;
 mod lockalert;
 mod messages;
@@ -107,6 +110,8 @@ struct Ui {
     gallery: Rc<photos::PhotosUi>,
     /// The 0.3 Home tiles (`home_view`).
     tiles: Rc<home3::Home3>,
+    /// The Files page, with Import.
+    files3: Rc<files3::FilesUi>,
     /// Open-padlock card: shown only while the archive is not encrypted.
     open_banner: gtk4::Box,
     /// The Health page behind the Health tile.
@@ -607,6 +612,10 @@ fn build(app: &adw::Application) {
         gallery_why: RefCell::new(String::new()),
         gallery: gallery.clone(),
         tiles,
+        files3: files3::FilesUi::new(&ctx, {
+            let s = stack.clone();
+            move || s.set_visible_child_name("home")
+        }),
         open_banner,
         health,
         inst: inst.clone(),
@@ -893,11 +902,6 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         let c = ctx.clone();
-        let files = home3::files_page(&ui.texts, {
-            let s = ui.stack.clone();
-            move || s.set_visible_child_name("home")
-        });
-        ui.stack.add_named(&files, Some("files3"));
         ui.tiles.set_on_go(move |g| {
             use alp_screen::home_view::Go;
             match g {
@@ -922,7 +926,7 @@ fn build(app: &adw::Application) {
                         d.present(Some(&anchor));
                     });
                 }
-                Go::Files => u.stack.set_visible_child_name("files3"),
+                Go::Files => u.files3.open(),
                 Go::AddPhone => u.pair.open(),
                 Go::Settings(id) => {
                     let tab = alp_screen::settings_tabs::open(id);
@@ -1360,6 +1364,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
                 draw_alerts(ui);
                 ui.msgs.update(&w);
+                ui.files3.update(&w);
                 ui.log.set_zone(dialogs::zone_of(&w));
                 ui.set.notes.set_zone(dialogs::zone_of(&w));
             }
