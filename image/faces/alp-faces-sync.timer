@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Face recognition (ADR 0052): a run every 15 minutes while the box is up.
-# Each run analyses at most 200 new photos and saves progress every 25, so
-# a large archive is worked through over many runs and a restart or power
+# Each run works for up to 30 minutes and saves progress every 25 photos,
+# so a large archive is worked through over many runs and a restart or power
 # cut loses little. Started by alpd with the photo service (wiring).
 [Unit]
 Description=ALPArchive face recognition timer

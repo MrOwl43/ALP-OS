@@ -10,7 +10,7 @@
 //!    it named right and wrong, how many became questions, and how many
 //!    stayed unnamed.
 
-use crate::family::{self, Face, Knowledge, Settings};
+use crate::family::{self, Face, Knowledge, Settings, dot};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -41,10 +41,6 @@ pub struct Report {
     pub named_wrong: usize,
     pub asked: usize,
     pub unnamed: usize,
-}
-
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 /// Builds the report. `confirm` faces per person are given to the family
@@ -163,6 +159,7 @@ impl fmt::Display for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::family::quantise;
     use crate::testutil::{Rng, noisy};
 
     #[test]
@@ -180,7 +177,7 @@ mod tests {
                         photo: id,
                         taken_at: None,
                         good: true,
-                        embedding: noisy(&mut r, b, 0.6),
+                        embedding: quantise(&noisy(&mut r, b, 0.6)),
                     },
                 });
                 id += 1;

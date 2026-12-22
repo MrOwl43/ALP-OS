@@ -132,21 +132,30 @@ each seen many times, so the system can make up much of the gap around the model
 ## Large archives (owner, 2026-12-22: hundreds of GB to terabytes)
 
 Built now: a photo is analysed once and again only when its checksum changes; progress is
-saved every 25 photos, so a restart or power cut loses at most that; each run analyses at
-most 200 photos, newest first, at idle CPU and disk priority with a memory cap; when the
+saved every 25 photos, so a restart or power cut loses at most that; each run works for up
+to 30 minutes, newest photos first, at idle CPU and disk priority with a memory cap; when the
 archive disk goes away the photo service stops, the run fails without losing state and the
 next run carries on.
 
-What still grows with the archive, to fix before a real large archive (next step, in this
-order):
+Done 2026-12-22 (branch claude/0.3-faces-scale):
 
-| What | Grows with | Fix |
+| What | Before | Now |
 |---|---|---|
-| `photos.bin` in memory and rewritten at every save | faces x 2 KB (100,000 faces: about 200 MB) | append-only segments, 1-byte vector values (512 B a face), a small index in memory |
-| `family::organise` each run | all faces x people x 8 reference faces, plus unknown faces x groups | incremental: only new faces and faces touched by a family answer; a cap on unknown faces compared |
-| `pull` reads every photo that has ALP faces | photos with faces (one call each, every run) | check only people whose face count changed |
-| full photo list every run | all photos (one call per 500) | a "changed since" cursor; full list once a day for deletions |
-| `eval` pairs | test photos squared | test tool only |
+| Saving progress | the whole photos file rewritten every 25 photos | `photos.log`: each change appends a small record; rewritten once when over half is outdated; a record cut by a power cut is dropped |
+| Vectors in memory and on disk | 4 bytes a number (2 KB a face) | 1 byte a number (`family::quantise`, cosines change under 0.01): about 0.55 KB a face with its box |
+| Deciding who is who | over every face on every run | only when the run caught up with the archive, the family changed something, or once a day |
+| Reading the family's changes | every photo with ALP faces on every run | only people whose photo count changed (`/people/{id}/statistics`), everything once a day |
+| A run's length | 200 photos | 30 minutes (`--minutes`), newest photos first |
+| New groups | unbounded (archives full of strangers) | at most 1,000 per pass (`max_new_groups`); bursts compare at most 50 neighbours |
+| Face lookups when writing to Immich | one search over all faces per face | one map built per run |
+
+Still grows with the archive: memory of a run, about 0.55 KB a face plus about 0.2 KB a
+photo while the photos file is open (100,000 photos with 150,000 faces: about 100 MB;
+1,000,000 photos: about 1 GB, so only on the top hardware level); the full photo list read
+once per run (one call per 500 photos); the daily decision over all faces (faces x people x
+up to 8 reference faces). If real archives show these too large, the next steps are a
+"changed since" cursor for the list and an incremental decision that keeps each face's
+result and looks only at new faces and at faces near a family answer.
 
 Numbers to measure on real hardware: photos per hour per hardware level, memory of a run,
 length of a run with nothing new, calls to the photo service per run, size of the face

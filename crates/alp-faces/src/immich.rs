@@ -82,6 +82,9 @@ pub trait Api {
     fn assets(&mut self, page: u32) -> Result<(Vec<RemoteAsset>, Option<u32>), ApiError>;
     /// The photo's preview as JPEG bytes.
     fn preview(&mut self, asset: &str) -> Result<Vec<u8>, ApiError>;
+    /// How many photos show this person (a cheap way to see that the family
+    /// changed something about them).
+    fn person_asset_count(&mut self, id: &str) -> Result<usize, ApiError>;
 }
 
 /// Which Immich people and faces ALP created. Saved next to the knowledge
@@ -97,6 +100,8 @@ pub struct Map {
     /// Faces the family moved to a person of their own (or to nobody) in the
     /// app: theirs from then on, never drawn again by ALP.
     pub released: BTreeSet<FaceId>,
+    /// Photo count of each ALP-made Immich person after ALP's last write.
+    pub counts: BTreeMap<String, usize>,
 }
 
 /// Where the map lives on the box (inside the encrypted index).
@@ -127,6 +132,9 @@ impl Map {
         }
         for (f, (rf, rp)) in &self.faces {
             s.push_str(&format!("face {f} {rf} {rp}\n"));
+        }
+        for (r, n) in &self.counts {
+            s.push_str(&format!("count {r} {n}\n"));
         }
         for f in &self.released {
             s.push_str(&format!("released {f}\n"));
@@ -170,6 +178,9 @@ impl Map {
                 ["face", a, b, c] => {
                     m.faces.insert(num(a)?, (id(b)?, id(c)?));
                 }
+                ["count", a, b] => {
+                    m.counts.insert(id(a)?, num(b)? as usize);
+                }
                 ["released", a] => {
                     m.released.insert(num(a)?);
                 }
@@ -193,6 +204,10 @@ impl Map {
 pub struct Report {
     /// Photos the service has (when the whole list was read).
     pub photos_total: usize,
+    /// Photos still waiting to be analysed after this run.
+    pub photos_waiting: usize,
+    /// Whether this run decided who is who and wrote it to Immich.
+    pub organised: bool,
     /// Photos analysed before this run and still unchanged.
     pub photos_done: usize,
     pub analysed: usize,
@@ -207,11 +222,14 @@ pub struct Report {
 pub type Analyse<'a> = dyn FnMut(&[u8]) -> Result<(u32, u32, Vec<Observation>), String> + 'a;
 
 /// Step 1: reads what the family changed in the Immich app since the last run.
+/// Only people whose photo count changed since ALP's last write are looked
+/// at photo by photo, unless `full` (once a day).
 pub fn pull(
     api: &mut dyn Api,
     map: &mut Map,
     k: &mut Knowledge,
     photos: &Photos,
+    full: bool,
     r: &mut Report,
 ) -> Result<(), ApiError> {
     let remote: BTreeMap<String, String> =
@@ -270,11 +288,28 @@ pub fn pull(
         }
     }
 
-    // Faces moved or removed in the app.
+    // Faces moved or removed in the app, for the people whose count moved.
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+    for rid in map
+        .people
+        .values()
+        .chain(map.groups.keys())
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let n = api.person_asset_count(&rid)?;
+        if full || map.counts.get(&rid) != Some(&n) {
+            changed.insert(rid);
+        }
+    }
+    let asset_of = photos.asset_of_faces();
     let mut by_asset: BTreeMap<String, Vec<FaceId>> = BTreeMap::new();
-    for f in map.faces.keys() {
-        if let Some((asset, _, _)) = photos.find(*f) {
-            by_asset.entry(asset.to_owned()).or_default().push(*f);
+    for (f, (_, rp)) in &map.faces {
+        if !changed.contains(rp) {
+            continue;
+        }
+        if let Some(asset) = asset_of.get(f) {
+            by_asset.entry((*asset).to_owned()).or_default().push(*f);
         }
     }
     for (asset, faces) in by_asset {
@@ -326,16 +361,31 @@ pub fn pull(
 /// power cut loses at most this much work.
 pub const CHECKPOINT_EVERY: usize = 25;
 
+/// How much one run may do.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Most photos analysed in one run.
+    pub photos: usize,
+    /// No new photo is started after this moment.
+    pub until: Option<std::time::Instant>,
+}
+
+impl Limits {
+    fn reached(&self, r: &Report) -> bool {
+        r.analysed >= self.photos || self.until.is_some_and(|t| std::time::Instant::now() >= t)
+    }
+}
+
 /// Step 2: finds faces in photos not analysed yet or changed since, newest
-/// first, at most `limit` of them; `checkpoint` saves progress every
+/// first, within `limits`; `checkpoint` saves progress every
 /// [`CHECKPOINT_EVERY`] photos. Photos the service no longer lists are
 /// forgotten (once the whole list has been read).
 pub fn analyse_new(
     api: &mut dyn Api,
     analyse: &mut Analyse<'_>,
     photos: &mut Photos,
-    limit: usize,
-    checkpoint: &mut dyn FnMut(&Photos),
+    limits: Limits,
+    checkpoint: &mut dyn FnMut(&mut Photos),
     r: &mut Report,
 ) -> Result<(), ApiError> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -347,15 +397,12 @@ pub fn analyse_new(
                 continue;
             }
             seen.insert(a.id.clone());
-            if photos
-                .photos
-                .get(&a.id)
-                .is_some_and(|p| p.checksum == a.checksum)
-            {
+            if photos.get(&a.id).is_some_and(|p| p.checksum == a.checksum) {
                 r.photos_done += 1;
                 continue;
             }
-            if r.analysed + r.unreadable >= limit {
+            if limits.reached(r) {
+                r.photos_waiting += 1;
                 continue;
             }
             let bytes = api.preview(&a.id)?;
@@ -378,11 +425,11 @@ pub fn analyse_new(
                     score: o.detection.score,
                     turn: o.quality.turn,
                     good: o.good,
-                    embedding: o.embedding,
+                    embedding: family::quantise(&o.embedding),
                 })
                 .collect();
-            photos.photos.insert(
-                a.id,
+            photos.put(
+                &a.id,
                 Photo {
                     checksum: a.checksum,
                     taken_at: a.taken_at,
@@ -401,6 +448,17 @@ pub fn analyse_new(
     r.photos_total = seen.len();
     photos.keep_only(&|a| seen.contains(a));
     Ok(())
+}
+
+fn locate<'a>(
+    photos: &'a Photos,
+    asset_of: &BTreeMap<FaceId, &'a str>,
+    face: FaceId,
+) -> Option<(&'a str, &'a Photo, &'a StoredFace)> {
+    let asset = *asset_of.get(&face)?;
+    let photo = photos.get(asset)?;
+    let f = photo.faces.iter().find(|x| x.id == face)?;
+    Some((asset, photo, f))
 }
 
 fn bbox(f: &StoredFace, p: &Photo) -> [i64; 4] {
@@ -422,6 +480,7 @@ pub fn push(
     out: &Outcome,
     r: &mut Report,
 ) -> Result<(), ApiError> {
+    let asset_of = photos.asset_of_faces();
     let mut want: BTreeMap<FaceId, String> = BTreeMap::new();
 
     // Named people.
@@ -495,7 +554,7 @@ pub fn push(
                 r.moved_faces += 1;
             }
             None => {
-                let Some((asset, photo, face)) = photos.find(*f) else {
+                let Some((asset, photo, face)) = locate(photos, &asset_of, *f) else {
                     continue;
                 };
                 api.create_face(asset, rid, (photo.width, photo.height), bbox(face, photo))?;
@@ -513,7 +572,7 @@ pub fn push(
             .filter(|x| !known.contains(&x.id))
             .collect();
         for f in faces {
-            let Some((_, photo, face)) = photos.find(f) else {
+            let Some((_, photo, face)) = locate(photos, &asset_of, f) else {
                 continue;
             };
             let [x, y, w, h] = bbox(face, photo);
@@ -529,11 +588,28 @@ pub fn push(
             }
         }
     }
+    // Remember the counts after ALP's own writes, so the next run only looks
+    // at people the family changed.
+    map.counts.clear();
+    for rid in map
+        .people
+        .values()
+        .chain(map.groups.keys())
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        let n = api.person_asset_count(&rid)?;
+        map.counts.insert(rid, n);
+    }
     Ok(())
 }
 
-/// One full run: read the family's changes, analyse up to `limit` new
-/// photos, decide, write back.
+/// One run: read the family's changes, analyse new photos within
+/// `limits`, and decide and write back when the run caught up with the
+/// archive, when the family changed something, or when `full` (once a day;
+/// it also re-reads every person's photos). While a large archive is still
+/// being worked through, runs only analyse, so deciding who is who does not
+/// repeat over every face on every run.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_once(
     api: &mut dyn Api,
@@ -542,15 +618,20 @@ pub fn sync_once(
     k: &mut Knowledge,
     photos: &mut Photos,
     settings: &family::Settings,
-    limit: usize,
-    checkpoint: &mut dyn FnMut(&Photos),
+    limits: Limits,
+    full: bool,
+    checkpoint: &mut dyn FnMut(&mut Photos),
 ) -> Result<Report, ApiError> {
     let mut r = Report::default();
-    pull(api, map, k, photos, &mut r)?;
-    analyse_new(api, analyse, photos, limit, checkpoint, &mut r)?;
-    let faces = photos.faces();
-    let out = family::organise(&faces, k, settings);
-    push(api, map, k, photos, &out, &mut r)?;
+    pull(api, map, k, photos, full, &mut r)?;
+    analyse_new(api, analyse, photos, limits, checkpoint, &mut r)?;
+    if r.photos_waiting == 0 || r.family_changes > 0 || full {
+        let faces = photos.faces();
+        let out = family::organise(&faces, k, settings);
+        drop(faces);
+        push(api, map, k, photos, &out, &mut r)?;
+        r.organised = true;
+    }
     Ok(r)
 }
 
@@ -799,6 +880,18 @@ mod http {
             Ok((out, next))
         }
 
+        fn person_asset_count(&mut self, pid: &str) -> Result<usize, ApiError> {
+            let v = self.json(
+                "GET",
+                &format!("/people/{}/statistics", need_uuid(pid)?),
+                None,
+            )?;
+            v["assets"]
+                .as_u64()
+                .map(|n| n as usize)
+                .ok_or_else(|| ApiError("statistics without a count".into()))
+        }
+
         fn preview(&mut self, asset: &str) -> Result<Vec<u8>, ApiError> {
             Ok(self
                 .call(
@@ -944,6 +1037,15 @@ mod tests {
         fn preview(&mut self, asset: &str) -> Result<Vec<u8>, ApiError> {
             Ok(asset.as_bytes().to_vec())
         }
+        fn person_asset_count(&mut self, id: &str) -> Result<usize, ApiError> {
+            let assets: BTreeSet<&String> = self
+                .faces
+                .values()
+                .filter(|(_, p, _)| p.as_deref() == Some(id))
+                .map(|(a, _, _)| a)
+                .collect();
+            Ok(assets.len())
+        }
     }
 
     fn obs(e: Vec<f32>) -> Observation {
@@ -1004,7 +1106,11 @@ mod tests {
             k,
             p,
             &family::Settings::default(),
-            100,
+            Limits {
+                photos: 100,
+                until: None,
+            },
+            false,
             &mut |_| {},
         )
         .unwrap()
@@ -1130,11 +1236,16 @@ mod tests {
             &mut k,
             &mut p,
             &s,
-            4,
+            Limits {
+                photos: 4,
+                until: None,
+            },
+            false,
             &mut |_| saves += 1,
         )
         .unwrap();
-        assert_eq!((r.analysed, r.photos_total), (4, 6));
+        assert_eq!((r.analysed, r.photos_total, r.photos_waiting), (4, 6, 2));
+        assert!(!r.organised, "no deciding while photos are still waiting");
         let r = sync_once(
             &mut api,
             &mut analyse,
@@ -1142,7 +1253,11 @@ mod tests {
             &mut k,
             &mut p,
             &s,
-            100,
+            Limits {
+                photos: 100,
+                until: None,
+            },
+            false,
             &mut |_| saves += 1,
         )
         .unwrap();
@@ -1159,7 +1274,11 @@ mod tests {
             &mut k,
             &mut p,
             &s,
-            100,
+            Limits {
+                photos: 100,
+                until: None,
+            },
+            false,
             &mut |_| saves += 1,
         )
         .unwrap();
@@ -1174,7 +1293,7 @@ mod tests {
         run(&mut api, &embs, &mut map, &mut k, &mut p);
         api.assets.truncate(2);
         run(&mut api, &embs, &mut map, &mut k, &mut p);
-        assert_eq!(p.photos.len(), 2);
+        assert_eq!(p.len(), 2);
     }
 
     #[test]

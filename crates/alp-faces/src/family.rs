@@ -17,7 +17,10 @@
 //! 5. **The family decides.** Confirmations and "this is not X" answers
 //!    always win; borderline cases become questions instead of guesses.
 //!
-//! Similarity is the cosine of two unit embeddings (-1 to 1). The numbers
+//! Embeddings are kept as one signed byte per number ([`quantise`]: a unit
+//! vector times 127), a quarter of the memory of 32-bit floats; cosines
+//! change by well under 0.01. Similarity is the cosine of two embeddings
+//! (-1 to 1). The numbers
 //! in [`Settings::default`] are starting values for AuraFace, to be tuned
 //! on the comparison test (ADR 0052, open item 1).
 
@@ -37,8 +40,8 @@ pub struct Face {
     pub taken_at: Option<i64>,
     /// Passed the quality check (`detect::Quality::is_good`).
     pub good: bool,
-    /// Unit length (`model::normalise`).
-    pub embedding: Vec<f32>,
+    /// [`quantise`]d unit embedding.
+    pub embedding: Vec<i8>,
 }
 
 /// A named person.
@@ -214,6 +217,12 @@ pub struct Settings {
     pub min_group: usize,
     /// Most questions offered at once.
     pub max_questions: usize,
+    /// Most new groups formed in one pass. Unknown faces that match none of
+    /// them stay unnamed; this bounds the work on archives full of strangers.
+    pub max_new_groups: usize,
+    /// Most later faces a face is compared with inside one burst (photos
+    /// imported with one shared date would otherwise all be compared).
+    pub burst_neighbours: usize,
 }
 
 impl Default for Settings {
@@ -228,6 +237,8 @@ impl Default for Settings {
             max_prototypes: 8,
             min_group: 3,
             max_questions: 20,
+            max_new_groups: 1000,
+            burst_neighbours: 50,
         }
     }
 }
@@ -269,12 +280,31 @@ pub struct Outcome {
     pub unassigned: Vec<FaceId>,
 }
 
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+/// One byte per number: a unit vector times 127, rounded.
+#[must_use]
+pub fn quantise(unit: &[f32]) -> Vec<i8> {
+    unit.iter()
+        .map(|x| (x * 127.0).round().clamp(-127.0, 127.0) as i8)
+        .collect()
+}
+
+/// Cosine of two quantised unit vectors.
+#[must_use]
+pub fn dot(a: &[i8], b: &[i8]) -> f32 {
+    let s: i32 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| i32::from(*x) * i32::from(*y))
+        .sum();
+    s as f32 / (127.0 * 127.0)
+}
+
+fn dotf(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 fn unit(sum: &[f32]) -> Vec<f32> {
-    let n = dot(sum, sum).sqrt();
+    let n = dotf(sum, sum).sqrt();
     if n <= f32::EPSILON {
         sum.to_vec()
     } else {
@@ -285,8 +315,8 @@ fn unit(sum: &[f32]) -> Vec<f32> {
 /// Picks up to `max` reference faces: the first confirmed face, then each
 /// time the face least like the ones already picked.
 #[must_use]
-pub fn prototypes<'a>(confirmed: &[&'a [f32]], max: usize) -> Vec<&'a [f32]> {
-    let mut picked: Vec<&[f32]> = Vec::new();
+pub fn prototypes<'a>(confirmed: &[&'a [i8]], max: usize) -> Vec<&'a [i8]> {
+    let mut picked: Vec<&[i8]> = Vec::new();
     if max == 0 {
         return picked;
     }
@@ -294,18 +324,21 @@ pub fn prototypes<'a>(confirmed: &[&'a [f32]], max: usize) -> Vec<&'a [f32]> {
         return picked;
     };
     picked.push(first);
+    // Faces already picked count as fully covered.
     let mut closest: Vec<f32> = confirmed.iter().map(|e| dot(e, first)).collect();
+    closest[0] = f32::INFINITY;
     while picked.len() < max {
         let Some((i, &c)) = closest.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)) else {
             break;
         };
-        if c >= 0.999 {
+        if c >= 0.99 {
             break; // everything left is already covered
         }
         picked.push(confirmed[i]);
         for (j, e) in confirmed.iter().enumerate() {
             closest[j] = closest[j].max(dot(e, confirmed[i]));
         }
+        closest[i] = f32::INFINITY;
     }
     picked
 }
@@ -377,13 +410,13 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
     let mut out = Outcome::default();
 
     // 1. Reference faces per person.
-    let mut confirmed_emb: BTreeMap<PersonId, Vec<&[f32]>> = BTreeMap::new();
+    let mut confirmed_emb: BTreeMap<PersonId, Vec<&[i8]>> = BTreeMap::new();
     for f in &faces {
         if let Some(p) = k.confirmed.get(&f.id).filter(|p| k.people.contains_key(p)) {
             confirmed_emb.entry(*p).or_default().push(&f.embedding);
         }
     }
-    let protos: BTreeMap<PersonId, Vec<&[f32]>> = confirmed_emb
+    let protos: BTreeMap<PersonId, Vec<&[i8]>> = confirmed_emb
         .iter()
         .map(|(p, e)| (*p, prototypes(e, s.max_prototypes)))
         .collect();
@@ -397,7 +430,7 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
         .collect();
     by_time.sort_unstable();
     for (n, &(t, i)) in by_time.iter().enumerate() {
-        for &(t2, j) in &by_time[n + 1..] {
+        for &(t2, j) in by_time[n + 1..].iter().take(s.burst_neighbours) {
             if t2 - t > s.burst_seconds {
                 break;
             }
@@ -565,6 +598,8 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
     // whose photos it does not share, or starts one if it has a good face.
     struct NewGroup {
         sum: Vec<f32>,
+        /// `sum` at unit length, kept up to date.
+        centre: Vec<f32>,
         photos: BTreeSet<PhotoId>,
         faces: Vec<FaceId>,
     }
@@ -589,7 +624,7 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
         let mut sum = vec![0.0f32; dim];
         for &i in &lead {
             for (s_, x) in sum.iter_mut().zip(&faces[i].embedding) {
-                *s_ += x;
+                *s_ += f32::from(*x);
             }
         }
         let v = unit(&sum);
@@ -602,9 +637,8 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
         let best = made
             .iter()
             .enumerate()
-            .filter(|(_, g)| g.photos.is_disjoint(&photos))
-            .map(|(n, g)| (n, dot(&unit(&g.sum), &v)))
-            .filter(|(_, sim)| *sim >= need)
+            .map(|(n, g)| (n, dotf(&g.centre, &v)))
+            .filter(|(n, sim)| *sim >= need && made[*n].photos.is_disjoint(&photos))
             .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
         let ids: Vec<FaceId> = members.iter().map(|&i| faces[i].id).collect();
         match best {
@@ -613,10 +647,12 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
                 for (s_, x) in g.sum.iter_mut().zip(&sum) {
                     *s_ += x;
                 }
+                g.centre = unit(&g.sum);
                 g.photos.extend(photos);
                 g.faces.extend(ids);
             }
-            None if has_good => made.push(NewGroup {
+            None if has_good && made.len() < s.max_new_groups => made.push(NewGroup {
+                centre: v,
                 sum,
                 photos,
                 faces: ids,
@@ -650,7 +686,7 @@ mod tests {
             photo,
             taken_at: t,
             good,
-            embedding: e,
+            embedding: quantise(&e),
         }
     }
 
@@ -726,11 +762,14 @@ mod tests {
         let (mut r, dana, _, mut faces, k, d) = family();
         let s = Settings::default();
         // Find a sample between `ask` and `assign` against the references.
-        let refs: Vec<Vec<f32>> = faces.iter().map(|f| f.embedding.clone()).collect();
+        let refs: Vec<Vec<i8>> = faces.iter().map(|f| f.embedding.clone()).collect();
         let e = (0..500)
             .map(|_| noisy(&mut r, &dana, 1.6))
             .find(|e| {
-                let best = refs.iter().map(|x| dot(x, e)).fold(f32::MIN, f32::max);
+                let best = refs
+                    .iter()
+                    .map(|x| dot(x, &quantise(e)))
+                    .fold(f32::MIN, f32::max);
                 best > s.ask + 0.01 && best < s.assign - 0.01
             })
             .unwrap();
@@ -812,9 +851,11 @@ mod tests {
         let mut r = Rng::new(3);
         let young = r.unit();
         let old = r.unit();
-        let mut embs: Vec<Vec<f32>> = (0..6).map(|_| noisy(&mut r, &young, 0.3)).collect();
-        embs.push(noisy(&mut r, &old, 0.3));
-        let refs: Vec<&[f32]> = embs.iter().map(Vec::as_slice).collect();
+        let mut embs: Vec<Vec<i8>> = (0..6)
+            .map(|_| quantise(&noisy(&mut r, &young, 0.3)))
+            .collect();
+        embs.push(quantise(&noisy(&mut r, &old, 0.3)));
+        let refs: Vec<&[i8]> = embs.iter().map(Vec::as_slice).collect();
         let picked = prototypes(&refs, 2);
         assert_eq!(picked.len(), 2);
         assert!(
@@ -823,6 +864,17 @@ mod tests {
         );
         assert!(prototypes(&refs, 0).is_empty());
         assert_eq!(prototypes(&refs, 100).len(), 7);
+    }
+
+    #[test]
+    fn one_byte_per_number_keeps_cosines() {
+        let mut r = Rng::new(17);
+        for _ in 0..20 {
+            let a = r.unit();
+            let b = noisy(&mut r, &a, 0.8);
+            let exact = dotf(&a, &b);
+            assert!((dot(&quantise(&a), &quantise(&b)) - exact).abs() < 0.01);
+        }
     }
 
     #[test]

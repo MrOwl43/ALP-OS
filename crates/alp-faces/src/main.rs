@@ -6,7 +6,7 @@
 //! alp-faces scan [--models DIR] [--runtime LIB] [--threads N] PHOTO.jpg...
 //! alp-faces eval [--models DIR] [--runtime LIB] [--threads N] [--confirm N] FOLDER
 //! alp-faces on | off | status
-//! alp-faces sync [--models DIR] [--runtime LIB] [--threads N] [--limit N]
+//! alp-faces sync [--models DIR] [--runtime LIB] [--threads N] [--minutes N] [--limit N]
 //! alp-faces delete-person ID [--forget-faces]
 //! ```
 //!
@@ -36,6 +36,7 @@ struct Args {
     threads: usize,
     confirm: usize,
     limit: usize,
+    minutes: u64,
     forget_faces: bool,
     rest: Vec<String>,
 }
@@ -47,7 +48,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             .unwrap_or_else(|_| onnx::DEFAULT_RUNTIME.to_owned()),
         threads: 2,
         confirm: 3,
-        limit: 200,
+        limit: 1_000_000,
+        minutes: 30,
         forget_faces: false,
         rest: Vec::new(),
     };
@@ -59,6 +61,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--threads" => a.threads = val("--threads")?.parse().map_err(|_| "bad --threads")?,
             "--confirm" => a.confirm = val("--confirm")?.parse().map_err(|_| "bad --confirm")?,
             "--limit" => a.limit = val("--limit")?.parse().map_err(|_| "bad --limit")?,
+            "--minutes" => a.minutes = val("--minutes")?.parse().map_err(|_| "bad --minutes")?,
             "--forget-faces" => a.forget_faces = true,
             _ => a.rest.push(x),
         }
@@ -200,7 +203,7 @@ fn run_eval(a: &Args) -> Result<(), String> {
                     photo: photos,
                     taken_at: None,
                     good: o.good,
-                    embedding: o.embedding.clone(),
+                    embedding: alp_faces::family::quantise(&o.embedding),
                 },
             });
         }
@@ -217,20 +220,29 @@ fn run_eval(a: &Args) -> Result<(), String> {
 }
 
 /// The face files in the encrypted index.
-const DIR: &str = "/var/lib/alp-index/alp/faces";
-const ENABLED: &str = "/var/lib/alp-index/alp/faces/enabled";
-const LOCK: &str = "/var/lib/alp-index/alp/faces/.lock";
+const DEFAULT_DIR: &str = "/var/lib/alp-index/alp/faces";
+
+/// The face folder: `ALP_FACES_DIR` (the timer's unit binds the folder to a
+/// path the service user can reach), else its place in the index.
+fn dir() -> PathBuf {
+    std::env::var_os("ALP_FACES_DIR").map_or_else(|| PathBuf::from(DEFAULT_DIR), PathBuf::from)
+}
+
+fn at(name: &str) -> PathBuf {
+    dir().join(name)
+}
 
 /// One `alp-faces` at a time changes the face files (the timer's `sync`
 /// and a deletion asked for on the screen).
 fn lock() -> Result<File, String> {
-    let f = File::create(LOCK).map_err(|e| format!("{LOCK}: {e}"))?;
-    f.lock().map_err(|e| format!("{LOCK}: {e}"))?;
+    let path = at(".lock");
+    let f = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    f.lock().map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(f)
 }
 
 fn enabled() -> bool {
-    Path::new(ENABLED).exists()
+    at("enabled").exists()
 }
 
 /// The family account's key: from systemd's credential (the timer's unit)
@@ -262,41 +274,42 @@ struct State {
 }
 
 fn load_state() -> Result<State, String> {
-    let m = match fs::read_to_string(immich::MAP_PATH) {
+    let m = match fs::read_to_string(at("immich.txt")) {
         Ok(t) => immich::Map::decode(&t).map_err(|e| e.to_string())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => immich::Map::default(),
-        Err(e) => return Err(format!("{}: {e}", immich::MAP_PATH)),
+        Err(e) => return Err(format!("immich.txt: {e}")),
     };
     Ok(State {
-        k: store::load(Path::new(store::DEFAULT_PATH)).map_err(|e| e.to_string())?,
-        p: photos::load(Path::new(photos::DEFAULT_PATH)).map_err(|e| e.to_string())?,
+        k: store::load(&at("knowledge.txt")).map_err(|e| e.to_string())?,
+        p: photos::load(&at("photos.log")).map_err(|e| e.to_string())?,
         m,
     })
 }
 
 fn save_map(m: &immich::Map) -> Result<(), String> {
-    let tmp = format!("{DIR}/.immich.txt.tmp");
+    let tmp = at(".immich.txt.tmp");
+    let _ = fs::remove_file(&tmp);
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)
-            .map_err(|e| format!("{tmp}: {e}"))?;
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
         f.write_all(m.encode().as_bytes())
             .and_then(|()| f.sync_all())
-            .map_err(|e| format!("{tmp}: {e}"))?;
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
-    fs::rename(&tmp, immich::MAP_PATH).map_err(|e| format!("{}: {e}", immich::MAP_PATH))
+    fs::rename(&tmp, at("immich.txt")).map_err(|e| format!("immich.txt: {e}"))
 }
 
-fn save_state(s: &State) -> Result<(), String> {
-    store::save(Path::new(store::DEFAULT_PATH), &s.k).map_err(|e| e.to_string())?;
-    photos::save(Path::new(photos::DEFAULT_PATH), &s.p).map_err(|e| e.to_string())?;
-    save_map(&s.m)
+fn save_state(s: &mut State) -> Result<(), String> {
+    store::save(&at("knowledge.txt"), &s.k).map_err(|e| e.to_string())?;
+    photos::flush(&at("photos.log"), &mut s.p).map_err(|e| e.to_string())?;
+    save_map(&s.m)?;
+    give_to_folder_owner()
 }
 
 fn turn_on() -> Result<(), String> {
@@ -304,22 +317,28 @@ fn turn_on() -> Result<(), String> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(DIR)
-        .map_err(|e| format!("{DIR}: {e}"))?;
+        .create(dir())
+        .map_err(|e| format!("{}: {e}", dir().display()))?;
+    // The folder belongs to the service user the timer runs as.
+    if let Some((uid, gid)) = user_ids("alp-faces") {
+        std::os::unix::fs::chown(dir(), Some(uid), Some(gid))
+            .map_err(|e| format!("{}: {e}", dir().display()))?;
+    }
     let _l = lock()?;
-    File::create(ENABLED).map_err(|e| format!("{ENABLED}: {e}"))?;
+    File::create(at("enabled")).map_err(|e| format!("enabled: {e}"))?;
+    give_to_folder_owner()?;
     println!("face recognition is on");
     Ok(())
 }
 
 fn turn_off() -> Result<(), String> {
-    if !Path::new(DIR).exists() {
+    if !dir().exists() {
         println!("face recognition is off");
         return Ok(());
     }
     let _l = lock()?;
     // Stop first, so a timer run cannot start again half way.
-    let _ = fs::remove_file(ENABLED);
+    let _ = fs::remove_file(at("enabled"));
     let mut s = load_state()?;
     if !s.m.faces.is_empty() || !s.m.people.is_empty() || !s.m.groups.is_empty() {
         let r = immich::remove_everything(&mut api()?, &mut s.m);
@@ -328,15 +347,17 @@ fn turn_off() -> Result<(), String> {
         save_map(&s.m)?;
         r.map_err(|e| format!("{e} (run `alp-faces off` again)"))?;
     }
-    store::erase(Path::new(store::DEFAULT_PATH)).map_err(|e| e.to_string())?;
+    store::erase(&at("knowledge.txt")).map_err(|e| e.to_string())?;
     // The three files and any half-written copy of them.
-    for e in fs::read_dir(DIR)
-        .map_err(|e| format!("{DIR}: {e}"))?
+    for e in fs::read_dir(dir())
+        .map_err(|e| format!("{}: {e}", dir().display()))?
         .flatten()
     {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        if name.ends_with(".tmp") || name == "photos.bin" || name == "immich.txt" {
+        if name.ends_with(".tmp")
+            || ["photos.log", "photos.bin", "immich.txt", "last-full"].contains(&name.as_ref())
+        {
             fs::remove_file(e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
         }
     }
@@ -350,10 +371,10 @@ fn status() -> Result<(), String> {
         return Ok(());
     }
     let s = load_state()?;
-    let faces: usize = s.p.photos.values().map(|p| p.faces.len()).sum();
+    let faces = s.p.face_count();
     println!(
         "{}",
-        json!({"enabled": true, "photos_analysed": s.p.photos.len(), "faces": faces,
+        json!({"enabled": true, "photos_analysed": s.p.len(), "faces": faces,
                "people": s.k.people.len(), "suggested_groups": s.m.groups.len()})
     );
     Ok(())
@@ -372,12 +393,21 @@ fn sync(a: &Args) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         Ok((img.width as u32, img.height as u32, obs))
     };
-    let mut checkpoint = |p: &photos::Photos| {
-        if let Err(e) = photos::save(Path::new(photos::DEFAULT_PATH), p) {
+    let mut checkpoint = |p: &mut photos::Photos| {
+        if let Err(e) = photos::flush(&at("photos.log"), p) {
             eprintln!("alp-faces: progress not saved: {e}");
         }
     };
     let mut api = api()?;
+    let limits = immich::Limits {
+        photos: a.limit,
+        until: Some(std::time::Instant::now() + std::time::Duration::from_secs(a.minutes * 60)),
+    };
+    // Once a day: decide again over everything and re-read every person.
+    let full = fs::metadata(at("last-full"))
+        .and_then(|m| m.modified())
+        .map(|t| t.elapsed().map_or(true, |e| e.as_secs() > 24 * 3600))
+        .unwrap_or(true);
     let result = immich::sync_once(
         &mut api,
         &mut analyse,
@@ -385,15 +415,21 @@ fn sync(a: &Args) -> Result<(), String> {
         &mut s.k,
         &mut s.p,
         &Settings::default(),
-        a.limit,
+        limits,
+        full,
         &mut checkpoint,
     );
     // Saved even after an error: the map must match what the photo service has.
-    save_state(&s)?;
+    save_state(&mut s)?;
+    if full && result.is_ok() {
+        File::create(at("last-full")).map_err(|e| format!("last-full: {e}"))?;
+        give_to_folder_owner()?;
+    }
     let r = result.map_err(|e| e.to_string())?;
     println!(
         "{}",
-        json!({"photos_total": r.photos_total, "photos_done": r.photos_done, "analysed": r.analysed,
+        json!({"photos_total": r.photos_total, "photos_done": r.photos_done,
+               "photos_waiting": r.photos_waiting, "organised": r.organised, "analysed": r.analysed,
                "unreadable": r.unreadable, "family_changes": r.family_changes,
                "created_faces": r.created_faces, "moved_faces": r.moved_faces, "deleted_faces": r.deleted_faces})
     );
@@ -418,8 +454,51 @@ fn delete_person(a: &Args) -> Result<(), String> {
         person,
         a.forget_faces,
     );
-    save_state(&s)?;
+    save_state(&mut s)?;
     r.map_err(|e| e.to_string())?;
     println!("person {person} deleted");
+    Ok(())
+}
+
+/// The user and group ids of `name` from /etc/passwd, if it exists.
+fn user_ids(name: &str) -> Option<(u32, u32)> {
+    let passwd = fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() >= 4 && f[0] == name).then(|| Some((f[2].parse().ok()?, f[3].parse().ok()?)))?
+    })
+}
+
+fn running_as_root() -> bool {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .map(|l| l.split_whitespace().nth(2) == Some("0"))
+        })
+        .unwrap_or(false)
+}
+
+/// When alpd runs a command as root, the files it wrote are handed to the
+/// folder's owner (the service user), so the timer's runs can still use them.
+fn give_to_folder_owner() -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    if !running_as_root() {
+        return Ok(());
+    }
+    let d = dir();
+    let m = fs::metadata(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    if m.uid() == 0 {
+        return Ok(());
+    }
+    for e in fs::read_dir(&d)
+        .map_err(|e| format!("{}: {e}", d.display()))?
+        .flatten()
+    {
+        // Never follow a link: lchown changes the link itself.
+        std::os::unix::fs::lchown(e.path(), Some(m.uid()), Some(m.gid()))
+            .map_err(|err| format!("{}: {err}", e.path().display()))?;
+    }
     Ok(())
 }

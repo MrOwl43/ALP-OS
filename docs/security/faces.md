@@ -32,17 +32,22 @@ run on a box. Findings are numbered; **open** ones need a change or an owner dec
 6. **OK** The timer's unit gets the family key as a systemd credential, can write only its
    own folder, cannot see the index's secrets, TLS keys or the pool, reaches only
    localhost, has no capabilities and a system call filter.
-7. **Open (owner):** Immich's database dumps go to the archive's `backups` folder (ADR 0015).
+7. **Open (owner), text ready for the screens:** Immich's database dumps go to the archive's `backups` folder (ADR 0015).
    They hold face boxes and people's names (no embeddings). A deleted person stays in older
    dumps until Immich's dump rotation drops them, and on an archive without encryption
    (ADR 0029) those dumps are readable files. Options: say so in the delete and turn-off
    texts; or remove the dumps that predate a deletion. Recommendation: say so in the text.
+   Draft for the delete and turn-off screens: "Older backups of the photo service may still
+   hold this name until they are replaced, usually within two weeks." (VERIFY Immich's dump
+   retention on the box before showing a number.)
 8. **Open:** if the index is a Btrfs volume with snapshots, deleted face files stay in
    older snapshots until they expire. Check the index layout; if it snapshots, exclude the
    faces folder (a subvolume of its own) or say so in the text.
-9. **Open:** the run decodes JPEG previews made from photos anyone with the phone app can
-   upload. The sandbox limits the damage, but it runs as root. Move it to a user of its own
-   (`alp-faces`, owning the faces folder) when the image wiring is done.
+9. **Closed in code, VERIFY on the box:** the run decodes JPEG previews made from photos
+   anyone with the phone app can upload, so it runs as its own user `alp-faces` (fixed id
+   58421, `image/faces/alp-faces.sysusers.conf`) inside the sandbox, with only its folder
+   bound in. `alp-faces on` gives the folder to that user; commands alpd runs as root hand
+   the files they write back to the folder's owner (`lchown`, never through a link).
 10. **Open:** `MemoryDenyWriteExecute=yes` must be checked with Debian's ONNX Runtime; if it
     fails, drop only that line, not the others.
 11. **OK** Model files are checked against pinned size and SHA-256 before use and loaded

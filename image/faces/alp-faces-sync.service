@@ -13,16 +13,25 @@ ConditionPathExists=/var/lib/alp-index/alp/faces/enabled
 
 [Service]
 Type=oneshot
+# As its own user, not root: it decodes previews of photos anyone with the
+# phone app can upload. `alp-faces on` (run by alpd) gives it the folder.
+User=alp-faces
+Group=alp-faces
+# The face folder at a path the user can reach without the rest of the index.
+BindPaths=/var/lib/alp-index/alp/faces:/var/lib/alp-faces
+Environment=ALP_FACES_DIR=/var/lib/alp-faces
 # The family account's key, handed over by systemd; the program never
 # reads the index's secrets folder itself.
 LoadCredential=family-key:/var/lib/alp-index/alp/immich/family-api-key
-ExecStart=/usr/bin/alp-faces sync --threads 2 --limit 200
+ExecStart=/usr/bin/alp-faces sync --threads 2 --minutes 30
 TimeoutStartSec=2h
 
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=idle
 IOWeight=idle
+# About 0.55 KB a face plus 0.2 KB a photo while a run is open (ADR 0052,
+# large archives): enough for some 1.5 million faces; raise on big boxes.
 MemoryHigh=1G
 MemoryMax=1500M
 
@@ -57,6 +66,6 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET
 IPAddressDeny=any
 IPAddressAllow=localhost
-# Writes only its own folder in the index; reads the models in /usr.
-ReadWritePaths=/var/lib/alp-index/alp/faces
+# Writes only its own folder; reads the models in /usr.
+ReadWritePaths=/var/lib/alp-faces
 InaccessiblePaths=-/var/lib/alp-index/alp/immich -/var/lib/alp-index/alp/tls -/var/lib/alp-pool -/srv -/mnt -/media -/boot -/efi
