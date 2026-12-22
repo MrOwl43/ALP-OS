@@ -155,5 +155,20 @@ archive comes first: a phones' part that is damaged or fails is left out, and th
   moment. Asked with `archive/test-old`, and once more right before the disks are taken.
 - **Refused, with nothing changed:** a disk is missing or does not open ("connect every disk"); two disks say that they are the same
   one (a copy of a disk: which is newer cannot be told).
-- **Open:** a pair whose other disk is lost for good cannot be restored on a new system this way, although each disk of a safe pair holds
-  every file. It has to open to look and to copy out, as it does on the system that knows it.
+- **A disk that is lost for good:** the next amendment.
+
+## Amendment 2026-12-22: an old archive whose other disk is lost for good (`alp-storage` `look.rs`)
+
+- **Each disk of a safe pair holds every file,** so what is left opens on a new system: to look at the files and to copy them to another disk.
+  Nothing is saved on it, and the gallery stays off (its database is on the archive).
+- **Only when the person says that the disk is lost.** The screen first asks to connect it, and offers "Open without that disk" beside that. `without_lost`
+  goes to `archive/create-pool` or `archive/reopen-pool`; no other answer opens an archive that is not whole.
+- **Nothing is written to the disk that is left,** neither file system nor key slot. The kernel is told that the partition is read-only, an
+  encrypted one is opened read-only, and Btrfs plays back no log (`rescue=nologreplay`), which a plain read-only mount writes to the disk. A test
+  compares every byte of a disk image before and after, with such a log on it.
+- **Its price:** what was saved in the last seconds before a power cut may not show. It is still on the disk.
+- **Encrypted:** no key slot is added, so the disk's volume key is read with the password or the words and kept in the new system's encrypted index
+  (never in one that is not encrypted). The disk keeps its old password and words; a new ALP-OS Password is for this system only.
+- **Refused** when what is left does not hold everything (two disks used as one large space): "the missing disk held files that are on no other disk".
+- **Start over** keeps this disk; erasing it is refused, because it may be the only copy. Settings and phones are not taken back.
+- **Later:** a new archive is made with Start over and the files are copied to it. Making the old one whole again with a new second disk is not built.

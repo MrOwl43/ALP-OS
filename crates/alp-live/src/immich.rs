@@ -112,6 +112,10 @@ fn ready_now(pong: bool, last: &mut Option<Instant>, now: Instant, grace: Durati
     last.is_some_and(|t| now.duration_since(t) < grace)
 }
 
+/// Why the photo service stays off while a disk of the archive is missing.
+const READ_ONLY: &str =
+    "The gallery needs every disk of your archive, and one is missing. Your photos are in Files.";
+
 pub fn state() -> State {
     // Never held across the ping or a command: the console's state answer
     // comes through here from several threads.
@@ -123,6 +127,11 @@ pub fn state() -> State {
     if !crate::index::is_open() || !crate::archive::is_open() {
         *last() = None;
         return State::Off;
+    }
+    // Its database is on the archive, which nothing is written to now.
+    if crate::pool::is_degraded() {
+        *last() = None;
+        return State::Failed(READ_ONLY.into());
     }
     // The gallery is being brought back from the archive's own backup:
     // nothing may use the photo service until that ended.
@@ -1750,6 +1759,9 @@ pub fn prepare() -> Result<(), String> {
     }
     if !is_mount_point(ARCHIVE_FILES) {
         return Err("the archive is not open".into());
+    }
+    if crate::pool::is_degraded() {
+        return Err(READ_ONLY.into());
     }
     prepare_store()?;
     // Nothing of the photo service's data before the pool's `@immich` is

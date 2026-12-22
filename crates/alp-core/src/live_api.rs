@@ -3685,7 +3685,7 @@ impl Live {
                 Ok(Response::json(200, &candidates()))
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
-            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
+            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool(req)),
             "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
             // "Check all files for damage" (demo 0.28 Backup Disk).
             "archive/check" if post => self
@@ -4817,7 +4817,7 @@ impl Live {
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
-                "error": disk_missing_fail(&missing, pool::is_degraded()).as_ref().map(fail_json),
+                "error": disk_missing_fail(&missing, pool::is_degraded(), pool::look_only()).as_ref().map(fail_json),
                 "missing_disks": missing,
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
@@ -4829,7 +4829,9 @@ impl Live {
                 "check": poolcheck::json(),
                 // One disk or two, and whether damage can be repaired from
                 // a second copy (`null` without a pool: a folder on a disk).
-                "safety": pool::record().map(|r| {
+                // Nothing to say either while a disk of it is lost: that is
+                // `error`, and a second disk cannot be added to it.
+                "safety": pool::record().filter(|r| r.lost == 0).map(|r| {
                     let (disks, repairs) = r.safety();
                     json!({"disks": disks, "repairs": repairs})
                 }),
@@ -5174,7 +5176,11 @@ impl Live {
     /// encrypted pool on the disks the user confirmed in the installer.
     /// No body: the installer's seed says which disks; nothing else is
     /// ever touched. Runs as the `archive.create` job.
-    fn archive_create_pool(self: &Arc<Self>) -> Result<Response, Fail> {
+    ///
+    /// `{without_lost: true}`: see `archive/reopen-pool` (an old archive
+    /// without encryption).
+    fn archive_create_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        let without_lost = body(req)?["without_lost"] == true;
         if self.require_index && !pool::seed_waiting() {
             return Err(Fail::new(
                 "archive.no_pool_plan",
@@ -5227,12 +5233,13 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let res = me.drive("archive.create", |say| {
-                pool::create(&mut |m| say(&job::Update::step("creating", m, 50))).map_err(|e| {
-                    job::End::Failed {
-                        code: e.code,
-                        step: "creating",
-                        message: e.detail,
-                    }
+                pool::create(without_lost, &mut |m| {
+                    say(&job::Update::step("creating", m, 50))
+                })
+                .map_err(|e| job::End::Failed {
+                    code: e.code,
+                    step: "creating",
+                    message: e.detail,
                 })
             });
             if res.is_ok() {
@@ -5254,8 +5261,12 @@ impl Live {
     /// ALP-OS Password from before opens the disks' password slots; it
     /// must be the password this system was just set up with (checked as
     /// sign-in, with its back-off), so nothing new is asked.
+    ///
+    /// `{without_lost: true}` beside either: a disk of that archive is lost
+    /// for good; it opens only to look and to copy out (ADR 0041).
     fn archive_reopen_pool(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        let without_lost = b["without_lost"] == true;
         if b.get("words").is_none()
             && let Some(p) = b.get("password")
         {
@@ -5273,7 +5284,7 @@ impl Live {
             self.check_password_keep_tries(&pw)?;
             return self.reopen_pool_job(
                 "Checking your password…",
-                Box::new(move |say| pool::reopen_with_password(&pw, say)),
+                Box::new(move |say| pool::reopen_with_password(&pw, without_lost, say)),
                 archive::PASSWORD_WRONG,
             );
         }
@@ -5318,7 +5329,7 @@ impl Live {
         self.reopen_pool_job(
             "Checking your recovery words…",
             Box::new(move |say| {
-                pool::reopen(&secret, say)?;
+                pool::reopen(&secret, without_lost, say)?;
                 if let Some(pw) = new_pw {
                     sync_after_reopen(&pw);
                 }
@@ -5982,6 +5993,17 @@ impl Live {
                         )
                     } else if j.id == "archive.reopen" && message == pool::NO_PASSWORD_SLOT {
                         Fail::new("restore.no_password_slot", pool::NO_PASSWORD_SLOT)
+                    } else if message == pool::ONE_MISSING {
+                        // The screen offers to open it without that disk.
+                        Fail::new(
+                            "restore.one_missing",
+                            "This archive is on more than one disk, and one of them is not connected. Nothing was changed.",
+                        )
+                    } else if message == pool::NOT_ALL_LEFT {
+                        Fail::new(
+                            "restore.not_all_left",
+                            "The missing disk held files that are on no other disk, so this archive cannot be opened without it. Nothing was changed.",
+                        )
                     } else if j.id == "archive.reopen" {
                         Fail::new(
                             "archive.failed",
@@ -7639,7 +7661,18 @@ fn list_names(names: &[String]) -> String {
 /// until they are back (alp_storage::pool::Opened::Degraded). A disk
 /// connected again leaves the pool read-only until the next start
 /// (`degraded`), so the alert stays, saying to restart.
-fn disk_missing_fail(missing: &[String], degraded: bool) -> Option<Fail> {
+///
+/// `lost`: the archive was restored without a disk that is lost for good.
+fn disk_missing_fail(missing: &[String], degraded: bool, lost: bool) -> Option<Fail> {
+    if lost && missing.is_empty() {
+        return Some(
+            Fail::new(
+                "archive.look_only",
+                "A disk of this archive is lost. You can look at your files and copy them to another disk, but nothing new is saved here. When you have copied everything, choose Start over to set up a new archive.",
+            )
+            .with_code("ALP-STO-001"),
+        );
+    }
     if missing.is_empty() {
         return degraded.then(|| {
             Fail::new(
@@ -9957,14 +9990,14 @@ mod tests {
 
     #[test]
     fn a_missing_pool_disk_is_named() {
-        assert!(disk_missing_fail(&[], false).is_none());
-        let back = disk_missing_fail(&[], true).unwrap();
+        assert!(disk_missing_fail(&[], false, false).is_none());
+        let back = disk_missing_fail(&[], true, false).unwrap();
         assert!(
             back.message.contains("restart the server"),
             "{}",
             back.message
         );
-        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true).unwrap();
+        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true, false).unwrap();
         assert_eq!(
             (f.key, f.code, f.level()),
             ("archive.disk_missing", Some("ALP-STO-001"), "now")
@@ -9976,7 +10009,7 @@ mod tests {
             f.message
         );
         assert!(f.message.contains("until it is back"), "{}", f.message);
-        let two = disk_missing_fail(&["A".into(), "B".into()], true).unwrap();
+        let two = disk_missing_fail(&["A".into(), "B".into()], true, false).unwrap();
         assert!(
             two.message
                 .starts_with("Disks of your archive are missing: A and B."),
@@ -9990,6 +10023,11 @@ mod tests {
         // It reaches the home screen as an alert.
         let st = json!({"archive": {"error": fail_json(&f)}});
         assert_eq!(alerts(&st, None)[0]["code"], "ALP-STO-001");
+        let f = disk_missing_fail(&[], true, true).unwrap();
+        assert_eq!(f.key, "archive.look_only");
+        // The disk that is left is not connected: that comes first.
+        let f = disk_missing_fail(&["A".into()], false, true).unwrap();
+        assert_eq!(f.key, "archive.disk_missing");
     }
 
     #[test]

@@ -155,16 +155,14 @@ pub fn of_archive(
     ))
 }
 
-/// Are `members` one whole archive: all of the same one, each a different
-/// disk of it, and none missing?
-pub fn one_whole(members: &[Member]) -> bool {
-    let Some(first) = members.first() else {
-        return false;
-    };
+/// How many disks are missing beside `members`? `None`: they are not
+/// different disks of one archive.
+pub fn missing(members: &[Member]) -> Option<usize> {
+    let first = members.first()?;
     let named: Vec<(String, Member)> = members.iter().map(|m| ("".into(), m.clone())).collect();
-    of_archive(&first.archive, &named).is_ok_and(|(ours, missing)| {
-        ours.len() == members.len() && missing == 0 && members.iter().all(|m| m.of == members.len())
-    })
+    let (ours, missing) = of_archive(&first.archive, &named).ok()?;
+    (ours.len() == members.len() && members.iter().all(|m| m.of == ours.len() + missing))
+        .then_some(missing)
 }
 
 #[cfg(test)]
@@ -199,6 +197,7 @@ mod tests {
 
     #[test]
     fn only_all_disks_of_one_archive_are_a_whole_one() {
+        let one_whole = |m: &[Member]| missing(m) == Some(0);
         assert!(one_whole(&[m("a", 1, 1)]));
         assert!(one_whole(&[m("a", 2, 2), m("a", 2, 1)]));
         assert!(!one_whole(&[]));
@@ -208,6 +207,10 @@ mod tests {
         assert!(!one_whole(&[m("a", 1, 1), m("b", 1, 1)]));
         assert!(!one_whole(&[m("a", 2, 1), m("a", 2, 1)]));
         assert!(!one_whole(&[m("a", 1, 1), m("a", 2, 2)]));
+        // What is left of a pair, and of three.
+        assert_eq!(missing(&[m("a", 2, 2)]), Some(1));
+        assert_eq!(missing(&[m("a", 3, 1), m("a", 3, 3)]), Some(1));
+        assert_eq!(missing(&[m("a", 2, 1), m("b", 2, 2)]), None);
     }
 
     #[test]

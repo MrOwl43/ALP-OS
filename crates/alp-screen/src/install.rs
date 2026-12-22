@@ -241,6 +241,10 @@ pub struct InstallUi {
     old_group: RefCell<Vec<String>>,
     /// A restore whose archive's disks are being looked for.
     pending_old: RefCell<Option<StickPick>>,
+    /// An old archive with a disk missing, and its disks that are there,
+    /// until the person says that the missing one is lost.
+    without: RefCell<Option<(StickPick, Vec<String>)>>,
+    without_go: gtk4::Button,
     /// A stick card's pick being checked with a plan before it is kept
     /// ([`disk_cards::stick_plan_check`]).
     pending_card: RefCell<Option<StickPick>>,
@@ -665,6 +669,13 @@ impl InstallUi {
             .css_classes(["error"])
             .wrap(true)
             .build();
+        // Shown when a disk of the old archive is missing (ADR 0041).
+        let without_go = style::button(
+            "folder-open-symbolic",
+            &text(t, "restore.without", "Open without that disk"),
+            &["pill"],
+        );
+        without_go.set_visible(false);
         // Cancel or Back: at the left end of the bottom bar (demo 0.28).
         let cancel = style::button(
             "go-previous-symbolic",
@@ -694,6 +705,7 @@ impl InstallUi {
                 cancel.upcast_ref(),
                 refresh.upcast_ref(),
                 choose_note.upcast_ref(),
+                without_go.upcast_ref(),
                 next.upcast_ref(),
             ],
         );
@@ -821,6 +833,8 @@ impl InstallUi {
             pending_reopen: RefCell::new(None),
             old_group: RefCell::new(Vec::new()),
             pending_old: RefCell::new(None),
+            without: RefCell::new(None),
+            without_go,
             pending_card: RefCell::new(None),
             stick_first: RefCell::new(None),
             two: two.clone(),
@@ -1118,6 +1132,7 @@ impl InstallUi {
     /// very pick (the card's delete included).
     fn check_card(self: &Rc<Self>, p: StickPick) {
         self.choose_note.set_label("");
+        self.without_go.set_visible(false);
         self.next.set_sensitive(false);
         // Without encryption the disks say themselves which archive they
         // hold; an encrypted one says it once its secret is typed.
@@ -1152,11 +1167,18 @@ impl InstallUi {
             self.choose_note.set_label(&text(
                 &self.texts,
                 "restore.missing.plain",
-                "This archive is on more than one disk. Connect its other disk too, then check again.",
+                "This archive is on more than one disk. Connect its other disk too, then check again. Is it lost for good? Without it you can look at your files and copy them to another disk, but nothing new is saved.",
             ));
+            *self.without.borrow_mut() = Some((p, old.disks));
+            self.without_go.set_visible(true);
             return;
         }
-        match p.with_old(&old.disks) {
+        self.plan_old(p, old.disks);
+    }
+
+    /// The old archive `p` with its connected `disks` goes into the plan.
+    fn plan_old(self: &Rc<Self>, p: StickPick, disks: Vec<String>) {
+        match p.with_old(&disks) {
             Some(p) => self.plan_card(p),
             None => {
                 self.choose_note.set_label(&text(
@@ -1591,6 +1613,16 @@ impl InstallUi {
         {
             let u = ui.clone();
             refresh.connect_clicked(move |_| u.reload());
+            let u = ui.clone();
+            ui.without_go.connect_clicked(move |b| {
+                b.set_visible(false);
+                let waiting = u.without.borrow_mut().take();
+                if let Some((mut p, disks)) = waiting {
+                    p.without_lost = true;
+                    u.choose_note.set_label("");
+                    u.plan_old(p, disks);
+                }
+            });
             let u = ui.clone();
             place_install.connect_toggled(move |c| {
                 if c.is_active() {

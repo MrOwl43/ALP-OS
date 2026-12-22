@@ -590,6 +590,9 @@ pub struct StickPick {
     pub other_old: Vec<(String, String)>,
     /// Those of them that hold the same archive ([`StickPick::with_old`]).
     pub rest: Vec<(String, String)>,
+    /// The person said that a disk of this old archive is lost: it opens
+    /// only to look and to copy out (ADR 0041).
+    pub without_lost: bool,
 }
 
 impl StickPick {
@@ -697,6 +700,7 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
         all_space: false,
         other_old,
         rest: Vec::new(),
+        without_lost: false,
     })
 }
 
