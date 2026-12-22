@@ -1792,5 +1792,19 @@
  "import3.go.one": "Import 1 file",
  "import3.more": "Import more",
  "import3.ready": "Ready",
- "files3.soon": "The list of your files comes to this page soon."
+ "files3.kind.photo": "Photo",
+ "files3.kind.video": "Video",
+ "files3.kind.document": "Document",
+ "files3.kind.other": "Other",
+ "files3.kind.folder": "Folder",
+ "files3.imported": "Imported",
+ "files3.secret.later": "The Secret folder is not ready yet. It comes with a later update.",
+ "files3.sort": "Sort by",
+ "files3.types": "File type",
+ "files3.formats": "Format",
+ "files3.none": "No files here yet. Back up a phone, or import from a camera card.",
+ "files3.reading": "Making a list of your photos: {n} so far.",
+ "files3.more": "Show more ({n} left)",
+ "files3.noview": "This kind of file cannot be shown on this screen.",
+ "files3.done": "Done"
 }

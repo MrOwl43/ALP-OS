@@ -110,7 +110,7 @@ impl ImportUi {
             .build();
         page.append(&style::panel_pinned(
             &[
-                style::hero("document-save-symbolic", Tone::Ok).upcast_ref(),
+                style::hero("alp:imp", Tone::Ok).upcast_ref(),
                 style::text(&ctx.t("import3.title"), &["title-1"], true).upcast_ref(),
                 style::text(&ctx.t("import3.sub"), &["lead"], true).upcast_ref(),
                 me.note.root.upcast_ref(),
