@@ -224,13 +224,14 @@ impl PeoplePage {
                 on_confirm: Rc::new(move |h| {
                     h.working();
                     let (me, done) = (me2.clone(), done.clone());
-                    me2.ctx.post(action.path(), action.body(), move |r| match r {
-                        Ok(_) => {
-                            let back = me.clone();
-                            dialogs::done_page(&me.ctx, &done, None, None, move || back.open());
-                        }
-                        Err(e) => h.fail(&e),
-                    });
+                    me2.ctx
+                        .post(action.path(), action.body(), move |r| match r {
+                            Ok(_) => {
+                                let back = me.clone();
+                                dialogs::done_page(&me.ctx, &done, None, None, move || back.open());
+                            }
+                            Err(e) => h.fail(&e),
+                        });
                 }),
                 extra: None,
             },
@@ -245,7 +246,9 @@ impl PeoplePage {
 
     fn add(&self, g: &adw::PreferencesGroup, w: &impl IsA<gtk4::Widget>) {
         g.add(w);
-        self.drawn.borrow_mut().push((g.clone(), w.clone().upcast()));
+        self.drawn
+            .borrow_mut()
+            .push((g.clone(), w.clone().upcast()));
     }
 
     fn draw(self: &Rc<Self>, s: State) {
@@ -327,10 +330,16 @@ impl PeoplePage {
             ));
         }
         let row = self.face_row(
-            &self.ctx.fill("people3.q.title", &[("name", &people_view::isolate(&q.name))]),
+            &self.ctx.fill(
+                "people3.q.title",
+                &[("name", &people_view::isolate(&q.name))],
+            ),
             &lines.join(" "),
             q.face.as_ref(),
-            &self.ctx.fill("people3.face.of", &[("name", &people_view::isolate(&q.name))]),
+            &self.ctx.fill(
+                "people3.face.of",
+                &[("name", &people_view::isolate(&q.name))],
+            ),
         );
         for reply in Reply::ALL {
             let classes: &[&str] = if reply == Reply::Yes {
@@ -450,7 +459,10 @@ impl PeoplePage {
             &people_view::title(&p.name, rtl()),
             &sub,
             p.face.as_ref(),
-            &self.ctx.fill("people3.face.of", &[("name", &people_view::isolate(&p.name))]),
+            &self.ctx.fill(
+                "people3.face.of",
+                &[("name", &people_view::isolate(&p.name))],
+            ),
         );
         let rename = Self::small(&self.ctx.t("people3.rename"), &[]);
         let delete = Self::small(&self.ctx.t("people3.delete"), &[]);
@@ -465,11 +477,10 @@ impl PeoplePage {
 
     fn ask_rename(self: &Rc<Self>, person: u64, name: &str) {
         let d = adw::AlertDialog::new(
-            Some(
-                &self
-                    .ctx
-                    .fill("people3.rename.title", &[("name", &people_view::isolate(name))]),
-            ),
+            Some(&self.ctx.fill(
+                "people3.rename.title",
+                &[("name", &people_view::isolate(name))],
+            )),
             None,
         );
         let entry = gtk4::Entry::builder()

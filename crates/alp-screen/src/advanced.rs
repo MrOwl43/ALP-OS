@@ -145,6 +145,8 @@ pub struct AdvancedUi {
     admin_win: Rc<TermWin>,
     user_win: Rc<TermWin>,
     reboot: Rc<Reboot>,
+    /// Advanced > People in photos; kept here so the page lives on.
+    people: Rc<crate::people_page::PeoplePage>,
 }
 
 fn esc(s: &str) -> String {
@@ -252,6 +254,14 @@ impl AdvancedUi {
         );
         immich_app.add_suffix(&style::Help::new(&risk, &risk).button);
         phones_group.add(&immich_app);
+        // People in photos (ADR 0052, docs/plans/0.3-faces-screens.md):
+        // shown only where the image has face recognition (feature `faces`).
+        let people = crate::people_page::PeoplePage::new(ctx, {
+            let c = ctx.clone();
+            move || c.back_to("advanced")
+        });
+        people.row().set_visible(false);
+        phones_group.add(people.row());
 
         // Scheduled restart (owner 2026-12-21, ADR 0053).
         let reboot = {
@@ -402,6 +412,7 @@ impl AdvancedUi {
             admin_win: TermWin::new(ctx, TermKind::Admin),
             user_win: TermWin::new(ctx, TermKind::User),
             reboot,
+            people,
         });
         // The maintenance terminal opened: the orange message stays until
         // the signed-in owner closes it (ADR 0035, ADR 0043).
@@ -514,6 +525,7 @@ impl AdvancedUi {
             .map(|p| format!(" ({p})"))
             .unwrap_or_default();
         self.files_row.set_visible(set::has(w, "media_files"));
+        self.people.row().set_visible(set::has(w, "faces"));
         self.term_row
             .set_visible(set::has(w, "user_shell") || set::has(w, "terminal"));
         if set::has(w, "user_shell") {
