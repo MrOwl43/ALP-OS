@@ -19,4 +19,5 @@ pub mod models;
 pub mod picture;
 pub mod protocol;
 pub mod server;
+pub mod switch;
 pub mod tokenizer;

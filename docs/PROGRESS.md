@@ -173,6 +173,10 @@ Add a hard disk in Settings (2026-12-22, ADR 0058, branch claude/0.3-add-backup-
 one that keeps a full copy, in the background, over restarts and power cuts. Proven on real btrfs with files as disks; the
 encrypted way and real disks are in `docs/qa/0.3-add-disk-tests.md`.
 
+Live panel (2026-12-22, ADR 0061): everything that runs in the background is one list in alpd
+(`alp_live::work`, `state.work`) and a small panel under Home. Wiring for main.rs: `docs/plans/0.3-live-panel-main.patch`; open
+checks and the list of background work: `docs/plans/0.3-live-panel.md`; tests: `docs/qa/0.3-live-panel-tests.md`.
+
 One disk keeps one copy (2026-12-22, ADR 0055, branch claude/0.3-one-copy): a new archive on one disk has the whole disk as room,
 setup recommends a second disk, Backup Disk and the damage alert say what one disk means. Not run in a VM yet (`t-inst-04` expects it).
 

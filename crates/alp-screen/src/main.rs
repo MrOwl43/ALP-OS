@@ -31,6 +31,7 @@ mod network;
 mod notes_page;
 mod pages;
 mod pairing;
+mod people_page;
 mod phones;
 mod photos;
 mod power;
@@ -43,6 +44,7 @@ mod topbar;
 mod webproc;
 mod welcome;
 mod where_page;
+mod work_panel;
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::{self, Texts};
@@ -554,7 +556,8 @@ fn build(app: &adw::Application) {
     // 125%: the bottom buttons must stay reachable, UX gate 0.2.89).
     let home_scroll = style::scroll(&home_page);
     home_scroll.add_css_class("home-scroll");
-    stack.add_named(&home_scroll, Some("home"));
+    // The panel of running work stands under it (ADR 0061).
+    stack.add_named(&work_panel::under(&home_scroll, &texts), Some("home"));
     stack.add_named(&settings_page, Some("settings"));
     let gallery = photos::PhotosUi::new(&texts);
     stack.add_named(&gallery.page, Some("gallery"));
@@ -879,7 +882,18 @@ fn build(app: &adw::Application) {
             });
         }
         let u = ui.clone();
-        stack.connect_visible_child_name_notify(move |_| redraw_bar(&u));
+        stack.connect_visible_child_name_notify(move |s| {
+            redraw_bar(&u);
+            // The keyboard must not stay in a field of the page that went
+            // away (the password after signing in): Tab did nothing then.
+            if let (Some(w), Some(page)) =
+                (s.root().and_downcast::<gtk4::Window>(), s.visible_child())
+                && gtk4::prelude::GtkWindowExt::focus(&w)
+                    .is_some_and(|f| f.is_ancestor(s) && !f.is_ancestor(&page))
+            {
+                gtk4::prelude::GtkWindowExt::set_focus(&w, None::<&gtk4::Widget>);
+            }
+        });
     }
     {
         let tx = tx.clone();
@@ -1467,6 +1481,7 @@ fn handle(ui: &Ui, m: Msg) {
                 // gate 0.2.89 pass 6).
 
                 ui.tiles.show(&view, t.show);
+                work_panel::update(&w);
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
                 // page that says why and opens the gallery once it is ready.
