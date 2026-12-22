@@ -304,6 +304,7 @@ impl AdvancedUi {
                     _ => "set.reboot.every.off",
                 })))
                 .build();
+            crate::style::as_select(&every);
             every.add_prefix(&style::chip("view-refresh-symbolic", Tone::Teal, 20));
             let weekday = adw::ComboRow::builder()
                 .title(t("set.reboot.weekday"))
@@ -317,6 +318,7 @@ impl AdvancedUi {
                     _ => "set.reboot.wd.sun",
                 })))
                 .build();
+            crate::style::as_select(&weekday);
             let spin = |title: &str, lo: f64, hi: f64| {
                 adw::SpinRow::builder()
                     .title(title)

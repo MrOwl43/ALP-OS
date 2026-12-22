@@ -479,7 +479,10 @@ impl FilesUi {
             crumb_row.append(&crumbs);
             crumb_row.append(&move_folder);
             let about = gtk4::Box::builder().css_classes(["files-note"]).build();
-            about.append(&style::text(&ctx.t("files3.note"), &[], false));
+            let words = style::text(&ctx.t("files3.note"), &[], false);
+            words.set_hexpand(true);
+            words.set_max_width_chars(-1);
+            about.append(&words);
             let right = col(8);
             right.set_hexpand(true);
             for w in [

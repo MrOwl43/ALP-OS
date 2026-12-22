@@ -117,20 +117,20 @@ fn path_map(t: &Texts, page: Page, disks: Option<(&str, &str)>) -> gtk4::Box {
     let lines = [
         (
             "1",
-            drawing(if full { os } else { "alp:usbr" }, 43),
+            drawing(if full { os } else { "alp:usbr" }, 34),
             t.t(if page == Page::LiveArchive {
                 "disk.map.live"
             } else {
                 "disk.map.os"
             }),
-            drawing(pc, 48),
+            drawing(pc, 43),
             on_os,
         ),
         (
             "2",
             photos,
             t.t("disk.map.archive"),
-            drawing(archive, 43),
+            drawing(archive, 34),
             !on_os,
         ),
     ];
@@ -374,7 +374,7 @@ impl DiskPage {
             Page::LiveArchive => (
                 "Step 2: ALP-Archive",
                 "Where will your ALP-Archive be created?",
-                "Choose ALP-Archive disk. ALP-OS Live stays on the USB stick.",
+                "Choose ALP-Archive disk. ALP-OS LIVE stays on the USB stick.",
             ),
             _ => (
                 "Step 2: ALP-Archive",

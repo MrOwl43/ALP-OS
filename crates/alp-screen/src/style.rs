@@ -68,6 +68,7 @@ const DARK: &str = "
 @define-color i_ok #57e389; @define-color i_warn #f5c211; @define-color i_or #ff9a3d;
 @define-color i_bad #ff7b63; @define-color i_blue #62a0ea; @define-color i_vio #dc8add;
 @define-color i_tea #33d1c9; @define-color i_lime #bbdb4d;
+@define-color a_dis alpha(@a_acc, 0.42); @define-color a_dis_fg alpha(@a_acc_fg, 0.6);
 ";
 
 /// The demo's light colours (`#frame.light`). Icons are darker here, as in
@@ -88,6 +89,7 @@ const LIGHT: &str = "
 @define-color i_ok #1f8a4c; @define-color i_warn #9a6700; @define-color i_or #b85c00;
 @define-color i_bad #c4351c; @define-color i_blue #1a5fb4; @define-color i_vio #8a3fb0;
 @define-color i_tea #0b7a75; @define-color i_lime #5c7300;
+@define-color a_dis alpha(@a_acc, 0.62); @define-color a_dis_fg alpha(@a_acc_fg, 0.9);
 ";
 
 const CSS: &str = r#"
@@ -158,7 +160,8 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .topbar .stat { padding: 0 4px; color: @a_txt; }
 .topbar .stat.tone-warn { color: @a_cat; }
 .topbar .stat.tone-bad { color: @a_crt; }
-.topbar button { min-height: 40px; min-width: 40px; padding: 0 8px; border-radius: 8px;
+.bar-logo { margin: -4px; }
+.topbar button { min-height: 40px; min-width: 40px; padding: 0; border-radius: 8px;
   background: transparent; color: @a_txt; box-shadow: none; border: none; }
 .topbar button:hover { background-color: @a_surf2; }
 .topbar .home-btn { background-color: @a_surf2; }
@@ -285,21 +288,23 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .wiz-popup { animation: dialog-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .alp button.wiz-btn.pill { min-height: 30px; min-width: 82px; padding: 10px 34px; font-size: 13.8pt; font-weight: 600; }
 .alp .hazard-inner > button.wiz-btn.pill { min-width: 56px; padding: 9px 28px; font-size: 12.6pt; }
-.hazard-inner label, .wiz-popup-inner label { color: #ffffff; }
+.hazard-inner label, .wiz-popup-inner button.destructive-action label { color: #ffffff; }
 .hazard-inner .wiz-unsure label, .hazard-inner label.wiz-unsure { color: #b10c1b; }
 .hazard-inner .wiz-backup label, .hazard-inner label.wiz-backup { color: #34151a; }
-.hazard-inner .lead, .hazard-inner .dim-label, .wiz-popup-inner .lead { color: #d9d9d9; }
-.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action), .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action) { background-color: #5a5355; color: #ffffff; }
-.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover, .alp .wiz-popup-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #444444; }
-.hazard-inner button.wiz-cancel label, .wiz-popup-inner button.wiz-cancel label { color: #ffffff; }
+.hazard-inner .lead, .hazard-inner .dim-label { color: #d9d9d9; }
+.wiz-popup-inner .lead { color: @a_sub; }
+.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action) { background-color: #5a5355; color: #ffffff; }
+.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #444444; }
+.hazard-inner button.wiz-cancel label { color: #ffffff; }
 .hazard-inner checkbutton label { color: #ffffff; }
+.alp .hazard-inner button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #442329; color: #ffffff; }
 /* One ring round the whole line, not a second one round its box. */
 .alp checkbutton:focus:focus-visible > check, .alp checkbutton:focus:focus-visible > radio { outline: none; }
 .alp .hazard-inner button.destructive-action { background-color: #d4202c; }
 .hazard-inner check { margin-right: 6px; min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
 .hazard-inner check:checked { color: #d4202c; }
 /* The first popup and the Live notice: a dialog with a yellow top edge */
-.wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #303030; }
+.wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: @a_surf; }
 .wiz-popup-inner { padding: 22px; }
 .wiz-popup-inner .wiz-title { font-size: 18pt; font-weight: 700; }
 .alp .wiz-popup-inner button.wiz-btn.pill { min-width: 56px; min-height: 28px; padding: 10px 28px; font-size: 12.6pt; }
@@ -371,7 +376,7 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .path-map { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 17px; padding: 3px 13px; min-width: 286px; }
 .path-line { min-height: 54px; }
 .path-line + .path-line { border-top: 1px solid @a_rule; }
-.disk-page .path-done { background-color: #1a8752; color: #ffffff; border-radius: 99px; min-width: 15px; min-height: 15px; font-size: 7.5pt; font-weight: 700; margin: 9px 0 0 9px; }
+.disk-page .path-done { background-color: #1a8752; color: #ffffff; border-radius: 99px; min-width: 15px; min-height: 15px; font-size: 7.5pt; font-weight: 700; margin: 12px -6px -3px 15px; }
 .path-arrow { min-height: 1px; background-color: @a_rule; }
 .path-point { color: @a_step; margin-left: -8px; }
 .path-no { min-width: 24px; min-height: 24px; border-radius: 99px; background-color: @a_cb; font-size: 9.8pt; font-weight: 700; }
@@ -491,10 +496,12 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 /* A coloured button has white words, on whatever bar, card or page it is. */
 .alp button.suggested-action.suggested-action label, .alp button.suggested-action.suggested-action image { color: @a_acc_fg; }
 .alp button.destructive-action.destructive-action label, .alp button.destructive-action.destructive-action image { color: #ffffff; }
-.alp button.suggested-action.suggested-action:disabled label, .alp button.suggested-action.suggested-action:disabled image { color: alpha(@a_acc_fg, 0.6); }
+.alp button.suggested-action.suggested-action:disabled label, .alp button.suggested-action.suggested-action:disabled image { color: @a_dis_fg; }
+/* No arrow while there is nowhere to go (demo). */
+.alp button.suggested-action:disabled .goes-on image { -gtk-icon-size: 1px; opacity: 0; margin: 0 -3px; }
 .alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.6); }
 /* The demo fades the whole button, and only once (libadwaita fades it too). */
-.alp button.suggested-action:disabled { background-color: alpha(@a_acc, 0.42); color: alpha(@a_acc_fg, 0.6); opacity: 1; filter: none; }
+.alp button.suggested-action:disabled { background-color: @a_dis; color: @a_dis_fg; opacity: 1; filter: none; }
 .alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
 .alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
 .alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.42); color: alpha(#ffffff, 0.6); opacity: 1; filter: none; }
@@ -1688,6 +1695,9 @@ pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
         .label(text)
         .use_underline(false)
         .build();
+    if icon_name == "go-next-symbolic" {
+        content.add_css_class("goes-on");
+    }
     arrow_last(&content, icon_name);
     gtk4::Button::builder()
         .child(&content)
@@ -1738,6 +1748,24 @@ pub fn select_look(text: &str) -> gtk4::Box {
     b.append(&icon("pan-down-symbolic", 16));
     b.set_hexpand(false);
     b
+}
+
+/// Draws a row's choice like the demo's select box: its own height in the
+/// middle of the row, the arrow at its end.
+pub fn as_select(row: &adw::ComboRow) {
+    let Some(b) = find_class(row.upcast_ref(), "suffixes") else {
+        return;
+    };
+    b.set_valign(gtk4::Align::Center);
+    // Only the words grow inside the box, not the box in the row.
+    b.set_hexpand(false);
+    let mut c = b.last_child();
+    while let Some(w) = c {
+        if w.is::<gtk4::Image>() || w.is::<gtk4::ListView>() {
+            w.set_hexpand(w.is::<gtk4::ListView>());
+        }
+        c = w.prev_sibling();
+    }
 }
 
 /// A small coloured label with one of the demo's drawings before its words.

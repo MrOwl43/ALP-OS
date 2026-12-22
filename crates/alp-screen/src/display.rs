@@ -139,6 +139,7 @@ impl DisplayUi {
             .title(ctx.t("set.lockafter"))
             .model(&mins)
             .build();
+        crate::style::as_select(&idle);
         idle.add_prefix(&style::chip("system-lock-screen-symbolic", Tone::Teal, 20));
         let idle_plain = crate::icon_row(
             &ctx.t("set.lockafter"),
@@ -381,6 +382,7 @@ impl ScreenRows {
             .model(&gtk4::StringList::new(&[]))
             .visible(false)
             .build();
+        crate::style::as_select(&res);
         res.add_prefix(&style::chip("video-display-symbolic", Tone::Blue, 20));
         if compact {
             res.set_subtitle("");
@@ -390,6 +392,7 @@ impl ScreenRows {
             .subtitle(ctx.t("disp.scale.d"))
             .model(&gtk4::StringList::new(&[]))
             .build();
+        crate::style::as_select(&scale);
         scale.add_prefix(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
         if compact {
             scale.set_subtitle("");

@@ -46,12 +46,14 @@ impl Ink {
         }
     }
 
-    /// The first question before a delete.
-    pub const ALERT: Self = Self {
-        text: "#f5c211",
-        paper: "#303030",
-        ..Self::page(true)
-    };
+    /// The first question before a delete: yellow on its panel.
+    pub const fn alert(dark: bool) -> Self {
+        Self {
+            text: "#f5c211",
+            paper: if dark { "#303030" } else { "#ffffff" },
+            ..Self::page(true)
+        }
+    }
 
     /// In the red frame of the delete screens, dark in both looks.
     pub const FRAME: Self = Self {

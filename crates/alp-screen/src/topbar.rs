@@ -128,7 +128,7 @@ impl TopBar {
         style::name(&power, &texts.t("tray.power"));
         power.set_visible(false);
 
-        let logo_g = Glyph::new("alp", 30);
+        let logo_g = Glyph::new("alp", 34);
         let title = gtk4::Label::builder()
             .label(texts.t("bar.name"))
             .css_classes(["brand"])
@@ -139,6 +139,8 @@ impl TopBar {
             .visible(false)
             .build();
         let logo = gtk4::Box::builder().spacing(style::px(8)).build();
+        // Its place is 26 wide, as in the demo.
+        logo_g.img.add_css_class("bar-logo");
         logo.append(&logo_g.img);
         logo.append(&title);
         logo.append(&tag);
@@ -195,7 +197,12 @@ impl TopBar {
             .visible(false)
             .can_target(false)
             .build();
-        let overlay = gtk4::Overlay::builder().child(&bell_g.img).build();
+        // As big as the bell, so the dot stands on its shoulder.
+        let overlay = gtk4::Overlay::builder()
+            .child(&bell_g.img)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .build();
         overlay.add_overlay(&dot);
         let errors = flat(&overlay);
         style::name(&errors, &texts.t("topbar.bell"));
@@ -224,7 +231,7 @@ impl TopBar {
         bat.append(&bolt);
         let battery_btn = flat(&bat);
         battery_btn.set_visible(false);
-        let gear_g = Glyph::new("gear", 22);
+        let gear_g = Glyph::new("settings", 22);
         let settings = flat(&gear_g.img);
         style::name(&settings, &texts.t("home.settings"));
         settings.set_visible(false);
@@ -301,7 +308,7 @@ impl TopBar {
     /// dark), and every icon takes the bar's text colour again.
     pub fn show_theme(&self, t: &Texts) {
         let dark = style::dark();
-        self.theme_g.set(if dark { "sun" } else { "moon" });
+        self.theme_g.set(if dark { "sun" } else { "idle" });
         style::name(
             &self.theme,
             &t.t(if dark {

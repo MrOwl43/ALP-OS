@@ -1964,6 +1964,14 @@ impl SetupUi {
                     }
                 };
                 let t2 = tick.clone();
+                {
+                    let u = ui.clone();
+                    ui.restore.rpw_old.connect_changed(move |e| {
+                        if u.restore.remembers.get() != Some(false) && !u.words_busy.get() {
+                            u.restore.rpw_go.set_sensitive(!e.text().is_empty());
+                        }
+                    });
+                }
                 ui.restore.rpw_new1.connect_changed(move |_| tick());
                 ui.restore.rpw_new2.connect_changed(move |_| t2());
             }
@@ -3522,7 +3530,8 @@ impl SetupUi {
         self.restore.rpw_new_box.set_visible(new);
         self.restore.rpw_note.set("");
         self.restore.wipe_rpw();
-        self.restore.rpw_go.set_sensitive(!new);
+        // Not before there is a password to try (demo).
+        self.restore.rpw_go.set_sensitive(false);
         if self.stack.visible_child_name().as_deref() == Some(PAGES[11]) {
             if new {
                 self.restore.rpw_new1.grab_focus();
@@ -3588,7 +3597,9 @@ impl SetupUi {
     /// The old password was checked on the rpw page.
     fn rpw_checked(&self, r: Result<Value, ApiError>, pw: Zeroizing<String>) {
         self.words_busy.set(false);
-        self.restore.rpw_go.set_sensitive(true);
+        self.restore
+            .rpw_go
+            .set_sensitive(!self.restore.rpw_old.text().is_empty());
         if !self.restore.pre.get() {
             return;
         }

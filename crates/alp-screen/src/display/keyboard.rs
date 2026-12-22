@@ -249,6 +249,7 @@ impl KeyboardUi {
             .subtitle(ctx.t("kb.switch.d"))
             .model(&gtk4::StringList::new(&names))
             .build();
+        crate::style::as_select(&switch);
         switch.add_prefix(&style::chip("dialog-password-symbolic", Tone::Grey, 20));
         let switch_group = adw::PreferencesGroup::builder().visible(false).build();
         switch_group.add(&switch);

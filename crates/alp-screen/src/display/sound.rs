@@ -66,6 +66,7 @@ impl SoundUi {
             .title(ctx.t("sound.output"))
             .subtitle(ctx.t("sound.output.d"))
             .build();
+        crate::style::as_select(&output);
         output.add_prefix(&style::chip(icon, Tone::Teal, 20));
 
         let test = crate::pages::row(

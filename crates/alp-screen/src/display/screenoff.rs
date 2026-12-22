@@ -137,6 +137,7 @@ impl OffRow {
             .model(&gtk4::StringList::new(&names))
             .visible(false)
             .build();
+        crate::style::as_select(&row);
         row.add_prefix(&style::chip("alp:moon", Tone::Violet, 20));
         let u = Rc::new(OffRow {
             ctx: ctx.clone(),

@@ -80,7 +80,7 @@ pub fn start_picture(t: &Texts, behind: On) -> gtk4::Box {
         words: ["scene.stick", name, "scene.ready"].map(|k| t.t(k)),
     });
     s.root.add_css_class("boot-stage");
-    if behind == On::Panel {
+    if behind == On::Panel && style::dark() {
         s.root.add_css_class("dark");
     }
     s.root.set_halign(gtk4::Align::Center);

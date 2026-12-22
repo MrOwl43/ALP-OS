@@ -27,10 +27,19 @@ pub fn look_row(ctx: &Ctx, title: &str) -> adw::ComboRow {
         ]))
         .selected(u32::from(!style::dark()))
         .build();
-    row.add_prefix(&style::chip("alp:moon", Tone::Warn, 20));
+    crate::style::as_select(&row);
+    // A moon in the dark look, a sun in the light one (demo).
+    let moon = style::chip("alp:moon", Tone::Warn, 20);
+    let sun = style::chip("alp:sun", Tone::Warn, 20);
+    row.add_prefix(&moon);
+    row.add_prefix(&sun);
+    sun.set_visible(!style::dark());
+    moon.set_visible(style::dark());
     let c = ctx.clone();
     row.connect_selected_notify(move |r| {
         let dark = r.selected() == 0;
+        sun.set_visible(!dark);
+        moon.set_visible(dark);
         if !style::set_dark(dark) {
             return;
         }

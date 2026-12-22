@@ -261,7 +261,9 @@ fn tile(t: &Texts, k: &Kind, check: &gtk4::CheckButton) -> (gtk4::Overlay, gtk4:
     let name = style::text(&say(""), &["way-name"], false);
     name.set_yalign(0.0);
     words.append(&name);
-    words.append(&style::text(&say(".d"), &["way-sub"], false));
+    // A name with a hyphen stays whole at the end of a line.
+    let sub = say(".d").replace("ALP-", "ALP\u{2011}");
+    words.append(&style::text(&sub, &["way-sub"], false));
     let chosen = gtk4::Label::builder()
         .label(format!("\u{2713} {}", t.t("install.way.chosen")))
         .css_classes(["way-chosen"])
