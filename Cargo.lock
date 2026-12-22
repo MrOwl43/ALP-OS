@@ -23,6 +23,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "alp-faces"
+version = "0.0.0"
+
+[[package]]
 name = "alp-hw"
 version = "0.0.0"
 dependencies = [
