@@ -13,14 +13,18 @@ use std::time::Duration;
 use alp_screen::files_view::{
     self, FileItem, FileType, Layout, Place, Query, Shown, Sort, crumbs, folder_key,
 };
-use alp_screen::import_view::size;
+use alp_screen::import_view::{count, size};
+use alp_screen::secret_view::{Moving, Phase, SecretView};
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
-use serde_json::Value;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use serde_json::{Value, json};
 
 use crate::dialogs::Ctx;
 use crate::export_page::ExportUi;
 use crate::import_page::ImportUi;
+use crate::secret_page::{self, SecretUi};
 use crate::style::{self, Tone};
 
 /// The page's name in the stack.
@@ -42,6 +46,20 @@ pub struct FilesUi {
     ctx: Ctx,
     import: Rc<ImportUi>,
     export: Rc<ExportUi>,
+    secret: Rc<SecretUi>,
+    /// The page shows what is in the open Secret folder.
+    inside: Cell<bool>,
+    /// What to move into it once it is open: the question for alpd, and
+    /// its name for the person.
+    to_move: RefCell<Option<(Value, String, bool)>>,
+    /// The question that is on the screen.
+    asking: RefCell<Option<glib::WeakRef<adw::AlertDialog>>>,
+    /// The Secret folder's band, its lines, and "Move this folder".
+    band: gtk4::Box,
+    band_lines: gtk4::Box,
+    band_change: gtk4::Button,
+    move_folder: gtk4::Button,
+    title: gtk4::Label,
     query: RefCell<Query>,
     layout: Cell<Layout>,
     shown: RefCell<Shown>,
@@ -171,14 +189,15 @@ impl FilesUi {
             };
             let import = {
                 let w = weak.clone();
-                ImportUi::new(ctx, go(|me| me.open()), move |at| {
+                ImportUi::new(ctx, go(|me| me.back_here()), move |at, secret| {
                     if let Some(me) = w.upgrade() {
-                        me.open_folder(&at);
+                        me.show_import(&at, secret);
                     }
                 })
             };
 
-            let export = ExportUi::new(ctx, go(|me| me.open()));
+            let export = ExportUi::new(ctx, go(|me| me.back_here()));
+            let secret = SecretUi::new(ctx, go(|me| me.open()), go(|me| me.enter_secret()));
 
             // The tool row.
             let toggle = |key: &str| {
@@ -368,12 +387,53 @@ impl FilesUi {
                 .build();
             let crumbs = gtk4::Box::builder().spacing(style::px(2)).build();
             let title = style::text(&ctx.t("files3.title"), &["title-2"], false);
+            // Only while the Secret folder shows.
+            let band = col(8);
+            band.add_css_class("secret-band");
+            band.set_visible(false);
+            band.append(&secret_page::tape());
+            let band_row = gtk4::Box::builder().spacing(style::px(8)).build();
+            let words = line(&ctx.t("secret.band"), &[], 0);
+            words.set_hexpand(true);
+            band_row.append(&words);
+            let flat = |key: &str| {
+                gtk4::Button::builder()
+                    .label(ctx.t(key))
+                    .css_classes(["flat", "files-tool"])
+                    .valign(gtk4::Align::Center)
+                    .build()
+            };
+            let band_change = flat("secret.change");
+            let band_delete = flat("secret.delete");
+            let band_lock = flat("secret.lock");
+            for b in [&band_change, &band_delete, &band_lock] {
+                band_row.append(b);
+            }
+            band.append(&band_row);
+            let band_lines = col(6);
+            band.append(&band_lines);
+            {
+                let s = secret.clone();
+                band_change.connect_clicked(move |_| s.open_change());
+                let s = secret.clone();
+                band_delete.connect_clicked(move |_| s.open_delete());
+                let f = go(|me| me.lock_secret());
+                band_lock.connect_clicked(move |_| f());
+            }
+            let move_folder = flat("secret.move.folder");
+            move_folder.set_halign(gtk4::Align::End);
+            move_folder.set_visible(false);
+            let crumb_row = gtk4::Box::builder().spacing(style::px(8)).build();
+            crumbs.set_hexpand(true);
+            crumb_row.append(&crumbs);
+            crumb_row.append(&move_folder);
             let right = col(10);
             right.set_hexpand(true);
             for w in [
                 title.upcast_ref::<gtk4::Widget>(),
+                band.upcast_ref(),
                 tools.upcast_ref(),
-                crumbs.upcast_ref(),
+                crumb_row.upcast_ref(),
                 note.root.upcast_ref(),
                 reading.upcast_ref(),
                 main.upcast_ref(),
@@ -417,11 +477,11 @@ impl FilesUi {
 
             // What the tools do.
             {
-                let i = import.clone();
-                get.connect_clicked(move |_| i.open());
+                let f = go(|me| me.import.open(me.inside.get()));
+                get.connect_clicked(move |_| f());
                 let f = go(|me| {
                     let q = me.query.borrow().clone();
-                    me.export.open(&q.path, q.kind, &q.search);
+                    me.export.open(&q.path, q.kind, &q.search, me.inside.get());
                 });
                 put.connect_clicked(move |_| f());
                 let w = weak.clone();
@@ -452,6 +512,8 @@ impl FilesUi {
                         me.load(true);
                     }
                 });
+                let f = go(|me| me.ask_move_folder());
+                move_folder.connect_clicked(move |_| f());
                 let f = go(|me| me.load(false));
                 more.connect_clicked(move |_| f());
             }
@@ -459,6 +521,15 @@ impl FilesUi {
                 ctx: ctx.clone(),
                 import,
                 export,
+                secret,
+                inside: Cell::new(false),
+                to_move: RefCell::new(None),
+                asking: RefCell::new(None),
+                band,
+                band_lines,
+                band_change,
+                move_folder,
+                title,
                 query: RefCell::default(),
                 layout: Cell::default(),
                 shown: RefCell::default(),
@@ -484,20 +555,258 @@ impl FilesUi {
         })
     }
 
+    /// The archive's files (Home, and Back from a page of ours).
     pub fn open(self: &Rc<Self>) {
+        self.leave_secret();
         self.ctx.stack.set_visible_child_name(PAGE);
         self.load(true);
     }
 
+    /// Back from Import or Export: to where the person came from.
+    fn back_here(self: &Rc<Self>) {
+        if self.inside.get() {
+            self.enter_secret();
+        } else {
+            self.open();
+        }
+    }
+
+    fn show_import(self: &Rc<Self>, at: &[String], secret: bool) {
+        if !secret {
+            self.leave_secret();
+            return self.open_folder(at);
+        }
+        if self.secret.view().phase == Phase::Open {
+            self.enter_secret();
+            self.open_folder(at);
+        } else {
+            self.secret.open();
+        }
+    }
+
+    /// The Secret folder is open: its files, or first the move that waited
+    /// for it.
+    fn enter_secret(self: &Rc<Self>) {
+        self.ctx.stack.set_visible_child_name(PAGE);
+        let waits = self.to_move.take();
+        if let Some((ask, name, folder)) = waits {
+            self.load(true);
+            return self.ask_move(ask, &name, folder);
+        }
+        if !self.inside.replace(true) {
+            self.wipe();
+        }
+        self.dress();
+        self.load(true);
+    }
+
+    /// Nothing of the Secret folder stays on the page.
+    fn leave_secret(self: &Rc<Self>) {
+        if self.inside.replace(false) {
+            // A question that names one of its files.
+            if let Some(d) = self.asking.borrow_mut().take().and_then(|d| d.upgrade()) {
+                d.force_close();
+            }
+            self.wipe();
+            self.dress();
+        }
+    }
+
+    fn wipe(&self) {
+        self.seq.set(self.seq.get() + 1);
+        self.rows.remove_all();
+        self.shown.replace(Shown::default());
+        self.query.borrow_mut().open(&[]);
+        clear(&self.view);
+        clear(&self.crumbs);
+        clear(&self.band_lines);
+        self.note.set("");
+    }
+
+    /// The page's title and band for where it is.
+    fn dress(self: &Rc<Self>) {
+        let inside = self.inside.get();
+        let v = self.secret.view();
+        self.band.set_visible(inside);
+        self.band_change.set_visible(v.own);
+        self.title.set_label(&self.ctx.t(if inside {
+            "secret.title"
+        } else {
+            "files3.title"
+        }));
+        if inside {
+            self.draw_band(&v);
+        }
+    }
+
+    fn lock_secret(self: &Rc<Self>) {
+        self.leave_secret();
+        let me = self.clone();
+        self.ctx
+            .post("live/secret/lock", json!({"stop": false}), move |r| {
+                me.ctx.refresh();
+                if let Err(e) = r {
+                    me.note.say("bad", &me.ctx.err_text(&e));
+                }
+            });
+        self.load(true);
+    }
+
+    /// The move and the photos that came back, in the band.
+    fn draw_band(self: &Rc<Self>, v: &SecretView) {
+        clear(&self.band_lines);
+        let add = |words: &str, act: Option<(&str, &'static str)>| {
+            let b = gtk4::Box::builder().spacing(style::px(8)).build();
+            let l = style::text(words, &[], false);
+            l.set_hexpand(true);
+            b.append(&l);
+            if let Some((key, path)) = act {
+                let go = gtk4::Button::builder()
+                    .label(self.ctx.t(key))
+                    .css_classes(["flat", "files-tool"])
+                    .valign(gtk4::Align::Center)
+                    .build();
+                let me = self.clone();
+                go.connect_clicked(move |b| {
+                    b.set_sensitive(false);
+                    let me2 = me.clone();
+                    me.ctx.post(path, json!({}), move |r| {
+                        me2.ctx.refresh();
+                        if let Err(e) = r {
+                            me2.note.say("bad", &me2.ctx.err_text(&e));
+                        }
+                    });
+                });
+                b.append(&go);
+            }
+            self.band_lines.append(&b);
+        };
+        if let Some(words) = v.move_line(&self.ctx.texts) {
+            let act = match &v.moving {
+                Some(Moving::Running { .. }) => Some(("import3.stop", "live/secret/move/stop")),
+                // Stopped by the person: there is nothing to go on with.
+                Some(Moving::Stopped { key, .. }) if key != "secret.move_stopped" => {
+                    Some(("secret.move.again", "live/secret/move/go-on"))
+                }
+                _ => None,
+            };
+            add(&words, act);
+        }
+        if v.returned > 0 {
+            add(
+                &count(&self.ctx.texts, "secret.returned", v.returned),
+                Some(("secret.returned.go", "live/secret/returned/delete")),
+            );
+        }
+        self.band_lines
+            .set_visible(self.band_lines.first_child().is_some());
+    }
+
+    fn ask_move_folder(self: &Rc<Self>) {
+        let q = self.query.borrow().clone();
+        let name = if q.search.trim().is_empty() {
+            q.path
+                .last()
+                .cloned()
+                .or_else(|| q.format.as_ref().map(|f| f.to_uppercase()))
+                .or_else(|| q.kind.map(|k| self.ctx.t(k.label_key())))
+                .unwrap_or_default()
+        } else {
+            q.search.trim().to_string()
+        };
+        self.want_move(q.ask(0), name, true);
+    }
+
+    /// Opens the Secret folder first when it is not open.
+    fn want_move(self: &Rc<Self>, ask: Value, name: String, folder: bool) {
+        if self.secret.view().phase == Phase::Open {
+            self.ask_move(ask, &name, folder);
+        } else {
+            self.to_move.replace(Some((ask, name, folder)));
+            self.secret.open();
+        }
+    }
+
+    fn ask_move(self: &Rc<Self>, ask: Value, name: &str, folder: bool) {
+        let t = &self.ctx.texts;
+        let title = t.fill(
+            if folder {
+                "secret.move.ask.folder"
+            } else {
+                "secret.move.ask"
+            },
+            &[("name", name)],
+        );
+        let mut body = t.t("secret.move.sub");
+        if !self.secret.view().encrypted {
+            body = format!("{body}\n\n{}", t.t("secret.move.sub.plain"));
+        }
+        let me = self.clone();
+        self.confirm(&title, &body, "secret.move.go", move || {
+            let me2 = me.clone();
+            me.ctx.post("live/secret/move", ask.clone(), move |r| {
+                me2.ctx.refresh();
+                match r {
+                    Ok(_) => me2.enter_secret(),
+                    Err(e) => me2.note.say("bad", &me2.ctx.err_text(&e)),
+                }
+            });
+        });
+    }
+
+    /// A question that starts on "no".
+    fn confirm(&self, title: &str, body: &str, yes: &str, go: impl Fn() + 'static) {
+        let d = adw::AlertDialog::new(Some(title), Some(body));
+        d.add_responses(&[
+            ("cancel", &self.ctx.t("common.cancel")),
+            ("go", &self.ctx.t(yes)),
+        ]);
+        d.set_response_appearance("go", adw::ResponseAppearance::Destructive);
+        d.set_default_response(Some("cancel"));
+        d.set_close_response("cancel");
+        d.connect_response(None, move |_, r| {
+            if r == "go" {
+                go();
+            }
+        });
+        d.present(Some(&self.ctx.stack));
+        self.asking.replace(Some(d.downgrade()));
+    }
+
     fn open_folder(self: &Rc<Self>, path: &[String]) {
         self.query.borrow_mut().open(path);
-        self.open();
+        self.ctx.stack.set_visible_child_name(PAGE);
+        self.load(true);
     }
 
     /// alpd's state changed (every few seconds).
-    pub fn update(&self, state: &Value) {
+    pub fn update(self: &Rc<Self>, state: &Value) {
         self.import.update(state);
         self.export.update(state);
+        let old = self.secret.view();
+        self.secret.update(state);
+        let v = self.secret.view();
+        if self.inside.get() && v.phase != Phase::Open {
+            // Locked meanwhile: nothing of it stays to be seen.
+            self.leave_secret();
+            if self.ctx.stack.visible_child_name().as_deref() == Some(PAGE) {
+                self.secret.open();
+            }
+            return;
+        }
+        if self.inside.get() && v != old {
+            self.dress();
+            let moves = |v: &SecretView| matches!(v.moving, Some(Moving::Running { .. }));
+            if moves(&old) && !moves(&v) && self.looking_at_files() {
+                self.load(true);
+            }
+        }
+    }
+
+    /// The rows are what shows, not one file and not another page.
+    fn looking_at_files(&self) -> bool {
+        self.ctx.stack.visible_child_name().as_deref() == Some(PAGE)
+            && self.main.visible_child_name().as_deref() != Some("view")
     }
 
     fn set_layout(&self, l: Layout) {
@@ -540,7 +849,12 @@ impl FilesUi {
         let ask = self.query.borrow().ask(offset);
         self.more.set_sensitive(false);
         let me = self.clone();
-        self.ctx.post("live/files/list", ask, move |r| {
+        let path = if self.inside.get() {
+            "live/secret/list"
+        } else {
+            "live/files/list"
+        };
+        self.ctx.post(path, ask, move |r| {
             if me.seq.get() != my {
                 return;
             }
@@ -571,8 +885,7 @@ impl FilesUi {
         glib::timeout_add_local_once(GROWS, move || {
             if let Some(me) = w.upgrade()
                 && me.seq.get() == my
-                && me.ctx.stack.visible_child_name().as_deref() == Some(PAGE)
-                && me.main.visible_child_name().as_deref() != Some("view")
+                && me.looking_at_files()
             {
                 me.load(true);
             }
@@ -617,8 +930,13 @@ impl FilesUi {
         self.more
             .set_label(&t.fill("files3.more", &[("n", &left.to_string())]));
         let asked = !q.search.trim().is_empty() || q.kind.is_some() || q.format.is_some();
+        let part = !q.path.is_empty() || asked;
+        self.move_folder
+            .set_visible(!self.inside.get() && part && !s.empty());
         self.nothing.set_label(&t.t(if asked {
             "files3.nothing"
+        } else if self.inside.get() {
+            "secret.empty"
         } else {
             "files3.none"
         }));
@@ -661,7 +979,16 @@ impl FilesUi {
 
     fn draw_side(self: &Rc<Self>, q: &Query, s: &Shown) {
         let t = &self.ctx.texts;
-        let v = files_view::side(&s.devices, q);
+        // The side list is the archive's; inside the Secret folder it names
+        // no devices, and nothing is marked but the folder itself.
+        let inside = self.inside.get();
+        let v = if inside {
+            let mut v = files_view::side(&[], &Query::default());
+            v.favorites.iter_mut().for_each(|p| p.on = false);
+            v
+        } else {
+            files_view::side(&s.devices, q)
+        };
         clear(&self.side);
         let heading = |key: &str| {
             let l = style::text(&t.t(key), &["caption-up"], false);
@@ -681,7 +1008,10 @@ impl FilesUi {
                 b.add_css_class("on");
             }
             let (me, path) = (self.clone(), p.path.clone());
-            b.connect_clicked(move |_| me.open_folder(&path));
+            b.connect_clicked(move |_| {
+                me.leave_secret();
+                me.open_folder(&path);
+            });
             self.side.append(&b);
         };
         heading("files3.favorites");
@@ -703,7 +1033,14 @@ impl FilesUi {
         let secret = self.side_button("lockC", Tone::Violet, &t.t("files3.secret"));
         secret.add_css_class("files-secret");
         let me = self.clone();
-        secret.connect_clicked(move |_| me.note.say("", &me.ctx.t("files3.secret.later")));
+        secret.set_tooltip_text(Some(&t.t("files3.secret.ask")));
+        if inside {
+            secret.add_css_class("on");
+        }
+        secret.connect_clicked(move |_| {
+            me.to_move.take();
+            me.secret.open();
+        });
         self.side.append(&secret);
     }
 
@@ -731,7 +1068,14 @@ impl FilesUi {
             b.connect_clicked(move |_| me.open_folder(&path));
             self.crumbs.append(&b);
         };
-        crumb(&t.t("files3.title"), Vec::new());
+        crumb(
+            &t.t(if self.inside.get() {
+                "secret.title"
+            } else {
+                "files3.title"
+            }),
+            Vec::new(),
+        );
         for (i, (name, path)) in crumbs(q).into_iter().enumerate() {
             self.crumbs.append(&gtk4::Label::new(Some("›")));
             let words = match (i, name.as_str()) {
@@ -804,6 +1148,25 @@ impl FilesUi {
         .collect();
         words.append(&line(&facts.join(" · "), &["dim-label"], 0));
         top.append(&words);
+        let act = gtk4::Button::builder()
+            .label(ctx.t(if self.inside.get() {
+                "secret.remove"
+            } else {
+                "secret.move"
+            }))
+            .css_classes(["flat", "files-tool"])
+            .valign(gtk4::Align::Center)
+            .sensitive(!f.key.is_null())
+            .build();
+        top.append(&act);
+        let (me, key, name) = (self.clone(), f.key.clone(), f.name.clone());
+        act.connect_clicked(move |_| {
+            if me.inside.get() {
+                me.ask_remove(&key, &name);
+            } else {
+                me.want_move(json!({"key": key}), name.clone(), false);
+            }
+        });
         self.view.append(&top);
         self.main.set_visible_child_name("view");
         self.more.set_visible(false);
@@ -816,12 +1179,13 @@ impl FilesUi {
         let key = f.key.clone();
         let (me, video) = (self.clone(), f.kind == FileType::Video);
         let spoken = f.name.clone();
+        let inside = self.inside.get();
         ctx.run(
             move |c| {
                 if key.is_null() {
                     return None;
                 }
-                c.view_file(&key, PICTURE_MAX).ok()
+                c.view_file(&key, PICTURE_MAX, inside).ok()
             },
             move |r| {
                 if me.seq.get() != my {
@@ -857,8 +1221,27 @@ impl FilesUi {
                             Err(_) => say("files.unreadable"),
                         }
                     }
+                    None if inside => say("secret.noview"),
                     None => say("files3.noview"),
                 }
+            },
+        );
+    }
+
+    fn ask_remove(self: &Rc<Self>, key: &Value, name: &str) {
+        let title = self.ctx.fill("secret.remove.ask", &[("name", name)]);
+        let (me, at) = (self.clone(), key["at"].clone());
+        self.confirm(
+            &title,
+            &self.ctx.t("secret.remove.sub"),
+            "secret.remove",
+            move || {
+                let me2 = me.clone();
+                me.ctx
+                    .post("live/secret/remove", json!({"at": at}), move |r| match r {
+                        Ok(_) => me2.load(true),
+                        Err(e) => me2.note.say("bad", &me2.ctx.err_text(&e)),
+                    });
             },
         );
     }

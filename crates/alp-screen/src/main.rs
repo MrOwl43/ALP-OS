@@ -36,6 +36,7 @@ mod photos;
 mod power;
 mod restore_page;
 mod saver;
+mod secret_page;
 mod setup;
 mod style;
 mod termwin;

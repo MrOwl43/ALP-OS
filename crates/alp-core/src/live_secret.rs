@@ -93,6 +93,22 @@ pub fn start_move(way: Hold, b: &Value) -> Result<Response, Fail> {
     Ok(Response::json(202, &json!({})))
 }
 
+/// `POST secret/find {path, search, kind, device}`: as `files/export/find`.
+pub fn find(_in: &Hold, b: &Value) -> Result<Response, Fail> {
+    let a = ask(b)?;
+    let (files, bytes) = sum(&a, &mut |say| each(say));
+    let mut devices = std::collections::BTreeSet::new();
+    each(&mut |f| {
+        if devices.len() < 200 && !devices.contains(&f.device) {
+            devices.insert(f.device);
+        }
+    });
+    Ok(Response::json(
+        200,
+        &json!({"files": files, "bytes": bytes, "devices": devices}),
+    ))
+}
+
 /// Go on with a move that was cut off.
 pub fn go_on(way: Hold) -> Result<bool, Fail> {
     secret_move::go_on(way, Box::new(live_files::fresh))

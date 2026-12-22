@@ -2391,6 +2391,7 @@ impl Live {
                 Ok(ok())
             }
             "secret/list" => live_secret::list(&self.secret_enter()?, &body(req)?),
+            "secret/find" => live_secret::find(&self.secret_enter()?, &body(req)?),
             "secret/view" => live_secret::view(&self.secret_enter()?, req),
             "secret/remove" => live_secret::remove(&self.secret_enter()?, &body(req)?),
             "secret/out" => live_secret::out(self.secret_enter()?, &body(req)?),
@@ -3294,6 +3295,7 @@ impl Live {
             | "secret/delete/confirm"
             | "secret/delete"
             | "secret/list"
+            | "secret/find"
             | "secret/remove"
             | "secret/out"
             | "secret/move"
@@ -3488,6 +3490,7 @@ impl Live {
             | "secret/delete/confirm"
             | "secret/delete"
             | "secret/list"
+            | "secret/find"
             | "secret/remove"
             | "secret/out"
             | "secret/move"
