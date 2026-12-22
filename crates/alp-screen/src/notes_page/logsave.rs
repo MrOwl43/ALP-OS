@@ -2,21 +2,20 @@
 //! "Save log to USB" (demo 0.28 `notifications25`, `history24` and the
 //! gallery's tile when it did not start): the messages as a text file on a
 //! disk that is plugged in. With one disk it goes there at once; with more,
-//! the person says which. alpd writes it and takes out what looks like a
-//! password or a key.
+//! the person says which. The file holds only ALP-OS's own sentences and
+//! codes, so a password cannot be in it.
 
 use std::rc::Rc;
 
 use alp_screen::export_view::disks;
-use alp_screen::notes_view::log_lines;
+use alp_screen::notes_view::log_messages;
 use alp_screen::set::Media;
 use gtk4::glib;
 use gtk4::prelude::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::dialogs::{self, Ctx};
+use crate::dialogs::Ctx;
 use crate::style;
-use crate::welcome::at;
 
 fn name(ctx: &Ctx, m: &Media) -> String {
     m.label.clone().unwrap_or_else(|| ctx.t("import3.disk"))
@@ -85,15 +84,15 @@ impl Saver {
                     Err(e) => me.say("bad", &me.ctx.err_text(&e)),
                     Ok(s) => match &disks(&s)[..] {
                         [] => me.say("warn", &me.ctx.t("notes3.save.none")),
-                        [one] => me.save(&s, one),
-                        many => me.which(&s, many),
+                        [one] => me.save(one),
+                        many => me.which(many),
                     },
                 }
             },
         );
     }
 
-    fn which(self: &Rc<Self>, state: &Value, many: &[Media]) {
+    fn which(self: &Rc<Self>, many: &[Media]) {
         let ask = style::text(&self.ctx.t("notes3.save.which"), &["heading"], false);
         let row = gtk4::FlowBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
@@ -106,8 +105,8 @@ impl Saver {
                 .label(name(&self.ctx, m))
                 .css_classes(["pill"])
                 .build();
-            let (me, m, s) = (self.clone(), m.clone(), state.clone());
-            b.connect_clicked(move |_| me.save(&s, &m));
+            let (me, m) = (self.clone(), m.clone());
+            b.connect_clicked(move |_| me.save(&m));
             row.insert(&b, -1);
         }
         self.show(&[ask.upcast_ref(), row.upcast_ref()]);
@@ -120,26 +119,15 @@ impl Saver {
         }
     }
 
-    fn save(self: &Rc<Self>, state: &Value, m: &Media) {
+    fn save(self: &Rc<Self>, m: &Media) {
         let t = &self.ctx;
         self.free(false);
         let disk = name(t, m);
         self.say("", &t.fill("notes3.save.busy", &[("disk", &disk)]));
-        let zone = dialogs::zone_of(state);
-        let when = |s: u64| {
-            at(s as i64, zone.as_deref())
-                .and_then(|d| d.format("%Y-%m-%d %H:%M").ok())
-                .map(|w| w.to_string())
-                .unwrap_or_default()
-        };
-        let head = format!(
-            "ALP-OS {} · {}",
-            state["version"].as_str().unwrap_or_default(),
-            when(dialogs::now())
-        );
-        let list = t.errs.borrow().list.clone();
-        let lines = log_lines(&list, &head, &when, &|c| t.t(c.label_key()));
-        let body = json!({"media": m.id, "lines": lines});
+        let messages = log_messages(&t.errs.borrow().list, &|w| {
+            t.texts.key_of(w).map(str::to_string)
+        });
+        let body = json!({"media": m.id, "messages": messages});
         let me = self.clone();
         self.ctx.run(
             move |c| c.post_slow("live/log/save", &body),

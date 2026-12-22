@@ -1249,7 +1249,7 @@ fn now_utc() -> String {
         .map_or(0, |d| d.as_secs()))
 }
 
-fn utc(secs: u64) -> String {
+pub(crate) fn utc(secs: u64) -> String {
     let (days, rem) = ((secs / 86400) as i64, secs % 86400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

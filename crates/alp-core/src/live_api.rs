@@ -2918,7 +2918,7 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(poolcheck::EVERY);
+                poolcheck::wait();
                 me.pool_check_look();
             }
         });
@@ -3434,12 +3434,9 @@ impl Live {
             "archive/check" if post => self
                 .need_open()
                 .and_then(|()| body(req))
+                // The watch begins it at once; nothing is looked at here.
                 .and_then(|_| poolcheck::ask())
-                .map(|()| {
-                    // At once, not at the watch's next look.
-                    self.pool_check_look();
-                    Response::json(202, &json!({}))
-                }),
+                .map(|()| Response::json(202, &json!({}))),
             "archive/check/stop" if post => self.need_open().map(|()| {
                 poolcheck::ask_stop();
                 Response::json(200, &json!({}))
@@ -3451,7 +3448,12 @@ impl Live {
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
             // "Save log to USB": the screen's messages as a text file.
-            "log/save" if post => body(req).and_then(|b| live_media::log_save(&b)),
+            "log/save" if post => body(req).and_then(|b| {
+                let zone = lock(&self.prefs).time_zone.clone();
+                // Every error that has a status of its own.
+                let known = |k: &str| status_for(k) != 400;
+                live_media::log_save(&b, &known, zone.as_deref())
+            }),
             "disks/eject" if post => self.disks_eject(req),
             "prefs" if post => self.prefs_set(req),
             "clock/sync" if post => body(req).and_then(|_| {
