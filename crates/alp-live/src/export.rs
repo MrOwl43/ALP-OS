@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Copy files out of the archive to a disk of the person's (demo 0.28
 //! `export`). The archive is only read. On the disk everything goes into
-//! one folder of ours, by device, year and month; nothing that is there is
-//! changed or deleted.
+//! one folder of ours, by device, year, month and day; nothing that is there
+//! is changed or deleted.
 //!
 //! Made for hundreds of gigabytes: files are taken from the lists one by
 //! one, only names are held in memory, and an export that stopped (the disk
@@ -93,8 +93,7 @@ impl Item {
     ) -> Vec<Item> {
         let mut folder = PathBuf::from(clean_name(&f.device, "Unknown device"));
         if let Some(d) = f.day {
-            folder.push(d.year_folder());
-            folder.push(format!("{:02}", d.month()));
+            folder.extend(crate::filelist::dated(d));
         }
         let one = |root: &str, at: PathBuf, name: &str, size| Item {
             root: root.into(),
@@ -986,7 +985,7 @@ mod tests {
         let live = |id: &str| (id == "y").then(|| ("z.MOV".into(), "upload/a/c.mov".into()));
         let v = Item::of(&f, archive::FILES_MNT, &live);
         assert_eq!(v.len(), 2);
-        assert_eq!(v[0].folder, Path::new("Apple iPhone 15/2026/12"));
+        assert_eq!(v[0].folder, Path::new("Apple iPhone 15/2026/12/2026-12-10"));
         assert_eq!(
             (v[0].name.as_str(), v[1].name.as_str()),
             ("IMG 1.HEIC", "IMG 1.mov")

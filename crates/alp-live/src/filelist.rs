@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the Files page shows (demo 0.28 `files`): the archive's files as
-//! folders by kind, device, year and month, sorted, filtered and searched.
+//! folders by kind, device, year, month and day, sorted, filtered and searched.
 //!
 //! The folders are a view, not the disk's own (ADR 0051 keeps those): a
 //! photo is found under Photos, under Imported when it was imported, and
@@ -96,6 +96,13 @@ pub fn extension(name: &str) -> String {
     }
 }
 
+/// The folders of a day, here and on a disk an export writes: `2026`, `12`,
+/// `2026-12-10`. The day stands with its whole date, as in the archive's own
+/// day folders (ADR 0051), so it can be read by itself.
+pub fn dated(d: Day) -> Vec<String> {
+    vec![d.year_folder(), format!("{:02}", d.month()), d.day_folder()]
+}
+
 /// Where a file is.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
@@ -139,22 +146,14 @@ impl File {
     /// in there.
     fn under(&self, top: &str) -> Option<Vec<String>> {
         let there = match top {
-            DEVICES => {
-                return Some(vec![
-                    self.device.clone(),
-                    self.day.map_or(NO_DATE.into(), Day::day_folder),
-                ]);
-            }
+            DEVICES => true,
             layout::IMPORTED => matches!(self.key, Key::Archive(_)),
             top => self.kind.folder() == top,
         };
-        there.then(|| match self.day {
-            Some(d) => vec![
-                self.device.clone(),
-                d.year_folder(),
-                format!("{:02}", d.month()),
-            ],
-            None => vec![self.device.clone(), NO_DATE.into()],
+        there.then(|| {
+            let mut at = vec![self.device.clone()];
+            at.extend(self.day.map_or_else(|| vec![NO_DATE.into()], dated));
+            at
         })
     }
 
@@ -292,8 +291,10 @@ impl Filter {
     }
 }
 
-/// The folders of the picker's menu: by kind, device, year and month, with
-/// fewer levels when that would be too many.
+/// The folders of the picker's menu: by kind, device, year and month (a
+/// whole month at once: days would make the menu long), with fewer levels
+/// when that would be too many.
+const MENU_DEPTH: usize = 4;
 struct Dirs {
     depth: usize,
     list: BTreeSet<Vec<String>>,
@@ -397,7 +398,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     let mut devices = BTreeSet::new();
     let mut best: Vec<File> = Vec::new();
     let mut dirs = Dirs {
-        depth: 4,
+        depth: MENU_DEPTH,
         list: BTreeSet::new(),
     };
     each(&mut |f: File| {
@@ -538,14 +539,26 @@ mod tests {
         assert_eq!(get(&ask("Photos/Pixel")).0, ["2026 2"]);
         assert_eq!(get(&ask("Photos/Pixel/2026")).0, ["12 2"]);
         assert_eq!(
-            get(&ask("Photos/Pixel/2026/12")),
-            (none.clone(), vec!["img_1.jpg".into(), "IMG_2.jpg".into()])
+            get(&ask("Photos/Pixel/2026/12")).0,
+            ["2026-12-10 1", "2026-12-11 1"]
+        );
+        assert_eq!(
+            get(&ask("Photos/Pixel/2026/12/2026-12-11")),
+            (none.clone(), vec!["img_1.jpg".into()])
         );
         assert_eq!(get(&ask("Photos/Unknown device/No date")).1, ["old.jpg"]);
-        assert_eq!(get(&ask("Imported/Canon EOS/2026/12")).1, ["R6.CR3"]);
         assert_eq!(
-            get(&ask("Files from devices/Pixel")).0,
-            ["2026-11-01 1", "2026-12-10 1", "2026-12-11 1"]
+            get(&ask("Imported/Canon EOS/2026/12/2026-12-10")).1,
+            ["R6.CR3"]
+        );
+        assert_eq!(get(&ask("Files from devices/Pixel")).0, ["2026 3"]);
+        assert_eq!(
+            get(&ask("Files from devices/Pixel/2026")).0,
+            ["11 1", "12 2"]
+        );
+        assert_eq!(
+            get(&ask("Files from devices/Pixel/2026/11/2026-11-01")).1,
+            ["VID.mp4"]
         );
         assert_eq!(get(&ask("Secrets")), (none.clone(), none));
     }
@@ -581,6 +594,23 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_month_at_once() {
+        // A search or a format shows the files of every day below the open
+        // folder, without the day folders; so does the picker.
+        let month = |f: &dyn Fn(&mut Ask)| {
+            let mut a = ask("Photos/Pixel/2026/12");
+            f(&mut a);
+            get(&a)
+        };
+        let both = (vec![], vec!["img_1.jpg".to_string(), "IMG_2.jpg".into()]);
+        assert_eq!(month(&|a| a.format = Some("jpg".into())), both);
+        assert_eq!(month(&|a| a.search = "photo".into()), both);
+        assert_eq!(month(&|a| a.flat = true), both);
+        // The type alone keeps the folders, as in the demo.
+        assert_eq!(month(&|a| a.kind = Some(Kind::Photo)).0.len(), 2);
+    }
+
+    #[test]
     fn an_export_takes_a_folder_with_all_below() {
         let got = |a: &Ask| {
             let mut n = Vec::new();
@@ -603,7 +633,7 @@ mod tests {
                 say(f(&format!("{n:04}.jpg"), false, 1, "2026-12-01", "P"));
             }
         };
-        let mut a = ask("Photos/P/2026/12");
+        let mut a = ask("Photos/P/2026/12/2026-12-01");
         let p = page(&a, &mut |s| many(s));
         assert_eq!(
             (p.all, p.bytes, p.files.len(), p.more),
@@ -667,7 +697,7 @@ mod tests {
     #[test]
     fn a_long_menu_of_folders_loses_its_months_first() {
         let mut d = Dirs {
-            depth: 4,
+            depth: MENU_DEPTH,
             list: BTreeSet::new(),
         };
         for y in 1990..2026 {
