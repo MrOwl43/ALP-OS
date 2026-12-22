@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# 0054: One disk keeps one copy; a second copy belongs on a second disk
+# 0055: One disk keeps one copy; a second copy belongs on a second disk
 
 - **Status:** Accepted 2026-12-22 (owner)
 - **Date:** 2026-12-22

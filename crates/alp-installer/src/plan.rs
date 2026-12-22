@@ -83,7 +83,7 @@ pub enum StartPath {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileChoice {
     /// One disk: one copy of the data (`single`), the whole disk is room
-    /// (owner 2026-12-22, ADR 0054). Two or more `raid1`: a second copy of
+    /// (owner 2026-12-22, ADR 0055). Two or more `raid1`: a second copy of
     /// everything on another disk (owner 2026-12-21: the mirror is the
     /// default). Metadata, which is small, is always kept twice.
     Auto,
