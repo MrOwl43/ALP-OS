@@ -30,11 +30,11 @@ fn err(e: impl std::fmt::Display) -> ModelError {
 /// Opens ONNX Runtime from `library` (a path or a name the loader finds).
 /// Call once, before loading a model.
 pub fn init(library: &str) -> Result<(), ModelError> {
+    // False: a runtime was already opened (a second call); it stays.
     ort::init_from(library)
+        .map_err(err)?
         .with_name("alp-faces")
-        .commit()
-        .map(|_| ())
-        .map_err(err)?;
+        .commit();
     Ok(())
 }
 
@@ -64,7 +64,7 @@ pub fn read_checked(path: &Path, info: &ModelInfo) -> Result<Vec<u8>, ModelError
 fn session(bytes: &[u8], threads: usize) -> Result<Session, ModelError> {
     Session::builder()
         .map_err(err)?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .with_optimization_level(GraphOptimizationLevel::All)
         .map_err(err)?
         .with_intra_threads(threads.max(1))
         .map_err(err)?
@@ -111,17 +111,12 @@ impl FaceDetector for Yunet {
         }
         let (input, pw, ph) = model::yunet_input(&canvas);
         let tensor = Tensor::from_array(([1usize, 3, ph, pw], input)).map_err(err)?;
-        let out = self
-            .session
-            .run(ort::inputs![tensor].map_err(err)?)
-            .map_err(err)?;
+        let out = self.session.run(ort::inputs![tensor]).map_err(err)?;
         let get = |name: &str| -> Result<&[f32], ModelError> {
             let v = out
                 .get(name)
                 .ok_or_else(|| ModelError(format!("YuNet has no output {name}")))?;
-            v.try_extract_raw_tensor::<f32>()
-                .map(|(_, d)| d)
-                .map_err(err)
+            v.try_extract_tensor::<f32>().map(|(_, d)| d).map_err(err)
         };
         let outputs = YunetOutputs {
             cls: [get("cls_8")?, get("cls_16")?, get("cls_32")?],
@@ -166,15 +161,12 @@ impl FaceEmbedder for AuraFace {
         let input = model::arcface_input(aligned);
         let tensor =
             Tensor::from_array(([1usize, 3, aligned.height, aligned.width], input)).map_err(err)?;
-        let out = self
-            .session
-            .run(ort::inputs![tensor].map_err(err)?)
-            .map_err(err)?;
+        let out = self.session.run(ort::inputs![tensor]).map_err(err)?;
         let (_, v) = out
             .iter()
             .next()
             .ok_or_else(|| ModelError("AuraFace gave no output".into()))?;
-        let (_, data) = v.try_extract_raw_tensor::<f32>().map_err(err)?;
+        let (_, data) = v.try_extract_tensor::<f32>().map_err(err)?;
         Ok(data.to_vec())
     }
 }

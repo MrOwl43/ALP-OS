@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use alp_crypto::hide::hide;
+
 /// gocryptfs' exit code for a wrong password (`internal/exitcodes`).
 pub const EXIT_WRONG_PASSWORD: i32 = 12;
 /// The transient scope the FUSE daemon lives in, so it survives a restart
@@ -121,8 +123,8 @@ pub fn archive_id(cipherdir: &Path) -> Result<String, String> {
 }
 
 /// Run gocryptfs with `input` on stdin (password lines), within `limit`.
-/// Its error output is kept (it never contains a password: gocryptfs does
-/// not print them).
+/// Its error output is kept (gocryptfs prints no password; `hide` makes
+/// sure).
 fn gocryptfs(args: &[String], input: &str, limit: Duration) -> Result<(), Error> {
     let mut child = Command::new("gocryptfs")
         .args(args)
@@ -150,7 +152,7 @@ fn gocryptfs(args: &[String], input: &str, limit: Duration) -> Result<(), Error>
         Some(EXIT_WRONG_PASSWORD) => Err(Error::WrongPassword),
         _ => Err(Error::Failed(format!(
             "gocryptfs failed ({status}): {}",
-            crate::fail::display_safe(err.trim(), 300)
+            crate::fail::display_safe(&hide(err.trim(), input.as_bytes()), 300)
         ))),
     }
 }

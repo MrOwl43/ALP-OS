@@ -33,6 +33,14 @@ pub const CHANGE_KEYS: [&str; 5] = [
     "admin_shell.open",
 ];
 
+/// Title and text keys for alpd event kinds that have their own words.
+pub fn event_text_keys(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "pool.check" => Some(("msg.event.pool.check.title", "msg.event.pool.check")),
+        _ => None,
+    }
+}
+
 impl Kind {
     /// Colour class name for a kind.
     pub fn css_class(self) -> &'static str {
@@ -145,6 +153,33 @@ mod tests {
         m.time = 200;
         m.key = key.map(|k| k.to_string());
         m
+    }
+
+    #[test]
+    fn pool_check_event_has_title_and_text() {
+        let state = serde_json::json!({
+            "events": [{
+                "id": "e1",
+                "kind": "pool.check",
+                "level": "info",
+                "message": "Check complete"
+            }]
+        });
+        let mut log = crate::set::ErrLog::default();
+        assert!(log.sync(&state, 100, &|k: &str| k.to_string()));
+        let msg = log.list.iter().find(|m| m.id == "sv:e1").unwrap();
+        assert_eq!(msg.key.as_deref(), Some("pool.check"));
+
+        let (title, text) = event_text_keys("pool.check").unwrap();
+        assert_eq!(
+            (title, text),
+            ("msg.event.pool.check.title", "msg.event.pool.check")
+        );
+        let en: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        assert_eq!(en[title], "Photo disk check");
+        assert_eq!(en[text], "The photo disks were checked");
+        assert_eq!(event_text_keys("recovery.replace"), None);
     }
 
     #[test]

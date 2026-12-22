@@ -111,7 +111,7 @@ each seen many times, so the system can make up much of the gap around the model
    (512), and that the file differs from InsightFace's own `antelopev2/glintr100.onnx`.
    The image build must call `fetch.sh` and install the files in `/usr/lib/alp/faces`.
 3. **Runtime** (decided 2026-12-22, owner: "build everything that is missing"): ONNX Runtime
-   through `ort` 2.0.0-rc.9 (MIT OR Apache-2.0, ONNX Runtime 1.20 API) with `load-dynamic`,
+   through `ort` 2.0.0-rc.13 (rc.9 until ADR 0060; MIT OR Apache-2.0, ONNX Runtime 1.20 API) with `load-dynamic`,
    opening Debian trixie's `libonnxruntime1.21` (1.21.0+dfsg-1, MIT) at run time; no
    download at build or run time. `alp-faces` is the only program that links it and must be
    built for the glibc target (the musl static build cannot open a shared library). JPEG

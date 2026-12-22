@@ -253,9 +253,6 @@ impl Tokenizer {
         let bytes = (0..=255u8)
             .map(|b| m.vocab.get(&format!("<0x{b:02X}>")).copied())
             .collect::<Vec<_>>();
-        if m.byte_fallback && bytes.iter().any(Option::is_none) {
-            return Err(bad("byte_fallback is on but <0x..> tokens are missing"));
-        }
         let mut norms = Vec::new();
         norms_from(&file.normalizer, &mut norms)?;
         Ok(Self {
@@ -346,9 +343,10 @@ impl Tokenizer {
             let cs = c.encode_utf8(&mut buf);
             if let Some(&id) = self.vocab.get(&*cs) {
                 syms.push(id);
-            } else if self.byte_fallback {
+            } else if self.byte_fallback && cs.bytes().all(|b| self.bytes[usize::from(b)].is_some())
+            {
                 for b in cs.bytes() {
-                    // Checked present when the file was loaded.
+                    // Every byte of this character has a token.
                     syms.extend(self.bytes[usize::from(b)]);
                 }
             } else if let Some(u) = self.unk
@@ -485,6 +483,25 @@ mod tests {
     }
 
     #[test]
+    fn missing_byte_tokens_fall_back_to_unk() {
+        let mut vocab = serde_json::Map::new();
+        vocab.insert("<unk>".into(), Value::from(256));
+        for b in 0..=255u32 {
+            if b != 0xC3 {
+                vocab.insert(format!("<0x{b:02X}>"), Value::from(b));
+            }
+        }
+        let file = serde_json::json!({
+            "model": {"type": "BPE", "vocab": vocab, "merges": [], "unk_token": "<unk>",
+                      "byte_fallback": true, "fuse_unk": true}
+        });
+        let t = Tokenizer::from_json(file.to_string().as_bytes()).unwrap();
+        assert_eq!(t.ids("é"), vec![256]);
+        assert_eq!(t.ids("éé"), vec![256]);
+        assert_eq!(t.ids("€"), vec![0xE2, 0x82, 0xAC]);
+    }
+
+    #[test]
     fn encode_cuts_ends_and_pads() {
         let t = tiny();
         let shape = TextShape {
@@ -520,10 +537,6 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.0.contains("NFKC"), "{e}");
-        let fallback = serde_json::json!({
-            "model": {"type": "BPE", "vocab": {"a": 0}, "merges": [], "byte_fallback": true}
-        });
-        assert!(Tokenizer::from_json(fallback.to_string().as_bytes()).is_err());
         assert!(Tokenizer::from_json(b"not json").is_err());
     }
 

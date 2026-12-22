@@ -253,6 +253,12 @@ pub struct InstallUi {
     /// A stick card's pick being checked with a plan before it is kept
     /// ([`disk_cards::stick_plan_check`]).
     pending_card: RefCell<Option<StickPick>>,
+    /// The first disk of a stick setup that may get a second one.
+    stick_first: RefCell<Option<StickPick>>,
+    /// "Use two hard disks" under More options; also what "Find the best
+    /// option" sets. Off: a stick setup is never asked about a second disk
+    /// (owner, 2026-12-22).
+    two: gtk4::CheckButton,
     /// What the last stick pick applied after the password was: a restore
     /// (`true`) or a disk prepared (`false`). After a failure only a pick
     /// of the same kind applies (the protection answer was given for it).
@@ -563,6 +569,7 @@ impl InstallUi {
         let tiles = way_tiles::WayTiles::new(t);
         place_group.add(&tiles.root);
         let best_row = tiles.best.clone();
+        let two = tiles.two.clone();
         let place_install = tiles.check(Way::Full);
         let place_keep = tiles.check(Way::Live);
         let place_ways: Vec<_> = [Way::Restore, Way::Internal, Way::Portable]
@@ -841,6 +848,8 @@ impl InstallUi {
             card_erase: std::cell::Cell::new(false),
             pending_reopen: RefCell::new(None),
             pending_card: RefCell::new(None),
+            stick_first: RefCell::new(None),
+            two: two.clone(),
             stick_kind: std::cell::Cell::new(None),
             stick_enc: std::cell::Cell::new(None),
             auto_start: std::cell::Cell::new(false),
@@ -1036,6 +1045,10 @@ impl InstallUi {
                             .borrow()
                             .iter()
                             .find_map(|(n, _, c)| c.is_active().then(|| n.clone()));
+                        if let Some(way) = u.stick_way() {
+                            u.stick_two_picked(way, two);
+                            return;
+                        }
                         let mut ch = u.choice.borrow_mut();
                         ch.data.truncate(1);
                         ch.all_space = false;
@@ -1087,13 +1100,18 @@ impl InstallUi {
                 ));
                 return;
             }
-            // Checked with a plan first: what the installer would do must
-            // be this very pick (the card's delete included).
-            self.choose_note.set_label("");
-            self.next.set_sensitive(false);
-            let body = disk_cards::stick_plan_body(&p);
-            *self.pending_card.borrow_mut() = Some(p);
-            self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+            // By hand or with help only, and only with a disk for it there.
+            if self.two.is_active()
+                && !p.reopen
+                && !self.stick_after_pw.get()
+                && !disk_cards::stick_second_disks(&self.disks.borrow(), way, disk).is_empty()
+            {
+                self.choice.borrow_mut().data = vec![disk.to_string()];
+                *self.stick_first.borrow_mut() = Some(p);
+                self.show_view(View::Second);
+                return;
+            }
+            self.check_card(p);
             return;
         }
         let Some(page) = self.card_page() else {
@@ -1132,6 +1150,39 @@ impl InstallUi {
             return;
         }
         self.advance();
+    }
+
+    /// Checked with a plan first: what the installer would do must be this
+    /// very pick (the card's delete included).
+    fn check_card(self: &Rc<Self>, p: StickPick) {
+        self.choose_note.set_label("");
+        self.next.set_sensitive(false);
+        let body = disk_cards::stick_plan_body(&p);
+        *self.pending_card.borrow_mut() = Some(p);
+        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+    }
+
+    /// "Add a second hard disk?" answered while running from the stick.
+    fn stick_two_picked(self: &Rc<Self>, way: StickWay, two: Option<String>) {
+        let first = self.stick_first.borrow_mut().take();
+        let pick = match (first, two) {
+            (Some(p), Some(n)) => {
+                p.with_second(&self.disks.borrow(), way, &n, self.all_space.is_active())
+            }
+            (p, _) => p,
+        };
+        match pick {
+            Some(p) => self.check_card(p),
+            None => {
+                self.show_view(View::Photos);
+                self.choose_note.set_label(&text(
+                    &self.texts,
+                    "install.stick.changed",
+                    "The disks changed. Choose again.",
+                ));
+                self.reload();
+            }
+        }
     }
 
     /// Which cards this question shows (`None`: not a disk question).
@@ -1213,7 +1264,10 @@ impl InstallUi {
         for (_, r, _) in self.second_rows.borrow_mut().drain(..) {
             self.second_group.remove(&r);
         }
-        let list = disk_cards::second_disks(&self.disks.borrow(), &first, system.as_deref());
+        let list = match self.stick_way() {
+            Some(way) => disk_cards::stick_second_disks(&self.disks.borrow(), way, &first),
+            None => disk_cards::second_disks(&self.disks.borrow(), &first, system.as_deref()),
+        };
         self.second_why.set(&t.t(if list.is_empty() {
             "install.two.why.none"
         } else {
@@ -1453,6 +1507,9 @@ impl InstallUi {
                 if let Some(c) = check {
                     c.set_active(true);
                 }
+                // With help there is a word about a second disk, when one
+                // is there.
+                u.two.set_active(u.two.is_visible());
                 u.show_view(View::Place);
             });
             row.add_suffix(&choose);
@@ -1688,8 +1745,9 @@ impl InstallUi {
         disks: &[Erasable],
         delete_os: bool,
         internal: Option<bool>,
+        all_space: bool,
     ) {
-        self.erase_picked(disks, delete_os, internal);
+        self.erase_disks(disks, delete_os, internal, all_space);
         self.card_erase.set(true);
     }
 
@@ -1704,12 +1762,23 @@ impl InstallUi {
         delete_os: bool,
         internal: Option<bool>,
     ) {
+        self.erase_disks(disks, delete_os, internal, false);
+    }
+
+    fn erase_disks(
+        self: &Rc<Self>,
+        disks: &[Erasable],
+        delete_os: bool,
+        internal: Option<bool>,
+        all_space: bool,
+    ) {
         self.card_erase.set(false);
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
         let delete_os = match disks {
-            [one] if delete_os => Some(one.disk.clone()),
+            // Always the first: a second one is empty.
+            [one, ..] if delete_os => Some(one.disk.clone()),
             _ => None,
         };
         self.stick_kind.set(Some(false));
@@ -1717,6 +1786,7 @@ impl InstallUi {
             data: disks.iter().map(|e| e.disk.clone()).collect(),
             delete_os,
             internal,
+            all_space,
             ..Choice::default()
         };
         *self.pending_erase.borrow_mut() = Some(disks.to_vec());
@@ -1880,7 +1950,7 @@ impl InstallUi {
 
     /// The pending erase's plan came: start, or show it for confirming.
     fn start_confirmed(&self, disks: &[Erasable], p: &Plan) -> bool {
-        if !install::plan_starts_unasked(p, disks) {
+        if !install::plan_starts_unasked(p, disks, self.choice.borrow().all_space) {
             return false;
         }
         *self.token.borrow_mut() = p.confirm_token.clone();
@@ -2348,6 +2418,11 @@ impl InstallUi {
         self.system_checks.borrow_mut().clear();
         let before = self.disks.replace(disks.to_vec());
         self.cards_on.set(disks.iter().any(|d| !d.offers.is_null()));
+        let two = disk_cards::stick_has_two(disks);
+        self.two.set_visible(two);
+        if !two {
+            self.two.set_active(false);
+        }
         self.sync_way_rows();
         let t = &self.texts;
         let mut rows = self.rows.borrow_mut();

@@ -5,8 +5,7 @@
 //! the logo and name on the left, the clock in the middle, and the
 //! light/dark switch, notifications, network, battery and Settings on the
 //! right. Which items show is [`alp_screen::topbar_layout`]. The keyboard
-//! layout button shows only with more than one layout: the screen has one
-//! layout today, so it is not drawn yet.
+//! layout button shows only with more than one layout (ADR 0059).
 
 use std::cell::Cell;
 
@@ -82,6 +81,9 @@ pub struct TopBar {
     /// The bell: notifications and logs (wired in main.rs). A dot when
     /// something is unread.
     pub errors: gtk4::Button,
+    /// The keyboard layout in use; a click is the next one. Also on the
+    /// lock screen.
+    keyboard: gtk4::Button,
     /// Network and battery open their settings (owner, 2026-12-01: what
     /// looks clickable must work), only while signed in after setup.
     pub net_btn: gtk4::Button,
@@ -104,6 +106,7 @@ pub struct TopBar {
     logo_g: Glyph,
     theme_g: Glyph,
     bell_g: Glyph,
+    kb_g: Glyph,
     net_g: Glyph,
     bat_g: Glyph,
     gear_g: Glyph,
@@ -196,6 +199,14 @@ impl TopBar {
         overlay.add_overlay(&dot);
         let errors = flat(&overlay);
         style::name(&errors, &texts.t("topbar.bell"));
+        let kb_g = Glyph::new("globe", 20);
+        let kb_name = gtk4::Label::builder().css_classes(["bat-text"]).build();
+        let kb = gtk4::Box::builder().spacing(style::px(4)).build();
+        kb.append(&kb_g.img);
+        kb.append(&kb_name);
+        let keyboard = flat(&kb);
+        keyboard.set_visible(false);
+        crate::display::keyboard::wire_top(&keyboard, &kb_name, texts);
         let net_g = Glyph::new("wifi", 22);
         let ip = gtk4::Label::builder().css_classes(["ip"]).build();
         let net = gtk4::Box::builder().spacing(style::px(6)).build();
@@ -221,6 +232,7 @@ impl TopBar {
         for w in [
             theme.upcast_ref::<gtk4::Widget>(),
             errors.upcast_ref(),
+            keyboard.upcast_ref(),
             net_btn.upcast_ref(),
             battery_btn.upcast_ref(),
             settings.upcast_ref(),
@@ -241,6 +253,7 @@ impl TopBar {
             power,
             theme,
             errors,
+            keyboard,
             net_btn,
             battery_btn,
             clock_btn,
@@ -260,6 +273,7 @@ impl TopBar {
             logo_g,
             theme_g,
             bell_g,
+            kb_g,
             net_g,
             bat_g,
             gear_g,
@@ -303,6 +317,7 @@ impl TopBar {
                 &self.logo_g,
                 &self.theme_g,
                 &self.bell_g,
+                &self.kb_g,
                 &self.net_g,
                 &self.bat_g,
                 &self.gear_g,
@@ -317,7 +332,8 @@ impl TopBar {
     pub fn show(&self, t: &Texts, b: &Bar, page: &str, open: bool, setup: bool) {
         self.show_theme(t);
         let signed_in = open && !setup;
-        let l = layout(page, setup, 1, b.battery.is_some());
+        let layouts = crate::display::keyboard::count();
+        let l = layout(page, setup, layouts, b.battery.is_some());
         let has = |i: Item| l.right.contains(&i);
 
         // Left: logo and name on app pages; the way home from the pages
@@ -440,6 +456,7 @@ impl TopBar {
         // only when signed in.
         self.errors.set_visible(has(Item::Bell));
         self.errors.set_sensitive(open);
+        self.keyboard.set_visible(has(Item::Keyboard));
         self.theme.set_visible(has(Item::Theme));
         self.settings
             .set_visible(signed_in && has(Item::Settings) && page != "settings");

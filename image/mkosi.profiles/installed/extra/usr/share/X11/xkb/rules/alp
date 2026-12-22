@@ -1,0 +1,15 @@
+// Written by ALP-OS (ADR 0059): the keyboard layouts chosen in Settings.
+! model = keycodes
+  * = evdev+aliases(qwerty)
+
+! model = types
+  * = complete
+
+! model = compat
+  * = complete
+
+! layout = symbols
+  * = pc+us+inet(evdev)
+
+! model = geometry
+  * = pc(pc105)

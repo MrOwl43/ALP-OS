@@ -805,6 +805,9 @@ fn out_bounded(secs: u32, cmd: &str, args: &[&str]) -> String {
     {
         Ok(o) => {
             let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
+            if cmd == "journalctl" {
+                t = without_descriptions(&t);
+            }
             t += &String::from_utf8_lossy(&o.stderr);
             if o.status.code() == Some(124) {
                 t += &format!("({cmd}: no answer within {secs} s)\n");
@@ -847,8 +850,32 @@ const BOOT_UNITS: [&str; 14] = [
     "nginx.service",
     "iwd.service",
     // The maintenance login (Ctrl+Alt+F2; T38: it failed on a laptop).
-    "getty@tty2.service",
+    LOGIN_UNIT,
 ];
+const LOGIN_UNIT: &str = "getty@tty2.service";
+
+/// `systemctl --failed` without the last column. What somebody runs with
+/// `systemd-run` has its whole command line there (ADR 0062).
+fn names_only(list: &str) -> String {
+    list.lines()
+        .map(|l| l.split_whitespace().take(4).collect::<Vec<_>>().join(" ") + "\n")
+        .collect()
+}
+
+/// systemd's own lines without a unit's description, for the same reason:
+/// `Failed to start run-u7.service - curl -u name:password.`
+fn without_descriptions(log: &str) -> String {
+    log.lines()
+        .map(|l| {
+            let cut = [".service - ", ".scope - ", ".timer - ", ".mount - "]
+                .iter()
+                .filter_map(|e| l.find(e).map(|at| at + e.len() - " - ".len()))
+                .min()
+                .filter(|_| l.contains(" systemd["));
+            format!("{}\n", cut.map_or(l, |at| &l[..at]))
+        })
+        .collect()
+}
 
 /// The boot log: what still waits (jobs), what failed, the state of
 /// ALPArchive's units and their messages, warnings of the whole system.
@@ -863,11 +890,27 @@ pub fn boot_log_text(now: &str) -> String {
     t += "\n== Waiting jobs (a stuck start shows here) ==\n";
     t += &out_bounded(10, "systemctl", &["list-jobs", "--no-pager"]);
     t += "\n== Failed units ==\n";
-    t += &out_bounded(10, "systemctl", &["--failed", "--no-pager"]);
+    t += &names_only(&out_bounded(
+        10,
+        "systemctl",
+        &["--failed", "--no-pager", "--plain", "--no-legend"],
+    ));
     t += "\n== ALPArchive units ==\n";
     let mut args = vec!["status", "--no-pager", "-n", "0"];
-    args.extend(BOOT_UNITS);
+    // The login's state without its processes: `status` lists what is typed
+    // after a program's name there (ADR 0062).
+    args.extend(BOOT_UNITS.iter().filter(|u| **u != LOGIN_UNIT));
     t += &out_bounded(15, "systemctl", &args);
+    t += &out_bounded(
+        5,
+        "systemctl",
+        &[
+            "show",
+            LOGIN_UNIT,
+            "-p",
+            "Id,ActiveState,SubState,Result,NRestarts",
+        ],
+    );
     t += "\n== Screen seat (kiosk on tty1, maintenance login on tty2) ==\n";
     t += &out_bounded(5, "loginctl", &["seat-status", "seat0", "--no-pager"]);
     t += &out_bounded(5, "loginctl", &["list-sessions", "--no-pager"]);
@@ -1040,6 +1083,23 @@ mod boot_log_tests {
             .collect();
         assert_eq!(got, ["start 7", "start 6", "start 5", "start 4", "start 3"]);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_command_given_to_systemd_is_not_in_the_boot_log() {
+        assert_eq!(
+            super::names_only("run-u7.service loaded failed failed curl -u me:made-up\n"),
+            "run-u7.service loaded failed failed\n"
+        );
+        let log = "2026 host systemd[1]: Failed to start run-u7.service - curl -u me:made-up.\n\
+            2026 host systemd[1]: run-u7.service: Failed with result 'exit-code'.\n\
+            2026 host alpd[9]: x.service - stays\n";
+        assert_eq!(
+            super::without_descriptions(log),
+            "2026 host systemd[1]: Failed to start run-u7.service\n\
+            2026 host systemd[1]: run-u7.service: Failed with result 'exit-code'.\n\
+            2026 host alpd[9]: x.service - stays\n"
+        );
     }
 }
 

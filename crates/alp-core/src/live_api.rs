@@ -415,6 +415,8 @@ pub struct Live {
     wifi_job: Mutex<Option<Job>>,
     /// Installing or removing a Wi-Fi driver (ADR 0042).
     driver_job: Mutex<Option<Job>>,
+    /// The graphics card for smart search (ADR 0060).
+    cards: cards::Cards,
     archive_job: Mutex<Option<Job>>,
     /// Updates in place (ADR 0026): what the last check found, and the job
     /// of a check or of writing a new version.
@@ -492,6 +494,12 @@ pub struct Live {
     revert_after: Duration,
     /// Settings > Network (ADR 0045): kept settings and a waiting change.
     net: network::Net,
+    /// The built-in screen's brightness (ADR 0059).
+    panel: screen::Panel,
+    /// Keyboard layouts and a change being tried (ADR 0059).
+    keyboard: keyboard::Keyboard,
+    /// The volume and where the sound plays (ADR 0059).
+    speakers: speakers::Speakers,
 }
 
 /// A screen mode change waiting for `display/mode/keep`.
@@ -581,25 +589,6 @@ fn stick_in_setup(require_index: bool, lock_state: &str) -> Result<(), Fail> {
             "This stick is set up to keep running. Restart from a fresh ALP-OS stick to install.",
         ))
     }
-}
-
-/// The few routes that answer before the console is signed in. Every other
-/// one is refused there, so a new route is closed unless it is added here.
-fn open_to_all(route: &str) -> bool {
-    matches!(
-        route,
-        "state"
-            | "unlock"
-            | "password/setup"
-            | "console/signin"
-            | "console/lock"
-            // The maintenance login's own password is asked on tty2.
-            | "console/tty2"
-            | "power/off"
-            // A phone that is pairing (ADR 0017): its token is the credential.
-            | "pair/v1/request"
-            | "pair/v1/status"
-    )
 }
 
 fn locked() -> Fail {
@@ -1072,6 +1061,7 @@ impl Live {
             chain,
             wifi_job: Mutex::new(None),
             driver_job: Mutex::new(None),
+            cards: cards::Cards::new(),
             archive_job: Mutex::new(None),
             update: Mutex::new(UpdateCache::default()),
             networks: Mutex::new(Vec::new()),
@@ -1107,6 +1097,9 @@ impl Live {
             randr: display::randr,
             revert_after: Duration::from_secs(15),
             net: network::Net::new(),
+            panel: screen::Panel::new(),
+            keyboard: keyboard::Keyboard::new(),
+            speakers: speakers::Speakers::new(),
         })
     }
 
@@ -1280,6 +1273,8 @@ impl Live {
         if !again {
             lock(&self.confirms).clear();
         }
+        drop(c);
+        self.card_seen();
         r
     }
 
@@ -2569,12 +2564,15 @@ impl Live {
                     live_faces::Faces::live().tick();
                 }
             });
+            // The graphics card for smart search (ADR 0060).
+            self.watch_card();
             // Smart search: on by default once where the box can run it,
             // and the model server follows the switch and the photo service.
             let me = Arc::clone(self);
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(30));
+                    me.card_sync();
                     live_ml::Ml::live().tick(me.rating(), live_ml::memory(), live_ml::available());
                 }
             });
@@ -3353,7 +3351,8 @@ impl Live {
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
         }
-        if !open_to_all(route) && !self.console_open(req, true) {
+        let free = free_route(route);
+        if !free && !self.console_open(req, true) {
             return err(&Fail::new("console.locked", "Sign in first."));
         }
         let r: Result<Response, Fail> = match route {
@@ -3430,6 +3429,7 @@ impl Live {
             "network/settings/revert" if post => self.net_revert(req),
             "drivers/install" if post => self.driver(req, true),
             "drivers/remove" if post => self.driver(req, false),
+            p if post && p.starts_with("gpu/") => self.card_route(p, req),
             // A reset erasing the stick, or the restart after it: a new
             // setup or install would race the erase or be cut by the
             // restart (review S1).
@@ -3528,6 +3528,15 @@ impl Live {
             "display/mode" if post => self.display_mode(req),
             "display/mode/keep" if post => self.display_keep(req),
             "display/mode/revert" if post => self.display_revert(req),
+            "display/brightness" if post => self.brightness_set(req),
+            "keyboard" if get => self.keyboard_choices(),
+            "keyboard" if post => self.keyboard_set(req),
+            "keyboard/keep" if post => self.keyboard_keep(req),
+            "keyboard/revert" if post => self.keyboard_revert(req),
+            "keyboard/next" if post => self.keyboard_next(req),
+            "network/speed" if post => self.speed_test(req),
+            "sound" if post => self.sound_set(req),
+            "sound/test" if post => self.sound_test(req),
             "disks/check" if post => self.disks_check(req),
             "disks/prepare" if post => self.need_open().and_then(|()| self.disks_prepare(req)),
             "disks/format/estimate" if post => {
@@ -3668,6 +3677,7 @@ impl Live {
             // Smart search (ADR 0056; docs/plans/0.3-smart-search.md):
             // signed in (not in `free`), with the index open.
             p if p.starts_with("ml/") => self.need_open().and_then(|()| {
+                self.card_sync();
                 live_ml::Ml::live().handle(
                     &p["ml/".len()..],
                     req,
@@ -3802,6 +3812,12 @@ impl Live {
             | "wifi/connect"
             | "drivers/install"
             | "drivers/remove"
+            | "gpu/install"
+            | "gpu/remove"
+            | "gpu/not-now"
+            | "gpu/use"
+            | "gpu/retry"
+            | "gpu/picture-ok"
             | "archive/candidates"
             | "archive/create"
             | "archive/create-pool"
@@ -3823,6 +3839,14 @@ impl Live {
             | "display/mode"
             | "display/mode/keep"
             | "display/mode/revert"
+            | "display/brightness"
+            | "keyboard"
+            | "keyboard/keep"
+            | "keyboard/revert"
+            | "keyboard/next"
+            | "network/speed"
+            | "sound"
+            | "sound/test"
             | "disks/check"
             | "disks/prepare"
             | "disks/format/estimate"
@@ -3936,6 +3960,11 @@ impl Live {
         }
         // External disks for Files (stage F): only for a signed-in console.
         v["media"] = if open { live_media::state() } else { json!([]) };
+        if !open {
+            // It names the monitor.
+            v["sound"] = Value::Null;
+            v["speed_test"] = Value::Null;
+        }
         // It names the disk, so only for a signed-in console too.
         v["import"] = if open { importjob::json() } else { Value::Null };
         v["export"] = if open { export::json() } else { Value::Null };
@@ -4318,6 +4347,9 @@ impl Live {
     /// alpd restart, and set the kept mode each time the kiosk (cage)
     /// starts, when the same screen is connected.
     pub fn watch_display(self: &Arc<Self>) {
+        self.restore_brightness();
+        self.restore_keyboard();
+        self.watch_sound();
         if !display::modes_supported() {
             return;
         }
@@ -4441,6 +4473,7 @@ impl Live {
                 .collect::<Vec<_>>(),
                 "drivers_job": lock(&self.driver_job).as_ref().map(Job::json),
             },
+            "gpu": self.card_json(),
             "system": {"battery": lock(&self.battery).clone(), "release": release(), "build": build()},
             "pairing": pairing_v,
             "power": match lock(&self.power_job).as_ref() {
@@ -4461,6 +4494,9 @@ impl Live {
             "update": self.update_json(),
             "install": live_install::state_json(),
             "display": display::state_json(),
+            "keyboard": self.keyboard_state(),
+            "sound": self.sound_state(),
+            "speed_test": alp_live::speedtest::state_json(),
             // Never the session's address (plan, build note 3).
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
@@ -6960,6 +6996,27 @@ fn setup_busy() -> Fail {
     )
 }
 
+/// What a locked screen may ask for. Every other route needs the console's
+/// sign-in, so a new one is closed unless it is added here.
+fn free_route(route: &str) -> bool {
+    matches!(
+        route,
+        "state"
+            | "unlock"
+            | "password/setup"
+            | "console/signin"
+            | "console/lock"
+            // The maintenance login's own password is asked on tty2.
+            | "console/tty2"
+            // The layout switch, where the password is typed (ADR 0059).
+            | "keyboard/next"
+            | "power/off"
+            // A phone that is pairing (ADR 0017): its token is the credential.
+            | "pair/v1/request"
+            | "pair/v1/status"
+    )
+}
+
 /// Server capabilities announced in the state (`features`).
 const FEATURES: &[&str] = &[
     "connection_check",
@@ -6992,6 +7049,8 @@ const FEATURES: &[&str] = &[
     "restore_ask",
     "network_settings",
     "password_change",
+    "screen_brightness",
+    "speed_test",
 ];
 
 /// [`FEATURES`], plus `display_modes` when the image has `wlr-randr` and
@@ -7000,6 +7059,15 @@ fn features() -> Vec<&'static str> {
     let mut f = FEATURES.to_vec();
     if display::modes_supported() {
         f.push("display_modes");
+    }
+    if std::path::Path::new("/usr/share/X11/xkb/rules/alp").exists() {
+        f.push("keyboard_layouts");
+    }
+    if alp_live::sound::supported() {
+        f.push("sound");
+    }
+    if display::off_supported() {
+        f.push("screen_off");
     }
     if live_terminal::available() {
         f.push("terminal");
@@ -7835,6 +7903,14 @@ mod tests {
 
     use super::*;
 
+    /// A [`live`] with some of its parts replaced, for the tests of the
+    /// modules beside this file.
+    pub(super) fn live_with(name: &str, change: impl FnOnce(&mut Live)) -> Arc<Live> {
+        let mut l = Arc::try_unwrap(live(name)).ok().unwrap();
+        change(&mut l);
+        Arc::new(l)
+    }
+
     fn live(name: &str) -> Arc<Live> {
         let d = std::env::temp_dir().join(format!("alpd-chain-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -7859,6 +7935,8 @@ mod tests {
             clock_set: fake_clock_set,
             revert_after: Duration::from_millis(300),
             net: network::Net::for_test(name, network::test_ports),
+            keyboard: keyboard::Keyboard::for_test(name),
+            speakers: speakers::Speakers::new(),
             ..Arc::try_unwrap(l).ok().unwrap()
         })
     }
@@ -8071,7 +8149,7 @@ mod tests {
         assert_eq!(cookie(&r, COOKIE), Some("xyz"));
     }
 
-    fn call(l: &Arc<Live>, method: &str, path: &str, body: &str) -> (u16, Value) {
+    pub(super) fn call(l: &Arc<Live>, method: &str, path: &str, body: &str) -> (u16, Value) {
         let r = l.handle(&Request {
             method: method.into(),
             path: format!("{PREFIX}{path}"),
@@ -8381,7 +8459,7 @@ mod tests {
     const RECOVERY15: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address";
     const CHAIN8: &str = "abandon abandon abandon abandon abandon abandon abandon ability";
 
-    fn key(v: &(u16, Value)) -> (u16, Option<&str>) {
+    pub(super) fn key(v: &(u16, Value)) -> (u16, Option<&str>) {
         (v.0, v.1["error"]["key"].as_str())
     }
 
@@ -10442,9 +10520,9 @@ mod tests {
             "files/export/start",
             "media/import/list",
         ] {
-            assert!(!open_to_all(route), "{route}");
+            assert!(!free_route(route), "{route}");
         }
-        assert!(open_to_all("console/signin"));
+        assert!(free_route("console/signin"));
     }
 
     /// ADR 0057: every route needs the signed-in console, and the folder
@@ -10590,10 +10668,9 @@ mod tests {
         );
         assert_eq!(key(&call(&l, "POST", "faces/review", "{}")).0, 405);
         // The gate: every faces/ call needs the signed-in console.
-        let src = include_str!("live_api.rs");
-        let free = &src[src.find("let free = matches!(").unwrap()..];
-        let free = &free[..free.find(");").unwrap()];
-        assert!(!free.contains("faces"));
+        for r in ["faces/review", "faces/on", "faces/sync"] {
+            assert!(!free_route(r), "{r}");
+        }
     }
 
     /// `clock/base`: the answer about the hardware clock moves the clock
@@ -10907,6 +10984,17 @@ mod live_api_random_hex_tests;
 
 #[path = "live_api_network.rs"]
 mod network;
+
+#[path = "live_api_keyboard.rs"]
+mod keyboard;
+#[path = "live_api_sound.rs"]
+mod speakers;
+
+#[path = "live_api_screen.rs"]
+mod screen;
+
+#[path = "live_api_gpu.rs"]
+mod cards;
 
 #[path = "live_api_work.rs"]
 mod work_list;

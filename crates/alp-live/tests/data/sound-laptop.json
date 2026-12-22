@@ -1,0 +1,423 @@
+[
+ {
+  "id": 0,
+  "type": "PipeWire:Interface:Core",
+  "info": {
+   "cookie": 7
+  }
+ },
+ {
+  "id": 39,
+  "type": "PipeWire:Interface:Metadata",
+  "props": {
+   "metadata.name": "default"
+  },
+  "metadata": [
+   {
+    "subject": 0,
+    "key": "default.audio.sink",
+    "type": "Spa:String:JSON",
+    "value": {
+     "name": "alsa_output.pci.analog-stereo"
+    }
+   }
+  ]
+ },
+ {
+  "id": 45,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "media.class": "Audio/Device",
+    "device.name": "alsa_card.pci",
+    "device.bus": "pci",
+    "device.description": "Built-in Audio"
+   },
+   "params": {
+    "EnumProfile": [
+     {
+      "index": 0,
+      "name": "off",
+      "priority": 0,
+      "available": "yes",
+      "classes": [
+       0
+      ]
+     },
+     {
+      "index": 1,
+      "name": "output:analog-stereo+input:analog-stereo",
+      "priority": 6565,
+      "available": "yes",
+      "classes": [
+       2,
+       [
+        "Audio/Source",
+        1,
+        "card.profile.devices",
+        [
+         0
+        ]
+       ],
+       [
+        "Audio/Sink",
+        1,
+        "card.profile.devices",
+        [
+         3
+        ]
+       ]
+      ]
+     },
+     {
+      "index": 3,
+      "name": "output:hdmi-stereo",
+      "priority": 5900,
+      "available": "yes",
+      "classes": [
+       1,
+       [
+        "Audio/Sink",
+        1,
+        "card.profile.devices",
+        [
+         5
+        ]
+       ]
+      ]
+     },
+     {
+      "index": 4,
+      "name": "output:hdmi-stereo+input:analog-stereo",
+      "priority": 5965,
+      "available": "yes",
+      "classes": [
+       2,
+       [
+        "Audio/Source",
+        1,
+        "card.profile.devices",
+        [
+         0
+        ]
+       ],
+       [
+        "Audio/Sink",
+        1,
+        "card.profile.devices",
+        [
+         5
+        ]
+       ]
+      ]
+     },
+     {
+      "index": 5,
+      "name": "output:hdmi-stereo-extra1",
+      "priority": 5700,
+      "available": "no",
+      "classes": [
+       1,
+       [
+        "Audio/Sink",
+        1,
+        "card.profile.devices",
+        [
+         6
+        ]
+       ]
+      ]
+     },
+     {
+      "index": 9,
+      "name": "pro-audio",
+      "priority": 9999,
+      "available": "yes",
+      "classes": [
+       1,
+       [
+        "Audio/Sink",
+        1,
+        "card.profile.devices",
+        [
+         3,
+         5,
+         6
+        ]
+       ]
+      ]
+     }
+    ],
+    "Profile": [
+     {
+      "index": 1,
+      "name": "output:analog-stereo+input:analog-stereo",
+      "priority": 6565,
+      "available": "yes",
+      "classes": [
+       2,
+       [
+        "Audio/Source",
+        1,
+        "card.profile.devices",
+        [
+         0
+        ]
+       ],
+       [
+        "Audio/Sink",
+        1,
+        "card.profile.devices",
+        [
+         3
+        ]
+       ]
+      ]
+     }
+    ],
+    "EnumRoute": [
+     {
+      "index": 7,
+      "direction": "Input",
+      "name": "mic",
+      "available": "unknown",
+      "info": [
+       1,
+       "port.type",
+       "mic"
+      ],
+      "profiles": [
+       1
+      ],
+      "devices": [
+       0
+      ]
+     },
+     {
+      "index": 0,
+      "direction": "Output",
+      "name": "speaker-out",
+      "available": "unknown",
+      "info": [
+       1,
+       "port.type",
+       "speaker"
+      ],
+      "profiles": [
+       1
+      ],
+      "devices": [
+       3
+      ]
+     },
+     {
+      "index": 1,
+      "direction": "Output",
+      "name": "headphones-out",
+      "available": "no",
+      "info": [
+       1,
+       "port.type",
+       "headphones"
+      ],
+      "profiles": [
+       1
+      ],
+      "devices": [
+       3
+      ]
+     },
+     {
+      "index": 2,
+      "direction": "Output",
+      "name": "hdmi-output-0",
+      "available": "yes",
+      "info": [
+       2,
+       "port.type",
+       "hdmi",
+       "device.product.name",
+       "DELL U2415"
+      ],
+      "profiles": [
+       3,
+       4,
+       9
+      ],
+      "devices": [
+       5,
+       8
+      ]
+     },
+     {
+      "index": 3,
+      "direction": "Output",
+      "name": "hdmi-output-1",
+      "available": "no",
+      "info": [
+       1,
+       "port.type",
+       "hdmi"
+      ],
+      "profiles": [
+       5,
+       9
+      ],
+      "devices": [
+       6
+      ]
+     }
+    ],
+    "Route": [
+     {
+      "index": 7,
+      "direction": "Input",
+      "name": "mic",
+      "available": "unknown",
+      "info": [
+       1,
+       "port.type",
+       "mic"
+      ],
+      "profiles": [
+       1
+      ],
+      "devices": [
+       0
+      ],
+      "device": 0
+     },
+     {
+      "index": 0,
+      "direction": "Output",
+      "name": "speaker-out",
+      "available": "unknown",
+      "info": [
+       1,
+       "port.type",
+       "speaker"
+      ],
+      "profiles": [
+       1
+      ],
+      "devices": [
+       3
+      ],
+      "device": 3,
+      "profile": 1,
+      "props": {
+       "channelVolumes": [
+        0.216,
+        0.2
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 46,
+  "type": "PipeWire:Interface:Device",
+  "info": {
+   "props": {
+    "media.class": "Audio/Device",
+    "device.name": "alsa_card.usb",
+    "device.bus": "usb",
+    "device.description": "Jabra Speak 410"
+   },
+   "params": {
+    "EnumProfile": [
+     {
+      "index": 1,
+      "name": "output:analog-stereo",
+      "priority": 10,
+      "available": "unknown",
+      "classes": [
+       1,
+       [
+        "Audio/Sink",
+        1,
+        "card.profile.devices",
+        [
+         0
+        ]
+       ]
+      ]
+     }
+    ],
+    "Profile": [
+     {
+      "index": 1,
+      "name": "output:analog-stereo",
+      "classes": [
+       1,
+       [
+        "Audio/Sink",
+        1,
+        "card.profile.devices",
+        [
+         0
+        ]
+       ]
+      ]
+     }
+    ],
+    "EnumRoute": [
+     {
+      "index": 0,
+      "direction": "Output",
+      "name": "analog-output",
+      "available": "unknown",
+      "info": [
+       1,
+       "port.type",
+       "analog"
+      ],
+      "profiles": [
+       1
+      ],
+      "devices": [
+       0
+      ]
+     }
+    ],
+    "Route": []
+   }
+  }
+ },
+ {
+  "id": 49,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.name": "alsa_output.pci.analog-stereo",
+    "device.id": 45,
+    "card.profile.device": 3
+   },
+   "params": {
+    "Props": [
+     {
+      "channelVolumes": [
+       1.0
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": 51,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "props": {
+    "media.class": "Audio/Sink",
+    "node.name": "alsa_output.usb",
+    "device.id": 46,
+    "card.profile.device": 0
+   },
+   "params": {}
+  }
+ }
+]

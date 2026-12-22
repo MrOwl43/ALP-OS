@@ -29,6 +29,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
+use alp_live::work::{self, Kind};
 use alp_live::{immich, index};
 use serde_json::{Value, json};
 
@@ -260,6 +261,12 @@ impl Faces {
         let (bin, off, runs) = (self.bin.clone(), self.off.clone(), self.runs.clone());
         let (sandbox, missing) = (self.sandbox, self.folder_missing());
         std::thread::spawn(move || {
+            // On the live panel (ADR 0061): removing everything from the
+            // gallery can take long, and the person has left the page. The
+            // page's other calls end in seconds while the person watches
+            // the page, so they have no line; the timer's run has its own
+            // (`work::UNITS`, alp-faces-sync.service).
+            let w = work::begin(Kind::FacesOff);
             systemctl(&["stop", TIMER]);
             // A running sync stops at once (it saves every 25 photos and
             // writes atomically; off erases the files anyway).
@@ -279,10 +286,16 @@ impl Faces {
                 run_capped(&cmd, &args, Duration::from_secs(OFF_SECS + 30), OUT_MAX)
             };
             match r {
-                Ok(_) => eprintln!("alpd: faces: turned off, face data erased"),
-                Err(e) => eprintln!(
-                    "alpd: faces: {CODE_FAILED}: turning off did not finish ({e}); tried again later"
-                ),
+                Ok(_) => {
+                    eprintln!("alpd: faces: turned off, face data erased");
+                    w.done();
+                }
+                Err(e) => {
+                    eprintln!(
+                        "alpd: faces: {CODE_FAILED}: turning off did not finish ({e}); tried again later"
+                    );
+                    w.failed();
+                }
             }
             drop(slot);
             off.store(false, Ordering::SeqCst);
@@ -1248,6 +1261,43 @@ mod tests {
             2,
             "on, and this test"
         );
+    }
+
+    #[test]
+    fn the_timers_run_and_turning_off_are_on_the_live_panel() {
+        // The run: a system service without its own slice, so its group is
+        // /sys/fs/cgroup/system.slice/alp-faces-sync.service, where
+        // `work::unit_runs` looks.
+        let service = include_str!("../../../image/faces/alp-faces-sync.service");
+        assert!(
+            !service
+                .lines()
+                .any(|l| l.trim_start().starts_with("Slice="))
+        );
+        assert!(work::UNITS.contains(&(Kind::Faces, SERVICE)));
+        // The page's short calls run as one-off units (run-u….service), so
+        // they never show as that row.
+        assert!(
+            !user_command(Path::new(BIN), &["review".into()], 30)
+                .iter()
+                .any(|a| a.contains("--unit"))
+        );
+        // Turning off: a line while it runs, "did not finish" when it fails.
+        let (f, _) = fake("offpanel", "exit 1");
+        f.call("off", &req("POST", "", r#"{"password": "right"}"#))
+            .unwrap();
+        f.wait_off();
+        let lines = work::json(&[]);
+        assert!(
+            lines
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["kind"] == "faces_off" && l["state"] == "failed"),
+            "{lines}"
+        );
+        let texts = include_str!("../../../ui/live/i18n/en.json");
+        assert!(texts.contains("\"work.faces_off\""));
     }
 
     #[test]
