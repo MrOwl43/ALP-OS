@@ -307,6 +307,24 @@ pub fn add(mnt: &str, dev: &str, r: &mut dyn Run) -> Result<()> {
     btrfs(r, &["device", "add", "-K", "-f", dev, mnt]).map(drop)
 }
 
+/// May the bare partition `dev` of an unencrypted pool still be taken into
+/// the pool `fs_uuid`? A power cut came between preparing it and adding it,
+/// and it may have been used elsewhere since: only an empty one, or one with
+/// this pool's own mark, is ([`add`] writes over what is there).
+pub fn may_join(dev: &str, fs_uuid: &str, r: &mut dyn Run) -> Result<()> {
+    let ours = match pool::holds(r, dev, "TYPE", CODE)?.as_deref() {
+        None => true,
+        Some("btrfs") => {
+            pool::holds(r, dev, "UUID", CODE)?.is_some_and(|u| u.eq_ignore_ascii_case(fs_uuid))
+        }
+        Some(_) => false,
+    };
+    ours.then_some(()).ok_or_else(|| HwError {
+        code: CODE,
+        detail: format!("{dev} holds something else now; it was not touched"),
+    })
+}
+
 /// The pool is mounted as a copy under an id of its own ([`pool`]'s
 /// `mount` says when): no disk can be added until it is opened again.
 pub fn is_copy(fs_uuid: &str) -> bool {
@@ -661,6 +679,39 @@ mod tests {
         };
         assert_eq!(next(f), Step::Join);
         assert_eq!(next(Facts { working: true, ..f }), Step::Wait);
+    }
+
+    /// `blkid` with these answers for TYPE and UUID; exit 8 for "bad".
+    struct Probe(&'static str, &'static str);
+
+    impl Run for Probe {
+        fn run(&mut self, program: &str, args: &[String], _: Option<&[u8]>) -> Out {
+            assert_eq!(program, "blkid", "nothing else may run");
+            let said = if args.iter().any(|a| a == "TYPE") {
+                self.0
+            } else {
+                self.1
+            };
+            Out {
+                ok: !said.is_empty() && said != "bad",
+                code: Some(if said == "bad" { 8 } else { 2 }),
+                stdout: if said == "bad" { "" } else { said }.into(),
+                stderr: if said == "bad" { "ambivalent" } else { "" }.into(),
+            }
+        }
+    }
+
+    /// Used on another computer between a power cut and the next start:
+    /// somebody's files, never written over.
+    #[test]
+    fn a_disk_with_something_else_on_it_does_not_join() {
+        let may = |t, u| may_join("/dev/x1", "AB-12", &mut Probe(t, u)).is_ok();
+        assert!(may("", ""));
+        assert!(may("btrfs", "ab-12"));
+        assert!(!may("btrfs", "cd-34"));
+        assert!(!may("exfat", "ab-12"));
+        assert!(!may("bad", ""));
+        assert!(!may("btrfs", "bad"));
     }
 
     #[test]

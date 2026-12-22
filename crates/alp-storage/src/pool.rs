@@ -97,6 +97,16 @@ fn probe_sure(r: &mut dyn Run, dev: &str, tag: &str, code: &'static str) -> Resu
     Err(err(code, &format!("blkid {dev}"), &out))
 }
 
+/// [`probe_sure`] for [`crate::grow`].
+pub(crate) fn holds(
+    r: &mut dyn Run,
+    dev: &str,
+    tag: &str,
+    code: &'static str,
+) -> Result<Option<String>> {
+    probe_sure(r, dev, tag, code)
+}
+
 /// Make member `dev` a LUKS2 container (unless it already is ours) and
 /// open it as `name`.
 fn unlock(

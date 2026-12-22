@@ -6,6 +6,7 @@
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use crate::delete_wizard::Wizard;
 use crate::disk_cards::{self, Cards, Page};
 use crate::i18n::Texts;
 use crate::model::{home::size, install};
@@ -84,6 +85,8 @@ pub struct Pick {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Checked {
     confirm: String,
+    /// alpd found something on the disk.
+    erases: bool,
     room: u64,
     room_after: u64,
 }
@@ -93,6 +96,7 @@ impl Checked {
         let n = |k: &str| v[k].as_u64().unwrap_or(0);
         Checked {
             confirm: v["confirm"].as_str().unwrap_or_default().into(),
+            erases: v["erases"] == true,
             room: n("room_bytes"),
             room_after: n("room_after_bytes"),
         }
@@ -117,6 +121,25 @@ impl Checked {
 }
 
 impl Pick {
+    /// The disk was shown as empty and alpd found something on it: the
+    /// delete pages it still has to go through.
+    pub fn wizard(&self, c: &Checked) -> Option<Wizard> {
+        if self.erase || !c.erases {
+            return None;
+        }
+        let all = json!({"do": "delete", "loss": "unknown",
+                         "confirm": ["popup", "stop", "last_chance"]});
+        Wizard::from_offer(&all, &self.title)
+    }
+
+    /// The same disk after LAST CHANCE was confirmed.
+    pub fn erased(&self) -> Pick {
+        Pick {
+            erase: true,
+            ..self.clone()
+        }
+    }
+
     pub fn check_body(&self) -> Value {
         json!({"disk_id": self.disk_id, "partuuids": self.partuuids})
     }
@@ -285,6 +308,11 @@ mod tests {
             (Some(false), Some("abc"))
         );
         assert!(b.get("words").is_none() && b.get("passphrase").is_none());
+        // Something on it after all: the red pages, and only then "erase".
+        assert!(p.wizard(&k).is_none());
+        let found = Checked::read(&json!({"erases": true}));
+        assert!(p.wizard(&found).is_some());
+        assert!(p.erased().wizard(&found).is_none());
         // Only a disk that went through the red pages says "erase".
         let p = l.picked(&full.disk, &full.buttons[0].action).unwrap();
         let b = p.start_body(&k, &z("pw"), &z("a b"), &z(""));
