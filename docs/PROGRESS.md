@@ -2,6 +2,12 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## Local VM on the Mac (2026-12-22, branch M/vm-local-macos)
+
+`tests/vm/run-vm.sh` works on macOS; `run-local.sh` + `tests/lib/vmctl.py` drive the screen
+(`docs/streams/local-vm-macos.md`). Screen findings on 0.2.94: `docs/streams/f-ui-walk-0.2.94.md`
+(not yet in TASKS.md). Open: scenarios that need Linux disk tools still run on CI only.
+
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 
 - The photos' disk list (`archive/candidates`) answers before the password is saved (it was
