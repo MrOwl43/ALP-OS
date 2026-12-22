@@ -21,6 +21,9 @@ computer's own disk and has its own full-screen interface; it is not released ye
   network, and the gallery opens on the server's own screen.
 - **Files:** every file in the archive, by kind, device, year and month, with search
   and filters.
+- **Smart search:** finds photos in the gallery by what is in them, such as "beach", on
+  this computer only. On by default where the computer is strong enough; it can be turned
+  off in Settings > Advanced.
 - **People in photos:** finds family members by their faces, on this computer only.
   Off until someone turns it on in Settings > Advanced.
 - **Import and Export:** copies photos and videos from a memory card or an external
@@ -29,7 +32,8 @@ computer's own disk and has its own full-screen interface; it is not released ye
 - **One disk or two:** one disk keeps one copy of the files. With two disks, each
   file is kept on both by default, or the space of both disks can be joined.
 - **Damage check:** disks prepared for the archive are checked about once a month, while
-  the computer is idle. With a copy on two disks, a damaged file can be repaired.
+  the computer is idle, or when you ask. With a copy on two disks, a damaged file can be repaired.
+- **Nothing hidden:** a small panel on Home shows the work that runs in the background.
 - **Restore:** an archive from an earlier installation can be opened again.
 - **Updates in place:** where the start disk has room for it, a new version is written
   next to the running one, and the computer goes back to the old version if the new one

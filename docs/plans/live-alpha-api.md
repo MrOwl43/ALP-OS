@@ -833,6 +833,12 @@ What alpd did to disks, oldest first: the last 200 events since alpd started. Be
 - **The list lives in alpd's memory.** A local process cannot add to it: a journal line tagged like ours never reaches it (review R5).
 - **The journal also gets each event**, as an `ALP-EVENT …` line from alpd.service.
 
+### `POST /api/v1/live/log/save` → 200 `{ "file": "ALP-OS log 2026-12-22.txt" }` (feature `log_save`)
+
+Body `{"media": "<id from state.media>", "messages": [{"time": 1793900000, "category": "network" | "system" | "alerts" | "access", "level": "info" | "warn" | "bad", "text": "<key of en.json>" | null, "key": "<error key>" | null, "code": "ALP-STO-122" | null}]}` (at most 400). Writes the screen's messages as a text file into the root of the disk (exFAT, FAT32 or NTFS), never over a file that is there, and lets go of the disk again.
+
+A password can never be in this file (owner, 2026-12-22), so there is no free text in the request that could reach it. alpd writes only names it knows, with the words compiled into it: the text of `en.json` with "…" for every `{…}`, the error key when it is one of alpd's, the code and its title when it is in the catalog, and the time when it is a likely one. Everything else is dropped (`alp_live::logsave`). `409 media.busy`, `409 export.busy`, `422 export.disk`, `500 log.save`.
+
 ### `POST /api/v1/live/disks/eject` → 200 `{}` (feature `disk_eject`, T58)
 
 Body `{"disk_id": "sdb-12"}`.
@@ -981,7 +987,7 @@ the archive's disk; allowed file systems only).
 - `POST media/import/look {media, folders?}` (feature `archive_import`, ADR 0051) → 202 `{}`:
   look for photos and videos on an open or closed disk, all of it or in `folders` (each a list of
   names). `POST media/import/start {folders?}` → 202: copy what was found, all of it or only the
-  numbers `folders` of `state.import.folders`. `POST media/import/stop` → 200:
+  numbers `folders` of `state.import.folders`, or the files `picked` (below). `POST media/import/stop` → 200:
   stop after the file being copied; a later look and start go on from there. `409 import.busy`,
   `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
 - `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
@@ -1010,6 +1016,31 @@ the archive's disk; allowed file systems only).
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- `state.work` (signed-in console only, else `null`; ADR 0061): everything that runs in the background, one line for each
+  kind: `[{kind, state, waits_for, percent, seconds_left}]`. `kind`: a word of `alp_live::work::Kind`; `state`: `running`,
+  `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
+  `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
+  not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
+- **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
+  photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
+  `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
+  by itself for a day (`held`). Both only wake the watch; no request looks at the disks. `state.archive.check`:
+  `{state: "none" | "running" | "paused", asked, held, percent, last, repaired, lost}`.
+- **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
+  archive. `files/list` with `flat: true` answers without folders; each file then has an `id` (16 hex digits), its
+  `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
+  `pictures: true` (photos and videos only), `dirs: true` (the menu of folders in `dirs`, at most 300), `groups`.
+  `POST media/import/list {folder, format, search, offset, groups}` → the same for what the last look found (`folder`: a
+  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`.
+- **A choice** is `picked: {files: [id], groups: [filter], except: [[id, n]]}`: single files (at most 3000), everything a
+  filter finds (at most 40 groups; a filter is what the list takes), and files taken out of the first `n` groups. `group` in
+  a list is the last of the `groups` asked with that finds the file. `files/export/find {picked}` → `{files, bytes, chosen}`
+  and `media/import/sum {picked}` → `{files, bytes}` count it; `files/export/start {media, picked}` and
+  `media/import/start {picked}` copy it. Files beside a photo (`.xmp`, `.aae`) go with their photo. An id that is on no list
+  is no file.
+- `GET files/view?…&small=1` and `GET media/file?…&small=1`: a small picture for a grid. From a disk, the one the camera
+  put into the JPEG (`Content-Type: image/jpeg; turn=90` when it has to be turned), else the picture itself up to 3 MB,
+  else `422 media.type`. The photo itself is not read.
 - The archive's name (feature `archive_name`): 1 to 40 characters, kept inside the archive, so it goes with the disk
   and an encrypted disk does not show it. `state.archive.name`: text or `null` (no name yet, or the console is signed
   out); while the disk is away, the last name seen. `password/setup` and `install/start` take `archive_name` (text or
@@ -1471,6 +1502,27 @@ reading it as a JSON object; anything else is `500 faces.failed`
 The screen asks the ALP-OS Password and the slide before `faces/off` and
 `faces/delete-person`, and sends the password with them.
 
+### Smart search (feature `smart_search`, ADR 0056, 2026-12-22)
+
+Announced only where the image has `/usr/bin/alp-ml` (installed profile). Signed-in console
+and an open index (`409 locked`). Code: `crates/alp-core/src/live_ml.rs`; the row:
+`crates/alp-screen/src/search_page.rs`.
+
+- `GET ml/status` → 200 `alp_ml::switch::Status`: `{"available", "model": "small"|"medium"|null,
+  "on", "phase": "off"|"waiting"|"starting"|"indexing"|"ready"|"failed", "wait", "done",
+  "total"}`. `available` is false below rating 4, with too little memory, before the hardware
+  check at start is done, and without `alp-ml`; the row then shows no switch.
+- `POST ml/on {}` → 202, the status: turns on in the background (`plan_on`: remember, write
+  `/run/alp/ml.env`, start `alp-ml.service`, settings, restart the photo service's server,
+  start its smart search job). Only while the photo service runs; otherwise the rest is done
+  when it runs. `409 ml.unavailable`, `404 ml.missing` (ALP-APP-103), `409 ml.busy` while a
+  switch is still working; a failed step shows as `phase: failed` (ALP-APP-102).
+- `POST ml/off {}` → 202, the status with `on: false`: the switch is forgotten at once; the
+  settings go back to off, the server restarts, `alp-ml.service` stops. Stored numbers stay.
+- No password: nothing is lost either way, and Advanced asked for it on the way in.
+- On by default once, at the first start where `available` (owner, 2026-12-22); a person's
+  choice is kept (`/var/lib/alp-index/alp/ml/chosen`).
+
 ## Other errors
 
 `404 request.not_found`, `405 request.method`, `400 request.json` (body is
@@ -1527,7 +1579,7 @@ the computer usually helps.").
 **Disks (features `disks`, `events`, `disk_check`, `disk_eject`, ADR 0022).** See `GET live/disks`, `GET live/events`, `disks/eject`, `disks/check` and the 2026-11-08 additions to `disks/format/estimate` and `disks/format` above.
 
 **Screen settings (T56; features `prefs` and `display_modes`).**
-- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 1|1.25|1.5|1.75|2|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, on by default). `null` means automatic. The lock screen sees it too (it needs the scale).
+- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 1|1.25|1.5|1.75|2|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, on by default; `work_panel`: the panel of running work on Home, ADR 0061). `null` means automatic. The lock screen sees it too (it needs the scale).
 - **`POST live/prefs {…}`** takes any subset of those keys and answers `{prefs}`. An unknown key or a value not in the list gets `422 prefs.invalid`, and then nothing changes. Kept on the stick in `/var/lib/alp/live/prefs.json` (written atomically, checked again when read); Start over removes it.
 - **`state.display`** is `{width_mm, height_mm, auto_scale}`. The size comes from the screen's EDID (base block only, after a header and checksum check; `null` when unknown). `auto_scale` is the listed step nearest to about 96 effective DPI, or 1. No EDID text (monitor name, serial) is ever sent.
 - **`GET live/display/modes`** → `{modes: [{id, width, height, refresh, native, current}]}` for the first screen. `refresh` is in Hz. `id` is the position in this list. `503 display.unavailable` when the screen cannot be asked (no kiosk running).

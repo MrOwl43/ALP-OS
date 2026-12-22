@@ -303,6 +303,11 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .glass.edge-network { border-color: #33d1c9; }
 .glass.edge-warn { border-color: #f5c211; }
 /* "System information": small capitals over a thin line */
+/* What runs now, under Home (ADR 0061): a low tile */
+.glass.work-panel { padding: 8px 8px 8px 16px; }
+.glass.work-panel .caption { font-size: 10.5pt; }
+.alp .work-panel button.work-btn { min-height: 28px; padding: 0 12px; color: @a_txt; }
+.alp .work-panel levelbar block.filled { background-color: #3584e4; }
 .sect { font-size: 9.6pt; letter-spacing: 1px; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
 /* A small coloured label at the end of a row (About: Not encrypted) and on a tile */
 label.pill-chip, .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 9.8pt; font-weight: 600;
@@ -629,9 +634,34 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
 .files-tools entry { min-height: 34px; }
 .alp button.files-crumb { min-height: 24px; padding: 0 6px; }
+/* The small moving graphs (demo 0.28 spark) */
+.spark-card { padding: 12px 14px; border-radius: 12px; background-color: @a_surf; }
+.spark-blue { color: @i_blue; }
+.spark-teal { color: @i_tea; }
+.spark-green { color: @i_ok; }
+.spark-orange { color: @i_or; }
 .files-grid, .files-list { background: transparent; }
 .files-grid > child { border-radius: 10px; }
 .alp .files-list > row { min-height: 0; padding: 7px 8px; }
+
+/* Choosing single files (demo 0.28 picker24) */
+.pick-grid { background: transparent; }
+.pick-grid > child { border-radius: 14px; padding: 5px; background: none; }
+.pick-cell { padding: 8px; border-radius: 12px; border: 2px solid transparent; background-color: @a_surf; }
+.pick-grid > child:hover .pick-cell:not(.on) { border-color: @a_line; }
+.pick-cell.on { border-color: #3584e4; background-color: mix(@a_surf, #3584e4, 0.13); }
+.pick-picture { border-radius: 6px; background-color: @a_surf2; }
+.pick-tick { min-width: 20px; min-height: 20px; border-radius: 999px; border: 1px solid #ffffff;
+  background-color: rgba(24,25,29,0.47); color: #ffffff; margin: 5px; }
+.pick-cell.on .pick-tick { background-color: #2165bf; }
+.pick-tick image { color: #ffffff; }
+.pick-play { min-width: 30px; min-height: 30px; border-radius: 999px; background-color: rgba(0,0,0,0.6); }
+.pick-play image { color: #ffffff; }
+.pick-side { border-radius: 16px; padding: 14px; background-color: @a_surf; }
+.pick-side listview { background: transparent; }
+.pick-side listview > row { border-radius: 10px; padding: 7px 6px; min-height: 0; }
+.pick-side listview > row:hover { background-color: @a_surf2; }
+.pick-frame { border: 1px solid #3584e4; border-radius: 4px; background-color: rgba(53,132,228,0.15); }
 "#;
 
 /// Opens a done setup step again (main.rs), with the words for its
@@ -1128,6 +1158,14 @@ pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
     i.set_accessible_role(gtk4::AccessibleRole::Presentation);
     paint_demo_icon(&i, id, size, color);
     i
+}
+
+/// The demo's icon `id` in two colours only (the mark on a folder).
+pub fn two_colour_icon(id: &str, size: i32, ink: &str, paper: &str) -> Option<gtk4::gdk::Texture> {
+    let svg = alp_screen::icons::svg(alp_screen::icons::known(id)?, dark())?;
+    let svg = alp_screen::icons::two_colours(svg, ink, paper);
+    let drawn = alp_screen::icons::tinted(&svg, ink, (px(size) * 3).max(1) as u32);
+    gtk4::gdk::Texture::from_bytes(&glib::Bytes::from_owned(drawn.into_bytes())).ok()
 }
 
 /// Draws one of the demo's icons into `i` again (another icon or colour,

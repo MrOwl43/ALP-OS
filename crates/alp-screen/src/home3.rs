@@ -15,6 +15,7 @@ use alp_screen::home_view::{Chip, Go, HomeView, Tile};
 use alp_screen::i18n::Texts;
 use gtk4::prelude::*;
 
+use crate::activity::live::{self, What};
 use crate::style::{self, Tone};
 
 type GoHook = Rc<RefCell<Option<Rc<dyn Fn(Go)>>>>;
@@ -122,7 +123,18 @@ impl Home3 {
         head.append(&name);
         inner.append(&head);
         let mut spoken = vec![title.clone()];
-        for (i, l) in t.lines.iter().enumerate() {
+        // The numbers that move all the time are the graph's.
+        let moving = match t.title.key {
+            "home3.system.title" => Some((What::Cpu, "home3.system.cpu", "n")),
+            "home3.network.title" if t.tone != "warn" => {
+                Some((What::Network, "home3.network.speed", "speed"))
+            }
+            _ => None,
+        };
+        let still = |l: &&alp_screen::home_view::Line| {
+            moving.as_ref().is_none_or(|(_, key, _)| l.key != *key)
+        };
+        for (i, l) in t.lines.iter().filter(still).enumerate() {
             let words = l.text(tx);
             let label = style::text(&words, &["dim-label", "caption"], false);
             // Narrow enough that four tiles fit one row of the 960 px
@@ -138,6 +150,15 @@ impl Home3 {
                 inner.append(&label);
             }
             spoken.push(words);
+        }
+        if let Some((what, key, name)) = moving {
+            let tx = self.texts.clone();
+            let (graph, words) = live::graph(what, 40, move |n| tx.fill(key, &[(name, n)]));
+            words.set_max_width_chars(20);
+            graph.set_valign(gtk4::Align::End);
+            graph.set_vexpand(true);
+            inner.append(&words);
+            inner.append(&graph);
         }
         if let Some(pct) = t.bar {
             let bar = gtk4::LevelBar::builder()
