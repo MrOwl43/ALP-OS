@@ -841,7 +841,7 @@ Body `{"disk_id": "sdb-12"}`.
 - **Errors:**
   - `403 disk.locked` (the stick or an internal disk);
   - `404 disk.not_found`;
-  - `409 disk.open` (close it in Files first);
+  - `409 disk.open` (close it in Files first, or a disk of the open archive: shut down first);
   - `409 archive.busy`;
   - `500 disk.eject_failed`.
 - **Event:** `disk.eject done`.

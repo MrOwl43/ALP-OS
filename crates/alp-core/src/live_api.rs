@@ -4169,6 +4169,7 @@ impl Live {
         disks::eject(&disk_id).map_err(|why| match why {
             "not_found" => format_refusal(archive::PrepareRefusal::NotFound),
             "locked" => disk_locked(),
+            "backup" => Fail::new("disk.open", "This disk holds your archive and is in use. Shut down the system before unplugging it."),
             "open" => Fail::new("disk.open", "This disk is open. Close it in Files first, then eject it."),
             _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or shut down the system before unplugging it."),
         })?;
