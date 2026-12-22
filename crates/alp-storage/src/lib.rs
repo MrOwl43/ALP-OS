@@ -8,6 +8,7 @@
 //! Implementation arrives with block 4.
 
 pub mod backup_box;
+pub mod look;
 pub mod password_change;
 pub mod pool;
 pub mod restart_unlock;

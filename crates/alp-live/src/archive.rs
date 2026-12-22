@@ -4054,7 +4054,7 @@ pub fn cli(args: &[&str]) -> i32 {
         ["close"] => close(),
         ["state-mount"] => state_mount(),
         // Installed system: make the pool from the first-boot seed.
-        ["create-pool"] => crate::pool::create(&mut |m| println!("{m}")).map_err(|e| e.to_string()),
+        ["create-pool"] => crate::pool::create(false, &mut |m| println!("{m}")).map_err(|e| e.to_string()),
         _ => Err("usage: alpctl live archive candidates | create <PARTUUID> | create-pool | open | close | state-mount".into()),
     };
     match res {

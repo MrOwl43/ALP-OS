@@ -571,7 +571,7 @@ fn prepare_inside(
         crate::admin::set_password(password)
             .map_err(|e| failed(format!("the maintenance login: {e}")))?;
     }
-    crate::pool::create(say).map_err(|e| Failed {
+    crate::pool::create(false, say).map_err(|e| Failed {
         code: if e.code == "ALP-INST-005" {
             "ALP-INST-005"
         } else {

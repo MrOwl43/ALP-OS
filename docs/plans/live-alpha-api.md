@@ -1142,6 +1142,11 @@ written from what is found. A failed job carries `ALP-STO-126`; its error
 key is `recovery.wrong` when the words do not open every disk (nothing
 changed; counts as a failed try), else `archive.failed`. A retry resumes.
 
+**An archive on more than one disk (ADR 0041).** `POST archive/test-old {disk, words|password}` (`{disk}` alone without encryption) answers
+`{opens, disks, missing}`: the connected disks of that archive and how many are not. A `create-pool` or `reopen-pool` job fails with
+`restore.one_missing` while one is missing, and changes nothing. With `{"without_lost": true}` it opens what is left, only to look and to copy
+out; `restore.not_all_left` when that does not hold every file. Such an archive carries `error` `archive.look_only` (`ALP-STO-001`).
+
 ### `POST /api/v1/live/archive/cancel` → 202 `{ "job": Job }`
 
 Body `{}`. Stops a running `archive.create` job (or the `erasing` step of a
