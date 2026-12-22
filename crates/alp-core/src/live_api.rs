@@ -4829,7 +4829,9 @@ impl Live {
                 "check": poolcheck::json(),
                 // One disk or two, and whether damage can be repaired from
                 // a second copy (`null` without a pool: a folder on a disk).
-                "safety": pool::record().map(|r| {
+                // Nothing to say either while a disk of it is lost: that is
+                // `error`, and a second disk cannot be added to it.
+                "safety": pool::record().filter(|r| r.lost == 0).map(|r| {
                     let (disks, repairs) = r.safety();
                     json!({"disks": disks, "repairs": repairs})
                 }),

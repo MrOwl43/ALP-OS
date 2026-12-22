@@ -161,9 +161,6 @@ impl Record {
     /// copy). `repairs`: damage is put right from a second copy, which an
     /// archive on one disk from before ADR 0055 still does.
     pub fn safety(&self) -> (&'static str, bool) {
-        if self.lost > 0 {
-            return ("one_disk", false);
-        }
         let place = match (self.can_lose(), self.members.len()) {
             (1.., _) => "mirror",
             (0, 0 | 1) => "one_disk",
@@ -2086,6 +2083,23 @@ mod tests {
             encrypted: true,
             lost: 0,
         }
+    }
+
+    #[test]
+    fn an_archive_without_its_lost_disk_is_never_written_to() {
+        let mut rec = mirror();
+        rec.lost = 1;
+        assert_eq!(Record::from_toml(&rec.to_toml()), Some(rec.clone()));
+        assert!(!mirror().to_toml().contains("lost"));
+        // Unreadable: no record at all, never a whole archive.
+        for bad in ["\"1\"", "-1"] {
+            let t = rec.to_toml().replace("lost = 1", &format!("lost = {bad}"));
+            assert_eq!(Record::from_toml(&t), None);
+        }
+        // New words and a new password need every disk; Start over keeps it.
+        assert!(all_members(&rec).is_err());
+        let plan = reset_plan(&rec, &[], &|d| d.into(), &|_| false);
+        assert!(plan.unwrap_err().contains("not erased"));
     }
 
     /// Owner report 0.2.93: Start over with a two-disk copy erases both
