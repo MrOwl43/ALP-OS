@@ -21,10 +21,10 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, lchown};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -53,6 +53,8 @@ pub const MIN_PASSWORD: usize = 12;
 /// The longest wait for readers when it must close now.
 const LET_GO: Duration = Duration::from_secs(20);
 
+type Settle = fn() -> std::io::Result<()>;
+
 /// The folder on the disk.
 #[derive(Debug, Clone)]
 pub struct Folder {
@@ -66,8 +68,43 @@ impl Folder {
         }
     }
 
+    /// There is one, whole or damaged: what is there can be deleted.
     pub fn exists(&self) -> bool {
-        self.conf().is_file() && self.data().is_dir()
+        fs::symlink_metadata(&self.at).is_ok()
+    }
+
+    /// It has all that is needed to open it, and none of that is a link.
+    fn whole(&self) -> bool {
+        let is = |p: &Path, dir: bool| {
+            fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
+        };
+        is(&self.at, true) && is(&self.data(), true) && is(&self.conf(), false)
+    }
+
+    /// Is its key file one that [`Folder::make`] wrote? Whoever had the disk
+    /// could have changed what gocryptfs does with new files, for example
+    /// so that their names stay readable.
+    fn ours(&self) -> bool {
+        const FLAGS: [&str; 6] = [
+            "DirIV",
+            "EMENames",
+            "GCMIV128",
+            "HKDF",
+            "LongNames",
+            "Raw64",
+        ];
+        let v: Value = fs::read(self.conf())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut flags: Vec<&str> = v["FeatureFlags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        flags.sort_unstable();
+        v["Version"] == 2 && flags == FLAGS
     }
 
     fn data(&self) -> PathBuf {
@@ -80,7 +117,7 @@ impl Folder {
 
     /// Make it, locked with `password`. It gets its name only when it is
     /// whole, so a power cut leaves no half-made folder that looks like one.
-    fn make(files: &Path, password: &str) -> Result<Self, Error> {
+    fn make(files: &Path, password: &str, settle: Settle) -> Result<Self, Error> {
         let io = |e: std::io::Error| Error::Failed(format!("the Secret folder: {e}"));
         let new = Self {
             at: files.join(NEW),
@@ -103,6 +140,7 @@ impl Folder {
         }
         vault::sync_dir(&new.data()).map_err(Error::Failed)?;
         vault::sync_dir(&new.at).map_err(Error::Failed)?;
+        settle().map_err(io)?;
         fs::rename(&new.at, &real.at).map_err(io)?;
         vault::sync_dir(files).map_err(Error::Failed)?;
         Ok(real)
@@ -144,29 +182,38 @@ impl Folder {
         vault::copy_rewrapped_n(&at, &at, &self.data(), old, new, Some(SCRYPTN))
     }
 
-    /// First the wrapped keys, so that nothing opens it from then on, then
-    /// its name. The files themselves are for [`clear_gone`].
+    /// Its name goes first, so that a power cut leaves nothing that is
+    /// neither a folder nor gone, then the wrapped key. The files themselves
+    /// are for [`clear_gone`], which also goes on after a power cut.
     fn forget(&self, files: &Path) -> std::io::Result<()> {
-        for f in fs::read_dir(&self.at)?.flatten() {
-            if !f.file_type()?.is_file() {
-                continue;
-            }
-            // Written over in place where the file system does that (exFAT,
-            // NTFS, ext4). Btrfs and SSDs keep old blocks: the screen makes
-            // no promise about those.
-            let _ = fs::set_permissions(f.path(), fs::Permissions::from_mode(0o600));
-            let len = usize::try_from(f.metadata()?.len().min(1 << 20)).unwrap_or(0);
-            if let Ok(mut o) = fs::OpenOptions::new().write(true).open(f.path()) {
-                let _ = o.write_all(&vec![0u8; len]);
-                let _ = o.sync_all();
-            }
-            fs::remove_file(f.path())?;
-        }
-        fs::File::open(&self.at)?.sync_all()?;
         let gone = free_gone(files);
-        fs::rename(&self.at, gone)?;
-        fs::File::open(files)?.sync_all()
+        fs::rename(&self.at, &gone)?;
+        fs::File::open(files)?.sync_all()?;
+        burn_keys(&gone)
     }
+}
+
+/// Write over the files directly in `at` (the wrapped key) and delete them.
+fn burn_keys(at: &Path) -> std::io::Result<()> {
+    if !fs::symlink_metadata(at)?.is_dir() {
+        return Ok(());
+    }
+    for f in fs::read_dir(at)?.flatten() {
+        if !f.file_type()?.is_file() {
+            continue;
+        }
+        // Written over in place where the file system does that (exFAT,
+        // NTFS, ext4). Btrfs and SSDs keep old blocks: the screen makes no
+        // promise about those.
+        let _ = fs::set_permissions(f.path(), fs::Permissions::from_mode(0o600));
+        let len = usize::try_from(f.metadata()?.len().min(1 << 20)).unwrap_or(0);
+        if let Ok(mut o) = fs::OpenOptions::new().write(true).open(f.path()) {
+            let _ = o.write_all(&vec![0u8; len]);
+            let _ = o.sync_all();
+        }
+        fs::remove_file(f.path())?;
+    }
+    fs::File::open(at)?.sync_all()
 }
 
 /// A free name for a folder on its way out (an earlier one may still be
@@ -182,14 +229,17 @@ fn free_gone(files: &Path) -> PathBuf {
 /// after a restart ([`tidy`]).
 fn clear_gone(files: &Path) {
     for f in fs::read_dir(files).into_iter().flatten().flatten() {
-        let ours = f.file_name().to_str().is_some_and(|n| {
-            n.strip_prefix(GONE)
-                .is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit()))
-        });
-        if ours
-            && f.file_type().is_ok_and(|t| t.is_dir())
-            && let Err(e) = fs::remove_dir_all(f.path())
-        {
+        if !is_gone(&f.file_name()) {
+            continue;
+        }
+        let at = f.path();
+        let done = if f.file_type().is_ok_and(|t| t.is_dir()) {
+            // The keys first, whatever else fails.
+            burn_keys(&at).and_then(|()| fs::remove_dir_all(&at))
+        } else {
+            fs::remove_file(&at)
+        };
+        if let Err(e) = done {
             eprintln!(
                 "alpd: the deleted Secret folder is not gone yet: {}",
                 e.kind()
@@ -197,6 +247,29 @@ fn clear_gone(files: &Path) {
         }
     }
 }
+
+fn is_gone(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|n| n.strip_prefix(GONE))
+        .is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// [`clear_gone`] in the background, one at a time; [`json`] says so while
+/// it runs.
+fn clear_beside() {
+    static ONE: Mutex<()> = Mutex::new(());
+    std::thread::spawn(|| {
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        CLEARING.store(true, Ordering::Relaxed);
+        clear_gone(Path::new(archive::FILES_MNT));
+        CLEARING.store(false, Ordering::Relaxed);
+    });
+}
+
+/// The files of a deleted folder are being deleted.
+static CLEARING: AtomicBool = AtomicBool::new(false);
 
 fn private_dir(at: &Path) -> std::io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(at)
@@ -227,6 +300,8 @@ struct Now {
     holds: usize,
     /// It could not be unmounted at the last try.
     stuck: bool,
+    /// It must stay closed: see [`keep_shut`].
+    shut: usize,
 }
 
 static NOW: Mutex<Now> = Mutex::new(Now {
@@ -234,6 +309,7 @@ static NOW: Mutex<Now> = Mutex::new(Now {
     step: None,
     holds: 0,
     stuck: false,
+    shut: 0,
 });
 
 fn now() -> std::sync::MutexGuard<'static, Now> {
@@ -267,7 +343,7 @@ pub fn enter(by: Option<&str>, quiet: bool) -> Result<Hold, Fail> {
         .access
         .as_ref()
         .is_some_and(|a| a.by.as_deref() == by && a.used.elapsed() < IDLE);
-    if !ok || n.step.is_some() || !mounted() {
+    if !ok || n.step.is_some() || n.shut > 0 || !mounted() {
         return Err(locked());
     }
     if !quiet && let Some(a) = n.access.as_mut() {
@@ -318,7 +394,7 @@ struct Step;
 impl Step {
     fn begin(name: &'static str) -> Result<Self, Fail> {
         let mut n = now();
-        if n.step.is_some() {
+        if n.step.is_some() || n.shut > 0 {
             return Err(Fail::new(
                 "secret.busy",
                 "The Secret folder is busy. Try again in a moment.",
@@ -332,6 +408,22 @@ impl Step {
 impl Drop for Step {
     fn drop(&mut self) {
         now().step = None;
+    }
+}
+
+/// While this is kept nobody opens, changes or deletes the folder: the
+/// whole archive is being copied or closed.
+pub struct KeepShut(());
+
+pub fn keep_shut() -> KeepShut {
+    now().shut += 1;
+    KeepShut(())
+}
+
+impl Drop for KeepShut {
+    fn drop(&mut self) {
+        let mut n = now();
+        n.shut = n.shut.saturating_sub(1);
     }
 }
 
@@ -358,7 +450,7 @@ fn mount(password: &str) -> Result<(), Error> {
     let f = folder();
     // After Encrypt later the copy belongs to the archive's user. The names
     // in it say nothing, but they are nobody's business either.
-    let _ = chown(&f.at, Some(0), Some(0));
+    let _ = lchown(&f.at, Some(0), Some(0));
     let _ = fs::set_permissions(&f.at, fs::Permissions::from_mode(0o700));
     let at = Path::new(MNT);
     if !mounted() {
@@ -375,15 +467,39 @@ fn mount(password: &str) -> Result<(), Error> {
             .map_err(|e| Error::Failed(e.to_string()))?;
     }
     vault::secret_mount(&f.conf(), &f.data(), at, password)?;
+    // Unfinished copies of a move or an import that was cut off.
+    for d in [crate::import::TAKING, crate::import::STAGING] {
+        let _ = remove_all(&files().join(d));
+    }
+    let mut new = false;
+    let mut res = Ok(());
     for d in [files(), notes()] {
-        if !d.is_dir()
-            && let Err(e) = private_dir(&d)
-        {
-            let _ = vault::secret_unmount(at);
-            return Err(Error::Failed(format!("the Secret folder: {e}")));
+        if !d.is_dir() {
+            new = true;
+            res = res.and_then(|()| private_dir(&d));
         }
     }
-    Ok(())
+    if new {
+        res = res.and_then(|()| importjob::settle());
+    }
+    res.map_err(|e| {
+        let _ = vault::secret_unmount(at);
+        Error::Failed(format!("the Secret folder: {e}"))
+    })
+}
+
+/// A folder that lost its key file, or has one that is not as we wrote it.
+fn sound(f: &Folder) -> Result<(), Fail> {
+    if !f.exists() {
+        return Err(none());
+    }
+    if f.whole() && f.ours() {
+        return Ok(());
+    }
+    Err(Fail::new(
+        "secret.damaged",
+        "The Secret folder is damaged and cannot be opened: its key file is missing or was changed.",
+    ))
 }
 
 fn let_in(by: Option<String>) {
@@ -428,12 +544,12 @@ pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
         Fail::new("secret.not_made", "The Secret folder could not be made.")
     };
     let root = Path::new(archive::FILES_MNT);
-    let f = Folder::make(root, password).map_err(not_made)?;
+    let f = Folder::make(root, password, importjob::settle).map_err(not_made)?;
     // Opened with the password as the person typed it, before anything can
     // go in: a folder that does not open is no folder.
     if let Err(e) = mount(password) {
         let _ = f.forget(root);
-        clear_gone(root);
+        clear_beside();
         return Err(not_made(e));
     }
     let_in(by);
@@ -444,9 +560,7 @@ pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
 pub fn open(password: &str, by: Option<String>) -> Result<(), Fail> {
     usable()?;
     let _step = Step::begin("opening")?;
-    if !exists() {
-        return Err(none());
-    }
+    sound(&folder())?;
     let ok = if mounted() {
         // Still open for a copy that is not finished: the password is asked
         // all the same.
@@ -469,9 +583,7 @@ fn none() -> Fail {
 pub fn check(password: &str) -> Result<(), Fail> {
     usable()?;
     let _step = Step::begin("checking")?;
-    if !exists() {
-        return Err(none());
-    }
+    sound(&folder())?;
     match folder().opens(password) {
         Ok(true) => Ok(()),
         Ok(false) => Err(wrong()),
@@ -485,9 +597,7 @@ pub fn change(old: &str, new: &str) -> Result<(), Fail> {
     check_new(new)?;
     let _step = Step::begin("checking")?;
     let f = folder();
-    if !f.exists() {
-        return Err(none());
-    }
+    sound(&f)?;
     f.rewrap(old, new).map_err(|e| say(&e, wrong()))
 }
 
@@ -564,12 +674,12 @@ pub fn shut() -> Result<(), String> {
 
 /// `mine`: the step the caller itself is in.
 fn shut_but(mine: Option<&str>) -> Result<(), String> {
-    now().access = None;
-    importjob::stop_secret();
-    export::stop_secret();
-    secret_move::ask_stop();
     let t = Instant::now();
     loop {
+        // Again and again: one may have been about to start.
+        importjob::stop_secret();
+        export::stop_secret();
+        secret_move::ask_stop();
         let late = t.elapsed() > LET_GO;
         let (busy, holds) = {
             let mut n = now();
@@ -610,8 +720,13 @@ pub fn delete() -> Result<(), Fail> {
         return Err(none());
     }
     let root = Path::new(archive::FILES_MNT);
-    f.forget(root).map_err(|e| not(e.to_string()))?;
-    std::thread::spawn(|| clear_gone(Path::new(archive::FILES_MNT)));
+    let r = f.forget(root);
+    clear_beside();
+    // Without its name it is gone, whatever else failed: that goes on by
+    // itself.
+    if f.exists() {
+        r.map_err(|e| not(e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -638,10 +753,12 @@ pub fn remove(_hold: &Hold, at: &Path) -> Result<(), Fail> {
 /// folder that was never finished.
 pub fn tidy() {
     let root = Path::new(archive::FILES_MNT);
-    if now().step.is_none() {
+    if let Ok(_step) = Step::begin("checking") {
         let _ = remove_all(&root.join(NEW));
     }
-    clear_gone(root);
+    if fs::read_dir(root).is_ok_and(|mut d| d.any(|f| f.is_ok_and(|f| is_gone(&f.file_name())))) {
+        clear_beside();
+    }
 }
 
 /// `state.secret`, for the signed-in session `by` only.
@@ -671,6 +788,8 @@ pub fn json(by: Option<&str>) -> Value {
     let mut v = json!({
         "phase": phase,
         "min_password": MIN_PASSWORD,
+        // The files of a deleted one are still going.
+        "clearing": CLEARING.load(Ordering::Relaxed),
         "closes_in": open.filter(|_| phase == "open"),
     });
     if phase == "open" {
@@ -719,7 +838,7 @@ mod tests {
         // What a power cut left while it was made is replaced.
         fs::create_dir_all(d.join(NEW).join("data")).unwrap();
         fs::write(d.join(NEW).join("data/gocryptfs.conf"), "half").unwrap();
-        let f = Folder::make(&d, PW).unwrap();
+        let f = Folder::make(&d, PW, || Ok(())).unwrap();
         assert!(f.exists());
         assert!(!d.join(NEW).exists());
         // The key is not beside the files it opens.
@@ -739,7 +858,33 @@ mod tests {
         names.sort();
         assert_eq!(names, ["data", "password.conf"]);
         // Never a second one over the first.
-        assert!(Folder::make(&d, PW).is_err());
+        assert!(Folder::make(&d, PW, || Ok(())).is_err());
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_key_file_that_was_changed_opens_nothing() {
+        if !there("gocryptfs") {
+            return;
+        }
+        let d = dir("ours");
+        let f = Folder::make(&d, PW, || Ok(())).unwrap();
+        assert!(f.whole() && f.ours() && sound(&f).is_ok());
+        let conf = fs::read_to_string(f.conf()).unwrap();
+        let _ = fs::set_permissions(f.conf(), fs::Permissions::from_mode(0o600));
+        // gocryptfs would open this one, and keep names readable.
+        fs::write(f.conf(), conf.replace("\"EMENames\"", "\"PlaintextNames\"")).unwrap();
+        assert_eq!(sound(&f).unwrap_err().key, "secret.damaged");
+        // Without it there is still something to delete, and never a second
+        // folder in its place.
+        fs::remove_file(f.conf()).unwrap();
+        assert!(f.exists() && !f.whole());
+        assert!(Folder::make(&d, PW, || Ok(())).is_err());
+        f.forget(&d).unwrap();
+        assert!(!f.exists());
+        // A link is no folder of ours.
+        std::os::unix::fs::symlink(&d, &f.at).unwrap();
+        assert!(f.exists() && !f.whole());
         let _ = fs::remove_dir_all(d);
     }
 
@@ -749,7 +894,7 @@ mod tests {
             return;
         }
         let d = dir("rewrap");
-        let f = Folder::make(&d, PW).unwrap();
+        let f = Folder::make(&d, PW, || Ok(())).unwrap();
         assert_eq!(
             f.rewrap("not the one", "new password"),
             Err(Error::WrongPassword)
@@ -769,7 +914,7 @@ mod tests {
         let d = dir("forget");
         fs::create_dir_all(d.join("Cameras")).unwrap();
         fs::create_dir_all(d.join(".alp-secret.gone-not-ours")).unwrap();
-        let f = Folder::make(&d, PW).unwrap();
+        let f = Folder::make(&d, PW, || Ok(())).unwrap();
         fs::write(f.data().join("abc"), "encrypted").unwrap();
         f.forget(&d).unwrap();
         assert!(!f.exists());
@@ -777,9 +922,13 @@ mod tests {
         assert!(gone.join("data/abc").exists());
         assert!(!gone.join("password.conf").exists());
         // A new one can be made while the old files go.
-        Folder::make(&d, PW).unwrap();
+        Folder::make(&d, PW, || Ok(())).unwrap();
+        // Also one whose key was still there when the power went.
+        let cut = d.join(format!("{GONE}7"));
+        private_dir(&cut).unwrap();
+        fs::write(cut.join("password.conf"), "a key").unwrap();
         clear_gone(&d);
-        assert!(!gone.exists());
+        assert!(!gone.exists() && !cut.exists());
         assert!(d.join("Cameras").exists() && d.join(".alp-secret.gone-not-ours").exists());
         assert!(f.exists());
         let _ = fs::remove_dir_all(d);
@@ -793,7 +942,7 @@ mod tests {
             return;
         }
         let d = dir("mount");
-        let f = Folder::make(&d, PW).unwrap();
+        let f = Folder::make(&d, PW, || Ok(())).unwrap();
         let at = d.join("seen");
         private_dir(&at).unwrap();
         let args = vault::secret_mount_args(&f.conf(), &f.data(), &at);

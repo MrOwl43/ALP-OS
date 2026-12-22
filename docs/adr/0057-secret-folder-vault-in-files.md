@@ -30,17 +30,24 @@ only. The gallery's window on this computer has a button that opens the same fol
 4. **Closed means unmounted,** never lazily. Every reader and every job holds the folder; it is unmounted when the last one is
    done. Locking the screen, signing out and 5 minutes without use end the looking at once; a running copy goes to its end
    first, unless the person stops it. Turning off, closing the archive, Start over, encrypting later and a new start of
-   alpd close it. When it cannot be unmounted the screen says that it is still open.
-5. **Its lists are in it:** the catalog, the notes of imports, exports and moves. The log has numbers only.
-6. **Moving from the archive:** files go in lots. Copy, sync, read back and compare SHA-256, write the lot's list, and only then
-   delete the originals, in the photo service for good (not to its trash). A power cut leaves both copies, never none, and the
-   move goes on at the next opening. An original that changed after it was copied stays. At the end the archive's own lists
-   lose the names. A photo that a phone sends again is found by its checksum at the next opening; deleting it is offered
+   alpd close it; while the archive is encrypted later or deleted nobody opens, changes or deletes the folder. When it cannot be unmounted the screen says that it is still open.
+5. **Its lists are in it:** the catalog, the notes of imports, exports and moves. The log has numbers only. The archive's own notes about
+   imported disks and exports keep a hash of each file, not its name.
+6. **Moving from the archive:** files go in lots, with what belongs to them (same folder, same name before the dot). Copy, put the whole lot
+   on the disk (`syncfs` below gocryptfs, which never syncs the small file that every folder of it needs), drop the caches, read every
+   copy back and compare SHA-256, write the lot's list, and only then delete the originals, in the photo service for good (not to its trash). A power cut leaves both copies, never none, and the
+   move goes on at the next opening. An original that changed after it was copied stays. When the move ends or stops the archive's own lists
+   lose the names of what is moved, and folders that became empty go. A photo is deleted from the photo service only when the folder has every
+   file that goes with it, also a moving half that a phone added later. A photo that a phone sends again is found by its checksum at the next opening; deleting it is offered
    only while the folder still has it.
 7. **Deleting it** is in Settings, Advanced, with the ALP-OS Password and not the folder's, then the last question with the slide.
-   A forgotten password must not leave a folder that nobody can remove. The wrapped key goes first, then the files. An archive
+   A forgotten password must not leave a folder that nobody can remove, and neither may damage or a power cut. Its name goes first, then
+   the wrapped key, then the files, also after a restart; the folder's page says while that runs. An archive
    without an ALP-OS Password asks for none here, as for deleting the archive itself.
-8. **Another password** needs the one before. The old wrapper can stay in old blocks of Btrfs or an SSD: when somebody else knows the
+8. **Wrong tries** have a count of their own (from the fifth, 30 seconds and more). The ALP-OS Password does not take it back: whoever knows
+   that one is who the folder has to resist.
+9. **The key file is checked** before it is used: whoever had the disk could change its settings so that gocryptfs keeps new names readable.
+10. **Another password** needs the one before. The old wrapper can stay in old blocks of Btrfs or an SSD: when somebody else knows the
    old password, copy the files out, delete the folder and make a new one.
 
 ## What it does not promise

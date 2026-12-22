@@ -191,6 +191,7 @@ fn places(root: &Path, same: &str, secret: bool) -> Places {
             notes: secret::notes().join("import").join(same),
             catalog: secret::catalog(),
             owner: None,
+            settle,
         };
     }
     Places {
@@ -199,7 +200,28 @@ fn places(root: &Path, same: &str, secret: bool) -> Places {
         notes: index::path("alp/import").join(same),
         catalog: index::path("alp/files.catalog"),
         owner: Some(archive::ARCHIVE_UID),
+        settle,
     }
+}
+
+/// [`archive::settle`] for [`Places`].
+pub(crate) fn settle() -> std::io::Result<()> {
+    archive::settle().map_err(std::io::Error::other)
+}
+
+/// Files left the archive for the Secret folder: the notes about the disks
+/// they came from lose their names. Nothing imports now.
+pub(crate) fn forget_names() -> std::io::Result<()> {
+    {
+        let mut j = job();
+        // Its list goes too, so what was found has to be looked for again.
+        if j.as_ref()
+            .is_some_and(|j| !j.secret && j.phase == Phase::Found)
+        {
+            *j = None;
+        }
+    }
+    import::forget_names(&index::path("alp/import"))
 }
 
 /// Look through the disk `media` (all of it, or the folders `only`). The
@@ -226,6 +248,11 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
             ..Job::default()
         });
         CANCEL.store(false, Ordering::Relaxed);
+    }
+    // One that began at the same moment: both write the archive's lists.
+    if let Err(f) = ready() {
+        *job() = None;
+        return Err(f);
     }
     std::thread::spawn(move || {
         let p = places(&m.root, &same, secret.is_some());
@@ -282,6 +309,11 @@ pub fn start(picked: Option<&[usize]>, secret: Option<Hold>) -> Result<(), Fail>
             j.folders.clone(),
         )
     };
+    // A move that began at the same moment: both write the archive's lists.
+    if let Err(f) = ready() {
+        update(|j| j.phase = Phase::Found);
+        return Err(f);
+    }
     // The same disk, still plugged in, or nothing.
     let m = match media::known_as(&media)
         .and_then(|(_, now)| {

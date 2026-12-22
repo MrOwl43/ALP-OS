@@ -4,10 +4,13 @@
 //! decided in `live_api`; every function here gets the way in
 //! ([`Hold`]) that `alp_live::secret::enter` gave.
 
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+
 use alp_live::fail::Fail;
 use alp_live::filelist::{self, Ask, File, Key};
 use alp_live::secret::{self, Hold};
-use alp_live::{export, secret_move};
+use alp_live::{export, import, secret_move};
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
@@ -74,19 +77,54 @@ fn wanted(b: &Value) -> Result<(Ask, Option<Key>), Fail> {
     Ok((a, key))
 }
 
+/// Every file of `all` that `picked` gives, and those beside it that belong
+/// to it: the same folder and the same name before the first dot (the video
+/// of a live photo, its RAW, its notes). One left behind would tell what
+/// was moved.
+fn with_companions(picked: filelist::Each, all: filelist::Each, say: &mut dyn FnMut(File)) {
+    // Two numbers a file, not its name: there can be a million.
+    let short = |k: &Key| {
+        let mut h = std::hash::DefaultHasher::new();
+        match k {
+            Key::Gallery(id) => id.hash(&mut h),
+            Key::Archive(at) => {
+                at.parent().hash(&mut h);
+                let name = at.file_name().unwrap_or_default().to_string_lossy();
+                import::stem(&name).to_lowercase().hash(&mut h);
+            }
+        }
+        h.finish()
+    };
+    let mut names = HashSet::new();
+    picked(&mut |f| {
+        names.insert(short(&f.key));
+    });
+    all(&mut |f| {
+        if names.contains(&short(&f.key)) {
+            say(f);
+        }
+    });
+}
+
 /// `POST secret/move {key}` or `{path, search, kind, format, device}`: move
 /// files of the archive into the folder.
 pub fn start_move(way: Hold, b: &Value) -> Result<Response, Fail> {
     let (a, key) = wanted(b)?;
     secret_move::start(
         way,
-        Box::new(move |say| match &key {
-            Some(k) => live_files::each(&mut |f| {
-                if f.key == *k {
-                    say(f);
-                }
-            }),
-            None => filelist::found(&a, &mut |s| live_files::each(s), say),
+        Box::new(move |say| {
+            with_companions(
+                &mut |say| match &key {
+                    Some(k) => live_files::each(&mut |f| {
+                        if f.key == *k {
+                            say(f);
+                        }
+                    }),
+                    None => filelist::found(&a, &mut |s| live_files::each(s), say),
+                },
+                &mut |say| live_files::each(say),
+                say,
+            );
         }),
         Box::new(live_files::fresh),
     )?;
@@ -181,6 +219,34 @@ mod tests {
         ] {
             assert!(wanted(&json!({"key": {"at": at}})).is_err());
         }
+    }
+
+    #[test]
+    fn what_belongs_to_a_photo_goes_with_it() {
+        let f = |at: &str| File {
+            key: Key::Archive(at.into()),
+            name: at.into(),
+            kind: filelist::Kind::of(at),
+            size: 1,
+            day: None,
+            device: String::new(),
+            store: None,
+            live: None,
+        };
+        let all = [
+            "Cameras/a/IMG_1.HEIC",
+            "Cameras/a/IMG_1.MOV",
+            "Cameras/a/img_1.heic.xmp",
+            "Cameras/a/IMG_10.HEIC",
+            "Cameras/b/IMG_1.MOV",
+        ];
+        let mut got = Vec::new();
+        with_companions(
+            &mut |say| say(f(all[0])),
+            &mut |say| all.iter().for_each(|a| say(f(a))),
+            &mut |f| got.push(f.name),
+        );
+        assert_eq!(got, all[..3]);
     }
 
     #[test]

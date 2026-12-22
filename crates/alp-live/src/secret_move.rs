@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Move files of the archive into the open Secret folder ([`crate::secret`]).
 //!
-//! Every file is copied, made safe on the disk and read back before the
-//! original is deleted, also after a power cut: files are moved in lots, and
-//! the lot's list ([`Lot`]) is on the disk before the first original goes.
+//! Every file is copied, made safe on the disk and read back from there
+//! before the original is deleted, also after a power cut: files are moved
+//! in lots; a whole lot is put on the disk and read again, and its list
+//! ([`Lot`]) is there too before the first original goes.
 //! What is left of a move goes on at the next opening. Its lists hold names,
 //! so they are in the folder itself, and the archive's own lists lose the
-//! names at the end.
+//! names when it ends.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::{Hash as _, Hasher as _};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -26,7 +28,7 @@ use crate::gallerylist::List;
 use crate::import::{self, Catalog, Copy, KEEP_FREE, Places, Stop, Taken, open_file, same_as};
 use crate::layout::{self, Day, clean_name};
 use crate::secret::{self, Hold};
-use crate::{archive, immich, importjob, index};
+use crate::{archive, export, immich, importjob, index};
 
 /// Files moved before their originals are deleted.
 const LOT_FILES: usize = 500;
@@ -47,8 +49,6 @@ struct Item {
     device: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     store: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    live: Option<String>,
 }
 
 impl Item {
@@ -65,7 +65,6 @@ impl Item {
             day: f.day.map(Day::day_folder),
             device: f.device,
             store: f.store,
-            live: f.live,
         }
     }
 
@@ -115,6 +114,9 @@ struct At {
     /// Not moved: could not be read, or changed meanwhile. They stay where
     /// they were.
     failed: u64,
+    /// Neither the copy nor the original can be read: the disk is damaged.
+    #[serde(default)]
+    lost: u64,
 }
 
 /// Our lists, in the folder.
@@ -141,8 +143,8 @@ impl Lists {
     fn names(&self) -> PathBuf {
         self.dir.join("move.names")
     }
-    /// Every file that came from the photo service, `<SHA-1> <SHA-256>
-    /// <size>`: a phone that still has it may send it again.
+    /// Every file that was moved, `<SHA-1> <SHA-256> <size>`: a phone that
+    /// still has it may send it again.
     fn sums(&self) -> PathBuf {
         self.dir.join("moved.sums")
     }
@@ -183,8 +185,17 @@ impl Lists {
 trait From {
     /// The archive's folders and the photo service's store.
     fn roots(&self) -> (&Path, &Path);
+    /// The moving half of a live photo as the photo service has it now:
+    /// deleting the photo deletes that too. `Err`: not known, or it has no
+    /// such photo.
+    fn half(&self, id: &str) -> Result<Option<String>, String>;
+    /// It is known not to have this one any more.
+    fn gone(&self, id: &str) -> bool;
     /// Name and place of the moving half of a live photo.
     fn live(&self, id: &str) -> Option<(String, PathBuf)>;
+    /// Everything written is on the disks, and what is read next comes from
+    /// there.
+    fn settle(&self) -> Result<(), String>;
     /// The photo service's ids of these files of the archive's folders,
     /// from a list that is fresh.
     fn ids(&mut self, at: &HashSet<PathBuf>) -> Result<Vec<String>, String>;
@@ -214,6 +225,8 @@ fn io(e: std::io::Error) -> End {
 
 /// Write the plan: every file `each` gives.
 fn plan(l: &Lists, each: Each) -> std::io::Result<At> {
+    // One left by an earlier move that ended when the power went.
+    l.remove(&l.dropped())?;
     let new = l.dir.join("move.plan.new");
     let mut out = BufWriter::new(fs::File::create(&new)?);
     let mut at = At::default();
@@ -252,11 +265,30 @@ struct Work<'a> {
     cancel: &'a AtomicBool,
     say: &'a mut dyn FnMut(At),
     at: At,
+    /// It goes on with a plan from before.
+    again: bool,
 }
 
 impl Work<'_> {
-    /// Go on with the plan from where it is, to its end.
+    /// Go on with the plan from where it is, to its end. However it ends,
+    /// the archive's lists lose the names of what is moved.
     fn run(&mut self) -> Result<(), End> {
+        let res = self.lots();
+        // Not while a lot waits: its photos are found in the gallery by
+        // these lists.
+        if !self.l.lot().exists() {
+            let names = self.forget_names();
+            res.and(names)?;
+        } else {
+            res?;
+        }
+        for p in [self.l.names(), self.l.plan(), self.l.at(), self.l.dropped()] {
+            self.l.remove(&p).map_err(io)?;
+        }
+        Ok(())
+    }
+
+    fn lots(&mut self) -> Result<(), End> {
         let (mut done, at) = self.l.read::<(usize, At)>(&self.l.at()).unwrap_or_default();
         self.at = at;
         (self.say)(self.at);
@@ -270,7 +302,21 @@ impl Work<'_> {
             }
         }
         if self.l.dropped().exists() {
-            return self.finish();
+            return Ok(());
+        }
+        if self.again {
+            // A power cut can leave lines whose files never got their names.
+            // A number a file, not its name: there can be a million.
+            let seen = std::cell::RefCell::new(HashSet::new());
+            let short = |p: &Path| {
+                let mut h = std::hash::DefaultHasher::new();
+                p.hash(&mut h);
+                h.finish()
+            };
+            Catalog::without(&self.to.catalog, &|p| {
+                !self.to.archive.join(p).is_file() || !seen.borrow_mut().insert(short(p))
+            })
+            .map_err(io)?;
         }
         let mut catalog = Catalog::open(&self.to.catalog).map_err(io)?;
         let mut lines = BufReader::new(fs::File::open(self.l.plan()).map_err(io)?)
@@ -312,6 +358,14 @@ impl Work<'_> {
             // same.
             if lot.upto > done {
                 catalog.keep().map_err(io)?;
+                if let Some(bad) = self.read_back(&lot)? {
+                    drop(catalog);
+                    let _ = import::remove_file(&self.to.archive, &bad);
+                    Catalog::without(&self.to.catalog, &|p| p == bad).map_err(io)?;
+                    return Err(End::Disk(
+                        "a copy did not read back as it was written".into(),
+                    ));
+                }
                 self.l.append(&self.l.sums(), &sums).map_err(io)?;
                 self.l.write(&self.l.lot(), &lot).map_err(io)?;
                 done = lot.upto;
@@ -319,10 +373,24 @@ impl Work<'_> {
             }
             end?;
             if last {
-                break;
+                return Ok(());
             }
         }
-        self.finish()
+    }
+
+    /// Every copy of the lot is on the disk and is read from there. The
+    /// answer is one that is not what was written; that ends the move: this disk cannot be trusted
+    /// with the only copy of anything.
+    fn read_back(&self, lot: &Lot) -> Result<Option<PathBuf>, End> {
+        self.from.settle().map_err(End::Disk)?;
+        for p in &lot.pairs {
+            match same_as(&self.to.archive, &p.copy, p.size, &p.sha256, self.cancel) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Some(p.copy.clone())),
+                Err(_) => return Err(End::Asked),
+            }
+        }
+        Ok(None)
     }
 
     /// Copy one entry (a live photo is two files). `None`: it stays where it
@@ -340,7 +408,16 @@ impl Work<'_> {
             (None, None) => return Ok(None),
         };
         let mut parts = vec![(root, rel, i.name.clone())];
-        if let Some(id) = &i.live {
+        // Asked now: a phone can add the moving half later, and deleting the
+        // photo deletes that too.
+        let live = match &i.id {
+            Some(id) => match self.from.half(id) {
+                Ok(l) => l,
+                Err(_) => return Ok(None),
+            },
+            None => None,
+        };
+        if let Some(id) = &live {
             // Without its moving half it would lose something: it stays.
             let Some((name, at)) = self.from.live(id) else {
                 return Ok(None);
@@ -398,9 +475,7 @@ impl Work<'_> {
                 Err(Copy::Stop(Stop::Full { more })) => return Err(End::Full(more)),
                 Err(Copy::Stop(s)) => return Err(End::Disk(format!("{s:?}"))),
             };
-            if i.id.is_some() {
-                sums.push_str(&format!("{sha1} {sha256} {size}\n"));
-            }
+            sums.push_str(&format!("{sha1} {sha256} {size}\n"));
             pairs.push(Pair {
                 at: i.at.clone(),
                 was: (m.len(), m.mtime(), m.mtime_nsec()),
@@ -420,8 +495,12 @@ impl Work<'_> {
         self.at = lot.at;
         let mut keep: HashSet<String> = HashSet::new();
         let mut paths = HashSet::new();
-        let mut ids = HashSet::new();
+        let mut ids: HashMap<String, usize> = HashMap::new();
         for p in &lot.pairs {
+            // What is deleted already is noted when it goes on.
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(End::Asked);
+            }
             let safe = !again
                 || match same_as(&self.to.archive, &p.copy, p.size, &p.sha256, self.cancel) {
                     Ok(ok) => ok,
@@ -432,6 +511,7 @@ impl Work<'_> {
                     let root = self.from.roots().0;
                     match remove(root, at, p.was) {
                         Ok(true) => {
+                            import::remove_empty(root, at);
                             paths.insert(at.clone());
                         }
                         Ok(false) => self.at.failed += 1,
@@ -439,16 +519,39 @@ impl Work<'_> {
                     }
                 }
                 (None, Some(id)) if safe => {
-                    ids.insert(id.clone());
+                    *ids.entry(id.clone()).or_default() += 1;
                 }
-                (_, id) => {
-                    self.at.failed += 1;
+                (at, id) => {
+                    let gone = match (at, id) {
+                        (Some(at), _) => is_gone(self.from.roots().0, at),
+                        (None, Some(id)) => self.from.gone(id),
+                        (None, None) => false,
+                    };
+                    if gone {
+                        self.at.lost += 1;
+                    } else {
+                        self.at.failed += 1;
+                    }
                     keep.extend(id.clone());
                 }
             }
         }
-        // One half of a live photo without a safe copy keeps both.
-        let mut ids: Vec<String> = ids.into_iter().filter(|i| !keep.contains(i)).collect();
+        // One half of a live photo without a safe copy keeps both, also one
+        // that came after the photo was copied.
+        let mut go = Vec::new();
+        for (id, parts) in ids {
+            if keep.contains(&id) {
+                continue;
+            }
+            match self.from.half(&id) {
+                Ok(Some(_)) if parts < 2 => self.at.failed += 1,
+                Ok(_) => go.push(id),
+                // Deleted when this lot was cut off, or it does not answer:
+                // then the delete says so.
+                Err(_) => go.push(id),
+            }
+        }
+        let mut ids = go;
         let mut names = String::new();
         for p in &paths {
             names.push_str(&format!("at {}\n", import::word(p)));
@@ -471,8 +574,8 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// The archive's own lists lose the names, then the plan goes.
-    fn finish(&mut self) -> Result<(), End> {
+    /// The archive's own lists lose the names of what was moved so far.
+    fn forget_names(&mut self) -> Result<(), End> {
         let (mut paths, mut ids) = (HashSet::new(), HashSet::new());
         if let Ok(f) = fs::File::open(self.l.names()) {
             for l in BufReader::new(f).lines() {
@@ -486,12 +589,16 @@ impl Work<'_> {
         }
         if !paths.is_empty() || !ids.is_empty() {
             self.from.forget(&paths, &ids).map_err(io)?;
-        }
-        for p in [self.l.names(), self.l.plan(), self.l.at(), self.l.dropped()] {
-            self.l.remove(&p).map_err(io)?;
+            self.l.remove(&self.l.names()).map_err(io)?;
         }
         Ok(())
     }
+}
+
+/// The file is not there, and the archive is.
+fn is_gone(root: &Path, at: &Path) -> bool {
+    open_file(root, at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && fs::read_dir(root).is_ok_and(|mut d| d.next().is_some())
 }
 
 /// Delete `at` below `root` when it still is what was copied. `false`: it is
@@ -540,8 +647,23 @@ impl From for Real {
         (Path::new(archive::FILES_MNT), Path::new(immich::ORIGINALS))
     }
 
+    fn half(&self, id: &str) -> Result<Option<String>, String> {
+        immich::asset(id)
+            .map_err(|f| f.message)?
+            .map(|a| a.live)
+            .ok_or_else(|| "it is not there".into())
+    }
+
+    fn gone(&self, id: &str) -> bool {
+        matches!(immich::asset(id), Ok(None))
+    }
+
     fn live(&self, id: &str) -> Option<(String, PathBuf)> {
         immich::asset_file(id)
+    }
+
+    fn settle(&self) -> Result<(), String> {
+        archive::settle_and_forget()
     }
 
     fn ids(&mut self, at: &HashSet<PathBuf>) -> Result<Vec<String>, String> {
@@ -556,6 +678,8 @@ impl From for Real {
     fn forget(&mut self, at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()> {
         if !at.is_empty() {
             Catalog::without(&index::path("alp/files.catalog"), &|p| at.contains(p))?;
+            importjob::forget_names()?;
+            export::forget_names()?;
         }
         Self::list().without(ids)
     }
@@ -642,18 +766,13 @@ fn places() -> Places {
         notes: secret::notes(),
         catalog: secret::catalog(),
         owner: None,
+        settle: importjob::settle,
     }
 }
 
 /// Move the files `each` gives. `hold`: the caller's way into the folder,
 /// kept until it ends.
 pub fn start(hold: Hold, mut each: Files, fresh: Fresh) -> Result<(), Fail> {
-    if importjob::working() {
-        return Err(Fail::new(
-            "import.busy",
-            "An import is running. Wait until it is finished.",
-        ));
-    }
     let l = lists();
     if l.plan().exists() && !working() {
         return Err(Fail::new(
@@ -662,12 +781,16 @@ pub fn start(hold: Hold, mut each: Files, fresh: Fresh) -> Result<(), Fail> {
         ));
     }
     begin()?;
+    if let Err(f) = no_import() {
+        *job() = None;
+        return Err(f);
+    }
     std::thread::spawn(move || {
         let _hold = hold;
         match plan(&l, &mut *each) {
             Ok(at) if at.all_files > 0 => {
                 update(|j| j.at = at);
-                work(&l, fresh);
+                work(&l, fresh, false);
             }
             Ok(_) => {
                 let _ = l.remove(&l.plan());
@@ -690,11 +813,28 @@ pub fn go_on(hold: Hold, fresh: Fresh) -> Result<bool, Fail> {
         return Ok(false);
     }
     begin()?;
+    if let Err(f) = no_import() {
+        // The screen offers to go on.
+        end(Some((f.key, f.message.clone())));
+        return Err(f);
+    }
     std::thread::spawn(move || {
         let _hold = hold;
-        work(&l, fresh);
+        work(&l, fresh, true);
     });
     Ok(true)
+}
+
+/// An import writes the same lists. Asked after [`begin`], as the import
+/// asks after it began: of two at the same moment never both go on.
+fn no_import() -> Result<(), Fail> {
+    if importjob::working() {
+        return Err(Fail::new(
+            "import.busy",
+            "An import is running. Wait until it is finished.",
+        ));
+    }
+    Ok(())
 }
 
 fn begin() -> Result<(), Fail> {
@@ -734,7 +874,7 @@ fn end(why: Option<(&'static str, String)>) {
     });
 }
 
-fn work(l: &Lists, fresh: Fresh) {
+fn work(l: &Lists, fresh: Fresh, again: bool) {
     let to = places();
     let mut from = Real { fresh };
     let first = l.read::<(usize, At)>(&l.at()).unwrap_or_default().1;
@@ -754,23 +894,24 @@ fn work(l: &Lists, fresh: Fresh) {
         cancel: &CANCEL,
         say: &mut |at| update(|j| j.at = at),
         at: At::default(),
+        again,
     };
     let mut res = w.run();
     if res == Err(End::Asked) && DROP.load(Ordering::Relaxed) {
         // Originals whose copies are safe still go; the rest of the plan is
         // dropped.
         let _ = l.write(&l.dropped(), &true);
-        if !l.lot().exists() {
-            res = w.finish().and(Err(End::Asked));
-        }
+        CANCEL.store(false, Ordering::Relaxed);
+        res = w.run().and(Err(End::Asked));
     }
     let at = w.at;
     // Numbers only: this log is outside the folder.
     eprintln!(
-        "alpd: secret folder: {} of {} files moved, {} not, {}",
-        at.files.saturating_sub(at.failed),
+        "alpd: secret folder: {} of {} files moved, {} not, {} lost, {}",
+        at.files.saturating_sub(at.failed + at.lost),
         at.all_files,
         at.failed,
+        at.lost,
         if res.is_ok() { "done" } else { "stopped" }
     );
     end(res.as_ref().err().map(why));
@@ -833,14 +974,7 @@ fn returned(sums: &Path, p: &Places, have: Have) -> Result<Vec<Back>, String> {
         return Ok(Vec::new());
     };
     let mut catalog = Catalog::open(&p.catalog).map_err(|e| e.to_string())?;
-    let mut lines = BufReader::new(f.take(1 << 30))
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|l| {
-            let mut w = l.split(' ');
-            let (a, b, n) = (w.next()?, w.next()?, w.next()?.parse::<u64>().ok()?);
-            (a.len() == 40 && b.len() == 64).then(|| (a.to_string(), (b.to_string(), n)))
-        });
+    let mut lines = read_sums(f);
     let mut found = Vec::new();
     loop {
         let some: HashMap<String, (String, u64)> = lines.by_ref().take(500).collect();
@@ -864,6 +998,18 @@ fn returned(sums: &Path, p: &Places, have: Have) -> Result<Vec<Back>, String> {
     }
 }
 
+/// The lines of [`Lists::sums`]: SHA-1, and SHA-256 with the size.
+fn read_sums(f: fs::File) -> impl Iterator<Item = (String, (String, u64))> {
+    BufReader::new(f.take(4 << 30))
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|l| {
+            let mut w = l.split(' ');
+            let (a, b, n) = (w.next()?, w.next()?, w.next()?.parse::<u64>().ok()?);
+            (a.len() == 40 && b.len() == 64).then(|| (a.to_string(), (b.to_string(), n)))
+        })
+}
+
 /// Delete the photos that came back from the gallery, for good, beside. When
 /// it fails, they show again.
 pub fn delete_returned(hold: Hold) {
@@ -876,39 +1022,94 @@ pub fn delete_returned(hold: Hold) {
     });
 }
 
-/// Every one is read in the folder first.
+/// Every one is read in the folder first, and so is the moving half that
+/// would go with it.
 fn delete_those() -> Result<usize, Fail> {
     let all = std::mem::take(&mut *back());
-    let p = places();
-    let mut catalog = Catalog::open(&p.catalog)
-        .map_err(|_| Fail::new("secret.failed", "The Secret folder could not be read."))?;
-    let never = AtomicBool::new(false);
-    let ids: Vec<String> = all
-        .iter()
-        .filter(|b| {
-            catalog
-                .find(&p.archive, &b.sha256, b.size)
-                .ok()
-                .flatten()
-                .is_some_and(|at| {
-                    matches!(
-                        same_as(&p.archive, &at, b.size, &b.sha256, &never),
-                        Ok(true)
-                    )
-                })
-        })
-        .map(|b| b.id.clone())
-        .collect();
-    if let Err(f) = immich::delete_assets(&ids) {
-        *back() = all;
-        return Err(f);
-    }
+    CANCEL_LOOK.store(false, Ordering::Relaxed);
+    let res = safe_to_delete(&all, &lists().sums(), &places(), &CANCEL_LOOK, &mut |id| {
+        immich::asset(id).ok().flatten()
+    })
+    .and_then(|ids| immich::delete_assets(&ids).map(|()| ids));
+    let ids = match res {
+        Ok(i) => i,
+        Err(f) => {
+            // They show again.
+            *back() = all;
+            return Err(f);
+        }
+    };
     let n = ids.len();
     let gone: HashSet<String> = ids.into_iter().collect();
     if let Err(e) = Real::list().without(&gone) {
         eprintln!("alpd: secret folder: the gallery's list: {}", e.kind());
     }
     Ok(n)
+}
+
+/// The ids whose every file the folder has, read from it now. `ask`: what
+/// the photo service has of an id; `None`: not known, so it stays.
+fn safe_to_delete(
+    all: &[Back],
+    sums: &Path,
+    p: &Places,
+    cancel: &AtomicBool,
+    ask: &mut dyn FnMut(&str) -> Option<immich::Asset>,
+) -> Result<Vec<String>, Fail> {
+    let bad = || Fail::new("secret.failed", "The Secret folder could not be read.");
+    let mut catalog = Catalog::open(&p.catalog).map_err(|_| bad())?;
+    // Each with its moving half's SHA-1, where it has one.
+    let mut look: Vec<(&Back, Option<String>)> = Vec::new();
+    for b in all {
+        let Some(a) = ask(&b.id) else { continue };
+        match a.live {
+            None => look.push((b, None)),
+            Some(l) => {
+                if let Some(v) = ask(&l).filter(|v| v.sum.len() == 40) {
+                    look.push((b, Some(v.sum)));
+                }
+            }
+        }
+    }
+    let halves: HashSet<&str> = look.iter().filter_map(|(_, h)| h.as_deref()).collect();
+    let mut known: HashMap<String, (String, u64)> = HashMap::new();
+    if !halves.is_empty() {
+        let f = fs::File::open(sums).map_err(|_| bad())?;
+        for (sha1, what) in read_sums(f) {
+            if halves.contains(sha1.as_str()) {
+                known.insert(sha1, what);
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    for (b, half) in &look {
+        let mut need = vec![(b.sha256.clone(), b.size)];
+        if let Some(h) = half {
+            let Some(w) = known.get(h) else { continue };
+            need.push(w.clone());
+        }
+        let mut ok = true;
+        for (sha256, size) in need {
+            let at = catalog.find(&p.archive, &sha256, size).ok().flatten();
+            ok = ok
+                && match at {
+                    Some(at) => match same_as(&p.archive, &at, size, &sha256, cancel) {
+                        Ok(same) => same,
+                        Err(_) => {
+                            return Err(Fail::new(
+                                "secret.move_stopped",
+                                "Stopped. Nothing was deleted.",
+                            ));
+                        }
+                    },
+                    None => false,
+                };
+        }
+        if ok {
+            ids.push(b.id.clone());
+        }
+    }
+    Ok(ids)
 }
 
 /// `state.secret.move`, only while the folder is open.
@@ -931,6 +1132,7 @@ pub fn json() -> Value {
         },
         "files": j.at.files, "all_files": j.at.all_files,
         "bytes": j.at.bytes, "all_bytes": j.at.all_bytes, "failed": j.at.failed,
+        "lost": j.at.lost,
         "seconds_left": left,
         "returned": returned,
         "error": j.why.as_ref().map(|(k, m)| json!({"key": k, "message": m})),
@@ -958,6 +1160,18 @@ mod tests {
     impl From for Fake {
         fn roots(&self) -> (&Path, &Path) {
             (&self.files, &self.store)
+        }
+        fn half(&self, id: &str) -> Result<Option<String>, String> {
+            if self.deleted.iter().any(|d| d == id) {
+                return Err("not there".into());
+            }
+            Ok((id == "c").then(|| "half".into()))
+        }
+        fn gone(&self, id: &str) -> bool {
+            self.deleted.iter().any(|d| d == id)
+        }
+        fn settle(&self) -> Result<(), String> {
+            Ok(())
         }
         fn live(&self, id: &str) -> Option<(String, PathBuf)> {
             (id == "half").then(|| ("X.MOV".into(), "upload/half.mov".into()))
@@ -1017,6 +1231,7 @@ mod tests {
                 notes: d.join("in/alp"),
                 catalog: d.join("in/alp/files.catalog"),
                 owner: None,
+                settle: || Ok(()),
             };
             fs::create_dir_all(&to.archive).unwrap();
             fs::create_dir_all(&to.notes).unwrap();
@@ -1081,6 +1296,7 @@ mod tests {
                 cancel: &self.cancel,
                 say: &mut |_| {},
                 at: At::default(),
+                again: true,
             };
             let r = w.run();
             (r, w.at)
@@ -1131,9 +1347,9 @@ mod tests {
         for p in [t.l.plan(), t.l.at(), t.l.lot(), t.l.names()] {
             assert!(!p.exists(), "{}", p.display());
         }
-        // SHA-1 only of what a phone could send again.
+        // SHA-1 of all: a phone can have any of them.
         let sums = fs::read_to_string(t.l.sums()).unwrap();
-        assert_eq!(sums.lines().filter(|l| l.len() > 100).count(), 2);
+        assert_eq!(sums.lines().filter(|l| l.len() > 100).count(), 4);
     }
 
     #[test]
@@ -1225,12 +1441,142 @@ mod tests {
         // The gallery has everything it is asked for.
         let mut all = |s: &[String]| Ok(s.iter().map(|x| (x.clone(), format!("id-{x}"))).collect());
         CANCEL_LOOK.store(false, Ordering::Relaxed);
-        assert_eq!(returned(&t.l.sums(), &t.to, &mut all).unwrap().len(), 2);
+        assert_eq!(returned(&t.l.sums(), &t.to, &mut all).unwrap().len(), 4);
         // Deleted in the folder since: the gallery's is the only one now.
         fs::remove_file(t.to.archive.join(PHONE).join("IMG_1.HEIC")).unwrap();
         let left = returned(&t.l.sums(), &t.to, &mut all).unwrap();
-        assert_eq!((left.len(), left[0].size), (1, 6));
+        assert_eq!(left.len(), 3);
+        assert!(left.iter().all(|b| b.size != 5));
         let mut none = |_: &[String]| Err("no answer".to_string());
         assert!(returned(&t.l.sums(), &t.to, &mut none).is_err());
+    }
+
+    #[test]
+    fn a_photo_that_came_back_with_a_moving_half_we_lack_stays() {
+        let mut t = Test::new("half");
+        t.plan();
+        t.run().0.unwrap();
+        let sum = |body: &str| {
+            use bitcoin_hashes::{Hash, sha1};
+            sha1::Hash::hash(body.as_bytes()).to_string()
+        };
+        let mut all = |s: &[String]| Ok(s.iter().map(|x| (x.clone(), x.clone())).collect());
+        CANCEL_LOOK.store(false, Ordering::Relaxed);
+        let back = returned(&t.l.sums(), &t.to, &mut all).unwrap();
+        let a = sum("aaa");
+        let go = |half: &str| {
+            let asset = |sum: String, live: Option<&str>| {
+                Some(immich::Asset {
+                    sum,
+                    live: live.map(Into::into),
+                })
+            };
+            safe_to_delete(&back, &t.l.sums(), &t.to, &t.cancel, &mut |id| match id {
+                "v" => asset(sum(half), None),
+                x if x == a => asset(a.clone(), Some("v")),
+                x if x == sum("bbbb") => asset(x.into(), None),
+                // Not known: it stays.
+                _ => None,
+            })
+            .unwrap()
+        };
+        assert_eq!(go("another video"), [sum("bbbb")]);
+        let mut both = go("moving");
+        both.sort();
+        let mut want = [a.clone(), sum("bbbb")];
+        want.sort();
+        assert_eq!(both, want);
+        // A stop deletes nothing.
+        t.cancel.store(true, Ordering::Relaxed);
+        assert!(
+            safe_to_delete(&back, &t.l.sums(), &t.to, &t.cancel, &mut |x| {
+                Some(immich::Asset {
+                    sum: x.into(),
+                    live: None,
+                })
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_half_that_came_after_the_copy_keeps_its_photo() {
+        let mut t = Test::new("later");
+        // The lot knows one file of `c`, the photo service has two by now.
+        let lot = Lot {
+            upto: 1,
+            at: At {
+                files: 1,
+                all_files: 1,
+                ..At::default()
+            },
+            pairs: vec![Pair {
+                at: None,
+                was: (0, 0, 0),
+                id: Some("c".into()),
+                copy: "x".into(),
+                size: 0,
+                sha256: String::new(),
+            }],
+        };
+        let mut w = Work {
+            l: &t.l,
+            to: &t.to,
+            from: &mut t.from,
+            free: &|| 1 << 40,
+            cancel: &t.cancel,
+            say: &mut |_| {},
+            at: At::default(),
+            again: false,
+        };
+        w.originals(&lot, false).unwrap();
+        assert_eq!(w.at.failed, 1);
+        assert!(t.from.deleted.is_empty());
+    }
+
+    #[test]
+    fn a_line_without_a_file_does_not_stay() {
+        let mut t = Test::new("lines");
+        // The power went between the line and the file's name.
+        let mut c = Catalog::open(&t.to.catalog).unwrap();
+        c.keep().unwrap();
+        fs::write(
+            &t.to.catalog,
+            format!(
+                "{} 3 2024-01-05 Cameras/Canon/2024/2024-01/A.JPG\n",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        t.plan();
+        t.run().0.unwrap();
+        let mut n = 0;
+        Catalog::each(&t.to.catalog, &mut |_, _, p| {
+            n += usize::from(p.ends_with("A.JPG"));
+        });
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn neither_copy_nor_original_is_said_aloud() {
+        let mut t = Test::new("lost");
+        t.plan();
+        t.from.broken = true;
+        let _ = t.run();
+        // This original went before the photo service failed, and now the
+        // disk lost the copy.
+        fs::remove_file(t.to.archive.join("Cameras/Canon/2024/2024-01/B.JPG")).unwrap();
+        t.from.broken = false;
+        let (r, at) = t.run();
+        assert_eq!((r, at.lost, at.failed), (Ok(()), 1, 1));
+    }
+
+    #[test]
+    fn a_folder_that_is_empty_now_goes_too() {
+        let mut t = Test::new("empty");
+        t.plan();
+        t.run().0.unwrap();
+        assert!(!t.from.files.join("Cameras/Canon").exists());
+        assert!(t.from.files.join("Cameras").exists(), "the top one stays");
     }
 }

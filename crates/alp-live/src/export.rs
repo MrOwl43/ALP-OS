@@ -135,6 +135,26 @@ impl Item {
     }
 }
 
+/// A line of the list of what is on a disk: no name, so a file that leaves
+/// the archive leaves none behind there. Lists from before 2026-12-22 have
+/// the names (`<size> <place>`).
+fn noted(line: &str) -> String {
+    use bitcoin_hashes::{Hash, sha256};
+    sha256::Hash::hash(line.as_bytes()).to_string()
+}
+
+/// Takes the names out of the lists of every disk that got an export.
+pub(crate) fn forget_names() -> std::io::Result<()> {
+    for f in fs::read_dir(index::path("alp/export"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        crate::import::rewrite(&f.path(), &|l| l.contains(' ').then(|| Some(noted(l))))?;
+    }
+    Ok(())
+}
+
 /// The disk's side of an export.
 pub struct Target<'a> {
     pub root: &'a Path,
@@ -191,7 +211,13 @@ pub fn run(
     say: &mut dyn FnMut(At),
 ) -> Result<At, (Stop, At)> {
     let known = fs::File::open(t.done)
-        .map(|f| BufReader::new(f).lines().map_while(Result::ok).collect())
+        .map(|f| {
+            BufReader::new(f)
+                .lines()
+                .map_while(Result::ok)
+                .map(|l| if l.contains(' ') { noted(&l) } else { l })
+                .collect()
+        })
         .unwrap_or_default();
     let mut w = Work {
         t,
@@ -333,7 +359,7 @@ impl Work<'_> {
         self.at.all_bytes = (self.at.all_bytes + size).saturating_sub(i.size);
         let before = self.at.bytes;
         let there = |n: u32| folder.join(numbered(&i.name, n));
-        let line = format!("{size} {}", i.line());
+        let line = noted(&format!("{size} {}", i.line()));
         if self.known.contains(&line) {
             for n in 1..50 {
                 match fs::metadata(there(n)) {

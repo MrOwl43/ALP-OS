@@ -1147,6 +1147,73 @@ pub fn trash_assets(ids: &[String]) -> Result<usize, Fail> {
     })
 }
 
+/// What the photo service has of one asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    /// Its SHA-1, hex.
+    pub sum: String,
+    /// The id of the moving half of a live photo.
+    pub live: Option<String>,
+}
+
+/// `Ok(None)`: it does not have it (any more).
+pub fn asset(id: &str) -> Result<Option<Asset>, Fail> {
+    let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
+    as_family(|auth| {
+        let r = call("GET", &format!("/assets/{id}"), auth, None)?;
+        if not_there(&r) {
+            return Ok(None);
+        }
+        let v = r
+            .json()
+            .filter(|_| r.status == 200)
+            .ok_or_else(|| failed(format!("The photo service did not answer ({}).", r.status)))?;
+        // An id it has but we cannot read is not "no moving half".
+        let live = match &v["livePhotoVideoId"] {
+            Value::Null => None,
+            l => Some(safe_id(l).ok_or_else(|| failed("not an id"))?),
+        };
+        Ok(Some(Asset {
+            sum: v["checksum"].as_str().and_then(hex_of).unwrap_or_default(),
+            live,
+        }))
+    })
+}
+
+/// The hex of a checksum in Base64.
+fn hex_of(b: &str) -> Option<String> {
+    let (mut out, mut bits, mut n) = (String::new(), 0u32, 0);
+    for c in b.trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(v);
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push_str(&format!("{:02x}", bits >> n & 0xff));
+        }
+    }
+    Some(out)
+}
+
+/// The photo service's own word that it has no such asset: 404, or its 400
+/// for an id it has no access to. Not a refused sign-in or too many asks.
+fn not_there(r: &http::Response) -> bool {
+    r.status == 404
+        || (r.status == 400
+            && r.json().is_some_and(|v| {
+                v["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("Not found or no asset"))
+            }))
+}
+
 /// Delete these assets for good, not to the trash, with their pictures and
 /// everything the photo service knows about them (its jobs do that a moment
 /// later). Ids it does not know any more are no error.
@@ -1168,8 +1235,8 @@ pub fn delete_assets(ids: &[String]) -> Result<(), Fail> {
             }
             // One id that is gone already makes it refuse them all.
             for id in some {
-                let there = call("GET", &format!("/assets/{id}"), auth, None)?.status;
-                if there == 200 {
+                let there = call("GET", &format!("/assets/{id}"), auth, None)?;
+                if there.status == 200 {
                     let r = call(
                         "DELETE",
                         "/assets",
@@ -1182,9 +1249,10 @@ pub fn delete_assets(ids: &[String]) -> Result<(), Fail> {
                             r.status
                         )));
                     }
-                } else if !(400..500).contains(&there) {
+                } else if !not_there(&there) {
                     return Err(failed(format!(
-                        "The photo service did not answer (answer {there})."
+                        "The photo service did not answer (answer {}).",
+                        there.status
                     )));
                 }
             }

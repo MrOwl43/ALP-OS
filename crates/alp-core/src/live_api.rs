@@ -418,6 +418,8 @@ pub struct Live {
     networks: Mutex<Vec<wifi::Network>>,
     immich: Mutex<ImmichCache>,
     tries: Mutex<Tries>,
+    /// Wrong tries of the Secret folder's own password.
+    secret_tries: Mutex<Tries>,
     /// Wrong chain codes (owner decision 2026-10-24: joins are rate-limited).
     join_tries: Mutex<Tries>,
     /// Immich stopped because the index or the archive is full.
@@ -620,8 +622,8 @@ fn status_for(key: &str) -> u16 {
         "archive.refused" => 422,
         "secret.none" | "request.not_found" => 404,
         "secret.locked" => 403,
-        "secret.exists" | "secret.busy" | "secret.nothing" | "secret.move_busy"
-        | "secret.move_waits" => 409,
+        "secret.exists" | "secret.damaged" | "secret.busy" | "secret.nothing"
+        | "secret.move_busy" | "secret.move_waits" => 409,
         "secret.password_short" | "secret.password_letters" | "secret.password_same" => 422,
         "secret.failed" | "secret.not_made" | "secret.not_deleted" | "secret.not_removed" => 500,
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
@@ -1045,6 +1047,7 @@ impl Live {
             networks: Mutex::new(Vec::new()),
             immich: Mutex::new(ImmichCache::default()),
             tries: Mutex::new(Tries::default()),
+            secret_tries: Mutex::new(Tries::default()),
             join_tries: Mutex::new(Tries::default()),
             paused: Mutex::new(false),
             low_percent: live::capacity_low_percent(),
@@ -2669,6 +2672,11 @@ impl Live {
     fn secret_route(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
         let ok = || Response::json(200, &json!({}));
         self.need_open()?;
+        // Encrypt later copies the whole archive for hours, Start over
+        // deletes it: nobody opens or changes the folder then.
+        if !matches!(route, "secret/lock" | "secret/move/stop") && self.archive_busy() {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
         match route {
             "secret/create" => self.secret_create(req),
             "secret/unlock" => self.secret_unlock(req),
@@ -2734,8 +2742,10 @@ impl Live {
                 "There is a Secret folder already.",
             ));
         }
+        let by = self.secret_session()?;
         self.secret_new_password(&pw)?;
-        secret::create(&pw, self.console_session())?;
+        secret::create(&pw, by.clone())?;
+        self.secret_still(&by)?;
         eprintln!("alpd: a Secret folder was made");
         Ok(Response::json(200, &json!({})))
     }
@@ -2753,7 +2763,12 @@ impl Live {
                 "secret.password_same",
                 "Choose a password that is not your ALP-OS Password.",
             )),
-            Err(e) if e.key == "password.wrong" => Ok(()),
+            // Counted: else anybody could try the ALP-OS Password here
+            // without end. The next sign-in takes it back.
+            Err(e) if e.key == "password.wrong" => {
+                lock(&self.tries).failed();
+                Ok(())
+            }
             // Not known is not "another one".
             Err(e) => Err(e),
         }
@@ -2762,10 +2777,11 @@ impl Live {
     /// `POST secret/unlock {password}`.
     fn secret_unlock(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let pw = password_field(req)?;
-        // Wrong tries count with those of the sign-in. A right one does not
-        // take the others back: it says nothing about the ALP-OS Password.
-        self.password_wait()?;
-        secret::open(&pw, self.console_session()).inspect_err(|f| self.secret_tried(f))?;
+        let by = self.secret_session()?;
+        self.secret_wait()?;
+        secret::open(&pw, by.clone()).inspect_err(|f| self.secret_tried(f))?;
+        *lock(&self.secret_tries) = Tries::default();
+        self.secret_still(&by)?;
         eprintln!("alpd: the Secret folder was opened");
         // What a move left undone, and photos that a phone sent again.
         let quiet = || secret::enter(self.console_session().as_deref(), true);
@@ -2781,10 +2797,38 @@ impl Live {
         Ok(Response::json(200, &json!({})))
     }
 
+    /// The folder's own count of wrong tries: whoever knows the ALP-OS
+    /// Password, which takes the other one back, is who it has to resist.
     fn secret_tried(&self, f: &Fail) {
         if f.key == "password.wrong" {
-            lock(&self.tries).failed();
+            lock(&self.secret_tries).failed();
         }
+    }
+
+    fn secret_wait(&self) -> Result<(), Fail> {
+        match lock(&self.secret_tries).wait() {
+            0 => Ok(()),
+            wait => Err(wait_fail(wait)),
+        }
+    }
+
+    /// Who opens the folder: the session that is signed in now, or nobody
+    /// where there is nothing to sign in with.
+    fn secret_session(&self) -> Result<Option<String>, Fail> {
+        let by = self.console_session();
+        if by.as_deref().unwrap_or_default().is_empty() && index::protection() != "none" {
+            return Err(Fail::new("console.locked", "Sign in first."));
+        }
+        Ok(by)
+    }
+
+    /// The screen was locked while the folder was being opened: it closes.
+    fn secret_still(&self, by: &Option<String>) -> Result<(), Fail> {
+        if self.console_session() == *by {
+            return Ok(());
+        }
+        secret::lock(false);
+        Err(Fail::new("console.locked", "Sign in first."))
     }
 
     /// `POST secret/password {password, new}`: another password for it.
@@ -2798,7 +2842,7 @@ impl Live {
                 .to_string(),
         );
         secret::check_new(&new)?;
-        self.password_wait()?;
+        self.secret_wait()?;
         // The old one first: else the word about the new one would tell
         // anybody whether a guess is the ALP-OS Password.
         secret::check(&pw).inspect_err(|f| self.secret_tried(f))?;

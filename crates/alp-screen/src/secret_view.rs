@@ -35,6 +35,8 @@ pub enum Moving {
     Done {
         files: u64,
         failed: u64,
+        /// Neither the copy nor the original can be read.
+        lost: u64,
     },
     Stopped {
         key: String,
@@ -49,6 +51,8 @@ pub struct SecretView {
     pub moving: Option<Moving>,
     /// Moved photos that a phone sent again.
     pub returned: u64,
+    /// The files of a deleted folder are still being deleted.
+    pub clearing: bool,
     /// The archive is open, so there can be a folder.
     pub ready: bool,
     pub encrypted: bool,
@@ -75,8 +79,9 @@ pub fn secret_view(state: &Value) -> SecretView {
                 seconds_left: m["seconds_left"].as_u64(),
             }),
             Some("done") => Some(Moving::Done {
-                files: n(&m["files"]).saturating_sub(n(&m["failed"])),
+                files: n(&m["files"]).saturating_sub(n(&m["failed"]) + n(&m["lost"])),
                 failed: n(&m["failed"]),
+                lost: n(&m["lost"]),
             }),
             Some("stopped") => Some(Moving::Stopped {
                 key: m["error"]["key"].as_str().unwrap_or_default().into(),
@@ -85,6 +90,7 @@ pub fn secret_view(state: &Value) -> SecretView {
             _ => None,
         },
         returned: n(&m["returned"]),
+        clearing: s["clearing"] == true,
         ready: state["archive"]["state"] == "open",
         encrypted: state["archive"]["encrypted"] == true,
     }
@@ -133,10 +139,17 @@ impl SecretView {
                     None => of,
                 }
             }
-            Moving::Done { files, failed } => {
+            Moving::Done {
+                files,
+                failed,
+                lost,
+            } => {
                 let mut l = count(t, "secret.moved", *files);
                 if *failed > 0 {
                     l = format!("{l} {}", count(t, "secret.moved.not", *failed));
+                }
+                if *lost > 0 {
+                    l = format!("{l} {}", count(t, "secret.moved.lost", *lost));
                 }
                 l
             }
@@ -193,6 +206,8 @@ pub const KEYS: &[&str] = &[
     "secret.moved.one",
     "secret.moved.not",
     "secret.moved.not.one",
+    "secret.moved.lost",
+    "secret.moved.lost.one",
     "secret.move.again",
     "secret.returned",
     "secret.returned.one",
@@ -211,6 +226,7 @@ pub const KEYS: &[&str] = &[
     "secret.delete.keep",
     "secret.delete.slide",
     "secret.deleted",
+    "secret.clearing",
     "secret.change",
     "secret.changed",
     "secret.noview",

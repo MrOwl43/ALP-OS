@@ -3,8 +3,8 @@
 //! model [`alp_screen::secret_view`]: making it, its password, closing,
 //! and another password. Deleting it is in Settings, Advanced. What is in it shows on the Files page.
 //!
-//! A typed password leaves its field as soon as it is sent and is wiped
-//! after use; nothing here keeps one.
+//! A typed password leaves its field as soon as it is sent; nothing here
+//! keeps one.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -297,6 +297,10 @@ impl SecretUi {
     /// The first time: a password for this folder alone.
     fn draw_make(self: &Rc<Self>, v: &SecretView) {
         let t = self.ctx.texts.clone();
+        if v.clearing {
+            self.list
+                .append(&style::text(&t.t("secret.clearing"), &["dim-label"], false));
+        }
         self.list
             .append(&style::text(&t.t("secret.first"), &["title-3"], false));
         self.list
