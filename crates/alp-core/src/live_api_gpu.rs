@@ -1012,8 +1012,9 @@ mod tests {
     /// Every `gpu/` call needs the signed-in console.
     #[test]
     fn no_call_is_free() {
-        let src = include_str!("live_api.rs");
-        let free = &src[src.find("let free = matches!(").unwrap()..];
-        assert!(!free[..free.find(");").unwrap()].contains("gpu"));
+        for r in ["install", "remove", "not-now", "use", "retry", "picture-ok"] {
+            let r = &format!("gpu/{r}");
+            assert!(!crate::live_api::free_route(r), "{r}");
+        }
     }
 }

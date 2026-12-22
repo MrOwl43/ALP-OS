@@ -51,7 +51,16 @@ jobs:
       - run: rustup show
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The Secret folder's tests make, open and delete real encrypted
+      # folders: without gocryptfs they fail here, they are never skipped.
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gocryptfs fuse3
+          sudo install -d -o "$USER" -m 0755 /run/alp
+          gocryptfs -version
       - run: cargo test --workspace --locked
+        env:
+          ALP_REQUIRE_GOCRYPTFS: "1"
       # The screen's GUI code (feature gui) is otherwise only compiled inside
       # the image build: lint and test it here too. Host-only headers from
       # Ubuntu 24.04 (GTK 4.14, libadwaita 1.5, WebKitGTK 6.0), as the

@@ -139,7 +139,7 @@ enum View {
 /// What Continue does on [`View::Scenario`]: the answer given before it.
 #[derive(Clone)]
 enum After {
-    Stick(StickPick),
+    Stick(Box<StickPick>),
     First,
 }
 
@@ -1847,7 +1847,7 @@ impl InstallUi {
         // An archive inside this computer had its own word about the stick
         // on the way here.
         let next = !(p.internal && !p.reopen);
-        *self.after_scenario.borrow_mut() = Some(After::Stick(p));
+        *self.after_scenario.borrow_mut() = Some(After::Stick(Box::new(p)));
         if next {
             self.show_view(View::Scenario);
         } else {
@@ -1862,7 +1862,7 @@ impl InstallUi {
             Some(After::Stick(p)) => {
                 let hook = self.on_stick_pick.take();
                 if let Some(f) = &hook {
-                    f(p);
+                    f(*p);
                 }
                 *self.on_stick_pick.borrow_mut() = hook;
             }

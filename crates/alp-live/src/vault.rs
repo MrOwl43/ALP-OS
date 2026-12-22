@@ -355,7 +355,10 @@ fn mount_at(p: &Place, args: &[String], password: Option<&str>) -> Result<(), Er
         Some(EXIT_WRONG_PASSWORD) => Err(Error::WrongPassword),
         _ => Err(Error::Failed(format!(
             "gocryptfs could not open the folder ({status}): {}",
-            crate::fail::display_safe(err.trim(), 300)
+            crate::fail::display_safe(
+                &hide(err.trim(), password.unwrap_or_default().as_bytes()),
+                300
+            )
         ))),
     }
 }
@@ -414,8 +417,14 @@ const SECRET_LOG: &str = "/run/alp/gocryptfs-secret.log";
 /// password comes on stdin, never in the arguments or a file. Ordered like
 /// the archive's scope: at shutdown it ends only after the archive unit,
 /// which unmounts it first.
-pub fn secret_mount_args(config: &Path, cipherdir: &Path, mountpoint: &Path) -> Vec<String> {
-    vec![
+/// `look_only`: nothing in it can be changed.
+pub fn secret_mount_args(
+    config: &Path,
+    cipherdir: &Path,
+    mountpoint: &Path,
+    look_only: bool,
+) -> Vec<String> {
+    let mut args = vec![
         "--scope".into(),
         format!("--unit={SECRET_UNIT}"),
         "--quiet".into(),
@@ -425,14 +434,23 @@ pub fn secret_mount_args(config: &Path, cipherdir: &Path, mountpoint: &Path) -> 
         "gocryptfs".into(),
         "-q".into(),
         "-noexec".into(),
+        // What it says about files in there stays in its own file in memory,
+        // not in the journal, which is saved to disks.
+        "-nosyslog".into(),
         "-fsname".into(),
         "alp-secret".into(),
         "-config".into(),
         config.to_string_lossy().into_owned(),
+    ];
+    if look_only {
+        args.push("-ro".into());
+    }
+    args.extend([
         "--".into(),
         cipherdir.to_string_lossy().into_owned(),
         mountpoint.to_string_lossy().into_owned(),
-    ]
+    ]);
+    args
 }
 
 pub fn secret_mount(
@@ -440,6 +458,7 @@ pub fn secret_mount(
     cipherdir: &Path,
     mountpoint: &Path,
     password: &str,
+    look_only: bool,
 ) -> Result<(), Error> {
     mount_at(
         &Place {
@@ -447,7 +466,7 @@ pub fn secret_mount(
             log: SECRET_LOG,
             at: mountpoint,
         },
-        &secret_mount_args(config, cipherdir, mountpoint),
+        &secret_mount_args(config, cipherdir, mountpoint, look_only),
         Some(password),
     )
 }
