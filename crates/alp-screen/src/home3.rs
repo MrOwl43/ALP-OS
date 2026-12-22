@@ -17,6 +17,7 @@ use std::rc::Rc;
 use alp_screen::home_view::{Chip, Go, HomeView, Line, Tile};
 use alp_screen::i18n::Texts;
 use gtk4::prelude::*;
+use libadwaita as adw;
 
 use crate::style::{self, Tone};
 
@@ -35,6 +36,78 @@ pub struct Home3 {
     info_btn: gtk4::ToggleButton,
     last: RefCell<Option<HomeView>>,
     on_go: GoHook,
+}
+
+/// The parts of Home that main.rs owns.
+#[expect(
+    dead_code,
+    reason = "main.rs calls layout: docs/plans/0.3-ux-review.md"
+)]
+pub struct Parts<'a> {
+    pub badge: &'a gtk4::Image,
+    pub title: &'a gtk4::Label,
+    pub line: &'a gtk4::Label,
+    /// The buttons beside the status (Settings; the gallery's button is on
+    /// the photos card and the lock is in the top bar).
+    pub buttons: &'a [&'a gtk4::Button],
+    /// The orange rows: something important changed.
+    pub alert: &'a gtk4::Box,
+    pub open_banner: &'a gtk4::Box,
+    /// Things still to do; under the photos, never above them.
+    pub reminders: &'a gtk4::Box,
+}
+
+/// The home page (UX review proposal 2): the status in one line on top, so
+/// that the photos and the phones are in view on a 768-pixel-high screen.
+#[expect(dead_code, reason = "main.rs calls it: docs/plans/0.3-ux-review.md")]
+pub fn layout(p: &Parts, tiles: &Home3) -> gtk4::ScrolledWindow {
+    p.badge.set_pixel_size(style::px(24));
+    p.badge.add_css_class("small");
+    p.badge.set_valign(gtk4::Align::Center);
+    let words = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(2))
+        .valign(gtk4::Align::Center)
+        .hexpand(true)
+        .build();
+    for l in [p.title, p.line] {
+        l.set_xalign(0.0);
+        l.set_justify(gtk4::Justification::Left);
+        l.set_halign(gtk4::Align::Start);
+        words.append(l);
+    }
+    let head = gtk4::Box::builder()
+        .spacing(style::px(16))
+        .css_classes(["on-wallpaper"])
+        .build();
+    head.append(p.badge);
+    head.append(&words);
+    for b in p.buttons {
+        b.set_valign(gtk4::Align::Center);
+        head.append(*b);
+    }
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(20))
+        .margin_top(style::px(24))
+        .margin_bottom(style::px(32))
+        .margin_start(style::px(48))
+        .margin_end(style::px(48))
+        .build();
+    page.append(&head);
+    page.append(p.alert);
+    page.append(p.open_banner);
+    page.append(&tiles.tiles);
+    page.append(p.reminders);
+    page.append(&tiles.info);
+    style::scroll(
+        // sp: follows the screen scale by itself (see the lock page).
+        &adw::Clamp::builder()
+            .maximum_size(1200)
+            .tightening_threshold(1000)
+            .child(&page)
+            .build(),
+    )
 }
 
 impl Home3 {

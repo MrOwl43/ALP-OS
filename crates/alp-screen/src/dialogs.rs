@@ -732,3 +732,71 @@ pub fn sub_window(
     out.append(&style::window(&col, 1000));
     out
 }
+
+/// "Forgot your password?" for the lock screen: a quiet link that opens a
+/// page of words (`alp_screen::forgot`). `state` gives alpd's last answer.
+/// It asks for nothing and sends nothing.
+#[expect(
+    dead_code,
+    reason = "main.rs adds it to the lock page: docs/plans/0.3-ux-review.md"
+)]
+pub fn forgot_link(texts: &Rc<Texts>, state: impl Fn() -> Value + 'static) -> gtk4::Button {
+    let link = gtk4::Button::builder()
+        .label(texts.t("forgot.link"))
+        .css_classes(["flat", "login-forgot"])
+        .halign(gtk4::Align::Center)
+        .build();
+    let t = texts.clone();
+    link.connect_clicked(move |b| forgot_page(&t, &state()).present(Some(b)));
+    link
+}
+
+fn forgot_page(t: &Texts, w: &Value) -> adw::Dialog {
+    let f = alp_screen::forgot::forgot(w);
+    let col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(12))
+        .margin_top(style::px(20))
+        .margin_bottom(style::px(20))
+        .margin_start(style::px(24))
+        .margin_end(style::px(24))
+        .build();
+    col.append(&style::text(&t.t("forgot.title"), &["title-3"], false));
+    col.append(&style::text(&t.t(f.lead), &[], false));
+    for (i, k) in f.steps.iter().enumerate() {
+        let line = gtk4::Box::builder().spacing(style::px(10)).build();
+        let n = style::text(&format!("{}.", i + 1), &["heading"], false);
+        n.set_valign(gtk4::Align::Start);
+        n.set_hexpand(false);
+        line.append(&n);
+        let words = style::text(&t.t(k), &[], false);
+        words.set_hexpand(true);
+        line.append(&words);
+        col.append(&line);
+    }
+    let stop = style::Note::new("warn", &t.t(f.stop));
+    col.append(&stop.root);
+    if let Some(k) = f.after {
+        col.append(&style::text(&t.t(k), &["dim-label"], false));
+    }
+    let close = gtk4::Button::builder()
+        .label(t.t("common.close"))
+        .css_classes(["suggested-action"])
+        .halign(gtk4::Align::End)
+        .build();
+    col.append(&close);
+    // As tall as its words; it scrolls only on a small screen.
+    let page = style::scroll(&col);
+    page.set_propagate_natural_height(true);
+    let d = adw::Dialog::builder()
+        .title(t.t("forgot.title"))
+        .content_width(style::px(520))
+        .child(&page)
+        .default_widget(&close)
+        .build();
+    let d2 = d.clone();
+    close.connect_clicked(move |_| {
+        d2.close();
+    });
+    d
+}

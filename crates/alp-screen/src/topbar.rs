@@ -4,6 +4,8 @@
 //! the network with the address phones use, the backup disk, the battery,
 //! the clock, the overall status, settings and power.
 
+use std::cell::Cell;
+
 use alp_screen::i18n::Texts;
 use alp_screen::model::Level;
 use alp_screen::model::bar::{Bar, Net};
@@ -17,6 +19,10 @@ pub struct TopBar {
     pub home: gtk4::Button,
     pub settings: gtk4::Button,
     pub power: gtk4::Button,
+    /// Locks the screen (UX review proposal 2: a small icon here instead of
+    /// the biggest button on Home). Hidden until [`Self::on_lock`] wires it.
+    lock: gtk4::Button,
+    lock_wired: Cell<bool>,
     title: gtk4::Label,
     tag: gtk4::Label,
     net_icon: gtk4::Image,
@@ -112,6 +118,10 @@ impl TopBar {
         power.add_css_class("flat");
         style::name(&power, &texts.t("tray.power"));
         power.set_visible(false);
+        let lock = gtk4::Button::from_icon_name("system-lock-screen-symbolic");
+        lock.add_css_class("flat");
+        style::name(&lock, &texts.t("home.lock"));
+        lock.set_visible(false);
         let stat_btn = |child: &gtk4::Widget| {
             gtk4::Button::builder()
                 .css_classes(["flat", "stat-btn"])
@@ -141,6 +151,7 @@ impl TopBar {
             settings.upcast_ref(),
             // Home sits left of the power button (spec R21).
             home.upcast_ref(),
+            lock.upcast_ref(),
             power.upcast_ref(),
         ] {
             end.append(w);
@@ -155,6 +166,8 @@ impl TopBar {
             home,
             settings,
             power,
+            lock,
+            lock_wired: Cell::new(false),
             title,
             tag,
             net_icon,
@@ -173,6 +186,13 @@ impl TopBar {
             battery_btn,
             dot,
         }
+    }
+
+    /// What the lock icon does; from then on it shows while signed in.
+    #[expect(dead_code, reason = "main.rs wires it: docs/plans/0.3-ux-review.md")]
+    pub fn on_lock(&self, f: impl Fn() + 'static) {
+        self.lock_wired.set(true);
+        self.lock.connect_clicked(move |_| f());
     }
 
     /// The dot by message kind (0.2.88 messages): the most serious unread
@@ -197,6 +217,7 @@ impl TopBar {
         let signed_in = open && !setup;
         let everyday = signed_in && matches!(page, "settings" | "gallery");
         self.home.set_visible(everyday);
+        self.lock.set_visible(signed_in && self.lock_wired.get());
         let name = match page {
             "settings" => t.t("bar.settings"),
             "gallery" => t.t("bar.gallery"),

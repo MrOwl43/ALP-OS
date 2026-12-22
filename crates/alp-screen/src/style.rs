@@ -150,6 +150,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 /* On the wallpaper: a white disc with the coloured glyph */
 .hero-badge.ring { border-radius: 999px; padding: 16px; background-color: #ffffff;
   box-shadow: 0 8px 24px rgba(0,0,0,0.25); }
+.hero-badge.ring.small { padding: 12px; }
 .hero-badge.ring.tone-ok { background-color: #ffffff; color: #1a7f37; }
 .hero-badge.ring.tone-warn { background-color: #ffffff; color: #b35c00; }
 .hero-badge.ring.tone-bad { background-color: #ffffff; color: #c4000f; }
@@ -406,6 +407,8 @@ label.pill-chip.tone-grey { background-color: #6e7380; }
 .login-status { color: rgba(255,255,255,0.92); }
 .alp passwordentry.login-field { min-height: 44px; border-radius: 99px; background-color: rgba(255,255,255,0.92);
   border: 2px solid transparent; padding-left: 10px; }
+.login-forgot { color: #ffffff; min-height: 36px; padding: 2px 14px; text-decoration: underline; }
+.login-forgot:hover { background-color: rgba(255,255,255,0.14); }
 .login-go { min-width: 46px; min-height: 46px; border-radius: 99px; padding: 0; }
 
 /* Lists inside windows */

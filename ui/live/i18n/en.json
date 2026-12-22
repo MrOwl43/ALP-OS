@@ -247,7 +247,6 @@
  "unlock.open": "Open my archive",
  "unlock.working": "Opening your archive...",
  "unlock.wait": "Too many tries. Please wait {n} seconds, then try again.",
- "unlock.forgot": "Forgotten the password? In this alpha it cannot be recovered. Your photos are still on your phone.",
  "unlock.foot": "Enter to open.",
  "unlock.label": "Archive Lock Password (ALP-OS Password)",
  "setup.noback.installing": "Going back is not possible now: the disks you chose are being erased and ALP-OS is put on them. This cannot be stopped halfway. Please wait; it takes a few minutes.",
@@ -1777,5 +1776,18 @@
  "home3.computer.look": "Computer and disks: needs a look",
  "set3.group.photos": "Your photos",
  "set3.group.computer": "This computer",
- "confirm.disks": "Your password for all disks"
+ "confirm.disks": "Your password for all disks",
+ "forgot.link": "Forgot your password?",
+ "forgot.title": "Forgot your ALP-OS Password?",
+ "forgot.lead.words": "Your photos are still on their disk, and they are encrypted. Nobody can look up the password, but your 12 recovery words open them.",
+ "forgot.lead.stick": "Your photos are still on their disk. This screen can't give you a new password, but the ALP-OS USB stick can open the photos disk again.",
+ "forgot.lead.notyet": "Your photos are still on their disk. This screen can't give you a new password.",
+ "forgot.s.start": "Start this computer from the ALP-OS USB stick.",
+ "forgot.s.have": "Choose “I already have an ALP-Archive” and pick your photos disk. It is never erased this way.",
+ "forgot.s.words": "Choose “Your 12 recovery words” and type them. Then choose a new ALP-OS Password.",
+ "forgot.s.new": "Choose a new ALP-OS Password.",
+ "forgot.stop": "This works only when your photos have a disk of their own. If they are on the same disk as ALP-OS, stop: setting up again would delete them.",
+ "forgot.stop.keep": "Keep the photos disk as it is, and do not set it up again: that could delete your photos. If you have 12 recovery words, keep them safe.",
+ "forgot.after": "ALP-OS is set up again on this computer, so you connect your phones again afterwards.",
+ "unlock.forgot": "Forgot the password? Your photos are still on their disk. The ALP-OS USB stick can open them again, with your 12 recovery words if they are encrypted."
 }

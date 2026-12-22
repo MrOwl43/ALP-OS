@@ -15,6 +15,7 @@ pub mod displaymodes;
 pub mod erase;
 pub mod files_view;
 pub mod firstscreen;
+pub mod forgot;
 pub mod holdkey;
 pub mod home_status;
 pub mod home_view;
