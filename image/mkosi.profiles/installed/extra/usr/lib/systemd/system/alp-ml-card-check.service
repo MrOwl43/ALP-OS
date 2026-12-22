@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ALP-OS: tries the graphics card for smart search (ADR 0060): the search
+# model looks at one made-up picture on the card and on the processor. alpd
+# starts this after an install, for a new card and for a new driver, with
+# nvidia.conf or amd.conf from /usr/lib/alp/gpu added, and reads the answer.
+# The same sandbox as the model server (image/ml/alp-ml.service), so what
+# works here works there. No photo is read.
+[Unit]
+Description=ALPArchive: try the graphics card for smart search
+
+[Service]
+Type=oneshot
+User=alp-ml
+Group=alp-ml
+Environment=ALP_ML_CARD_ARGS=
+ExecStart=/bin/sh -c 'exec /usr/bin/alp-ml card-check --rating "$$ALP_ML_RATING" --threads 2 $$ALP_ML_CARD_ARGS >/run/alp-ml/card-check.json'
+RuntimeDirectory=alp-ml
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=5min
+Nice=10
+MemoryHigh=2500M
+MemoryMax=3G
+TasksMax=32
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# VERIFY on the box that ONNX Runtime's CPU code needs no writable code.
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+UMask=0077
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+# Nothing of the archive, the index or the disks is reachable.
+TemporaryFileSystem=/var/lib
+InaccessiblePaths=-/srv -/mnt -/media -/boot -/efi

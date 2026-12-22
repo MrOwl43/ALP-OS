@@ -1,0 +1,294 @@
+# Graphics cards the NVIDIA driver 580.196.11 with open kernel modules supports (ADR 0060).
+# From "Compatible GPUs" in README.md of github.com/NVIDIA/open-gpu-kernel-modules, tag
+# 580.196.11 (MIT). PCI device id (vendor 10de), then the name. Made by
+# tools/gpu/nvidia-cards.py.
+1e02 TITAN RTX
+1e04 GeForce RTX 2080 Ti
+1e07 GeForce RTX 2080 Ti
+1e09 CMP 50HX
+1e30 Quadro RTX 6000
+1e36 Quadro RTX 6000
+1e78 Quadro RTX 8000
+1e81 GeForce RTX 2080 SUPER
+1e82 GeForce RTX 2080
+1e84 GeForce RTX 2070 SUPER
+1e87 GeForce RTX 2080
+1e89 GeForce RTX 2060
+1e90 GeForce RTX 2080
+1e91 GeForce RTX 2070 Super
+1e93 GeForce RTX 2080 Super
+1eb0 Quadro RTX 5000
+1eb1 Quadro RTX 4000
+1eb5 Quadro RTX 5000
+1eb6 Quadro RTX 4000
+1eb8 Tesla T4
+1ec2 GeForce RTX 2070 SUPER
+1ec7 GeForce RTX 2070 SUPER
+1ed0 GeForce RTX 2080
+1ed1 GeForce RTX 2070 Super
+1ed3 GeForce RTX 2080 Super
+1ef5 Quadro RTX 5000
+1f02 GeForce RTX 2070
+1f03 GeForce RTX 2060
+1f06 GeForce RTX 2060 SUPER
+1f07 GeForce RTX 2070
+1f08 GeForce RTX 2060
+1f0a GeForce GTX 1650
+1f0b CMP 40HX
+1f10 GeForce RTX 2070
+1f11 GeForce RTX 2060
+1f12 GeForce RTX 2060
+1f14 GeForce RTX 2070
+1f15 GeForce RTX 2060
+1f36 Quadro RTX 3000
+1f42 GeForce RTX 2060 SUPER
+1f47 GeForce RTX 2060 SUPER
+1f50 GeForce RTX 2070
+1f51 GeForce RTX 2060
+1f54 GeForce RTX 2070
+1f55 GeForce RTX 2060
+1f76 Quadro RTX 3000
+1f82 GeForce GTX 1650
+1f83 GeForce GTX 1630
+1f91 GeForce GTX 1650
+1f95 GeForce GTX 1650 Ti
+1f96 GeForce GTX 1650
+1f97 GeForce MX450
+1f98 GeForce MX450
+1f99 GeForce GTX 1650
+1f9c GeForce MX450
+1f9d GeForce GTX 1650
+1f9f GeForce MX550
+1fa0 GeForce MX550
+1fb0 T1000
+1fb1 T600
+1fb2 T400
+1fb6 T600 Laptop GPU
+1fb7 T550 Laptop GPU
+1fb8 Quadro T2000
+1fb9 Quadro T1000
+1fba T600 Laptop GPU
+1fbb T500
+1fbc T1200 Laptop GPU
+1fdd GeForce GTX 1650
+1ff0 T1000 8GB
+1ff2 T400 4GB
+1ff9 Quadro T1000
+20b0 A100-SXM4-40GB
+20b2 A100-SXM4-80GB
+20b3 A100-SXM-64GB
+20b5 A100 80GB PCIe
+20b6 PG506-232
+20b7 A30
+20bd A800-SXM4-40GB
+20f1 A100-PCIE-40GB
+20f3 A800-SXM4-80GB
+20f5 A800 80GB PCIe
+20f6 A800 40GB Active
+20fd AX800
+2182 GeForce GTX 1660 Ti
+2184 GeForce GTX 1660
+2187 GeForce GTX 1650 SUPER
+2188 GeForce GTX 1650
+2189 CMP 30HX
+2191 GeForce GTX 1660 Ti
+2192 GeForce GTX 1650 Ti
+21c4 GeForce GTX 1660 SUPER
+21d1 GeForce GTX 1660 Ti
+2203 GeForce RTX 3090 Ti
+2204 GeForce RTX 3090
+2206 GeForce RTX 3080
+2207 GeForce RTX 3070 Ti
+2208 GeForce RTX 3080 Ti
+220a GeForce RTX 3080
+220d CMP 90HX
+2216 GeForce RTX 3080
+2230 RTX A6000
+2231 RTX A5000
+2232 RTX A4500
+2233 RTX A5500
+2235 A40
+2236 A10
+2237 A10G
+2238 A10M
+230e H20 NVL16
+2321 H100 NVL
+2322 H800 PCIe
+2324 H800
+2329 H20
+232c H20-3e
+2330 H100 80GB HBM3
+2331 H100 PCIe
+2335 H200
+2339 H100
+233a H800 NVL
+233b H200 NVL
+2342 GH200 120GB
+2348 GH200 144G HBM3e
+2414 GeForce RTX 3060 Ti
+2420 GeForce RTX 3080 Ti Laptop GPU
+2438 RTX A5500 Laptop GPU
+2460 GeForce RTX 3080 Ti Laptop GPU
+2482 GeForce RTX 3070 Ti
+2484 GeForce RTX 3070
+2486 GeForce RTX 3060 Ti
+2487 GeForce RTX 3060
+2488 GeForce RTX 3070
+2489 GeForce RTX 3060 Ti
+248a CMP 70HX
+249c GeForce RTX 3080 Laptop GPU
+249d GeForce RTX 3070 Laptop GPU
+24a0 GeForce RTX 3070 Ti Laptop GPU
+24b0 RTX A4000
+24b1 RTX A4000H
+24b6 RTX A5000 Laptop GPU
+24b7 RTX A4000 Laptop GPU
+24b8 RTX A3000 Laptop GPU
+24b9 RTX A3000 12GB Laptop GPU
+24ba RTX A4500 Laptop GPU
+24bb RTX A3000 12GB Laptop GPU
+24c7 GeForce RTX 3060
+24c9 GeForce RTX 3060 Ti
+24dc GeForce RTX 3080 Laptop GPU
+24dd GeForce RTX 3070 Laptop GPU
+24e0 GeForce RTX 3070 Ti Laptop GPU
+24fa RTX A4500 Embedded GPU
+2503 GeForce RTX 3060
+2504 GeForce RTX 3060
+2507 GeForce RTX 3050
+2508 GeForce RTX 3050 OEM
+2520 GeForce RTX 3060 Laptop GPU
+2521 GeForce RTX 3060 Laptop GPU
+2523 GeForce RTX 3050 Ti Laptop GPU
+2531 RTX A2000
+2544 GeForce RTX 3060
+2560 GeForce RTX 3060 Laptop GPU
+2563 GeForce RTX 3050 Ti Laptop GPU
+2571 RTX A2000 12GB
+2582 GeForce RTX 3050
+2584 GeForce RTX 3050
+25a0 GeForce RTX 3050 Ti Laptop GPU
+25a2 GeForce RTX 3050 Laptop GPU
+25a5 GeForce RTX 3050 Laptop GPU
+25a6 GeForce MX570
+25a7 GeForce RTX 2050
+25a9 GeForce RTX 2050
+25aa GeForce MX570 A
+25ab GeForce RTX 3050 4GB Laptop GPU
+25ac GeForce RTX 3050 6GB Laptop GPU
+25ad GeForce RTX 2050
+25b0 RTX A1000
+25b2 RTX A400
+25b6 A16
+25b8 RTX A2000 Laptop GPU
+25b9 RTX A1000 Laptop GPU
+25ba RTX A2000 8GB Laptop GPU
+25bb RTX A500 Laptop GPU
+25bc RTX A1000 6GB Laptop GPU
+25bd RTX A500 Laptop GPU
+25e0 GeForce RTX 3050 Ti Laptop GPU
+25e2 GeForce RTX 3050 Laptop GPU
+25e5 GeForce RTX 3050 Laptop GPU
+25ec GeForce RTX 3050 6GB Laptop GPU
+25ed GeForce RTX 2050
+25f9 RTX A1000 Embedded GPU
+25fa RTX A2000 Embedded GPU
+25fb RTX A500 Embedded GPU
+2684 GeForce RTX 4090
+2685 GeForce RTX 4090 D
+2689 GeForce RTX 4070 Ti SUPER
+26b1 RTX 6000 Ada Generation
+26b2 RTX 5000 Ada Generation
+26b3 RTX 5880 Ada Generation
+26b5 L40
+26b9 L40S
+26ba L20
+2702 GeForce RTX 4080 SUPER
+2704 GeForce RTX 4080
+2705 GeForce RTX 4070 Ti SUPER
+2709 GeForce RTX 4070
+2717 GeForce RTX 4090 Laptop GPU
+2730 RTX 5000 Ada Generation Laptop GPU
+2757 GeForce RTX 4090 Laptop GPU
+2770 RTX 5000 Ada Generation Embedded GPU
+2782 GeForce RTX 4070 Ti
+2783 GeForce RTX 4070 SUPER
+2786 GeForce RTX 4070
+2788 GeForce RTX 4060 Ti
+27a0 GeForce RTX 4080 Laptop GPU
+27b0 RTX 4000 SFF Ada Generation
+27b1 RTX 4500 Ada Generation
+27b2 RTX 4000 Ada Generation
+27b6 L2
+27b8 L4
+27ba RTX 4000 Ada Generation Laptop GPU
+27bb RTX 3500 Ada Generation Laptop GPU
+27e0 GeForce RTX 4080 Laptop GPU
+27fb RTX 3500 Ada Generation Embedded GPU
+2803 GeForce RTX 4060 Ti
+2805 GeForce RTX 4060 Ti
+2808 GeForce RTX 4060
+2820 GeForce RTX 4070 Laptop GPU
+2822 GeForce RTX 3050 A Laptop GPU
+2838 RTX 3000 Ada Generation Laptop GPU
+2860 GeForce RTX 4070 Laptop GPU
+2882 GeForce RTX 4060
+28a0 GeForce RTX 4060 Laptop GPU
+28a1 GeForce RTX 4050 Laptop GPU
+28a3 GeForce RTX 3050 A Laptop GPU
+28b0 RTX 2000 Ada Generation
+28b8 RTX 2000 Ada Generation Laptop GPU
+28b9 RTX 1000 Ada Generation Laptop GPU
+28ba RTX 500 Ada Generation Laptop GPU
+28bb RTX 500 Ada Generation Laptop GPU
+28e0 GeForce RTX 4060 Laptop GPU
+28e1 GeForce RTX 4050 Laptop GPU
+28e3 GeForce RTX 3050 A Laptop GPU
+28f8 RTX 2000 Ada Generation Embedded GPU
+2901 B200
+2941 GB200
+29bb DRIVE P2021
+2b85 GeForce RTX 5090
+2b87 GeForce RTX 5090 D
+2b8c GeForce RTX 5090 D v2
+2bb1 RTX PRO 6000 Blackwell Workstation Edition
+2bb3 RTX PRO 5000 Blackwell
+2bb4 RTX PRO 6000 Blackwell Max-Q Workstation Edition
+2bb5 RTX PRO 6000 Blackwell Server Edition
+2bb9 RTX 6000D
+2c02 GeForce RTX 5080
+2c05 GeForce RTX 5070 Ti
+2c18 GeForce RTX 5090 Laptop GPU
+2c19 GeForce RTX 5080 Laptop GPU
+2c31 RTX PRO 4500 Blackwell
+2c33 RTX PRO 4000 Blackwell SFF Edition
+2c34 RTX PRO 4000 Blackwell
+2c38 RTX PRO 5000 Blackwell Generation Laptop GPU
+2c39 RTX PRO 4000 Blackwell Generation Laptop GPU
+2c58 GeForce RTX 5090 Laptop GPU
+2c59 GeForce RTX 5080 Laptop GPU
+2c77 RTX PRO 5000 Blackwell Embedded GPU
+2c79 RTX PRO 4000 Blackwell Embedded GPU
+2d04 GeForce RTX 5060 Ti
+2d05 GeForce RTX 5060
+2d18 GeForce RTX 5070 Laptop GPU
+2d19 GeForce RTX 5060 Laptop GPU
+2d30 RTX PRO 2000 Blackwell
+2d39 RTX PRO 2000 Blackwell Generation Laptop GPU
+2d58 GeForce RTX 5070 Laptop GPU
+2d59 GeForce RTX 5060 Laptop GPU
+2d79 RTX PRO 2000 Blackwell Embedded GPU
+2d83 GeForce RTX 5050
+2d98 GeForce RTX 5050 Laptop GPU
+2db8 RTX PRO 1000 Blackwell Generation Laptop GPU
+2db9 RTX PRO 500 Blackwell Generation Laptop GPU
+2dd8 GeForce RTX 5050 Laptop GPU
+2df9 RTX PRO 500 Blackwell Embedded GPU
+2e12 GB10
+2f04 GeForce RTX 5070
+2f18 GeForce RTX 5070 Ti Laptop GPU
+2f38 RTX PRO 3000 Blackwell Generation Laptop GPU
+2f58 GeForce RTX 5070 Ti Laptop GPU
+3182 B300 SXM6 AC
+31c2 GB300
+31c3 GB300-252

@@ -12,8 +12,8 @@
 //!   with the photo service or the switch.
 //! - The steps and their order come from [`alp_ml::switch`] (`plan_on`,
 //!   `plan_off`); this module carries them out. Before anything starts,
-//!   the start gate is asked ([`gate`]): today [`NoGate`]; the graphics card
-//!   work (ADR 0060) plugs in its own there.
+//!   the start gate is asked ([`gate`]): while a graphics card is there and
+//!   cannot be used yet, smart search waits (ADR 0060, `live_api_gpu.rs`).
 //! - Turning on or off loses nothing (the numbers the photo service keeps
 //!   stay in the encrypted index), so neither asks for the password again;
 //!   Advanced asked for it on the way in.
@@ -33,7 +33,7 @@ use alp_live::work::{self, Kind, Wait, Work};
 use alp_live::{http, immich, index};
 use alp_ml::models::{self, Spec};
 use alp_ml::switch::{
-    self, ENABLED_PATH, ENV_PATH, Gate, MODEL_PATH, NoGate, Phase, Plan, StartGate, Status, Step,
+    self, ENABLED_PATH, ENV_PATH, Gate, MODEL_PATH, Phase, Plan, StartGate, Status, Step,
 };
 use serde_json::{Value, json};
 
@@ -52,10 +52,34 @@ pub const CHOSEN_PATH: &str = "/var/lib/alp-index/alp/ml/chosen";
 const CODE_FAILED: &str = "ALP-APP-102";
 const CODE_MISSING: &str = "ALP-APP-103";
 
-/// The one place the start gate is chosen. The graphics card branch
-/// (ADR 0060) returns its own gate here; nothing else changes.
+/// Why smart search waits for the graphics card (a text key), kept up to
+/// date by `live_api_gpu.rs`. `None`: it may start.
+static CARD_WAIT: Mutex<Option<&'static str>> = Mutex::new(None);
+
+struct CardGate;
+
+impl StartGate for CardGate {
+    fn check(&self) -> Gate {
+        match *lock(&CARD_WAIT) {
+            Some(key) => Gate::Wait { key: key.into() },
+            None => Gate::Go,
+        }
+    }
+}
+
+/// The one place the start gate is chosen: the graphics card's (ADR 0060).
 pub fn gate() -> &'static (dyn StartGate + Sync) {
-    &NoGate
+    &CardGate
+}
+
+/// The answer about the card, or what looks at the photos, changed: a
+/// running model server ends, and [`Ml::tick`] starts it again when it may.
+pub fn card_changed(wait: Option<&'static str>) {
+    *lock(&CARD_WAIT) = wait;
+    if unit_active(UNIT) {
+        eprintln!("alpd: smart search: the model server stops for the graphics card");
+        Real.stop_server();
+    }
 }
 
 /// Is smart search in this image?
@@ -347,6 +371,11 @@ impl Ml {
             eprintln!("alpd: smart search: on by default on this computer (first start)");
         }
         let on = self.sys.read(ENABLED_PATH).is_some();
+        // Waits for the graphics card: nothing to do, and nothing to write
+        // every time.
+        if on && matches!(gate().check(), Gate::Wait { .. }) {
+            return;
+        }
         match next(
             on,
             model.is_some(),
@@ -617,6 +646,7 @@ fn unavailable() -> Fail {
 mod tests {
     use super::*;
     use alp_ml::models::{MEDIUM, SMALL};
+    use alp_ml::switch::NoGate;
     use std::collections::HashMap;
 
     /// A box in memory: files, the photo service, the model server.
