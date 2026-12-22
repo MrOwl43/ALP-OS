@@ -35,7 +35,7 @@ sub_dir, side, rating = TIERS[tier]
 d = f"{models}/{sub_dir}"
 tok = Tokenizer.from_file(f"{d}/tokenizer.json")
 text_s = ort.InferenceSession(f"{d}/text_model_int8.onnx")
-vis_s = ort.InferenceSession(f"{d}/vision_model_int8.onnx")
+vis_s = ort.InferenceSession(f"{d}/vision_model_uint8.onnx")
 fail = 0
 
 

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The models smart search can use, pinned by size and SHA-256 (ADR 0056).
 //!
-//! Each model is known to the photo service by an Immich model name with
-//! the same embedding size, so the photo service's own database and search
-//! work unchanged. The files are the int8 ONNX exports in Hugging Face's
-//! `onnx-community` organisation of Google's SigLIP2 (Apache-2.0).
+//! Each model is known to the photo service by an Immich model name with the
+//! same embedding size, so the photo service's own database and search work
+//! unchanged. The picture side uses uint8 and the text side uses int8
+//! because ONNX Runtime 1.21.1 has no int8 ConvInteger on the processor. The
+//! ONNX exports are from Hugging Face's `onnx-community` organisation for
+//! Google's SigLIP2 (Apache-2.0).
 //!
 //! The sizes and SHA-256 values were read from the Hugging Face API for the
 //! `main` revision on 2026-12-22. `tools/ml/fetch-models.sh` checks each
@@ -53,14 +55,14 @@ pub const SMALL: Spec = Spec {
     side: 224,
     dims: 768,
     vision: ModelInfo {
-        name: "SigLIP2 base patch16 224, picture side, int8",
+        name: "SigLIP2 base patch16 224, picture side, uint8",
         role: "turns a photo into 768 numbers",
-        source: "Hugging Face onnx-community/siglip2-base-patch16-224-ONNX, onnx/vision_model_int8.onnx",
+        source: "Hugging Face onnx-community/siglip2-base-patch16-224-ONNX, onnx/vision_model_uint8.onnx",
         licence: SIGLIP2_LICENCE,
         training_data: SIGLIP2_DATA,
-        file: "vision_model_int8.onnx",
+        file: "vision_model_uint8.onnx",
         size: 94_553_333,
-        sha256: "0dd31785a2713f1113ef2272472165c69d580473dae38d7b47568ac587795e70",
+        sha256: "5f2b401c1a4fc095702a5d45348e17ad46c4f87064085365b43c6e8eaa5c0070",
     },
     text: ModelInfo {
         name: "SigLIP2 base patch16 224, text side, int8",
@@ -85,14 +87,14 @@ pub const MEDIUM: Spec = Spec {
     side: 256,
     dims: 1024,
     vision: ModelInfo {
-        name: "SigLIP2 large patch16 256, picture side, int8",
+        name: "SigLIP2 large patch16 256, picture side, uint8",
         role: "turns a photo into 1024 numbers",
-        source: "Hugging Face onnx-community/siglip2-large-patch16-256-ONNX, onnx/vision_model_int8.onnx",
+        source: "Hugging Face onnx-community/siglip2-large-patch16-256-ONNX, onnx/vision_model_uint8.onnx",
         licence: SIGLIP2_LICENCE,
         training_data: SIGLIP2_DATA,
-        file: "vision_model_int8.onnx",
+        file: "vision_model_uint8.onnx",
         size: 319_618_816,
-        sha256: "861d6b698f7390f9d5282a91b06d745ec86fc30f13ff638da84583acc83ed2ba",
+        sha256: "eac0705a7810a6518359899788c54e5be911be5b06591b47c1a9bfff9996c932",
     },
     text: ModelInfo {
         name: "SigLIP2 large patch16 256, text side, int8",
