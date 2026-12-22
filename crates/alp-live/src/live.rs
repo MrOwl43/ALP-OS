@@ -1036,23 +1036,6 @@ pub fn boot_log() -> i32 {
 #[cfg(test)]
 mod boot_log_tests {
     #[test]
-    fn a_command_given_to_systemd_is_not_in_the_boot_log() {
-        assert_eq!(
-            super::names_only("run-u7.service loaded failed failed curl -u me:made-up\n"),
-            "run-u7.service loaded failed failed\n"
-        );
-        let log = "2026 host systemd[1]: Failed to start run-u7.service - curl -u me:made-up.\n\
-            2026 host systemd[1]: run-u7.service: Failed with result 'exit-code'.\n\
-            2026 host alpd[9]: x.service - stays\n";
-        assert_eq!(
-            super::without_descriptions(log),
-            "2026 host systemd[1]: Failed to start run-u7.service\n\
-            2026 host systemd[1]: run-u7.service: Failed with result 'exit-code'.\n\
-            2026 host alpd[9]: x.service - stays\n"
-        );
-    }
-
-    #[test]
     fn screen_lines_use_the_kernel_log_of_this_boot_only() {
         use super::SCREEN_LOG_ARGS as a;
         assert!(a.contains(&"-k") && a.contains(&"-b"));
@@ -1076,6 +1059,23 @@ mod boot_log_tests {
             .collect();
         assert_eq!(got, ["start 7", "start 6", "start 5", "start 4", "start 3"]);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_command_given_to_systemd_is_not_in_the_boot_log() {
+        assert_eq!(
+            super::names_only("run-u7.service loaded failed failed curl -u me:made-up\n"),
+            "run-u7.service loaded failed failed\n"
+        );
+        let log = "2026 host systemd[1]: Failed to start run-u7.service - curl -u me:made-up.\n\
+            2026 host systemd[1]: run-u7.service: Failed with result 'exit-code'.\n\
+            2026 host alpd[9]: x.service - stays\n";
+        assert_eq!(
+            super::without_descriptions(log),
+            "2026 host systemd[1]: Failed to start run-u7.service\n\
+            2026 host systemd[1]: run-u7.service: Failed with result 'exit-code'.\n\
+            2026 host alpd[9]: x.service - stays\n"
+        );
     }
 }
 
