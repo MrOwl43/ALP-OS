@@ -3,7 +3,7 @@
 //!
 //! alp-ml serve [--listen ADDR] [--models DIR] [--runtime LIB] [--threads N]
 //!              [--idle-minutes N] [--rating N] [--memory-bytes N]
-//!              [--card-models DIR] [--card-status FILE]
+//!              [--card-models DIR] [--card-status FILE] [--photo-prompt]
 //! alp-ml card-check --card-models DIR [--runtime LIB] [--models DIR]
 //!              [--threads N] [--rating N] [--memory-bytes N]
 //! alp-ml check [--models DIR] [--rating N]
@@ -11,6 +11,8 @@
 //! alp-ml embed-text [--models DIR] [--runtime LIB] [--rating N] TEXT
 //! alp-ml embed-image [--models DIR] [--runtime LIB] [--rating N] PHOTO.jpg
 //! alp-ml immich-config [--rating N] [--url URL]  < immich.json > out.json
+//! alp-ml pixels SIDE PHOTO.jpg OUT        (the picture model's input, raw
+//!                                          little-endian f32, [3, SIDE, SIDE])
 //!
 //! `serve` only listens on a loopback address. `--rating` (the box's
 //! hardware rating, ADR 0050) picks the model: none below 4, small for 4
@@ -40,6 +42,8 @@ struct Args {
     runtime: String,
     threads: usize,
     idle_minutes: u64,
+    /// Wrap short searches in "a photo of ..." (alp_ml::prompt).
+    photo_prompt: bool,
     rating: Option<u8>,
     memory: Option<u64>,
     url: String,
@@ -62,6 +66,7 @@ fn parse() -> Result<Args, String> {
         runtime: alp_faces::onnx::DEFAULT_RUNTIME.to_string(),
         threads: 2,
         idle_minutes: 10,
+        photo_prompt: false,
         rating: None,
         memory: None,
         url: immich_config::DEFAULT_URL.to_string(),
@@ -76,6 +81,7 @@ fn parse() -> Result<Args, String> {
             "--models" => a.models = PathBuf::from(val("--models")?),
             "--runtime" => a.runtime = val("--runtime")?,
             "--threads" => a.threads = val("--threads")?.parse().map_err(|_| "bad --threads")?,
+            "--photo-prompt" => a.photo_prompt = true,
             "--idle-minutes" => {
                 a.idle_minutes = val("--idle-minutes")?
                     .parse()
@@ -181,7 +187,11 @@ fn run(a: &Args) -> Result<(), String> {
             if let Some(dir) = &a.card_models {
                 use_card(&mut onnx, dir, a.card_status.as_deref());
             }
-            let e: server::Shared = Arc::new(Mutex::new(onnx));
+            let e: server::Shared = if a.photo_prompt {
+                Arc::new(Mutex::new(alp_ml::prompt::Prompted(onnx)))
+            } else {
+                Arc::new(Mutex::new(onnx))
+            };
             let tidy = e.clone();
             std::thread::spawn(move || {
                 loop {
@@ -254,6 +264,23 @@ fn run(a: &Args) -> Result<(), String> {
                 "{}",
                 serde_json::to_string(&v).map_err(|err| err.to_string())?
             );
+            Ok(())
+        }
+        "pixels" => {
+            // For checking our picture preparation against the reference.
+            let [side, photo, out] = a.rest.as_slice() else {
+                return Err("give SIDE PHOTO.jpg OUT".into());
+            };
+            let side: usize = side.parse().map_err(|_| "bad SIDE")?;
+            if !(1..=1024).contains(&side) {
+                return Err("SIDE is 1 to 1024".into());
+            }
+            let bytes = std::fs::read(photo).map_err(|e| format!("{photo}: {e}"))?;
+            alp_ml::picture::check_jpeg(&bytes)?;
+            let img = alp_faces::image::decode_jpeg(&bytes)?;
+            let v = alp_ml::picture::input(&img, side);
+            let raw: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            std::fs::write(out, raw).map_err(|e| format!("{out}: {e}"))?;
             Ok(())
         }
         "immich-config" => {

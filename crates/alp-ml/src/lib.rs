@@ -20,6 +20,7 @@ pub mod http;
 pub mod immich_config;
 pub mod models;
 pub mod picture;
+pub mod prompt;
 pub mod protocol;
 pub mod server;
 pub mod switch;
