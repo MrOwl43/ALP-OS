@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The monthly damage check of the photo disks (crates/alp-live/src/poolcheck.rs).
+# alpd starts it while the computer is idle: @start from the beginning,
+# @resume from where the last one stopped. Never enabled by itself.
+# Its own unit, so a restart of alpd leaves it alone. Bound to the archive:
+# the pool cannot be unmounted under a check, so closing the archive (and
+# switching off) ends the check first; it goes on another time.
+[Unit]
+Description=ALP-OS: check the photo disks for damage (%i)
+BindsTo=alp-live-archive.service
+After=alp-live-archive.service
+ConditionPathIsMountPoint=/run/alp/pool
+
+[Service]
+Type=exec
+# /var is empty after a start; btrfs keeps the place of the check here.
+StateDirectory=btrfs
+# -B: stay until it ends. -c 3: only when the disks have nothing else to do.
+ExecStart=/usr/bin/btrfs scrub %i -B -c 3 /run/alp/pool
+ExecStop=-/usr/bin/btrfs scrub cancel /run/alp/pool
+# Stopped (1), nothing to go on with (2) and damage found (3) are results,
+# not failures of the unit; alpd reads what btrfs noted.
+SuccessExitStatus=1 2 3
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+TimeoutStopSec=30s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/alp/pool
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+LimitCORE=0

@@ -91,8 +91,10 @@ fn locked() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// Most entries one [`MountedMedia::walk`] returns (a crafted disk can
-/// hold millions in one folder).
-pub const MAX_ENTRIES: usize = 10_000;
+/// hold millions in one folder). A page the screen can draw at once: a card
+/// with 100 000 photos in one folder must not stop it, and every row costs a
+/// look at the disk.
+pub const MAX_ENTRIES: usize = 500;
 
 /// A page of a folder listing.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -976,7 +976,7 @@ the archive's disk; allowed file systems only).
 - `POST media/open {media}` → 200 `{}`: mounted read-only (`ro,nosuid,nodev,noexec,
   nosymfollow`, the partition read-only in the kernel).
 - `POST media/list {media, path, offset}` → 200 `{entries: [{name, dir, size_bytes}],
-  truncated, skipped}`; at most 10,000 entries per page; links and special files are
+  truncated, skipped}`; at most 500 entries per page; links and special files are
   never listed. Only on an open disk (`409 media.not_open`).
 - `POST media/import/look {media, folders?}` (feature `archive_import`, ADR 0051) → 202 `{}`:
   look for photos and videos on an open or closed disk, all of it or in `folders` (each a list of
@@ -1393,6 +1393,7 @@ the computer usually helps.").
   - the archive's `error`;
   - Immich paused (`space.full`);
   - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
+  - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.

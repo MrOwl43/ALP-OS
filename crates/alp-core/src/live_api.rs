@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, format, immich, immich_restore,
-    importjob, index, job, live, pairing, pool, prefs, qr, recovery, update, wifi, wifidriver,
+    importjob, index, job, live, pairing, pool, poolcheck, prefs, qr, recovery, update, wifi,
+    wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -2176,7 +2177,27 @@ impl Live {
                 .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
     }
 
+    /// Background: the monthly damage check of the photo disks, only while
+    /// nothing else works ([`poolcheck`]).
+    fn watch_pool_check(self: &Arc<Self>) {
+        if !self.require_index {
+            return;
+        }
+        let me = Arc::clone(self);
+        let days = live::pool_check_days();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(poolcheck::EVERY);
+                poolcheck::tick(
+                    me.archive_busy() || immich_restore::working() || importjob::working(),
+                    days,
+                );
+            }
+        });
+    }
+
     pub fn watch_space(self: &Arc<Self>) {
+        self.watch_pool_check();
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             loop {
@@ -3524,6 +3545,9 @@ impl Live {
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
                 "serious": (self.serious)(),
+                // The damage check of the photo disks (`null` without a
+                // pool): "running", "paused" (goes on when idle) or "none".
+                "check": poolcheck::json(),
                 // Locked files (owner 2026-11-29): only then is there a
                 // recovery code. The pool says so in its record, Live's
                 // archive in its format; the level only without either.
@@ -6131,6 +6155,17 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             Some("ALP-BOOT-002"),
         ));
     }
+    if st["archive"]["check"]["lost"]
+        .as_u64()
+        .is_some_and(|n| n > 0)
+    {
+        v.push(alert(
+            "archive.damaged",
+            "now",
+            "Some saved files are damaged. Keep the originals on your phone or computer and copy the damaged ones again.",
+            Some(poolcheck::CODE),
+        ));
+    }
     match archive_health {
         Some("failing") => v.push(alert(
             "archive.disk_failing",
@@ -8013,6 +8048,20 @@ mod tests {
         assert_eq!(
             (s["level"].as_str(), s["code"].as_str()),
             (Some("critical"), Some("ALP-STO-117"))
+        );
+        // Damage without a good copy; repaired places are no alert.
+        let a = alerts(
+            &json!({"archive": {"check": {"repaired": 4, "lost": 0}}}),
+            None,
+        );
+        assert!(a.is_empty());
+        let a = alerts(
+            &json!({"archive": {"check": {"repaired": 4, "lost": 1}}}),
+            None,
+        );
+        assert_eq!(
+            (a[0]["level"].as_str(), a[0]["code"].as_str()),
+            (Some("now"), Some("ALP-STO-127"))
         );
         // Every error answer carries its level.
         assert_eq!(

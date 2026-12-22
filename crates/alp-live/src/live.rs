@@ -31,6 +31,18 @@ pub fn capacity_low_percent() -> u64 {
         .unwrap_or(10)
 }
 
+/// `scrub_interval_days` from the hardware profile (default 30, at least a
+/// week: a check of a full archive can take days).
+pub fn pool_check_days() -> u32 {
+    fs::read_to_string(PROFILE)
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("scrub_interval_days")?.as_integer())
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(30)
+        .max(7)
+}
+
 /// The hardware check for the API: report and checks against the profile.
 pub fn hardware() -> Result<(HwReport, Vec<Check>), String> {
     let min = fs::read_to_string(PROFILE)

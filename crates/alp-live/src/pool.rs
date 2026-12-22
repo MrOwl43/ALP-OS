@@ -1262,6 +1262,8 @@ pub fn close() -> Result<(), String> {
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();
+    // A damage check holds the pool: it ends first and keeps its place.
+    crate::poolcheck::stop();
     for at in [crate::immich::DATA, FILES_MNT] {
         if is_mounted(at) {
             run("umount", &[at])?;
