@@ -1648,7 +1648,10 @@ mod tests {
         assert!(args.contains(&"--new-key-slot=4".to_string()), "{args:?}");
         let pos = args.iter().position(|a| a == "--pbkdf-memory").unwrap();
         assert_eq!(args[pos + 1], SLOT_PBKDF_MEMORY_KIB);
-        assert!(args.windows(2).any(|w| w[0] == "--pbkdf" && w[1] == "argon2id"));
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--pbkdf" && w[1] == "argon2id")
+        );
         assert!(!args.iter().any(|a| a.contains("Pw-Secret1")));
         let sent = m.key_seen.last().unwrap();
         assert_eq!(&sent[..64], key_bytes(&key).as_slice());
@@ -1658,9 +1661,14 @@ mod tests {
     #[test]
     fn password_slot_found_only_among_slots_three_and_four() {
         let mut m = Mock::default();
-        m.dump
-            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n  4: luks2\n".into());
-        assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), Some(4));
+        m.dump.insert(
+            "/dev/vdb1".into(),
+            "  0: luks2\n  1: luks2\n  4: luks2\n".into(),
+        );
+        assert_eq!(
+            password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(),
+            Some(4)
+        );
         let tested: Vec<_> = m
             .ran("cryptsetup")
             .into_iter()
@@ -1672,7 +1680,8 @@ mod tests {
         assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), None);
         // No password slot at all: nothing is tested.
         let mut m = Mock::default();
-        m.dump.insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
+        m.dump
+            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
         assert_eq!(password_slot_of(&mut m, "/dev/vdb1", "pw").unwrap(), None);
         assert!(!m.ran("cryptsetup").iter().any(|a| a[0] == "open"));
     }
@@ -1683,19 +1692,25 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let key = PoolKey::generate().unwrap();
         let ops = |m: &Mock| -> Vec<String> {
-            m.ran("cryptsetup").into_iter().map(|a| a[0].clone()).collect()
+            m.ran("cryptsetup")
+                .into_iter()
+                .map(|a| a[0].clone())
+                .collect()
         };
         // No password slot (an archive made before 0.3): slot 0 stays.
         let mut m = Mock::default();
-        m.dump.insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
+        m.dump
+            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n".into());
         m.key_wrong.insert("/dev/vdb1".into());
         assert!(rekey_with_password(&mut m, "/dev/vdb1", "pw", &key, &tmp).is_err());
         assert!(!ops(&m).contains(&"luksKillSlot".to_string()));
         // A password slot that opens: slot 0 cleared and re-added; only
         // slot 0 is ever killed.
         let mut m = Mock::default();
-        m.dump
-            .insert("/dev/vdb1".into(), "  0: luks2\n  1: luks2\n  3: luks2\n".into());
+        m.dump.insert(
+            "/dev/vdb1".into(),
+            "  0: luks2\n  1: luks2\n  3: luks2\n".into(),
+        );
         m.key_wrong.insert("/dev/vdb1".into());
         rekey_with_password(&mut m, "/dev/vdb1", "pw", &key, &tmp).unwrap();
         let kills: Vec<_> = m

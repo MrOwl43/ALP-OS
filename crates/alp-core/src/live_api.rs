@@ -7588,6 +7588,8 @@ mod tests {
             (409, Some("archive.not_creating"))
         );
         let cancel = start_job(&l);
+        // The step ends only once the test has asked twice.
+        let (asked, twice) = std::sync::mpsc::channel::<()>();
         let me = Arc::clone(&l);
         let worker = std::thread::spawn(move || {
             let res = me.drive("archive.create", |say| {
@@ -7598,6 +7600,7 @@ mod tests {
                     say(&archive::checking_update(done, 8 << 30, Some(4_000_000)));
                     std::thread::sleep(Duration::from_millis(20));
                 }
+                let _ = twice.recv();
                 Err(job::End::Cancelled)
             });
             me.finish(&res);
@@ -7630,6 +7633,7 @@ mod tests {
         assert_eq!((s, c["job"]["state"].as_str()), (202, Some("cancelling")));
         // Asking twice is fine.
         assert_eq!(call(&l, "POST", "archive/cancel", "{}").0, 202);
+        asked.send(()).unwrap();
         assert_eq!(worker.join().unwrap(), Err(job::End::Cancelled));
         let (_, st) = call(&l, "GET", "state", "");
         assert_eq!(st["archive"]["job"]["state"], "cancelled");
