@@ -766,16 +766,27 @@ impl SetupUi {
         let ticks = gtk4::Box::builder().spacing(style::px(18)).build();
         ticks.append(&pw_len.root);
         ticks.append(&pw_same.root);
+        // Weak, fair or strong (demo 0.28, task L5): a hint only, the two
+        // ticks decide; nothing is kept or sent.
+        let pw_strength = style::text("", &["dim-label"], false);
+        pw_strength.set_visible(false);
+        ticks.append(&pw_strength);
         {
             let (a, b) = (pw1.clone(), pw2.clone());
-            let (len, same) = (pw_len.clone(), pw_same.clone());
+            let (len, same, word) = (pw_len.clone(), pw_same.clone(), pw_strength.clone());
+            let t2 = t.clone();
             let check = Rc::new(move || {
                 let (x, y) = (
                     Zeroizing::new(a.text().to_string()),
                     Zeroizing::new(b.text().to_string()),
                 );
-                len.set(x.chars().count() >= 8);
-                same.set(!x.is_empty() && x == y);
+                let c = alp_screen::password_rules::check(&x, &y);
+                len.set(c.long_enough);
+                same.set(c.both_match);
+                word.set_visible(c.strength.is_some());
+                if let Some(st) = c.strength {
+                    word.set_label(&t2.t(st.label_key()));
+                }
             });
             let c = check.clone();
             pw1.connect_changed(move |_| c());

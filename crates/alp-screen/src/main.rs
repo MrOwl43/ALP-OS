@@ -149,38 +149,26 @@ struct LockUi {
     alert_slot: gtk4::Box,
 }
 
-/// What the lock screen always shows (owner, 2026-11-25): temperature,
-/// the disks, phones and the last backup. An item the owner hid in the
-/// settings says so instead of showing a value.
+/// The lock screen's two tiles (demo 0.28, S14: Disks and Phones, from
+/// `lock_view`). An item the owner hid in Settings is left out, and a line
+/// under the tiles says something is hidden.
 struct LockTiles {
-    temp: Tile,
     disks: Tile,
     phones: Tile,
-    backup: Tile,
+    hidden: gtk4::Label,
 }
 
 impl LockTiles {
-    fn show(&self, texts: &Texts, t: &model::home::Tiles) {
-        use model::home::size;
-        let hidden = |k: &str| t.hidden.iter().any(|h| h == k);
-        let hid = texts.t("lock.hidden");
-        match t.temperature_c {
-            Some(c) => {
-                self.temp.set(&format!("{c} °C"), "", c >= 80);
-                if c >= 90 {
-                    Tone::Bad.apply(&self.temp.chip);
-                }
+    fn show(&self, texts: &Texts, v: &alp_screen::lock_view::LockView, archive_locked: bool) {
+        let fill = |tile: &Tile, t: Option<&alp_screen::lock_view::LockTile>| {
+            tile.frame.set_visible(t.is_some());
+            if let Some(t) = t {
+                let line = |i: usize| t.lines.get(i).map(|l| l.text(texts)).unwrap_or_default();
+                tile.set(&line(0), &line(1), t.tone == "warn");
             }
-            None => self.temp.set("–", &texts.t("lock.temp.none"), false),
-        }
-        // No value yet: no tile ("Not measured yet" says nothing).
-        self.temp.frame.set_visible(t.temperature_c.is_some());
-        let free = if hidden("space") {
-            hid.clone()
-        } else {
-            texts.fill("lock.free", &[("free", &size(t.free_bytes))])
         };
-        if t.archive_locked {
+        fill(&self.disks, v.disks.as_ref());
+        if archive_locked && v.disks.is_some() {
             // Owner report 0.2.89: not a vague "locked" or a red health
             // word, but what opens it (the password field below).
             self.disks.set(
@@ -188,39 +176,9 @@ impl LockTiles {
                 &texts.t("lock.archive.locked.d"),
                 true,
             );
-        } else {
-            self.disks.set(
-                &texts.t(&format!("health.{}", t.health)),
-                &free,
-                t.health != "ok",
-            );
         }
-        if hidden("phones") {
-            self.phones.set(&hid, "", false);
-        } else if t.phones > 0 {
-            self.phones.set(
-                &texts.fill("status.phones.n", &[("n", &t.phones.to_string())]),
-                "",
-                false,
-            );
-        } else {
-            self.phones.set(&texts.t("status.phones.none"), "", false);
-        }
-        let last = t
-            .last_upload
-            .as_deref()
-            .and_then(|s| glib::DateTime::from_iso8601(s, None).ok())
-            .and_then(|d| welcome::in_zone(&d).ok())
-            .and_then(|d| d.format("%e %b, %H:%M").ok())
-            .map(|w| w.trim().to_string());
-        match (hidden("backup"), last) {
-            (true, _) => self.backup.set(&hid, "", false),
-            (false, Some(w)) => self.backup.set(&w, "", false),
-            (false, None) => self.backup.set("–", "", false),
-        }
-        self.backup
-            .frame
-            .set_visible(hidden("backup") || t.last_upload.is_some());
+        fill(&self.phones, v.phones.as_ref());
+        self.hidden.set_visible(v.hidden_note);
     }
 }
 
@@ -303,33 +261,21 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     badge.add_css_class("ring");
     let status = style::text("", &["title-1", "lock-status"], true);
     let tiles = LockTiles {
-        temp: Tile::new(
-            &texts.t("lock.temp"),
-            "computer-symbolic",
-            Tone::Warn,
-            false,
-        ),
         disks: Tile::new(
-            &texts.t("lock.disks"),
+            &texts.t("home3.disks.title"),
             "drive-harddisk-symbolic",
             Tone::Ok,
             false,
         ),
         phones: Tile::new(
-            &texts.t("status.phones"),
+            &texts.t("home3.phones.title"),
             "phone-symbolic",
-            Tone::Violet,
-            false,
-        ),
-        backup: Tile::new(
-            &texts.t("lock.last"),
-            "view-refresh-symbolic",
             Tone::Blue,
             false,
         ),
+        hidden: style::text(&texts.t("lock3.hidden"), &["dim-label"], true),
     };
-    // The four facts in one calm row under the status, centred (0.2.7;
-    // UX review 0.2.86, P1 daily 1). A fact with no value yet is hidden.
+    // The two tiles in one calm row under the status, centred.
     let facts = gtk4::Box::builder()
         .spacing(style::px(16))
         .homogeneous(true)
@@ -338,10 +284,11 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         .valign(gtk4::Align::Start)
         .margin_top(style::px(18))
         .build();
-    for t in [&tiles.temp, &tiles.disks, &tiles.phones, &tiles.backup] {
-        t.frame.set_width_request(style::px(220));
+    for t in [&tiles.disks, &tiles.phones] {
+        t.frame.set_width_request(style::px(240));
         facts.append(&t.frame);
     }
+    tiles.hidden.set_visible(false);
     let middle = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(style::px(10))
@@ -352,6 +299,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     middle.append(&badge);
     middle.append(&status);
     middle.append(&facts);
+    middle.append(&tiles.hidden);
     // The live network and disk graphs: an advanced view, off unless
     // turned on in Settings > Display ("Show live activity").
     let activity = activity::Activity::new(texts.clone());
@@ -1511,18 +1459,17 @@ fn handle(ui: &Ui, m: Msg) {
                     ui.stack.set_visible_child_name("home");
                 }
             } else {
-                let key = if s.level.needs_user() {
-                    "lock.msg.bad"
-                } else {
-                    "lock.msg.ok"
-                };
-                ui.lock.status.set_label(&ui.texts.t(key));
-                ui.lock
-                    .tiles
-                    .show(&ui.texts, &model::home::Tiles::from_state(&w));
+                // The 0.3 lock screen (demo 0.28): "All good" or "Needs a
+                // look", then Disks and Phones.
+                let view = alp_screen::lock_view::lock_view(&w, dialogs::now());
+                ui.lock.status.set_label(&view.status.title.text(&ui.texts));
+                let t = model::home::Tiles::from_state(&w);
+                ui.lock.tiles.show(&ui.texts, &view, t.archive_locked);
                 ui.lock.activity.set_visible(ui.local.get().activity);
                 let (icon, tone) = if s.level.needs_user() {
                     level_look(s.level)
+                } else if view.status.attention {
+                    ("dialog-warning-symbolic", Tone::Warn)
                 } else {
                     ("object-select-symbolic", Tone::Ok)
                 };

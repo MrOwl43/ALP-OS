@@ -217,6 +217,11 @@ row .subtitle, expander row .subtitle { opacity: 1; color: #4a4a52; }
 .glass.tile-photos { background-color: rgba(255,255,255,0.20); }
 /* 0.3 Home: small labels on a tile (OK, Encrypted, Disk disconnected) */
 .glass button.light-btn label { color: @ACCENT@; }
+/* A small coloured label at the end of a row (About: Not encrypted) */
+label.pill-chip { border-radius: 999px; padding: 2px 10px; font-size: 10pt; font-weight: 600; color: #ffffff; }
+label.pill-chip.tone-blue { background-color: #1f7aeb; }
+label.pill-chip.tone-warn { background-color: #e08600; }
+label.pill-chip.tone-grey { background-color: #6e7380; }
 .glass label.home-chip { border-radius: 999px; padding: 2px 10px; font-size: 10pt; font-weight: 600; color: #ffffff; }
 /* Home tiles are buttons (0.2.87): no frame of their own, the glass
    brightens on hover, a white ring on keyboard focus */

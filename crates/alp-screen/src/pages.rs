@@ -363,6 +363,12 @@ pub struct AboutUi {
     /// Security: a padlock that follows the archive's protection.
     security: adw::ActionRow,
     security_icon: gtk4::Image,
+    /// The padlock chip at the end of the security row (demo 0.28).
+    security_chip: gtk4::Label,
+    /// The ALP-Archive card (only once there is an archive).
+    archive: adw::PreferencesGroup,
+    /// "ALP-OS Password: Set / Not set".
+    password: adw::ActionRow,
     update: adw::ActionRow,
     update_btn: gtk4::Button,
     update_spin: gtk4::Spinner,
@@ -375,12 +381,19 @@ pub struct AboutUi {
 impl AboutUi {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = page();
+        // Demo 0.28 (S15): an ALP-OS card, then an ALP-Archive card.
         let g = adw::PreferencesGroup::new();
         let version = row(
-            &ctx.t("about.version"),
+            &ctx.t("about3.alpos"),
             "",
-            "help-about-symbolic",
+            "computer-symbolic",
             Tone::Blue,
+        );
+        let password = row(
+            &ctx.t("lock3.password"),
+            "",
+            "dialog-password-symbolic",
+            Tone::Warn,
         );
         let build = row(
             &ctx.t("about.build"),
@@ -389,9 +402,21 @@ impl AboutUi {
             Tone::Grey,
         );
         build.set_visible(false);
-        let security = adw::ActionRow::builder().title(ctx.t("about.sec")).build();
+        let security = adw::ActionRow::builder()
+            .title(ctx.t("about3.sec.title"))
+            .build();
         let security_icon = style::chip("dialog-question-symbolic", Tone::Grey, 20);
         security.add_prefix(&security_icon);
+        let security_chip = gtk4::Label::builder()
+            .css_classes(["pill-chip"])
+            .valign(gtk4::Align::Center)
+            .build();
+        security.add_suffix(&security_chip);
+        let archive = adw::PreferencesGroup::builder()
+            .title(ctx.t("about3.archive"))
+            .visible(false)
+            .build();
+        archive.add(&security);
         let update = row(
             &ctx.t("upd.title"),
             "",
@@ -408,10 +433,11 @@ impl AboutUi {
         update.add_suffix(&update_spin);
         update.add_suffix(&update_btn);
         g.add(&version);
-        g.add(&security);
+        g.add(&password);
         g.add(&build);
         g.add(&update);
         page.add(&g);
+        page.add(&archive);
 
         let specs = adw::PreferencesGroup::builder()
             .title(ctx.t("about.hw"))
@@ -439,6 +465,9 @@ impl AboutUi {
             build,
             security,
             security_icon,
+            security_chip,
+            archive,
+            password,
             update,
             update_btn,
             update_spin,
@@ -498,35 +527,47 @@ impl AboutUi {
 
     pub fn update(&self, w: &Value) {
         let t = &self.ctx.texts;
-        let prot = w["lock"]["protection"]
-            .as_str()
-            .map(|p| t.t(&format!("about.protection.{p}")));
+        let v = alp_screen::about_view::about_view(w);
         // One product name on screen (UX review P1 daily 6).
-        let release = w["system"]["release"]
-            .as_str()
-            .unwrap_or("ALPArchive")
-            .replacen("ALP-OS", "ALPArchive", 1);
-        let line = [Some(release), prot]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-        self.version.set_subtitle(&line);
-        let (icon, tone, key) = alp_screen::model::security::of(w).parts();
-        self.security_icon.set_icon_name(Some(icon));
-        for tc in [Tone::Ok, Tone::Warn, Tone::Bad, Tone::Blue, Tone::Grey] {
-            self.security_icon.remove_css_class(tc.class());
-        }
-        self.security_icon.add_css_class(
-            match tone {
-                "blue" => Tone::Blue,
-                "warn" => Tone::Warn,
-                _ => Tone::Grey,
+        let version = match &v.version {
+            Some(ver) => t.fill("about3.version", &[("v", ver)]),
+            None => w["system"]["release"]
+                .as_str()
+                .unwrap_or("ALPArchive")
+                .replacen("ALP-OS", "ALPArchive", 1),
+        };
+        self.version
+            .set_subtitle(&gtk4::glib::markup_escape_text(&format!(
+                "{version} · {}",
+                t.t(v.mode.key())
+            )));
+        self.password.set_subtitle(&t.t(if v.password_set {
+            "about3.pw.set"
+        } else {
+            "about3.pw.none"
+        }));
+        self.archive.set_visible(v.security.is_some());
+        if let Some(sec) = v.security {
+            self.security
+                .set_subtitle(&gtk4::glib::markup_escape_text(&t.t(sec.key)));
+            self.security_chip.set_label(&t.t(sec.chip.key()));
+            self.security_icon.set_icon_name(Some(if sec.closed {
+                "channel-secure-symbolic"
+            } else {
+                "channel-insecure-symbolic"
+            }));
+            for tc in [Tone::Ok, Tone::Warn, Tone::Bad, Tone::Blue, Tone::Grey] {
+                self.security_icon.remove_css_class(tc.class());
+                self.security_chip.remove_css_class(tc.class());
             }
-            .class(),
-        );
-        self.security
-            .set_subtitle(&gtk4::glib::markup_escape_text(&t.t(key)));
+            let tone = match sec.chip {
+                alp_screen::home_view::Chip::Encrypted => Tone::Blue,
+                alp_screen::home_view::Chip::NotEncrypted => Tone::Warn,
+                _ => Tone::Grey,
+            };
+            self.security_icon.add_css_class(tone.class());
+            self.security_chip.add_css_class(tone.class());
+        }
         match w["system"]["build"].as_str().filter(|b| !b.is_empty()) {
             Some(b) => {
                 self.build.set_subtitle(b);
