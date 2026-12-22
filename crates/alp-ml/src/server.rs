@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The listening loop: one thread per connection, a cap on connections,
+//! and one model run at a time.
+//!
+//! The photo service keeps its connection open between calls, so
+//! connections are kept alive; a connection that sends nothing for
+//! [`IDLE`] is closed.
+
+use crate::http::{self, HttpError, Limits};
+use crate::protocol::{self, Engine};
+use std::io::{BufReader, BufWriter};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// A connection that sends nothing for this long is closed.
+pub const IDLE: Duration = Duration::from_secs(90);
+
+/// Most connections at once; more are answered 503 and closed.
+pub const MAX_CONNECTIONS: usize = 8;
+
+pub type Shared = Arc<Mutex<dyn Engine + Send>>;
+
+fn one(stream: TcpStream, engine: &Shared, limits: Limits) {
+    if stream.set_read_timeout(Some(IDLE)).is_err() || stream.set_write_timeout(Some(IDLE)).is_err()
+    {
+        return;
+    }
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
+    let mut r = BufReader::new(read_half);
+    let mut w = BufWriter::new(stream);
+    loop {
+        let req = match http::read_request(&mut r, limits) {
+            Ok(Some(req)) => req,
+            Ok(None) | Err(HttpError::Io(_)) => return,
+            Err(HttpError::Bad(m)) => {
+                let body = serde_json::json!({ "detail": m }).to_string();
+                let _ =
+                    http::write_response(&mut w, 400, "application/json", body.as_bytes(), false);
+                return;
+            }
+            Err(HttpError::TooLarge) => {
+                let _ = http::write_response(
+                    &mut w,
+                    413,
+                    "application/json",
+                    b"{\"detail\":\"too large\"}",
+                    false,
+                );
+                return;
+            }
+        };
+        let answer = {
+            // A panic in a model run poisons the lock; the next request
+            // still gets an answer instead of the server hanging.
+            let mut e = match engine.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            protocol::handle(&req, &mut *e)
+        };
+        let body = if req.method == "HEAD" {
+            &[][..]
+        } else {
+            &answer.body[..]
+        };
+        if http::write_response(
+            &mut w,
+            answer.status,
+            answer.content_type,
+            body,
+            req.keep_alive,
+        )
+        .is_err()
+            || !req.keep_alive
+        {
+            return;
+        }
+    }
+}
+
+/// Serves until the listener fails.
+pub fn serve(
+    listener: &TcpListener,
+    engine: &Shared,
+    limits: Limits,
+    max: usize,
+) -> std::io::Result<()> {
+    let open = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        if open.fetch_add(1, Ordering::SeqCst) >= max {
+            open.fetch_sub(1, Ordering::SeqCst);
+            let mut w = stream;
+            let _ = http::write_response(
+                &mut w,
+                503,
+                "application/json",
+                b"{\"detail\":\"busy\"}",
+                false,
+            );
+            continue;
+        }
+        let (engine, open) = (engine.clone(), open.clone());
+        std::thread::spawn(move || {
+            one(stream, &engine, limits);
+            open.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::EngineError;
+    use std::io::{Read, Write};
+
+    struct Echo;
+    impl Engine for Echo {
+        fn image(&mut self, _: &str, b: &[u8]) -> Result<(Vec<f32>, usize, usize), EngineError> {
+            Ok((vec![b.len() as f32], 1, 1))
+        }
+        fn text(&mut self, _: &str, t: &str) -> Result<Vec<f32>, EngineError> {
+            Ok(vec![t.len() as f32])
+        }
+    }
+
+    fn start(max: usize) -> std::net::SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let e: Shared = Arc::new(Mutex::new(Echo));
+        std::thread::spawn(move || serve(&l, &e, http::LIMITS, max));
+        addr
+    }
+
+    fn get_all(s: &mut TcpStream) -> String {
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn answers_over_a_kept_connection() {
+        let addr = start(4);
+        let mut s = TcpStream::connect(addr).unwrap();
+        let form = "--B\r\nContent-Disposition: form-data; name=\"entries\"\r\n\r\n{\"clip\":{\"textual\":{\"modelName\":\"m\"}}}\r\n--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\ndog\r\n--B--\r\n";
+        write!(
+            s,
+            "GET /ping HTTP/1.1\r\n\r\nPOST /predict HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{form}",
+            form.len()
+        )
+        .unwrap();
+        let out = get_all(&mut s);
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(out.contains("pong"));
+        assert!(out.contains("{\"clip\":\"[3]\"}"), "{out}");
+    }
+
+    #[test]
+    fn bad_and_huge_requests_close_with_an_error() {
+        let addr = start(4);
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(b"GARBAGE\r\n\r\n").unwrap();
+        assert!(get_all(&mut s).starts_with("HTTP/1.1 400"));
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(b"POST /predict HTTP/1.1\r\nContent-Length: 999999999999\r\n\r\n")
+            .unwrap();
+        assert!(get_all(&mut s).starts_with("HTTP/1.1 413"));
+    }
+
+    #[test]
+    fn too_many_connections_get_busy() {
+        let addr = start(1);
+        let _held = TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let mut s = TcpStream::connect(addr).unwrap();
+        assert!(get_all(&mut s).starts_with("HTTP/1.1 503"));
+    }
+}
