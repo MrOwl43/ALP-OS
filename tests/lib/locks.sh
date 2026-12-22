@@ -20,18 +20,30 @@ case $resource in
     *) echo "locks.sh: unknown resource '$resource'" >&2; exit 2 ;;
 esac
 
+# macOS has no flock(1): fall back to an atomic mkdir lock, released on exit.
+have_flock() { command -v flock >/dev/null 2>&1; }
+take_slot() {
+    if have_flock; then flock -n 9; return; fi
+    if mkdir "$1.d" 2>/dev/null; then
+        # shellcheck disable=SC2064  # expand now: $1 is gone when the trap runs
+        trap "rmdir '$1.d' 2>/dev/null" EXIT
+        return 0
+    fi
+    return 1
+}
+
 dir=${ALP_LOCK_DIR:-${XDG_RUNTIME_DIR:-/tmp}/alp-os-locks}
 mkdir -p "$dir"
 waited=0
 while :; do
     for ((i = 1; i <= slots; i++)); do
-        exec 9>"$dir/$resource.$i.lock"
-        if flock -n 9; then
+        if have_flock; then exec 9>"$dir/$resource.$i.lock"; fi
+        if take_slot "$dir/$resource.$i.lock"; then
             (( waited == 0 )) || echo "locks.sh: got $resource slot $i after ${waited}s" >&2
             "$@"
             exit $?
         fi
-        exec 9>&-
+        if have_flock; then exec 9>&-; fi
     done
     (( waited % 60 == 0 )) && echo "locks.sh: waiting for a free $resource slot ($slots in use)" >&2
     sleep 2
