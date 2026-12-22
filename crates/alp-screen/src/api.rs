@@ -183,12 +183,31 @@ impl Client {
             percent_encode(media),
             percent_encode(&serde_json::to_string(path).unwrap_or_default())
         );
+        self.get_raw(&q, max, "media.unreadable")
+    }
+
+    /// One face picture for Settings > People (`faces/face`): the photo
+    /// service's preview of `asset`, a JPEG. alpd serves only photos named
+    /// in the last review.
+    pub fn get_face_picture(&self, asset: &str, max: usize) -> Result<Vec<u8>, ApiError> {
+        let q = format!("faces/face?asset={}", percent_encode(asset));
+        self.get_raw(&q, max, "faces.unreadable").map(|(_, b)| b)
+    }
+
+    /// A GET whose answer is bytes, not JSON: its content type and the first
+    /// `max` bytes. An error answer is read as alpd's JSON error.
+    fn get_raw(
+        &self,
+        q: &str,
+        max: usize,
+        fallback_key: &str,
+    ) -> Result<(String, Vec<u8>), ApiError> {
         let cookie = self
             .session
             .lock()
             .ok()
             .and_then(|s| s.as_ref().map(|c| c.to_string()));
-        let mut req = request("GET", &q, None, cookie.as_deref());
+        let mut req = request("GET", q, None, cookie.as_deref());
         req.truncate(req.len() - 2);
         req += &format!("Range: bytes=0-{}\r\n\r\n", max.saturating_sub(1));
         let mut s = self.connect()?;
@@ -225,7 +244,7 @@ impl Client {
         Err(ApiError {
             key: e["error"]["key"]
                 .as_str()
-                .unwrap_or("media.unreadable")
+                .unwrap_or(fallback_key)
                 .to_string(),
             message: e["error"]["message"]
                 .as_str()
