@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
+use alp_live::importjob::Choice;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, export, format, immich, immich_restore,
     importjob, index, job, live, name, pairing, pool, poolcheck, prefs, qr, reboot_schedule,
@@ -2747,13 +2748,15 @@ impl Live {
         Ok(Response::json(202, &json!({})))
     }
 
-    /// `POST media/import/start {folders?}`: copy what the last look found,
-    /// all of it or only those of `state.import.folders` (by number).
+    /// `POST media/import/start {folders?}` or `{picked}`: copy what the last
+    /// look found, all of it, or only those of `state.import.folders` (by
+    /// number), or the files chosen one by one.
     fn import_start(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let picked = match b.get("folders") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(
+            _ if !b["picked"].is_null() => Choice::Files(live_files::import_picked(&b["picked"])?),
+            None | Some(Value::Null) => Choice::All,
+            Some(v) => Choice::Folders(
                 v.as_array()
                     .and_then(|a| {
                         a.iter()
@@ -2766,7 +2769,7 @@ impl Live {
             ),
         };
         self.import_may()?;
-        importjob::start(picked.as_deref())?;
+        importjob::start(picked)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -3123,6 +3126,8 @@ impl Live {
                 .and_then(|()| self.archive_test_old(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
+            // "Save log to USB": the screen's messages as a text file.
+            "log/save" if post => body(req).and_then(|b| live_media::log_save(&b)),
             "disks/eject" if post => self.disks_eject(req),
             "prefs" if post => self.prefs_set(req),
             "clock/sync" if post => body(req).and_then(|_| {
@@ -3253,6 +3258,15 @@ impl Live {
             // Import (ADR 0051): look through a disk, then copy.
             "media/import/look" if post => self.import_look(req),
             "media/import/start" if post => self.import_start(req),
+            // The picker: single files of what the look found.
+            "media/import/list" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::import_list(&b)),
+            "media/import/sum" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::import_sum(&b)),
             "media/import/stop" if post => {
                 importjob::ask_stop();
                 Ok(Response::json(200, &json!({})))
@@ -3397,6 +3411,7 @@ impl Live {
             | "archive/test-old"
             | "disks"
             | "events"
+            | "log/save"
             | "disks/eject"
             | "prefs"
             | "clock/sync"
@@ -3429,6 +3444,8 @@ impl Live {
             | "files/export/stop"
             | "media/import/look"
             | "media/import/start"
+            | "media/import/list"
+            | "media/import/sum"
             | "media/import/stop"
             | "archive/cancel"
             | "password/check"
@@ -6502,6 +6519,7 @@ const FEATURES: &[&str] = &[
     "recovery_commit",
     "disks",
     "events",
+    "log_save",
     "disk_check",
     "disk_eject",
     "status_levels",
@@ -6511,6 +6529,7 @@ const FEATURES: &[&str] = &[
     "archive_import",
     "archive_files",
     "archive_export",
+    "pick_files",
     "archive_name",
     "clock",
     "gallery_session",

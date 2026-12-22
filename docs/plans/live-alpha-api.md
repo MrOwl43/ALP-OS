@@ -833,6 +833,10 @@ What alpd did to disks, oldest first: the last 200 events since alpd started. Be
 - **The list lives in alpd's memory.** A local process cannot add to it: a journal line tagged like ours never reaches it (review R5).
 - **The journal also gets each event**, as an `ALP-EVENT …` line from alpd.service.
 
+### `POST /api/v1/live/log/save` → 200 `{ "file": "ALP-OS log 2026-12-22.txt" }` (feature `log_save`)
+
+Body `{"media": "<id from state.media>", "lines": ["…"]}` (1 to 400 lines). Writes the screen's messages as a text file into the root of the disk (exFAT, FAT32 or NTFS), never over a file that is there, and lets go of the disk again. alpd takes out of every line what looks like a secret (`alp_live::logsave::clean`): recovery words in a row, keys and tokens, codes in groups, what follows `?` or `#` in a link, and what follows `password:`, `token=` and the like. `409 media.busy`, `409 export.busy`, `422 export.disk`, `500 log.save`.
+
 ### `POST /api/v1/live/disks/eject` → 200 `{}` (feature `disk_eject`, T58)
 
 Body `{"disk_id": "sdb-12"}`.
@@ -981,7 +985,7 @@ the archive's disk; allowed file systems only).
 - `POST media/import/look {media, folders?}` (feature `archive_import`, ADR 0051) → 202 `{}`:
   look for photos and videos on an open or closed disk, all of it or in `folders` (each a list of
   names). `POST media/import/start {folders?}` → 202: copy what was found, all of it or only the
-  numbers `folders` of `state.import.folders`. `POST media/import/stop` → 200:
+  numbers `folders` of `state.import.folders`, or the files `picked` (below). `POST media/import/stop` → 200:
   stop after the file being copied; a later look and start go on from there. `409 import.busy`,
   `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
 - `state.import` (signed-in console only): `phase` `none`, `looking`, `found`, `running`, `done` or
@@ -1010,6 +1014,21 @@ the archive's disk; allowed file systems only).
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
+- **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
+  archive. `files/list` with `flat: true` answers without folders; each file then has an `id` (16 hex digits), its
+  `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
+  `pictures: true` (photos and videos only), `dirs: true` (the menu of folders in `dirs`, at most 300), `groups`.
+  `POST media/import/list {folder, format, search, offset, groups}` → the same for what the last look found (`folder`: a
+  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`.
+- **A choice** is `picked: {files: [id], groups: [filter], except: [[id, n]]}`: single files (at most 3000), everything a
+  filter finds (at most 40 groups; a filter is what the list takes), and files taken out of the first `n` groups. `group` in
+  a list is the last of the `groups` asked with that finds the file. `files/export/find {picked}` → `{files, bytes, chosen}`
+  and `media/import/sum {picked}` → `{files, bytes}` count it; `files/export/start {media, picked}` and
+  `media/import/start {picked}` copy it. Files beside a photo (`.xmp`, `.aae`) go with their photo. An id that is on no list
+  is no file.
+- `GET files/view?…&small=1` and `GET media/file?…&small=1`: a small picture for a grid. From a disk, the one the camera
+  put into the JPEG (`Content-Type: image/jpeg; turn=90` when it has to be turned), else the picture itself up to 3 MB,
+  else `422 media.type`. The photo itself is not read.
 - The archive's name (feature `archive_name`): 1 to 40 characters, kept inside the archive, so it goes with the disk
   and an encrypted disk does not show it. `state.archive.name`: text or `null` (no name yet, or the console is signed
   out); while the disk is away, the last name seen. `password/setup` and `install/start` take `archive_name` (text or

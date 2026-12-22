@@ -44,7 +44,7 @@ impl FileType {
         }
     }
 
-    fn from_word(w: &str) -> FileType {
+    pub fn from_word(w: &str) -> FileType {
         FileType::ALL
             .into_iter()
             .find(|k| k.word() == w)

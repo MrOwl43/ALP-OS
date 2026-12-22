@@ -269,6 +269,7 @@ impl FilesUi {
                     .min_columns(3)
                     .max_columns(5)
                     .single_click_activate(true)
+                    .tab_behavior(gtk4::ListTabBehavior::Item)
                     .css_classes(["files-grid"])
                     .build()
             };
@@ -314,6 +315,7 @@ impl FilesUi {
                     .model(&gtk4::NoSelection::new(Some(rows.clone())))
                     .factory(&f)
                     .single_click_activate(true)
+                    .tab_behavior(gtk4::ListTabBehavior::Item)
                     .show_separators(true)
                     .css_classes(["files-list"])
                     .build()

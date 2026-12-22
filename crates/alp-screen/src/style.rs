@@ -632,6 +632,25 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .files-grid, .files-list { background: transparent; }
 .files-grid > child { border-radius: 10px; }
 .alp .files-list > row { min-height: 0; padding: 7px 8px; }
+
+/* Choosing single files (demo 0.28 picker24) */
+.pick-grid { background: transparent; }
+.pick-grid > child { border-radius: 14px; padding: 5px; background: none; }
+.pick-cell { padding: 8px; border-radius: 12px; border: 2px solid transparent; background-color: @a_surf; }
+.pick-grid > child:hover .pick-cell:not(.on) { border-color: @a_line; }
+.pick-cell.on { border-color: #3584e4; background-color: mix(@a_surf, #3584e4, 0.13); }
+.pick-picture { border-radius: 6px; background-color: @a_surf2; }
+.pick-tick { min-width: 20px; min-height: 20px; border-radius: 999px; border: 1px solid #ffffff;
+  background-color: rgba(24,25,29,0.47); color: #ffffff; margin: 5px; }
+.pick-cell.on .pick-tick { background-color: #2165bf; }
+.pick-tick image { color: #ffffff; }
+.pick-play { min-width: 30px; min-height: 30px; border-radius: 999px; background-color: rgba(0,0,0,0.6); }
+.pick-play image { color: #ffffff; }
+.pick-side { border-radius: 16px; padding: 14px; background-color: @a_surf; }
+.pick-side listview { background: transparent; }
+.pick-side listview > row { border-radius: 10px; padding: 7px 6px; min-height: 0; }
+.pick-side listview > row:hover { background-color: @a_surf2; }
+.pick-frame { border: 1px solid #3584e4; border-radius: 4px; background-color: rgba(53,132,228,0.15); }
 "#;
 
 /// Opens a done setup step again (main.rs), with the words for its
