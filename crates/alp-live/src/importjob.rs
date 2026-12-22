@@ -131,6 +131,10 @@ fn why(s: &Stop) -> (&'static str, String) {
                 more.div_ceil(1_000_000_000).max(1)
             ),
         ),
+        Stop::Meta => (
+            "import.dates",
+            "The dates of the photos could not be read, so nothing more was copied. Restart the computer and try again.".into(),
+        ),
         Stop::Archive(e) => {
             eprintln!("alpd: import: {e}");
             (
@@ -359,7 +363,7 @@ struct Exif {
 const ASK: [&str; 19] = [
     // No settings of anybody's; must come first.
     "-config",
-    "/dev/null",
+    "",
     "-json",
     "-fast",
     "-m",
@@ -418,12 +422,17 @@ fn answers(out: &[u8]) -> HashMap<String, Facts> {
         .collect()
 }
 
-impl import::Meta for Exif {
-    fn read(&mut self, files: &[PathBuf]) -> Vec<Facts> {
+impl Exif {
+    /// The program with `args` and `list` on its input; its output.
+    fn run(&self, args: &[&str], list: String) -> std::io::Result<std::process::Output> {
         let mut c = Command::new("systemd-run");
         c.args(["--quiet", "--pipe", "--wait", "--collect"]);
         for p in [
             "DynamicUser=yes",
+            // An old computer's disk (ext4, HFS+) has folders only their
+            // owner may open. It may read past that, and nothing else.
+            "AmbientCapabilities=CAP_DAC_READ_SEARCH",
+            "CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
             "PrivateNetwork=yes",
             "RestrictAddressFamilies=none",
             "ProtectSystem=strict",
@@ -436,10 +445,11 @@ impl import::Meta for Exif {
             "RestrictNamespaces=yes",
             "LockPersonality=yes",
             "NoNewPrivileges=yes",
-            "CapabilityBoundingSet=",
             "SystemCallArchitectures=native",
+            // This set lacks the call that opens a file by its number,
+            // which with the right above would reach past these folders.
             "SystemCallFilter=@system-service",
-            "InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/log",
+            "InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/lib/private -/var/log -/etc/shadow -/etc/gshadow -/etc/ssh -/run/credentials",
             "MemoryMax=1G",
             "TasksMax=16",
             "LimitCORE=0",
@@ -451,10 +461,8 @@ impl import::Meta for Exif {
             "-p",
             &format!("BindReadOnlyPaths={}:{SEEN}", self.root.display()),
         ]);
-        c.arg("exiftool").args(ASK);
-        let list = asked(files);
-        let out = c
-            .stdin(Stdio::piped())
+        c.arg("exiftool").args(args);
+        c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -469,20 +477,64 @@ impl import::Meta for Exif {
                 let o = child.wait_with_output();
                 let _ = w.join();
                 o
-            });
-        // A file it cannot read makes it end with an error, with an answer
-        // for the others all the same.
-        let mut by = match out {
-            Ok(o) => answers(&o.stdout),
-            Err(e) => {
-                eprintln!("alpd: import: dates and cameras not read: {e}");
-                HashMap::new()
+            })
+    }
+}
+
+type Answers = HashMap<String, Facts>;
+
+/// Asks for `files`; where the program breaks on them, for each half, so
+/// one bad file costs only its own date. `ask`: the answers, or `None` when
+/// it broke. `works`: does it work at all?
+fn read_in_parts(
+    files: &[PathBuf],
+    ask: &dyn Fn(&[PathBuf]) -> Option<Answers>,
+    works: &dyn Fn() -> bool,
+) -> Option<Answers> {
+    if let Some(a) = ask(files) {
+        return Some(a);
+    }
+    if !works() {
+        return None;
+    }
+    if files.len() < 2 {
+        return Some(HashMap::new());
+    }
+    let (a, b) = files.split_at(files.len() / 2);
+    let mut all = read_in_parts(a, ask, works)?;
+    all.extend(read_in_parts(b, ask, works)?);
+    Some(all)
+}
+
+impl import::Meta for Exif {
+    fn read(&mut self, files: &[PathBuf]) -> Option<Vec<Facts>> {
+        let ask = |files: &[PathBuf]| {
+            let list = asked(files);
+            if list.is_empty() {
+                return Some(HashMap::new());
             }
+            // A file it cannot read makes it end with an error, with an
+            // answer for the others all the same: only no answer is a break.
+            let o = self.run(&ASK, list).ok()?;
+            serde_json::from_slice::<Value>(&o.stdout).ok()?;
+            Some(answers(&o.stdout))
         };
-        files
-            .iter()
-            .map(|f| f.to_str().and_then(|f| by.remove(f)).unwrap_or_default())
-            .collect()
+        let works = || {
+            let ok = self
+                .run(&["-ver"], String::new())
+                .is_ok_and(|o| o.status.success() && !o.stdout.is_empty());
+            if !ok {
+                eprintln!("alpd: import: ExifTool does not start");
+            }
+            ok
+        };
+        let mut by = read_in_parts(files, &ask, &works)?;
+        Some(
+            files
+                .iter()
+                .map(|f| f.to_str().and_then(|f| by.remove(f)).unwrap_or_default())
+                .collect(),
+        )
     }
 }
 
@@ -548,6 +600,22 @@ mod tests {
             asked(&files),
             format!("{SEEN}/-execute.jpg\n{SEEN}/DCIM/1.jpg\n")
         );
+    }
+
+    #[test]
+    fn one_bad_file_costs_only_its_own_date() {
+        let files: Vec<PathBuf> = (0..9).map(|n| format!("{n}.jpg").into()).collect();
+        let ask = |f: &[PathBuf]| {
+            (!f.contains(&"5.jpg".into())).then(|| {
+                f.iter()
+                    .map(|f| (f.to_string_lossy().into_owned(), Facts::default()))
+                    .collect::<HashMap<_, _>>()
+            })
+        };
+        let all = read_in_parts(&files, &ask, &|| true).unwrap();
+        assert_eq!(all.len(), 8);
+        assert!(!all.contains_key("5.jpg"));
+        assert_eq!(read_in_parts(&files, &ask, &|| false), None);
     }
 
     #[test]

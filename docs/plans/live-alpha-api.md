@@ -990,7 +990,7 @@ the archive's disk; allowed file systems only).
   archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
   `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
   `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
-  `import.stopped`, `import.unplugged`, `import.full`, `import.failed`.
+  `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.
 - `GET media/file?media=<id>&path=<JSON list, URL-encoded>`: only on an open disk;
   `GET` only (no `HEAD`); only `.jpg .jpeg .png .gif .webp .bmp .mp4 .m4v .mov .webm`
   and, always as `text/plain; charset=utf-8`, `.txt .log .md .csv .json .xml .ini

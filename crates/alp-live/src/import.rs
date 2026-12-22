@@ -52,9 +52,10 @@ pub struct Facts {
 }
 
 /// Reads dates and cameras (an outside program; no parser of our own).
-/// Answers in the order asked; `None` where a file says nothing.
+/// Answers in the order asked. `None`: the program does not work at all;
+/// the import stops, for every photo would land under "Unknown camera".
 pub trait Meta {
-    fn read(&mut self, files: &[PathBuf]) -> Vec<Facts>;
+    fn read(&mut self, files: &[PathBuf]) -> Option<Vec<Facts>>;
 }
 
 /// Why an import ended before its end. Each can go on later.
@@ -68,6 +69,8 @@ pub enum Stop {
     Full { more: u64 },
     /// The archive cannot be written.
     Archive(String),
+    /// Dates and cameras cannot be read.
+    Meta,
 }
 
 /// What was found on the disk.
@@ -898,7 +901,7 @@ impl Work<'_> {
             });
         }
         let paths: Vec<PathBuf> = items.iter().map(|i| i.path.clone()).collect();
-        let mut facts = meta.read(&paths);
+        let mut facts = meta.read(&paths).ok_or(Stop::Meta)?;
         facts.resize(items.len(), Facts::default());
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Stop::Asked);
@@ -1141,11 +1144,11 @@ mod tests {
     /// Every `.jpg` was taken with a Canon on 14 August 2023.
     struct Canon;
     impl Meta for Canon {
-        fn read(&mut self, files: &[PathBuf]) -> Vec<Facts> {
+        fn read(&mut self, files: &[PathBuf]) -> Option<Vec<Facts>> {
             files
                 .iter()
                 .map(|f| {
-                    if f.to_string_lossy().ends_with(".jpg") {
+                    Some(if f.to_string_lossy().ends_with(".jpg") {
                         Facts {
                             taken: Day::new(2023, 8, 14),
                             make: Some("Canon".into()),
@@ -1153,7 +1156,7 @@ mod tests {
                         }
                     } else {
                         Facts::default()
-                    }
+                    })
                 })
                 .collect()
         }
@@ -1220,6 +1223,32 @@ mod tests {
         t.scan();
         let (stop, at) = t.run(KEEP_FREE + 2).unwrap_err();
         assert_eq!((stop, at.files), (Stop::Full { more: 1 }, 0));
+        assert!(t.has().is_empty());
+        assert_eq!(t.run(ROOM).unwrap().photos, 1);
+    }
+
+    #[test]
+    fn nothing_is_sorted_by_guesses_when_dates_cannot_be_read() {
+        struct Broken;
+        impl Meta for Broken {
+            fn read(&mut self, _: &[PathBuf]) -> Option<Vec<Facts>> {
+                None
+            }
+        }
+        let t = Disk::new("nometa");
+        t.put("IMG_1.jpg", "one");
+        t.scan();
+        let (stop, at) = run(
+            &t.p,
+            &Source::Inbox,
+            &mut Broken,
+            &|| ROOM,
+            &|_| Day::new(2024, 1, 5).unwrap(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!((stop, at.files), (Stop::Meta, 0));
         assert!(t.has().is_empty());
         assert_eq!(t.run(ROOM).unwrap().photos, 1);
     }
