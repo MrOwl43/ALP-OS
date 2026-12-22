@@ -60,6 +60,8 @@ pub enum On {
     /// panel of its own.
     Frame,
     Panel,
+    /// The first question before a delete: a yellow disk.
+    Alert,
 }
 
 impl On {
@@ -69,6 +71,7 @@ impl On {
             On::Card => Ink::card(dark()),
             On::Frame => Ink::FRAME,
             On::Panel => Ink::page(true),
+            On::Alert => Ink::ALERT,
         }
     }
 }

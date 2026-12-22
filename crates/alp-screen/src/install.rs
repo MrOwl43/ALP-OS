@@ -453,6 +453,7 @@ fn page_with(
         .orientation(gtk4::Orientation::Vertical)
         .build();
     let w = style::window(&b, 1146);
+    w.set_margin_bottom(0);
     w.set_vexpand(true);
     outer.set_vexpand(true);
     outer.append(&w);
@@ -1018,6 +1019,8 @@ impl InstallUi {
         {
             let u = ui.clone();
             next.connect_clicked(move |_| u.advance());
+            let u = ui.clone();
+            ui.tiles.go.connect_clicked(move |_| u.advance());
         }
         ui.wire_rest(&refresh, &place_install, &place_keep, &slide, &go, &done);
         ui
@@ -1463,7 +1466,7 @@ impl InstallUi {
             let i = shown;
             shown += 1;
             let title = match way {
-                Way::Full => text(t, "install.way.full", "Install on this computer"),
+                Way::Full => way_tiles::pc_words(t, "install.way.full"),
                 Way::Internal => text(
                     t,
                     "install.way.internal",
@@ -2101,7 +2104,11 @@ impl InstallUi {
                 continue;
             };
             if let Some(s) = style::find_class(&p, "steps") {
-                s.set_visible(n > 0);
+                // In the first setup the top bar says where this is, and
+                // hides this line itself.
+                if n == 0 {
+                    s.set_visible(false);
+                }
             }
             if n > 0 {
                 let words = crate::setup::step_words(&self.texts, n, of, key);
@@ -2210,7 +2217,7 @@ impl InstallUi {
             &self.choose,
             match v {
                 View::Place => 936,
-                View::System if cards => 1144,
+                View::System | View::Photos if cards => 1144,
                 View::Second => 664,
                 _ => 984,
             },
@@ -2769,6 +2776,11 @@ impl InstallUi {
         }
         if self.keep_running.get() && !new_data {
             let none = self.data_checks.borrow().is_empty();
+            if !none && self.cards_on.get() {
+                // The bar under the cards already says what to press.
+                self.on_system.set("");
+                return;
+            }
             self.on_system.say(
                 "",
                 &if none {
@@ -2777,9 +2789,6 @@ impl InstallUi {
                         "install.keep.no_disk",
                         "To keep running from this USB stick, ALPArchive needs a second disk for your photos. Plug in a USB disk, then press Refresh.",
                     )
-                } else if self.cards_on.get() {
-                    // The cards have buttons, no ticks (demo 0.28's line).
-                    self.texts.t("install.keep.click")
                 } else {
                     text(
                         &self.texts,

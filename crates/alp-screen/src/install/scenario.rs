@@ -5,7 +5,7 @@
 
 use alp_screen::i18n::Texts;
 use alp_screen::model::install::Disk;
-use alp_screen::pictures::{Picture, Stop};
+use alp_screen::pictures::{Computer, Picture, Stop};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -44,6 +44,8 @@ pub struct Page {
     words: gtk4::Label,
     /// The computer that starts from the stick, and the map beside it.
     start: gtk4::Box,
+    map: gtk4::Box,
+    boot: gtk4::Box,
     stage: Stage,
     disks: gtk4::Box,
 }
@@ -75,24 +77,26 @@ impl Page {
             .css_classes(["scene-card"])
             .build();
         let head = gtk4::Box::builder().spacing(style::px(12)).build();
-        let i = style::glyph("alp:info", style::Tone::Blue, 24);
-        i.set_valign(gtk4::Align::Start);
-        head.append(&i);
-        let words = style::text("", &["lead"], false);
+        head.append(&style::chip("alp:info", style::Tone::Blue, 22));
+        let words = style::text("", &["scene-words"], false);
+        words.set_max_width_chars(-1);
         words.set_hexpand(true);
         head.append(&words);
+        head.add_css_class("scene-head");
         card.append(&head);
         let start = gtk4::Box::builder()
             .spacing(style::px(24))
             .halign(gtk4::Align::Center)
             .build();
-        start.append(&start_picture(t, On::Page));
-        start.append(&disk_page::live_map(t));
+        let boot = start_picture(t, On::Page);
+        start.append(&boot);
+        let map = gtk4::Box::builder().valign(gtk4::Align::Center).build();
+        start.append(&map);
         card.append(&start);
         let stage = Stage::new(On::Card, 1.0);
         card.append(&stage.root);
         let disks = gtk4::Box::builder()
-            .spacing(style::px(10))
+            .spacing(style::px(22))
             .halign(gtk4::Align::Center)
             .build();
         card.append(&disks);
@@ -102,6 +106,8 @@ impl Page {
             group,
             words,
             start,
+            map,
+            boot,
             stage,
             disks,
         }
@@ -112,9 +118,28 @@ impl Page {
         let find = |n: &str| all.iter().find(|d| d.name == n);
         let [title, d] = s.keys().map(|k| t.t(k));
         self.words.set_label(&d);
-        let live = matches!(s, Scenario::Live { .. });
-        self.start.set_visible(live);
-        self.stage.root.set_visible(!live);
+        // A laptop shows the map of the disk pages, a desktop the way of
+        // the photos (demo 0.28); from the stick both show how it starts.
+        let laptop = motion::computer() == Computer::Laptop;
+        let map = match s {
+            Scenario::Live { disk } => Some((None, disk)),
+            Scenario::Shared { disk } if laptop => Some((Some(disk), disk)),
+            Scenario::Apart { system, data } if laptop => data.first().map(|d| (Some(system), d)),
+            _ => None,
+        };
+        self.start.set_visible(map.is_some());
+        self.stage.root.set_visible(map.is_none());
+        self.boot.set_visible(matches!(s, Scenario::Live { .. }));
+        while let Some(c) = self.map.first_child() {
+            self.map.remove(&c);
+        }
+        if let Some((os, archive)) = map {
+            self.map.append(&disk_page::chosen_map(
+                t,
+                os.map(|d| icon(find(d))),
+                icon(find(archive)),
+            ));
+        }
         let phone = Stop::Phone(t.t("scene.phone"));
         let computer = |stick: bool, bays: Vec<String>, name: &str| Stop::Computer {
             on: motion::computer(),
@@ -164,7 +189,7 @@ impl Page {
         while let Some(c) = self.disks.first_child() {
             self.disks.remove(&c);
         }
-        for d in shown.into_iter().filter_map(find) {
+        for (i, d) in shown.into_iter().filter_map(find).enumerate() {
             let name = if d.model.is_empty() {
                 &d.name
             } else {
@@ -175,7 +200,19 @@ impl Page {
                 .css_classes(["scene-disk"])
                 .ellipsize(gtk4::pango::EllipsizeMode::End)
                 .build();
-            self.disks.append(&l);
+            let one = gtk4::Box::builder().spacing(style::px(8)).build();
+            if i > 0 {
+                one.add_css_class("scene-next");
+            }
+            one.append(
+                &gtk4::Label::builder()
+                    .label((i + 1).to_string())
+                    .css_classes(["scene-no"])
+                    .valign(gtk4::Align::Center)
+                    .build(),
+            );
+            one.append(&l);
+            self.disks.append(&one);
         }
         title
     }

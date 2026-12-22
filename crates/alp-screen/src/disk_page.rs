@@ -93,7 +93,7 @@ fn media(t: &str, paper: &str) -> String {
 /// The small map beside the title: ALP-OS from the stick (or onto the
 /// computer), and the photos onto the archive disk. The part this page is
 /// not about stands back; a finished first part has a tick.
-fn path_map(t: &Texts, page: Page) -> gtk4::Box {
+fn path_map(t: &Texts, page: Page, disks: Option<(&str, &str)>) -> gtk4::Box {
     let map = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .valign(gtk4::Align::Center)
@@ -110,13 +110,14 @@ fn path_map(t: &Texts, page: Page) -> gtk4::Box {
         i.add_css_class("in-words");
         i
     };
+    let (os, archive) = disks.unwrap_or(("alp:ssd", "alp:exthdd"));
     let photos = gtk4::Image::new();
     let ink = Ink::card(style::dark());
     style::paint_drawing(&photos, &media(ink.text, ink.paper), 54, ink.text);
     let lines = [
         (
             "1",
-            drawing(if full { "alp:ssd" } else { "alp:usbr" }, 43),
+            drawing(if full { os } else { "alp:usbr" }, 43),
             t.t(if page == Page::LiveArchive {
                 "disk.map.live"
             } else {
@@ -129,7 +130,7 @@ fn path_map(t: &Texts, page: Page) -> gtk4::Box {
             "2",
             photos,
             t.t("disk.map.archive"),
-            drawing("alp:exthdd", 43),
+            drawing(archive, 43),
             !on_os,
         ),
     ];
@@ -293,9 +294,16 @@ fn folded(name: &str, head: &gtk4::Box, inside: &gtk4::Box) -> gtk4::Box {
     fold
 }
 
-/// The map for the stick, once both of its parts are chosen.
-pub fn live_map(t: &Texts) -> gtk4::Box {
-    let m = path_map(t, Page::LiveArchive);
+/// The map once both of its parts are chosen: the pictures of the disk of
+/// ALP-OS (`None`: it stays on the stick) and of the archive's disk.
+pub fn chosen_map(t: &Texts, os: Option<&str>, archive: &str) -> gtk4::Box {
+    let page = if os.is_some() {
+        Page::FullArchive
+    } else {
+        Page::LiveArchive
+    };
+    let m = path_map(t, page, Some((os.unwrap_or_default(), archive)));
+    m.set_width_request(style::px(380));
     m.add_css_class("disk-page");
     m
 }
@@ -411,7 +419,7 @@ impl DiskPage {
         let head = gtk4::Box::builder().spacing(style::px(20)).build();
         head.append(&words);
         if page != Page::Restore {
-            head.append(&path_map(&self.texts, page));
+            head.append(&path_map(&self.texts, page, None));
         }
         self.list.append(&head);
         let Cards {
@@ -419,6 +427,17 @@ impl DiskPage {
             disks: usable,
             locked,
         } = cards;
+        // The disk (or stick) that holds ALP-OS has a line of its own under
+        // the title; it is not one of the disks that cannot be used.
+        let (holds_os, locked): (Vec<Card>, Vec<Card>) =
+            locked.into_iter().partition(|c| match c.locked.as_deref() {
+                Some("chosen_for_system") => true,
+                Some("start_stick") => page == Page::LiveArchive,
+                _ => false,
+            });
+        for c in &holds_os {
+            self.list.append(&self.os_line(c));
+        }
         let section = |s: &str, icon: &str| {
             let b = gtk4::Box::builder()
                 .spacing(style::px(9))
@@ -512,12 +531,46 @@ impl DiskPage {
             let fold = folded(&self.texts.t("disk.locked.title"), &head, &rows);
             self.list.append(&fold);
         }
+        if page == Page::FullSystem && usable.iter().any(|c| c.chips.iter().any(|ch| ch.system())) {
+            let n = style::Note::new("warn", "");
+            style::set_strong(&n.label, &self.texts.t("disk.os.deletes"));
+            n.root.set_visible(true);
+            self.list.append(&n.root);
+        }
         self.list
-            .append(&self.legend(has_rec, old, has_system, has_locked));
+            .append(&self.legend(!holds_os.is_empty(), has_rec, old, has_system, has_locked));
+    }
+
+    /// "Already chosen for ALP-OS": which disk, in one line.
+    fn os_line(&self, c: &Card) -> gtk4::Box {
+        let t = &self.texts;
+        let (words, tip) = if c.locked.as_deref() == Some("start_stick") {
+            ("disk.os.stick", "disk.os.stick.tip")
+        } else {
+            ("disk.os.chosen", "disk.os.tip")
+        };
+        let words = t.t(words);
+        let b = gtk4::Box::builder()
+            .spacing(style::px(10))
+            .css_classes(["os-line"])
+            .build();
+        b.append(&style::glyph("alp:check", style::Tone::Blue, 17));
+        let l = style::text(&words, &["dim-label"], false);
+        l.set_wrap(false);
+        b.append(&l);
+        let name = style::text(
+            &format!("{} \u{b7} {}", c.title, c.size),
+            &["os-name"],
+            false,
+        );
+        name.set_hexpand(true);
+        b.append(&name);
+        b.append(&style::Help::new(&t.t(tip), &words).button);
+        b
     }
 
     /// What the coloured edge of a card means.
-    fn legend(&self, rec: bool, old: bool, system: bool, locked: bool) -> gtk4::Box {
+    fn legend(&self, os: bool, rec: bool, old: bool, system: bool, locked: bool) -> gtk4::Box {
         let line = gtk4::Box::builder().css_classes(["disk-legend"]).build();
         let b = gtk4::Box::builder()
             .spacing(style::px(18))
@@ -529,6 +582,7 @@ impl DiskPage {
             ("leg-rec", "disk.legend.rec", rec),
             ("leg-old", "disk.legend.old", old),
             ("leg-sys", "disk.legend.system", system),
+            ("leg-os", "disk.legend.os", os),
             ("leg-off", "disk.legend.off", locked),
         ] {
             if !show {

@@ -68,6 +68,8 @@ pub struct WayTiles {
     /// "Use two hard disks", for running from the stick; shown when two
     /// disks that can be used are there.
     pub two: gtk4::CheckButton,
+    /// Continue inside the open answer.
+    pub go: gtk4::Button,
     /// The words that say "this laptop" on a laptop.
     lead: gtk4::Label,
     about: gtk4::Label,
@@ -141,7 +143,18 @@ impl WayTiles {
         let details = column(8);
         details.add_css_class("way-details");
         details.set_visible(false);
-        let next = Rc::new(style::Note::new("", ""));
+        let grid = gtk4::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(style::px(24))
+            .row_spacing(style::px(12))
+            .build();
+        details.append(&grid);
+        let go = gtk4::Button::builder()
+            .label(t.t("common.continue"))
+            .css_classes(["way-go"])
+            .halign(gtk4::Align::End)
+            .build();
+        details.append(&go);
         let mut full = gtk4::Label::new(None);
         let mut row_of = |kinds: &[Kind]| {
             let row = gtk4::Box::builder()
@@ -158,14 +171,16 @@ impl WayTiles {
                     full = name;
                 }
                 row.append(&one);
-                let (t2, d, n, key) = (t.clone(), details.clone(), next.clone(), k.key);
+                let (t2, d, g, key, class) =
+                    (t.clone(), details.clone(), grid.clone(), k.key, k.class);
                 c.connect_toggled(move |c| {
                     if c.is_active() {
-                        show_details(&t2, &d, key);
-                        n.set(&t2.t(&format!("install.way.{key}.next")));
+                        d.set_css_classes(&["way-details", class]);
+                        d.set_widget_name(key);
+                        show_details(&t2, &g, key);
+                        d.set_visible(true);
                     } else if d.widget_name() == key {
                         d.set_visible(false);
-                        n.set("");
                     }
                 });
                 checks.push((k.way, c));
@@ -191,7 +206,6 @@ impl WayTiles {
         hidden.append(&two);
         more.set_child(Some(&hidden));
         root.append(&more);
-        root.append(&next.root);
         // A way under More options that is set from elsewhere (Find the
         // best option) opens it.
         for (way, c) in &checks {
@@ -209,6 +223,7 @@ impl WayTiles {
             best,
             checks,
             two,
+            go,
             lead,
             about,
             full,
@@ -217,8 +232,7 @@ impl WayTiles {
 
     /// The words name the computer as it is: a laptop is a laptop (demo).
     pub fn name_computer(&self, t: &Texts) {
-        let laptop = style::motion::computer() == Computer::Laptop;
-        let say = |key: &str| t.t(&format!("{key}{}", if laptop { ".laptop" } else { "" }));
+        let say = |key: &str| pc_words(t, key);
         self.lead.set_label(&say("install.how.sub"));
         let quiet = glib::markup_escape_text(&say("install.best.d"));
         let safe = glib::markup_escape_text(&t.t("install.best.safe"));
@@ -320,40 +334,65 @@ fn tile(t: &Texts, k: &Kind, check: &gtk4::CheckButton) -> (gtk4::Overlay, gtk4:
         .can_target(false)
         .build();
     over.add_overlay(&down);
+    check.connect_toggled(move |c| {
+        down.set_label(if c.is_active() {
+            "\u{25b4}"
+        } else {
+            "\u{25be}"
+        });
+    });
     (over, name)
 }
 
-/// What the way means, in the demo's four lines (the last one of a full
-/// installation is the warning).
-fn show_details(t: &Texts, d: &gtk4::Box, key: &str) {
-    while let Some(c) = d.first_child() {
-        d.remove(&c);
+/// A text with the computer named as it is: "this laptop".
+pub fn pc_words(t: &Texts, key: &str) -> String {
+    let pc = match style::motion::computer() {
+        Computer::Laptop => "pc.laptop",
+        Computer::Desktop => "pc.computer",
+    };
+    t.fill(key, &[("pc", &t.t(pc))])
+}
+
+/// What the way means, in the demo's four points, two and two (the last
+/// one of a full installation is the warning).
+fn show_details(t: &Texts, g: &gtk4::Grid, key: &str) {
+    while let Some(c) = g.first_child() {
+        g.remove(&c);
     }
-    d.set_widget_name(key);
     for (n, icon) in icons(key).into_iter().enumerate() {
-        let warn = key == "full" && n == 3;
-        let line = gtk4::Box::builder().spacing(style::px(12)).build();
-        line.append(&style::glyph(
-            icon,
-            if warn { Tone::Warn } else { Tone::Blue },
-            24,
-        ));
-        line.append(&style::text(
-            &t.t(&format!("install.way.{key}.{}", n + 1)),
-            if warn { &["warning"] } else { &[] },
-            false,
-        ));
-        d.append(&line);
+        let warn = matches!((key, n), ("full", 3) | ("portable", 2));
+        let line = gtk4::Box::builder().spacing(style::px(10)).build();
+        let i = style::glyph(icon, if warn { Tone::Warn } else { Tone::Blue }, 22);
+        i.add_css_class("way-dot");
+        if !warn {
+            i.add_css_class(&format!("ink-{key}"));
+        }
+        i.set_valign(gtk4::Align::Center);
+        line.append(&i);
+        let words = style::text("", &["way-point"], false);
+        if warn {
+            words.add_css_class("warning");
+        }
+        style::set_strong(
+            &words,
+            &pc_words(t, &format!("install.way.{key}.{}", n + 1)),
+        );
+        words.set_hexpand(true);
+        line.append(&words);
+        g.attach(&line, (n % 2) as i32, (n / 2) as i32, 1, 1);
     }
-    d.set_visible(true);
 }
 
 fn icons(key: &str) -> [&'static str; 4] {
+    let pc = match style::motion::computer() {
+        Computer::Laptop => "alp:laptop",
+        Computer::Desktop => "alp:display",
+    };
     match key {
-        "live" => ["alp:usbalp", "alp:exthdd", "alp:laptop", "alp:done"],
-        "restore" => ["alp:exthdd", "alp:key", "alp:usbalp", "alp:install"],
-        "internal" => ["alp:usbalp", "alp:hddin", "alp:plug", "alp:done"],
-        "portable" => ["alp:folder", "alp:calendar", "alp:info", "alp:done"],
-        _ => ["alp:hddin", "alp:exthdd", "alp:clock", "alp:hazard"],
+        "live" => ["alp:usbr", "alp:exthddl", pc, "alp:done"],
+        "restore" => ["alp:exthddl", "alp:key", "alp:usbr", pc],
+        "internal" => ["alp:usbr", "alp:ssdin", "alp:hazardb", "alp:done"],
+        "portable" => ["alp:folder", "alp:calendar", "alp:error", "alp:done"],
+        _ => ["alp:ssdin", "alp:exthddl", "alp:power", "alp:hazard"],
     }
 }

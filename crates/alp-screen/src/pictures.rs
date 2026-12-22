@@ -46,6 +46,13 @@ impl Ink {
         }
     }
 
+    /// The first question before a delete.
+    pub const ALERT: Self = Self {
+        text: "#f5c211",
+        paper: "#303030",
+        ..Self::page(true)
+    };
+
     /// In the red frame of the delete screens, dark in both looks.
     pub const FRAME: Self = Self {
         text: "#ffffff",

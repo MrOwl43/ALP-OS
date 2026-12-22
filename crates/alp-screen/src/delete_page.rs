@@ -50,19 +50,10 @@ fn line(s: &str, classes: &[&str]) -> gtk4::Label {
     style::text(s, classes, true)
 }
 
-/// A line with the words between two `*` heavier.
+/// A centred line with the words between two `*` heavier.
 fn strong(s: &str, classes: &[&str]) -> gtk4::Label {
     let l = line("", classes);
-    let safe = gtk4::glib::markup_escape_text(s);
-    let mut out = String::new();
-    for (i, part) in safe.split('*').enumerate() {
-        if i % 2 == 1 {
-            out.push_str(&format!("<span weight=\"800\">{part}</span>"));
-        } else {
-            out.push_str(part);
-        }
-    }
-    l.set_markup(&out);
+    style::set_strong(&l, s);
     l
 }
 
@@ -184,6 +175,7 @@ impl DeletePage {
         let (wide, high) = match (striped, style::roomy()) {
             (true, true) => (1060, 578),
             (true, false) => (900, -1),
+            _ if page == Page::Popup => (520, -1),
             _ => (620, -1),
         };
         self.frame
@@ -242,11 +234,29 @@ impl DeletePage {
             }
             Page::Popup => {
                 let (title, body) = w.popup();
-                inner.append(&style::hero("user-trash-symbolic", Tone::Warn));
-                inner.append(&line(&title, &["title-1"]));
-                inner.append(&line(&body, &["lead"]));
+                // The disk's files fall into the bin, small and yellow.
+                let s = Stage::new(On::Alert, if style::roomy() { 0.74 } else { 0.6 });
+                s.show(Picture::Bin {
+                    disk: w.icon.into(),
+                });
+                s.root
+                    .set_accessible_role(gtk4::AccessibleRole::Presentation);
+                inner.append(&s.root);
+                inner.append(&line(&title, &["wiz-title"]));
+                let body = strong(&body, &["lead"]);
+                body.set_max_width_chars(46);
+                inner.append(&body);
+                row.set_spacing(style::px(12));
+                row.set_margin_top(style::px(8));
                 row.append(&cancel);
-                row.append(&forward(&self.texts.t("delete.button")));
+                let delete = style::button(
+                    "alp:trash",
+                    &self.texts.t("delete.button"),
+                    &["destructive-action", "pill", "wiz-btn"],
+                );
+                let me = self.clone();
+                delete.connect_clicked(move |_| me.step(true));
+                row.append(&delete);
                 inner.append(&row);
             }
             Page::Stop => {

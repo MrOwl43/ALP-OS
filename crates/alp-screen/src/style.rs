@@ -261,8 +261,12 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .hazard-inner label.wiz-why { color: #ffb3a8; font-size: 13.2pt; }
 .stage-words { font-size: 10.5pt; font-weight: 600; color: @a_txt; margin-top: 4px; }
 
-.scene-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 16px; padding: 20px 28px 22px 28px; }
-.scene-disk { background-color: @a_surf2; border-radius: 99px; padding: 5px 14px; font-size: 10.5pt; font-weight: 600; }
+.scene-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 16px; padding: 24px 32px 26px 32px; }
+.scene-disk { font-size: 10.6pt; font-weight: 600; color: @a_sub; }
+.scene-no { min-width: 22px; min-height: 22px; border-radius: 99px; background-color: @a_cb; color: @a_cbt; font-size: 9.75pt; font-weight: 700; }
+.scene-next { border-left: 1px solid @a_rule; padding-left: 22px; }
+.scene-words { font-size: 12.7pt; font-weight: 600; }
+.scene-head { border-bottom: 1px solid @a_rule; padding-bottom: 20px; }
 .step-no { min-width: 26px; min-height: 26px; border-radius: 99px; background-color: @a_cb; color: @a_cbt; font-weight: 700; }
 .boot-stage { background-color: @a_bg; border: 1px solid @a_rule; border-radius: 16px; padding: 9px 14px 12px 14px; }
 .boot-stage.dark { background-color: #242424; border-color: #424242; }
@@ -295,8 +299,10 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .hazard-inner check { margin-right: 6px; min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
 .hazard-inner check:checked { color: #d4202c; }
 /* The first popup and the Live notice: a dialog with a yellow top edge */
-.wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #26262b; }
-.wiz-popup-inner { padding: 26px 36px; }
+.wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: #303030; }
+.wiz-popup-inner { padding: 22px; }
+.wiz-popup-inner .wiz-title { font-size: 18pt; font-weight: 700; }
+.alp .wiz-popup-inner button.wiz-btn.pill { min-width: 56px; min-height: 28px; padding: 10px 28px; font-size: 12.6pt; }
 .wiz-shade { background-color: rgba(0,0,0,0.7); }
 .wiz-page { background-color: @a_bg; }
 
@@ -328,6 +334,11 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .disk-bar { min-height: 5px; border-radius: 9px; background-color: alpha(@a_txt, 0.13); }
 .disk-bar.big { min-height: 7px; }
 .disk-page flowboxchild { padding: 0; }
+.os-line { padding: 8px 18px 8px 24px; min-height: 25px; border-radius: 11px; background-color: @a_surf;
+  background-repeat: no-repeat; background-size: 9px 100%; background-position: left center;
+  background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 6px, #2a6fdb 6px, #2a6fdb 12px); }
+.disk-page .os-line label { font-size: 10.8pt; }
+.disk-page .os-line label.os-name { font-weight: 600; }
 .disk-fold { border-top: 1px solid @a_line; padding-top: 10px; margin-top: 2px; }
 .alp .disk-page button.disk-fold-head { min-height: 32px; padding: 0 2px; background: none; box-shadow: none; }
 .disk-page .disk-fold-head image { color: @a_sub; }
@@ -355,6 +366,7 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .leg-rec { background-color: #57e389; }
 .leg-old { background-image: repeating-linear-gradient(45deg, #2fbf71 0px, #2fbf71 4px, #d6dad7 4px, #d6dad7 8px); }
 .leg-sys { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 4px, #d4202c 4px, #d4202c 8px); }
+.leg-os { background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 4px, #2a6fdb 4px, #2a6fdb 8px); }
 .leg-off { background-color: #555555; }
 .path-map { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 17px; padding: 3px 13px; min-width: 286px; }
 .path-line { min-height: 54px; }
@@ -671,14 +683,35 @@ box.pill-chip.words-keep label { font-size: 11.4pt; }
 .alp button.way-tile.way-restore:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #f4c84f; color: #06201f; }
 .alp button.way-tile.way-internal:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #ae4d1d; }
 .alp button.way-tile.way-portable:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #944a99; }
-.alp button.way-tile.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { border-color: @a_bg; outline: 3px solid @a_txt; outline-offset: 0; }
+.alp button.way-tile.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline: 2px solid #2969bd; outline-offset: 2px; }
 .way-kind { font-size: 8.7pt; font-weight: 600; margin-bottom: 15px; }
 .way-name { font-size: 12.75pt; font-weight: 700; min-height: 42px; margin-bottom: 6px; }
 .way-sub { font-size: 10.5pt; }
 .way-chosen { background-color: #ffffff; color: #202022; border-radius: 99px; padding: 3px 10px; font-size: 9.8pt; font-weight: 700; }
 .alp button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 25px; min-height: 25px; background: none; color: #ffffff; border: 1.5px solid rgba(255,255,255,0.55); }
 .alp overlay > button.way-restore + button.help-btn.way-help:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { color: #06201f; border-color: rgba(6,32,31,0.55); }
-.way-details { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 14px 18px; }
+.alp button.way-tile.way-live.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline-color: #187452; }
+.alp button.way-tile.way-restore.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline-color: #f4c84f; }
+.alp button.way-tile.way-internal.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline-color: #ae4d1d; }
+.alp button.way-tile.way-portable.sel:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { outline-color: #944a99; }
+.alp button.way-tile.sel:focus-visible:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { border-color: @a_txt; }
+.way-details { background-color: @a_surf; border: 2px solid #2969bd; border-radius: 14px; padding: 14px 16px; }
+.way-details.way-live { border-color: #187452; }
+.way-details.way-restore { border-color: #f4c84f; }
+.way-details.way-internal { border-color: #ae4d1d; }
+.way-details.way-portable { border-color: #944a99; }
+.way-dot { padding: 6px; border-radius: 99px; background-color: alpha(#2969bd, 0.18); }
+.way-live .way-dot { background-color: alpha(#187452, 0.18); }
+.way-restore .way-dot { background-color: alpha(#f4c84f, 0.18); }
+.way-internal .way-dot { background-color: alpha(#ae4d1d, 0.18); }
+.way-portable .way-dot { background-color: alpha(#944a99, 0.18); }
+.way-details .way-dot.tone-warn { background-color: @a_ca; }
+.way-point { font-size: 11.25pt; }
+.alp button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 26px; padding: 9px 20px; border-radius: 10px; font-size: 12pt; font-weight: 700; background-color: #2969bd; color: #ffffff; }
+.alp .way-live button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #187452; }
+.alp .way-restore button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #f4c84f; color: #06201f; }
+.alp .way-internal button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #ae4d1d; }
+.alp .way-portable button.way-go:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #944a99; }
 .way-more { background-color: @a_surf; border: 1px solid @a_line; border-radius: 14px; padding: 9px 16px; }
 .way-more title { min-height: 30px; font-weight: 600; }
 .way-more title > expander { -gtk-icon-source: -gtk-icontheme("go-next-symbolic"); -gtk-icon-size: 14px; min-width: 14px; min-height: 14px; margin-right: 8px; color: @a_sub; }
@@ -1390,6 +1423,13 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
         _ if i.has_css_class("grass") => ("#184418", false),
         _ if i.has_css_class("on-lime") => ("#233300", false),
         _ if i.has_css_class("on-sky") => ("#1b4f9c", false),
+        // The points of an open way, in that way's colour.
+        _ if i.has_css_class("ink-full") => ("#3584e4", LOOK.get() == Look::Dark),
+        _ if i.has_css_class("ink-live") => ("#26a269", LOOK.get() == Look::Dark),
+        _ if i.has_css_class("ink-restore") && LOOK.get() == Look::Dark => ("#f4c84f", true),
+        _ if i.has_css_class("ink-restore") => ("#9a6700", false),
+        _ if i.has_css_class("ink-internal") => ("#d9652b", LOOK.get() == Look::Dark),
+        _ if i.has_css_class("ink-portable") => ("#b768bd", LOOK.get() == Look::Dark),
         // The disks of the setup are one blue in both looks.
         _ if i.has_css_class("disk-blue") => ("#3584e4", LOOK.get() == Look::Dark),
         _ if i.has_css_class("on-yellow") => ("#06201f", false),
@@ -1785,6 +1825,20 @@ pub fn text(s: &str, classes: &[&str], center: bool) -> gtk4::Label {
         .xalign(if center { 0.5 } else { 0.0 })
         .max_width_chars(58)
         .build()
+}
+
+/// Shows `s` in `l` with the words between two `*` heavier.
+pub fn set_strong(l: &gtk4::Label, s: &str) {
+    let safe = glib::markup_escape_text(s);
+    let mut out = String::new();
+    for (i, part) in safe.split('*').enumerate() {
+        if i % 2 == 1 {
+            out.push_str(&format!("<span weight=\"800\">{part}</span>"));
+        } else {
+            out.push_str(part);
+        }
+    }
+    l.set_markup(&out);
 }
 
 /// A note with an icon in front: `kind` is "", "warn" or "bad".
