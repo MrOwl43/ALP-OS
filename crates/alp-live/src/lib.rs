@@ -6,6 +6,7 @@ pub mod admin;
 pub mod archive;
 pub mod chain;
 pub mod clock;
+pub mod diskadd;
 pub mod disks;
 pub mod display;
 pub mod enccopy;
