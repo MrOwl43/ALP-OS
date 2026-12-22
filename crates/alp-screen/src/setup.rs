@@ -3143,6 +3143,18 @@ impl SetupUi {
                 "common.continue"
             }),
         );
+        // One new disk: said once, quietly, where it can still be changed.
+        let one = match &chosen {
+            Some(Pick::Erase(e, _)) => e.len() == 1,
+            Some(Pick::Disks(d)) => d.choice.get("reopen").is_none() && d.data_names.len() == 1,
+            Some(Pick::Card(c)) => !c.reopen,
+            _ => false,
+        };
+        if one {
+            let line = style::text(&t.t("summary.one_disk"), &["dim-label"], true);
+            line.set_margin_top(style::px(6));
+            self.summary_rows.append(&line);
+        }
     }
 
     /// Change on the summary: that question again, then back here with

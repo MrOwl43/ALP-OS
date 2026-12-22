@@ -64,8 +64,8 @@ step_install() { not_implemented D; }
 step_first_boot() { not_implemented "C+D"; }
 
 # pool [B]: Assert: alp-data is LUKS2 (cryptsetup luksDump in the VM shows
-#   two keyslots: pool key and recovery key), Btrfs data and metadata are
-#   dup, subvolumes @archive @snapshots @system-backup @apps exist, and no
+#   two keyslots: pool key and recovery key), Btrfs data is single and
+#   metadata dup (ADR 0054), subvolumes @archive @snapshots @system-backup @apps exist, and no
 #   key material appears in the journal (grep for the key's hex and base64).
 step_pool() { not_implemented B; }
 

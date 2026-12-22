@@ -353,6 +353,18 @@ pub fn second_disks(disks: &[Disk], first: &str, system: Option<&str>) -> Vec<Ca
         .collect()
 }
 
+/// `name` when it is still the disk it was before a Refresh: the same model,
+/// exact size and contents, and still one the archive can use.
+pub fn still_there(before: &[Disk], now: &[Disk], name: Option<&String>) -> Option<String> {
+    let find = |l: &[Disk]| l.iter().find(|d| Some(&d.name) == name).cloned();
+    let (a, b) = (find(before)?, find(now)?);
+    (a.model == b.model
+        && a.size_bytes == b.size_bytes
+        && a.contents == b.contents
+        && a.offers == b.offers)
+        .then_some(b.name)
+}
+
 /// What a card's button asks the installer for, as alpd's
 /// `install/plan` body names it.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -771,6 +783,28 @@ mod tests {
     fn an_older_alpd_without_offers_shows_nothing_to_pick() {
         let d = install::disks(&json!({"disks": [{"name": "sda", "usable": true}]}));
         assert_eq!(cards(&d, Page::FullSystem), Cards::default());
+    }
+
+    #[test]
+    fn the_first_disk_is_kept_over_a_refresh_only_while_it_is_the_same() {
+        let before = home();
+        let first = "sda".to_string();
+        let mut now = before.clone();
+        now.push(Disk {
+            name: "sde".into(),
+            ..before[1].clone()
+        });
+        let kept = still_there(&before, &now, Some(&first));
+        assert_eq!(kept.as_deref(), Some("sda"));
+        assert_eq!(still_there(&before, &now, None), None);
+        // Unplugged, or another disk under its name.
+        now.retain(|d| d.name != "sda");
+        assert_eq!(still_there(&before, &now, Some(&first)), None);
+        now.push(Disk {
+            size_bytes: 7,
+            ..before[1].clone()
+        });
+        assert_eq!(still_there(&before, &now, Some(&first)), None);
     }
 
     #[test]

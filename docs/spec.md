@@ -221,7 +221,7 @@ Each block lists: Goal, Decisions, Constraints, Interfaces, Acceptance tests, Ou
 
 **Decisions.** Btrfs on top of LUKS2, one LUKS container per data disk, all unlocked with the same pool key. Everything goes through `StorageBackend`/`BtrfsBackend` in `alp-storage`.
 
-- Automatic planning: one disk: metadata `dup`, data `dup` (self-healing for bit rot, effective capacity is half; show the effective capacity and say it is partial protection and not protection against disk failure; provide an advanced setting to switch data to `single`). Two or more disks: `RAID1` (data and metadata). Allowed profiles: `dup`, `single` (only by explicit advanced setting), `RAID1`, `RAID1c3`, `RAID10`. **RAID5/6 are forbidden.**
+- Automatic planning (owner 2026-12-22, ADR 0054): one disk: metadata `dup`, data `single` (one copy: the whole disk is room; damage is found, not repaired; a broken disk loses the archive, and the screens say so and recommend a second disk). Two disks: `RAID1` (data and metadata) by default, or "use all the space" (ADR 0049). Allowed profiles: `single`, `dup` (archives from before), `RAID1`, `RAID1c3`, `RAID10`. **RAID5/6 are forbidden.**
 - Subvolumes: `@archive` (user data), `@snapshots` (read-only snapshots), `@system-backup` (encrypted state backups). Mount with `compress=zstd:3` only if CPU budget allows (decide by benchmark on the reference machine, record as ADR) and `noatime`.
 - Maintenance: monthly scrub (throttled, resumable across reboots), automated read-only snapshots (hourly 24, daily 14, weekly 8, tunable constants in the profile) as protection against deletion and ransomware, SMART monitoring via `smartmontools` with plain-language alerts.
 - Expansion: `propose_expansion` computes the resulting usable capacity and shows it first. `apply_expansion` runs `device add` followed by a throttled background `balance`. Replacing with a larger disk uses `replace` then `resize`. No expansion without explicit confirmation. Disks of different sizes are allowed and the UI explains usable capacity honestly.
@@ -368,7 +368,7 @@ Each block lists: Goal, Decisions, Constraints, Interfaces, Acceptance tests, Ou
 - **Legacy BIOS demand:** measure how many target machines are excluded before finalizing the UEFI-only decision.
 - **Update server operation and signing key custody:** process, rotation and revocation policy (non-code, but required before the first public release).
 - **Licensing and trademark** review of the final component list before publishing images or selling hardware (InsightFace models, Immich AGPL obligations, ZFS if ever added).
-- **Resolved in 0.3:** the single-disk default favours protection (data `dup`) with an advanced switch to `single`; the PC backup method is decided when the PC phase starts.
+- **Resolved in 0.3:** one disk keeps one copy of the data (`single`, metadata `dup`; owner 2026-12-22, ADR 0054; before that `dup`); the PC backup method is decided when the PC phase starts.
 
 ## 11. Design hooks for future work (do not implement in v1)
 

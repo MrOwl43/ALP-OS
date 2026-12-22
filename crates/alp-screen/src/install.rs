@@ -287,6 +287,8 @@ pub struct InstallUi {
     second_head: adw::PreferencesGroup,
     second_line: gtk4::Label,
     second_hero: gtk4::Image,
+    /// Under the list: what the second disk is for, or that none is there.
+    second_why: style::Note,
     second_rows: RefCell<Vec<(String, adw::ActionRow, gtk4::CheckButton)>>,
     space_group: adw::PreferencesGroup,
     mirror: gtk4::ToggleButton,
@@ -627,6 +629,7 @@ impl InstallUi {
         let second_head = adw::PreferencesGroup::builder().visible(false).build();
         let second_line = style::text("", &["dim-label"], true);
         second_head.add(&second_line);
+        let second_why = style::Note::new("", "");
         let space_group = adw::PreferencesGroup::builder().visible(false).build();
         let (ways, mirror, all_space) = second::ways(&texts);
         space_group.add(&ways);
@@ -636,6 +639,9 @@ impl InstallUi {
         choose.add(&cards_group);
         choose.add(&second_head);
         choose.add(&second_group);
+        let why_group = adw::PreferencesGroup::new();
+        why_group.add(&second_why.root);
+        choose.add(&why_group);
         choose.add(&space_group);
         choose.add(&system_group);
         choose.add(&reopen_group);
@@ -819,6 +825,7 @@ impl InstallUi {
             second_head,
             second_line,
             second_hero,
+            second_why,
             second_rows: RefCell::new(Vec::new()),
             space_group,
             mirror: mirror.clone(),
@@ -1069,15 +1076,13 @@ impl InstallUi {
                 .delete_os
                 .or(kept.filter(|k| ch.system.as_deref() == Some(k.as_str())));
         }
-        let first = self.choice.borrow().data.first().cloned();
-        if page == Page::FullArchive
-            && let Some(first) = first
-        {
-            let sys = self.choice.borrow().system.clone();
-            if !disk_cards::second_disks(&self.disks.borrow(), &first, sys.as_deref()).is_empty() {
-                self.show_view(View::Second);
-                return;
-            }
+        // Always asked for a new archive, also with no other disk there: two
+        // disks are the way that survives a broken one, and it is chosen
+        // here (owner 2026-12-22, ADR 0054).
+        let new = !self.choice.borrow().data.is_empty();
+        if page == Page::FullArchive && new {
+            self.show_view(View::Second);
+            return;
         }
         self.advance();
     }
@@ -1125,6 +1130,7 @@ impl InstallUi {
         self.second_group.set_visible(v == View::Second);
         if v != View::Second {
             self.space_group.set_visible(false);
+            self.second_why.set("");
             return;
         }
         let t = &self.texts;
@@ -1161,6 +1167,11 @@ impl InstallUi {
             self.second_group.remove(&r);
         }
         let list = disk_cards::second_disks(&self.disks.borrow(), &first, system.as_deref());
+        self.second_why.set(&t.t(if list.is_empty() {
+            "install.two.why.none"
+        } else {
+            "install.two.why"
+        }));
         for c in list {
             let (row, check) = second::row(t, &c);
             let (u, name) = (self.clone(), c.disk.clone());
@@ -1192,6 +1203,14 @@ impl InstallUi {
             .iter()
             .any(|(_, _, c)| c.is_active());
         self.space_group.set_visible(picked);
+        // The two ways below speak for themselves once a disk is picked.
+        self.second_why.root.set_visible(!picked);
+        // One disk is possible, not what is recommended: it stands back.
+        if picked {
+            self.next.add_css_class("suggested-action");
+        } else {
+            self.next.remove_css_class("suggested-action");
+        }
         style::set_button_text(
             &self.next,
             &if picked {
@@ -2197,7 +2216,7 @@ impl InstallUi {
         self.data_checks.borrow_mut().clear();
         self.reopen_checks.borrow_mut().clear();
         self.system_checks.borrow_mut().clear();
-        *self.disks.borrow_mut() = disks.to_vec();
+        let before = self.disks.replace(disks.to_vec());
         self.cards_on.set(disks.iter().any(|d| !d.offers.is_null()));
         self.sync_way_rows();
         let t = &self.texts;
@@ -2412,6 +2431,18 @@ impl InstallUi {
         if self.keep_running.get() {
             self.choice.borrow_mut().system = None;
         }
+        // "Add a second hard disk?" stands on the first one: kept over a
+        // Refresh while it is the same disk, else it is picked again.
+        if cards && self.view.get() == View::Second {
+            match disk_cards::still_there(&before, disks, prev.data.first()) {
+                Some(first) => {
+                    let mut ch = self.choice.borrow_mut();
+                    ch.data = vec![first];
+                    ch.delete_os = prev.delete_os;
+                }
+                None => self.view.set(View::Photos),
+            }
+        }
         self.show_view(self.view.get());
     }
 
@@ -2611,7 +2642,7 @@ impl InstallUi {
             _ => text(
                 t,
                 "install.prot.none",
-                "No protection against a broken disk. Keep a backup.",
+                "Everything is kept once. If a disk breaks, what is on it is lost. Keep a backup.",
             ),
         };
         if p.archive_later {

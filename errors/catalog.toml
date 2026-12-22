@@ -365,7 +365,7 @@ technician = "Job archive.reopen (crates/alp-live/src/pool.rs reopen, plan 0.2.8
 [ALP-STO-127]
 severity = "now"
 title = "Some saved files are damaged"
-action = "Keep the originals on your phone or computer. Open the photos you care about most, and copy damaged ones again from where they came from. If it happens again, replace the disk."
+action = "Keep the originals on your phone or computer. Open the photos you care about most, and copy damaged ones again from where they came from. If it happens again, replace the disk. An archive on two disks with a second copy repairs such damage by itself; one copy cannot be repaired."
 technician = "The monthly btrfs scrub (crates/alp-live/src/poolcheck.rs, unit alp-pool-check@.service) found blocks whose checksum is wrong and no good second copy. The files: journalctl -k | grep -E 'checksum error|unable to fixup'. Counts: btrfs scrub status /run/alp/pool. Check the disk's SMART values and its cable."
 
 # ----------------------------------------------------------------- KEY

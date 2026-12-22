@@ -90,10 +90,11 @@ impl FirstbootSeed {
             profile,
             protection_tier,
             members: Vec::new(),
-            data_profile: RaidProfile::Dup,
+            // Placeholders, never written: no disks are chosen yet.
+            data_profile: RaidProfile::Single,
             metadata_profile: RaidProfile::Dup,
             usable_bytes: 0,
-            protection: Protection::BitRotOnly,
+            protection: Protection::None,
             confirmed_at,
             plan_digest: [0; 32],
             reopen: false,

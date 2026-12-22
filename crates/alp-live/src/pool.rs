@@ -139,6 +139,19 @@ impl Record {
             .collect()
     }
 
+    /// How safe what is saved here is, for the screens: `mirror` (a broken
+    /// disk loses nothing), `one_disk`, or `all_space` (two disks, one
+    /// copy). `repairs`: damage is put right from a second copy, which an
+    /// archive on one disk from before ADR 0054 still does.
+    pub fn safety(&self) -> (&'static str, bool) {
+        let place = match (self.can_lose(), self.members.len()) {
+            (1.., _) => "mirror",
+            (0, 0 | 1) => "one_disk",
+            (0, _) => "all_space",
+        };
+        (place, self.data_profile != "single")
+    }
+
     /// How many member disks may be missing with the data still whole:
     /// one for the mirrored profiles, none otherwise.
     pub fn can_lose(&self) -> usize {
@@ -2098,6 +2111,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn the_record_says_how_safe_the_archive_is() {
+        let rec = |profile: &str, n: usize| {
+            let members: Vec<String> = (0..n).map(|i| format!("\"u{i}\"")).collect();
+            Record::from_toml(&format!(
+                "format_version = 1\nfs_uuid = \"x\"\ndata_profile = \"{profile}\"\nmembers = [{}]",
+                members.join(", ")
+            ))
+            .unwrap()
+            .safety()
+        };
+        assert_eq!(rec("single", 1), ("one_disk", false));
+        assert_eq!(rec("dup", 1), ("one_disk", true));
+        assert_eq!(rec("raid1", 2), ("mirror", true));
+        assert_eq!(rec("single", 2), ("all_space", false));
     }
 
     #[test]

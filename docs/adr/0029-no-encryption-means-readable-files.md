@@ -27,7 +27,7 @@ unencrypted index. After shutdown Windows could not open the disk. The
    ext4; the 0.2.7 way, nothing erased), so the disk opens on Windows.
    A mirror (two disks) needs the pool, so it needs encryption.
 3. **Installed system, no encryption:** the pool is made without LUKS:
-   Btrfs directly on the `alp-data` partitions, the same profiles (`dup`,
+   Btrfs directly on the `alp-data` partitions, the same profiles (`single` or `dup`,
    `raid1`, ...), label and subvolumes (so the same snapshots). The pool
    record says `encrypted = false` (contract `firstboot-seed.md`); there is
    no pool key and no recovery code. Opening such disks on another

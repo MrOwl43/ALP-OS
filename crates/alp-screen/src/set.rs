@@ -288,9 +288,22 @@ pub struct ArchiveDisk {
     pub free: u64,
     /// `ok`, `warn` or `bad`.
     pub health: String,
+    /// `one_disk`, `mirror` or `all_space` (alpd's `archive.safety`).
+    pub safety: Option<String>,
 }
 
 impl ArchiveDisk {
+    /// The quiet line on Backup Disk about what a broken disk would cost:
+    /// text keys for its title and the line under it.
+    pub fn safety_keys(&self) -> Option<(&'static str, &'static str)> {
+        match self.safety.as_deref()? {
+            "one_disk" => Some(("disk.safety.one", "disk.safety.one.d")),
+            "mirror" => Some(("disk.safety.two", "disk.safety.two.d")),
+            "all_space" => Some(("disk.safety.all", "disk.safety.all.d")),
+            _ => None,
+        }
+    }
+
     pub fn from_state(w: &Value) -> Self {
         let t = crate::model::home::Tiles::from_state(w);
         let a = &w["archive"];
@@ -300,6 +313,7 @@ impl ArchiveDisk {
             size: a["size_bytes"].as_u64().unwrap_or(0),
             free: a["free_bytes"].as_u64().unwrap_or(0),
             health: t.health,
+            safety: s(&a["safety"]["disks"]),
         }
     }
 
