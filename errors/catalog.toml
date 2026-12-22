@@ -456,6 +456,18 @@ title = "The photo app could not be updated and was kept at its previous version
 action = "Nothing to do. Your photos are safe."
 technician = "Immich/PostgreSQL migration failed; the pre-migration snapshot was restored (spec Section 2.1). Logs: podman logs; alpd migration report."
 
+[ALP-APP-100]
+severity = "note"
+title = "People in photos is not in this version"
+action = "Nothing to do. This version of ALP-OS cannot recognise people in photos. Your photos are not affected."
+technician = "faces.missing: /usr/bin/alp-faces is not in the image (ADR 0052; installed profile only, crates/alp-core/src/live_faces.rs). The state does not announce the feature 'faces'. Logs: journalctl -u alpd."
+
+[ALP-APP-101]
+severity = "note"
+title = "People in photos did not answer"
+action = "Try again in a moment. If this message comes back, write down this code and ask for help. Your photos are not affected."
+technician = "faces.failed: alp-faces ended with an error, ran past its time limit, or its answer was not JSON or too long (crates/alp-core/src/live_faces.rs); or a background 'alp-faces off' did not finish (alpd tries it again every 10 minutes while the photo service runs). Names are never logged. Logs: journalctl -u alpd -u alp-faces-sync.service."
+
 # ----------------------------------------------------------------- PWR
 
 [ALP-PWR-001]

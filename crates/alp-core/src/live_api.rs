@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
 use crate::live_admin_shell;
+use crate::live_faces;
 use crate::live_files;
 use crate::live_install;
 use crate::live_media;
@@ -651,6 +652,11 @@ fn status_for(key: &str) -> u16 {
         "media.too_large" => 413,
         "media.failed" | "media.unreadable" => 500,
         "request.forbidden" => 403,
+        "request.method" => 405,
+        "request.not_found" => 404,
+        "faces.missing" | "faces.not_in_review" => 404,
+        "faces.busy" => 409,
+        "faces.picture" | "faces.failed" => 500,
         "phone.reset_gone" => 410,
         "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
         "admin_shell.running" | "admin_shell.no_password" => 409,
@@ -2509,6 +2515,16 @@ impl Live {
                 immich_restore::backup_tick();
             }
         });
+        // People in photos: the timer follows the person's switch and the
+        // photo service (ADR 0052); never started otherwise.
+        if self.require_index {
+            std::thread::spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    live_faces::Faces::live().tick();
+                }
+            });
+        }
     }
 
     /// Background (owner report 0.2.89: the archive's disk looked locked
@@ -3037,6 +3053,8 @@ impl Live {
                 live_terminal::stop();
                 live_admin_shell::stop("screen locked");
                 live_user_shell::stop();
+                // The face pictures the page may ask for end with it too.
+                live_faces::Faces::live().forget_review();
                 // Words shown on the screen are wiped there; the code
                 // they belong to must not be confirmed by someone else.
                 let _ = self.recovery_cancel();
@@ -3272,6 +3290,11 @@ impl Live {
             // Connection check (0.2.5 field report): what a phone meets on
             // each address, live, for the screen and for support.
             "phone/connection" if get => Ok(Response::json(200, &connection_check())),
+            // People in photos (ADR 0052; docs/plans/0.3-faces-screens.md):
+            // signed in (not in `free`), with the index open.
+            p if p.starts_with("faces/") => self
+                .need_open()
+                .and_then(|()| live_faces::Faces::live().handle(&p["faces/".len()..], req)),
             "pair/v1/request" if post => body(req).and_then(|b| {
                 let (id, code) = lock(&self.pairing).request(&b)?;
                 Ok(Response::json(200, &json!({"id": id, "code": code})))
@@ -6542,6 +6565,10 @@ fn features() -> Vec<&'static str> {
     }
     if live_tunnel::available() {
         f.push("tunnel");
+    }
+    // People in photos (ADR 0052): only where the image carries alp-faces.
+    if live_faces::available() {
+        f.push("faces");
     }
     f
 }
@@ -9975,6 +10002,36 @@ mod tests {
         assert_eq!(l.state(true)["prefs"]["ui_scale"], 1.25);
         assert_eq!(call(&l, "GET", "prefs", "").0, 405);
         let _ = std::fs::remove_file(&l.prefs_file);
+    }
+
+    /// People in photos (ADR 0052): announced only where the image has
+    /// alp-faces; without it every call says so; never a free route.
+    #[test]
+    fn faces_need_the_program_and_a_signed_in_console() {
+        let l = live("faces");
+        let f = l.state(true)["features"].clone();
+        let has = f.as_array().unwrap().contains(&json!("faces"));
+        assert_eq!(has, std::path::Path::new(live_faces::BIN).is_file());
+        if !has {
+            assert_eq!(
+                key(&call(&l, "GET", "faces/review", "")),
+                (404, Some("faces.missing"))
+            );
+            assert_eq!(
+                key(&call(&l, "POST", "faces/on", "{}")),
+                (404, Some("faces.missing"))
+            );
+        }
+        assert_eq!(
+            key(&call(&l, "POST", "faces/sync", "{}")),
+            (404, Some("request.not_found"))
+        );
+        assert_eq!(key(&call(&l, "POST", "faces/review", "{}")).0, 405);
+        // The gate: every faces/ call needs the signed-in console.
+        let src = include_str!("live_api.rs");
+        let free = &src[src.find("let free = matches!(").unwrap()..];
+        let free = &free[..free.find(");").unwrap()];
+        assert!(!free.contains("faces"));
     }
 
     /// `clock/base`: the answer about the hardware clock moves the clock
