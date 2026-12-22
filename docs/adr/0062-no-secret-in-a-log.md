@@ -84,14 +84,6 @@ secret can take. A writer that never had the secret cannot leak it.
   line somebody hands to systemd (`sudo systemd-run ...`, `run0`), which systemd logs as the unit's
   description: in the journal, in memory until the next start, not on the stick.
 
-## Logs of older versions (open, the owner decides)
+## Logs of older versions
 
-- **On the computer:** nothing to do. The journal is in memory; the start into the new version is the
-  end of the old one.
-- **On the stick:** `boot-log.txt`, `boot-log-previous.txt` and `boot-log-2.txt` to `-4.txt` can hold
-  a refused `sudo` line or a phone's session key. The new version writes a new one at each start, so
-  the last old one is gone after five starts. `diag-*.txt` files stay until somebody deletes them.
-- **In the limited user's folder on the archive:** `.bash_history`, from test builds after 0.2.7 only.
-- **Proposed:** after the update, one important message on the screen says what the old logs can hold,
-  with a button that deletes them (the `.bash_history` too), and advises a new password for somebody who typed one in a terminal.
-  Nothing is deleted without that press. Not built.
+Nothing is done about them (owner, 2026-12-22): everything before 0.3 was a development version.
