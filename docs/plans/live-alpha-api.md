@@ -1021,9 +1021,11 @@ skips the "where" step and calls this instead.
 
 With a pool, `archive` gains `missing_disks`: the screen names (from the
 installer's disk list, else "disk N of M") of the pool's disks not
-connected now. An open pool with missing disks is read-only and carries
+connected now. A pool opened with missing disks is read-only and carries
 `error` `archive.disk_missing` (`ALP-STO-001`, level `now`), so the home
-screen names the disk; a pool that could not open says which disks to
+screen names the disk. A mirror whose disk drops out while it is open stays
+writable: the same error says so, then `archive.disk_repair` (same code)
+until the second copy is repaired (ADR 0063); a pool that could not open says which disks to
 connect in its `archive.missing` message. Additive.
 
 ### `POST /api/v1/live/archive/reopen-pool` → 202 `{ "job": Job }`

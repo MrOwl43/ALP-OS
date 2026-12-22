@@ -9,9 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
+use alp_live::repair::Repair;
 use alp_live::{
     admin, archive, chain, clock, disks, display, events, format, immich, immich_restore, index,
-    job, live, pairing, pool, prefs, qr, reboot_schedule, recovery, update, wifi, wifidriver,
+    job, live, pairing, pool, prefs, qr, reboot_schedule, recovery, repair, update, wifi,
+    wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -2147,6 +2149,8 @@ impl Live {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
+                // A mirror's disk that dropped out while the archive is open.
+                repair::look();
                 // The cheap facts first: systemd and the disk list are asked
                 // only while the archive is set up, unlocked and closed.
                 let (index_open, set_up, open) = (
@@ -3485,6 +3489,9 @@ impl Live {
         // Installed system (ADR 0028): the pool's disks not connected now,
         // by the names the user saw in the installer (ALP-STO-001).
         let missing = pool::missing_disks();
+        let degraded = pool::is_degraded();
+        let saving = !degraded && pool::record().is_some_and(|r| missing.len() <= r.can_lose());
+        let disk_error = disk_missing_fail(&missing, degraded, saving, repair::state());
         match archive::status() {
             archive::Status::Open {
                 place,
@@ -3499,7 +3506,7 @@ impl Live {
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
-                "error": disk_missing_fail(&missing, pool::is_degraded()).as_ref().map(fail_json),
+                "error": disk_error.as_ref().map(fail_json),
                 "missing_disks": missing,
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
@@ -6068,32 +6075,61 @@ fn list_names(names: &[String]) -> String {
 /// until they are back (alp_storage::pool::Opened::Degraded). A disk
 /// connected again leaves the pool read-only until the next start
 /// (`degraded`), so the alert stays, saying to restart.
-fn disk_missing_fail(missing: &[String], degraded: bool) -> Option<Fail> {
+///
+/// A mirror whose disk dropped out while it was open goes on saving
+/// (`saving`), without a second copy; it stays an alert, also with the disk
+/// back, until the copy is repaired (`repair`, ADR 0063).
+fn disk_missing_fail(
+    missing: &[String],
+    degraded: bool,
+    saving: bool,
+    repair: Option<Repair>,
+) -> Option<Fail> {
     if missing.is_empty() {
-        return degraded.then(|| {
-            Fail::new(
+        let (key, text) = match (degraded, repair) {
+            (true, _) => (
                 "archive.disk_missing",
                 "A disk of your archive was missing when the server started, so new photos are not saved. Every disk is connected now: restart the server.",
-            )
-            .with_code("ALP-STO-001")
-        });
+            ),
+            (false, None) => return None,
+            (false, Some(Repair::Needed)) => (
+                "archive.disk_repair",
+                "A disk of your archive stopped working for a while and may miss some photos. New photos are still saved, but maybe without a second copy. Restart the server with every disk connected: it then repairs the second copy.",
+            ),
+            (false, Some(Repair::Running)) => (
+                "archive.disk_repair",
+                "The second copy of your photos is being repaired, because a disk of your archive stopped working for a while. This can take hours. You can use everything meanwhile; keep every disk connected.",
+            ),
+            (false, Some(Repair::Failed)) => (
+                "archive.disk_repair",
+                "The second copy of your photos could not be repaired. New photos are still saved, but maybe without a second copy. Restart the server to try again. If this message comes back, a disk may be failing: save the log for help.",
+            ),
+        };
+        return Some(Fail::new(key, text).with_code("ALP-STO-001"));
     }
     let (n, it) = if missing.len() == 1 {
         ("A disk of your archive is missing", "it")
     } else {
         ("Disks of your archive are missing", "them")
     };
-    Some(
-        Fail::new(
-            "archive.disk_missing",
-            format!(
-                "{n}: {}. Your photos can still be viewed, but new photos are not saved until {it} {} back. Connect {it} again, then restart the server.",
-                list_names(missing),
-                if missing.len() == 1 { "is" } else { "are" },
-            ),
+    let names = list_names(missing);
+    let text = if saving {
+        format!(
+            "{n}: {names}. New photos are still saved, but without a second copy. Connect {it} again, then restart the server: it then repairs the second copy."
         )
-        .with_code("ALP-STO-001"),
-    )
+    } else {
+        format!(
+            "{n}: {names}. Your photos can still be viewed, but new photos are not saved until {it} {} back.{} Connect {it} again, then restart the server.",
+            if missing.len() == 1 { "is" } else { "are" },
+            // Opened with the disk that had dropped out before.
+            if repair.is_some() {
+                " The newest photos may be on the missing disk only."
+            } else {
+                ""
+            },
+        )
+    };
+    Some(Fail::new("archive.disk_missing", text).with_code("ALP-STO-001"))
 }
 
 fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
@@ -7894,14 +7930,14 @@ mod tests {
 
     #[test]
     fn a_missing_pool_disk_is_named() {
-        assert!(disk_missing_fail(&[], false).is_none());
-        let back = disk_missing_fail(&[], true).unwrap();
+        assert!(disk_missing_fail(&[], false, true, None).is_none());
+        let back = disk_missing_fail(&[], true, false, None).unwrap();
         assert!(
             back.message.contains("restart the server"),
             "{}",
             back.message
         );
-        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true).unwrap();
+        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true, false, None).unwrap();
         assert_eq!(
             (f.key, f.code, f.level()),
             ("archive.disk_missing", Some("ALP-STO-001"), "now")
@@ -7913,7 +7949,7 @@ mod tests {
             f.message
         );
         assert!(f.message.contains("until it is back"), "{}", f.message);
-        let two = disk_missing_fail(&["A".into(), "B".into()], true).unwrap();
+        let two = disk_missing_fail(&["A".into(), "B".into()], true, false, None).unwrap();
         assert!(
             two.message
                 .starts_with("Disks of your archive are missing: A and B."),
@@ -7927,6 +7963,42 @@ mod tests {
         // It reaches the home screen as an alert.
         let st = json!({"archive": {"error": fail_json(&f)}});
         assert_eq!(alerts(&st, None)[0]["code"], "ALP-STO-001");
+    }
+
+    /// A mirror goes on saving with one disk, so the alert never says that
+    /// photos are not saved, and it stays until the copy is repaired.
+    #[test]
+    fn a_dropped_mirror_disk_is_an_alert_until_repaired() {
+        let gone = ["WDC X".to_string()];
+        let say = |missing: &[String], degraded, saving, repair| {
+            let f = disk_missing_fail(missing, degraded, saving, repair).unwrap();
+            assert_eq!(f.code, Some("ALP-STO-001"));
+            f.message
+        };
+        let out = say(&gone, false, true, Some(Repair::Needed));
+        assert!(
+            out.contains("WDC X") && out.contains("still saved"),
+            "{out}"
+        );
+        assert!(!out.contains("not saved"), "{out}");
+        // Also in the seconds before the drop is noted.
+        assert_eq!(say(&gone, false, true, None), out);
+        let back = say(&[], false, true, Some(Repair::Needed));
+        assert!(back.contains("Restart the server"), "{back}");
+        let runs = say(&[], false, true, Some(Repair::Running));
+        assert!(
+            runs.contains("being repaired") && !runs.contains("estart"),
+            "{runs}"
+        );
+        let failed = say(&[], false, true, Some(Repair::Failed));
+        assert!(failed.contains("could not be repaired"), "{failed}");
+        // Started without the disk, or an archive on one disk: not saved.
+        let old = say(&gone, true, false, Some(Repair::Needed));
+        assert!(
+            old.contains("not saved") && old.contains("newest photos"),
+            "{old}"
+        );
+        assert!(say(&gone, false, false, None).contains("not saved"));
     }
 
     #[test]

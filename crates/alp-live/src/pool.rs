@@ -209,17 +209,30 @@ pub fn is_degraded() -> bool {
         && fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| mountinfo_degraded(&m, TOP_MNT))
 }
 
-fn mountinfo_degraded(mountinfo: &str, at: &str) -> bool {
-    mountinfo.lines().any(|l| {
+/// Was the pool opened with every disk there (and is still mounted)? Then
+/// writes go on when a mirror's disk drops out.
+pub fn opened_full() -> bool {
+    fs::read_to_string("/proc/self/mountinfo")
+        .is_ok_and(|m| mount_words(&m, TOP_MNT).is_some_and(|w| !w.contains(&"degraded")))
+}
+
+/// The options of the mount at `at` and of its file system.
+fn mount_words<'a>(mountinfo: &'a str, at: &str) -> Option<Vec<&'a str>> {
+    mountinfo.lines().find_map(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
-        let Some(sep) = f.iter().position(|x| *x == "-") else {
-            return false;
-        };
-        f.get(4) == Some(&at)
-            && (f.get(5).is_some_and(|o| o.split(',').any(|x| x == "ro"))
-                || f.get(sep + 3)
-                    .is_some_and(|o| o.split(',').any(|x| x == "degraded" || x == "ro")))
+        let sep = f.iter().position(|x| *x == "-")?;
+        (f.get(4) == Some(&at)).then(|| {
+            [f.get(5), f.get(sep + 3)]
+                .into_iter()
+                .flatten()
+                .flat_map(|o| o.split(','))
+                .collect()
+        })
     })
+}
+
+fn mountinfo_degraded(mountinfo: &str, at: &str) -> bool {
+    mount_words(mountinfo, at).is_some_and(|w| w.contains(&"ro") || w.contains(&"degraded"))
 }
 
 /// A disk's screen name from its `/dev/disk/by-id` name and size, e.g.
@@ -245,7 +258,7 @@ pub fn disk_name(by_id: &str, size_bytes: u64) -> String {
     }
 }
 
-fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -319,7 +332,7 @@ fn by_partuuid(uuid: &str) -> Option<String> {
     Some(target.to_string_lossy().into_owned())
 }
 
-fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
+pub(crate) fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
     let out = std::process::Command::new(cmd)
         .args(args)
         .output()
@@ -804,6 +817,9 @@ pub fn open() -> Result<Opened, String> {
     if matches!(opened, Opened::Full) {
         crate::userhome::show(TOP_MNT);
     }
+    // A disk of the mirror that missed something: noted now, repaired by
+    // the service that starts after this open.
+    crate::repair::look();
     // A new recovery code a restart interrupted (pending or commit).
     if matches!(opened, Opened::Full)
         && let Err(e) = recovery_settle()
@@ -862,7 +878,7 @@ fn set_recovery_state(step: Option<RecoveryStep>) -> Result<(), String> {
     }
 }
 
-fn sync_parent(path: &Path) -> Result<(), String> {
+pub(crate) fn sync_parent(path: &Path) -> Result<(), String> {
     match path.parent() {
         Some(dir) => fs::File::open(dir)
             .and_then(|d| d.sync_all())
@@ -1080,6 +1096,7 @@ pub fn close() -> Result<(), String> {
     let Some(rec) = record() else {
         return Ok(());
     };
+    crate::repair::stop();
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();
@@ -1377,14 +1394,15 @@ fn still_open(rec: &Record) -> bool {
         || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
 }
 
-/// Remove any seed and the pool record, durably; the open error goes too.
+/// Remove any seed, the pool record and a noted repair, durably; the open
+/// error goes too.
 ///
 /// Review S3: the seed goes first and durably, then the record. A power cut
 /// between them leaves a record without a seed (the pool opens as before,
 /// Start over runs again), never a seed without a record, which the next
 /// start would take as disks to make a new pool on.
 fn forget_record() -> Result<(), String> {
-    for f in [SEED, RECORD] {
+    for f in [SEED, RECORD, crate::repair::MARK] {
         match fs::remove_file(f) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1980,6 +1998,10 @@ mod tests {
         assert!(mountinfo_degraded(ro, "/run/alp/pool"));
         assert!(!mountinfo_degraded(rw, "/run/alp/pool"));
         assert!(!mountinfo_degraded(ro, "/elsewhere"));
+        // Btrfs that went read-only by itself was still opened in full.
+        let forced = "40 30 0:52 / /run/alp/pool rw,relatime - btrfs /dev/mapper/alp-pool-0 ro\n";
+        let full = |m| mount_words(m, "/run/alp/pool").is_some_and(|w| !w.contains(&"degraded"));
+        assert_eq!((full(ro), full(rw), full(forced)), (false, true, true));
     }
 
     #[test]

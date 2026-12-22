@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copies to a mirror's disk what it missed while it was away (ADR 0063).
+# Wanted by alp-live-archive.service; runs only while the note is there.
+[Unit]
+Description=ALP-OS: repair the second copy of the archive
+After=alp-live-archive.service
+# Stopped before the archive closes: a running scrub holds the pool.
+PartOf=alp-live-archive.service
+ConditionPathExists=/var/lib/alp/pool-repair
+
+[Service]
+# Not oneshot: it can take hours, and a start job that long would keep
+# systemd's start from ever finishing.
+Type=exec
+ExecStart=/usr/bin/alpctl live archive repair
+# btrfs cancels its scrub in the kernel on SIGINT.
+KillSignal=SIGINT
+TimeoutStopSec=10
+# btrfs itself asks for the idle disk priority.
+Nice=19
