@@ -3,8 +3,7 @@
 //! password hash lives on the stick (`/var/lib/alp/live/admin.pwd`, 0600,
 //! `admin:$y$…`), checked by pam_pwdfile on tty2 only. For the alpha the
 //! password is the one that unlocks the index (ADR 0011). The hash is made
-//! by `mkpasswd --method=yescrypt --stdin`; the password goes to its stdin
-//! only.
+//! by [`HASH_ARGS`]; the password goes to its stdin only.
 
 use std::fs;
 use std::io::Write;
@@ -13,6 +12,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::archive::STATE_DIR;
+
+/// How the hash is made. It lies outside the encrypted part of the disk and
+/// is made of the password that opens the archive, so a guess must cost
+/// about what it costs at the disk's own lock (argon2id, 256 MB): `9` takes
+/// 256 MB and a third of a second; the default is over ten times cheaper.
+const HASH_ARGS: [&str; 3] = ["--method=yescrypt", "--rounds=9", "--stdin"];
 
 pub fn pwd_file() -> String {
     format!("{STATE_DIR}/live/admin.pwd")
@@ -27,7 +32,7 @@ pub fn line(hash: &str) -> Option<String> {
 pub fn set_password(password: &str) -> Result<(), String> {
     crate::archive::state_ready()?;
     let mut c = Command::new("mkpasswd")
-        .args(["--method=yescrypt", "--stdin"])
+        .args(HASH_ARGS)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -61,6 +66,22 @@ pub fn set_password(password: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// The hash is as dear to guess as the disk's lock (skipped where
+    /// `mkpasswd` is not there).
+    #[test]
+    fn a_guess_at_the_maintenance_login_is_dear() {
+        let Ok(o) = std::process::Command::new("mkpasswd")
+            .args(super::HASH_ARGS)
+            .stdin(std::process::Stdio::null())
+            .output()
+        else {
+            return;
+        };
+        let h = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(h.starts_with("$y$jD"), "{h}");
+        assert!(super::line(&h).is_some());
+    }
+
     #[test]
     fn only_yescrypt_lines() {
         assert_eq!(

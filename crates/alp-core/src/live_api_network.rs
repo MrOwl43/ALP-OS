@@ -581,7 +581,8 @@ mod tests {
                 Vec::new()
             } else {
                 body.to_string().into_bytes()
-            },
+            }
+            .into(),
             ..Request::default()
         });
         (r.status, serde_json::from_slice(&r.body).unwrap())

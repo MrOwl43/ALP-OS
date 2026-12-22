@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::work::{self, Kind, Wait, Work};
-use alp_live::{http, immich, index};
+use alp_live::{http, immich, index, job};
 use alp_ml::models::{self, Spec};
 use alp_ml::switch::{
     self, ENABLED_PATH, ENV_PATH, Gate, MODEL_PATH, Phase, Plan, StartGate, Status, Step,
@@ -50,6 +50,8 @@ const ADDR: &str = "127.0.0.1:3003";
 pub const CHOSEN_PATH: &str = "/var/lib/alp-index/alp/ml/chosen";
 
 const CODE_FAILED: &str = "ALP-APP-102";
+/// The work ended by a bug.
+const FELL: &str = "it stopped because of an error";
 const CODE_MISSING: &str = "ALP-APP-103";
 
 /// Why smart search waits for the graphics card (a text key), kept up to
@@ -257,7 +259,7 @@ impl Ml {
     fn spawn(&self, f: impl FnOnce(&dyn Sys) -> Result<Outcome, String> + Send + 'static) {
         let (sys, working, failed) = (self.sys.clone(), self.working.clone(), self.failed.clone());
         std::thread::spawn(move || {
-            match f(sys.as_ref()) {
+            match job::caught(|| f(sys.as_ref())).unwrap_or_else(|| Err(FELL.into())) {
                 Ok(o) => eprintln!("alpd: smart search: {o:?}"),
                 Err(e) => {
                     eprintln!("alpd: smart search: {CODE_FAILED}: {e}");
@@ -289,7 +291,8 @@ impl Ml {
             if let Some(w) = &w {
                 w.goes_on();
             }
-            match run_on(sys.as_ref(), rating, &model, gate()) {
+            let r = job::caught(|| run_on(sys.as_ref(), rating, &model, gate()));
+            match r.unwrap_or_else(|| Err(FELL.into())) {
                 Ok(Outcome::Waiting(key)) => {
                     eprintln!("alpd: smart search: waiting ({key})");
                     let w = w.unwrap_or_else(|| work::begin(Kind::SmartSearchStart));
@@ -601,9 +604,7 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), String> {
 }
 
 fn body_ok(req: &Request) -> Result<(), Fail> {
-    serde_json::from_slice::<Value>(&req.body)
-        .ok()
-        .filter(Value::is_object)
+    req.json()
         .map(|_| ())
         .ok_or_else(|| Fail::new("request.json", "The request is not valid JSON."))
 }
@@ -847,7 +848,7 @@ mod tests {
     fn req(method: &str, body: &str) -> Request {
         Request {
             method: method.into(),
-            body: body.as_bytes().to_vec(),
+            body: body.as_bytes().to_vec().into(),
             ..Request::default()
         }
     }

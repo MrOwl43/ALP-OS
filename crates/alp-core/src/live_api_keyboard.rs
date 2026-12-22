@@ -161,7 +161,7 @@ impl Live {
 
     /// `POST keyboard {layouts, switch}`.
     pub(super) fn keyboard_set(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
-        let new = Settings::from_json(&body(req)?).map_err(|(k, m)| Fail::new(k, m))?;
+        let new = Settings::from_json(&*body(req)?).map_err(|(k, m)| Fail::new(k, m))?;
         let mut pending = lock(&self.keyboard.pending);
         if pending.is_some() {
             return Err(Fail::new(

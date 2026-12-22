@@ -635,9 +635,9 @@
  "reset.2.warn.open": "Once deleted, your archive cannot be brought back. Not by us, and not by anyone else.",
  "reset.2.warn.pool.open": "Once deleted, ALPArchive cannot bring your archive back. Your photo disks are not encrypted and not overwritten, so someone with special recovery tools could still find old photos on them.",
  "reset.2.warn.settings": "Once reset, your settings cannot be brought back.",
- "reset.need.words": "Your archive is encrypted. To open it again you need its 15 recovery words: keep them safe, because without them nobody can open these disks, not even us. The new setup cannot open an old archive by itself yet, so leave these disks as they are and do not erase them.",
+ "reset.need.words": "Your archive is encrypted. To open it again you need its 12 recovery words: keep them safe, because without them nobody can open these disks, not even us. The new setup cannot open an old archive by itself yet, so leave these disks as they are and do not erase them.",
  "reset.need.pool.open": "Your archive is not encrypted. The new setup cannot open an old archive by itself yet, so leave these disks as they are and do not erase them.",
- "reset.need.folder": "Your archive is encrypted. To open it again you need its 15 recovery words, or the ALP-OS Password you use now. Keep them safe: without them nobody can open it, not even us.",
+ "reset.need.folder": "Your archive is encrypted. To open it again you need its 12 recovery words, or the ALP-OS Password you use now. Keep them safe: without them nobody can open it, not even us.",
  "reset.3.title": "Last chance",
  "reset.3.lead": "Slide all the way to the right to delete your archive and the index, and start over.",
  "reset.3.lead.keep": "Slide all the way to the right to reset ALP-OS and its settings and start over. Your archive is not erased.",
@@ -2614,5 +2614,6 @@
  "disk.os.deletes": "Everything on the hard disk you choose will be *deleted* to install ALP-OS.",
  "disk.legend.os": "ALP-OS hard disk",
  "disk.os.tip": "This hard disk is already chosen for ALP-OS.",
- "disk.os.stick.tip": "ALP-OS runs from this USB stick, so it stays as it is."
+ "disk.os.stick.tip": "ALP-OS runs from this USB stick, so it stays as it is.",
+ "pw.why.same": "Type the same password in both fields."
 }

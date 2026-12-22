@@ -660,6 +660,15 @@ pub fn start(
         }
     };
     std::thread::spawn(move || {
+        let _fell = crate::job::if_it_falls(|| {
+            update(|j| {
+                j.phase = Phase::Stopped;
+                j.why = Some((
+                    "export.failed",
+                    "Copying stopped because of an error. The files copied so far are on the disk; export once more, nothing is copied twice.".into(),
+                ));
+            });
+        });
         let root = w.root.clone();
         let at_text = root.to_string_lossy().into_owned();
         // The list names the files: the Secret folder's stays in it.

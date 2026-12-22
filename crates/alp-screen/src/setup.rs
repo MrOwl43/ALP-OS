@@ -883,6 +883,9 @@ impl SetupUi {
                 len.set(c.long_enough);
                 same.set(c.both_match);
                 go.set_sensitive(c.ok());
+                if let Some(k) = c.why_key() {
+                    why.set_label(&t2.t(k));
+                }
                 why.set_visible(!c.ok());
                 word.set_visible(c.strength.is_some());
                 if let Some(st) = c.strength {

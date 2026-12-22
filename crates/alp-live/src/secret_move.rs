@@ -1009,6 +1009,7 @@ pub fn start(hold: Hold, mut each: Files, fresh: Fresh) -> Result<(), Fail> {
     }
     std::thread::spawn(move || {
         let _hold = hold;
+        let _fell = crate::job::if_it_falls(fell);
         let planned = plan(&l, &mut |say| {
             // The photo behind Home goes from there as soon as it is chosen
             // to be secret, not only when its turn comes.
@@ -1054,6 +1055,7 @@ pub fn go_on(hold: Hold, fresh: Fresh) -> Result<bool, Fail> {
     }
     std::thread::spawn(move || {
         let _hold = hold;
+        let _fell = crate::job::if_it_falls(fell);
         work(&l, fresh, true);
     });
     Ok(true)
@@ -1096,6 +1098,14 @@ fn update(f: impl FnOnce(&mut Job)) {
     if let Some(j) = job().as_mut() {
         f(j);
     }
+}
+
+/// The move's thread ended by a bug: the screen offers to go on.
+fn fell() {
+    end(Some((
+        "secret.move_failed",
+        "Moving stopped because of an error. No file was lost: what was not moved is still in your archive.".into(),
+    )));
 }
 
 fn end(why: Option<(&'static str, String)>) {

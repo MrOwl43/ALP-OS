@@ -2248,7 +2248,7 @@ pub fn keep_words(names: &[String], encrypted: bool) -> String {
         ),
     };
     if encrypted {
-        format!("{what}; they open again only with the archive's 15 recovery words")
+        format!("{what}; they open again only with the archive's 12 recovery words")
     } else {
         format!("{what}; they are not encrypted")
     }
@@ -2481,7 +2481,7 @@ mod tests {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             keep_words(&v(&["WDC (500 GB)", "SanDisk (31 GB)"]), true),
-            "WDC (500 GB) and SanDisk (31 GB) were kept as they are, with every photo on them; they open again only with the archive's 15 recovery words"
+            "WDC (500 GB) and SanDisk (31 GB) were kept as they are, with every photo on them; they open again only with the archive's 12 recovery words"
         );
         assert_eq!(
             keep_words(&v(&["WDC (500 GB)"]), false),

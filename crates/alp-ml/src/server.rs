@@ -82,6 +82,15 @@ fn one(stream: TcpStream, engine: &Shared, limits: Limits) {
     }
 }
 
+/// One of the places for a connection.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Serves until the listener fails.
 pub fn serve(
     listener: &TcpListener,
@@ -106,8 +115,10 @@ pub fn serve(
         }
         let (engine, open) = (engine.clone(), open.clone());
         std::thread::spawn(move || {
+            // Given back also when the answer falls (a panic): a place that
+            // stays taken would end in "busy" for ever.
+            let _place = Place(open);
             one(stream, &engine, limits);
-            open.fetch_sub(1, Ordering::SeqCst);
         });
     }
     Ok(())

@@ -559,7 +559,7 @@ mod tests {
             headers: d
                 .map(|d| vec![("sec-fetch-dest".to_string(), d.to_string())])
                 .unwrap_or_default(),
-            body: vec![],
+            body: zeroize::Zeroizing::default(),
         };
         for ok in [None, Some("image"), Some("video"), Some("empty")] {
             assert!(dest_ok(&req(ok)), "{ok:?}");
