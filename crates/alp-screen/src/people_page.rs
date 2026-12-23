@@ -158,7 +158,7 @@ impl PeoplePage {
     pub fn reload(self: &Rc<Self>) {
         let me = self.clone();
         self.ctx.run(
-            |c| c.get("faces/review"),
+            |c| c.get("live/faces/review"),
             move |r| match r.map(|v| people_view::parse(&v)) {
                 Ok(Ok(s)) => me.draw(s),
                 Ok(Err(_)) => me.ctx.note.say("bad", &me.ctx.t("people3.unavailable")),

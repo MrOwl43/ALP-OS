@@ -245,7 +245,7 @@ impl Client {
     /// service's preview of `asset`, a JPEG. alpd serves only photos named
     /// in the last review.
     pub fn get_face_picture(&self, asset: &str, max: usize) -> Result<Vec<u8>, ApiError> {
-        let q = format!("faces/face?asset={}", percent_encode(asset));
+        let q = format!("live/faces/face?asset={}", percent_encode(asset));
         self.get_raw(&q, max, "faces.unreadable").map(|(_, b)| b)
     }
 

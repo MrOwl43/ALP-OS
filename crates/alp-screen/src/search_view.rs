@@ -9,9 +9,9 @@
 use serde_json::Value;
 
 /// alpd's paths for the switch.
-pub const STATUS: &str = "ml/status";
-pub const ON: &str = "ml/on";
-pub const OFF: &str = "ml/off";
+pub const STATUS: &str = "live/ml/status";
+pub const ON: &str = "live/ml/on";
+pub const OFF: &str = "live/ml/off";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -119,6 +119,15 @@ pub const KEYS: &[&str] = &[
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// alpd serves these under /api/v1/live/; without the prefix the screen
+    /// got "Not found" (owner's test of 0.3).
+    #[test]
+    fn the_calls_go_to_alpds_live_api() {
+        for p in [STATUS, ON, OFF] {
+            assert!(p.starts_with("live/ml/"), "{p}");
+        }
+    }
 
     #[test]
     fn reads_alpd_status() {
