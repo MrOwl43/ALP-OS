@@ -35,6 +35,14 @@ on:
         description: 'Publish the image as alpha <version> (no VM tests)'
         required: false
         default: ''
+      release_product:
+        # Each product has its own update address and file names (ADR 0067).
+        # image/extra/usr/lib/alp/release must name the same one.
+        description: 'Which product release_version publishes'
+        required: false
+        type: choice
+        options: [installed, live]
+        default: installed
 
 permissions:
   contents: read
@@ -195,6 +203,7 @@ jobs:
         run: |
           python3 -I tests/contracts/check-openapi.py api/*.openapi.yaml
           tests/contracts/check-install-layout.sh
+          tests/contracts/check-update-product.sh
       # Immich's pinned images (digest-checked by fetch.sh), kept between runs:
       # three groups fetching them at once hit ghcr.io's rate limit (HTTP 429,
       # run 41103027590).
@@ -272,6 +281,10 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      ALP_PROFILE: ${{ inputs.release_product }}
+      TITLE: ${{ inputs.release_product == 'live' && 'ALP-OS Live alpha' || 'ALP-OS alpha' }}
+      IMAGE_NAME: ${{ inputs.release_product == 'live' && 'ALP-OS-Live-alpha' || 'ALP-OS-alpha' }}-${{ inputs.release_version }}.img
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install image build tools (exact versions)
@@ -293,21 +306,19 @@ jobs:
         with:
           path: out/immich-images
           key: immich-images-${{ hashFiles('image/immich/images.lock') }}
-      - name: The release name in the image is the version being released
+      - name: The release name in the image is the product and version being released
         env:
           VERSION: ${{ inputs.release_version }}
         run: |
-          in_image=$(awk '{print $NF}' image/extra/usr/lib/alp/release)
-          [ "$in_image" = "$VERSION" ] || { echo "::error::image/extra/usr/lib/alp/release says $in_image, the release is $VERSION"; exit 1; }
+          in_image=$(cat image/extra/usr/lib/alp/release)
+          [ "$in_image" = "$TITLE $VERSION" ] || { echo "::error::image/extra/usr/lib/alp/release says '$in_image', the release is '$TITLE $VERSION'"; exit 1; }
           # Two names must never give one update version (0.2.1 and 0.2.10
           # would both be 0.2.10): tools/update-version.sh refuses those.
           tools/update-version.sh "$VERSION" >/dev/null
       - run: just build-image
       - name: Compress and hash
-        env:
-          VERSION: ${{ inputs.release_version }}
         run: |
-          name="ALP-OS-Live-alpha-${VERSION}.img"
+          name="$IMAGE_NAME"
           cp --sparse=always out/alp-os.raw "out/$name"
           xz -T0 -6 -k "out/$name"
           cd out
@@ -320,11 +331,9 @@ jobs:
         run: |
           tools/update-files.sh out/alp-os.raw "$(tools/update-version.sh "$VERSION")" out/update
       - name: Hand the files to the publish job
-        env:
-          VERSION: ${{ inputs.release_version }}
         run: |
           mkdir -p out/handover
-          cp "out/ALP-OS-Live-alpha-${VERSION}.img.xz" "out/ALP-OS-Live-alpha-${VERSION}.img.sha256" out/handover/
+          cp "out/$IMAGE_NAME.xz" "out/$IMAGE_NAME.sha256" out/handover/
           cp out/update/* out/handover/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -346,6 +355,11 @@ jobs:
     permissions:
       contents: write
       actions: read
+    env:
+      TITLE: ${{ inputs.release_product == 'live' && 'ALP-OS Live alpha' || 'ALP-OS alpha' }}
+      IMAGE_NAME: ${{ inputs.release_product == 'live' && 'ALP-OS-Live-alpha' || 'ALP-OS-alpha' }}-${{ inputs.release_version }}.img
+      # IMAGE_ID of the product (image/mkosi.conf, mkosi.profiles/live).
+      IMAGE_ID: ${{ inputs.release_product == 'live' && 'alp-os-live' || 'alp-os' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # gh instead of a download action: one action less to pin and trust in
@@ -359,22 +373,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.release_version }}
         run: |
-          name="ALP-OS-Live-alpha-${VERSION}.img"
-          notes="ALP-OS Live alpha ${VERSION}, built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Write ${name}.xz to a USB stick with Rufus or balenaEtcher (they unpack .xz themselves). SHA-256 of the unpacked image and of the .xz: see ${name}.sha256."
-          notes="${notes}"$'\n\n'"Alpha software. ALP-OS has not yet had an external security review. The focus right now is building the system and making it stable; in-depth penetration testing will follow as an integral part of development. Updates in place are signed with an alpha key, which will be replaced by a better-guarded key before the beta, and an update is only installed when you press Update."
+          name="$IMAGE_NAME"
+          notes="$TITLE ${VERSION}, built from ${GITHUB_SHA::7} on ${GITHUB_REF_NAME}. Write ${name}.xz to a USB stick with Rufus or balenaEtcher (they unpack .xz themselves). SHA-256 of the unpacked image and of the .xz: see ${name}.sha256."
+          notes="${notes}"$'\n\n'"Alpha software. ALP-OS has not yet had an external security review. The focus right now is building the system and making it stable; in-depth penetration testing will follow as an integral part of development. Updates in place are signed with an alpha key, which will be replaced by a better-guarded key before the beta, and an update is only installed when you press Update. They work on an ALP-OS stick of 32 GB or more, not yet on a computer ALP-OS was installed on."
           # Run again for the same version (for example once the update key
           # was set up): the published stick image stays as it is; only the
           # update files below are made.
           if gh release view "alpha-${VERSION}" >/dev/null 2>&1; then
+            gh release view "alpha-${VERSION}" --json assets --jq '.assets[].name' | grep -qxF "${name}.xz" \
+              || { echo "::error::alpha-${VERSION} is already published as the other product; use another version."; exit 1; }
             echo "::notice::alpha-${VERSION} is already published; its stick image is kept."
             exit 0
           fi
           gh release create "alpha-${VERSION}" --target "$GITHUB_SHA" --prerelease \
-            --title "ALP-OS Live alpha ${VERSION}" --notes "$notes" \
+            --title "$TITLE ${VERSION}" --notes "$notes" \
             "handover/${name}.xz" "handover/${name}.sha256"
       # Updates in place (ADR 0026): the same root, hash partition and UKI as
-      # update files, with a signed SHA256SUMS, on the rolling release
-      # "updates" that sticks ask (image/extra/usr/lib/sysupdate.d). Skipped
+      # update files, with a signed SHA256SUMS, on the product's own rolling
+      # release "updates-<IMAGE_ID>" that its sticks ask
+      # (image/extra/usr/lib/sysupdate.d, ADR 0067). Never on the old shared
+      # release "updates": sticks of both products up to 0.2.95 ask it. Skipped
       # until the project's update key exists: its public half in
       # image/keys/update-signing.asc, its private half only in the Actions
       # secret UPDATE_SIGNING_KEY (never in the repository or a log).
@@ -392,7 +410,9 @@ jobs:
           # files are checked against the SHA256SUMS the build wrote.
           (cd handover && sha256sum --check --strict SHA256SUMS)
           mkdir -p out/update
-          cp handover/alp-os_* handover/SHA256SUMS out/update/
+          # Only this product's files: anything else in the list stops here.
+          if grep -v "  ${IMAGE_ID}_" handover/SHA256SUMS; then echo "::error::These are not update files of $IMAGE_ID."; exit 1; fi
+          cp "handover/${IMAGE_ID}"_* handover/SHA256SUMS out/update/
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
           mkdir -m 700 "$GNUPGHOME"
           trap 'gpgconf --kill all; rm -rf "$RUNNER_TEMP/gnupg"' EXIT
@@ -403,12 +423,13 @@ jobs:
           # The signature must check with the public key that is in the image.
           gpg --batch --no-options --dearmor <image/keys/update-signing.asc >"$RUNNER_TEMP/pubring.gpg"
           gpgv --keyring "$RUNNER_TEMP/pubring.gpg" out/update/SHA256SUMS.gpg out/update/SHA256SUMS
-          gh release view updates >/dev/null 2>&1 || gh release create updates --prerelease \
-            --title "ALP-OS update files" \
-            --notes "Files that an ALP-OS stick downloads when it updates itself (Settings, About, Updates). Not for writing to a stick by hand: for that, take the newest ALP-OS Live release."
+          updates="updates-$IMAGE_ID"
+          gh release view "$updates" >/dev/null 2>&1 || gh release create "$updates" --prerelease \
+            --title "Update files of ${TITLE% alpha}" \
+            --notes "Files that a stick with ${TITLE% alpha} downloads when it updates itself (Settings, About, Updates). Not for writing to a stick by hand: for that, take the newest $TITLE release."
           # The big files first, the list that names them last.
-          gh release upload updates --clobber out/update/alp-os_*
+          gh release upload "$updates" --clobber "out/update/${IMAGE_ID}"_*
           # The list and its signature in one call, so the time in which a
           # stick can see one without the other is as short as it can be
           # (a stick then says "not signed" and installs nothing).
-          gh release upload updates --clobber out/update/SHA256SUMS.gpg out/update/SHA256SUMS
+          gh release upload "$updates" --clobber out/update/SHA256SUMS.gpg out/update/SHA256SUMS
