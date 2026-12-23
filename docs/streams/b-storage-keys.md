@@ -15,8 +15,9 @@ ADR 0065 holds the rules and what was tried. Short:
 - **15:** the restore note is written before Postgres first starts; while it is there each start of the photo service
   begins with a new database; kept backups stay. Not while the pool is open without a disk (`settle_database`).
   T-IMMICH-03 parts 4 to 6.
-- Open: creation takes a disk that only gives I/O errors for an empty one (`probe_sure`); SMART is never asked for an
-  archive on the system's own disk (`archive::partitions` leaves that disk out); a first start cut off while Postgres
+- A disk that only gives I/O errors is no longer taken for an empty one (`probe_sure`, and `has_marks` when a second disk
+  is added).
+- Open: SMART is never asked for an archive on the system's own disk (`archive::partitions` leaves that disk out); a first start cut off while Postgres
   makes its database, with no backup to restore, still leaves a database that cannot start.
 
 ## Three audited faults (branch M/audit-disks, 2026-12-23)

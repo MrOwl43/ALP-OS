@@ -78,9 +78,8 @@ fn probe(r: &mut dyn Run, dev: &str, tag: &str) -> Option<String> {
 /// Like [`probe`], but only "nothing found" counts as empty: `blkid -p`
 /// says so with exit 2 and no output. Any other failure (two signatures,
 /// exit 8) is an error, never "empty", so it can never lead to formatting.
-// shortcut: a disk that only answers with I/O errors also gives exit 2
-// without a word (tried 2026-12-23, ADR 0065), so [`create`] takes it for
-// an empty one; read the disk itself before the next change to creation.
+/// A disk that only answers with I/O errors gives exit 2 without a word too
+/// (tried 2026-12-23, ADR 0065), so an "empty" one must also be readable.
 fn probe_sure(r: &mut dyn Run, dev: &str, tag: &str, code: &'static str) -> Result<Option<String>> {
     let out = r.run(
         "blkid",
@@ -95,6 +94,15 @@ fn probe_sure(r: &mut dyn Run, dev: &str, tag: &str, code: &'static str) -> Resu
     // it holds nothing: the TYPE filter then prints nothing (exit 0). With
     // nothing found at all it exits 2, silently.
     if v.is_empty() && (out.ok || out.stderr.trim().is_empty()) {
+        // Where a file system or LUKS header would be.
+        let read = r.run(
+            "dd",
+            &owned(&[&format!("if={dev}"), "of=/dev/null", "bs=1M", "count=1"]),
+            None,
+        );
+        if !read.ok {
+            return Err(err(code, &format!("read {dev}"), &read));
+        }
         return Ok(None);
     }
     Err(err(code, &format!("blkid {dev}"), &out))
@@ -1542,6 +1550,25 @@ mod tests {
                 .iter()
                 .any(|a| a[0] == "luksFormat" && a.last().unwrap() == "/dev/vdc1")
         );
+    }
+
+    /// `blkid` says "nothing found" for it as well (ADR 0065).
+    #[test]
+    fn a_disk_that_cannot_be_read_is_not_empty() {
+        for plain in [false, true] {
+            let mut m = Mock {
+                fail: Some("dd"),
+                ..Mock::default()
+            };
+            let made = if plain {
+                create_plain(&plan(2), &devs(2), MNT, &mut m)
+            } else {
+                create(&plan(2), &devs(2), &key(), MNT, &mut m)
+            };
+            assert_eq!(made.unwrap_err().code, CODE_CREATE);
+            assert!(m.ran("mkfs.btrfs").is_empty());
+            assert!(!m.ran("cryptsetup").iter().any(|a| a[0] == "luksFormat"));
+        }
     }
 
     #[test]

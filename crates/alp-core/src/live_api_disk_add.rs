@@ -261,12 +261,23 @@ fn holds_something(disk_id: &str) -> bool {
 }
 
 /// Any mark on the disk itself, also a partition table without a partition
-/// the system can read. `blkid` says "nothing" with exit code 2 only.
+/// the system can read. `blkid` says "nothing" with exit code 2 only, but
+/// also for a disk that cannot be read (ADR 0065), which counts as marked.
 fn has_marks(disk: &str) -> bool {
+    let dev = format!("/dev/{disk}");
     Command::new("blkid")
-        .args(["-p", &format!("/dev/{disk}")])
+        .args(["-p", &dev])
         .output()
         .map_or(true, |o| o.status.code() != Some(2) || !o.stdout.is_empty())
+        || !can_be_read(&dev)
+}
+
+/// Its first MiB, where the marks are.
+fn can_be_read(dev: &str) -> bool {
+    use std::io::Read;
+    std::fs::File::open(dev)
+        .and_then(|f| std::io::copy(&mut f.take(1 << 20), &mut std::io::sink()))
+        .is_ok_and(|n| n > 0)
 }
 
 impl Live {
@@ -522,6 +533,17 @@ mod tests {
 
     fn pick(acts: Value) -> Value {
         json!({"show": "pick", "group": "disks", "actions": acts})
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_read_is_not_empty() {
+        let f = std::env::temp_dir().join(format!("alp-disk-read-{}", std::process::id()));
+        std::fs::write(&f, [0; 512]).unwrap();
+        assert!(can_be_read(f.to_str().unwrap()));
+        let _ = std::fs::remove_file(&f);
+        assert!(!can_be_read(f.to_str().unwrap()));
+        // Opens, but every read fails.
+        assert!(!can_be_read(std::env::temp_dir().to_str().unwrap()));
     }
 
     #[test]

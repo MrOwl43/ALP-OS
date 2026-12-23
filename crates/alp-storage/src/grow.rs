@@ -686,6 +686,15 @@ mod tests {
 
     impl Run for Probe {
         fn run(&mut self, program: &str, args: &[String], _: Option<&[u8]>) -> Out {
+            if program == "dd" {
+                // The empty one is read too: "" can, "sick" cannot.
+                return Out {
+                    ok: self.1 != "sick",
+                    code: Some(i32::from(self.1 == "sick")),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                };
+            }
             assert_eq!(program, "blkid", "nothing else may run");
             let said = if args.iter().any(|a| a == "TYPE") {
                 self.0
@@ -707,6 +716,7 @@ mod tests {
     fn a_disk_with_something_else_on_it_does_not_join() {
         let may = |t, u| may_join("/dev/x1", "AB-12", &mut Probe(t, u)).is_ok();
         assert!(may("", ""));
+        assert!(!may("", "sick"));
         assert!(may("btrfs", "ab-12"));
         assert!(!may("btrfs", "cd-34"));
         assert!(!may("exfat", "ab-12"));
