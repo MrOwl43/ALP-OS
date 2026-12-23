@@ -15,8 +15,15 @@
 #    alert go, the error counters are zero. A slowed down repair does not
 #    keep the archive from closing, neither as Start over closes it (alpctl
 #    live archive close) nor as a shutdown does (the unit); its note stays.
+#    Then 100 small files are written, each synced, and the power goes while
+#    they are only in the file system's log.
 # 3. Started with disk 1 only (the one that was out): read-only, and both
-#    files are intact, so it got what it had missed.
+#    files are intact, so it got what it had missed. Not one byte of the disk
+#    changes, and the log stays for the next start (ADR 0065).
+# 4. Started with both: the 100 files are there, also on each disk alone.
+# 5. Started with both, disk 2 connected but its LUKS headers overwritten (on
+#    the host, in its own file): read-only from disk 1, disk 2 named as not
+#    readable (ADR 0065).
 # Not covered: closing while the photo service loads its images, a USB disk or bridge that resets, a drop shorter than alpd's
 # 5 s look, a disk that refuses the repair's writes (unit tests and ADR 0063).
 # The password never shows in the output.
@@ -55,7 +62,8 @@ opened() {
 alert() { echo "M1-ALERT-$1 $(st | tr -d "\n" | grep -o "archive.disk_[a-z]*\",[^}]*" | head -1 | cut -c1-420)"; }
 note() { echo "M1-NOTE-$1 $(cat $MARK 2>/dev/null || echo none)"; }
 signin() { echo "M1-SIGNIN $(c -o /dev/null -w "%{http_code}" -X POST "$A/console/signin" -d "{\"password\":\"$1\"}")"; }
-sums() { for f in before during; do echo "M1-SUM-$f $(sha256sum < $F/$f.bin | cut -c1-64)"; done; }'
+sums() { for f in before during; do echo "M1-SUM-$f $(sha256sum < $F/$f.bin | cut -c1-64)"; done; }
+cutsum() { (cd "$F/cut" && ls | wc -l && sha256sum ./*) | sha256sum | cut -c1-64; }'
 
 out=
 run() { # part disk-args guest-script timeout: sets $out
@@ -84,6 +92,7 @@ done
 c -X POST "\$A/archive/create-pool" -d '{}' >/dev/null
 opened
 btrfs filesystem df \$F | sed 's/^/M1-DF=/'
+echo "M1-SECTOR \$(cat /sys/block/\$d2/\${d2}1/start)"
 head -c 60M /dev/urandom > \$F/before.bin; sync
 sleep 12
 note WHOLE
@@ -159,7 +168,13 @@ slow UNIT
 systemctl stop alp-live-archive.service; echo "M1-CLOSE-UNIT \$?"
 held UNIT
 note CLOSED
-sync
+# The power cut with a log: synced files of the last seconds, not committed.
+systemctl restart alp-live-archive.service
+for _ in \$(seq 150); do [ -e \$MARK ] || break; sleep 2; done
+note REPAIRED
+mkdir \$F/cut
+for i in \$(seq 100); do head -c \$((2000 + i * 40)) /dev/urandom > /run/m1-new; dd if=/run/m1-new of=\$F/cut/\$i conv=fsync status=none || echo "M1-CUT-FAILED \$i"; [ \$i = 1 ] && sync; done
+echo "M1-CUT-WRITTEN \$(cutsum)"
 GUEST
 run 2 "$disk1 $disk2" "$guest" 1200
 expect "2: the note survived the power cut" '^M1-NOTE-START needed' "$out"
@@ -176,6 +191,10 @@ for how in DIRECT UNIT; do
     expect "2: no mapping is left and the repair ended ($how)" "^M1-HELD-$how 0 (inactive|failed)" "$out"
 done
 expect "2: a repair cut off stays noted" '^M1-NOTE-CLOSED needed' "$out"
+expect "2: and is finished at the next opening" '^M1-NOTE-REPAIRED none' "$out"
+refuse "2: every small file is synced" '^M1-CUT-FAILED' "$out"
+cut=$(sed -n 's/^M1-CUT-WRITTEN \([0-9a-f]\{64\}\).*/\1/p' <<<"$out" | head -1)
+[[ -n $cut ]] || { echo "FAIL: 2: no small files written" >&2; fail=1; }
 (( fail == 0 )) || { echo "FAIL: T-MIRROR-01" >&2; exit 1; }
 
 read -r -d '' guest <<GUEST || true
@@ -185,11 +204,17 @@ opened
 findmnt -no OPTIONS /run/alp/pool | sed 's/^/M1-MOUNT /'
 sums
 alert ALONE
+for m in /dev/mapper/alp-pool-*; do echo "M1-LOGROOT \$(btrfs inspect-internal dump-super "\$m" | awk '\$1 == "log_root" {print \$2}')"; done
 GUEST
+before=$(sha256sum <"$work/1.raw")
 run 3 "$disk1" "$guest" 1200
+after=$(sha256sum <"$work/1.raw")
 expect "3: the archive opens with the disk that was out" '^M1-FILES yes' "$out"
 expect "3: read-only" '^M1-MOUNT ro,.*degraded' "$out"
 expect "3: the alert names the other disk" '^M1-ALERT-ALONE .*ALPDATA12' "$out"
+# Without a log this run would prove nothing about it.
+expect "3: the log of the last seconds is still on the disk" '^M1-LOGROOT [1-9]' "$out"
+if [[ $before == "$after" ]]; then echo "ok:   3: not one byte of that disk changed"; else echo "FAIL: 3: the disk was written to" >&2; fail=1; fi
 for f in before during; do
     want=$(sed -n "s/^M1-SUM-$f \([0-9a-f]\{64\}\).*/\1/p" <<<"$one" | head -1)
     if [[ -n $want ]] && grep -q "^M1-SUM-$f $want" <<<"$out"; then
@@ -198,6 +223,63 @@ for f in before during; do
         echo "FAIL: 3: the file written $f the drop is not intact on that disk" >&2; fail=1
     fi
 done
+(( fail == 0 )) || { echo "FAIL: T-MIRROR-01" >&2; exit 1; }
+
+read -r -d '' guest <<GUEST || true
+$common
+systemctl mask --runtime alp-immich.service alp-immich-images.service
+signin '$pw'
+opened
+echo "M1-CUT-BOTH \$(cutsum)"
+btrfs device stats -c /run/alp/pool >/dev/null; echo "M1-STATS \$?"
+alone() { # label, serial of the disk taken out while the archive is closed
+    systemctl stop alp-live-archive.service
+    echo 1 > "\$(readlink -f "/sys/block/\$(disk "\$2")/device/..")/remove"
+    udevadm settle --timeout=30
+    systemctl restart alp-live-archive.service
+    echo "M1-CUT-\$1 \$(cutsum) \$(findmnt -no OPTIONS /run/alp/pool)"
+    systemctl stop alp-live-archive.service
+    echo 1 > /sys/bus/pci/rescan
+    udevadm settle --timeout=30
+}
+alone DISK1 ALPDATA12
+alone DISK2 ALPDATA11
+GUEST
+run 4 "$disk1 $disk2" "$guest" 1200
+expect "4: the archive opens with both disks" '^M1-FILES yes' "$out"
+expect "4: the error counters are zero" '^M1-STATS 0' "$out"
+expect "4: the files of the last seconds are back" "^M1-CUT-BOTH $cut" "$out"
+for n in 1 2; do
+    expect "4: and all of them on disk $n alone" "^M1-CUT-DISK$n $cut ro,.*degraded" "$out"
+done
+(( fail == 0 )) || { echo "FAIL: T-MIRROR-01" >&2; exit 1; }
+
+sector=$(sed -n 's/^M1-SECTOR \([0-9]*\).*/\1/p' <<<"$one" | head -1)
+[[ -n $sector ]] || { echo "FAIL: T-MIRROR-01 (disk 2's partition not found)" >&2; exit 1; }
+# Both LUKS2 headers and the key slots (16 MiB).
+dd if=/dev/zero of="$work/2.raw" bs=512 seek="$sector" count=32768 conv=notrunc status=none
+read -r -d '' guest <<GUEST || true
+$common
+signin '$pw'
+opened
+[ -e /dev/disk/by-id/virtio-ALPDATA12 ] && echo "M1-THERE yes" || echo "M1-THERE no"
+findmnt -no OPTIONS /run/alp/pool | sed 's/^/M1-MOUNT /'
+sums
+alert BROKEN
+echo "M1-WORDS \$(c -X POST "\$A/recovery/create" -d '{"password":"$pw","replace":true}' | grep -o '"key":"[a-z_.]*"')"
+GUEST
+run 5 "$disk1 $disk2" "$guest" 1200
+expect "5: the broken disk is connected" '^M1-THERE yes' "$out"
+expect "5: the archive opens with the good disk" '^M1-FILES yes' "$out"
+expect "5: read-only" '^M1-MOUNT ro,.*degraded' "$out"
+expect "5: the alert names the broken disk" '^M1-ALERT-BROKEN .*cannot be read: .*ALPDATA12' "$out"
+expect "5: the recovery words cannot be changed without it" '^M1-WORDS .*recovery.disk_missing' "$out"
+want=$(sed -n 's/^M1-SUM-during \([0-9a-f]\{64\}\).*/\1/p' <<<"$one" | head -1)
+if [[ -n $want ]] && grep -q "^M1-SUM-during $want" <<<"$out"; then
+    echo "ok:   5: the files are intact"
+else
+    echo "FAIL: 5: the files are not intact" >&2; fail=1
+fi
 
 (( fail == 0 )) || { echo "FAIL: T-MIRROR-01" >&2; exit 1; }
 echo "PASS: T-MIRROR-01"

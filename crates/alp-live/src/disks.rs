@@ -227,24 +227,71 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
     s
 }
 
-/// The archive disks' own health (SMART): the worst of every disk the
-/// archive is on (each member of a pool, owner report 0.2.93), or None
-/// when there is no archive, its disks are not here, or none answers.
-pub fn archive_disk_health() -> Option<&'static str> {
-    let disks = archive::disks_holding(&archive::partitions(), &archive::archive_partuuids());
-    if disks.is_empty() {
-        return None;
+/// What the archive's disks last said about their health, by archive
+/// partition: the disk that answered (model, serial number, size; never
+/// shown) and its word. A disk that is asleep or slow says nothing, which
+/// must not end an alarm (audit 2026-12-23). One that is not connected
+/// raises none: the photos go to the other disk of a mirror, and the missing
+/// disk has its own alert. Its word waits for its return.
+// shortcut: in memory, so a restart of alpd forgets it until the disk
+// answers again; keep it in a file when a disk is seen that rarely answers.
+#[derive(Debug, Default)]
+pub struct ArchiveHealth(HashMap<String, (String, &'static str)>);
+
+/// One archive partition now: the disk it is on and that disk's answer.
+/// `None`: not connected.
+type HealthNow = Option<(String, Option<&'static str>)>;
+
+impl ArchiveHealth {
+    /// The worst word of every disk the archive is on (each member of a
+    /// pool, owner report 0.2.93), or None when there is no archive or none
+    /// ever answered. `ask`: a closed archive's disks are not asked.
+    pub fn look(&mut self, ask: bool) -> Option<&'static str> {
+        let parts = archive::partitions();
+        let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+        let now = archive::archive_partuuids()
+            .into_iter()
+            .map(|uuid| {
+                let disk = archive::disks_holding(&parts, std::slice::from_ref(&uuid))
+                    .first()
+                    .and_then(|name| r.disks.iter().find(|d| d.id.0 == *name));
+                let now = disk.map(|d| {
+                    let name = &d.id.0;
+                    let usb = d.transport == DiskTransport::Usb;
+                    (
+                        format!("{} {:?} {}", d.model, d.serial, d.size_bytes),
+                        ask.then(|| smart(name, &archive::disk_key(name), usb).health)
+                            .flatten(),
+                    )
+                });
+                (uuid, now)
+            })
+            .collect();
+        self.note(now)
     }
-    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-    worst_health(disks.iter().filter_map(|name| {
-        let d = r.disks.iter().find(|d| d.id.0 == *name)?;
-        smart(
-            name,
-            &archive::disk_key(name),
-            d.transport == DiskTransport::Usb,
-        )
-        .health
-    }))
+
+    /// [`Self::look`]'s rule (pure). A word goes when its partition is no
+    /// longer the archive's, or is on another disk now (a copy).
+    fn note(&mut self, now: Vec<(String, HealthNow)>) -> Option<&'static str> {
+        self.0.retain(|uuid, _| now.iter().any(|(u, _)| u == uuid));
+        let here: Vec<String> = now
+            .iter()
+            .filter(|(_, disk)| disk.is_some())
+            .map(|(uuid, _)| uuid.clone())
+            .collect();
+        for (uuid, disk) in now {
+            match disk {
+                Some((disk, Some(word))) => {
+                    self.0.insert(uuid, (disk, word));
+                }
+                Some((disk, None)) if self.0.get(&uuid).is_some_and(|(d, _)| *d != disk) => {
+                    self.0.remove(&uuid);
+                }
+                _ => {}
+            }
+        }
+        worst_health(here.iter().filter_map(|u| Some(self.0.get(u)?.1)))
+    }
 }
 
 /// The worst of several disks' health words (pure): failing, then wear,
@@ -826,6 +873,47 @@ mod tests {
         assert_eq!(worst_health(["healthy", "wear"].into_iter()), Some("wear"));
         assert_eq!(worst_health(["healthy"].into_iter()), Some("healthy"));
         assert_eq!(worst_health(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn a_failing_disk_stays_failing_until_it_says_otherwise() {
+        let at = |disk: &str, word| Some((disk.to_string(), word));
+        let one = |now: HealthNow| vec![("p1".to_string(), now)];
+        let mut h = ArchiveHealth::default();
+        assert_eq!(h.note(one(at("A", None))), None);
+        assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
+        // Asleep or slow, or the archive closed.
+        assert_eq!(h.note(one(at("A", None))), Some("failing"));
+        // Pulled out: no alarm while it is away, and back with it.
+        assert_eq!(h.note(one(None)), None);
+        assert_eq!(h.note(one(at("A", None))), Some("failing"));
+        assert_eq!(h.note(one(at("A", Some("healthy")))), Some("healthy"));
+        // The other disk of a mirror does not speak for the failing one.
+        let two = |a, b| {
+            vec![
+                ("p1".to_string(), at("A", a)),
+                ("p2".to_string(), at("B", b)),
+            ]
+        };
+        assert_eq!(
+            h.note(two(Some("failing"), Some("healthy"))),
+            Some("failing")
+        );
+        assert_eq!(h.note(two(None, Some("healthy"))), Some("failing"));
+        // It is pulled out: the photos go to the healthy one, uploads go on.
+        let mut left = two(None, Some("healthy"));
+        left[0].1 = None;
+        assert_eq!(h.note(left), Some("healthy"));
+        assert_eq!(h.note(two(None, None)), Some("failing"));
+        assert_eq!(h.note(two(Some("wear"), None)), Some("wear"));
+        // Copied to a new disk that does not answer: not that disk's word.
+        assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
+        assert_eq!(h.note(one(at("NEW", None))), None);
+        // Another archive, or none any more.
+        assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
+        assert_eq!(h.note(vec![("p9".to_string(), at("C", None))]), None);
+        assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
+        assert_eq!(h.note(vec![]), None);
     }
 
     #[test]

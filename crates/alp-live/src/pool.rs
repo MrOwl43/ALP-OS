@@ -173,12 +173,33 @@ pub fn record() -> Option<Record> {
     Record::from_toml(&fs::read_to_string(RECORD).ok()?)
 }
 
-/// Names of the pool's disks that are not connected now (empty without a
-/// pool). Read live from `/dev/disk/by-partuuid`, so a disk plugged back
-/// in disappears from the list at once (the pool stays read-only until
-/// the next start).
+/// Member partition UUIDs the last [`open`] had to go on without although
+/// they were connected, one per line (ADR 0065). In RAM: every open looks
+/// at each disk anew.
+const BROKEN: &str = "/run/alp/pool-broken";
+
+/// Names of the pool's disks that cannot be used now (empty without a
+/// pool): not connected, or connected but not readable at the last open.
+/// Read live from `/dev/disk/by-partuuid`, so a disk plugged back in
+/// disappears from the list at once (the pool stays read-only until the
+/// next start).
 pub fn missing_disks() -> Vec<String> {
-    record().map_or_else(Vec::new, |r| r.missing(&|u| by_partuuid(u).is_some()))
+    record().map_or_else(Vec::new, |r| r.missing(&|u| usable(u).is_some()))
+}
+
+/// Is one of [`missing_disks`] connected, but could not be read?
+pub fn has_broken_disk() -> bool {
+    record().is_some_and(|r| {
+        r.members
+            .iter()
+            .any(|u| by_partuuid(u).is_some() && usable(u).is_none())
+    })
+}
+
+/// The device of member `uuid`, unless the last open could not read it.
+fn usable(uuid: &str) -> Option<String> {
+    let broken = fs::read_to_string(BROKEN).unwrap_or_default();
+    by_partuuid(uuid).filter(|_| !broken.lines().any(|b| b == uuid))
 }
 
 /// Every member disk's screen name, in order.
@@ -785,7 +806,8 @@ fn adopted_record(
     }
 }
 
-/// Every start: open the pool (read-only if a mirrored disk is missing).
+/// Every start: open the pool (read-only if a mirrored disk is missing or
+/// cannot be read).
 pub fn open() -> Result<Opened, String> {
     let rec = record().ok_or("no pool set up yet")?;
     // Field report 0.2.89: on a real computer a USB photos disk shows up
@@ -806,6 +828,7 @@ pub fn open() -> Result<Opened, String> {
             None => (format!("/dev/disk/by-partuuid/{u}"), false),
         })
         .collect();
+    let _ = fs::remove_file(BROKEN);
     let opened = if rec.encrypted {
         let key = pool_key(false)?;
         pool::open(&members, rec.can_lose(), &key, TOP_MNT, &mut System)
@@ -813,6 +836,15 @@ pub fn open() -> Result<Opened, String> {
         pool::open_plain(&members, rec.can_lose(), TOP_MNT, &mut System)
     }
     .map_err(|e| e.to_string())?;
+    if let Opened::Degraded { broken, .. } = &opened
+        && !broken.is_empty()
+    {
+        let uuids = broken_uuids(&rec.members, &members, broken);
+        eprintln!("alp-live: opened read-only without {uuids:?}: connected, but not readable");
+        if let Err(e) = fs::write(BROKEN, uuids.join("\n")) {
+            eprintln!("alp-live: the screen cannot name that disk: {BROKEN}: {e}");
+        }
+    }
     show_archive(false)?;
     show_immich()?;
     // The Terminal user's home (ADR 0047): only on a writable pool (a
@@ -830,6 +862,21 @@ pub fn open() -> Result<Opened, String> {
         eprintln!("alp-live: recovery code step not finished: {e}");
     }
     Ok(opened)
+}
+
+/// The partition UUIDs (`uuids`, in the order of `members`) of the devices
+/// `broken`.
+fn broken_uuids<'a>(
+    uuids: &'a [String],
+    members: &[(String, bool)],
+    broken: &[String],
+) -> Vec<&'a str> {
+    uuids
+        .iter()
+        .zip(members)
+        .filter(|(_, (dev, _))| broken.contains(dev))
+        .map(|(u, _)| u.as_str())
+        .collect()
 }
 
 /// Recovery code on the pool (ADR 0013, plan `0.2.8-first-start.md`): a
@@ -907,10 +954,10 @@ fn going_slot(step: RecoveryStep) -> u8 {
     }
 }
 
-/// Every member's device; refused while one is missing, so a code always
-/// opens every disk.
+/// Every member's device; refused while one is missing or could not be
+/// read, so a code always opens every disk.
 fn all_members(rec: &Record) -> Result<Vec<String>, String> {
-    let missing = rec.missing(&|u| by_partuuid(u).is_some());
+    let missing = rec.missing(&|u| usable(u).is_some());
     if !missing.is_empty() {
         return Err(format!(
             "{}{}",
@@ -918,7 +965,7 @@ fn all_members(rec: &Record) -> Result<Vec<String>, String> {
             missing.join(", ")
         ));
     }
-    Ok(rec.members.iter().filter_map(|u| by_partuuid(u)).collect())
+    Ok(rec.members.iter().filter_map(|u| usable(u)).collect())
 }
 
 /// Finish what a restart interrupted (see [`RECOVERY_STATE_REL`]). Needs
@@ -942,7 +989,7 @@ pub fn recovery_has() -> bool {
     let Some(rec) = record().filter(|r| r.encrypted) else {
         return false;
     };
-    let Some(dev) = rec.members.iter().find_map(|u| by_partuuid(u)) else {
+    let Some(dev) = rec.members.iter().find_map(|u| usable(u)) else {
         return false;
     };
     committed_recovery(&dev)
@@ -978,7 +1025,7 @@ pub fn opens_after_keep() -> KeepCheck {
     let slots = rec
         .members
         .iter()
-        .find_map(|u| by_partuuid(u))
+        .find_map(|u| usable(u))
         .map(|dev| pool::keyslots(&mut System, &dev).map_err(drop));
     keep_check(true, slots.as_ref().map(|r| r.as_deref()), going)
 }
@@ -1087,7 +1134,7 @@ pub fn recovery_check(secret: &str) -> Result<bool, String> {
     let dev = rec
         .members
         .iter()
-        .find_map(|u| by_partuuid(u))
+        .find_map(|u| usable(u))
         .ok_or("no disk of the archive is connected")?;
     let going = recovery_state().map(going_slot);
     let used = pool::keyslots(&mut System, &dev).map_err(|e| e.to_string())?;
@@ -1425,7 +1472,9 @@ fn forget_record() -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    let _ = fs::remove_file(crate::archive::OPEN_ERROR);
+    for f in [crate::archive::OPEN_ERROR, BROKEN] {
+        let _ = fs::remove_file(f);
+    }
     Ok(())
 }
 
@@ -1689,6 +1738,20 @@ mod tests {
         assert!(!has_committed(&[0, 1], Some(1)));
         assert!(has_committed(&[0, 1, 2], Some(2)));
         assert!(!has_committed(&[], None));
+    }
+
+    #[test]
+    fn a_broken_disk_is_noted_by_its_own_partition() {
+        let uuids = ["u-a".to_string(), "u-b".to_string()];
+        let members = [
+            ("/dev/sdb1".to_string(), true),
+            ("/dev/sdc1".to_string(), true),
+        ];
+        assert_eq!(
+            super::broken_uuids(&uuids, &members, &["/dev/sdc1".into()]),
+            ["u-b"]
+        );
+        assert!(super::broken_uuids(&uuids, &members, &[]).is_empty());
     }
 
     #[test]
@@ -2022,7 +2085,7 @@ mod tests {
 
     #[test]
     fn degraded_from_the_mount() {
-        let ro = "40 30 0:52 / /run/alp/pool ro,relatime shared:1 - btrfs /dev/mapper/alp-pool-0 ro,degraded,space_cache=v2\n";
+        let ro = "40 30 0:52 / /run/alp/pool ro,relatime shared:1 - btrfs /dev/mapper/alp-pool-0 ro,degraded,rescue=nologreplay,space_cache=v2\n";
         let rw = "40 30 0:52 / /run/alp/pool rw,relatime shared:1 - btrfs /dev/mapper/alp-pool-0 rw,space_cache=v2\n";
         assert!(mountinfo_degraded(ro, "/run/alp/pool"));
         assert!(!mountinfo_degraded(rw, "/run/alp/pool"));

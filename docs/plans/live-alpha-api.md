@@ -1021,7 +1021,8 @@ skips the "where" step and calls this instead.
 
 With a pool, `archive` gains `missing_disks`: the screen names (from the
 installer's disk list, else "disk N of M") of the pool's disks not
-connected now. A pool opened with missing disks is read-only and carries
+connected now, or connected but not readable when the pool was opened (ADR
+0065). A pool opened with missing disks is read-only and carries
 `error` `archive.disk_missing` (`ALP-STO-001`, level `now`), so the home
 screen names the disk. A mirror whose disk drops out while it is open stays
 writable: the same error says so, then `archive.disk_repair` (same code)
@@ -1396,7 +1397,7 @@ the computer usually helps.").
   - space on the stick and on the backup disk (`index.space_low|full`, `archive.space_low|full`);
   - the archive's `error`;
   - Immich paused (`space.full`);
-  - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
+  - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117). A disk that does not answer keeps what it said last; one that is not connected raises neither until it is back.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.
