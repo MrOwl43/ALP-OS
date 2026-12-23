@@ -14,3 +14,7 @@ Type=oneshot
 ExecStart=/bin/sh -c 'echo "ALP-OS: alp-healthy.target reached" >/dev/console 2>/dev/null || true'
 ExecStart=/bin/sleep 1
 ExecStart=/bin/sh -c 'echo "ALP-OS: alp-healthy.target reached" >/dev/console 2>/dev/null || true'
+# An install whose power was cut right before its last step works, but its
+# disk still says "not finished" (ADR 0064): that step, done now. Nothing
+# waits for this unit, and a failure is ignored.
+ExecStart=-/usr/bin/alpctl live index installed
