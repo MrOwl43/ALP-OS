@@ -60,7 +60,8 @@ listed here, newest first, before the code changes.
 - 2026-11-16 (0.2.7; additive; ADR 0026): feature `update`, a new version
   without writing the stick again. `state.update` is `{supported, current,
   checked, newer, error, job}`: `supported` is false on a stick without
-  update slots (under 28 GiB, or first started before 0.2.7); `current` is
+  update slots (under 28 GiB, or first started before 0.2.7) and on an
+  installed computer (docs/plans/installed-updates.md); `current` is
   the running version as people read it (`0.2.7`); `newer` is `null` or
   `{version, state}` with `state` `available` (on the server), `installed`
   (on the stick, the next start uses it) or `failed` (it was tried three
@@ -1137,8 +1138,8 @@ start, and nothing restarted.)
 - **Only from the stick** (owner's decision 2026-12-15, option A): on an
   installed computer, or when it is not known that ALP-OS runs from the
   stick, `reset` and `reset/confirm` answer `409 reset.installed` before
-  the password is checked, nothing deleted: "To start over, reinstall from
-  the USB stick." Its photos pool (`pool.toml` and the disks) has no reset
+  the password is checked, nothing deleted: "An installed ALP-OS cannot
+  be started over yet." Its photos pool (`pool.toml` and the disks) has no reset
   yet.
 - **Keep or erase the archive** (owner decision 2026-12-21): Start over always resets ALP-OS and its settings
   (the stick's index and old setup files, as above); the archive is erased only with `"erase_archive": true`

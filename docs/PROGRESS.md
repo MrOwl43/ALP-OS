@@ -407,7 +407,7 @@ parity list all pass. Next, in this order of value:
   restore from an archive that is not encrypted (ADR 0025); links on a plain archive (immich.rs
   ensure_dir/bind follow them); clock set far ahead by the network (certificate dated in the future).
   alpd feature `update` (`state.update`, `update/check`, `update/apply`), Settings > About > Updates, release
-  job step "Update files (signed)" (rolling release tag `updates`; skipped until the Actions secret
+  job step "Update files (signed)" (rolling release tag `updates`, since ADR 0067 `updates-<product>`; skipped until the Actions secret
   `UPDATE_SIGNING_KEY` and `image/keys/update-signing.asc` exist: the owner needs steps for that). Still to
   do: restart button after an update, T-UPD-04 (power cut; T-UPD-03 rollback and T-UPD-05 bad signature
   pass in t-upd-02.sh, with the restart of an unhealthy counted start), bump

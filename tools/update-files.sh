@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Make the update files of one version from a built stick image (ADR 0026):
 #
-#   alp-os_<version>_<root partition UUID>.root.raw.xz
-#   alp-os_<version>_<verity partition UUID>.verity.raw.xz
-#   alp-os_<version>.efi
+#   <product>_<version>_<root partition UUID>.root.raw.xz
+#   <product>_<version>_<verity partition UUID>.verity.raw.xz
+#   <product>_<version>.efi
 #   SHA256SUMS            (of the three files; signed by the caller)
+#
+# <product> is the image's own IMAGE_ID (alp-os, or alp-os-live), read from
+# its start file, so the files cannot carry another product's name (ADR 0067).
 #
 # They are cut out of the image as it is: the same root, hash partition and
 # start file (UKI) a freshly written stick has. systemd-sysupdate on a stick
@@ -48,17 +51,22 @@ cut_out() { # kind, file name (without .xz)
 }
 uuid_of() { awk -v k="$1" '$1 == k {print $4}' <<<"$parts"; }
 
-root="alp-os_${version}_$(uuid_of root).root.raw"
-verity="alp-os_${version}_$(uuid_of verity).verity.raw"
-uki="alp-os_${version}.efi"
-cut_out root "$root"
-cut_out verity "$verity"
-
 # The one UKI on the ESP.
 read -r _ esp_start _ _ < <(grep '^esp ' <<<"$parts")
 esp="$image@@$((esp_start * 512))"
 mapfile -t ukis < <(MTOOLS_SKIP_CHECK=1 mdir -b -i "$esp" '::/EFI/Linux' | tr -d '\r' | grep -i '\.efi$')
 (( ${#ukis[@]} == 1 )) || { echo "update-files: expected one UKI on the ESP, found ${#ukis[@]}" >&2; exit 1; }
-MTOOLS_SKIP_CHECK=1 mcopy -n -i "$esp" "${ukis[0]}" "$out/$uki"
+MTOOLS_SKIP_CHECK=1 mcopy -n -i "$esp" "${ukis[0]}" "$out/uki.tmp"
+
+# The start file carries the image's os-release as plain text (.osrel).
+product=$(LC_ALL=C grep -aoE '^IMAGE_ID="?[a-z][a-z-]*' "$out/uki.tmp" | tr -d '"' | cut -d= -f2 | sort -u) || true
+[[ $product =~ ^[a-z][a-z-]*$ ]] || { echo "update-files: the start file does not name one product: '$product'" >&2; exit 1; }
+
+root="${product}_${version}_$(uuid_of root).root.raw"
+verity="${product}_${version}_$(uuid_of verity).verity.raw"
+uki="${product}_${version}.efi"
+mv "$out/uki.tmp" "$out/$uki"
+cut_out root "$root"
+cut_out verity "$verity"
 
 (cd "$out" && sha256sum "$root.xz" "$verity.xz" "$uki" > SHA256SUMS && cat SHA256SUMS)
