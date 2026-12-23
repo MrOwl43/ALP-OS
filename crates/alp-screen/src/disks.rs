@@ -399,6 +399,7 @@ impl DisksUi {
             add(&ctx.t("dh.sleeps"), words(&n).upcast_ref());
         }
         pane.append(&table);
+        pane.append(&live_use(ctx, d));
 
         let acts = gtk4::Box::builder().spacing(style::px(6)).build();
         style::wrap(&acts, 6);
@@ -1041,6 +1042,59 @@ impl DisksUi {
         r.end.append(&res);
         done.grab_focus();
     }
+}
+
+/// "Live use" (demo 0.36): what the disk reads and writes a second and how
+/// busy it is, with the last minute's graph, every second. The kernel's own
+/// counters (`/proc/diskstats`), read by the screen as for Home's graphs;
+/// only for a disk ALP-OS uses.
+fn live_use(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
+    use crate::activity::live::{self, What};
+    let root = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(6))
+        .css_classes(["disk-live"])
+        .build();
+    let head = gtk4::Box::builder().spacing(style::px(8)).build();
+    head.append(&style::glyph(kind_icon(d), Tone::Grey, 18));
+    head.append(&style::text(&ctx.t("dm.live"), &["heading"], false));
+    root.append(&head);
+    if d.role == "other" || d.name.is_empty() {
+        root.append(&style::text(&ctx.t("dm.live.idle"), &["dim-label"], false));
+        return root;
+    }
+    let disks = vec![d.name.clone()];
+    let nums = gtk4::Box::builder().spacing(style::px(26)).build();
+    for (key, what, pct) in [
+        ("dm.live.read", What::Reading(disks.clone()), false),
+        ("dm.live.write", What::Writing(disks.clone()), false),
+        ("dm.live.busy", What::Busy(disks.clone()), true),
+    ] {
+        let one = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
+        one.append(&style::text(&ctx.t(key), &["dim-label", "caption"], false));
+        let value = live::words(
+            what,
+            move |n| {
+                if pct { format!("{n}%") } else { n.to_string() }
+            },
+        );
+        value.add_css_class("disk-live-num");
+        value.set_xalign(0.0);
+        one.append(&value);
+        nums.append(&one);
+    }
+    root.append(&nums);
+    let graph = live::disk_use(disks, 56);
+    style::say(&graph, &ctx.t("dm.live.graph"));
+    root.append(&graph);
+    root.append(&style::text(
+        &ctx.t("dm.live.legend"),
+        &["dim-label", "caption"],
+        false,
+    ));
+    root
 }
 
 fn clear(b: &gtk4::Box) {
