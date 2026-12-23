@@ -857,6 +857,20 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
   background-image: repeating-linear-gradient(45deg, #111111 0px, #111111 6px, #9d4edd 6px, #9d4edd 12px); }
 .files-secret > box { background-color: #1b0f26; border-radius: 6px; padding: 5px 8px; }
 .files-thumb { border-radius: 8px; }
+/* Demo 0.29: Settings > Advanced in roomy cards. */
+.alp preferencespage.adv-page preferencesgroup { margin-bottom: 10px; }
+.alp preferencesgroup.advg > box { background-color: @a_surf; border-radius: 16px; }
+.alp .settings-pane preferencesgroup.advg > box > box.header, .alp preferencesgroup.advg > box > box:first-child { padding: 14px 22px; border-top: none; border-bottom: 1px solid @a_rule; margin-bottom: 0; }
+.alp preferencesgroup.advg > box > box:first-child label.title { font-size: 0.82em; font-weight: 700; letter-spacing: 1px; }
+.alp preferencesgroup.advg .advh-sign { margin-right: 10px; }
+.alp preferencesgroup.advg > box > box:last-child > button { margin: 0 16px 14px 0; }
+.alp preferencesgroup.advg .boxed-list { background-color: transparent; box-shadow: none; border-radius: 0 0 16px 16px; }
+.alp preferencesgroup.advg .boxed-list > row { min-height: 84px; padding: 6px 10px; border-bottom: 1px solid alpha(@a_rule, 0.55); }
+.alp preferencesgroup.advg .boxed-list > row:last-child { border-bottom: none; border-radius: 0 0 16px 16px; }
+.alp preferencesgroup.advg button.adv-act { min-width: 176px; min-height: 42px; margin-left: 8px; }
+.alp preferencesgroup.advg.danger > box { box-shadow: inset 0 0 0 1.5px alpha(#d4202c, 0.55); }
+.alp .settings-pane preferencesgroup.advg.danger > box > box.header, .alp preferencesgroup.advg.danger > box > box:first-child { border-bottom-color: alpha(#d4202c, 0.4); }
+.alp preferencesgroup.advg.danger > box > box:first-child label.title { color: @a_crt; }
 .files-secret:hover > box, .files-secret.on > box { background-color: #3a1f52; }
 .files-secret label { color: #e0aaff; }
 .secret-tape { min-height: 12px; border-radius: 6px;

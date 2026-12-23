@@ -342,6 +342,7 @@ impl AdvancedUi {
             g.add(&hour);
             g.add(&minute);
             g.add(&save);
+            as_card(&g, "view-refresh-symbolic", Tone::Teal, false);
             page.add(&g);
             Rc::new(Reboot {
                 every,
@@ -421,6 +422,14 @@ impl AdvancedUi {
         reset_row.add_suffix(&reset_btn);
         danger_group.add(&reset_row);
         page.add(&danger_group);
+        // Demo 0.29: one roomy card a topic, its heading inside.
+        as_card(&phones_group, "phone-symbolic", Tone::Blue, false);
+        as_card(&card.group, "video-display-symbolic", Tone::Blue, false);
+        as_card(&tools, "drive-harddisk-symbolic", Tone::Orange, false);
+        as_card(&system, "emblem-system-symbolic", Tone::Grey, false);
+        as_card(&drivers, "network-wireless-symbolic", Tone::Ok, false);
+        as_card(&danger_group, "view-refresh-symbolic", Tone::Bad, true);
+        page.add_css_class("adv-page");
 
         let me = Rc::new(AdvancedUi {
             ctx: ctx.clone(),
@@ -1487,5 +1496,48 @@ impl AdvancedUi {
                 move || crate::pages::power_off(&c, true),
             );
         }
+    }
+}
+
+/// Demo 0.29 (Settings > Advanced): the group as a card with its heading
+/// and a coloured sign inside, and every button at the end of a row the
+/// same width, its words wrapped instead of cut off.
+fn as_card(g: &adw::PreferencesGroup, icon: &str, tone: Tone, danger: bool) {
+    g.add_css_class("advg");
+    if danger {
+        g.add_css_class("danger");
+    }
+    // libadwaita: group > box > [header box, list box]. The sign goes at
+    // the start of the header; without that shape the card has none.
+    if let Some(header) = g
+        .first_child()
+        .and_then(|b| b.first_child())
+        .and_downcast::<gtk4::Box>()
+    {
+        let sign = style::chip(icon, tone, 16);
+        sign.add_css_class("advh-sign");
+        sign.set_valign(gtk4::Align::Center);
+        header.prepend(&sign);
+    }
+    widen_buttons(g.upcast_ref());
+}
+
+fn widen_buttons(w: &gtk4::Widget) {
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        if let Some(b) = x.downcast_ref::<gtk4::Button>()
+            && b.css_classes()
+                .iter()
+                .all(|k| k != "circular" && k != "help")
+            && b.label().is_some()
+        {
+            b.add_css_class("adv-act");
+            if let Some(l) = b.child().and_downcast::<gtk4::Label>() {
+                l.set_wrap(true);
+                l.set_justify(gtk4::Justification::Center);
+            }
+        }
+        widen_buttons(&x);
+        c = x.next_sibling();
     }
 }
