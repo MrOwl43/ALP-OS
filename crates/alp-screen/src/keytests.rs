@@ -78,6 +78,8 @@ fn a_page_without_focus_gets_a_safe_one(win: &libadwaita::ApplicationWindow) {
     // With no way back, still not on the deleting button.
     page.remove(&back);
     page.reorder_child_after(&entry, Some(&go));
+    // GTK moves the focus itself once after its holder is removed.
+    spin(100);
     gtk4::prelude::GtkWindowExt::set_focus(win, None::<&gtk4::Widget>);
     spin(600);
     assert!(

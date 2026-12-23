@@ -1,6 +1,13 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream F (screen and console UI): notes
 
+## Keyboard-only setup and the five second hold (branch M/fix-0295-screens)
+
+Owner, 0.2.95 laptop test. `keynav.rs`: a safe focus when a page has none, Escape presses Back or Cancel.
+`style/held.rs`: a held Enter presses no button. Tests: `keytests.rs`, from the display test in `lockdown.rs`.
+Limits: GTK picks a focus of its own when a page first appears or the focused widget is removed. Keys are
+sent to the controllers by hand; no real keyboard and no whole setup walk was run.
+
 ## Screens for replacing a broken disk (branch M/replace-screens, ADR 0068)
 
 The "Add a hard disk" pages do both; `add_disk_view.rs` decides (unit tests), `add_disk.rs` draws. A smaller new disk is
