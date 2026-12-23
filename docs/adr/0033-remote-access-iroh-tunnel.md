@@ -54,7 +54,11 @@ iroh pulls about 320 crates, so it must not run as root or inside alpd.
    anyway) or the tunnel door, which demands this phone's certificate,
    whose key cannot leave the phone's keystore. No proxy password: Android's
    HttpURLConnection users (downloads, the home-screen widget) could not
-   send one reliably.
+   send one reliably. Corrected 2026-12-23: Download and Share
+   (background_downloader) never ask the `ProxySelector`, so they did not
+   work away from home. The app now writes the proxy's port into that
+   plugin's own proxy setting at every start and change, and only when every
+   server address of the app is `alparchive.local`.
 3. For each connection the proxy tries the home addresses it was given
    (plain TCP to port 443, all at once, the first to answer within 1.5 s
    wins); if none answers and the tunnel is known, it opens one stream
@@ -189,8 +193,15 @@ lower-case hex characters, as iroh prints them.
     so a phone signed in before this change shows twice (its pairing,
     waiting for a sign-in, and an unpaired sign-in) until it signs out and
     in again; the pairing row says so. Signing out removes the old session,
-    so the phone is one row after that. A forced sign-in by the app after
-    the update is the alternative, left to the owner.
+    so the phone is one row after that. The app therefore
+    asks for one new sign-in after its update (owner decision 2026-12-22,
+    open to change): once, at an app start, only when the home answers and
+    names the current session without a tag, and the sign-in page says why.
+    It ends the session the way an expired one ends, so the pairing, the
+    backup setting and the chosen albums stay; the backup goes on and the
+    albums are linked again by name right after the sign-in. Any sign-in
+    with the new app settles it, also at a home too old to tag, where the
+    phone is not asked again: update the home before the app.
 18. **No re-pairing for a relay set later** (field report 0.2.89). Every
     phone paired with the remote-access app sends its tunnel id, whether
     remote access is on or not (the QR always carries `tid`: `alp-live-tls`
@@ -236,12 +247,15 @@ delay, 0.3% loss, 40 Mbit/s on the tunnel's traffic):
 | before, mobile, relay | 239 s (17.5 Mbit/s) | 8 of 24 refused | 4 of 20 refused |
 | after, mobile, relay | 236 s (17.8 Mbit/s) | all 25 ok | all ok |
 
-Not changed: QUIC's congestion control. On a lossy link the default
-(Cubic) uses a quarter of the bandwidth on the direct path (the relay's
-TCP hides the loss from QUIC, so the relay path is faster). The QUIC
-library's BBRv3 on the phone gave 15.6 Mbit/s direct (relay unchanged,
-17.0), but noq marks it experimental, so it stays off until the owner
-decides.
+QUIC's congestion control stays the default (Cubic), on the phone too (owner
+decision 2026-12-23; BBRv3 was on trial from 2026-12-22). On a lossy link
+Cubic uses a quarter of the bandwidth on the direct path (the relay's TCP
+hides the loss from QUIC, so the relay path is faster); BBRv3 gave 15.6
+instead of 9.6 Mbit/s there (relay unchanged, 17.0). But with a busy
+processor BBRv3 got stuck: six uploads of 5 MB over a 16 Mbit/s link with
+50 ms round trip were not done after 70 s, twice; with Cubic they took 16 s,
+twice (arm64 Linux, 2 CPUs, 4 busy loops). A phone that prepares photos for
+backup is busy too. noq marks BBRv3 experimental; the cause was not found.
 
 ### Key handling
 
@@ -301,8 +315,11 @@ run the real firewall rules or the unit (static check only in CI).
 - Certificate SAN and name constraints contain `alparchive.local`:
   `image/extra/usr/lib/alp/alp-live-tls` (ADR 0031).
 - App network paths (Dart API, uploads in foreground and background, images,
-  video, websocket all share one OkHttp client; HttpURLConnection users take
-  the default ProxySelector): Alparchive-mobile review of 2026-12-01.
+  video, websocket all share one OkHttp client; the home-screen widget takes
+  the default ProxySelector): Alparchive-mobile review of 2026-12-01. That
+  review wrongly counted downloads with the widget: background_downloader
+  9.5.6 opens each connection with its own proxy setting or `NO_PROXY`
+  (`TaskRunner.kt`, read 2026-12-23).
 - Not verified yet: static musl build of iroh; Kotlin/JNI loading on a real
   phone, battery and background behaviour; how often paths are direct.
 
@@ -383,3 +400,17 @@ bufferbloated uplink (NewReno measured the same, BBR3 worse, in a crude
 netem harness, so no controller change is justified); the phone's path
 changing without migration. The 0.2.93 slow-stream log line on the home side
 (path word, bytes each way) is the next evidence.
+
+## Update 2026-12-23: the upload stall on a slow uplink, reproduced and fixed
+
+At 1 Mbit/s, five uploads of 5 MB at once timed out after 60 s, all ten tries:
+the app counted data as sent that still waited on the phone (its socket to the
+door, megabytes per upload, and QUIC's 10 MB send window), and an upload it
+gave up on went on next to its second try. In the app now (`proxy.rs`,
+`network.repository.dart`): a 32 KB receive buffer and a 1400-byte segment size
+on the door's listener, a send window of 1 MB for the whole connection (80
+Mbit/s at 100 ms), a reset 500 ms after the app closed its connection, 5
+minutes for the answer to an upload (60 s for all else), and a home on the home
+network that falls silent is given up after 60 s. After: all five arrived at
+the first try, in 256 s. The cost: small requests during a backup on a 1 Mbit/s
+uplink take 0.2 to 1.4 s instead of 0.1. Not tried on a real phone yet.
