@@ -636,6 +636,8 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         close_mapping(at);
         stop("joining", e)
     })?;
+    // An unclean stop counts from here on.
+    crate::poolcheck::in_use();
     write_opened_with(&part.partuuid);
     if let Err(e) = grow::add(TOP_MNT, &member, &mut System) {
         let one = grow::devices(TOP_MNT, &mut System).is_ok_and(|d| d.len() == 1);
@@ -1513,6 +1515,9 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
             }
             new.data_profile = "single".into();
             new.adding = None;
+            // Nothing is left to compare or to repair from.
+            repair::forget()?;
+            crate::poolcheck::forget_marks();
         }
     }
     pool::save_record(&new)?;
