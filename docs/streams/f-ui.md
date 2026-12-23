@@ -3,10 +3,12 @@
 
 ## Keyboard-only setup and the five second hold (branch M/fix-0295-screens)
 
-Owner, 0.2.95 laptop test. `keynav.rs`: a safe focus when a page has none, Escape presses Back or Cancel.
-`style/held.rs`: a held Enter presses no button. Tests: `keytests.rs`, from the display test in `lockdown.rs`.
-Limits: GTK picks a focus of its own when a page first appears or the focused widget is removed. Keys are
-sent to the controllers by hand; no real keyboard and no whole setup walk was run.
+Owner, 0.2.95 laptop test. `keynav.rs`: a safe focus when a page has none, never a deleting button when GTK
+picks by itself, Escape presses Back or Cancel (a Back with words only carries `way-back`).
+`style/held.rs`: a held Enter presses no button. Tests, from the display test in `lockdown.rs`: `keytests.rs`
+(the rules) and `keywalk.rs` (the real setup pages: every control reached, ring, first focus, Back, the delete
+wizard's Tab block). Limits: keys are GTK's signals sent by hand, no real keyboard; Enter and Space on a focused
+button are GTK's own and not simulated; pages are filled with made-up data, not reached one from the next.
 
 ## Screens for replacing a broken disk (branch M/replace-screens, ADR 0068)
 

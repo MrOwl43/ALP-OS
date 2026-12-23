@@ -27,6 +27,8 @@ mod install;
 mod keynav;
 #[cfg(test)]
 mod keytests;
+#[cfg(test)]
+mod keywalk;
 mod lockalert;
 mod lockdown;
 mod messages;

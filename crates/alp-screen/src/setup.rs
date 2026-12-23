@@ -2822,6 +2822,12 @@ impl SetupUi {
     }
 
     /// Shows a page of the password step, set up for it.
+    /// The keyboard walk (keytests.rs) opens the answer pages one by one.
+    #[cfg(test)]
+    pub fn test_show(&self, page: PwPage) {
+        self.show_page(page);
+    }
+
     fn show_page(&self, page: PwPage) {
         match page {
             PwPage::Name => {

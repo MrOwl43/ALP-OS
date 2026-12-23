@@ -162,6 +162,7 @@ impl ChainUi {
         );
         join_go.set_halign(gtk4::Align::Center);
         let join_back = flat(&ctx.t("common.back"));
+        join_back.add_css_class("way-back");
         let join_page = style::scroll(&style::panel(
             &[
                 style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),
@@ -197,6 +198,7 @@ impl ChainUi {
         choose_list.append(&join);
         let choose_note = style::Note::new("bad", "");
         let choose_back = flat(&ctx.t("common.back"));
+        choose_back.add_css_class("way-back");
         let choose_page = style::scroll(&style::panel(
             &[
                 style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),

@@ -33,6 +33,7 @@ fn press(w: &gtk4::Widget, key: gtk4::gdk::Key, code: u32) {
 pub fn run(ctx: &Ctx, win: &libadwaita::ApplicationWindow) {
     holding_enter_takes_five_seconds(ctx, win);
     a_page_without_focus_gets_a_safe_one(win);
+    crate::keywalk::the_whole_setup_by_keyboard(ctx);
 }
 
 fn a_page_without_focus_gets_a_safe_one(win: &libadwaita::ApplicationWindow) {
@@ -78,9 +79,8 @@ fn a_page_without_focus_gets_a_safe_one(win: &libadwaita::ApplicationWindow) {
     // With no way back, still not on the deleting button.
     page.remove(&back);
     page.reorder_child_after(&entry, Some(&go));
-    // GTK moves the focus itself once after its holder is removed.
-    spin(100);
-    gtk4::prelude::GtkWindowExt::set_focus(win, None::<&gtk4::Widget>);
+    // GTK moves the focus itself once its holder is removed, to the first
+    // widget: here the deleting one.
     spin(600);
     assert!(
         focused().is_ancestor(&entry),
