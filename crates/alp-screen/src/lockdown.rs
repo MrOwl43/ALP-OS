@@ -9,6 +9,24 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+/// Stack pages that hold a password typed for them (in their actions or
+/// their fields): removed, not just hidden.
+pub const FORGOTTEN_PAGES: [&str; 4] = ["danger", "done", "pwchange", "encrypt"];
+
+/// Removes [`FORGOTTEN_PAGES`] from the screen's pages.
+pub fn forget_pages(stack: &gtk4::Stack) {
+    // The focus would stay on a removed page's button and keep it, and the
+    // password its action holds, in memory.
+    if let Some(win) = stack.root().and_downcast::<gtk4::Window>() {
+        gtk4::prelude::GtkWindowExt::set_focus(&win, None::<&gtk4::Widget>);
+    }
+    for name in FORGOTTEN_PAGES {
+        if let Some(page) = stack.child_by_name(name) {
+            stack.remove(&page);
+        }
+    }
+}
+
 /// Call once when the signed-in screen locks, before the lock page's own
 /// dialogs can be open.
 pub fn forget_session(window: &adw::ApplicationWindow) {
@@ -44,6 +62,7 @@ fn empty(w: &gtk4::Widget) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dialogs::{Confirm, Danger, danger};
 
     fn run_until(done: impl Fn() -> bool, seconds: u64) {
         let context = gtk4::glib::MainContext::default();
@@ -53,6 +72,7 @@ mod tests {
         }
     }
 
+    /// The GTK checks in one test: GTK must stay on one thread.
     /// Needs a display (`xvfb-run cargo test ... -- --ignored`).
     #[test]
     #[ignore = "needs a display"]
@@ -90,5 +110,66 @@ mod tests {
         for text in [hidden.text(), words.text(), pw.text(), row.text()] {
             assert_eq!(text, "");
         }
+        a_late_answer_shows_no_page(&win);
+    }
+
+    /// Pages with a password are removed; one opened after the lock is not
+    /// shown; a warning page that is gone frees the password its action held.
+    fn a_late_answer_shows_no_page(win: &adw::ApplicationWindow) {
+        let stack = gtk4::Stack::new();
+        stack.add_named(&gtk4::Label::new(None), Some("lock"));
+        win.set_content(Some(&stack));
+        let open = std::rc::Rc::new(std::cell::Cell::new(true));
+        let ctx = crate::dialogs::Ctx {
+            texts: std::rc::Rc::new(alp_screen::i18n::Texts::from_json("{}").unwrap()),
+            client: std::sync::Arc::new(alp_screen::api::Client::unix("/nonexistent")),
+            stack: stack.clone(),
+            tx: std::sync::mpsc::channel().0,
+            open_settings: Default::default(),
+            local: Default::default(),
+            note: std::rc::Rc::new(crate::style::Note::new("bad", "")),
+            errs: Default::default(),
+            open: open.clone(),
+        };
+        let held = std::rc::Rc::new(());
+        for (kind, confirm) in [
+            ("slide", Confirm::Slide("slide".into())),
+            ("button", Confirm::Button("go".into())),
+        ] {
+            let pw = held.clone();
+            danger(
+                &ctx,
+                Danger {
+                    step: None,
+                    title: String::new(),
+                    lead: String::new(),
+                    lose: Vec::new(),
+                    keep: Vec::new(),
+                    warn: None,
+                    confirm,
+                    working: None,
+                    on_cancel: std::rc::Rc::new(|| {}),
+                    on_confirm: std::rc::Rc::new(move |_| {
+                        let _ = &pw;
+                    }),
+                    extra: None,
+                },
+            );
+            assert_eq!(stack.visible_child_name().as_deref(), Some("danger"));
+            run_until(|| false, 1);
+            stack.set_visible_child_name("lock");
+            forget_pages(&stack);
+            run_until(|| std::rc::Rc::strong_count(&held) == 1, 5);
+            assert_eq!(std::rc::Rc::strong_count(&held), 1, "password kept: {kind}");
+        }
+
+        crate::lockalert::the_same_rows_are_not_rebuilt(&ctx);
+
+        open.set(false);
+        ctx.show_page("danger", &gtk4::Label::new(None));
+        ctx.show_page("format", &gtk4::Label::new(None));
+        assert_eq!(stack.visible_child_name().as_deref(), Some("lock"));
+        assert!(stack.child_by_name("danger").is_none());
+        assert!(stack.child_by_name("format").is_some());
     }
 }

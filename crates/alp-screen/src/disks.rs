@@ -84,6 +84,11 @@ impl DisksUi {
         set::has(&self.state.borrow(), f)
     }
 
+    /// A format whose progress page has not reached its end yet.
+    pub fn formatting(&self) -> bool {
+        self.run.borrow().as_ref().is_some_and(|r| !r.fin.get())
+    }
+
     /// Follows the state: the check line and the format progress.
     pub fn update(self: &Rc<Self>, w: &Value) {
         *self.state.borrow_mut() = w.clone();
