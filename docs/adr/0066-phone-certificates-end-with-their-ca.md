@@ -34,3 +34,6 @@ nothing warned. What limits its life:
   (`pair.reload`), not shown as success.
 - When the CA itself ends, every phone stops and pairing again does not
   help: the CA needs a renewal in an update before then (from 2036).
+- When `alp-live-tls` replaces the CA (one made while the clock was ahead),
+  phones paired before are refused although their `ends` is far away. They
+  must be paired again; the list does not say so yet.

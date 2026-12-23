@@ -2,6 +2,16 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## Audit fixes (2026-12-23, branch M/audit-fixes-2, draft PR #30 on #29)
+
+- Findings 1-5 are in M/audit-fixes (#29, CI green); 6-9, 11-19 in #30 (phone part: Alparchive-mobile #5 and #6).
+  Each group had one review and its corrections. New ADRs 0063-0067; new CI group `installed-update`.
+- Finding 10 (updates of installed computers) is a plan only: `docs/plans/installed-updates.md`; waits for the owner.
+- Finding 20 (unused code) waits: main has the 0.3 screens since 2026-12-23, so check what is unused there first.
+- These branches are based on 0.2.95, not on main. main (0.3) has the same faults in most places; bringing both
+  together touches 17 files with conflicts (disks, installer, gallery, updates). ADR numbers used twice are renamed then.
+- Open: owner's 0.2.95 laptop checklist and upload test. No new image before that.
+
 ## 0.2.92 field fixes (2026-12-18, branch M/combined-0.2.93)
 
 - State: batches 1-4 from the owner's "ALP-OS test 0.2.92.docx" merged; full CI green
