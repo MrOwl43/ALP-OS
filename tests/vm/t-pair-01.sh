@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # T-PAIR-01: phone pairing (ADR 0017) with a simulated phone (curl and
-# openssl in the guest, against alpd; no app and no Immich needed).
+# openssl in the guest, against alpd; no app). The image's photo service must
+# be in it: pairing opens only when the gallery is ready.
 #   - with an archive open on an external disk (no QR before that, the
-#     product rule since 0.2.88), the console opens a window; the QR carries K_id, the CA hash, the
+#     product rule since 0.2.88) and the gallery ready (no QR before that
+#     either, owner's 0.2.95 test), the console opens a window; the QR carries K_id, the CA hash, the
 #     addresses and a token; /identity's endorsement verifies with K_id;
 #   - a wrong token is refused; the right one gives an id and a code; the
 #     same token again is refused (single use);
@@ -39,7 +41,15 @@ c -X POST $A/password/setup -d '{"password":"alpha-test-password-1"}' >/dev/null
 c -X POST $A/archive/create -d '{"partuuid":"__PART__"}' >/dev/null
 for i in $(seq 60); do mountpoint -q /var/lib/alp-pool/files && break; sleep 5; done
 mountpoint -q /var/lib/alp-pool/files && ok "archive open" || bad "archive did not open"
-open=$(c -X POST $A/pair/open -d '{}')
+# While the gallery is starting the window is refused in plain words; it
+# opens by itself once the gallery is ready (the first unpack takes minutes).
+first=$(c -X POST $A/pair/open -d '{}')
+check "no pairing window before the gallery is ready" '"key": ?"pair\.gallery_starting"' "$first"
+for i in $(seq 180); do
+    open=$(c -X POST $A/pair/open -d '{}')
+    grep -q '"uri"' <<<"$open" && break
+    sleep 5
+done
 check "console opens a pairing window" '"uri": ?"alparchive://pair\?v=1&' "$open"
 uri=$(sed -n 's/.*"uri": *"\([^"]*\)".*/\1/p' <<<"$open")
 q() { sed -n "s/.*[?&]$1=\([^&]*\).*/\1/p" <<<"$uri"; }
@@ -119,8 +129,8 @@ guest=${guest//__PART__/$part}
 b64=$(base64 -w0 <<<"$guest")
 probe="-/bin/bash -c 'echo $b64 | base64 -d | bash'"
 status=0
-out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=15 \
-    ALP_QEMU_ARGS="-nic user,model=virtio-net-pci -drive if=none,id=ext,format=raw,file=$work/external.raw -device qemu-xhci -device usb-storage,drive=ext" "$here/run-vm.sh" "$image" 600 2>&1) || status=$?
+out=$(ALP_RAM=${ALP_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=15 \
+    ALP_QEMU_ARGS="-nic user,model=virtio-net-pci -drive if=none,id=ext,format=raw,file=$work/external.raw -device qemu-xhci -device usb-storage,drive=ext" "$here/run-vm.sh" "$image" 1500 2>&1) || status=$?
 res=$(sed -n '/PAIR-BEGIN/,/PAIR-END/p' <<<"$out" | tr -d '\r' | grep -E '^(ok|FAIL):' || true)
 echo "$res"
 if (( status != 0 )) || [[ -z $res ]]; then

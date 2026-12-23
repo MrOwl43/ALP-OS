@@ -239,6 +239,49 @@ impl FamilySync {
 /// screen offers Restart gallery (UX strategy 0.2.89).
 const GALLERY_STUCK_SECS: u64 = 600;
 
+/// Why no phone can be paired now (owner's 0.2.95 test: a phone paired
+/// before the photo service was up and never got its password): pairing
+/// starts only when the service answers and the phone password is ready.
+/// `gallery` is the cached `immich` block; `None`: pairing may start.
+fn gallery_wait(paused: bool, gallery: &Value, phone_pw_ready: bool) -> Option<Fail> {
+    if paused {
+        return Some(Fail::new(
+            "space.full",
+            "There is no room left, so phones cannot save photos now. Make room or use a bigger disk.",
+        ));
+    }
+    match gallery["state"].as_str() {
+        Some("ready") if phone_pw_ready => None,
+        state if state == Some("failed") || gallery["stuck"].as_bool() == Some(true) => {
+            Some(Fail::new(
+                "pair.gallery_stopped",
+                "The gallery did not start. Press Restart gallery on the gallery page; the code for your phone shows once the gallery is ready.",
+            ))
+        }
+        _ => Some(Fail::new(
+            "pair.gallery_starting",
+            "The gallery is still starting. This can take several minutes after the first start or an update. The code for your phone shows as soon as it is ready.",
+        )),
+    }
+}
+
+/// What an approved phone's status answer adds. Signing in needs the photo
+/// service: say how it is, so the app can wait instead of looping on 503.
+/// `sign_in` lets the app sign in by itself: the answer goes over the
+/// pinned connection to the one phone that holds this request's id and was
+/// approved on the screen; the password is never in the QR.
+fn approved_extras(v: &mut Value, gallery: &Value, phone_pw: Option<&str>) {
+    let st = &gallery["state"];
+    v["photo_service"] = if st.is_null() {
+        json!("unknown")
+    } else {
+        st.clone()
+    };
+    if let Some(p) = phone_pw {
+        v["sign_in"] = json!({"email": immich::FAMILY_EMAIL, "password": p});
+    }
+}
+
 /// How long the family worker waits after a refused try.
 const FAMILY_RETRY: Duration = Duration::from_secs(30);
 
@@ -819,7 +862,11 @@ fn status_for(key: &str) -> u16 {
         "ml.missing" => 404,
         "faces.picture" | "faces.failed" => 500,
         "phone.reset_gone" => 410,
-        "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
+        "terminal.running"
+        | "terminal.no_password"
+        | "pair.no_archive"
+        | "pair.gallery_starting"
+        | "pair.gallery_stopped" => 409,
         "admin_shell.running" | "admin_shell.no_password" => 409,
         "admin_shell.unavailable" => 404,
         "admin_shell.failed" => 500,
@@ -3483,6 +3530,25 @@ impl Live {
         setup_or_open(self.require_index, state)
     }
 
+    /// [`gallery_wait`] for this computer, now.
+    fn gallery_wait_now(&self) -> Option<Fail> {
+        let paused = *lock(&self.paused);
+        let ready = immich::family_has_phone_password() && immich::phone_password().is_some();
+        gallery_wait(paused, &lock(&self.immich).state, ready)
+    }
+
+    /// The one rule for offering a pairing code (`pair/open`).
+    fn may_pair(&self) -> Result<(), Fail> {
+        let wait = self.gallery_wait_now();
+        // The photo service starts only with the archive: with none open,
+        // that is the thing to say (laptop report 0.2.88).
+        let state = lock(&self.immich).state["state"].clone();
+        if wait.is_none() || matches!(state.as_str(), None | Some("off")) {
+            self.need_archive_for_phones()?;
+        }
+        wait.map_or(Ok(()), Err)
+    }
+
     /// Phones connect to the photo service, which (with nginx) starts
     /// only once the archive is open.
     fn need_archive_for_phones(&self) -> Result<(), Fail> {
@@ -4068,19 +4134,16 @@ impl Live {
             "pair/v1/status" if post => body(req).map(|b| {
                 let id = b["id"].as_str().unwrap_or("");
                 let mut v = lock(&self.pairing).status(id);
-                // Pairing does not need the photo service, signing in does:
-                // say how it is, so the app can wait instead of looping on 503.
                 if v["state"] == "approved" {
-                    let st = lock(&self.immich).state["state"].clone();
-                    v["photo_service"] = if st.is_null() { json!("unknown") } else { st };
+                    let pw =
+                        immich::phone_password().filter(|_| immich::family_has_phone_password());
+                    let gallery = lock(&self.immich).state.clone();
+                    approved_extras(&mut v, &gallery, pw.as_ref().map(|p| p.as_str()));
                 }
                 Response::json(200, &v)
             }),
             "pair/open" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
-                // No QR before the archive is open: the photo service and
-                // its web server start only then, so a phone that scanned
-                // it could never connect (laptop report 0.2.88).
-                self.need_archive_for_phones()?;
+                self.may_pair()?;
                 let addrs = qr_addresses(&live::addresses(&live::ports()))?;
                 // Never a QR the phone cannot use (0.2.5 field report): nginx
                 // must already send a certificate naming every address in it.
@@ -4767,9 +4830,13 @@ impl Live {
     /// `pairing` (ADR 0017): the open window, phones waiting for approval,
     /// paired devices and the mode.
     fn pairing_json(&self) -> Value {
+        let wait = self.gallery_wait_now().map(|f| fail_json(&f));
         let mut p = lock(&self.pairing);
         let open = index::is_open();
         json!({
+            // Why `pair/open` would refuse now, for the pages that offer
+            // pairing (`null`: the gallery is ready).
+            "wait": wait,
             "window_seconds": p.window_left(),
             "pending": p.pending().iter().map(|r| json!({
                 "id": r.id, "name": r.name, "model": r.model, "os": r.os, "code": r.code,
@@ -5116,7 +5183,7 @@ impl Live {
         if self.require_index
             && st == immich::State::Ready
             && index::lock_state() == "open"
-            && immich::family_key().is_none()
+            && !immich::family_has_phone_password()
             && !immich_restore::pending()
         {
             self.start_family_worker();
@@ -9089,6 +9156,53 @@ mod tests {
             (409, Some("pair.no_archive")),
             "{v}"
         );
+    }
+
+    /// Owner's 0.2.95 test: no pairing code while the photo service is
+    /// still starting; the pairing pages say so and ask again.
+    #[test]
+    fn no_pairing_code_before_the_gallery_is_ready() {
+        let l = live("pair-gallery");
+        lock(&l.immich).state = json!({"state": "starting"});
+        let (s, v) = call(&l, "POST", "pair/open", "{}");
+        assert_eq!(
+            (s, v["error"]["key"].as_str()),
+            (409, Some("pair.gallery_starting")),
+            "{v}"
+        );
+        assert_eq!(
+            l.state(true)["pairing"]["wait"]["key"],
+            "pair.gallery_starting"
+        );
+        let key = |paused, gallery: Value, pw| gallery_wait(paused, &gallery, pw).map(|f| f.key);
+        let ready = json!({"state": "ready"});
+        assert_eq!(key(false, ready.clone(), true), None);
+        // Up, but the phone password is not made yet.
+        assert_eq!(
+            key(false, ready.clone(), false),
+            Some("pair.gallery_starting")
+        );
+        assert_eq!(key(true, ready, true), Some("space.full"));
+        for bad in [
+            json!({"state": "failed"}),
+            json!({"state": "starting", "stuck": true}),
+        ] {
+            assert_eq!(key(false, bad, false), Some("pair.gallery_stopped"));
+        }
+    }
+
+    /// The approved phone gets its sign-in over the pinned connection.
+    #[test]
+    fn an_approved_phone_gets_its_sign_in_once_the_password_is_made() {
+        let mut v = json!({"state": "approved"});
+        approved_extras(&mut v, &json!({"state": "ready"}), Some("cake-1234"));
+        assert_eq!(v["sign_in"]["password"], "cake-1234");
+        assert_eq!(v["sign_in"]["email"], immich::FAMILY_EMAIL);
+        assert_eq!(v["photo_service"], "ready");
+        let mut v = json!({"state": "approved"});
+        approved_extras(&mut v, &Value::Null, None);
+        assert!(v.get("sign_in").is_none());
+        assert_eq!(v["photo_service"], "unknown");
     }
 
     /// The gallery proxy's question: never answered to a browser (it sends

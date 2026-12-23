@@ -241,7 +241,12 @@ c -X POST \$A/console/signin -d '{"password":"$pw"}' >/dev/null
 # window lives 5 minutes, and the host reaches this after its photo checks.
 id=
 for w in \$(seq 5); do
-  uri=\$(c -X POST \$A/pair/open -d '{}' | sed -n 's/.*"uri": *"\([^"]*\)".*/\1/p')
+  # Refused until the gallery is ready (pair.gallery_starting).
+  for i in \$(seq 180); do
+    uri=\$(c -X POST \$A/pair/open -d '{}' | sed -n 's/.*"uri": *"\([^"]*\)".*/\1/p')
+    [ -n "\$uri" ] && break
+    sleep 5
+  done
   say "URI \$uri"
   for i in \$(seq 120); do
     id=\$(c \$A/state | tr -d '\n' | sed -n 's/.*"pending": *\[ *{[^]]*"id": *"\([^"]*\)".*/\1/p')
