@@ -13,9 +13,10 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   unclean stop, two-disk archives only, on `poolcheck.rs`; updates of installed computers wait for the rescue stick.
 - Merged 2026-12-23: replacing a broken disk with its screens (ADR 0068), comparing both disks after an unclean stop
   (ADR 0063), and the fixes for the 0.2.95 notes (keyboard setup, pairing waits for the gallery, restart loop, logs).
-- **Open blocker, do not merge to main:** in the last step "back to one disk" the kept disk can drop out unseen and new
-  files are lost. Being fixed on M/replace-disk with the other findings of the second review.
-- Next: that fix, T-MIRROR-02 (CI group `installed-g`, has never passed), "Go on with one hard disk for now"
+- **Do not merge to main yet:** the blocker of the second review ("back to one disk" could lose the newest files unseen)
+  is fixed here (ADR 0068), but the fix still needs its review check and a first pass of T-MIRROR-02.
+- Open for the owner: a first disk that missed files, then the new disk dies: today the archive only opens to look.
+- Next: that check, T-MIRROR-02 (CI group `installed-g`, has never passed), "Go on with one hard disk for now"
   (M/one-disk-for-now). No version bump, no image before the owner's 0.2.95 checklist is done.
 
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
