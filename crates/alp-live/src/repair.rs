@@ -207,7 +207,7 @@ pub fn state() -> Option<Repair> {
 /// Do writes go on when one of the disks drops out? A pool opened with a disk
 /// missing is read-only: nothing to miss. One whose broken disk is replaced
 /// is open without that one on purpose.
-fn written_to(rec: &Record) -> bool {
+pub(crate) fn written_to(rec: &Record) -> bool {
     pool::opened_full() || (rec.replacing() && pool::top_is_there() && !pool::is_degraded())
 }
 
@@ -682,7 +682,7 @@ mod tests {
     /// may not miss anything, and what it missed is not let go.
     #[test]
     fn the_disk_that_has_everything_is_watched_while_files_are_copied() {
-        use pool::AddStep::{Check, Copy, Leave, Replace};
+        use pool::AddStep::{Alone, Check, Copy, Leave, Replace};
         let n = |t: &str| Some(Note::parse(t));
         for r in [rec(Some(Copy), "single"), rec(Some(Replace), "raid1")] {
             assert_eq!(watched(&r), ["aa"]);
@@ -725,6 +725,21 @@ mod tests {
         leaves.adding.as_mut().unwrap().out = true;
         assert_eq!(pool::keep_both(&leaves, true, false), None);
         assert_eq!(leaves.still_two(), None);
+        // On with one disk after a replacement that failed: the same.
+        let mut alone = rec(Some(Alone), "single");
+        alone.members.pop();
+        alone.names.pop();
+        assert_eq!(alone.still_two(), None, "a mirror's broken disk");
+        alone.adding.as_mut().unwrap().replaces = Some("Old".into());
+        let two = alone.still_two().unwrap();
+        assert_eq!((&two.members, &two.names), (&whole.members, &whole.names));
+        assert_eq!(watched(&two), ["aa"]);
+        assert!(two.replacing() && two.only_first());
+        assert_eq!(Record::from_toml(&two.to_toml()), Some(two.clone()));
+        assert_eq!(pool::keep_both(&alone, true, false), Some(two));
+        assert_eq!(pool::keep_both(&alone, true, true), None);
+        alone.adding.as_mut().unwrap().out = true;
+        assert_eq!(alone.still_two(), None);
         // The new disk has no second copy yet: it is not read as one.
         let mut locked = rec(Some(Copy), "single");
         locked.encrypted = true;

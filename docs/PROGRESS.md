@@ -15,11 +15,15 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   (ADR 0063), and the fixes for the 0.2.95 notes (keyboard setup, pairing waits for the gallery, restart loop, logs).
 - **Do not merge to main yet:** the blocker of the second review ("back to one disk" could lose the newest files unseen)
   is fixed here (ADR 0068) and its review check is done (one gap at closing, fixed); T-MIRROR-02 must still pass once.
+- T-MIRROR-02 on CI 2026-12-23: parts 1-5 passed (replacing a disk, power cuts, the new disk alone). Part 6 failed: the
+  test asked to go back to one disk when nothing was left to go back from (test changed), and the check at the end waited
+  an hour after a short repair (fixed in `poolcheck.rs`, shown only by this test).
+- "Go on with one hard disk for now" is merged (ADR 0068, second addendum), reviewed once, its five findings fixed. No VM
+  test for it yet: wanted before a release.
 - Fixed 2026-12-23: smart search restarted the photo service while a gallery restore ran, so the restore hung
   (T-IMMICH-03 round 3).
 - Open for the owner: a first disk that missed files, then the new disk dies: today the archive only opens to look.
-- Next: T-MIRROR-02 (CI group `installed-g`, has never passed), "Go on with one hard disk for now"
-  (M/one-disk-for-now). No version bump, no image before the owner's 0.2.95 checklist is done.
+- Next: T-MIRROR-02 (CI group `installed-g`, has never passed whole), then a VM test for going on with one disk. No version bump, no image before the owner's 0.2.95 checklist is done.
 
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
 

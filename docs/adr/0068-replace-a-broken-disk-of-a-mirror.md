@@ -98,6 +98,14 @@ during a replacement; new is then the disk that goes.
    "Go back to one hard disk".
 5. **A piece that cannot be read** stops the end, not the archive: the state says `damaged`, and there is no second copy.
 6. **The words** say, before the password and while it runs, that there is one copy, and before it that old cannot come back.
+7. **After a replacement that failed, new is asked once more.** Until the archive was opened without it, both good and new
+   are written to, so good can still drop out last. Then the way of "Go back to one hard disk" holds: when good missed
+   something, or that is not known, while it closes or at the next start, the replacement stays (`disk_add.behind`). Once
+   opened without new, the record says `out` and new is never asked again. A mirror's old disk is never asked.
+8. **Old plugged in again does not stop the end.** btrfs lists it by name as soon as it is there; only a disk that is
+   really in use keeps its entry.
+9. **The last opening is asked for until it came:** also when a job or an open file was in its way. One that does not make
+   the archive writable is tried once an hour.
 
 ## Limits
 

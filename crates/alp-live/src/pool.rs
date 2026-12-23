@@ -79,10 +79,12 @@ pub struct Adding {
     /// The new disk was away, or did not take a write, while files were
     /// copied: everything is read again before it counts as a second copy.
     pub missed: bool,
-    /// What to call the broken disk this one replaces ([`AddStep::Replace`]).
+    /// What to call the broken disk this one replaces ([`AddStep::Replace`]),
+    /// or was to replace when it failed too ([`AddStep::Alone`]).
     pub replaces: Option<String>,
-    /// [`AddStep::Leave`]: the archive was opened without it. From then on
-    /// nothing on it counts, whatever it says of itself.
+    /// [`AddStep::Leave`], and [`AddStep::Alone`] after a replacement: the
+    /// archive was opened without it. From then on nothing on it counts,
+    /// whatever it says of itself.
     pub out: bool,
 }
 
@@ -104,7 +106,8 @@ pub enum AddStep {
     /// disk that has everything and this one.
     Replace,
     /// The person goes on with one disk (ADR 0068): this one, a mirror's
-    /// broken or missing disk, is out for good. It is never opened again.
+    /// broken or missing disk, is out for good. It is never opened again; only
+    /// the new disk of a replacement is asked once more ([`Record::still_two`]).
     Alone,
 }
 
@@ -185,16 +188,27 @@ impl Record {
             .is_some_and(|a| matches!(a.step, AddStep::Copy | AddStep::Replace))
     }
 
-    /// While the archive goes back to one disk, until it was opened without
-    /// the other one: the record from before that. Both are still written to,
-    /// and the first one can still miss something.
+    /// While the archive goes back to one disk, or on with one after a
+    /// replacement that failed, until it was opened without the other one: the
+    /// record from before that. Both are still written to, and the first one
+    /// can still miss something.
     pub(crate) fn still_two(&self) -> Option<Record> {
-        let a = self.adding.as_ref();
-        let a = a.filter(|a| a.step == AddStep::Leave && !a.out)?;
+        let a = self.adding.as_ref().filter(|a| !a.out)?;
         let mut two = self.clone();
         two.names = vec![self.name(0), a.name.clone()];
         two.members.push(a.part.clone());
-        copying_to(&mut two, 0);
+        match a.step {
+            AddStep::Leave => copying_to(&mut two, 0),
+            AddStep::Alone if a.replaces.is_some() => {
+                two.data_profile = "raid1".into();
+                two.adding = Some(Adding {
+                    step: AddStep::Replace,
+                    missed: true,
+                    ..a.clone()
+                });
+            }
+            _ => return None,
+        }
         Some(two)
     }
 
@@ -1624,9 +1638,9 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         pool::DISKS_MISSING
     ))?;
     let key = rec.encrypted.then(|| pool_key(false)).transpose()?;
-    // Its old disk is not looked at, whatever it says of itself.
-    let alone = a.step == AddStep::Alone;
-    if !a.out && !alone {
+    // A mirror's old disk is not looked at, whatever it says of itself.
+    let lost = a.step == AddStep::Alone && rec.still_two().is_none();
+    if !a.out && !lost {
         // The newest files are only on the new one then ([`crate::repair`]).
         let wait = if crate::repair::noted() {
             MEMBER_WAIT_SECS
@@ -1635,7 +1649,7 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         };
         wait_until(|| by_partuuid(&a.part).is_some(), wait, nap);
     }
-    let mut new = by_partuuid(&a.part).filter(|_| !alone);
+    let mut new = by_partuuid(&a.part).filter(|_| !lost);
     // Also one nobody saw: the first disk dropped out right before the power.
     let older = new
         .as_deref()
@@ -1658,7 +1672,7 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         .and_then(|two| two.adding.as_ref().zip(Some(two)))
     {
         Some((a, two)) => {
-            eprintln!("ALP-OS: not back to one disk: the newest files are only on the other one");
+            eprintln!("ALP-OS: not on one disk yet: the newest files are only on the other one");
             if let Err(e) = save_record(two) {
                 // Only to look until it can be written down, as above.
                 eprintln!("ALP-OS: opening without the new disk: {e}");
@@ -1668,10 +1682,13 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         }
         None => (rec, a),
     };
-    let opened = if alone {
+    let opened = if a.step == AddStep::Alone {
         let (key, r) = (key.as_ref(), &mut System);
         match pool::open_without(&dev, key, TOP_MNT, r) {
-            Ok(()) => Opened::Full,
+            Ok(()) => {
+                note_out(rec);
+                Opened::Full
+            }
             // Only to look, as before the person chose this.
             Err(e) => {
                 eprintln!("ALP-OS: one disk alone does not open writable: {e}");
@@ -1681,16 +1698,7 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         }
     } else if a.step == AddStep::Leave {
         pool::open_without(&dev, key.as_ref(), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
-        if !a.out {
-            let mut rec = rec.clone();
-            rec.adding = Some(Adding {
-                out: true,
-                ..a.clone()
-            });
-            if let Err(e) = save_record(&rec) {
-                eprintln!("ALP-OS: the disk that left may be asked once more: {e}");
-            }
-        }
+        note_out(rec);
         // Never one that has something the first disk does not have.
         if let Some(left) = new.filter(|_| older == Some(false) && !rec.encrypted) {
             forget_left(&left);
@@ -1716,6 +1724,20 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
     crate::diskadd::opened(a, matches!(opened, Opened::Full));
     show_opened(&opened)?;
     Ok(opened)
+}
+
+/// The archive is open without the disk that goes: nothing on it counts now.
+fn note_out(rec: &Record) {
+    if rec.still_two().is_none() {
+        return;
+    }
+    let mut rec = rec.clone();
+    if let Some(a) = rec.adding.as_mut() {
+        a.out = true;
+    }
+    if let Err(e) = save_record(&rec) {
+        eprintln!("ALP-OS: the disk that left may be asked once more: {e}");
+    }
 }
 
 /// Seconds a joining disk is waited for; the archive opens without it then.
@@ -2272,7 +2294,9 @@ pub fn close() -> Result<(), String> {
         // What a disk missed since the last look. Written out first: nobody
         // looks again after a write that fails while it closes.
         let known = run("sync", &["-f", TOP_MNT]).is_ok() & crate::repair::look();
-        if let Some(two) = keep_both(&rec, opened_full(), known) {
+        let written = |two: &Record| crate::repair::written_to(two);
+        let written = rec.still_two().as_ref().is_some_and(written);
+        if let Some(two) = keep_both(&rec, written, known) {
             save_record(&two)?;
         }
     }
@@ -2745,6 +2769,13 @@ mod tests {
         let text = rec.to_toml();
         assert_eq!(Record::from_toml(&text), Some(rec.clone()));
         assert_eq!((rec.can_lose(), rec.safety()), (0, ("one_disk", false)));
+        // After a replacement that failed, also what is known of the new one.
+        for out in [false, true] {
+            let mut new = rec.clone();
+            let a = new.adding.as_mut().unwrap();
+            (a.replaces, a.out) = (Some(String::new()), out);
+            assert_eq!(Record::from_toml(&new.to_toml()), Some(new));
+        }
         let old = Record::from_toml(&text.replace("\"alone\"", "\"unheard of\"")).unwrap();
         assert_eq!(old.members, ["aa", "replaced"]);
         assert_eq!(old.names, ["WDC (500 GB)", "SanDisk (31 GB)"]);

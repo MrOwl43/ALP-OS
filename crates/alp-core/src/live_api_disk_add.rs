@@ -151,6 +151,12 @@ pub(super) fn failed(id: &str, message: &str) -> Fail {
     if message == diskadd::FIRST_BEHIND {
         return first_behind();
     }
+    if message == NOT_OPEN {
+        return Fail::new(
+            "disk_add.one_later",
+            "Your ALP-Archive goes on with one hard disk, but it could not be opened yet. Restart ALP-OS; the rest then goes on by itself. Nothing was deleted.",
+        );
+    }
     if id == LEAVE {
         return Fail::new(
             "disk_add.leave_failed",
@@ -597,6 +603,7 @@ impl Live {
         self.to_one_disk(ALONE, "Going on with one hard disk…", move || {
             diskadd::alone(&lost)?;
             diskadd::reopen();
+            diskadd::left()?;
             if archive::is_open() && !pool::is_degraded() {
                 Ok(())
             } else {
@@ -880,6 +887,10 @@ mod tests {
             failed(ADD, diskadd::JOINS_LATER).key,
             "disk_add.joins_later"
         );
+        // Chosen and written down: not "could not go on".
+        for job in [LEAVE, ALONE] {
+            assert_eq!(failed(job, NOT_OPEN).key, "disk_add.one_later");
+        }
     }
 
     #[test]

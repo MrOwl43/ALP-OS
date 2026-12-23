@@ -959,7 +959,7 @@ Errors: `404 disk.not_found`, `409 disk.changed`, `409 archive.busy`,
 
 **Replacing a broken disk (ADR 0068)** goes through the same calls, in the same order.
 
-- `replaces` (`GET`, `check`, and `state.archive.replaces`): the name of the broken disk a new one takes the place of; `null`: the new disk is a second one. `state.archive.adding.replaces` says the same while it runs.
+- `replaces` (`GET`, `check`, and `state.archive.replaces`): the name of the broken disk a new one takes the place of; `null`: the new disk is a second one. `state.archive.adding.replaces` says the same while it runs, and only then.
 - Sizes, for the two warnings: `room_bytes` (the archive's largest size now), `used_bytes`, and `room_after_bytes`, in `GET` for each disk and in `check` for the chosen one. Warn when `room_after_bytes < room_bytes`. Both also when a second disk is added.
 - `why` (`GET`) and 409 answers, new: `disk_add.connected_again` (restart, nothing to replace), `disk_add.older_copy` (the disk that is left misses the newest photos), `disk_add.copy_unknown` (that cannot be told).
 - The job `disk.add` can end with `disk_add.joins_later`: the new disk is chosen and ready, the archive could not be opened with it; a restart goes on. During the job the archive is closed for up to a minute.
@@ -971,7 +971,7 @@ Errors: `404 disk.not_found`, `409 disk.changed`, `409 archive.busy`,
 
 - `state.archive.replaces_part`: the partition of the broken disk `replaces` names; `null` when nothing can be replaced.
 - `POST archive/disk/alone {"password", "lost"}` → 202, job `disk.alone`: the archive goes on without the disk `lost` (the value of `replaces_part`), for good. Nothing is erased. The archive is closed for up to a minute.
-- 409: as for a replacement, and `disk_add.disks_changed` when `lost` is not the broken disk any more. The job can end with `disk_add.alone_failed`.
+- 409: as for a replacement, and `disk_add.disks_changed` when `lost` is not the broken disk any more. The job can end with `disk_add.alone_failed` (nothing changed), `disk_add.behind` (after a replacement that failed: the newest photos are only on the new disk, so the replacement stays) or `disk_add.one_later` (chosen, but the archive did not open; a restart goes on). The job `disk.leave` can end with `disk_add.one_later` too.
 - Afterwards `state.archive.adding.state` is `alone` until it is a normal archive on one disk (`why`: `closed`, `no_room`, `damaged`, `other`, or `null`; `can_leave` false; `disk` is the lost one). Until then adding a disk is refused with `disk_add.alone`. Alerts: `disk_add.alone_no_room`, `disk_add.alone_damaged`, `disk_add.alone_stopped`.
 
 ### `POST /api/v1/live/disks/format` → 202 `{ "job": Job }`
