@@ -106,7 +106,7 @@ build() {
         cargo test --no-run -q -p alp-live -p alp-core -p alp-storage --message-format=json >/tmp/build.json
         {
             echo "export ALP_REQUIRE_GOCRYPTFS=1"
-            grep "\"test\":true" /tmp/build.json |
+            grep -E "\"profile\":[{][^}]*\"test\":true" /tmp/build.json |
                 sed -nE "s/.*\"manifest_path\":\"([^\"]*)\/Cargo.toml\".*\"executable\":\"([^\"]*)\".*/\1 \2/p" |
                 while read -r dir exe; do
                     name=$(basename "$exe"); name=${name%-*}
@@ -133,7 +133,8 @@ guest "$work/run.qcow2" 7200 "$log" -nic none \
     -device virtio-blk-pci,drive=work,serial=ALPWORK
 echo "ran in $((SECONDS - start))s, full output: $log.tests"
 tr -d '\r' <"$log.tests" | grep -aE '^ALP-UNIT|^test result|FAILED|panicked|^failures' || true
-if ! grep -q ALP-UNIT-DONE "$log.tests" || tr -d '\r' <"$log.tests" | grep -aqE '^ALP-UNIT [a-z_]+ rc=[1-9]'; then
+# No pipe into grep -q: under pipefail it turned a failed run into a pass.
+if ! grep -q ALP-UNIT-DONE "$log.tests" || grep -aqE '^ALP-UNIT [A-Za-z0-9_-]+ rc=[1-9]' "$log.tests"; then
     tail -n 20 "$log.tests" >&2
     echo "FAIL: unit tests in the VM" >&2
     exit 1
