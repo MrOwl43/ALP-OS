@@ -1397,7 +1397,7 @@ the computer usually helps.").
   - space on the stick and on the backup disk (`index.space_low|full`, `archive.space_low|full`);
   - the archive's `error`;
   - Immich paused (`space.full`);
-  - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117). A disk that does not answer keeps what it said last.
+  - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117). A disk that does not answer keeps what it said last; one that is not connected raises neither until it is back.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.
