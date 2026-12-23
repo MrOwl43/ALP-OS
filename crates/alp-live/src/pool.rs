@@ -1811,10 +1811,13 @@ static PASSWORD_SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The ALP-OS Password was changed: the next [`password_sync`] brings the
 /// disks' password slots in step again.
 pub fn password_changed() {
-    let _one = PASSWORD_SYNC
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    PASSWORD_SYNCED.store(false, std::sync::atomic::Ordering::SeqCst);
+    {
+        let _one = PASSWORD_SYNC
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        PASSWORD_SYNCED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    // Not under that lock: [`close`] takes the two the other way round.
     crate::sysbackup::password_changed();
 }
 
@@ -1899,6 +1902,12 @@ pub fn close() -> Result<(), String> {
     crate::poolcheck::stop();
     // So does copying to a second disk.
     crate::diskadd::stop();
+    // A password slot being written is finished on every disk first, and
+    // none is written from here on (the archive is not open then): Start
+    // over that keeps the photos must leave the disks as they are.
+    let _slots = PASSWORD_SYNC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The photo service's processes and binds, whatever its units say.
     crate::immich::let_go()?;
     for at in [crate::immich::DATA, FILES_MNT] {
