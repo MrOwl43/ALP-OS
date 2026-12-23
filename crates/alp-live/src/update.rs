@@ -15,6 +15,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::fail::Fail;
@@ -27,8 +28,9 @@ const XBOOTLDR: &str = "bc13c2ff-59e6-4262-a352-b275fd6f7172";
 /// Where sysupdate and bless-boot look for the XBOOTLDR partition.
 const BOOT: &str = "/boot";
 const UKI_DIR: &str = "/boot/EFI/Linux";
-/// One update action at a time, also between alpd and `alpctl`.
-const LOCK: &str = "/run/alp/update.lock";
+/// One update action at a time, also between alpd and `alpctl`; the installer
+/// holds it while it copies from the stick.
+pub const LOCK: &str = "/run/alp/update.lock";
 
 /// The version systemd compares, from a release name: the third number is
 /// read as two digits, so that 0.2.7 (0.2.70) is newer than 0.2.61. Same
@@ -137,6 +139,27 @@ fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// The update lock at `path` ([`LOCK`]), waiting up to `wait` for another
+/// action to end. Free again when the file is dropped.
+pub fn lock_at(path: &Path, wait: std::time::Duration) -> Result<fs::File, Fail> {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let lock = fs::File::create(path)
+        .map_err(|e| Fail::new("update.failed", format!("The update could not start: {e}.")))?;
+    let start = std::time::Instant::now();
+    while lock.try_lock().is_err() {
+        if start.elapsed() >= wait {
+            return Err(Fail::new(
+                "update.busy",
+                "An update is already being checked or written. Try again in a moment.",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Ok(lock)
+}
+
 /// alp-boot mounted at /boot, for one action; unmounted when dropped. Holds
 /// the lock, so two actions never share the mount.
 struct Boot {
@@ -161,18 +184,7 @@ impl Boot {
         let part = boot_partition().ok_or_else(unsupported)?;
         let internal =
             |e: String| Fail::new("update.failed", format!("The update could not start: {e}."));
-        let _ = fs::create_dir_all("/run/alp");
-        let lock = fs::File::create(LOCK).map_err(|e| internal(e.to_string()))?;
-        let start = std::time::Instant::now();
-        while lock.try_lock().is_err() {
-            if start.elapsed() >= wait {
-                return Err(Fail::new(
-                    "update.busy",
-                    "An update is already being checked or written. Try again in a moment.",
-                ));
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
+        let lock = lock_at(Path::new(LOCK), wait)?;
         // Left mounted by an action that was killed: with the lock held
         // nobody else uses it, so it is taken off and mounted afresh.
         let dev = format!("/dev/{part}");

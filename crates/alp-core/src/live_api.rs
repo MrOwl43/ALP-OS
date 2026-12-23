@@ -584,6 +584,35 @@ struct UpdateCache {
     job: Option<Job>,
 }
 
+impl UpdateCache {
+    /// Refused while an update job runs.
+    fn free(&self) -> Result<(), Fail> {
+        if Job::running(&self.job) {
+            return Err(Fail::new(
+                "update.busy",
+                "An update is already being checked or written.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Start a job, unless one or an install runs: both use the start files
+    /// on the stick, and the install has erased its disks by then.
+    fn claim(&mut self, installing: bool, id: &'static str, message: &str) -> Result<Job, Fail> {
+        self.free()?;
+        if installing {
+            return Err(Fail::new(
+                "install.busy",
+                "ALP-OS is being installed. Look for updates when it is finished.",
+            ));
+        }
+        let job = Job::start(id, "update", message, None);
+        self.job = Some(job.clone());
+        self.error = None;
+        Ok(job)
+    }
+}
+
 /// [`update::supported`], asked at most every 30 seconds (it reads the
 /// stick's partition table; the state is polled every second).
 fn update_supported() -> bool {
@@ -2687,7 +2716,12 @@ impl Live {
                     )?;
                     Ok(b)
                 })
-                .and_then(|b| live_install::start(&b))
+                .and_then(|b| {
+                    // Held until the install runs (see `update_start`).
+                    let u = lock(&self.update);
+                    u.free()?;
+                    live_install::start(&b)
+                })
                 .map(|v| Response::json(202, &json!({"install": v}))),
             // Setup v3 (ADR 0034): the installed disks' archive, prepared
             // from the stick before the restart (live_target.rs).
@@ -2966,17 +3000,10 @@ impl Live {
         if Job::running(&lock(&self.archive_job)) {
             return Err(busy());
         }
+        // Asked with the slot held: `install/start` holds it too until its
+        // install runs, so never both.
         let mut u = lock(&self.update);
-        if Job::running(&u.job) {
-            return Err(Fail::new(
-                "update.busy",
-                "An update is already being checked or written.",
-            ));
-        }
-        let job = Job::start(id, "update", message, None);
-        u.job = Some(job.clone());
-        u.error = None;
-        Ok(job)
+        u.claim(live_install::running(), id, message)
     }
 
     fn update_end(&self, r: Result<&str, Fail>) {
@@ -8555,6 +8582,23 @@ mod tests {
         assert_ne!(keep, reset_binding(true, Some(&plan)));
         assert_eq!(reset_binding(true, Some(&plan)), pool::plan_binding(&plan));
         assert_eq!(reset_binding(true, None), RESET_CONFIRM_ID);
+    }
+
+    #[test]
+    fn an_install_and_an_update_never_run_together() {
+        let l = live("install-or-update");
+        let start =
+            |l: &Arc<Live>| call(l, "POST", "install/start", "{}").1["error"]["key"].clone();
+        lock(&l.update).claim(false, "update.check", "…").unwrap();
+        assert_eq!(start(&l), "update.busy");
+        // The check ended: the install is looked at (this one names no disk).
+        lock(&l.update).job = None;
+        assert_eq!(start(&l), "request.invalid");
+        let e = lock(&l.update)
+            .claim(true, "update.apply", "…")
+            .unwrap_err();
+        assert_eq!(e.key, "install.busy");
+        assert!(lock(&l.update).job.is_none());
     }
 
     #[test]

@@ -20,9 +20,15 @@
    `mmcblk` disk, also one whose type cannot be read, is the computer's own disk.
 2. **A marked disk may be erased only while its `alp-index` and `alp-data` partitions are blank.** If udev cannot read a
    partition (an error, or two signatures), it has no label either, so the disk is not taken for an unfinished install.
+   A system in use loses a leftover mark at its next healthy start (`alp-healthy-report.service`): only when its own index
+   was set up on that disk, so an install that never got that far keeps the mark. A failure there stops nothing.
 3. **What the install reads from the stick is found before the first erase:** `loader.conf` and the start file with the
    running root hash, on the ESP or `alp-boot`. So are the running version and the identity and partition of an old
-   archive's disks.
+   archive's disks. The disks to erase are checked after that search, right before the erase.
+4. **An install and an update never use the stick together.** alpd starts neither while the other runs. The installer
+   takes the update lock each time it mounts the stick, never for the whole install: marking a new version good waits
+   four minutes for that lock and restarts the computer when it does not get it. That marking also renames the start
+   file, so the installer looks for it again when it copies.
 
 ## Evidence
 
@@ -32,11 +38,20 @@
 - `removable` cannot tell them apart: `drivers/mmc/core/block.c` leaves it off for both on purpose. eMMC boot areas
   cannot either: the kernel does not always show them.
 - systemd 257 `udev-builtin-blkid.c`: when probing fails, no property is set, the partition's name included.
+- Tried with util-linux 2.41.5 on a loop disk: a read-only mount of a partition mounted read-write fails (exit code 32);
+  the other way round the mount succeeds, but read-only. `blkid -p` on a Btrfs partition with only its first superblock
+  damaged finds the partition's name and no file system, exit code 0. `sfdisk --no-tell-kernel --part-label` works while
+  another partition of the disk is mounted.
 
 ## Consequences
 
 - Built-in eMMC that is big enough can now hold ALP-OS itself; before, it could only hold photos.
 - An old removable MultiMediaCard (`MMC`, before SD cards) counts as built in. Safe, and very rare.
-- A Btrfs partition so damaged that nothing recognises it looks blank. With the mark still there, that disk would be
-  offered, with the strong warning.
+- One damaged block is enough to make a Btrfs partition look blank: blkid reads only the first superblock. A marked
+  disk would then be offered, with the strong warning, if that happened to its index and to its photos, or to the index
+  alone when the photos are on another disk. Removing the mark leaves only the time until the next healthy start.
+- Removing the mark writes the partition table once on a running system, as every update in place does. Losing power in
+  that very moment could damage the table.
+- A photo disk (only `alp-data`) has the same weakness without any mark: with its first superblock damaged it is offered
+  as "an unfinished ALP-OS photos disk", with the strong warning. Not changed here.
 - Not tried on a real eMMC laptop.

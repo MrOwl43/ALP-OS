@@ -268,8 +268,7 @@ fn main() -> ExitCode {
             "the disks changed after they were confirmed (or no --confirm-token)",
         );
     }
-    let mut cfg = ExecConfig::image_defaults(boot, limits);
-    cfg.sd_cards = sd_cards;
+    let mut cfg = ExecConfig::image_defaults(boot, sd_cards, limits);
     cfg.image_version = std::fs::read_to_string("/etc/os-release")
         .ok()
         .and_then(|t| {

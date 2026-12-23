@@ -41,8 +41,13 @@ pub const CODE_DISK_LIST: &str = alp_hw::inspect::blockdev::CODE_DISK_LIST;
 pub const CODE_NO_IDENTITY: &str = "ALP-INST-403";
 /// Partitioning a disk failed.
 pub const CODE_PARTITION: &str = "ALP-INST-404";
-/// Copying the system failed.
+/// Copying the system failed, after the disks were erased.
 pub const CODE_COPY: &str = "ALP-INST-405";
+/// The start stick lacks what the install copies; nothing was erased.
+pub const CODE_STICK: &str = "ALP-INST-411";
+/// How long to wait for an update action on the start stick (marking a
+/// start good, a check) to end; as long as marking a start good waits.
+const UPDATE_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
 /// Writing the first-boot seed failed.
 pub const CODE_SEED: &str = "ALP-INST-406";
 /// ESP label while an install runs (see `alp_hw::inspect::blockdev`).
@@ -83,6 +88,9 @@ pub struct ExecConfig {
     /// Empty directory the start stick's ESP, then its `alp-boot`, is
     /// mounted on, read-only.
     pub stick_esp_dir: String,
+    /// Held while the start stick is mounted: updates mount its `alp-boot`
+    /// read-write (`alp_live::update`).
+    pub update_lock: String,
     /// The running version (`IMAGE_VERSION` in `/etc/os-release`); names
     /// the start file on the new ESP.
     pub image_version: String,
@@ -105,17 +113,22 @@ pub struct ExecConfig {
 
 impl ExecConfig {
     /// The installer image's paths (stream A ships the trees there).
-    pub fn image_defaults(boot_disk: Option<String>, limits: Limits) -> Self {
+    pub fn image_defaults(
+        boot_disk: Option<String>,
+        sd_cards: Vec<String>,
+        limits: Limits,
+    ) -> Self {
         Self {
             layout_dir: "/usr/lib/alp/install-layout".into(),
             mount_dir: "/run/alp-installer/state".into(),
             esp_dir: "/run/alp-installer/esp".into(),
             stick_esp_dir: "/run/alp-installer/stick-esp".into(),
+            update_lock: alp_live::update::LOCK.into(),
             image_version: String::new(),
             roothash: None,
             running_state_root: alp_core::state::STATE_ROOT.into(),
             boot_disk,
-            sd_cards: Vec::new(),
+            sd_cards,
             limits,
             installer_version: env!("CARGO_PKG_VERSION").into(),
             profile: "generic-x86_64".into(),
@@ -341,13 +354,22 @@ pub fn execute(
             "pool plan digest (alp_hw::PlanDigest for PoolPlan, block 4) not implemented".into(),
         ));
     }
-    let list = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_LIST_ARGS), None)?;
-    let ctx = Context {
-        boot_disk: cfg.boot_disk.as_deref(),
-        sd_cards: &cfg.sd_cards,
-        limits: cfg.limits,
+    let start = if plan
+        .steps
+        .iter()
+        .any(|s| matches!(s, Step::CopySystem { .. }))
+    {
+        let seen = look(&mut x)?;
+        Some(find_start_files(&mut x, &seen).map_err(|e| ExecError {
+            code: CODE_STICK,
+            ..e
+        })?)
+    } else {
+        None
     };
-    let fresh = discover(&list, &ctx).map_err(|e| x.fail(e.code, e.detail))?;
+    // After the search, which may be slow: nothing slow may stand between
+    // this check of the disks and the first erase.
+    let fresh = look(&mut x)?;
     plan.recheck(&fresh).map_err(|e| x.fail(e.code, e.detail))?;
     let ids_json = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_ID_ARGS), None)?;
     let ids = parse_identities(&ids_json).map_err(|e| x.fail(CODE_DISK_LIST, e))?;
@@ -383,16 +405,6 @@ pub fn execute(
             }
         }
     }
-
-    let start = if plan
-        .steps
-        .iter()
-        .any(|s| matches!(s, Step::CopySystem { .. }))
-    {
-        Some(find_start_files(&mut x, &fresh)?)
-    } else {
-        None
-    };
 
     // ---- the steps.
     let mut parts: Vec<(String, Vec<NewPartition>)> = Vec::new();
@@ -692,6 +704,17 @@ pub fn execute(
     Ok(())
 }
 
+/// The connected disks now.
+fn look(x: &mut Exec<'_>) -> Result<Vec<Assessed>, ExecError> {
+    let list = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_LIST_ARGS), None)?;
+    let ctx = Context {
+        boot_disk: x.cfg.boot_disk.as_deref(),
+        sd_cards: &x.cfg.sd_cards,
+        limits: x.cfg.limits,
+    };
+    discover(&list, &ctx).map_err(|e| x.fail(e.code, e.detail))
+}
+
 /// The partition UUID of the partition labelled `label` that a step found
 /// or made on `disk`.
 fn part_of_new(parts: &[(String, Vec<NewPartition>)], disk: &str, label: &str) -> Option<String> {
@@ -781,17 +804,20 @@ struct StartFiles {
     /// The partition with the running start file: the ESP, or `alp-boot`
     /// after an update in place.
     uki_dev: String,
-    /// The running start file, as a path under the mount folder.
-    uki: std::path::PathBuf,
 }
 
 /// Mounts a partition of the start stick read-only, runs `f`, and unmounts
-/// it, also after a failure (the first failure is reported).
+/// it, also after a failure (the first failure is reported). No update
+/// action runs meanwhile: it mounts `alp-boot` read-write, and one of the two
+/// mounts would fail. Held for one short step only, since marking a start
+/// good restarts the computer when it waits too long.
 fn on_stick<T>(
     x: &mut Exec<'_>,
     dev: &str,
     f: impl FnOnce(&mut Exec<'_>) -> Result<T, ExecError>,
 ) -> Result<T, ExecError> {
+    let _lock = alp_live::update::lock_at(std::path::Path::new(&x.cfg.update_lock), UPDATE_WAIT)
+        .map_err(|e| x.fail(CODE_COPY, e.message))?;
     let src = x.cfg.stick_esp_dir.clone();
     x.run(CODE_COPY, "mkdir", &owned(&["-p", &src]), None)?;
     x.run(
@@ -835,16 +861,16 @@ fn find_start_files(x: &mut Exec<'_>, fresh: &[Assessed]) -> Result<StartFiles, 
         std::fs::read(&conf).map_err(|e| x.fail(CODE_COPY, format!("{}: {e}", conf.display())))?;
         pick(x)
     })?;
-    let (uki_dev, uki) = match (on_esp, boot) {
-        (Ok(uki), _) => (esp.clone(), uki),
+    let uki_dev = match (on_esp, boot) {
+        (Ok(_), _) => esp.clone(),
         (Err(e), Some(boot)) => {
-            let uki = on_stick(x, &boot, pick)?
+            on_stick(x, &boot, pick)?
                 .map_err(|e2| x.fail(CODE_COPY, format!("{e}; on {boot}: {e2}")))?;
-            (boot, uki)
+            boot
         }
         (Err(e), None) => return Err(x.fail(CODE_COPY, e)),
     };
-    Ok(StartFiles { esp, uki_dev, uki })
+    Ok(StartFiles { esp, uki_dev })
 }
 
 /// systemd-boot, the stick's loader.conf and the running start file onto
@@ -894,10 +920,14 @@ fn install_start_files(x: &mut Exec<'_>, esp: &str, start: &StartFiles) -> Resul
         })?;
         let target = format!("{dir}/EFI/Linux/alp-os_{}.efi", x.cfg.image_version);
         on_stick(x, &start.uki_dev, |x| {
+            // Looked for again: marking a start good renames the file.
+            let linux = std::path::Path::new(&src).join("EFI/Linux");
+            let uki =
+                pick_uki(&linux, x.cfg.roothash.as_deref()).map_err(|e| x.fail(CODE_COPY, e))?;
             x.run(
                 CODE_COPY,
                 "install",
-                &owned(&["-D", "-m", "0644", &start.uki.to_string_lossy(), &target]),
+                &owned(&["-D", "-m", "0644", &uki.to_string_lossy(), &target]),
                 None,
             )
         })?;
@@ -968,12 +998,13 @@ mod tests {
     }
 
     fn cfg() -> ExecConfig {
-        let mut c = ExecConfig::image_defaults(Some("sdc".into()), limits());
+        let mut c = ExecConfig::image_defaults(Some("sdc".into()), Vec::new(), limits());
         c.installer_version = "0.2.8".into();
         c.confirmed_at = "2026-11-24T09:30:00Z".into();
         c.image_version = "0.2.8".into();
         c.roothash = Some("abc".into());
         c.stick_esp_dir = stick_esp();
+        c.update_lock = format!("{}.lock", c.stick_esp_dir);
         c
     }
 
@@ -1041,6 +1072,11 @@ mod tests {
         same_uuid: bool,
         /// Device and the folder its mount shows (a link at the mount point).
         mounts: Vec<(&'static str, String)>,
+        /// The update lock: held while the stick is mounted, free while disks
+        /// are erased.
+        lock: Option<String>,
+        /// A start file marked good (renamed) while the disks are erased.
+        renamed: Option<(String, String)>,
     }
 
     impl Runner for Mock {
@@ -1065,6 +1101,17 @@ mod tests {
                     stdout: String::new(),
                     stderr: "boom".into(),
                 });
+            }
+            if let Some(l) = &self.lock {
+                let free = std::fs::File::create(l)?.try_lock().is_ok();
+                if program == "systemd-repart" {
+                    assert!(free, "an update action waits for the whole install");
+                } else if args.iter().any(|a| a.starts_with("ro,")) {
+                    assert!(!free, "an update action may mount the stick too");
+                }
+            }
+            if let (Some((from, to)), "systemd-repart") = (&self.renamed, program) {
+                std::fs::rename(from, to)?;
             }
             if !self.mounts.is_empty() && program.ends_with("mount") {
                 let _ = std::fs::remove_file(args.last().unwrap());
@@ -1194,10 +1241,11 @@ mod tests {
             programs(&m),
             vec![
                 "lsblk",
-                "lsblk", // preflight: list, identities
                 "mkdir",
                 "mount", // stick ESP, read-only: its start file is there
                 "umount",
+                "lsblk",
+                "lsblk", // list, identities: right before the first erase
                 "systemd-repart",
                 "udevadm",
                 "lsblk",  // sda
@@ -1238,7 +1286,7 @@ mod tests {
             .collect();
         assert_eq!(sf[0], ["--part-label", "/dev/sda", "1", "alp-installing"]);
         assert_eq!(sf[1], ["--part-label", "/dev/sda", "1", "esp"]);
-        let repart = &m.calls[5].1;
+        let repart = &m.calls[6].1;
         assert_eq!(
             repart,
             &vec![
@@ -1251,7 +1299,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            m.calls[10].1[4],
+            m.calls[11].1[4],
             "--definitions=/usr/lib/alp/install-layout/data-disk"
         );
         // Only the three planned disks are ever named.
@@ -1264,18 +1312,18 @@ mod tests {
             );
         }
         // The seed goes to the new alp-state, with both members.
-        for n in [3, 20, 24] {
+        for n in [2, 21, 25] {
             let (_, args, _) = &m.calls[n];
             assert_eq!(args[..4], ["-t", "vfat", "-o", "ro,nodev,nosuid,noexec"]);
             assert_eq!(args[4], "/dev/sdc1");
         }
-        let (_, args, _) = &m.calls[21];
+        let (_, args, _) = &m.calls[22];
         assert!(args[3].ends_with("/loader/loader.conf"), "{args:?}");
         assert_eq!(args[4], "/run/alp-installer/esp/loader/loader.conf");
-        let (_, args, _) = &m.calls[25];
+        let (_, args, _) = &m.calls[26];
         assert!(args[3].ends_with("EFI/Linux/alp-os-6.12-1.efi"), "{args:?}");
         assert_eq!(args[4], "/run/alp-installer/esp/EFI/Linux/alp-os_0.2.8.efi");
-        let (_, args, stdin) = &m.calls[31];
+        let (_, args, stdin) = &m.calls[32];
         assert_eq!(args[..3], ["-m", "0600", "/dev/stdin"]);
         assert_eq!(args[3], "/run/alp-installer/state/firstboot-seed.toml");
         let seed: toml::Table = stdin.as_deref().unwrap().parse().unwrap();
@@ -1296,7 +1344,7 @@ mod tests {
         let p = install("sda", &[]);
         let mut m = mock();
         run_it(&p, &mut m, &TestDigest(true)).0.unwrap();
-        let repart = &m.calls[5].1;
+        let repart = &m.calls[6].1;
         assert!(
             repart.contains(
                 &"--definitions=/usr/lib/alp/install-layout/single-disk-data".to_string()
@@ -1485,7 +1533,12 @@ mod tests {
     #[test]
     fn nothing_is_written_when_the_preflight_fails() {
         let p = install("sda", &["sde", "sdd"]);
-        let writes = |m: &Mock| programs(m).iter().filter(|p| *p != "lsblk").count();
+        // The start stick is looked at first, read-only.
+        let looks = ["lsblk", "mkdir", "mount", "umount"];
+        let writes = |m: &Mock| {
+            let all = programs(m);
+            all.iter().filter(|p| !looks.contains(&p.as_str())).count()
+        };
 
         // Block 4 digest not ready.
         let mut m = mock();
@@ -1564,12 +1617,17 @@ mod tests {
         let mut c = cfg();
         let (esp, boot) = (c.stick_esp_dir.clone(), stick_esp());
         let linux = std::path::Path::new(&boot).join("EFI/Linux");
-        std::fs::write(linux.join("alp-os_0.2.9.efi"), b"MZ.. roothash=new ..").unwrap();
+        // Its first start: marked good (the counter goes) during the install.
+        let name = |n: &str| linux.join(n).to_string_lossy().into_owned();
+        let (first, good) = (name("alp-os_0.2.9+2-1.efi"), name("alp-os_0.2.9.efi"));
+        std::fs::write(&first, b"MZ.. roothash=new ..").unwrap();
         c.roothash = Some("new".into());
         c.stick_esp_dir = format!("{esp}-mnt");
         let mut m = mock();
         m.list = list;
         m.mounts = vec![("/dev/sdc1", esp), ("/dev/sdc7", boot)];
+        m.renamed = Some((first, good));
+        m.lock = Some(c.update_lock.clone());
         let choice = install("sda", &[]).choice;
         (plan(&found, &choice).unwrap(), m, c)
     }
@@ -1592,7 +1650,7 @@ mod tests {
     fn nothing_is_erased_when_the_stick_lacks_what_the_install_copies() {
         let refused = |p: &InstallPlan, m: &mut Mock, c: &ExecConfig| {
             let e = execute(p, &ids(), c, m, &TestDigest(true), &mut |_| {}).unwrap_err();
-            assert_eq!((e.code, e.step), (CODE_COPY, 0), "{}", e.detail);
+            assert_eq!((e.code, e.step), (CODE_STICK, 0), "{}", e.detail);
             assert!(!programs(m).contains(&"systemd-repart".to_string()));
             let count = |what: &str| programs(m).iter().filter(|p| *p == what).count();
             assert_eq!(count("mount"), count("umount"), "nothing stays mounted");
@@ -1613,6 +1671,30 @@ mod tests {
         let mut c = cfg();
         c.image_version.clear();
         refused(&p, &mut mock(), &c);
+    }
+
+    /// The memory cards reach the check right before the erase: without
+    /// them a card would look like the computer's own disk there.
+    #[test]
+    fn a_memory_card_is_still_a_memory_card_at_the_last_check() {
+        let list = HOME.replace("sde", "mmcblk1");
+        let cards = vec!["mmcblk1".to_string()];
+        let ctx = Context {
+            boot_disk: Some("sdc"),
+            sd_cards: &cards,
+            limits: limits(),
+        };
+        let choice = install("sda", &["sdd"]).choice;
+        let p = plan(&discover(&list, &ctx).unwrap(), &choice).unwrap();
+        let mut c = cfg();
+        for (sd_cards, code) in [(cards.clone(), None), (vec![], Some(CODE_CHANGED))] {
+            c.sd_cards = sd_cards;
+            let mut m = mock();
+            m.layout[0].1 = SYSTEM.to_vec();
+            m.list.clone_from(&list);
+            let r = execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {});
+            assert_eq!(r.err().map(|e| e.code), code);
+        }
     }
 
     /// An old archive disk without a by-id name is not found again after the
