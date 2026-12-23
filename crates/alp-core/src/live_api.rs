@@ -856,6 +856,22 @@ fn battery_json(sys: &Path) -> Value {
     )
 }
 
+const UNUSABLE_ADDRESS: &str = "Your network gives this computer an address phones cannot use safely. Home addresses start with 192.168, 10, or 172.16 to 172.31: check the router, then try again.";
+
+/// What a phone can be told to use: the first address the certificate
+/// names (wired first), the URLs of all of them, and whether the computer
+/// has addresses but none of them.
+fn phone_addresses(ports: &[live::Port]) -> (Option<String>, Vec<String>, bool) {
+    let all = live::addresses(ports);
+    let good: Vec<&String> = all
+        .iter()
+        .filter(|a| alp_live::tls::in_certificate(a))
+        .collect();
+    let urls = good.iter().map(|a| server_url(a)).collect();
+    let unusable = good.is_empty() && !all.is_empty();
+    (good.first().map(|a| (*a).clone()), urls, unusable)
+}
+
 /// `network.addresses` (T14): every home-network address, wired first.
 fn addresses_json(ports: &[live::Port]) -> Value {
     let mut v: Vec<&live::Port> = ports.iter().filter(|p| p.address.is_some()).collect();
@@ -2735,11 +2751,18 @@ impl Live {
                 // its web server start only then, so a phone that scanned
                 // it could never connect (laptop report 0.2.88).
                 self.need_archive_for_phones()?;
-                let addrs = live::addresses(&live::ports());
+                // Only addresses the certificate names go into the QR.
+                let mut addrs = live::addresses(&live::ports());
+                let any = !addrs.is_empty();
+                addrs.retain(|a| alp_live::tls::in_certificate(a));
                 if addrs.is_empty() {
                     return Err(Fail::new(
                         "pair.no_network",
-                        "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first.",
+                        if any {
+                            UNUSABLE_ADDRESS
+                        } else {
+                            "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
+                        },
                     ));
                 }
                 // Never a QR the phone cannot use (0.2.5 field report): nginx
@@ -4878,15 +4901,7 @@ impl Live {
             self.check_password(pw)?;
         }
         let ports = live::ports();
-        let urls: Vec<String> = addresses_json(&ports)
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v["url"].as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let address = live::main_address(&ports);
+        let (address, urls, unusable) = phone_addresses(&ports);
         let paused = *lock(&self.paused);
         let st = if paused {
             immich::State::Off
@@ -4945,7 +4960,9 @@ impl Live {
             immich::State::Ready => ("ready", None),
         };
         let needs_password = false;
-        let reason = if address.is_none() {
+        let reason = if unusable {
+            Some(UNUSABLE_ADDRESS.to_string())
+        } else if address.is_none() {
             Some(
                 "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
                     .to_string(),
@@ -7506,6 +7523,25 @@ mod tests {
         let l = live("reset-gone");
         let r = call(&l, "POST", "phone/reset", "{}");
         assert_eq!(key(&r), (410, Some("phone.reset_gone")));
+    }
+
+    #[test]
+    fn phones_are_told_only_addresses_the_certificate_names() {
+        let port = |wifi, a: &str| live::Port {
+            name: "p".into(),
+            wifi,
+            carrier: true,
+            address: Some(a.into()),
+        };
+        let (a, urls, unusable) =
+            phone_addresses(&[port(false, "100.64.0.9"), port(true, "192.168.1.5")]);
+        assert_eq!(a.as_deref(), Some("192.168.1.5"));
+        assert_eq!((urls.len(), unusable), (1, false));
+        assert_eq!(
+            phone_addresses(&[port(false, "100.64.0.9")]),
+            (None, vec![], true)
+        );
+        assert_eq!(phone_addresses(&[]), (None, vec![], false));
     }
 
     #[test]
