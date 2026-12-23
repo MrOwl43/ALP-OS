@@ -1066,6 +1066,33 @@ fn mount() -> Result<(), String> {
     mount_dev(&format!("/dev/mapper/{MAPPER}"))
 }
 
+/// How much written data may wait in memory for the index's disk, in bytes.
+const MAX_UNWRITTEN: u64 = 16 << 20;
+
+/// Let at most [`MAX_UNWRITTEN`] wait for the disk of the index on `dev`
+/// (`sys` is `/sys/fs/btrfs`). By default Linux lets a fifth of the memory
+/// wait, and a small save that must be on the disk (fsync) waits behind all
+/// of it: while the photo service was unpacked onto a USB stick, the recovery
+/// words took about 5 minutes (0.2.95 laptop test; ADR 0015 addendum
+/// 2026-12-23). The stick is not slower for it.
+fn limit_unwritten(sys: &Path, dev: &str) -> Result<(), String> {
+    let dev = fs::canonicalize(dev).map_err(|e| format!("{dev}: {e}"))?;
+    let name = dev.file_name().unwrap_or_default();
+    let bdi = fs::read_dir(sys)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|f| f.path())
+        .find(|f| f.join("devices").join(name).exists())
+        .ok_or("the kernel does not list its file system")?
+        .join("bdi");
+    let set = |file: &str, v: String| {
+        fs::write(bdi.join(file), v).map_err(|e| format!("{file} not set: {e}"))
+    };
+    // Without strict_limit the limit counts only once much waits everywhere.
+    set("strict_limit", "1".into())?;
+    set("max_bytes", MAX_UNWRITTEN.to_string())
+}
+
 /// Mount the index filesystem on `dev` (the opened LUKS volume, or the plain
 /// partition of an unprotected stick) and make its folders.
 fn mount_dev(dev: &str) -> Result<(), String> {
@@ -1081,6 +1108,9 @@ fn mount_dev(dev: &str) -> Result<(), String> {
             MNT,
         ],
     )?;
+    if let Err(e) = limit_unwritten(Path::new("/sys/fs/btrfs"), dev) {
+        eprintln!("alp-live: saves to the index can be slow: {e}");
+    }
     for d in ["keys", "immich", "alp"] {
         fs::create_dir_all(path(d)).map_err(|e| e.to_string())?;
     }
@@ -2060,6 +2090,26 @@ pub fn cli(args: &[&str]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{UnlockStep, marked_esp, take_opening, unlock_steps};
+
+    #[test]
+    fn little_unwritten_data_may_wait_for_the_index_only() {
+        use std::fs;
+        let d = std::env::temp_dir().join(format!("alp-bdi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for (fs_id, dev) in [("other", "sda1"), ("index", "sdc7")] {
+            fs::create_dir_all(d.join(fs_id).join("devices").join(dev)).unwrap();
+            fs::create_dir_all(d.join(fs_id).join("bdi")).unwrap();
+        }
+        // As /dev/mapper/alp-index: a link to the kernel's name.
+        fs::write(d.join("sdc7"), "").unwrap();
+        std::os::unix::fs::symlink("sdc7", d.join("alp-index")).unwrap();
+        super::limit_unwritten(&d, d.join("alp-index").to_str().unwrap()).unwrap();
+        let read = |f: &str| fs::read_to_string(d.join("index/bdi").join(f)).unwrap();
+        assert_eq!(read("strict_limit"), "1");
+        assert_eq!(read("max_bytes"), "16777216");
+        assert_eq!(fs::read_dir(d.join("other/bdi")).unwrap().count(), 0);
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn only_a_system_in_use_loses_the_unfinished_mark() {
