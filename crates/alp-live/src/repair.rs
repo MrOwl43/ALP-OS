@@ -718,7 +718,12 @@ mod tests {
         assert_eq!((&two.members, &two.names), (&whole.members, &whole.names));
         assert_eq!(watched(&two), ["aa"]);
         assert!(two.only_first() && waits(&two, n("needed aa").as_ref()));
+        // It closes for that: only an answer lets the other one go.
+        let stays = |written, known| pool::keep_both(&leaves, written, known);
+        assert_eq!(stays(true, false), Some(two));
+        assert_eq!((stays(true, true), stays(false, false)), (None, None));
         leaves.adding.as_mut().unwrap().out = true;
+        assert_eq!(pool::keep_both(&leaves, true, false), None);
         assert_eq!(leaves.still_two(), None);
         // The new disk has no second copy yet: it is not read as one.
         let mut locked = rec(Some(Copy), "single");

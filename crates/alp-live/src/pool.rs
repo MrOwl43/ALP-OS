@@ -1628,7 +1628,11 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
     {
         Some((a, two)) => {
             eprintln!("ALP-OS: not back to one disk: the newest files are only on the other one");
-            save_record(two)?;
+            if let Err(e) = save_record(two) {
+                // Only to look until it can be written down, as above.
+                eprintln!("ALP-OS: opening without the new disk: {e}");
+                new = None;
+            }
             (two, a)
         }
         None => (rec, a),
@@ -2187,6 +2191,13 @@ pub fn password_sync(password: &str, strict: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The archive closes to go on without the new disk (`written`: files could
+/// be written since it was opened). When it is not `known` whether the first
+/// disk has them all, the new one stays, or nobody would ever ask it.
+pub(crate) fn keep_both(rec: &Record, written: bool, known: bool) -> Option<Record> {
+    rec.still_two().filter(|_| written && !known)
+}
+
 /// Lock: the archive view first, then the pool.
 pub fn close() -> Result<(), String> {
     let Some(rec) = record() else {
@@ -2216,8 +2227,12 @@ pub fn close() -> Result<(), String> {
     // leaves, or one that was made ready to replace another).
     let was_open = top_is_there();
     if was_open {
-        // What a disk missed since the last look.
-        crate::repair::look();
+        // What a disk missed since the last look. Written out first: nobody
+        // looks again after a write that fails while it closes.
+        let known = run("sync", &["-f", TOP_MNT]).is_ok() & crate::repair::look();
+        if let Some(two) = keep_both(&rec, opened_full(), known) {
+            save_record(&two)?;
+        }
     }
     pool::close(rec.members.len().max(pool::MAPPINGS), TOP_MNT, &mut System)
         .map_err(|e| e.to_string())?;
