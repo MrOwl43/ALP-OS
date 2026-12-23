@@ -108,15 +108,33 @@ What follows on such a computer, until the network answers (and for good without
 - Lock waiting times use the monotonic clock: not affected.
 - Logs and file dates from the first seconds, or from a server without a network, carry the old date.
 
-**Options to remember the time (not built; owner decides).**
+**Decided (owner, 2026-12-23): ALP-OS remembers the last time known to be right.** Live and installed.
 
-1. Keep timesyncd's clock file on the state partition (it rewrites its date every minute once synced): a start then
-   resumes at the last known time, without touching the hardware clock. Needs: timesyncd ordered after
-   `alp-live-state` in early start, and `clock::apply_kept` changed to take no offset off a remembered time (else a
-   computer whose Windows keeps local time is moved wrongly). Needs a VM test of both starts.
-2. Write the hardware clock on the installed system, which owns its computer (already open above). Does not help
-   Live, nor a dead clock battery.
-3. Leave it; tell the owner to set the date in the computer's firmware and to replace the clock battery.
+- Kept in `/var/lib/alp/live/last-time` (seconds; written atomically). Written only when the clock was right in
+  this start: the network set it, or the person answered about the hardware clock. Every minute by alpd, and at
+  its restarts and shutdowns, after the restart ticket, so the two agree. A shutdown that does not go through
+  alpd leaves a value at most a minute old.
+- Applied by `alpctl live archive state-mount` right after the state partition is mounted (before
+  `sysinit.target`, so before alpd, certificates and timers), together with the kept "local time" answer:
+  `clock = max(hardware - zone offset, remembered)`. The clock only moves forward past the remembered time; the
+  zone's offset is never taken off a remembered time. The hardware clock is still never written.
+- A missing or damaged file, or a time more than 15 years past the image's date, is ignored. A failure never
+  stops a start. A wrong later time (a bad time server) is replaced at the next network sync, downwards too.
+- Not timesyncd's clock file (v257): `load_clock_timestamp` writes the current clock into it at every start
+  before any sync (`advance_tstamp`), and its save timer writes it unsynced, so a hardware clock set into the
+  future would be remembered; it has no upper limit; and PID 1 reads it before the state partition is mounted.
 
-Recommended: 1.
+By case, at a start without a network:
 
+| Hardware clock | Clock after the start |
+|---|---|
+| right, UTC | unchanged |
+| local time, answer kept | hardware minus the zone's offset (as before) |
+| local time east of UTC, never answered | unchanged (ahead by the offset, as before) |
+| local time west of UTC, never answered | the remembered time if the computer was off for less than the offset |
+| empty or old | the remembered time: behind by the time the computer was off |
+| set into the future | unchanged; never remembered until the network corrects it |
+
+A computer that never reaches a network and is never answered for remembers nothing and behaves as before.
+An empty-clock computer that loses the network keeps starting at the same remembered time (ADR 0053's
+"not used already" rule covers the scheduled restart).

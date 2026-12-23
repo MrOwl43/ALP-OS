@@ -127,9 +127,14 @@ and otherwise logs one line saying why not (`reboot_schedule::gate`):
 A skip costs nothing: systemd re-arms the timer from the moment it fired, so the next time comes. Accepted: a time
 that daylight saving jumps over, or one in the first 10 minutes after a start, is skipped.
 
-**Known limit, not changed here.** On such a computer the one-time ticket is written with the true time and read at
-the next start with the image's date, so it counts as out of time: a planned restart asks for the password there.
-ADR 0024's addendum of 2026-12-23 gives the options.
+**The ticket's age on a computer without a working clock (2026-12-23).** Each start there began at the image's
+date, so the ticket was always "out of time" and a planned restart asked for the password. ALP-OS now moves the
+clock up to the last known time (ADR 0024); the ticket's checks are unchanged. Accepted by the owner: on such a
+computer a ticket left by a cut-off planned restart can still open the archive at the next start, once, even days
+later, because no time passes for it while the computer is off. With a working clock the start is unchanged (the
+clock moves only when it is behind the last known time). The same holds in part for a hardware clock that runs
+behind the true time (also: local time west of UTC that nobody answered for): a ticket can look younger by at
+most that much.
 
 ## Consequences
 
