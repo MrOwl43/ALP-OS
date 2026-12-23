@@ -18,7 +18,7 @@
 # Needs: bash, script (bsdutils), nginx, openssl, curl, python3, sudo, systemd.
 # ok() never fails, so "check && ok || bad" is a plain if-else here; cleanup
 # runs from the trap.
-# shellcheck disable=SC2015,SC2317
+# shellcheck disable=SC2015,SC2317,SC2329
 set -euo pipefail
 root=${1:-$(realpath "$(dirname "$(realpath "$0")")/../..")}
 etc=$root/image/extra/etc

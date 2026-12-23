@@ -57,6 +57,7 @@ pub mod wifidriver;
 pub mod wipe;
 pub mod wordcheck;
 pub mod work;
+pub mod writing;
 
 /// No secret in a log (ADR 0062): for `alpd` and `alpctl` too.
 pub use alp_crypto::hide;

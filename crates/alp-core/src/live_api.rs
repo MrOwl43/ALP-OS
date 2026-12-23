@@ -1178,6 +1178,7 @@ impl Live {
     pub fn new(chain: chain::Store) -> Arc<Self> {
         // No format job survives a restart (review G1).
         format::clear_stale();
+        alp_live::writing::clear_stale();
         Arc::new(Self {
             hardware: Arc::new(Mutex::new(hardware_pending())),
             battery: Arc::new(Mutex::new(Value::Null)),
@@ -4816,7 +4817,10 @@ impl Live {
                    "serious": index::is_open() && (self.serious)()})
         };
         // A second disk joins or leaves an archive that stays in use.
-        if Job::running(&job) && !job.as_ref().is_some_and(|j| disk_add::keeps_open(j.id)) {
+        // Work on another disk (a check, a format, a new name) neither: the
+        // archive is open and in use all that time.
+        let beside = |id: &str| disk_add::keeps_open(id) || (other_disk(id) && archive::is_open());
+        if Job::running(&job) && !job.as_ref().is_some_and(|j| beside(j.id)) {
             // Preparing a disk holds the shared job slot; no archive yet.
             // Nor while "Delete everything" runs (it deletes the archive
             // first, then erases the stick and waits for its restart).
@@ -5741,7 +5745,9 @@ impl Live {
         }
         let (model, size_bytes) = disk_facts(&disk_id);
         let res = if self.require_index {
-            disks::rename(&disk_id, &shown, &part, &name)
+            // Whatever happens, the slot is free again.
+            job::caught(|| disks::rename(&disk_id, &shown, &part, &name))
+                .unwrap_or(Err(disks::RenameRefusal::Failed))
         } else {
             Ok(())
         };
@@ -7661,6 +7667,11 @@ fn random_hex() -> zeroize::Zeroizing<String> {
         return zeroize::Zeroizing::new(String::new());
     }
     zeroize::Zeroizing::new(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// A job that is about another disk than the archive's.
+fn other_disk(job: &str) -> bool {
+    matches!(job, "disk.check" | "disk.format" | "disk.rename")
 }
 
 /// What a job that ended by a bug says.
@@ -11340,6 +11351,17 @@ mod tests {
         let before = none.clone();
         mask_disks(&mut none);
         assert_eq!(none, before);
+    }
+
+    /// Only work on another disk leaves the archive's own state alone.
+    #[test]
+    fn work_beside_the_archive_is_known() {
+        for id in ["disk.check", "disk.format", "disk.rename"] {
+            assert!(other_disk(id), "{id}");
+        }
+        for id in ["archive.create", "archive.encrypt", "disk.prepare", "reset"] {
+            assert!(!other_disk(id), "{id}");
+        }
     }
 
     /// A job whose work falls (a bug) is not "running" for ever.

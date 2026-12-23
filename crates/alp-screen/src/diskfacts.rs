@@ -147,6 +147,23 @@ pub fn blocks(t: &Texts, d: &crate::set::DiskItem) -> Vec<Block> {
     v
 }
 
+/// How many of the bar's hundred columns each block gets: its share, at
+/// least one, and the last block what is left. Many small partitions (a
+/// computer's own Windows disk has five or six) are taken from the widest.
+/// With very many blocks the bar gets more columns than a hundred.
+pub fn columns(blocks: &[Block]) -> Vec<i32> {
+    let total = blocks.iter().map(|b| b.weight).sum::<u64>().max(1) as f64;
+    let mut v: Vec<i32> = blocks
+        .iter()
+        .map(|b| ((b.weight as f64 * 100.0 / total).round() as i32).max(1))
+        .collect();
+    let rest = 100 - v.iter().sum::<i32>();
+    if let Some(widest) = v.iter_mut().max() {
+        *widest = (*widest + rest).max(1);
+    }
+    v
+}
+
 /// What is on the disk in a word, for the table.
 pub fn contents(t: &Texts, d: &crate::set::DiskItem) -> String {
     let mut v: Vec<String> = Vec::new();
@@ -249,6 +266,32 @@ mod tests {
             ["Start files", "Files", "Empty"]
         );
         assert_eq!(contents(&t, &other(two, json!(5))), "Start files, Files");
+    }
+
+    #[test]
+    fn the_bar_has_room_for_every_partition() {
+        let bar = |w: &[u64]| {
+            let b: Vec<Block> = w
+                .iter()
+                .map(|&weight| Block {
+                    words: String::new(),
+                    weight,
+                    color: FREE,
+                })
+                .collect();
+            columns(&b)
+        };
+        // A computer's own disk: start files, reserved, Windows, two recovery.
+        let v = bar(&[100, 16, 475_000, 990, 1_400]);
+        assert_eq!(v, [1, 1, 96, 1, 1]);
+        assert_eq!(bar(&[380, 620]), [38, 62]);
+        assert_eq!(bar(&[1]), [100]);
+        assert_eq!(bar(&[0, 0]), [1, 99]);
+        assert_eq!(bar(&[]), Vec::<i32>::new());
+        for n in [3, 7, 60, 128] {
+            let v = bar(&vec![1; n]);
+            assert!(v.iter().all(|c| *c >= 1) && v.iter().sum::<i32>() >= 100.min(n as i32));
+        }
     }
 
     #[test]
