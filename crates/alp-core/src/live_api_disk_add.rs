@@ -534,9 +534,7 @@ impl Live {
             ));
         }
         self.disk_add_free()?;
-        if !diskadd::may_leave() {
-            return Err(first_behind());
-        }
+        diskadd::may_leave().map_err(|e| failed(LEAVE, e))?;
         let job = Job::start(LEAVE, "reopening", "Going back to one hard disk…", None);
         {
             let mut j = lock(&self.archive_job);
@@ -551,7 +549,7 @@ impl Live {
                 diskadd::leave().map_err(|e| job::End::failed(diskadd::CODE, "reopening", e))?;
                 diskadd::reopen();
                 if archive::is_open() {
-                    Ok(())
+                    diskadd::left().map_err(|e| job::End::failed(diskadd::CODE, "reopening", e))
                 } else {
                     Err(job::End::failed(
                         diskadd::CODE,
@@ -733,6 +731,7 @@ mod tests {
                 name: "New".into(),
                 step,
                 missed: false,
+                out: false,
                 replaces: (step == AddStep::Replace).then(|| "Broken".into()),
             }),
         }

@@ -606,7 +606,10 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         }
         // What the good disk counted before says nothing about the copy,
         // which reads every file again. Not cleared: read twice at the end.
-        if let Err(e) = grow::clear_errors(TOP_MNT, &mut System) {
+        // What it missed since it was opened does.
+        if !repair::look() {
+            eprintln!("ALP-OS: disk.add: {NOT_KNOWN}");
+        } else if let Err(e) = grow::clear_errors(TOP_MNT, &mut System) {
             eprintln!("ALP-OS: disk.add: {e}");
         }
         // [`tick`] starts the copying.
@@ -633,6 +636,8 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         close_mapping(at);
         stop("joining", e)
     })?;
+    // An unclean stop counts from here on.
+    crate::poolcheck::in_use();
     write_opened_with(&part.partuuid);
     if let Err(e) = grow::add(TOP_MNT, &member, &mut System) {
         let one = grow::devices(TOP_MNT, &mut System).is_ok_and(|d| d.len() == 1);
@@ -684,6 +689,7 @@ fn replacing(rec: &Record, lost: usize, part: &Part, name: String) -> Record {
             step: AddStep::Replace,
             missed: false,
             replaces: Some(old.unwrap_or_else(|| rec.name(lost))),
+            out: false,
         }),
         ..rec.clone()
     }
@@ -701,6 +707,7 @@ fn joining(rec: &Record, part: &Part, name: String) -> Record {
         step: AddStep::Copy,
         missed: false,
         replaces: None,
+        out: false,
     });
     new
 }
@@ -917,22 +924,31 @@ fn members(rec: &Record) -> Vec<String> {
 /// The first disk missed something that only the new one has ([`behind`]).
 pub const FIRST_BEHIND: &str = "the newest files are only on the new disk yet";
 
-/// May the person go back to one disk now? Not when the first one missed
-/// something. Asked of btrfs, not of the last look.
-pub fn may_leave() -> bool {
-    repair::look();
-    !repair::noted()
+/// The counters could not be read, or what they say not be written down.
+pub const NOT_KNOWN: &str = "it is not known whether the first hard disk has everything";
+
+/// May the archive do without the new disk, or be called whole? Not when the
+/// first one missed something. Asked of btrfs, not of the last look.
+pub fn may_leave() -> Result<(), &'static str> {
+    let known = repair::look();
+    allowed(known, repair::noted())
 }
 
-/// Go back to one disk: the first one has everything. Takes effect when the
-/// archive is opened again ([`reopen`]); the caller does that next, and
-/// [`tick`] if it did not come to it.
-pub fn leave() -> Result<(), String> {
-    let mut watch = lock(&WATCH);
-    if !may_leave() {
-        return Err(FIRST_BEHIND.into());
+fn allowed(known: bool, behind: bool) -> Result<(), &'static str> {
+    match (behind, known) {
+        (true, _) => Err(FIRST_BEHIND),
+        (false, false) => Err(NOT_KNOWN),
+        (false, true) => Ok(()),
     }
-    let mut rec = pool::record().ok_or("no archive")?;
+}
+
+/// The record of an archive that goes back to one disk, once `ask`
+/// ([`may_leave`]) allows it.
+fn leaving(
+    mut rec: Record,
+    ask: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<Record, String> {
+    ask()?;
     let Some(a) = rec.adding.as_mut().filter(|a| a.step == AddStep::Copy) else {
         return Err("no disk is being added".into());
     };
@@ -942,10 +958,41 @@ pub fn leave() -> Result<(), String> {
     let keep = keep.ok_or("the archive's first disk was not found")?;
     rec.names = vec![rec.name(keep)];
     rec.members = vec![rec.members[keep].clone()];
+    Ok(rec)
+}
+
+/// Nothing is finished while only the new disk has the newest files, or that
+/// is not known. The copying itself goes on when it is not known.
+fn sure(step: Step, there: bool, ask: impl FnOnce() -> Result<(), &'static str>) -> Step {
+    if step == Step::Finish && there && ask().is_err() {
+        return Step::Wait;
+    }
+    step
+}
+
+fn stands_still(there: bool, ask: impl FnOnce() -> Result<(), &'static str>) -> bool {
+    there && ask() == Err(FIRST_BEHIND)
+}
+
+/// Go back to one disk: the first one has everything. Takes effect when the
+/// archive is opened again ([`reopen`]); the caller does that next, and
+/// [`tick`] if it did not come to it. That opening takes it back when the
+/// first disk missed something until then ([`left`]).
+pub fn leave() -> Result<(), String> {
+    let mut watch = lock(&WATCH);
+    let rec = leaving(pool::record().ok_or("no archive")?, may_leave)?;
     pool::save_record(&rec)?;
     forget(&mut watch, Work::stopped);
     event(&rec, "stopped");
     Ok(())
+}
+
+/// Did the opening after [`leave`] go on without the new disk?
+pub fn left() -> Result<(), String> {
+    match pool::record() {
+        Some(r) if at(&r, AddStep::Copy) => Err(FIRST_BEHIND.into()),
+        _ => Ok(()),
+    }
 }
 
 /// "Try again" on the screen: forget what stood in the way.
@@ -1051,7 +1098,7 @@ pub fn tick(working: bool) -> bool {
         _ => Way::Both,
     };
     let there = way != Way::One;
-    if there && !may_leave() {
+    if stands_still(there, may_leave) {
         return behind(w, &rec, &a, working);
     }
     let list = if way == Way::Replace {
@@ -1176,7 +1223,8 @@ pub fn tick(working: bool) -> bool {
     }
     set_say(Some(words));
 
-    match step {
+    // It may have dropped out since this look began.
+    match sure(step, there, may_leave) {
         Step::Wait => {}
         Step::Join if w.trouble.is_some() => {}
         Step::Join => {
@@ -1244,8 +1292,6 @@ pub fn tick(working: bool) -> bool {
                 return true;
             }
         }
-        // It may have dropped out since this look began.
-        Step::Finish if there && !may_leave() => {}
         Step::Finish => {
             if let Err(e) = finish(&rec, way, &list, missed) {
                 eprintln!("alpd: second disk: {e}");
@@ -1469,6 +1515,9 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
             }
             new.data_profile = "single".into();
             new.adding = None;
+            // Nothing is left to compare or to repair from.
+            repair::forget()?;
+            crate::poolcheck::forget_marks();
         }
     }
     pool::save_record(&new)?;
@@ -1536,6 +1585,42 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1 << 30;
+
+    /// The first disk missed something, or nobody knows: the new one stays,
+    /// and the copy is not called whole.
+    #[test]
+    fn nothing_ends_before_the_first_disk_has_everything() {
+        assert_eq!(allowed(true, false), Ok(()));
+        assert_eq!(allowed(true, true), Err(FIRST_BEHIND));
+        assert_eq!(allowed(false, true), Err(FIRST_BEHIND));
+        assert_eq!(allowed(false, false), Err(NOT_KNOWN));
+
+        let mut rec = one_disk();
+        rec.members.push("new".into());
+        rec.names = vec!["Old".into(), "New".into()];
+        rec.adding = Some(Adding {
+            part: "new".into(),
+            name: "New".into(),
+            step: AddStep::Copy,
+            missed: false,
+            replaces: None,
+            out: false,
+        });
+        let one = leaving(rec.clone(), || Ok(())).unwrap();
+        assert_eq!((one.members.len(), at(&one, AddStep::Leave)), (1, true));
+        assert_eq!(one.names, ["Old"]);
+        for why in [FIRST_BEHIND, NOT_KNOWN] {
+            assert_eq!(leaving(rec.clone(), || Err(why)), Err(why.to_string()));
+            assert_eq!(sure(Step::Finish, true, || Err(why)), Step::Wait);
+            // Back to one disk: asked before that began.
+            assert_eq!(sure(Step::Finish, false, || Err(why)), Step::Finish);
+            assert_eq!(sure(Step::Start, true, || Err(why)), Step::Start);
+        }
+        assert_eq!(sure(Step::Finish, true, || Ok(())), Step::Finish);
+        assert!(stands_still(true, || Err(FIRST_BEHIND)));
+        assert!(!stands_still(true, || Err(NOT_KNOWN)));
+        assert!(!stands_still(false, || Err(FIRST_BEHIND)));
+    }
 
     fn one_disk() -> Record {
         Record {

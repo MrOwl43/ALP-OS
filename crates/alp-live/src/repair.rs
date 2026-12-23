@@ -145,9 +145,16 @@ pub fn holds(rec: &Record, uuid: &str) -> Holds {
     holds_of(Note::read().as_ref(), uuid, stale)
 }
 
+/// The pool's record, with the disk that leaves the pool in it for as long as
+/// it is still written to.
+fn record() -> Option<Record> {
+    let rec = pool::record()?;
+    Some(rec.still_two().unwrap_or(rec))
+}
+
 /// Do the disks that are left have the newest files, whatever is missing?
 pub fn left_is_newest() -> bool {
-    pool::record().is_some_and(|rec| {
+    record().is_some_and(|rec| {
         let gone = pool::missing_members(&rec);
         let mut left = rec.members.iter().filter(|m| !gone.contains(m));
         left.all(|m| holds(&rec, m) == Holds::Newest)
@@ -171,7 +178,7 @@ fn watched(rec: &Record) -> &[String] {
 /// Without such a disk the note is a leftover and says nothing. While a
 /// broken disk is replaced it also names that one, which says nothing either.
 pub fn noted() -> bool {
-    pool::record().is_some_and(|r| waits(&r, Note::read().as_ref()))
+    record().is_some_and(|r| waits(&r, Note::read().as_ref()))
 }
 
 fn waits(rec: &Record, note: Option<&Note>) -> bool {
@@ -209,7 +216,7 @@ fn written_to(rec: &Record) -> bool {
 pub fn turn() -> bool {
     noted()
         && !Path::new(LATER).exists()
-        && pool::record().is_some_and(|r| written_to(&r))
+        && record().is_some_and(|r| written_to(&r))
         && !pool::is_degraded()
         && pool::missing_disks().is_empty()
 }
@@ -225,6 +232,18 @@ fn later() {
     if let Err(e) = fs::write(LATER, "") {
         eprintln!("alp-live: {LATER}: {e}");
     }
+}
+
+/// The disk `first` alone was to have everything, and the new one says that it
+/// has more (`alp_storage::pool::first_is_older`). Written down when it returns.
+pub(crate) fn note_older(first: &str) -> Result<(), String> {
+    let _one = lock(&ONE);
+    if let Some(note) = Note::with(Note::read(), vec![first.to_string()]) {
+        note.write()?;
+        eprintln!("alp-live: the first disk missed something; repair noted");
+    }
+    crate::poolcheck::owe();
+    Ok(())
 }
 
 /// The pool is about to be mounted anew.
@@ -306,6 +325,9 @@ fn owned(
         .collect()
 }
 
+/// Two that note could each forget what the other one noted.
+static ONE: Mutex<()> = Mutex::new(());
+
 /// The pool (its UUID) and its disks as counted last.
 type Seen = (String, Option<Vec<Disk>>);
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
@@ -372,17 +394,20 @@ fn dropped(
     mirror && written && (missing || counted)
 }
 
-/// [`note_drop`], every few seconds.
-pub fn look() {
-    if note_drop() {
+/// [`note_drop`], every few seconds. False: what the disks missed is not
+/// known, or could not be written down.
+pub fn look() -> bool {
+    let (drop, known) = note_drop();
+    if drop {
         later();
     }
+    known
 }
 
 /// [`note_drop`] right after the pool was opened: what is found now happened
 /// before, and every disk is back in use.
 pub(crate) fn opened() {
-    if note_drop() {
+    if note_drop().0 {
         crate::poolcheck::owe();
     }
 }
@@ -390,14 +415,13 @@ pub(crate) fn opened() {
 /// Note a disk that dropped out, and which one. The counters also show a
 /// drop shorter than the time between two looks. A note that is there gets
 /// the names of others that drop out before the repair is done, and its own
-/// if it has none: only a disk that is not named holds everything. True: a
-/// disk is gone now, or something new was noted.
-fn note_drop() -> bool {
-    // Two of these could each forget what the other one noted.
-    static ONE: Mutex<()> = Mutex::new(());
+/// if it has none: only a disk that is not named holds everything. First
+/// answer: a disk is gone now, or something new was noted. Second: the
+/// counters were read, and what they say is written down.
+fn note_drop() -> (bool, bool) {
     let _one = lock(&ONE);
-    let Some(rec) = pool::record() else {
-        return false;
+    let Some(rec) = record() else {
+        return (false, false);
     };
     let old = Note::read();
     let mut missing = pool::missing_members(&rec);
@@ -418,18 +442,19 @@ fn note_drop() -> bool {
         counted.as_deref().map(sum),
         checked,
     ) {
-        return false;
+        return (false, counted.is_some());
     }
-    let gone = !missing.is_empty();
+    let (gone, known) = (!missing.is_empty(), counted.is_some());
     let who = who(missing, &counted.unwrap_or_default(), checked);
     let Some(note) = Note::with(old, who) else {
-        return gone;
+        return (gone, known);
     };
-    match note.write() {
+    let written = note.write();
+    match &written {
         Ok(()) => eprintln!("alp-live: a disk of the mirror dropped out; repair noted {note:?}"),
         Err(e) => eprintln!("alp-live: a mirror repair could not be noted: {e}"),
     }
-    true
+    (true, known && written.is_ok())
 }
 
 /// While files are copied to a new disk: of the first one, only what says
@@ -447,7 +472,7 @@ fn first_missed(all: Vec<Disk>, rec: &Record, repairing: bool) -> Option<Vec<Dis
 /// Writes the pool's disks missed, as counted now; `None`: not known. While
 /// files are copied to a new disk, only the first one's.
 pub(crate) fn writes() -> Option<u64> {
-    let rec = pool::record()?;
+    let rec = record()?;
     let all = disks(&rec)?;
     if rec.only_first() {
         return Some(first_missed(all, &rec, true)?.first()?.errors.write);
@@ -458,8 +483,12 @@ pub(crate) fn writes() -> Option<u64> {
 /// The device of the disk that is repaired while files are copied to a new
 /// one; `None`: every disk of the pool is.
 pub(crate) fn only() -> Option<String> {
-    let rec = pool::record().filter(Record::only_first)?;
-    crate::diskadd::by_member(&rec, 0)
+    only_of(&record()?)
+}
+
+fn only_of(rec: &Record) -> Option<String> {
+    let first = rec.only_first().then_some(0)?;
+    crate::diskadd::by_member(rec, first)
 }
 
 /// While files are copied to a new disk, a place without a good copy is one
@@ -490,7 +519,7 @@ fn repaired(lost: u64, before: u64, after: Option<u64>) -> bool {
 /// The damage check read both disks from the beginning to the end. True: the
 /// note is gone. `before`: [`writes`] when it began.
 pub(crate) fn finish(lost: u64, before: u64) -> bool {
-    let copying = pool::record().filter(Record::only_first);
+    let copying = record().filter(Record::only_first);
     let lost = copying.map_or(lost, |r| still_missing(lost, new_disk_whole(&r)));
     let done = || -> Result<(), String> {
         // The counters first: cut off between the two, it is only noted twice.
@@ -644,6 +673,7 @@ mod tests {
                 step,
                 missed: false,
                 replaces: None,
+                out: false,
             }),
         }
     }
@@ -680,7 +710,25 @@ mod tests {
         let whole = rec(Some(Check), "raid1");
         assert_eq!(watched(&whole), ["aa", "bb"]);
         assert!(waits(&whole, n("needed bb").as_ref()));
-        assert!(watched(&rec(Some(Leave), "single")).is_empty());
+        // Going back to one disk: the same, until it is open without the other.
+        let mut leaves = rec(Some(Leave), "single");
+        leaves.members.pop();
+        leaves.names.pop();
+        let two = leaves.still_two().unwrap();
+        assert_eq!((&two.members, &two.names), (&whole.members, &whole.names));
+        assert_eq!(watched(&two), ["aa"]);
+        assert!(two.only_first() && waits(&two, n("needed aa").as_ref()));
+        leaves.adding.as_mut().unwrap().out = true;
+        assert_eq!(leaves.still_two(), None);
+        // The new disk has no second copy yet: it is not read as one.
+        let mut locked = rec(Some(Copy), "single");
+        locked.encrypted = true;
+        let first = format!("/dev/mapper/{}0", alp_storage::pool::MAPPER_PREFIX);
+        assert_eq!(only_of(&locked), Some(first));
+        locked.adding = None;
+        assert_eq!(only_of(&locked), None);
+        assert!(watched(&leaves).is_empty());
+        assert_eq!(Record::from_toml(&leaves.to_toml()), Some(leaves));
         // Places without a good copy: only a whole new disk makes them old
         // damage of the first one.
         assert_eq!((still_missing(3, true), still_missing(3, false)), (0, 3));

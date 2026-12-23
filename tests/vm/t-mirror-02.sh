@@ -17,6 +17,10 @@
 #    ends; both disks are compared; the archive is a mirror of 1 and 3.
 # 5. Started with disk 3 alone: every file is there. Not a byte of disk 2
 #    changed since it was lost.
+# 6. A new archive on disk 4 gets disk 5, and disk 4 drops out while files are
+#    copied. Nothing may end then: not the copy, and nobody goes back to one
+#    disk. Disk 4 comes back and is repaired; now going back works, and the
+#    files of the time without it are there.
 # Not covered: a disk that fails while it is written to, damaged files on the
 # good disk, power cuts during the copying itself, recovery words (the loop
 # tests, crates/alp-storage/tests/grow_loop.rs, and unit tests).
@@ -32,6 +36,8 @@ trap 'rm -rf "$work"' EXIT
 pw=alpha-test-password-m2
 truncate -s 24G "$work/1.raw" "$work/2.raw"
 truncate -s 20G "$work/3.raw"
+truncate -s 24G "$work/4.raw" "$work/5.raw"
+stick=stick
 
 fail=0
 expect() { # label, ERE, output
@@ -72,7 +78,7 @@ sums() { for f in $F/*.bin; do echo "M2-SUM $(basename "$f") $(sha256sum < "$f" 
 out=
 run() { # part disk-args guest-script timeout: sets $out
     local status=0
-    out=$(ALP_OVERLAY="$work/stick.qcow2" ALP_DISK_SERIAL=ALPSTICK06 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$2" ALP_PROBE_DELAY=10 \
+    out=$(ALP_OVERLAY="$work/$stick.qcow2" ALP_DISK_SERIAL=ALPSTICK06 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$2" ALP_PROBE_DELAY=10 \
         ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$3") | base64 -d | bash\"" \
         "$here/run-vm.sh" "$image" "$4") || status=$?
     grep -E '^M2-' <<<"$out" | tr -d '\r' || true
@@ -82,6 +88,9 @@ run() { # part disk-args guest-script timeout: sets $out
 disk1="-drive if=none,id=m1,format=raw,file=$work/1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA21"
 disk2="-drive if=none,id=m2,format=raw,file=$work/2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA22"
 disk3="-drive if=none,id=m3,format=raw,file=$work/3.raw -device virtio-blk-pci,drive=m3,serial=ALPDATA23"
+disk4="-drive if=none,id=m4,format=raw,file=$work/4.raw -device virtio-blk-pci,drive=m4,serial=ALPDATA24"
+# Slow, so that the copying does not end before the script looks.
+disk5="-drive if=none,id=m5,format=raw,file=$work/5.raw,throttling.bps-write=31457280 -device virtio-blk-pci,drive=m5,serial=ALPDATA25"
 # The files of $1 all read back the same in $2.
 same() { # label, output with the sums wanted, output with the sums found
     local want n=0
@@ -276,5 +285,95 @@ run 5 "$disk3" "$guest" 1200
 expect "5: the archive opens with the new disk alone" '^M2-FILES yes' "$out"
 expect "5: read-only" '^M2-MOUNT ro,.*degraded' "$out"
 same "5: and it has every file" "$three" "$out"
+stop_here
+
+# alpd is frozen while the script brings the copying to a known point: what is
+# new goes to both disks, one piece of the first files is still on disk 4 only.
+stick=stick6
+read -r -d '' guest <<GUEST || true
+$common
+P=/run/alp/pool
+echo "M2-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
+d4=\$(disk ALPDATA24) d5=\$(disk ALPDATA25)
+choice="\"system\":null,\"keep_running\":true,\"internal\":true,\"data\":[\"\$d4\"]"
+tok=\$(c -X POST "\$A/install/plan" -d "{\$choice}" | grep -o '"confirm_token":"[0-9a-f]*"' | cut -d'"' -f4)
+echo "M2-START \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/install/start" -d "{\$choice,\"confirm_erase\":[\"\$d4\"],\"confirm_token\":\"\$tok\"}")"
+for _ in \$(seq 150); do
+    st | grep -o '"install":{"available":[a-z]*,"job":{[^}]*}' | grep -q '"running":false' && break
+    sleep 2
+done
+c -X POST "\$A/archive/create-pool" -d '{}' >/dev/null
+opened
+systemctl mask --runtime --now alp-immich.service alp-immich-images.service
+head -c 1500M /dev/urandom > \$F/before.bin; sync
+card=\$(c "\$A/archive/disk/add" | tr -d '\n' | sed 's/"disk_id"/\n&/g' | grep "\"name\":\"\$d5\"" | head -1)
+id=\$(grep -oE '^"disk_id":"[^"]*"' <<<"\$card") parts=\$(grep -oE '"partuuids":\[[^]]*\]' <<<"\$card")
+sure=\$(c -X POST "\$A/archive/disk/add/check" -d "{\$id,\$parts}" | tr -d '\n' | grep -oE '"confirm":"[^"]*"')
+echo "M2-ADD \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/archive/disk/add" -d "{\$id,\$parts,\$sure,\"password\":\"$pw\",\"erase\":true,\"os_erase\":true}")"
+for _ in \$(seq 600); do
+    st | grep -oE '"job":\{[^}]*"id":"disk.add"[^}]*\}' | head -1 | grep -qE '"state":"(running|cancelling)"' || break
+    sleep 0.5
+done
+systemctl freeze alpd.service
+systemctl stop 'alp-pool-copy@*.service'
+btrfs balance cancel \$P
+btrfs filesystem df \$P | grep -q '^Data, RAID1' || btrfs balance start -dconvert=raid1,soft,limit=1 \$P
+btrfs balance start -mconvert=raid1,soft \$P
+btrfs filesystem df \$P | sed 's/^/M2-HALF=/'
+echo 1 > "\$(readlink -f "/sys/block/\$d4/device/..")/remove"
+sleep 2
+[ -e "/sys/block/\$d4" ] && echo "M2-DROPPED no" || echo "M2-DROPPED yes"
+head -c 40M /dev/urandom | dd of=\$F/during.bin bs=1M conv=fsync status=none && echo "M2-WRITTEN yes"
+sync
+systemctl thaw alpd.service
+leave() { c -w ' %{http_code}' -X POST "\$A/archive/disk/add/leave" -d '{"password":"$pw"}' | tr -d '\n'; }
+echo "M2-LEAVE-AWAY \$(leave)"
+sleep 45
+echo "M2-NOTE-AWAY \$(cat /var/lib/alp/pool-repair 2>/dev/null || echo none)"
+echo "M2-ADDING-AWAY \$(st | grep -oE '"adding":\{[^}]*\}' | head -1)"
+echo 1 > /sys/bus/pci/rescan
+udevadm settle --timeout=30
+for _ in \$(seq 900); do [ -e /var/lib/alp/pool-repair ] || break; sleep 1; done
+for _ in \$(seq 30); do
+    said=\$(leave)
+    grep -q ' 202\$' <<<"\$said" && break
+    sleep 1
+done
+echo "M2-LEAVE-BACK \$said"
+for _ in \$(seq 120); do st | grep -q '"adding":null' && break; sleep 10; done
+echo "M2-ADDING \$(st | grep -oE '"adding":(null|\{[^}]*\})' | head -1)"
+sleep 15
+opened
+btrfs filesystem df \$P | sed 's/^/M2-DF=/'
+echo "M2-MEMBERS \$(btrfs filesystem show \$P | grep -c devid)"
+echo "M2-ON \$(lsblk -no PKNAME "\$(cryptsetup status alp-pool-0 | sed -n 's/^ *device: *//p')") \$(disk ALPDATA24)"
+owed ONE
+echo "M2-NOTE \$(cat /var/lib/alp/pool-repair 2>/dev/null || echo none)"
+echo 3 > /proc/sys/vm/drop_caches
+echo "M2-DURING \$(stat -c %s \$F/during.bin) \$(cat \$F/*.bin >/dev/null && echo read)"
+GUEST
+run 6 "$disk4 $disk5" "$guest" 2400
+expect "6: the second disk is taken" '^M2-ADD 202' "$out"
+expect "6: new files go to both disks" '^M2-HALF=Data, RAID1' "$out"
+expect "6: the copying is not done" '^M2-HALF=Data, single' "$out"
+refuse "6: and the archive does not need the first disk to go on" '^M2-HALF=(Metadata|System), (single|DUP)' "$out"
+expect "6: the first disk is gone" '^M2-DROPPED yes' "$out"
+expect "6: files are still written" '^M2-WRITTEN yes' "$out"
+expect "6: nobody goes back to the first disk now" '^M2-LEAVE-AWAY .*disk_add\.behind' "$out"
+expect "6: it is noted" '^M2-NOTE-AWAY needed [0-9a-f-]{36}' "$out"
+expect "6: the copying waits for the repair" '^M2-ADDING-AWAY .*"state":"repairing"' "$out"
+expect "6: and going back is not offered" '^M2-ADDING-AWAY .*"can_leave":false' "$out"
+expect "6: repaired, going back works" '^M2-LEAVE-BACK .* 202' "$out"
+expect "6: and ends" '^M2-ADDING "adding":null' "$out"
+refuse "6: nothing is kept twice that needs a second disk" '^M2-DF=.*RAID1' "$out"
+expect "6: it has one disk" '^M2-MEMBERS 1' "$out"
+if tr -d '\r' <<<"$out" | awk '/^M2-ON/ { ok = $2 != "" && $2 == $3 } END { exit !ok }'; then
+    echo "ok:   6: disk 4"
+else
+    echo "FAIL: 6: not disk 4" >&2; fail=1
+fi
+expect "6: nothing is owed" '^M2-OWED-ONE none' "$out"
+expect "6: no repair is noted" '^M2-NOTE none' "$out"
+expect "6: every file reads back whole" '^M2-DURING 41943040 read' "$out"
 stop_here
 echo "PASS: T-MIRROR-02"

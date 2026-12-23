@@ -16,7 +16,7 @@ use alp_crypto::keys::PoolKey;
 use alp_hw::{HwError, PoolId, PoolPlan, Result};
 use zeroize::Zeroizing;
 
-use crate::grow;
+use crate::{grow, whole};
 
 /// Mapper names: `/dev/mapper/alp-pool-<n>`, n = member index.
 pub const MAPPER_PREFIX: &str = "alp-pool-";
@@ -412,7 +412,11 @@ fn mount(
     code: &'static str,
 ) -> Result<()> {
     if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
-        return Ok(());
+        if degraded || !stray_in_use(r, maps, mnt) {
+            return Ok(());
+        }
+        // Left like that by an unmount that did not work ([`mount_only`]).
+        unmount(r, mnt)?;
     }
     let opts = if degraded { WITHOUT_A_DISK } else { RW_OPTS };
     mount_only(r, maps, mnt, &[opts], code)
@@ -456,24 +460,37 @@ fn mount_only(
         if with == [WITHOUT_A_DISK] {
             return Ok(());
         }
-        // Plugged in just now. Listed is not used: the kernel also names one
-        // that it could not open. No list: nothing says that it is so.
-        let used = |dev: &str| alone(dev).is_err_and(|e| e.raw_os_error() == Some(EBUSY));
-        let strange = grow::devices(mnt, r).is_ok_and(|l| {
-            let mut paths = grow::strays(&l, ours)
-                .into_iter()
-                .filter_map(|d| d.path.as_deref());
-            paths.any(used)
-        });
-        if !strange {
+        // Plugged in just now.
+        if !stray_in_use(r, ours, mnt) {
             return Ok(());
         }
-        unmount(r, mnt)?;
+        if let Err(e) = unmount(r, mnt) {
+            // Nothing more is written to that one.
+            r.run("mount", &owned(&["-o", "remount,ro", mnt]), None);
+            return Err(e);
+        }
     }
     Err(HwError {
         code,
         detail: "a disk that was replaced keeps coming back".into(),
     })
+}
+
+/// Is the pool at `mnt` mounted with a disk that is none of `ours`? Listed is
+/// not used: the kernel also names one that it could not open. No list:
+/// nothing says that it is so.
+fn stray_in_use(r: &mut dyn Run, ours: &[String], mnt: &str) -> bool {
+    grow::devices(mnt, r).is_ok_and(|l| {
+        let mut paths = grow::strays(&l, ours)
+            .into_iter()
+            .filter_map(|d| d.path.as_deref());
+        paths.any(in_use)
+    })
+}
+
+/// Does a file system, or anything else that wants it alone, use this disk?
+pub fn in_use(dev: &str) -> bool {
+    alone(dev).is_err_and(|e| e.raw_os_error() == Some(EBUSY))
 }
 
 /// Linux: on a disk, "for me alone". A file system in use has that too.
@@ -734,15 +751,66 @@ pub fn open_joining(
     Ok(Opened::Degraded { missing, broken })
 }
 
-/// Open the pool without its second member, which is leaving it (ADR 0058):
-/// read-write on `first` alone. btrfs allows that only when `first` holds
-/// everything, so a refusal here has lost nothing.
-pub fn open_without(first: &str, key: Option<&PoolKey>, mnt: &str, r: &mut dyn Run) -> Result<()> {
-    let dev = open_first(first, key, r)?;
-    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
-        return Ok(());
+/// While only `first` is to have everything (ADR 0058, 0068): did it miss
+/// something that `new` got? Asked of what both disks say themselves, before
+/// the pool is mounted: mounted together they say the same again. `None`: not
+/// known, or `new` is not in the pool (yet). Nothing is written.
+pub fn first_is_older(
+    first: &str,
+    new: &str,
+    key: Option<&PoolKey>,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Option<bool> {
+    let mut ask = || -> Result<bool> {
+        if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+            return Err(HwError {
+                code: CODE_OPEN,
+                detail: "the archive is open".into(),
+            });
+        }
+        // Which disks are under these names is not known.
+        for i in 0..MAPPINGS {
+            close_mapping(r, i)?;
+        }
+        let dev = open_first(first, key, r)?;
+        let Some(key) = key else {
+            return whole::is_older(r, &dev, new);
+        };
+        if let Some(why) = unlock(r, new, &mapper(1), &key_bytes(key))? {
+            return Err(why);
+        }
+        let older = whole::is_older(r, &dev, &format!("/dev/mapper/{}", mapper(1)));
+        close_mapping(r, 1)?;
+        older
+    };
+    match ask() {
+        Ok(older) => Some(older),
+        Err(e) => {
+            eprintln!("ALP-OS: the two disks were not compared: {e}");
+            None
+        }
     }
-    mount_only(r, &[dev], mnt, &[WRITABLE_WITHOUT], CODE_OPEN)
+}
+
+/// Open the pool without its second member, which is leaving it (ADR 0058):
+/// read-write on `first` alone. btrfs allows that when `first` has a piece of
+/// everything, and does not see that it missed something: that is asked
+/// before ([`first_is_older`]).
+pub fn open_without(first: &str, key: Option<&PoolKey>, mnt: &str, r: &mut dyn Run) -> Result<()> {
+    let ours = [open_first(first, key, r)?];
+    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+        if !stray_in_use(r, &ours, mnt) {
+            return Ok(());
+        }
+        // Not mounted anew at once: nobody compared the two yet.
+        unmount(r, mnt)?;
+        return Err(HwError {
+            code: CODE_OPEN,
+            detail: "the disk that leaves the archive was still part of it; try again".into(),
+        });
+    }
+    mount_only(r, &ours, mnt, &[WRITABLE_WITHOUT], CODE_OPEN)
 }
 
 /// The disk that holds everything, as member 0: where its file system is.
