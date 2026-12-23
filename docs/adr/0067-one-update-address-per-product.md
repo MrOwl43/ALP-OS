@@ -23,7 +23,8 @@ higher number, so none was offered it.
 3. **`tools/update-files.sh` reads the product from the image** (the os-release text in its start file), not from its
    caller, so files cannot be labelled as another product.
 4. **The release job is told the product** (`release_product`: `installed`, the default, or `live`). It stops when
-   `image/extra/usr/lib/alp/release` names another product or version ("ALP-OS alpha 0.3", "ALP-OS Live alpha 0.2.71"),
+   the product's release name is another one ("ALP-OS alpha 0.3", "ALP-OS Live alpha 0.2.71"; each profile has its own
+   `image/mkosi.profiles/<profile>/extra/usr/lib/alp/release`, which also gives the version of the image),
    and the publish job signs only a list that holds nothing but that product's files. Test builds and
    `just build-image` keep their default.
 5. **The old address `updates` is never written again.** Sticks of both products up to 0.2.95 ask it, for the same
@@ -38,5 +39,7 @@ list each `IMAGE_ID` sees only its own version, and an unknown one sees none.
 - Until a product's first release with update files, its address does not exist (404); the screen then says that there
   are no update files for this ALP-OS yet.
 - A Live stick cannot become the installed version by an update, on purpose.
+- **Condition for the first release of the installed version:** T-UPD-01 to 05 are green with that product on a stick (CI
+  group `installed-update`). Until 2026-12-23 they ran with Live only.
 - Not chosen: two sets of transfer files, one in each profile (the same six files kept in step by hand); a key per
   product (two secrets to guard; possible when the alpha key is replaced).

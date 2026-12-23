@@ -5,8 +5,9 @@
 
 - `ImageId=alp-os-live` in the Live profile; transfer definitions use `%M` for address and file name;
   `tools/update-files.sh` names the files after the image's own `IMAGE_ID`; the release job has
-  `release_product` (installed or live).
-- Tests: `tests/contracts/check-update-product.sh` (static, in `just check` and CI); T-UPD-02 offers a newer
+  `release_product` (installed or live); each profile has its own release name (`usr/lib/alp/release`).
+- Tests: `tests/contracts/check-update-product.sh` (runs the publish job's own steps with stand-ins; `just check`
+  and CI); CI group `installed-update` (T-UPD-01 to 05 with the installed version on a stick); T-UPD-02 offers a newer
   version of the other product in the same signed list (CI).
 - Updates for installed computers: only planned, `docs/plans/installed-updates.md`.
 

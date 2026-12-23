@@ -37,7 +37,8 @@ on:
         default: ''
       release_product:
         # Each product has its own update address and file names (ADR 0067).
-        # image/extra/usr/lib/alp/release must name the same one.
+        # Before the first release of "installed", the VM group
+        # "installed-update" must be green on the commit released.
         description: 'Which product release_version publishes'
         required: false
         type: choice
@@ -172,7 +173,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f"]') }}
+        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-update"]') }}
     name: image (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -225,7 +226,7 @@ jobs:
         run: |
           [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::test_build must look like 0.2.81"; exit 1; }
           tools/update-version.sh "$VERSION" >/dev/null
-          echo "ALP-OS alpha $VERSION" > image/extra/usr/lib/alp/release
+          echo "ALP-OS alpha $VERSION" > image/mkosi.profiles/installed/extra/usr/lib/alp/release
       - run: just build-image
         env:
           # The "installed" groups build the 0.2.8 installed version (native
@@ -310,8 +311,9 @@ jobs:
         env:
           VERSION: ${{ inputs.release_version }}
         run: |
-          in_image=$(cat image/extra/usr/lib/alp/release)
-          [ "$in_image" = "$TITLE $VERSION" ] || { echo "::error::image/extra/usr/lib/alp/release says '$in_image', the release is '$TITLE $VERSION'"; exit 1; }
+          file="image/mkosi.profiles/$ALP_PROFILE/extra/usr/lib/alp/release"
+          in_image=$(cat "$file")
+          [ "$in_image" = "$TITLE $VERSION" ] || { echo "::error::$file says '$in_image', the release is '$TITLE $VERSION'"; exit 1; }
           # Two names must never give one update version (0.2.1 and 0.2.10
           # would both be 0.2.10): tools/update-version.sh refuses those.
           tools/update-version.sh "$VERSION" >/dev/null
@@ -381,7 +383,7 @@ jobs:
           # update files below are made.
           if gh release view "alpha-${VERSION}" >/dev/null 2>&1; then
             gh release view "alpha-${VERSION}" --json assets --jq '.assets[].name' | grep -qxF "${name}.xz" \
-              || { echo "::error::alpha-${VERSION} is already published as the other product; use another version."; exit 1; }
+              || { echo "::error::alpha-${VERSION} is already published, but without ${name}.xz: it is the other product, or its upload was cut off. Use another version, or remove the cut-off release and run this again."; exit 1; }
             echo "::notice::alpha-${VERSION} is already published; its stick image is kept."
             exit 0
           fi

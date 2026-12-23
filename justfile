@@ -49,7 +49,7 @@ _build dir: _stage
     mkdir -p {{dir}}
     # Each output directory has its own package cache, so repro builds start clean.
     # At most one image build at a time on this machine (tests/lib/locks.sh).
-    tests/lib/locks.sh image-build mkosi -C image --profile={{profile}} --image-version="${ALP_IMAGE_VERSION:-$(tools/update-version.sh)}" --output-directory={{dir}} --package-cache-dir={{dir}}/pkgcache -f build
+    tests/lib/locks.sh image-build mkosi -C image --profile={{profile}} --image-version="${ALP_IMAGE_VERSION:-$(ALP_PROFILE={{profile}} tools/update-version.sh)}" --output-directory={{dir}} --package-cache-dir={{dir}}/pkgcache -f build
     # Hash only build artifacts (test results such as budget.json are not artifacts).
     cd {{dir}} && rm -f budget.json && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
 
@@ -141,6 +141,11 @@ test-vm-update:
     tests/vm/t-upd-01.sh {{image}}
     ALP_IMAGE_VERSION=9.9.90 just _build {{out}}/next
     tests/vm/t-upd-02.sh {{image}} {{out}}/next/alp-os.raw 9.9.90
+
+# The same with the installed version running from a stick (ADR 0067): it must
+# pass before the first release of the installed version.
+test-vm-installed-update:
+    ALP_PROFILE=installed just test-vm-update
 
 # The installed version (ALP_PROFILE=installed, 0.2.8): T-INST-01 installs
 # onto a virtual disk next to a fake Windows disk that must stay untouched;
