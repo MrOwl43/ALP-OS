@@ -57,9 +57,10 @@ Rules
   start file looks for) and labelled `alp-os_<version>` /
   `alp-os_<version>_verity` (`%A`). Slot 2 stays `_empty`. Then `bootctl
   install` puts systemd-boot on the new ESP and the running start file is
-  copied there as `EFI/Linux/alp-os_<version>.efi` (picked on the stick's
-  ESP by the running `roothash=`). systemd-sysupdate is for later updates
-  only: it cannot read a partition as a source.
+  copied there as `EFI/Linux/alp-os_<version>.efi` (picked on the
+  stick by the running `roothash=`: on its ESP, or on its `alp-boot` after an
+  update in place; looked for before any disk is erased). systemd-sysupdate
+  is for later updates only: it cannot read a partition as a source.
 - The installed system runs no systemd-repart at boot (nothing changes the
   partition table after install).
 - Versions are digits and dots only (e.g. `2026.10.16.1`); every image sets

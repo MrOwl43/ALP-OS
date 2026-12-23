@@ -60,7 +60,8 @@ listed here, newest first, before the code changes.
 - 2026-11-16 (0.2.7; additive; ADR 0026): feature `update`, a new version
   without writing the stick again. `state.update` is `{supported, current,
   checked, newer, error, job}`: `supported` is false on a stick without
-  update slots (under 28 GiB, or first started before 0.2.7); `current` is
+  update slots (under 28 GiB, or first started before 0.2.7) and on an
+  installed computer (docs/plans/installed-updates.md); `current` is
   the running version as people read it (`0.2.7`); `newer` is `null` or
   `{version, state}` with `state` `available` (on the server), `installed`
   (on the stick, the next start uses it) or `failed` (it was tried three
@@ -1021,7 +1022,8 @@ skips the "where" step and calls this instead.
 
 With a pool, `archive` gains `missing_disks`: the screen names (from the
 installer's disk list, else "disk N of M") of the pool's disks not
-connected now. A pool opened with missing disks is read-only and carries
+connected now, or connected but not readable when the pool was opened (ADR
+0065). A pool opened with missing disks is read-only and carries
 `error` `archive.disk_missing` (`ALP-STO-001`, level `now`), so the home
 screen names the disk. A mirror whose disk drops out while it is open stays
 writable: the same error says so, then `archive.disk_repair` (same code)
@@ -1136,8 +1138,8 @@ start, and nothing restarted.)
 - **Only from the stick** (owner's decision 2026-12-15, option A): on an
   installed computer, or when it is not known that ALP-OS runs from the
   stick, `reset` and `reset/confirm` answer `409 reset.installed` before
-  the password is checked, nothing deleted: "To start over, reinstall from
-  the USB stick." Its photos pool (`pool.toml` and the disks) has no reset
+  the password is checked, nothing deleted: "An installed ALP-OS cannot
+  be started over yet." Its photos pool (`pool.toml` and the disks) has no reset
   yet.
 - **Keep or erase the archive** (owner decision 2026-12-21): Start over always resets ALP-OS and its settings
   (the stick's index and old setup files, as above); the archive is erased only with `"erase_archive": true`
@@ -1396,7 +1398,7 @@ the computer usually helps.").
   - space on the stick and on the backup disk (`index.space_low|full`, `archive.space_low|full`);
   - the archive's `error`;
   - Immich paused (`space.full`);
-  - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
+  - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117). A disk that does not answer keeps what it said last; one that is not connected raises neither until it is back.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.

@@ -65,11 +65,12 @@ writing the stick again, which empties the index.
    release job refuse it.
 6. **Update files** are cut out of the built stick image
    (`tools/update-files.sh`): the same root, hash partition and UKI a new
-   stick has. The names carry the partition UUIDs (halves of the root
-   hash), which sysupdate gives to the slot, so the UKI finds its root.
-7. **No test door in the product**: the image has one update source and one
-   keyring (the project's public key, `image/keys/`; empty until the key
-   exists, so nothing is accepted). T-UPD-02 covers both inside the guest
+   stick has. The names start with the product (ADR 0067) and carry the
+   partition UUIDs (halves of the root hash), which sysupdate gives to the
+   slot, so the UKI finds its root.
+7. **No test door in the product**: the image has one update source (one
+   per product since 2026-12-23, ADR 0067) and one keyring (the project's
+   public key, `image/keys/`; empty until the key exists, so nothing is accepted). T-UPD-02 covers both inside the guest
    with bind mounts made as root; before it puts its own key in, it
    proves that correctly signed files from a key the image does not know
    are refused.

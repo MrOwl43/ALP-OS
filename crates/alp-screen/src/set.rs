@@ -53,6 +53,8 @@ pub struct Paired {
     pub connected: bool,
     /// RFC 3339, when its sign-in was last used.
     pub last_seen: Option<String>,
+    /// `soon` or `ended`: its certificate, so pair it again.
+    pub pair_again: Option<String>,
 }
 
 /// Remote access (feature `tunnel`, ADR 0033): the switch and its status.
@@ -183,6 +185,7 @@ impl Phones {
                             added: s(&d["added"]).filter(|a| !a.is_empty()),
                             connected: d["connected"].as_bool().unwrap_or(false),
                             last_seen: s(&d["last_seen"]),
+                            pair_again: s(&d["pair_again"]),
                         })
                     })
                     .collect()
@@ -1081,30 +1084,20 @@ impl ErrLog {
                 changed |= put(self, m);
             }
         }
+        // alpd's events (`alp_live::events`): the ones the owner must see.
         for e in w["events"].as_array().into_iter().flatten() {
-            let Some(id) = s(&e["id"]) else { continue };
-            let level = match e["level"].as_str() {
-                Some("error" | "bad") => Lv::Bad,
-                Some("info") => Lv::Info,
-                _ => Lv::Warn,
+            let key = match (e["kind"].as_str(), e["result"].as_str()) {
+                (Some("recovery.replace"), Some("done")) => "recovery.replace",
+                (Some("encryption.on"), Some("done")) => "encryption.on",
+                (Some("admin_shell"), Some("started")) => "admin_shell.open",
+                _ => continue,
             };
-            let id = format!("sv:{id}");
-            let mut m = Msg::new(
-                &id,
-                level,
-                &s(&e["message"])
-                    .or_else(|| s(&e["key"]))
-                    .unwrap_or_default(),
-            );
-            m.code = s(&e["code"]);
-            // alpd's disk/recovery events name their kind, not a key.
-            m.key = s(&e["key"]).or_else(|| s(&e["kind"]));
-            m.step = s(&e["step"]);
-            m.detail = s(&e["detail"]);
+            let Some(at) = e["at"].as_u64() else { continue };
+            let id = format!("sv:{at}:{key}");
+            let mut m = Msg::new(&id, Lv::Info, &t(&format!("ev.{key}")));
+            m.time = at;
+            m.key = Some(key.to_string());
             changed |= put(self, m);
-            if e["resolved"].as_bool().unwrap_or(false) {
-                changed |= self.resolve(&id);
-            }
         }
         let gone: Vec<String> = self
             .list
@@ -2136,8 +2129,7 @@ mod tests {
         let mut log = ErrLog::default();
         let w = json!({
             "network": {"online": true},
-            "archive": {"state": "open", "error": {"key": "x", "code": "E123", "message": "boom"}},
-            "events": [{"id": "e1", "level": "error", "message": "Disk failed", "resolved": true}]
+            "archive": {"state": "open", "error": {"key": "x", "code": "E123", "message": "boom"}}
         });
         log.sync(&w, 10, &word);
         let a = log.list.iter().find(|m| m.id == "st:arch.error").unwrap();
@@ -2145,8 +2137,6 @@ mod tests {
             (a.code.as_deref(), a.detail.as_deref()),
             (Some("E123"), Some("boom"))
         );
-        let e = log.list.iter().find(|m| m.id == "sv:e1").unwrap();
-        assert!(e.resolved && e.level == Lv::Bad);
         assert!(log.add(Msg::new("", Lv::Bad, "An action failed"), 20));
         assert!(log.list[0].id.starts_with('c'));
         // Two failures of the same action make two entries (own ids).
@@ -2842,21 +2832,22 @@ mod tests {
         use crate::msgkind::{Kind, kind_of};
         use serde_json::json;
 
-        let w = json!({
-            "events": [
-                {
-                    "id": "e1",
-                    "kind": "recovery.replace",
-                    "level": "info",
-                    "message": "Recovery words replaced"
-                }
-            ]
-        });
+        // What alpd puts in the state (alp-core's tests hold it to this).
+        let events: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/data/state-events.json")).unwrap();
+        let w = json!({ "events": events });
         let mut log = ErrLog::default();
-        let changed = log.sync(&w, 100, &|k: &str| k.to_string());
+        let changed = log.sync(&w, 2000, &|k: &str| k.to_string());
         assert!(changed, "sync should report a change");
 
-        let id = "sv:e1".to_string();
+        // The three important ones; a closed terminal and a disk check are not.
+        let keys: Vec<&str> = log
+            .lock_alerts()
+            .iter()
+            .filter_map(|m| m.key.as_deref())
+            .collect();
+        assert_eq!(keys.len(), 3, "{keys:?}");
+        let id = "sv:1000:recovery.replace".to_string();
         let msg = log
             .list
             .iter()
@@ -2873,7 +2864,7 @@ mod tests {
             "message should be in lock_alerts after sync"
         );
 
-        log.clear(200);
+        log.clear(3000);
         assert!(
             log.window_rows().iter().any(|m| m.id == id),
             "message should remain in window_rows after clear"
@@ -2892,38 +2883,6 @@ mod tests {
         assert!(
             !log.lock_alerts().iter().any(|m| m.id == id),
             "message should be removed from lock_alerts after dismiss"
-        );
-    }
-
-    #[test]
-    fn event_with_key_and_kind_uses_key() {
-        use super::ErrLog;
-        use serde_json::json;
-
-        let w = json!({
-            "events": [
-                {
-                    "id": "e2",
-                    "key": "password.change",
-                    "kind": "something.else",
-                    "level": "info",
-                    "message": "Password changed"
-                }
-            ]
-        });
-        let mut log = ErrLog::default();
-        log.sync(&w, 100, &|k: &str| k.to_string());
-
-        let id = "sv:e2".to_string();
-        let msg = log
-            .list
-            .iter()
-            .find(|m| m.id == id)
-            .expect("message not found");
-        assert!(
-            msg.key.as_deref() == Some("password.change"),
-            "msg.key should be password.change, got {:?}",
-            msg.key
         );
     }
 }

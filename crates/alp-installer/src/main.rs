@@ -142,8 +142,10 @@ fn main() -> ExitCode {
         Err(e) => return fail("ALP-INST-400", &e),
     };
     let boot = boot_disk();
+    let sd_cards = alp_hw::inspect::sd_cards(&alp_hw::inspect::Roots::system().sys);
     let ctx = Context {
         boot_disk: boot.as_deref(),
+        sd_cards: &sd_cards,
         limits,
     };
     let mut runner = SystemRunner;
@@ -266,7 +268,7 @@ fn main() -> ExitCode {
             "the disks changed after they were confirmed (or no --confirm-token)",
         );
     }
-    let mut cfg = ExecConfig::image_defaults(boot, limits);
+    let mut cfg = ExecConfig::image_defaults(boot, sd_cards, limits);
     cfg.image_version = std::fs::read_to_string("/etc/os-release")
         .ok()
         .and_then(|t| {

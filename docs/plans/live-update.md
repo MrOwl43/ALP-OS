@@ -42,7 +42,7 @@ One root slot, sized to fit exactly: nothing can be written beside it.
    HTTPS folder; `Verify=yes` (signed `SHA256SUMS`, the project's public key
    in the image); `InstancesMax=2`.
 4. **Release** (`ci.yml` release job): besides the stick image, publish
-   `alp-os_<version>.root.raw.xz`, `.verity.raw.xz`, `.efi`, `SHA256SUMS`
+   `<product>_<version>.root.raw.xz` (product: ADR 0067), `.verity.raw.xz`, `.efi`, `SHA256SUMS`
    and `SHA256SUMS.gpg`. **Decision 1 (owner, 2026-11-15): the signing key is a GitHub Actions
    secret and signs every release by itself. Before the public release it
    moves offline, with a rotation and revocation plan.**

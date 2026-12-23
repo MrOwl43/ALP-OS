@@ -35,6 +35,17 @@ tens of TB, VERIFY status).
 
 ## Status
 
+- Audit findings 6, 7, 13 (2026-12-23, branch `M/audit-installer`, ADR 0064):
+  a marked install with anything on its index or photo partition is never
+  offered for erasing; built-in eMMC counts as an internal disk (the kernel's
+  `device/type`); the start file, `loader.conf`, the version and old archive
+  disks are checked before the first erase, and an updated stick's start file
+  is found on `alp-boot`. After the review: no update and install together
+  (alpd refuses, and the installer takes the update lock while it reads the
+  stick), the disks are checked last before the erase, a system in use loses a
+  leftover mark, and `ALP-INST-411` says when nothing was erased. Unit tests
+  only; eMMC and an install from an updated stick have not run on a real
+  computer or in a VM.
 - 0.2.87 CCR-F-01 (2026-12-01, branch `contract-archive-choose`): steps
   1-5 of the plan above done; unit tests pass locally; T-INST-01/02/04
   updated, CI only (no KVM here). Open: contract rule 3's ledger events are
