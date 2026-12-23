@@ -541,7 +541,9 @@ echo s4-plain > /var/lib/alp-pool/files/s4-mark.txt && sync && echo "S4-MARK wri
 st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S4-STATE /'
 journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S4-LOG /'
 # ADR 0024: a wrong kept time, a year ahead. This computer's clock works, so
-# the next start must not take it (B2).
+# the next start must not take it (B2). alpd is stopped first: it would write
+# the right time over it.
+systemctl stop alpd.service
 echo \$(( \$(date -u +%s) + 31536000 )) > /var/lib/alp/live/last-time && sync && echo "S4-AHEAD written"
 GUEST
 run plain B "$guest" 1200
