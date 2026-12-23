@@ -295,8 +295,8 @@ impl PairUi {
         ));
         stack.add_named(&ap, Some("pair-approve"));
 
-        // After an approval: the phone's own password for the app (never
-        // the ALP-OS Password; the app asks for it once).
+        // After an approval: the phone password for the app (one for all
+        // phones, never the ALP-OS Password; the app asks for it once).
         let pw_code = label("", &["word", "code-big"]);
         pw_code.set_wrap(false);
         pw_code.set_selectable(true);
@@ -486,6 +486,23 @@ impl PairUi {
                 });
                 *self.tick.borrow_mut() = Some(id);
             }
+            PairMsg::Opened(Err(e)) if pairing::waits(&e.key) => {
+                // The gallery is not up yet: say so and ask again, so the
+                // code shows by itself as soon as it can.
+                if self.stack.visible_child_name().as_deref() != Some("pair-qr") {
+                    return;
+                }
+                self.left.set_label(&self.err(e));
+                self.stop_tick();
+                let u = self.clone();
+                let id = glib::timeout_add_seconds_local_once(3, move || {
+                    u.tick.borrow_mut().take();
+                    if u.stack.visible_child_name().as_deref() == Some("pair-qr") {
+                        u.call(|c| PairMsg::Opened(c.post("live/pair/open", &json!({}))));
+                    }
+                });
+                *self.tick.borrow_mut() = Some(id);
+            }
             PairMsg::Opened(Err(e)) => {
                 self.left.set_label("");
                 self.qr_note.set_label(&self.err(e));
@@ -500,7 +517,7 @@ impl PairUi {
                 }
             }
             PairMsg::PhonePassword(r) => {
-                // The password shows only when alpd has the phone's own
+                // The password shows only when alpd has the phone
                 // password. Without it the page says why (the photo service
                 // is down or still starting), never a silent return to the
                 // phone step (owner's 0.2.92 test: a pairing "loop").
@@ -695,8 +712,8 @@ impl PairUi {
         let own_pw = v["password"]
             .as_str()
             .filter(|_| v["uses_main_password"] != json!(true));
-        // Never the ALP-OS Password: each phone has its own password,
-        // shown here once the gallery has made it.
+        // Never the ALP-OS Password: the one phone password (all phones use
+        // it), shown here once the gallery has made it.
         im.password
             .set_label(&own_pw.map_or_else(|| t.t("phone.pw.later"), str::to_string));
         if v["needs_password"] == json!(true) {
