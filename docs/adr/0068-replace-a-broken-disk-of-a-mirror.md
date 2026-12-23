@@ -60,12 +60,33 @@
   file time on the pool is changed and synced.
 - `device usage --raw` still knows the size of a missing disk; `filesystem show` does not.
 
+## Addendum: who has more is asked before both are mounted (2026-12-23)
+
+While only one disk has everything (a second one joins, a broken one is replaced, or the archive goes back to one disk),
+the first disk could drop out, take no more files, and look whole again after a restart: btrfs mounts it alone without
+a word, and mounted together both disks say the same again. So before each such opening the superblocks of both are read
+(`btrfs inspect-internal dump-super`), and the one with the lower generation missed something.
+
+- The first is older: it is noted and repaired as after any drop (point 14), before anything else. If the note cannot be
+  written, the archive opens to look only, without new, so that the difference stays to be seen.
+- On the way back to one disk that ends the way back: the record says again that new belongs to the archive. Until the
+  archive was opened without new once, the first disk stays watched, a last time right before the archive closes.
+- Once it was opened without new (`out` in the record), new is never asked or mixed in again, whatever it says of itself.
+- On an unencrypted archive the btrfs mark of the disk that left is wiped only when that disk was read, has nothing more
+  than the first, and no program uses it.
+
 ## Limits
 
 - **Good works hard:** everything on it is read and written once. If it fails meanwhile, old is the last rescue.
 - A disk that is connected but only fails sometimes has to be unplugged before it can be replaced.
 - If good counted checksum errors and nothing else, a replacement is refused too (`copy_unknown` or `older_copy`).
 - A disk that dropped out less than 5 s before a power cut leaves no note (ADR 0063), so `older_copy` cannot see it.
+- The compare needs both disks. If the first one drops out in the last seconds before a power cut, on the way back to
+  one disk, and new is not connected at the next start, the archive goes on without what was written in those seconds.
+- A write that only reached the log (`fsync`) in the seconds between a drop and a power cut does not raise the
+  generation: both disks look the same, and btrfs takes the first one's log.
+- **Good missed something and new dies before it was repaired:** the archive opens to look only, from good, and nothing
+  leads out of that yet. Lost is what was written after good dropped out; a way out is for the owner to decide.
 - If the system disk is lost during a replacement, the archive opens to look only on the new system.
 - Old still opens with the password and words it had: format it before giving it away.
 

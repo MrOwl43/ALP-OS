@@ -101,7 +101,7 @@ If `pool-unclean` cannot be written (system disk full), it is kept in `/run/alp`
 - **A second disk that is still being added** (ADR 0058) misses writes in its own way: the record says one disk until
   the copy is done, and a disk that was away gets the damage check at the end. No repair note is made for it, and its
   counters are cleared before that check, so its old errors do not ask for a repair as well. The counters are also
-  cleared when the disk joins, and anything counted on either disk until the copy is done, reading errors too, is
+  cleared when the disk joins (an unclean stop from then on is noted too), and anything counted on either disk until the copy is done, reading errors too, is
   followed by that check: nothing is cleared that was not read again.
 - **The monthly damage check never runs beside a repair**: it waits while there is a note (`check.repairing`), and a
   running one stops. It corrects checksum errors itself, so while one is unfinished only write errors make a note. Its

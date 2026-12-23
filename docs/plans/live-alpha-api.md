@@ -953,7 +953,7 @@ Errors: `404 disk.not_found`, `409 disk.changed`, `409 archive.busy`,
 - Sizes, for the two warnings: `room_bytes` (the archive's largest size now), `used_bytes`, and `room_after_bytes`, in `GET` for each disk and in `check` for the chosen one. Warn when `room_after_bytes < room_bytes`. Both also when a second disk is added.
 - `why` (`GET`) and 409 answers, new: `disk_add.connected_again` (restart, nothing to replace), `disk_add.older_copy` (the disk that is left misses the newest photos), `disk_add.copy_unknown` (that cannot be told).
 - The job `disk.add` can end with `disk_add.joins_later`: the new disk is chosen and ready, the archive could not be opened with it; a restart goes on. During the job the archive is closed for up to a minute.
-- `disk_add.behind` (409 of `leave`, and an alert): the first disk dropped out for a while, so the newest photos are only on the new one. `leave` works again when they were copied back. `adding.state` is `repairing` until then.
+- `disk_add.behind` (409 of `leave`, and an alert): the first disk dropped out for a while, so the newest photos are only on the new one. `leave` works again when they were copied back. The job `disk.leave` can end with it too, when that happens while the archive closes; both disks then stay. `adding.state` is `repairing` until then.
 - `confirm` is void when another disk broke meanwhile (`format.confirm_stale`).
 - While it runs `adding.can_leave` is false. `state.archive.replaces` is not `null` when the new disk is away or fails (`trouble`, `new_disk`): then another one can be chosen, with the same calls.
 

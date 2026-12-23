@@ -11,8 +11,11 @@ ADR 0068 holds the rules and what the kernel does; plan `docs/plans/replace-disk
 - Loop tests: one at a time, never in parallel containers (`scan --forget` and mappings are the whole kernel's).
 - After the review (same day): good is watched and repaired while new joins; no general device scan for a pool of ours;
   `/sys/.../devinfo` is never read (kernel crash before 6.12.121); a scrub's first "finished" can be a stop (ADR 0063).
-- Open: `look.rs` (an old archive opened only to look) still uses a general scan. If good drops out in the last minute
-  before "back to one disk" closes the archive, that is not seen until it is open again.
+- Open: `look.rs` (an old archive opened only to look) still uses a general scan.
+- After the second review (same day): good is watched until the archive was opened without new, and right before each
+  opening both disks say who has more (`pool::first_is_older`); older good means "keep both, repair first". What is not
+  known counts as no (`diskadd::may_leave`). Plan and order: this, the drop before a power cut, tests that fail without
+  each check, T-MIRROR-02 part 6, the limits in ADR 0068.
 - **"Go on with one hard disk for now" still needs:** a writable open without a new disk (`open_replacing` opens only to
   look then), a step in the record for it, the mark that the old disk is out for good, the words, and "Add hard disk"
   afterwards. Taking old out of the pool needs good converted to one copy first (`Way::One` does that).
