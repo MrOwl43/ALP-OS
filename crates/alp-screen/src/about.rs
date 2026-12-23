@@ -257,7 +257,7 @@ pub fn update_view(w: &Value, t: &Texts) -> Option<UpdateView> {
     let check = || Some((UpdateAction::Check, t.t("upd.check")));
     if u["supported"].as_bool() != Some(true) {
         return Some(UpdateView {
-            text: t.t("upd.unsupported"),
+            text: t.t("upd.unsupported.here"),
             action: None,
             busy: false,
         });
@@ -383,7 +383,7 @@ mod tests {
         let t = t();
         let mut w = json!({"update": {"supported": false}});
         let v = update_view(&w, &t).unwrap();
-        assert_eq!(v.text, t.t("upd.unsupported"));
+        assert_eq!(v.text, t.t("upd.unsupported.here"));
         assert!(v.action.is_none());
         w = json!({"update": {"supported": true, "checked": false}});
         let v = update_view(&w, &t).unwrap();
