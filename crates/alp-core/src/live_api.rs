@@ -1286,7 +1286,7 @@ impl Live {
             pairing: Mutex::new(pairing::Pairing::default()),
             prefs: Arc::new(Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH)))),
             prefs_file: prefs::PATH.into(),
-            clock_set: clock::set_base,
+            clock_set: clock::set_by_person,
             display_pending: Mutex::new(None),
             randr: display::randr,
             revert_after: Duration::from_secs(15),
@@ -6974,6 +6974,16 @@ impl Live {
             }
         });
         drop(auth);
+        // After the ticket, so the next start's clock is not before it. A
+        // failing stick must not keep the computer from turning off.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            clock::remember();
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            eprintln!("alpd: clock: the time was not kept (the stick did not answer)");
+        }
         step(
             self,
             "saving",

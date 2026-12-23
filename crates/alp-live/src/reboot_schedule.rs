@@ -421,11 +421,7 @@ pub fn gate(
     if std::fs::read_to_string(done).is_ok_and(|d| d == moment) {
         return Err("it already restarted for this time".into());
     }
-    std::fs::File::create(done)
-        .and_then(|mut f| {
-            f.write_all(moment.as_bytes())?;
-            f.sync_all()
-        })
+    crate::index::write_atomic(done, &moment)
         .map_err(|e| format!("the restart could not be noted ({e})"))
 }
 

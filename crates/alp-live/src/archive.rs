@@ -3084,7 +3084,7 @@ pub fn settle_and_forget() -> Result<(), String> {
     Ok(())
 }
 
-fn is_mounted(at: &str) -> bool {
+pub(crate) fn is_mounted(at: &str) -> bool {
     fs::read_to_string("/proc/self/mountinfo")
         .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
 }
@@ -3108,6 +3108,9 @@ pub fn state_mount() -> Result<(), String> {
         &["-t", "ext4", "-o", "nosuid,nodev,noexec", &dev, STATE_DIR],
     )?;
     fs::create_dir_all(Path::new(STATE_DIR).join("live")).map_err(|e| e.to_string())?;
+    // The clock first: everything after this start reads it (ADR 0024).
+    let p = crate::prefs::Prefs::load_from(Path::new(crate::prefs::PATH));
+    crate::clock::restore(p.clock_local, p.time_zone.as_deref());
     // Remembered Wi-Fi networks (owner: remember the password on the stick).
     let iwd = Path::new(STATE_DIR).join("iwd");
     fs::create_dir_all(&iwd).map_err(|e| e.to_string())?;
