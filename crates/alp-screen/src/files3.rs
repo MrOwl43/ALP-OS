@@ -30,7 +30,6 @@ use crate::style::{self, Tone};
 /// The page's name in the stack.
 pub const PAGE: &str = "files3";
 /// A picture is read up to this many bytes.
-const PICTURE_MAX: usize = 32 * 1024 * 1024;
 /// A small picture for the grid is read up to this many bytes.
 const SMALL_MAX: usize = 4 * 1024 * 1024;
 /// Small pictures kept while the page is used.
@@ -74,6 +73,10 @@ pub struct FilesUi {
     /// The menus are being filled, not used.
     filling: Cell<bool>,
     rows: gio::ListStore,
+    /// The chosen file (demo 0.29), the line under the files, Preview.
+    picked: gtk4::SingleSelection,
+    status: gtk4::Label,
+    preview: gtk4::Button,
     side: gtk4::Box,
     crumbs: gtk4::Box,
     /// The files, "nothing here", or one file opened.
@@ -102,11 +105,19 @@ thread_local! {
 /// The tile's picture for a photo or video (demo 0.28: Files shows the
 /// photos, not a sign for them): the drawn sign at once, then the photo's
 /// small picture from alpd when it comes.
-fn tile_picture(ctx: &Ctx, key: &Value, kind: FileType, sign: gtk4::Widget) -> gtk4::Widget {
-    let (w, h) = (style::px(96), style::px(72));
+fn tile_picture(
+    ctx: &Ctx,
+    key: &Value,
+    kind: FileType,
+    sign: gtk4::Widget,
+    (w, h): (i32, i32),
+) -> gtk4::Widget {
+    let (w, h) = (style::px(w), style::px(h));
     let frame = gtk4::Box::builder()
         .width_request(w)
         .height_request(h)
+        .css_classes(["files-th"])
+        .overflow(gtk4::Overflow::Hidden)
         .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Center)
         .build();
@@ -163,7 +174,7 @@ fn tile_picture(ctx: &Ctx, key: &Value, kind: FileType, sign: gtk4::Widget) -> g
     frame.upcast()
 }
 
-fn icon_of(kind: FileType) -> (&'static str, Tone) {
+pub(crate) fn icon_of(kind: FileType) -> (&'static str, Tone) {
     match kind {
         FileType::Photo => ("pics", Tone::Blue),
         FileType::Video => ("film", Tone::Blue),
@@ -202,7 +213,7 @@ fn col(space: i32) -> gtk4::Box {
 }
 
 /// A row's icon. Drawn once for all rows: thousands go by while scrolling.
-fn drawn(id: &'static str, px: i32, tone: Tone) -> gtk4::Image {
+pub(crate) fn drawn(id: &'static str, px: i32, tone: Tone) -> gtk4::Image {
     type Drawn = HashMap<(&'static str, i32, bool), Option<gdk::Paintable>>;
     thread_local! {
         static DRAWN: RefCell<Drawn> = RefCell::default();
@@ -373,6 +384,14 @@ impl FilesUi {
 
             // The files, two looks over the same rows.
             let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
+            // One file chosen at a time, kept between the two looks (demo
+            // 0.29, as in a Mac's Finder): a click chooses, a double click
+            // or Enter opens, Space shows the large preview.
+            let picked = gtk4::SingleSelection::builder()
+                .model(&rows)
+                .autoselect(false)
+                .can_unselect(true)
+                .build();
             let grid = {
                 let f = gtk4::SignalListItemFactory::new();
                 let t = ctx.texts.clone();
@@ -380,11 +399,22 @@ impl FilesUi {
                 f.connect_bind(move |_, i| {
                     let Some(r) = row_of(i) else { return };
                     let (icon, name) = match &r {
-                        Row::Folder(_, words, mark) => (folder(mark, 46), words.clone()),
+                        Row::Folder(_, words, mark) => {
+                            let f = gtk4::Box::builder()
+                                .width_request(style::px(132))
+                                .height_request(style::px(92))
+                                .build();
+                            let m = folder(mark, 58);
+                            m.set_hexpand(true);
+                            m.set_valign(gtk4::Align::Center);
+                            f.append(&m);
+                            (f.upcast(), words.clone())
+                        }
                         Row::File(x) => {
                             let (id, color) = icon_of(x.kind);
                             let sign = drawn(id, 44, color).upcast();
-                            (tile_picture(&c, &x.key, x.kind, sign), x.name.clone())
+                            let p = tile_picture(&c, &x.key, x.kind, sign, (132, 92));
+                            (p, x.name.clone())
                         }
                     };
                     let b = col(6);
@@ -404,11 +434,11 @@ impl FilesUi {
                 });
                 f.connect_unbind(|_, i| set_child(i, None, ""));
                 gtk4::GridView::builder()
-                    .model(&gtk4::NoSelection::new(Some(rows.clone())))
+                    .model(&picked)
                     .factory(&f)
                     .min_columns(3)
                     .max_columns(5)
-                    .single_click_activate(true)
+                    .single_click_activate(false)
                     .tab_behavior(gtk4::ListTabBehavior::Item)
                     .css_classes(["files-grid"])
                     .build()
@@ -416,6 +446,7 @@ impl FilesUi {
             let list = {
                 let f = gtk4::SignalListItemFactory::new();
                 let t = ctx.texts.clone();
+                let c = ctx.clone();
                 f.connect_bind(move |_, i| {
                     let Some(r) = row_of(i) else { return };
                     let b = gtk4::Box::builder().spacing(style::px(10)).build();
@@ -430,8 +461,9 @@ impl FilesUi {
                         Row::File(x) => {
                             let (id, color) = icon_of(x.kind);
                             let bytes = (x.size_bytes > 0).then(|| size(x.size_bytes));
+                            let sign = drawn(id, 22, color).upcast();
                             (
-                                drawn(id, 22, color).upcast(),
+                                tile_picture(&c, &x.key, x.kind, sign, (44, 30)),
                                 x.name.clone(),
                                 x.kind.one_key(),
                                 x.day.clone(),
@@ -450,9 +482,9 @@ impl FilesUi {
                 });
                 f.connect_unbind(|_, i| set_child(i, None, ""));
                 gtk4::ListView::builder()
-                    .model(&gtk4::NoSelection::new(Some(rows.clone())))
+                    .model(&picked)
                     .factory(&f)
-                    .single_click_activate(true)
+                    .single_click_activate(false)
                     .tab_behavior(gtk4::ListTabBehavior::Item)
                     .show_separators(true)
                     .css_classes(["files-list"])
@@ -480,6 +512,20 @@ impl FilesUi {
                         me.press(n);
                     }
                 };
+                let w = weak.clone();
+                let keys = gtk4::EventControllerKey::new();
+                keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+                keys.connect_key_pressed(move |_, key, _, mods| {
+                    if key == gdk::Key::space
+                        && mods.is_empty()
+                        && let Some(me) = w.upgrade()
+                        && me.preview_picked()
+                    {
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+                view.add_controller(keys);
                 match at {
                     "grid" => {
                         if let Some(g) = view.downcast_ref::<gtk4::GridView>() {
@@ -493,6 +539,21 @@ impl FilesUi {
                     }
                 }
             }
+            let status = gtk4::Label::builder()
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+                .css_classes(["dim-label", "files-status"])
+                .build();
+            let preview = gtk4::Button::builder()
+                .label(ctx.t("files3.preview"))
+                .tooltip_text(ctx.t("files3.preview.tip"))
+                .css_classes(["flat", "files-tool"])
+                .sensitive(false)
+                .build();
+            let status_row = gtk4::Box::builder().spacing(style::px(10)).build();
+            status_row.append(&status);
+            status_row.append(&preview);
             let nothing = style::text("", &["dim-label"], true);
             nothing.set_vexpand(true);
             let view = col(10);
@@ -572,6 +633,7 @@ impl FilesUi {
                 reading.upcast_ref(),
                 main.upcast_ref(),
                 more.upcast_ref(),
+                status_row.upcast_ref(),
                 about.upcast_ref(),
             ] {
                 right.append(w);
@@ -646,6 +708,16 @@ impl FilesUi {
                 move_folder.connect_clicked(move |_| f());
                 let f = go(|me| me.load(false));
                 more.connect_clicked(move |_| f());
+                let f = go(|me| {
+                    me.preview_picked();
+                });
+                preview.connect_clicked(move |_| f());
+                let w = weak.clone();
+                picked.connect_selected_notify(move |_| {
+                    if let Some(me) = w.upgrade() {
+                        me.draw_status();
+                    }
+                });
             }
             FilesUi {
                 ctx: ctx.clone(),
@@ -667,6 +739,9 @@ impl FilesUi {
                 seq: Cell::new(0),
                 filling: Cell::new(false),
                 rows,
+                picked,
+                status,
+                preview,
                 side,
                 crumbs,
                 main,
@@ -1095,6 +1170,7 @@ impl FilesUi {
             || self.rows.n_items() == 0
         {
             if from_start {
+                self.picked.set_selected(gtk4::INVALID_LIST_POSITION);
                 self.rows.remove_all();
                 for f in &s.folders {
                     let words = folder_key(&q, f).map_or_else(|| f.clone(), |k| t.t(k));
@@ -1121,7 +1197,10 @@ impl FilesUi {
         self.more.set_visible(s.more && left > 0);
         self.more
             .set_label(&t.fill("files3.more", &[("n", &left.to_string())]));
-        let asked = !q.search.trim().is_empty() || q.kind.is_some() || q.format.is_some();
+        let asked = !q.search.trim().is_empty()
+            || q.kind.is_some()
+            || q.format.is_some()
+            || q.device.is_some();
         let part = !q.path.is_empty() || asked;
         self.move_folder
             .set_visible(!self.inside.get() && part && !s.empty());
@@ -1135,6 +1214,110 @@ impl FilesUi {
         self.main
             .set_visible_child_name(if s.empty() { "nothing" } else { "files" });
         clear(&self.view);
+        self.draw_status();
+    }
+
+    /// The row at `n`.
+    fn row(&self, n: u32) -> Option<Row> {
+        self.rows
+            .item(n)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .map(|b| b.borrow::<Row>().clone())
+    }
+
+    /// "13 items · DSC_8811.jpg selected · Press Space to preview".
+    fn draw_status(&self) {
+        let t = &self.ctx.texts;
+        let n = self.rows.n_items();
+        let mut words = if n == 1 {
+            t.t("files3.status.one")
+        } else {
+            t.fill("files3.status", &[("n", &n.to_string())])
+        };
+        let chosen = self.row(self.picked.selected());
+        let any_file = (0..n).any(|i| matches!(self.row(i), Some(Row::File(_))));
+        match &chosen {
+            Some(Row::File(f)) => {
+                words.push_str(" · ");
+                words.push_str(&t.fill("files3.status.sel", &[("name", &f.name)]));
+            }
+            Some(Row::Folder(_, name, _)) => {
+                words.push_str(" · ");
+                words.push_str(&t.fill("files3.status.folder", &[("name", name)]));
+            }
+            None if any_file => {
+                words.push_str(" · ");
+                words.push_str(&t.t("files3.status.pick"));
+            }
+            None => {}
+        }
+        self.status.set_label(&words);
+        self.status.set_visible(n > 0);
+        self.preview.set_visible(n > 0);
+        self.preview
+            .set_sensitive(matches!(chosen, Some(Row::File(_))));
+    }
+
+    /// Space or Preview: the chosen file large. `false`: none is chosen.
+    fn preview_picked(self: &Rc<Self>) -> bool {
+        let n = self.picked.selected();
+        match self.row(n) {
+            Some(Row::File(_)) => {
+                self.quick_look(n);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The large preview of row `n`, with the page's other files beside it.
+    fn quick_look(self: &Rc<Self>, n: u32) {
+        let mut files = Vec::new();
+        let mut at_row = Vec::new();
+        let mut at = None;
+        for i in 0..self.rows.n_items() {
+            if let Some(Row::File(f)) = self.row(i) {
+                if i == n {
+                    at = Some(files.len());
+                }
+                files.push(f);
+                at_row.push(i);
+            }
+        }
+        let Some(at) = at else { return };
+        self.picked.set_selected(n);
+        let inside = self.inside.get();
+        let act = if inside {
+            (self.secret.view().look_only.is_none()).then_some("secret.remove")
+        } else {
+            Some("secret.move")
+        };
+        let parent: gtk4::Widget = self.looks.clone().upcast();
+        let follow = {
+            let w = Rc::downgrade(self);
+            move |k: usize| {
+                if let (Some(me), Some(r)) = (w.upgrade(), at_row.get(k)) {
+                    me.picked.set_selected(*r);
+                }
+            }
+        };
+        let w = Rc::downgrade(self);
+        crate::quicklook::show(
+            &self.ctx,
+            &parent,
+            files,
+            at,
+            crate::quicklook::Place { inside, act },
+            follow,
+            move |f: &FileItem| {
+                let Some(me) = w.upgrade() else { return };
+                if me.inside.get() {
+                    me.ask_remove(&f.key, &f.name);
+                } else {
+                    me.want_move(json!({"key": f.key}), f.name.clone(), false);
+                }
+            },
+        );
     }
 
     fn draw_menus(&self, q: &Query, s: &Shown) {
@@ -1188,7 +1371,7 @@ impl FilesUi {
             l.set_margin_bottom(style::px(4));
             self.side.append(&l);
         };
-        let place = |p: &Place| {
+        let place = |p: &Place, device: bool| {
             let words = if p.label_is_key {
                 t.t(&p.label)
             } else {
@@ -1200,14 +1383,24 @@ impl FilesUi {
                 b.add_css_class("on");
             }
             let (me, path) = (self.clone(), p.path.clone());
+            if device {
+                b.set_tooltip_text(Some(&t.t("files3.device.tip")));
+            }
             b.connect_clicked(move |_| {
                 me.leave_secret();
-                me.open_folder(&path);
+                match path.get(1) {
+                    // Pressed again: all its files in one list, and back.
+                    Some(name) if device => {
+                        me.query.borrow_mut().toggle_device(name);
+                        me.load(true);
+                    }
+                    _ => me.open_folder(&path),
+                }
             });
             self.side.append(&b);
         };
         heading("files3.favorites");
-        v.favorites.iter().for_each(place);
+        v.favorites.iter().for_each(|p| place(p, false));
         if !v.devices.is_empty() {
             let b = gtk4::Button::builder()
                 .label(format!("{} ›", t.t("files3.from_devices").to_uppercase()))
@@ -1219,7 +1412,7 @@ impl FilesUi {
             let me = self.clone();
             b.connect_clicked(move |_| me.open_folder(&[files_view::DEVICES.to_string()]));
             self.side.append(&b);
-            v.devices.iter().for_each(place);
+            v.devices.iter().for_each(|p| place(p, true));
         }
         heading("files3.private");
         let secret = self.side_button("lockC", Tone::Violet, &t.t("files3.secret"));
@@ -1272,6 +1465,13 @@ impl FilesUi {
             };
             crumb(&words, path);
         }
+        if let Some(d) = &q.device {
+            self.crumbs.append(&gtk4::Label::new(Some("›")));
+            crumb(d, vec![files_view::DEVICES.to_string(), d.clone()]);
+            self.crumbs.append(&gtk4::Label::new(Some("›")));
+            self.crumbs
+                .append(&line(&t.t("files3.device.all"), &["dim-label"], 0));
+        }
         let s = q.search.trim();
         if !s.is_empty() {
             self.crumbs.append(&gtk4::Label::new(Some("›")));
@@ -1294,128 +1494,9 @@ impl FilesUi {
                 self.query.borrow_mut().enter(&name);
                 self.load(true);
             }
-            Some(Row::File(f)) => self.show_file(&f),
+            Some(Row::File(_)) => self.quick_look(n),
             None => {}
         }
-    }
-
-    /// One file, large: a picture of a photo or video, or a text.
-    fn show_file(self: &Rc<Self>, f: &FileItem) {
-        let ctx = &self.ctx;
-        let my = self.seq.get() + 1;
-        self.seq.set(my);
-        clear(&self.view);
-        let top = gtk4::Box::builder().spacing(style::px(10)).build();
-        let back = style::button("go-previous-symbolic", &ctx.t("files.back"), &[]);
-        let me = self.clone();
-        back.connect_clicked(move |_| {
-            me.seq.set(me.seq.get() + 1);
-            me.main.set_visible_child_name("files");
-            me.move_folder.set_visible(!me.inside.get());
-            clear(&me.view);
-            me.more.set_visible(me.shown.borrow().more);
-            me.more.set_sensitive(true);
-        });
-        top.append(&back);
-        let words = col(2);
-        let name = line(&f.name, &["title-3"], 0);
-        name.set_hexpand(true);
-        words.append(&name);
-        let facts: Vec<String> = [
-            ctx.t(f.kind.one_key()),
-            f.day.clone(),
-            if f.size_bytes > 0 {
-                size(f.size_bytes)
-            } else {
-                String::new()
-            },
-            f.device.clone(),
-        ]
-        .into_iter()
-        .filter(|w| !w.is_empty())
-        .collect();
-        words.append(&line(&facts.join(" · "), &["dim-label"], 0));
-        top.append(&words);
-        let act = gtk4::Button::builder()
-            .label(ctx.t(if self.inside.get() {
-                "secret.remove"
-            } else {
-                "secret.move"
-            }))
-            .css_classes(["flat", "files-tool"])
-            .valign(gtk4::Align::Center)
-            .sensitive(!f.key.is_null())
-            .visible(!self.inside.get() || self.secret.view().look_only.is_none())
-            .build();
-        top.append(&act);
-        let (me, key, name) = (self.clone(), f.key.clone(), f.name.clone());
-        act.connect_clicked(move |_| {
-            if me.inside.get() {
-                me.ask_remove(&key, &name);
-            } else {
-                me.want_move(json!({"key": key}), name.clone(), false);
-            }
-        });
-        self.view.append(&top);
-        self.main.set_visible_child_name("view");
-        self.move_folder.set_visible(false);
-        self.more.set_visible(false);
-        back.grab_focus();
-        let wait = gtk4::Spinner::builder()
-            .spinning(true)
-            .vexpand(true)
-            .build();
-        self.view.append(&wait);
-        let key = f.key.clone();
-        let (me, video) = (self.clone(), f.kind == FileType::Video);
-        let spoken = f.name.clone();
-        let inside = self.inside.get();
-        ctx.run(
-            move |c| {
-                if key.is_null() {
-                    return None;
-                }
-                c.view_file(&key, PICTURE_MAX, inside).ok()
-            },
-            move |r| {
-                if me.seq.get() != my {
-                    return;
-                }
-                me.view.remove(&wait);
-                let say = |key: &str| me.view.append(&style::text(&me.ctx.t(key), &[], false));
-                match r {
-                    Some((kind, bytes)) if kind.starts_with("text/") => {
-                        let t = gtk4::Label::builder()
-                            .label(String::from_utf8_lossy(&bytes).replace('\0', "\u{fffd}"))
-                            .selectable(true)
-                            .wrap(true)
-                            .wrap_mode(gtk4::pango::WrapMode::WordChar)
-                            .xalign(0.0)
-                            .css_classes(["monospace"])
-                            .build();
-                        me.view.append(&t);
-                    }
-                    Some((_, bytes)) => {
-                        match gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
-                            Ok(t) => {
-                                let p = gtk4::Picture::for_paintable(&t);
-                                p.set_content_fit(gtk4::ContentFit::Contain);
-                                p.set_size_request(-1, style::px(380));
-                                p.set_vexpand(true);
-                                p.update_property(&[gtk4::accessible::Property::Label(&spoken)]);
-                                me.view.append(&p);
-                                if video {
-                                    say("files.novideo");
-                                }
-                            }
-                            Err(_) => say("files.unreadable"),
-                        }
-                    }
-                    None if inside => say("secret.noview"),
-                    None => say("files3.noview"),
-                }
-            },
-        );
     }
 
     fn ask_remove(self: &Rc<Self>, key: &Value, name: &str) {

@@ -145,6 +145,9 @@ pub struct Query {
     /// The format filter, an extension (`None`: all formats).
     pub format: Option<String>,
     pub sort: Sort,
+    /// Every file of this device, without its folders (the device's sign
+    /// in the side list pressed again; `None`: folders as they are).
+    pub device: Option<String>,
 }
 
 impl Query {
@@ -155,12 +158,28 @@ impl Query {
         self.search.clear();
         self.kind = None;
         self.format = None;
+        self.device = None;
+    }
+
+    /// A device in the side list pressed: its folder; pressed again, all
+    /// its files in one list; again, its folder (owner 2026-12-23).
+    pub fn toggle_device(&mut self, name: &str) {
+        let folder = [DEVICES.to_string(), name.to_string()];
+        let all = self.device.as_deref() == Some(name);
+        let shown = self.path == folder && self.search.trim().is_empty();
+        if !all && shown {
+            self.open(&[]);
+            self.device = Some(name.to_string());
+        } else {
+            self.open(&folder);
+        }
     }
 
     /// Open a folder shown in the current one.
     pub fn enter(&mut self, name: &str) {
         self.path.push(name.to_string());
         self.search.clear();
+        self.device = None;
     }
 
     /// The question for alpd, from row `offset` on.
@@ -168,7 +187,7 @@ impl Query {
         json!({
             "path": self.path, "search": self.search.trim(),
             "kind": self.kind.map(FileType::word), "format": self.format,
-            "sort": self.sort.word(), "offset": offset,
+            "sort": self.sort.word(), "offset": offset, "device": self.device,
         })
     }
 }
@@ -282,7 +301,10 @@ pub fn side(devices: &[String], q: &Query) -> Side {
         Place {
             label: label.into(),
             label_is_key,
-            on: q.path == path && (!path.is_empty() || q.search.trim().is_empty()),
+            on: (q.path == path
+                && q.device.is_none()
+                && (!path.is_empty() || q.search.trim().is_empty()))
+                || (path.len() == 2 && q.device.as_deref() == path.get(1).map(String::as_str)),
             path,
         }
     };
@@ -426,7 +448,7 @@ mod tests {
         assert_eq!(
             q.ask(200),
             json!({"path": ["Photos", "Pixel"], "search": "dog", "kind": "video",
-                "format": "mp4", "sort": "size", "offset": 200})
+                "format": "mp4", "sort": "size", "offset": 200, "device": null})
         );
         // Entering a folder ends a search; opening one from the side list
         // ends the filters too, but never the sorting.
@@ -456,6 +478,37 @@ mod tests {
         s.add(Shown::read(&page("b.jpg", 2, false)));
         assert_eq!((s.files.len(), s.folders.len(), s.more), (2, 1, false));
         assert!(Shown::read(&json!({})).empty());
+    }
+
+    #[test]
+    fn a_device_pressed_again_shows_all_its_files() {
+        let mut q = Query::default();
+        q.toggle_device("Pixel");
+        assert_eq!(
+            (q.path.clone(), q.device.clone()),
+            (names(&[DEVICES, "Pixel"]), None)
+        );
+        q.toggle_device("Pixel");
+        assert_eq!(
+            (q.path.clone(), q.device.as_deref()),
+            (Vec::new(), Some("Pixel"))
+        );
+        assert_eq!(q.ask(0)["device"], "Pixel");
+        let s = side(&names(&["Pixel", "Canon"]), &q);
+        assert!(s.devices[0].on && !s.devices[1].on && !s.favorites[0].on);
+        q.toggle_device("Canon");
+        assert_eq!(
+            (q.path.clone(), q.device.clone()),
+            (names(&[DEVICES, "Canon"]), None)
+        );
+        q.toggle_device("Canon");
+        q.toggle_device("Canon");
+        assert_eq!(
+            (q.path.clone(), q.device.clone()),
+            (names(&[DEVICES, "Canon"]), None)
+        );
+        q.enter("2026-12-20");
+        assert!(q.device.is_none());
     }
 
     #[test]

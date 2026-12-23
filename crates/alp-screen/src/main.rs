@@ -35,6 +35,7 @@ mod people_page;
 mod phones;
 mod photos;
 mod power;
+mod quicklook;
 mod restore_page;
 mod saver;
 mod search_page;

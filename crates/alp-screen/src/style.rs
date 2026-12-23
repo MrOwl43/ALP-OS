@@ -893,8 +893,34 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .spark-green { color: @i_ok; }
 .spark-orange { color: @i_or; }
 .files-grid, .files-list { background: transparent; }
-.files-grid > child { background-color: @a_surf; border-radius: 12px; padding: 12px 6px; margin: 0 10px 10px 0; }
-.files-grid > child:hover { background-color: @a_surf2; }
+.files-grid > child { background-color: transparent; border-radius: 12px; padding: 8px 8px 10px; margin: 0 6px 6px 0; }
+.files-grid > child:hover { background-color: @a_surf; }
+/* Demo 0.29: Finder-like choice and the large preview. */
+.files-th { background-color: @a_surf; border-radius: 8px; box-shadow: 0 0 0 1px alpha(black, 0.16), 0 2px 6px alpha(black, 0.14); }
+.files-list .files-th { border-radius: 5px; box-shadow: none; background-color: @a_surf2; }
+.files-grid > child:selected { background-color: @a_surf2; }
+.files-grid > child:selected .files-th { box-shadow: 0 0 0 3px #3584e4; }
+.files-grid > child:selected label { background-color: #3584e4; color: #ffffff; border-radius: 6px; padding: 1px 8px; }
+.files-grid > child:focus-visible .files-th { box-shadow: 0 0 0 3px #62a0ea; }
+.alp .files-list > row:selected { background-color: #3584e4; color: #ffffff; }
+.alp .files-list > row:selected .dim-label { color: alpha(white, 0.85); opacity: 1; }
+.files-status { font-size: 0.9em; }
+.ql { background-color: #1e1f22; color: #ffffff; }
+.ql-bar, .ql-foot { background-color: #2a2b2f; padding: 10px 14px; }
+.ql-close, .alp button.ql-close:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn), .alp button.ql-close:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; background: #ff5f57; color: #4a0b08; font-size: 17pt; font-weight: 700; }
+.ql-title { font-weight: 700; color: #ffffff; }
+.ql-count { color: #b9bcc4; font-size: 0.9em; }
+.ql-stage { padding: 18px 70px; }
+.ql-picture { border-radius: 8px; }
+.ql-text { color: #e6e6e6; padding: 8px; }
+.ql-nav, .alp button.ql-nav:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-width: 46px; min-height: 46px; padding: 0; margin: 0 14px; border-radius: 999px; background: alpha(white, 0.15); color: #ffffff; font-size: 20pt; }
+.ql-nav:hover, .alp button.ql-nav:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background: alpha(white, 0.25); }
+.ql-nav:disabled { opacity: 0.25; }
+.ql-info { color: #d6d8de; }
+.ql-hint { color: #8d909a; font-size: 0.85em; }
+.ql .files-tool { color: #ffffff; }
+.alp .ql button.ql-act:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: alpha(white, 0.14); color: #ffffff; }
+.alp .ql button.ql-act:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: alpha(white, 0.24); }
 .files-grid > child label { font-size: 10.2pt; }
 /* The Disk manager (demo: .mgr) */
 .disk-list { background: none; }
