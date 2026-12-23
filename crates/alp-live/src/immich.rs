@@ -1164,7 +1164,7 @@ fn asset_picture(id: &str, size: &str) -> Result<(&'static str, Vec<u8>), Fail> 
     }
 }
 
-/// Move the family's photos `ids` to Immich's trash (kept 30 days).
+/// Move the family's photos `ids` to Immich's trash (kept 160 days, immich.json).
 pub fn trash_assets(ids: &[String]) -> Result<usize, Fail> {
     as_family(|auth| {
         let r = call(

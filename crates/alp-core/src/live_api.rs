@@ -1401,6 +1401,62 @@ impl Live {
         r
     }
 
+    /// `DELETE gallery/trash`: the gallery's own Delete (owner, 2026-12-23).
+    /// nginx sends the page's `DELETE /api/assets` here (127.0.0.1:8412
+    /// only), with the console's cookie. The photos go to the photo
+    /// service's trash, which keeps them 160 days and gives them back on
+    /// Restore; deleting for good (`force`) is refused: only the password
+    /// empties the trash. Answers in the photo service's own shape, which
+    /// the page shows as it is.
+    fn gallery_trash(&self, req: &Request) -> Response {
+        let no = |status: u16, message: &str| {
+            Response::json(status, &json!({"message": message, "statusCode": status}))
+        };
+        if !self.console_open(req, true) {
+            return no(401, "Sign in on the screen first.");
+        }
+        if self.require_index && !index::is_open() {
+            return no(423, "The archive is closed.");
+        }
+        if self.critical() {
+            return no(
+                409,
+                "The backup is at risk. Fix the problem shown first; until then nothing is deleted.",
+            );
+        }
+        let Ok(b) = body(req) else {
+            return no(400, "Nothing to delete.");
+        };
+        if b.get("force").is_some_and(|f| f != &Value::Bool(false)) {
+            return no(
+                403,
+                "Photos go to the trash here. Emptying the trash needs the password.",
+            );
+        }
+        let ids: Vec<String> = b
+            .get("ids")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if ids.is_empty() || ids.len() > 1000 {
+            return no(400, "Choose 1 to 1000 photos.");
+        }
+        lock(&self.immich).at = None;
+        match immich::trash_assets(&ids) {
+            Ok(_) => Response::json(200, &json!({})),
+            Err(e) => {
+                eprintln!("alpd: gallery: moving to the trash failed ({})", e.key);
+                no(
+                    502,
+                    "The photos could not be moved to the trash. Please try again.",
+                )
+            }
+        }
+    }
+
     /// A new console session; the cookie goes on `r`.
     fn sign_in(&self, r: Response) -> Response {
         self.sign_in_as(r, false)
@@ -3594,6 +3650,13 @@ impl Live {
         // use of the console (no keep-alive from the gallery frame).
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
+        }
+        if route == "gallery/trash" {
+            return if req.method == "DELETE" {
+                self.gallery_trash(req)
+            } else {
+                Response::json(405, &json!({}))
+            };
         }
         let free = free_route(route);
         if !free && !self.console_open(req, true) {
@@ -8936,6 +8999,39 @@ mod tests {
         let f = l.state(true)["features"].clone();
         assert!(f.as_array().unwrap().contains(&json!("gallery_session")));
         assert_eq!(l.state(true)["immich"]["gallery_url"], Value::Null);
+    }
+
+    /// The gallery's Delete (owner, 2026-12-23): only DELETE, never "for
+    /// good", 1 to 1000 ids, and the answer in the photo service's shape.
+    #[test]
+    fn the_gallery_delete_only_moves_to_the_trash() {
+        let l = live("gallery-trash");
+        let ask = |method: &str, body: &str| {
+            l.handle(&Request {
+                method: method.into(),
+                path: format!("{PREFIX}gallery/trash"),
+                body: body.as_bytes().to_vec().into(),
+                ..Request::default()
+            })
+        };
+        assert_eq!(ask("GET", "").status, 405);
+        assert_eq!(ask("POST", r#"{"ids":["a"]}"#).status, 405);
+        for forced in [
+            r#"{"ids":["a"],"force":true}"#,
+            r#"{"ids":["a"],"force":"yes"}"#,
+        ] {
+            let r = ask("DELETE", forced);
+            assert_eq!(r.status, 403, "{forced}");
+            let v: Value = serde_json::from_slice(&r.body).unwrap();
+            assert!(v["message"].as_str().unwrap().contains("trash"));
+        }
+        assert_eq!(ask("DELETE", r#"{"ids":[]}"#).status, 400);
+        assert_eq!(ask("DELETE", "not json").status, 400);
+        let many = json!({"ids": vec!["a"; 1001]}).to_string();
+        assert_eq!(ask("DELETE", &many).status, 400);
+        // No photo service on the test machine: it says so, nothing more.
+        let r = ask("DELETE", r#"{"ids":["a"],"force":false}"#);
+        assert_eq!(r.status, 502);
     }
 
     /// ADR 0058: nothing happens to a disk without a sign-in, the password

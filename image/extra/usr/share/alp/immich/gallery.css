@@ -58,9 +58,8 @@ button:has(svg > path[d^="M14.68 13.25C13.45 14.15 12.54 15.47 12.18 17H6.5L9.25
 [role="menuitem"]:has(svg > path[d^="M14.68 13.25C13.45 14.15 12.54 15.47 12.18 17H6.5L9.25 13.47L11.21 15.83L13.96 1"]),
 button:has(svg > path[d^="M18 14.5C19.1 14.5 20.1 14.9 20.8 15.7L22 14.5V18.5H18L19.8 16.7C19.3 16.3 18.7 "]),
 [role="menuitem"]:has(svg > path[d^="M18 14.5C19.1 14.5 20.1 14.9 20.8 15.7L22 14.5V18.5H18L19.8 16.7C19.3 16.3 18.7 "]),
-/* Delete and delete for good: nginx refuses them on this page (QA #4, #14) */
-button:has(svg > path[d^="M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19M8,9H16V19H8V9M15.5,4L14.5,3H9.5L8"]),
-[role="menuitem"]:has(svg > path[d^="M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19M8,9H16V19H8V9M15.5,4L14.5,3H9.5L8"]),
+/* Delete for good and Empty trash: only the password empties the trash, on
+   the screen's own pages; Delete moves to the trash (160 days, alpd) (QA #4, #14) */
 button:has(svg > path[d^="M14.12,10.47L12,12.59L9.87,10.47L8.46,11.88L10.59,14L8.47,16.12L9.88,17.53L12,15"]),
 [role="menuitem"]:has(svg > path[d^="M14.12,10.47L12,12.59L9.87,10.47L8.46,11.88L10.59,14L8.47,16.12L9.88,17.53L12,15"]),
 /* Share, share links, sharing an album: nothing is shared from here (QA #7, #9) */
