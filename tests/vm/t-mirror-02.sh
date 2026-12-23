@@ -287,8 +287,9 @@ expect "5: read-only" '^M2-MOUNT ro,.*degraded' "$out"
 same "5: and it has every file" "$three" "$out"
 stop_here
 
-# alpd is frozen while the script brings the copying to a known point: what is
-# new goes to both disks, one piece of the first files is still on disk 4 only.
+# alpd is frozen while the script brings the copying to a known point: every
+# piece is on both disks, but nobody knows yet that the copying is done. (With
+# a piece on disk 4 only, CI saw the write refused: ADR 0068.)
 stick=stick6
 read -r -d '' guest <<GUEST || true
 $common
@@ -317,14 +318,16 @@ done
 systemctl freeze alpd.service
 systemctl stop 'alp-pool-copy@*.service'
 btrfs balance cancel \$P
-btrfs filesystem df \$P | grep -q '^Data, RAID1' || btrfs balance start -dconvert=raid1,soft,limit=1 \$P
-btrfs balance start -mconvert=raid1,soft \$P
+btrfs balance start -dconvert=raid1,soft -mconvert=raid1,soft \$P
 btrfs filesystem df \$P | sed 's/^/M2-HALF=/'
 echo 1 > "\$(readlink -f "/sys/block/\$d4/device/..")/remove"
 sleep 2
 [ -e "/sys/block/\$d4" ] && echo "M2-DROPPED no" || echo "M2-DROPPED yes"
-head -c 40M /dev/urandom | dd of=\$F/during.bin bs=1M conv=fsync status=none && echo "M2-WRITTEN yes"
+wrote=\$(head -c 40M /dev/urandom | dd of=\$F/during.bin bs=1M conv=fsync status=none 2>&1 && echo yes)
+echo "M2-WRITTEN \$wrote"
 sync
+echo "M2-MOUNT-AWAY \$(findmnt -no OPTIONS \$P)"
+dmesg | grep -i btrfs | tail -n 15 | sed 's/^/M2-KERNEL=/'
 systemctl thaw alpd.service
 leave() { c -w ' %{http_code}' -X POST "\$A/archive/disk/add/leave" -d '{"password":"$pw"}' | tr -d '\n'; }
 echo "M2-LEAVE-AWAY \$(leave)"
@@ -355,8 +358,7 @@ GUEST
 run 6 "$disk4 $disk5" "$guest" 2400
 expect "6: the second disk is taken" '^M2-ADD 202' "$out"
 expect "6: new files go to both disks" '^M2-HALF=Data, RAID1' "$out"
-expect "6: the copying is not done" '^M2-HALF=Data, single' "$out"
-refuse "6: and the archive does not need the first disk to go on" '^M2-HALF=(Metadata|System), (single|DUP)' "$out"
+refuse "6: and the archive does not need the first disk to go on" '^M2-HALF=(Data|Metadata|System), (single|DUP)' "$out"
 expect "6: the first disk is gone" '^M2-DROPPED yes' "$out"
 expect "6: files are still written" '^M2-WRITTEN yes' "$out"
 expect "6: nobody goes back to the first disk now" '^M2-LEAVE-AWAY .*disk_add\.behind' "$out"

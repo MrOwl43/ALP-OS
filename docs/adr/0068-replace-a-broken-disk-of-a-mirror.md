@@ -68,9 +68,10 @@ a word, and mounted together both disks say the same again. So before each such 
 (`btrfs inspect-internal dump-super`), and the one with the lower generation missed something.
 
 - The first is older: it is noted and repaired as after any drop (point 14), before anything else. If the note cannot be
-  written, the archive opens to look only, without new, so that the difference stays to be seen.
+  written, or the record cannot, the archive opens to look only, without new, so that the difference stays to be seen.
 - On the way back to one disk that ends the way back: the record says again that new belongs to the archive. Until the
-  archive was opened without new once, the first disk stays watched, a last time right before the archive closes.
+  archive was opened without new once, the first disk stays watched, a last time right before the archive closes: what
+  waits is written out first, and if the answer is not known or cannot be noted, new stays.
 - Once it was opened without new (`out` in the record), new is never asked or mixed in again, whatever it says of itself.
 - On an unencrypted archive the btrfs mark of the disk that left is wiped only when that disk was read, has nothing more
   than the first, and no program uses it.
@@ -82,7 +83,12 @@ a word, and mounted together both disks say the same again. So before each such 
 - If good counted checksum errors and nothing else, a replacement is refused too (`copy_unknown` or `older_copy`).
 - A disk that dropped out less than 5 s before a power cut leaves no note (ADR 0063), so `older_copy` cannot see it.
 - The compare needs both disks. If the first one drops out in the last seconds before a power cut, on the way back to
-  one disk, and new is not connected at the next start, the archive goes on without what was written in those seconds.
+  one disk, and new is not connected at the next start, or cannot be unlocked or read, the archive goes on without what
+  was written in those seconds. It is not kept closed for that: a new disk that fails is a reason to go back.
+- The generation shows only a disk that stayed away. A single write that failed shows only in the counters, and a power
+  cut right after it can lose those.
+- **The first disk drops out while it has pieces that new does not have yet:** a new file is refused (seen on CI, kernel
+  6.12). Why is not proven; T-MIRROR-02 prints what the kernel says.
 - A write that only reached the log (`fsync`) in the seconds between a drop and a power cut does not raise the
   generation: both disks look the same, and btrfs takes the first one's log.
 - **Good missed something and new dies before it was repaired:** the archive opens to look only, from good, and nothing
