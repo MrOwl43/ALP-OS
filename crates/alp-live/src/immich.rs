@@ -590,7 +590,8 @@ pub(crate) fn write_secret(path: &Path, value: &str) -> Result<(), Fail> {
     f.write_all(value.as_bytes())
         .and_then(|()| f.sync_all())
         .map_err(io)?;
-    fs::rename(&tmp, path).map_err(io)
+    fs::rename(&tmp, path).map_err(io)?;
+    crate::pool::sync_parent(path).map_err(|e| failed(format!("Could not store a secret: {e}")))
 }
 
 pub(crate) fn call(
@@ -1256,6 +1257,35 @@ fn unbind(dst: &str) -> Result<(), String> {
     Err(format!("{dst} could not be unmounted"))
 }
 
+/// Will Postgres make a new database in `pg` (missing, or still empty: the
+/// computer was turned off before its first start)? `unfinished`: a gallery
+/// waits to be brought back, so what a cut-off start or restore left there
+/// holds nothing of its own and may not even start; it is removed (ADR 0065).
+fn database_is_new(pg: &Path, unfinished: bool) -> std::io::Result<bool> {
+    if unfinished && pg.exists() {
+        eprintln!("ALP-OS Live: gallery: starting again with a new database for the restore");
+        fs::remove_dir_all(pg)?;
+    }
+    match fs::read_dir(pg) {
+        Ok(mut d) => Ok(d.next().is_none()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Does the photo service's database run already (this start is not the
+/// first since the computer was turned on)?
+fn postgres_running() -> bool {
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|p| {
+            fs::read_to_string(p.path().join("comm"))
+                .is_ok_and(|c| matches!(c.trim(), "postgres" | "initdb"))
+        })
+}
+
 fn db_password() -> Result<Zeroizing<String>, String> {
     let path = Path::new(SECRETS).join("db-password");
     if let Ok(p) = fs::read_to_string(&path) {
@@ -1394,11 +1424,10 @@ pub fn prepare() -> Result<(), String> {
     // Index: home, database, cache, thumbnails (btrfs, real owners).
     let data = Path::new(DATA);
     let pg = data.join("postgres");
-    let pg_new = !pg.exists();
+    let restoring = crate::immich_restore::pending();
+    let pg_new = database_is_new(&pg, restoring && !postgres_running())
+        .map_err(|e| format!("{}: {e}", pg.display()))?;
     ensure_dir(&pg, 0o700, UID, UID, false)?;
-    // A new index on an archive that already holds a gallery: its backup is
-    // put back once the photo service runs (ADR 0025).
-    let restore = pg_new;
     // Never on a mirror: files without copy-on-write have no checksums, so a
     // repair cannot tell which disk holds the old copy and the database would
     // be read from either (ADR 0063).
@@ -1428,8 +1457,11 @@ pub fn prepare() -> Result<(), String> {
         return Err(format!("{ORIGINALS}: is a link, not a folder"));
     }
     bind(ORIGINALS, ORIGINALS_BIND)?;
-    if restore {
-        crate::immich_restore::mark_if_backup();
+    // A new index on an archive that already holds a gallery: its backup is
+    // put back once the photo service runs (ADR 0025). Noted before Postgres
+    // first starts, so a power cut cannot come between the two (ADR 0065).
+    if pg_new && !restoring {
+        crate::immich_restore::mark_if_backup().map_err(|e| e.message)?;
     }
     // Database password: random once, kept in the index; the file the
     // units read is in RAM, readable only by the immich user.
@@ -1522,6 +1554,22 @@ mod tests {
         assert!(!super::start_needed(skipped, false));
         assert!(super::start_needed(skipped, true));
         assert!(!super::start_needed("ActiveState=active\n", true));
+    }
+
+    #[test]
+    fn a_database_counts_only_once_postgres_began_to_make_it() {
+        let pg = std::env::temp_dir().join(format!("alp-pg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pg);
+        assert!(super::database_is_new(&pg, false).unwrap());
+        // Turned off after the folder was made, before Postgres started.
+        std::fs::create_dir(&pg).unwrap();
+        assert!(super::database_is_new(&pg, false).unwrap());
+        // A database is never touched, unless a restore still waits.
+        std::fs::write(pg.join("PG_VERSION"), "14").unwrap();
+        assert!(!super::database_is_new(&pg, false).unwrap());
+        assert!(pg.join("PG_VERSION").exists());
+        assert!(super::database_is_new(&pg, true).unwrap());
+        assert!(!pg.exists());
     }
 
     #[test]

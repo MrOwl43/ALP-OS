@@ -100,6 +100,9 @@ source).
   without a restore only when Immich itself says it has an owner
   (`GET /api/server/config`, `isInitialized`), not on any refusal.
   Folders and files that are links are not used for this.
+  **Amended by ADR 0065 (2026-12-23):** kept copies are never removed; a
+  restore survives a power cut at any step; a backup counts only once its
+  file is there.
   The photo service's folders on the archive are refused when one of
   them is a link (root would change the owner of, or mount, what it
   points to).
