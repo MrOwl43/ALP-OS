@@ -54,7 +54,11 @@ iroh pulls about 320 crates, so it must not run as root or inside alpd.
    anyway) or the tunnel door, which demands this phone's certificate,
    whose key cannot leave the phone's keystore. No proxy password: Android's
    HttpURLConnection users (downloads, the home-screen widget) could not
-   send one reliably.
+   send one reliably. Corrected 2026-12-23: Download and Share
+   (background_downloader) never ask the `ProxySelector`, so they did not
+   work away from home. The app now writes the proxy's port into that
+   plugin's own proxy setting at every start and change, and only when every
+   server address of the app is `alparchive.local`.
 3. For each connection the proxy tries the home addresses it was given
    (plain TCP to port 443, all at once, the first to answer within 1.5 s
    wins); if none answers and the tunnel is known, it opens one stream
@@ -311,8 +315,11 @@ run the real firewall rules or the unit (static check only in CI).
 - Certificate SAN and name constraints contain `alparchive.local`:
   `image/extra/usr/lib/alp/alp-live-tls` (ADR 0031).
 - App network paths (Dart API, uploads in foreground and background, images,
-  video, websocket all share one OkHttp client; HttpURLConnection users take
-  the default ProxySelector): Alparchive-mobile review of 2026-12-01.
+  video, websocket all share one OkHttp client; the home-screen widget takes
+  the default ProxySelector): Alparchive-mobile review of 2026-12-01. That
+  review wrongly counted downloads with the widget: background_downloader
+  9.5.6 opens each connection with its own proxy setting or `NO_PROXY`
+  (`TaskRunner.kt`, read 2026-12-23).
 - Not verified yet: static musl build of iroh; Kotlin/JNI loading on a real
   phone, battery and background behaviour; how often paths are direct.
 
