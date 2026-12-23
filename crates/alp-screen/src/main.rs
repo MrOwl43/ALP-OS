@@ -24,6 +24,7 @@ mod health;
 mod home3;
 mod import_page;
 mod install;
+mod keynav;
 #[cfg(test)]
 mod keytests;
 mod lockalert;
@@ -1187,6 +1188,7 @@ fn build(app: &adw::Application) {
         });
         win.add_controller(key);
     }
+    keynav::watch(&win, &over, &stack);
     // ALP_SCREEN_MEASURE=1: print the smallest width of the window and of
     // every page, then quit without showing a window (a page wider than a
     // 1280 px screen pushes the whole window off a small laptop screen; UX

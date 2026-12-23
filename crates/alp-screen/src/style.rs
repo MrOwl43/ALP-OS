@@ -1345,6 +1345,8 @@ pub fn say(w: &impl IsA<gtk4::Accessible>, text: &str) {
 
 #[cfg(test)]
 pub use held::press as held_press;
+#[cfg(test)]
+pub use held::watch as held_watch;
 
 /// Keyboard path for a slide (review U6): hold Enter or Space for
 /// [`holdkey::HOLD_MS`] and it fills. `set` gets 0..=100; `done` says it is
@@ -1422,6 +1424,7 @@ pub fn hold_to_confirm(slide: &gtk4::Scale) {
             }
         },
     );
+    slide.add_css_class("hold");
     slide.update_property(&[gtk4::accessible::Property::Description(
         "Or hold Enter for five seconds",
     )]);

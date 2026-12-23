@@ -20,7 +20,8 @@ fn spin(ms: u64) {
 fn press(w: &gtk4::Widget, key: gtk4::gdk::Key, code: u32) {
     crate::style::held_press(code);
     let all = w.observe_controllers();
-    for c in (0..all.n_items()).filter_map(|i| all.item(i).and_downcast::<gtk4::EventControllerKey>())
+    for c in
+        (0..all.n_items()).filter_map(|i| all.item(i).and_downcast::<gtk4::EventControllerKey>())
     {
         let none = gtk4::gdk::ModifierType::empty();
         if c.emit_by_name::<bool>("key-pressed", &[&key, &code, &none]) {
@@ -31,6 +32,98 @@ fn press(w: &gtk4::Widget, key: gtk4::gdk::Key, code: u32) {
 
 pub fn run(ctx: &Ctx, win: &libadwaita::ApplicationWindow) {
     holding_enter_takes_five_seconds(ctx, win);
+    a_page_without_focus_gets_a_safe_one(win);
+}
+
+fn a_page_without_focus_gets_a_safe_one(win: &libadwaita::ApplicationWindow) {
+    use crate::style;
+    use libadwaita::prelude::*;
+    let back = style::button("go-previous-symbolic", "back", &["pill"]);
+    let entry = gtk4::Entry::new();
+    let go = style::button("go-next-symbolic", "go", &["suggested-action", "pill"]);
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    page.append(&back);
+    page.append(&entry);
+    page.append(&go);
+    let stack = gtk4::Stack::new();
+    stack.add_child(&page);
+    let over = gtk4::Overlay::new();
+    over.set_child(Some(&stack));
+    win.set_content(Some(&over));
+    gtk4::prelude::GtkWindowExt::set_focus(win, None::<&gtk4::Widget>);
+    // GTK picks a first widget of its own when content appears; the app
+    // clears the focus on a page change.
+    spin(100);
+    gtk4::prelude::GtkWindowExt::set_focus(win, None::<&gtk4::Widget>);
+    spin(100);
+    crate::keynav::watch(win, &over, &stack);
+    let focused = || gtk4::prelude::GtkWindowExt::focus(win).expect("no focus");
+    spin(600);
+    assert!(focused().is_ancestor(&entry), "not the first field");
+
+    // A page that deletes starts on Back.
+    go.add_css_class("destructive-action");
+    gtk4::prelude::GtkWindowExt::set_focus(win, None::<&gtk4::Widget>);
+    spin(600);
+    assert_eq!(
+        focused(),
+        back,
+        "started on the deleting button's page elsewhere"
+    );
+    assert_eq!(
+        crate::keynav::way_back_of(page.upcast_ref()),
+        Some(back.clone())
+    );
+
+    // With no way back, still not on the deleting button.
+    page.remove(&back);
+    page.reorder_child_after(&entry, Some(&go));
+    gtk4::prelude::GtkWindowExt::set_focus(win, None::<&gtk4::Widget>);
+    spin(600);
+    assert!(
+        focused().is_ancestor(&entry),
+        "started on the deleting button"
+    );
+    page.prepend(&back);
+
+    // Under a shade (the delete wizard) the keyboard stays on the shade.
+    let close = gtk4::Button::with_label("close");
+    let shade = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    shade.append(&close);
+    over.add_overlay(&shade);
+    stack.set_can_focus(false);
+    gtk4::prelude::GtkWindowExt::set_focus(win, None::<&gtk4::Widget>);
+    spin(600);
+    assert_eq!(focused(), close, "the focus is behind the shade");
+    over.remove_overlay(&shade);
+    stack.set_can_focus(true);
+    back.grab_focus();
+
+    // Escape is Back.
+    let pressed = Rc::new(Cell::new(false));
+    let p = pressed.clone();
+    back.connect_clicked(move |_| p.set(true));
+    let all = win.observe_controllers();
+    for c in
+        (0..all.n_items()).filter_map(|i| all.item(i).and_downcast::<gtk4::EventControllerKey>())
+    {
+        let none = gtk4::gdk::ModifierType::empty();
+        c.emit_by_name::<bool>("key-pressed", &[&gtk4::gdk::Key::Escape, &9u32, &none]);
+    }
+    assert!(pressed.get(), "Escape did not go back");
+
+    // Enter still down does not press the button it lands on.
+    style::held_watch();
+    style::held_press(36);
+    let all = win.observe_controllers();
+    let stopped = (0..all.n_items())
+        .filter_map(|i| all.item(i).and_downcast::<gtk4::EventControllerKey>())
+        .any(|c| {
+            let none = gtk4::gdk::ModifierType::empty();
+            // The second press of the same key without a release.
+            c.emit_by_name::<bool>("key-pressed", &[&gtk4::gdk::Key::Return, &36u32, &none])
+        });
+    assert!(stopped, "a held Enter reaches the button");
 }
 
 fn holding_enter_takes_five_seconds(ctx: &Ctx, win: &libadwaita::ApplicationWindow) {
