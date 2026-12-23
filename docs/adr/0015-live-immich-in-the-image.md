@@ -276,3 +276,11 @@ Pairing: the device certificate never needed the photo service; the setup and we
 slide that the phone is paired but photos are not ready (with the reason), and the approved `pair/v1/status` answer
 carries `photo_service` so the app can wait instead of looping on 503 (additive; the app change belongs to
 Alparchive-mobile). The 9-minute unpack on a USB stick is slow but real; it overlaps setup.
+
+### Correction 2026-12-23: owner's 0.2.95 laptop test
+
+**Ready means over TCP.** On its first start Postgres runs a passing server for its own setup that listens on the unix
+socket only (upstream `docker-entrypoint.sh`, `docker_temp_server_start`: `listen_addresses=''`). `pg_isready` without a
+host asked that one, so the database counted as ready too early, and `immich-server` ended three times before it stayed
+up. Both health checks now ask `127.0.0.1`, as the photo service does. VERIFY on the next first setup: no
+`immich-server.service` failure in the boot log.
