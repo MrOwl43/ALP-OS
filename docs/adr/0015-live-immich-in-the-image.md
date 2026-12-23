@@ -303,7 +303,7 @@ the image fits there; otherwise, and for the try after a failed pull, next to th
 | 0.2.95 | 158 and 169 s | 180 and 195 s | 224 and 227 s |
 | limit alone (little memory) | 0.6 to 0.7 s | 242 s | 243 s |
 | RAM staging alone | 104 s twice | 5 and 6 s | 127 and 129 s |
-| both (16 GB laptop) | 0.2 to 5.2 s | 117 s | 118 s |
+| both (16 GB laptop) | 0.2 to 5.2 s | 117 to 119 s | 118 to 120 s |
 
 Both are kept: RAM staging alone still makes the owner wait minutes for the words. It does say "unpacked" much earlier,
 because the data still waits in memory; the model does not unpack anything, so how much of that a real podman gains is
