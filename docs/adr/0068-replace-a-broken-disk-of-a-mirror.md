@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0068: Replace a broken disk of a two-disk archive
 
-- **Status:** Accepted (owner 2026-12-23, `docs/plans/replace-disk.md` section 7). The backend is built; the screens and
-  T-MIRROR-02 on CI are still to come.
+- **Status:** Accepted (owner 2026-12-23, `docs/plans/replace-disk.md` section 7). The backend and the screens are built;
+  T-MIRROR-02 on CI is still to come.
 - **Date:** 2026-12-23
 - **Changes:** ADR 0058 (closes "replacing a broken disk"), ADR 0063 ("never mounted read-write without a disk"),
   ADR 0065 ("cannot be replaced from the screen yet"); closes T82

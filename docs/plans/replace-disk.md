@@ -3,7 +3,7 @@
 
 **Steps 1 to 8 are built (ADR 0068, 2026-12-23).** Where the trial proved this plan wrong, ADR 0068 holds: new photos have
 one copy until their piece is moved (the table says two); packing needs `limit=..10` and never metadata; cleared error
-counters need a sync. Open: step 9 (the screens), T-MIRROR-02 on CI, "Go on with one hard disk for now".
+counters need a sync. Step 9 (the screens) is built too. Open: T-MIRROR-02 on CI, "Go on with one hard disk for now".
 
 Read only; nothing was changed or run. "Checked" means I read it in the source of kernel v6.12 or btrfs-progs v6.14. The whole path still has to be proven by the loop test. "Good" is the disk that is left, "old" the lost one, "new" the replacement.
 
