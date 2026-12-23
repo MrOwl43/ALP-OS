@@ -31,6 +31,10 @@ use crate::style::{self, Tone};
 pub const PAGE: &str = "files3";
 /// A picture is read up to this many bytes.
 const PICTURE_MAX: usize = 32 * 1024 * 1024;
+/// A small picture for the grid is read up to this many bytes.
+const SMALL_MAX: usize = 4 * 1024 * 1024;
+/// Small pictures kept while the page is used.
+const SMALL_KEPT: usize = 600;
 /// While the list still grows it is asked for again this often.
 const GROWS: Duration = Duration::from_secs(3);
 
@@ -86,6 +90,77 @@ pub struct FilesUi {
     more: gtk4::Button,
     note: style::Note,
     view: gtk4::Box,
+}
+
+thread_local! {
+    /// The grid's small pictures by file key; `None`: there is none.
+    static SMALL: RefCell<HashMap<String, Option<gdk::Texture>>> = RefCell::default();
+    /// Off inside the Secret folder: its photos are never asked for here.
+    static SMALL_ON: Cell<bool> = const { Cell::new(true) };
+}
+
+/// The tile's picture for a photo or video (demo 0.28: Files shows the
+/// photos, not a sign for them): the drawn sign at once, then the photo's
+/// small picture from alpd when it comes.
+fn tile_picture(ctx: &Ctx, key: &Value, kind: FileType, sign: gtk4::Widget) -> gtk4::Widget {
+    let (w, h) = (style::px(96), style::px(72));
+    let frame = gtk4::Box::builder()
+        .width_request(w)
+        .height_request(h)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Center)
+        .build();
+    sign.set_hexpand(true);
+    sign.set_valign(gtk4::Align::Center);
+    frame.append(&sign);
+    if !matches!(kind, FileType::Photo | FileType::Video) || key.is_null() || !SMALL_ON.get() {
+        return frame.upcast();
+    }
+    let id = key.to_string();
+    let show = move |frame: &gtk4::Box, t: &gdk::Texture| {
+        while let Some(c) = frame.first_child() {
+            frame.remove(&c);
+        }
+        let p = gtk4::Picture::for_paintable(t);
+        p.set_content_fit(gtk4::ContentFit::Cover);
+        p.set_size_request(w, h);
+        p.add_css_class("files-thumb");
+        p.set_overflow(gtk4::Overflow::Hidden);
+        p.set_halign(gtk4::Align::Center);
+        p.set_hexpand(true);
+        p.set_accessible_role(gtk4::AccessibleRole::Presentation);
+        frame.append(&p);
+    };
+    match SMALL.with_borrow(|m| m.get(&id).cloned()) {
+        Some(Some(t)) => show(&frame, &t),
+        Some(None) => {}
+        None => {
+            let (k, f) = (key.clone(), frame.clone());
+            ctx.run(
+                move |c| c.view_small(None, &k, SMALL_MAX).ok().map(|(_, b)| b),
+                move |bytes| {
+                    let t = bytes
+                        .and_then(|b| gdk::Texture::from_bytes(&glib::Bytes::from_owned(b)).ok());
+                    if !SMALL_ON.get() {
+                        return;
+                    }
+                    SMALL.with_borrow_mut(|m| {
+                        if m.len() >= SMALL_KEPT {
+                            m.clear();
+                        }
+                        m.insert(id, t.clone());
+                    });
+                    // Shown only while the tile is still on the page.
+                    if let Some(t) = t
+                        && f.root().is_some()
+                    {
+                        show(&f, &t);
+                    }
+                },
+            );
+        }
+    }
+    frame.upcast()
 }
 
 fn icon_of(kind: FileType) -> (&'static str, Tone) {
@@ -301,13 +376,15 @@ impl FilesUi {
             let grid = {
                 let f = gtk4::SignalListItemFactory::new();
                 let t = ctx.texts.clone();
+                let c = ctx.clone();
                 f.connect_bind(move |_, i| {
                     let Some(r) = row_of(i) else { return };
                     let (icon, name) = match &r {
                         Row::Folder(_, words, mark) => (folder(mark, 46), words.clone()),
                         Row::File(x) => {
                             let (id, color) = icon_of(x.kind);
-                            (drawn(id, 44, color).upcast(), x.name.clone())
+                            let sign = drawn(id, 44, color).upcast();
+                            (tile_picture(&c, &x.key, x.kind, sign), x.name.clone())
                         }
                     };
                     let b = col(6);
@@ -654,6 +731,7 @@ impl FilesUi {
             return self.ask_move(ask, &name, folder);
         }
         if !self.inside.replace(true) {
+            SMALL_ON.set(false);
             self.wipe();
         }
         self.dress();
@@ -663,6 +741,7 @@ impl FilesUi {
     /// Nothing of the Secret folder stays on the page.
     fn leave_secret(self: &Rc<Self>) {
         if self.inside.replace(false) {
+            SMALL_ON.set(true);
             // A question that names one of its files.
             let asking = self.asking.borrow_mut().take();
             if let Some(d) = asking.and_then(|d| d.upgrade()) {

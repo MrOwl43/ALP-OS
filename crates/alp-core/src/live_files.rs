@@ -487,7 +487,11 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
     }
     let small = query_param(&req.query, "small").is_some();
     if let Some(id) = query_param(&req.query, "gallery") {
-        let (ct, body) = immich::asset_preview(&id)?;
+        let (ct, body) = if small {
+            immich::asset_small(&id)?
+        } else {
+            immich::asset_preview(&id)?
+        };
         return Ok(send(ct, body));
     }
     let at = query_param(&req.query, "at")
@@ -508,10 +512,13 @@ pub fn picture(k: &Key) -> Result<Response, Fail> {
 
 fn archive_view(at: &Path, small: bool) -> Result<Response, Fail> {
     let name = at.file_name().unwrap_or_default().to_string_lossy();
-    if !small
-        && matches!(Kind::of(&name), Kind::Photo | Kind::Video)
+    if matches!(Kind::of(&name), Kind::Photo | Kind::Video)
         && let Some(id) = gallery().id_of(at)
-        && let Ok((ct, body)) = immich::asset_preview(&id)
+        && let Ok((ct, body)) = if small {
+            immich::asset_small(&id)
+        } else {
+            immich::asset_preview(&id)
+        }
     {
         return Ok(send(ct, body));
     }

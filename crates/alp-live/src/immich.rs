@@ -1129,11 +1129,25 @@ pub fn asset_file(id: &str) -> Option<(String, PathBuf)> {
 /// A photo or a picture of a video, as large as a screen: what it is and
 /// its bytes. The photo service made it, so also of HEIC and RAW.
 pub fn asset_preview(id: &str) -> Result<(&'static str, Vec<u8>), Fail> {
+    asset_picture(id, "preview")
+}
+
+/// The photo service's small picture of `id` for a grid (about 250 pixels),
+/// or its preview when the small one is WebP, which the screen may have no
+/// reader for.
+pub fn asset_small(id: &str) -> Result<(&'static str, Vec<u8>), Fail> {
+    match asset_picture(id, "thumbnail") {
+        Ok((kind, body)) if kind != "image/webp" => Ok((kind, body)),
+        _ => asset_picture(id, "preview"),
+    }
+}
+
+fn asset_picture(id: &str, size: &str) -> Result<(&'static str, Vec<u8>), Fail> {
     let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
     let k = family_key().ok_or_else(|| failed("the gallery is not set up yet"))?;
     let r = call(
         "GET",
-        &format!("/assets/{id}/thumbnail?size=preview"),
+        &format!("/assets/{id}/thumbnail?size={size}"),
         &api_key_header(&k),
         None,
     )?;

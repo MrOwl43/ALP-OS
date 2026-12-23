@@ -856,6 +856,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.files-secret, .alp button.files-secret:hover { padding: 2px;
   background-image: repeating-linear-gradient(45deg, #111111 0px, #111111 6px, #9d4edd 6px, #9d4edd 12px); }
 .files-secret > box { background-color: #1b0f26; border-radius: 6px; padding: 5px 8px; }
+.files-thumb { border-radius: 8px; }
 .files-secret:hover > box, .files-secret.on > box { background-color: #3a1f52; }
 .files-secret label { color: #e0aaff; }
 .secret-tape { min-height: 12px; border-radius: 6px;
