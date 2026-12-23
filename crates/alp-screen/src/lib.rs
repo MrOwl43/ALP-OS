@@ -59,6 +59,7 @@ pub mod status_view;
 pub mod termwindow;
 pub mod topbar_layout;
 pub mod updatecheck;
+pub mod videorelay;
 pub mod webview;
 pub mod work_view;
 pub mod wrapping;

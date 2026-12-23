@@ -14,6 +14,9 @@
 
 use serde_json::{Value, json};
 
+use crate::i18n::Texts;
+use crate::import_view::size;
+
 /// The virtual top folder that lists files by device, then by day.
 pub const DEVICES: &str = "Files from devices";
 
@@ -92,12 +95,13 @@ impl FileType {
     }
 }
 
-/// Icons or a list.
+/// Icons, a list, or columns side by side (demo 0.35, as a Mac's Finder).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layout {
     #[default]
     Icons,
     List,
+    Columns,
 }
 
 /// The sort menu: name (A to Z), date (newest first), kind, size (largest
@@ -201,8 +205,42 @@ pub struct FileItem {
     /// `YYYY-MM-DD` (empty if unknown).
     pub day: String,
     pub device: String,
+    /// Its folder on the page (`Photos`, device, year, month, day).
+    pub folder: Vec<String>,
     /// What alpd wants back to show it; null: it cannot be shown.
     pub key: Value,
+}
+
+impl FileItem {
+    /// "JPEG image", "Video", "PDF document" (the demo's `kindLabel`), else
+    /// the word for its kind.
+    pub fn kind_key(&self) -> &'static str {
+        let ext = self
+            .name
+            .rsplit_once('.')
+            .map(|(_, x)| x.to_ascii_lowercase())
+            .unwrap_or_default();
+        match (self.kind, ext.as_str()) {
+            (_, "jpg" | "jpeg") => "files3.kind.jpeg",
+            (_, "png") => "files3.kind.png",
+            (_, "heic" | "heif") => "files3.kind.heic",
+            (_, "pdf") => "files3.kind.pdf",
+            (_, "xlsx" | "xls" | "ods" | "csv" | "numbers") => "files3.kind.sheet",
+            (_, "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac") => "files3.kind.audio",
+            (_, "zip" | "7z" | "rar" | "tar" | "gz") => "files3.kind.archive",
+            (k, _) => k.one_key(),
+        }
+    }
+
+    /// Where it is in the archive, as the page shows it.
+    pub fn place(&self) -> String {
+        self.folder
+            .iter()
+            .chain(std::iter::once(&self.name))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("/")
+    }
 }
 
 /// What the pages so far said.
@@ -217,6 +255,8 @@ pub struct Shown {
     pub next: u64,
     pub formats: Vec<String>,
     pub devices: Vec<String>,
+    /// The kind of each device: `phone`, `camera`, `action`, `computer`.
+    pub device_kinds: Vec<String>,
     /// The gallery is read for the first time: so many photos so far.
     pub reading: Option<u64>,
 }
@@ -249,6 +289,7 @@ impl Shown {
                     size_bytes: f["size_bytes"].as_u64().unwrap_or(0),
                     day: text(&f["day"]),
                     device: text(&f["device"]),
+                    folder: words(&f["folder"]),
                     key: f["key"].clone(),
                 })
                 .collect(),
@@ -257,6 +298,7 @@ impl Shown {
             next: v["next"].as_u64().unwrap_or(0),
             formats: words(&v["formats"]),
             devices: words(&v["devices"]),
+            device_kinds: words(&v["device_kinds"]),
             reading: v["reading"].as_u64(),
         }
     }
@@ -273,6 +315,134 @@ impl Shown {
     pub fn empty(&self) -> bool {
         self.folders.is_empty() && self.files.is_empty()
     }
+
+    /// The kind of the device `name` (`None`: not known).
+    pub fn device_kind(&self, name: &str) -> Option<&str> {
+        let n = self.devices.iter().position(|d| d == name)?;
+        self.device_kinds.get(n).map(String::as_str)
+    }
+}
+
+/// What the photo service read of a file (`files/info`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Facts {
+    pub size: Option<(u64, u64)>,
+    pub seconds: Option<f64>,
+    /// "Pixel 8 · f/1.7 · 1/320 s · ISO 50".
+    pub camera: Option<String>,
+    /// "Dor, Israel".
+    pub place: Option<String>,
+}
+
+impl Facts {
+    pub fn read(v: &Value) -> Facts {
+        let text = |k: &str| {
+            v[k].as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let size = v["width"].as_u64().zip(v["height"].as_u64());
+        let mut cam: Vec<String> = text("camera").into_iter().collect();
+        if let Some(f) = v["f_number"].as_f64().filter(|f| *f > 0.0) {
+            cam.push(format!("f/{}", (f * 10.0).round() / 10.0));
+        }
+        if let Some(e) = text("exposure") {
+            cam.push(format!("{e} s"));
+        }
+        if let Some(i) = v["iso"].as_u64() {
+            cam.push(format!("ISO {i}"));
+        }
+        let near = text("city").or_else(|| text("state"));
+        let place: Vec<String> = near.into_iter().chain(text("country")).collect();
+        Facts {
+            size,
+            seconds: v["seconds"].as_f64().filter(|s| *s > 0.0),
+            camera: (!cam.is_empty()).then(|| cam.join(" · ")),
+            place: (!place.is_empty()).then(|| place.join(", ")),
+        }
+    }
+}
+
+/// The information about a file (demo 0.35 `details`): Details and Device
+/// as rows of a name and its words, the place, and where it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Info {
+    pub details: Vec<(String, String)>,
+    pub device: Vec<(String, String)>,
+    pub place: Option<String>,
+    pub path: String,
+}
+
+/// "1:35".
+pub fn duration(seconds: f64) -> String {
+    let s = seconds.round() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// "10 December 2026" from `2026-12-10` (anything else as it is).
+pub fn long_day(t: &Texts, day: &str) -> String {
+    let p: Vec<&str> = day.split('-').collect();
+    match (p.as_slice(), p.get(1).and_then(|m| m.parse::<u32>().ok())) {
+        ([y, _, d], Some(m @ 1..=12)) => t.fill(
+            "files3.day",
+            &[
+                ("d", d.trim_start_matches('0')),
+                ("month", &t.t(&format!("files3.month.{m}"))),
+                ("y", y),
+            ],
+        ),
+        _ => day.to_string(),
+    }
+}
+
+impl Info {
+    /// `kind`: the kind of the file's device (`Shown::device_kind`).
+    pub fn of(t: &Texts, f: &FileItem, facts: &Facts, kind: Option<&str>) -> Info {
+        let mut details = vec![(t.t("files3.info.kind"), t.t(f.kind_key()))];
+        if f.size_bytes > 0 {
+            details.push((t.t("files3.info.size"), size(f.size_bytes)));
+        }
+        if let Some((w, h)) = facts.size {
+            let mut words = format!("{w} × {h}");
+            let mp = (w * h + 500_000) / 1_000_000;
+            if f.kind == FileType::Photo && mp > 0 {
+                words.push_str(&format!(" · {mp} MP"));
+            }
+            details.push((t.t("files3.info.dimensions"), words));
+        }
+        if let Some(s) = facts.seconds.filter(|_| f.kind == FileType::Video) {
+            details.push((t.t("files3.info.duration"), duration(s)));
+        }
+        if !f.day.is_empty() {
+            details.push((t.t("files3.info.date"), long_day(t, &f.day)));
+        }
+        let mut device = Vec::new();
+        if !f.device.is_empty() {
+            device.push((t.t("files3.info.device"), f.device.clone()));
+            let other = matches!(f.device.as_str(), "Other phones" | "Other cameras");
+            let k = kind.map(|k| match k {
+                "phone" if other => "files3.type.phone.other",
+                "camera" if other => "files3.type.camera.other",
+                "phone" => "files3.type.phone",
+                "camera" => "files3.type.camera",
+                "action" => "files3.type.action",
+                _ => "files3.type.computer",
+            });
+            if let Some(k) = k {
+                device.push((t.t("files3.info.type"), t.t(k)));
+            }
+        }
+        if let Some(c) = &facts.camera {
+            device.push((t.t("files3.info.camera"), c.clone()));
+        }
+        Info {
+            details,
+            device,
+            place: facts.place.clone(),
+            path: f.place(),
+        }
+    }
 }
 
 /// One entry of the side list.
@@ -281,6 +451,8 @@ pub struct Place {
     /// A text key (Favorites) or the device's own name.
     pub label: String,
     pub label_is_key: bool,
+    /// A device's kind (`phone`, `camera`, `action`, `computer`).
+    pub kind: Option<String>,
     /// The folder it opens (empty: All files).
     pub path: Vec<String>,
     /// Highlighted: it is the open folder.
@@ -295,12 +467,14 @@ pub struct Side {
     pub devices: Vec<Place>,
 }
 
-pub fn side(devices: &[String], q: &Query) -> Side {
+/// `devices` in alpd's order with their kinds (`kinds` may be shorter).
+pub fn side(devices: &[String], kinds: &[String], q: &Query) -> Side {
     let place = |label: &str, label_is_key, path: &[&str]| {
         let path: Vec<String> = path.iter().map(|p| p.to_string()).collect();
         Place {
             label: label.into(),
             label_is_key,
+            kind: None,
             on: (q.path == path
                 && q.device.is_none()
                 && (!path.is_empty() || q.search.trim().is_empty()))
@@ -318,8 +492,85 @@ pub fn side(devices: &[String], q: &Query) -> Side {
         favorites,
         devices: devices
             .iter()
-            .map(|d| place(d, false, &[DEVICES, d]))
+            .enumerate()
+            .map(|(n, d)| Place {
+                kind: kinds.get(n).cloned(),
+                ..place(d, false, &[DEVICES, d])
+            })
             .collect(),
+    }
+}
+
+/// What the person took out of the side list with "Edit list" (demo
+/// 0.37): Favorites by their folder (`fav:Photos`) and devices by name
+/// (`dev:Laptop`). Everything stays under All files. Kept by the screen
+/// itself, next to its other choices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hidden(pub std::collections::BTreeSet<String>);
+
+impl Hidden {
+    /// The side list's key of a place, `None` for those always shown (All
+    /// files).
+    pub fn key(p: &Place) -> Option<String> {
+        match p.path.as_slice() {
+            [] => None,
+            [top] => Some(format!("fav:{top}")),
+            [_, d] => Some(format!("dev:{d}")),
+            _ => None,
+        }
+    }
+
+    pub fn has(&self, p: &Place) -> bool {
+        Self::key(p).is_some_and(|k| self.0.contains(&k))
+    }
+
+    /// Hidden now shown, shown now hidden.
+    pub fn flip(&mut self, p: &Place) {
+        if let Some(k) = Self::key(p)
+            && !self.0.remove(&k)
+        {
+            self.0.insert(k);
+        }
+    }
+
+    pub fn parse(text: &str) -> Hidden {
+        let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        Hidden(
+            v["hidden"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str())
+                .filter(|x| x.len() <= 300)
+                .take(500)
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+
+    pub fn to_text(&self) -> String {
+        json!({ "hidden": self.0 }).to_string()
+    }
+
+    /// The file next to `prefs` (`set::prefs_path`).
+    pub fn path(prefs: &std::path::Path) -> std::path::PathBuf {
+        prefs.with_file_name("files-menu.json")
+    }
+
+    pub fn load(path: &std::path::Path) -> Hidden {
+        std::fs::read_to_string(path)
+            .ok()
+            .filter(|t| t.len() <= 64 * 1024)
+            .map(|t| Self::parse(&t))
+            .unwrap_or_default()
+    }
+
+    /// Best effort: a screen that cannot write keeps it until it restarts.
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(path, self.to_text())
     }
 }
 
@@ -425,6 +676,33 @@ pub const KEYS: &[&str] = &[
     "files3.more",
     "files3.noview",
     "files3.done",
+    "files3.columns",
+    "files3.pane",
+    "files3.text.hide",
+    "files3.text.show",
+    "files3.text.tip",
+    "files3.play",
+    "files3.pane.pick",
+    "files3.info",
+    "files3.info.tip",
+    "files3.info.title",
+    "files3.info.details",
+    "files3.info.device",
+    "files3.info.location",
+    "files3.info.archive",
+    "files3.info.noplace",
+    "files3.ql.hint.video",
+    "files3.smart.help",
+    "files3.smart.spoken",
+    "files3.novideo",
+    "files3.info.show",
+    "files3.info.hide",
+    "files3.info.close",
+    "files3.full",
+    "files3.edit",
+    "files3.edit.done",
+    "files3.edit.tip",
+    "files3.edit.note",
 ];
 
 #[cfg(test)]
@@ -494,7 +772,11 @@ mod tests {
             (Vec::new(), Some("Pixel"))
         );
         assert_eq!(q.ask(0)["device"], "Pixel");
-        let s = side(&names(&["Pixel", "Canon"]), &q);
+        let s = side(&names(&["Pixel", "Canon"]), &names(&["phone"]), &q);
+        assert_eq!(
+            (s.devices[0].kind.as_deref(), s.devices[1].kind.as_deref()),
+            (Some("phone"), None)
+        );
         assert!(s.devices[0].on && !s.devices[1].on && !s.favorites[0].on);
         q.toggle_device("Canon");
         assert_eq!(
@@ -515,7 +797,7 @@ mod tests {
     fn side_list_and_crumbs() {
         let mut q = Query::default();
         let on = |q: &Query| -> Vec<String> {
-            let s = side(&names(&["Pixel"]), q);
+            let s = side(&names(&["Pixel"]), &[], q);
             s.favorites
                 .into_iter()
                 .chain(s.devices)
@@ -542,11 +824,129 @@ mod tests {
         assert_eq!(folder_key(&q, "Photos"), Some("files3.photos"));
     }
 
+    fn item(name: &str, kind: FileType) -> FileItem {
+        FileItem {
+            name: name.into(),
+            kind,
+            size_bytes: 4_200_000,
+            day: "2026-12-10".into(),
+            device: "Bill's Pixel".into(),
+            folder: names(&["Photos", "Bill's Pixel", "2026", "12"]),
+            key: json!({"gallery": "x"}),
+        }
+    }
+
+    #[test]
+    fn the_side_list_can_be_edited() {
+        let s = side(&names(&["Laptop", "Pixel"]), &[], &Query::default());
+        let mut h = Hidden::default();
+        assert_eq!(Hidden::key(&s.favorites[0]), None);
+        h.flip(&s.favorites[1]);
+        h.flip(&s.devices[0]);
+        assert!(h.has(&s.favorites[1]) && h.has(&s.devices[0]) && !h.has(&s.devices[1]));
+        let again = Hidden::parse(&h.to_text());
+        assert_eq!(again, h);
+        assert_eq!(
+            again.0.iter().cloned().collect::<Vec<_>>(),
+            ["dev:Laptop", "fav:Photos"]
+        );
+        h.flip(&s.devices[0]);
+        assert!(!h.has(&s.devices[0]));
+        assert_eq!(Hidden::parse("nonsense"), Hidden::default());
+        let dir = std::env::temp_dir().join(format!("alp-hidden-{}", std::process::id()));
+        let file = Hidden::path(&dir.join("prefs.json"));
+        h.save(&file).unwrap();
+        assert_eq!(Hidden::load(&file), h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_information_panel() {
+        let t = Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        let facts = Facts::read(&json!({"width": 4032, "height": 3024, "camera": "Pixel 8",
+            "f_number": 1.7, "exposure": "1/320", "iso": 50, "city": "Dor",
+            "country": "Israel", "seconds": null}));
+        let i = Info::of(
+            &t,
+            &item("IMG_2041.JPG", FileType::Photo),
+            &facts,
+            Some("phone"),
+        );
+        let rows = |v: &[(String, String)]| {
+            v.iter()
+                .map(|(a, b)| format!("{a}: {b}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(&i.details),
+            [
+                "Kind: JPEG image",
+                "Size: 4.2 MB",
+                "Dimensions: 4032 × 3024 · 12 MP",
+                "Date: 10 December 2026"
+            ]
+        );
+        assert_eq!(
+            rows(&i.device),
+            [
+                "Device: Bill's Pixel",
+                "Type: Phone",
+                "Camera: Pixel 8 · f/1.7 · 1/320 s · ISO 50"
+            ]
+        );
+        assert_eq!(i.place.as_deref(), Some("Dor, Israel"));
+        assert_eq!(i.path, "Photos/Bill's Pixel/2026/12/IMG_2041.JPG");
+        let mut v = item("GOPR0231.mp4", FileType::Video);
+        v.device = "Other phones".into();
+        let i = Info::of(
+            &t,
+            &v,
+            &Facts::read(&json!({"seconds": 95.4, "width": 3840, "height": 2160})),
+            Some("phone"),
+        );
+        assert!(rows(&i.details).contains(&"Duration: 1:35".to_string()));
+        assert!(rows(&i.details).contains(&"Dimensions: 3840 × 2160".to_string()));
+        assert_eq!(
+            rows(&i.device)[1],
+            "Type: Phone (model not stored in the file)"
+        );
+        assert_eq!(i.place, None);
+        assert_eq!(long_day(&t, "2026-08-02"), "2 August 2026");
+        assert_eq!(long_day(&t, "No date"), "No date");
+        assert_eq!(
+            item("a.pdf", FileType::Document).kind_key(),
+            "files3.kind.pdf"
+        );
+        assert_eq!(
+            item("a.cr3", FileType::Photo).kind_key(),
+            "files3.kind.photo"
+        );
+        assert_eq!(Facts::read(&json!({})), Facts::default());
+    }
+
     #[test]
     fn every_text_exists() {
         let t = Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
         for k in KEYS {
             assert!(t.get(k).is_some(), "{k}");
+        }
+        for m in 1..=12 {
+            assert!(t.get(&format!("files3.month.{m}")).is_some());
+        }
+        for k in [
+            "jpeg", "png", "heic", "pdf", "sheet", "audio", "archive", "photo", "video",
+        ] {
+            assert!(t.get(&format!("files3.kind.{k}")).is_some(), "{k}");
+        }
+        for k in [
+            "phone",
+            "phone.other",
+            "camera",
+            "camera.other",
+            "action",
+            "computer",
+        ] {
+            assert!(t.get(&format!("files3.type.{k}")).is_some(), "{k}");
         }
     }
 

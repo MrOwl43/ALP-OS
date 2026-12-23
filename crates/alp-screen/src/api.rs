@@ -249,6 +249,44 @@ impl Client {
         self.get_raw(&q, max, "faces.unreadable").map(|(_, b)| b)
     }
 
+    /// The query of `live/files/play` for a video of the archive (`key` as
+    /// `live/files/list` gave it), for [`Client::get_part`].
+    pub fn play_query(key: &Value) -> Option<String> {
+        match (key["gallery"].as_str(), &key["at"]) {
+            (Some(id), _) => Some(format!("live/files/play?gallery={}", percent_encode(id))),
+            (None, at) if at.is_array() => Some(format!(
+                "live/files/play?at={}",
+                percent_encode(&at.to_string())
+            )),
+            _ => None,
+        }
+    }
+
+    /// What alpd knows of a file of the archive for the information panel
+    /// (`live/files/info`).
+    pub fn file_facts(&self, key: &Value) -> Result<Value, ApiError> {
+        let q = match (key["gallery"].as_str(), &key["at"]) {
+            (Some(id), _) => format!("live/files/info?gallery={}", percent_encode(id)),
+            (None, at) if at.is_array() => {
+                format!("live/files/info?at={}", percent_encode(&at.to_string()))
+            }
+            _ => return Ok(Value::Null),
+        };
+        self.get(&q)
+    }
+
+    /// Bytes `from` to `from + max - 1` of a file alpd serves in parts
+    /// (`q` from [`Client::play_query`]): its content type, the file's
+    /// whole size (from `Content-Range`) and the bytes.
+    pub fn get_part(&self, q: &str, from: u64, max: usize) -> Result<Part, ApiError> {
+        let (kind, total, body) = self.fetch(q, from, max, "media.unreadable")?;
+        Ok(Part {
+            total: total.unwrap_or(from + body.len() as u64),
+            kind,
+            body,
+        })
+    }
+
     /// A GET whose answer is bytes, not JSON: its content type and the first
     /// `max` bytes. An error answer is read as alpd's JSON error.
     fn get_raw(
@@ -257,6 +295,18 @@ impl Client {
         max: usize,
         fallback_key: &str,
     ) -> Result<(String, Vec<u8>), ApiError> {
+        self.fetch(q, 0, max, fallback_key).map(|(k, _, b)| (k, b))
+    }
+
+    /// [`Client::get_raw`] from byte `from` on; also the whole size of the
+    /// file when alpd says it.
+    fn fetch(
+        &self,
+        q: &str,
+        from: u64,
+        max: usize,
+        fallback_key: &str,
+    ) -> Result<(String, Option<u64>, Vec<u8>), ApiError> {
         let cookie = self
             .session
             .lock()
@@ -264,7 +314,10 @@ impl Client {
             .and_then(|s| s.as_ref().map(|c| c.to_string()));
         let mut req = request("GET", q, None, cookie.as_deref());
         req.truncate(req.len() - 2);
-        req += &format!("Range: bytes=0-{}\r\n\r\n", max.saturating_sub(1));
+        req += &format!(
+            "Range: bytes={from}-{}\r\n\r\n",
+            from.saturating_add(max as u64).saturating_sub(1)
+        );
         let mut s = self.connect()?;
         s.timeouts(SLOW_TIMEOUT, TIMEOUT);
         s.write_all(req.as_bytes())
@@ -284,16 +337,20 @@ impl Client {
             .and_then(|l| l.split(' ').nth(1))
             .and_then(|c| c.parse().ok())
             .ok_or_else(ApiError::unreachable)?;
-        let kind = head
-            .lines()
-            .filter_map(|l| l.split_once(':'))
-            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-            .map(|(_, v)| v.trim().to_string())
-            .unwrap_or_default();
+        let field = |name: &str| {
+            head.lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.trim().to_string())
+        };
+        let kind = field("content-type").unwrap_or_default();
+        // "bytes 0-99/1000"
+        let total = field("content-range")
+            .and_then(|r| r.rsplit_once('/').and_then(|(_, n)| n.parse().ok()));
         let mut body = raw[split + 4..].to_vec();
         body.truncate(max);
         if (200..300).contains(&status) {
-            return Ok((kind, body));
+            return Ok((kind, total, body));
         }
         let e: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         Err(ApiError {
@@ -375,6 +432,15 @@ impl Client {
         }
         Err(err)
     }
+}
+
+/// One part of a file (`get_part`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub kind: String,
+    /// The whole file's size.
+    pub total: u64,
+    pub body: Vec<u8>,
 }
 
 /// Escapes everything except letters, digits and `-._~` (a query value).

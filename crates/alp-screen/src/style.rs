@@ -889,12 +889,46 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.files-tool { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; background-color: @a_surf2; color: @a_txt; }
 .alp button.files-tool:hover { background-color: @a_hov; }
 .alp button.files-tool:checked { background-color: @a_acc; color: @a_acc_fg; }
-.alp .files-tools dropdown > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn), .alp row .files-tools dropdown > button:not(.help-btn):not(.swatch):not(.flat) { min-height: 26px; padding: 5px 10px; font-weight: 400; font-size: 12pt; border-radius: 8px;
+.alp .files-tools dropdown > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn), .alp row .files-tools dropdown > button:not(.help-btn):not(.swatch):not(.flat) { min-height: 22px; padding: 5px 10px; font-weight: 400; font-size: 10.6pt; border-radius: 8px;
   background-color: @a_inp; border: 1px solid @a_line; }
 .alp .files-tools dropdown > button label { font-weight: 400; }
 .alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
 .alp .files-tools entry { min-height: 34px; }
 .alp button.files-crumb { min-height: 18px; padding: 2px 4px; border-radius: 5px; font-size: 11pt; font-weight: 400; color: @a_cbt; }
+/* Files 0.36: the control panel, the crumbs' box, the preview pane and
+   Columns (demo 0.35 fpanel, fcrumb, fpane, fcols) */
+.files-panel { background-color: mix(@a_surf, white, 0.12); border: 1px solid alpha(@a_txt, 0.14); border-radius: 16px;
+  padding: 10px 14px 8px 14px; box-shadow: 0 4px 16px alpha(black, 0.4); }
+.files-crumbs { background-color: @a_surf; border: 1px solid alpha(@a_txt, 0.14); border-radius: 12px; padding: 3px 10px; }
+.files-pane-box { background-color: @a_surf; border-radius: 12px; }
+.files-pane-box.in-cols { border-radius: 0; background-color: @a_surf2; }
+.files-pane { padding: 12px; }
+.files-pane-pic { border-radius: 8px; }
+.alp .files-pane-title { font-weight: 700; font-size: 11pt; }
+.alp .files-pane-sub { color: @a_sub; font-size: 9.6pt; margin-bottom: 4px; }
+.alp .files-sec { font-size: 8pt; letter-spacing: 1px; font-weight: 700; color: @a_sub; margin-top: 10px; margin-bottom: 4px; }
+.alp .files-key { color: @a_sub; }
+.files-pane label { font-size: 9.6pt; }
+.alp .files-none { color: @a_sub; font-style: italic; }
+.alp button.files-play, .alp button.files-play:hover { min-width: 56px; min-height: 56px; padding: 0; border-radius: 999px;
+  background: alpha(black, 0.65); color: #ffffff; font-size: 18pt; }
+.files-cols { border: 1px solid @a_line; border-radius: 10px; background-color: @a_surf; }
+.files-col-box { border-right: 1px solid @a_line; }
+.files-col { background: transparent; padding: 4px; }
+.alp .files-col > row { min-height: 0; padding: 5px 8px; border-radius: 7px; }
+.alp .files-col > row:hover { background-color: @a_surf2; }
+.alp .files-col > row:selected { background-color: #3584e4; color: #ffffff; }
+.alp .files-col.up > row:selected { background-color: alpha(#3584e4, 0.35); color: @a_txt; }
+.files-col .files-th { border-radius: 4px; box-shadow: none; background-color: @a_surf2; }
+.alp .files-ch { color: @a_sub; }
+.alp .files-col > row:selected .files-ch { color: #ffffff; }
+/* Files 0.37: Show info, Edit list, the floating preview */
+.alp button.files-tool.on { background-color: @a_acc; color: @a_acc_fg; }
+.alp button.files-edit { font-size: 9.6pt; padding: 5px 12px; }
+.alp button.files-off { opacity: 0.5; }
+.alp button.files-side checkbutton { min-height: 0; padding: 0; }
+.alp .ql button.ql-info-btn.on:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #3584e4; }
+.alp .ql button.ql-side-close:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-width: 26px; min-height: 26px; padding: 0; border-radius: 999px; background-color: alpha(white, 0.12); color: #ffffff; font-size: 13pt; font-weight: 400; }
 /* The small moving graphs (demo 0.28 spark) */
 .spark-card { padding: 12px 14px; border-radius: 12px; background-color: @a_surf; }
 .spark-blue { color: @i_blue; }
@@ -926,6 +960,12 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .ql-nav:hover, .alp button.ql-nav:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background: alpha(white, 0.25); }
 .ql-nav:disabled { opacity: 0.25; }
 .ql-info { color: #d6d8de; }
+.ql-side { background-color: #26272b; border-left: 1px solid alpha(white, 0.08); padding: 12px 16px; }
+.ql-side label { color: #ffffff; font-size: 0.92em; }
+.alp .ql-side .files-key, .alp .ql-side .files-none { color: #9da0aa; }
+.alp .ql-side .files-sec { color: #b9bcc4; }
+.alp .ql button.ql-info-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 0; padding: 5px 12px; border-radius: 8px; background-color: alpha(white, 0.12); color: #ffffff; font-weight: 400; }
+.alp .ql button.ql-info-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: alpha(white, 0.22); }
 .ql-hint { color: #8d909a; font-size: 0.85em; }
 .ql .files-tool { color: #ffffff; }
 .alp .ql button.ql-act:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: alpha(white, 0.14); color: #ffffff; }
@@ -2139,6 +2179,12 @@ impl Help {
         let h = Help { button, words };
         h.set(more, spoken);
         h
+    }
+
+    /// Words with Pango markup (bold) in the bubble: only the screen's own
+    /// texts, never anything a file or a person wrote.
+    pub fn set_markup(&self, more: &str) {
+        self.words.set_markup(more);
     }
 
     /// New words in the bubble; `spoken` is the "?"'s name for screen
