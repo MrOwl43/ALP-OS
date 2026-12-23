@@ -124,11 +124,31 @@ pub fn holds(rec: &Record, uuid: &str) -> Holds {
     holds_of(Note::read().as_ref(), uuid, stale)
 }
 
+/// Do the disks that are left have the newest files, whatever is missing?
+pub fn left_is_newest() -> bool {
+    pool::record().is_some_and(|rec| {
+        let gone = pool::missing_members(&rec);
+        let mut left = rec.members.iter().filter(|m| !gone.contains(m));
+        left.all(|m| holds(&rec, m) == Holds::Newest)
+    })
+}
+
 /// Does a mirror wait for its repair? Without a mirror the note is a
 /// leftover and says nothing; without a disk that is lost for good, nothing
-/// can be repaired.
+/// can be repaired. While a disk is replaced (ADR 0068) the note is about the
+/// one that is gone.
 pub fn noted() -> bool {
-    Path::new(MARK).exists() && pool::record().is_some_and(|r| r.can_lose() > 0 && r.lost == 0)
+    Path::new(MARK).exists()
+        && pool::record().is_some_and(|r| r.can_lose() > 0 && r.lost == 0 && !r.replacing())
+}
+
+/// The disk the note is about was replaced.
+pub(crate) fn forget() -> Result<(), String> {
+    match fs::remove_file(MARK) {
+        Ok(()) => pool::sync_parent(Path::new(MARK)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{MARK}: {e}")),
+    }
 }
 
 pub fn state() -> Option<Repair> {
@@ -339,7 +359,7 @@ fn note_drop() -> bool {
     let checked =
         old.is_some() || rec.adding.is_some() || crate::poolcheck::unfinished(&rec.fs_uuid);
     if !dropped(
-        rec.can_lose() > 0,
+        rec.can_lose() > 0 && !rec.replacing(),
         pool::opened_full(),
         !missing.is_empty(),
         sum(counted.clone()),
@@ -383,7 +403,7 @@ fn repaired(lost: u64, before: u64, after: Option<u64>) -> bool {
 pub(crate) fn finish(lost: u64, before: u64) -> bool {
     let done = || -> Result<(), String> {
         // The counters first: cut off between the two, it is only noted twice.
-        pool::run("btrfs", &["device", "stats", "-z", TOP_MNT])?;
+        grow::clear_errors(TOP_MNT, &mut System).map_err(|e| e.to_string())?;
         fs::remove_file(MARK).map_err(|e| e.to_string())?;
         pool::sync_parent(Path::new(MARK))
     };

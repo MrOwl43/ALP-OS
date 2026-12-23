@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use alp_storage::grow;
 use alp_storage::pool::System;
 use alp_storage::scrub::{self, Facts, Phase, Step};
 use serde_json::{Value, json};
@@ -558,7 +559,7 @@ fn settle_counters(rec: &pool::Record) -> bool {
         return false;
     }
     crate::repair::look();
-    !crate::repair::noted() && pool::run("btrfs", &["device", "stats", "-z", TOP_MNT]).is_ok()
+    !crate::repair::noted() && grow::clear_errors(TOP_MNT, &mut System).is_ok()
 }
 
 /// Is a check of the pool `uuid` begun and its end not noted yet, or owed
@@ -883,10 +884,12 @@ mod tests {
                 name: "New".into(),
                 step,
                 missed: true,
+                replaces: None,
             })
         };
         assert!(waits_for_copy(&at(add(AddStep::Copy))));
         assert!(waits_for_copy(&at(add(AddStep::Leave))));
+        assert!(waits_for_copy(&at(add(AddStep::Replace))));
         assert!(!waits_for_copy(&at(add(AddStep::Check))));
         assert!(!waits_for_copy(&at(None)));
     }

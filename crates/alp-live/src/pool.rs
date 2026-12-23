@@ -79,7 +79,14 @@ pub struct Adding {
     /// The new disk was away, or did not take a write, while files were
     /// copied: everything is read again before it counts as a second copy.
     pub missed: bool,
+    /// What to call the broken disk this one replaces ([`AddStep::Replace`]).
+    pub replaces: Option<String>,
 }
+
+/// In the file, the second member while it is replaced. An ALP-OS from
+/// before ADR 0068 reads a mirror with a disk missing then, and opens the one
+/// that has everything, only to look.
+const REPLACED: &str = "replaced";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddStep {
@@ -89,6 +96,10 @@ pub enum AddStep {
     Check,
     /// The person went back to one disk. The new one is no member any more.
     Leave,
+    /// It takes the place of a mirror's broken disk (ADR 0068): in the pool
+    /// (or about to be), and not everything is on it yet. The members are the
+    /// disk that has everything and this one.
+    Replace,
 }
 
 impl AddStep {
@@ -97,6 +108,7 @@ impl AddStep {
             AddStep::Copy => "copy",
             AddStep::Check => "check",
             AddStep::Leave => "leave",
+            AddStep::Replace => "replace",
         }
     }
 }
@@ -108,14 +120,22 @@ impl Adding {
         t.insert("name".into(), self.name.clone().into());
         t.insert("step".into(), self.step.name().into());
         t.insert("missed".into(), self.missed.into());
+        if let Some(old) = &self.replaces {
+            t.insert("replaces".into(), old.clone().into());
+        }
         t
     }
 
     fn from_toml(t: &toml::Value) -> Option<Self> {
         let text = |k: &str| Some(t.get(k)?.as_str()?.to_string());
-        let step = [AddStep::Copy, AddStep::Check, AddStep::Leave]
-            .into_iter()
-            .find(|s| Some(s.name()) == t.get("step").and_then(toml::Value::as_str))?;
+        let step = [
+            AddStep::Copy,
+            AddStep::Check,
+            AddStep::Leave,
+            AddStep::Replace,
+        ]
+        .into_iter()
+        .find(|s| Some(s.name()) == t.get("step").and_then(toml::Value::as_str))?;
         Some(Self {
             part: text("part")?,
             name: text("name").unwrap_or_default(),
@@ -125,24 +145,39 @@ impl Adding {
                 .get("missed")
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(true),
+            replaces: text("replaces"),
         })
     }
 }
 
 impl Record {
+    /// Is a broken disk of the mirror being replaced?
+    pub fn replacing(&self) -> bool {
+        self.adding
+            .as_ref()
+            .is_some_and(|a| a.step == AddStep::Replace)
+    }
+
     pub fn to_toml(&self) -> String {
         let mut t = toml::Table::new();
+        let (mut members, mut names) = (self.members.clone(), self.names.clone());
+        if let Some(a) = self.adding.as_ref().filter(|_| self.replacing()) {
+            members[1] = REPLACED.into();
+            if let Some(n) = names.get_mut(1) {
+                *n = a.replaces.clone().unwrap_or_default();
+            }
+        }
         t.insert("format_version".into(), 1.into());
         t.insert("fs_uuid".into(), self.fs_uuid.clone().into());
         t.insert("data_profile".into(), self.data_profile.clone().into());
         t.insert(
             "members".into(),
-            toml::Value::Array(self.members.iter().map(|m| m.clone().into()).collect()),
+            toml::Value::Array(members.into_iter().map(Into::into).collect()),
         );
-        if !self.names.is_empty() {
+        if !names.is_empty() {
             t.insert(
                 "member_names".into(),
-                toml::Value::Array(self.names.iter().map(|m| m.clone().into()).collect()),
+                toml::Value::Array(names.into_iter().map(Into::into).collect()),
             );
         }
         if !self.encrypted {
@@ -163,7 +198,7 @@ impl Record {
         if t.get("format_version")?.as_integer()? != 1 {
             return None;
         }
-        let members: Vec<String> = t
+        let mut members: Vec<String> = t
             .get("members")?
             .as_array()?
             .iter()
@@ -174,7 +209,7 @@ impl Record {
         }
         // Optional (added in 0.2.8 before the first release); a list that
         // does not match the members is ignored, never an error.
-        let names: Vec<String> = t
+        let mut names: Vec<String> = t
             .get("member_names")
             .and_then(toml::Value::as_array)
             .and_then(|a| {
@@ -195,10 +230,21 @@ impl Record {
             None => 0,
             Some(v) => usize::try_from(v.as_integer()?).ok()?,
         };
+        let mut adding = t.get("adding").and_then(Adding::from_toml);
+        if let Some(a) = adding.take_if(|a| a.step == AddStep::Replace)
+            && members.len() == 2
+            && lost == 0
+        {
+            members[1] = a.part.clone();
+            if let Some(n) = names.get_mut(1) {
+                *n = a.name.clone();
+            }
+            adding = Some(a);
+        }
         Some(Self {
             encrypted,
             lost,
-            adding: t.get("adding").and_then(Adding::from_toml),
+            adding,
             fs_uuid: t.get("fs_uuid")?.as_str()?.to_string(),
             data_profile: t.get("data_profile")?.as_str()?.to_string(),
             members,
@@ -237,7 +283,7 @@ impl Record {
             (0, 0 | 1) => "one_disk",
             (0, _) => "all_space",
         };
-        (place, self.data_profile != "single")
+        (place, self.data_profile != "single" && !self.replacing())
     }
 
     /// How many member disks may be missing with the data still whole:
@@ -378,13 +424,16 @@ pub fn look_only() -> bool {
 /// start)? Stays true until the next start even when the disk comes back,
 /// because the mount does not change by itself.
 ///
-/// A pool that goes back to one disk (ADR 0058) is mounted `degraded` and
-/// writable on purpose: nothing is missing from it.
+/// A pool that goes back to one disk (ADR 0058), or whose broken disk is
+/// replaced (ADR 0068), is mounted `degraded` and writable on purpose: nothing
+/// is missing from it.
 pub fn is_degraded() -> bool {
     record().is_some_and(|r| {
         fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
             let m = match r.adding {
-                Some(a) if a.step == AddStep::Leave => m.replace(",degraded", ""),
+                Some(a) if matches!(a.step, AddStep::Leave | AddStep::Replace) => {
+                    m.replace(",degraded", "")
+                }
                 _ => m,
             };
             mountinfo_degraded(&m, TOP_MNT)
@@ -1412,6 +1461,7 @@ fn copying_to(rec: &mut Record, first: usize) {
         name: rec.name(1),
         step: AddStep::Copy,
         missed: true,
+        replaces: None,
     });
 }
 
@@ -1502,9 +1552,10 @@ fn open_recorded(rec: &Record) -> Result<Opened, String> {
     Ok(opened)
 }
 
-/// Every start while a second disk joins or leaves (ADR 0058). The first
-/// disk has everything, so only that one is waited for in full; a new disk
-/// that is away, slow or broken never keeps the archive closed.
+/// Every start while a second disk joins or leaves (ADR 0058) or replaces a
+/// broken one (ADR 0068). The first disk has everything, so only that one is
+/// waited for in full; a new disk that is away, slow or broken never keeps
+/// the archive closed.
 fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
     let first = rec.members.first().ok_or("no disk in the pool's record")?;
     let nap = || std::thread::sleep(std::time::Duration::from_secs(1));
@@ -1527,8 +1578,13 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
     } else {
         wait_until(|| by_partuuid(&a.part).is_some(), NEW_DISK_WAIT_SECS, nap);
         let new = by_partuuid(&a.part);
-        let opened = pool::open_joining(&dev, new.as_deref(), key.as_ref(), TOP_MNT, &mut System)
-            .map_err(|e| e.to_string())?;
+        let (new_dev, key, r) = (new.as_deref(), key.as_ref(), &mut System);
+        let opened = if a.step == AddStep::Replace {
+            pool::open_replacing(&dev, new_dev, key, &rec.fs_uuid, TOP_MNT, r)
+        } else {
+            pool::open_joining(&dev, new_dev, key, TOP_MNT, r)
+        }
+        .map_err(|e| e.to_string())?;
         // The record has the first disk, then the new one.
         let members: Vec<_> = [Some(dev), new]
             .into_iter()
@@ -1743,9 +1799,7 @@ fn committed_recovery(dev: &str) -> bool {
 
 /// Pure part of [`committed_recovery`].
 fn has_committed(slots: &[u8], going: Option<u8>) -> bool {
-    pool::RECOVERY_SLOTS
-        .iter()
-        .any(|s| slots.contains(s) && Some(*s) != going)
+    !committed_of(slots, going).is_empty()
 }
 
 /// Could the pool be opened again after a Start over that keeps it (owner
@@ -1805,15 +1859,27 @@ fn keep_check(
 /// `None`: these are not the archive's words. The same slot is used on a
 /// disk that joins, so that a new code later replaces the old one on both.
 pub(crate) fn recovery_slot_of(dev: &str, secret: &str) -> Result<Option<u8>, String> {
-    let used = pool::keyslots(&mut System, dev).map_err(|e| e.to_string())?;
-    for s in pool::RECOVERY_SLOTS {
-        if used.contains(&s)
-            && pool::test_recovery(&mut System, dev, secret, s).map_err(|e| e.to_string())?
-        {
+    for s in committed_slots(dev)? {
+        if pool::test_recovery(&mut System, dev, secret, s).map_err(|e| e.to_string())? {
             return Ok(Some(s));
         }
     }
     Ok(None)
+}
+
+/// The recovery slots in use on `dev`, without one that is on its way out.
+/// An error when they cannot be read.
+pub(crate) fn committed_slots(dev: &str) -> Result<Vec<u8>, String> {
+    let going = recovery_state().map(going_slot);
+    let used = pool::keyslots(&mut System, dev).map_err(|e| e.to_string())?;
+    Ok(committed_of(&used, going))
+}
+
+fn committed_of(used: &[u8], going: Option<u8>) -> Vec<u8> {
+    pool::RECOVERY_SLOTS
+        .into_iter()
+        .filter(|s| used.contains(s) && Some(*s) != going)
+        .collect()
 }
 
 /// A new recovery code is waiting for its words to be typed back.
@@ -2080,9 +2146,11 @@ pub fn close() -> Result<(), String> {
             run("umount", &[at])?;
         }
     }
-    // Both mappings, also while a disk leaves (it is no member then).
+    // Every mapping there may be, also of a disk that is no member (one that
+    // leaves, or one that was made ready to replace another).
     let was_open = top_is_there();
-    pool::close(rec.members.len().max(2), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    pool::close(rec.members.len().max(pool::MAPPINGS), TOP_MNT, &mut System)
+        .map_err(|e| e.to_string())?;
     // Not after an unclean stop with nothing opened since.
     if was_open {
         crate::poolcheck::closed();
@@ -2384,7 +2452,7 @@ pub fn start_over(
 fn still_open(rec: &Record) -> bool {
     is_mounted(TOP_MNT)
         || is_mounted(FILES_MNT)
-        || (0..rec.members.len().max(2))
+        || (0..rec.members.len().max(pool::MAPPINGS))
             .any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
 }
 
@@ -2498,6 +2566,43 @@ mod tests {
             lost: 0,
             adding: None,
         }
+    }
+
+    /// A restart in between reads the same; an ALP-OS from before sees a
+    /// mirror with a disk missing, whose disk that has everything it opens.
+    #[test]
+    fn a_replacement_is_in_the_record_and_safe_to_go_back_from() {
+        let mut rec = mirror();
+        rec.names[1] = "New (2 TB)".into();
+        rec.members[1] = "cc".into();
+        rec.adding = Some(Adding {
+            part: "cc".into(),
+            name: "New (2 TB)".into(),
+            step: AddStep::Replace,
+            missed: false,
+            replaces: Some("SanDisk (31 GB)".into()),
+        });
+        let text = rec.to_toml();
+        assert_eq!(Record::from_toml(&text), Some(rec.clone()));
+        let old = Record::from_toml(&text.replace("\"replace\"", "\"unheard of\"")).unwrap();
+        assert_eq!(old.members, ["aa", "replaced"]);
+        assert_eq!(old.names[1], "SanDisk (31 GB)");
+        assert_eq!((old.adding.as_ref(), old.can_lose()), (None, 1));
+        // One full copy until it is done, and no damage is put right yet.
+        assert_eq!(rec.safety(), ("one_disk", false));
+        // Nonsense never becomes a member.
+        rec.adding = None;
+        rec.members.pop();
+        rec.names.pop();
+        let odd = rec.to_toml() + "\n[adding]\npart = \"cc\"\nstep = \"replace\"\n";
+        assert_eq!(Record::from_toml(&odd), Some(rec));
+    }
+
+    #[test]
+    fn a_code_on_its_way_out_opens_no_new_disk() {
+        assert_eq!(committed_of(&[0, 1, 2, 3], Some(2)), [1]);
+        assert_eq!(committed_of(&[0, 2, 3], None), [2]);
+        assert!(committed_of(&[0, 1], Some(1)).is_empty());
     }
 
     /// `df` may name `RAID1` first when only half of the files are on both.
