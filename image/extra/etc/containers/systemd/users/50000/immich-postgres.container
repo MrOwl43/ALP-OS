@@ -27,7 +27,10 @@ Environment=POSTGRES_USER=postgres POSTGRES_DB=immich POSTGRES_INITDB_ARGS=--dat
 Volume=/var/lib/immich/postgres:/var/lib/postgresql/data
 NoNewPrivileges=true
 DropCapability=NET_RAW
-HealthCmd=pg_isready --dbname=immich --username=postgres
+# Over TCP, as the photo service connects: on its first start Postgres runs a
+# passing server for its own setup that listens on the socket only. That one
+# counted as ready, and the photo service failed (0.2.95 laptop test: 3 times).
+HealthCmd=pg_isready --host=127.0.0.1 --dbname=immich --username=postgres
 HealthInterval=30s
 # Ready as soon as Postgres answers (ADR 0015 addendum 2026-12-14): the
 # first regular check runs at the container's start, when Postgres is not
@@ -36,7 +39,7 @@ HealthInterval=30s
 # moment it passes, and podman runs that one at once (podman 5.4.2,
 # libpod/healthcheck.go recreateHealthCheckTimer: startTimer restarts the
 # check's unit). No retries limit: a slow first start is never restarted.
-HealthStartupCmd=pg_isready --dbname=immich --username=postgres
+HealthStartupCmd=pg_isready --host=127.0.0.1 --dbname=immich --username=postgres
 HealthStartupInterval=2s
 HealthStartPeriod=5m
 Notify=healthy

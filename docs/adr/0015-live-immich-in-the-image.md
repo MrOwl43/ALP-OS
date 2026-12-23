@@ -276,3 +276,39 @@ Pairing: the device certificate never needed the photo service; the setup and we
 slide that the phone is paired but photos are not ready (with the reason), and the approved `pair/v1/status` answer
 carries `photo_service` so the app can wait instead of looping on 503 (additive; the app change belongs to
 Alparchive-mobile). The 9-minute unpack on a USB stick is slow but real; it overlaps setup.
+
+### Correction 2026-12-23: owner's 0.2.95 laptop test
+
+**Ready means over TCP.** On its first start Postgres runs a passing server for its own setup that listens on the unix
+socket only (upstream `docker-entrypoint.sh`, `docker_temp_server_start`: `listen_addresses=''`). `pg_isready` without a
+host asked that one, so the database counted as ready too early, and `immich-server` ended three times before it stayed
+up. Both health checks now ask `127.0.0.1`, as the photo service does. VERIFY on the next first setup: no
+`immich-server.service` failure in the boot log.
+
+**A small save on the stick no longer waits behind the unpack.** The owner waited about 5 minutes for the recovery
+words. Making them saves one small file in the index (`keys/pool-recovery.state`, two syncs; confirming saves a few more), and it
+is shown only after that. Linux lets up to a fifth of the memory wait to be written, and the unpack fills that at once;
+with dm-crypt and Btrfs a sync then waits behind all of it. Model (btrfs on dm-crypt on a virtual disk that writes 3 MB/s,
+fed without a pause): one save took 216 s. `index::limit_unwritten` now lets at most 16 MB wait for the index's file
+system (`/sys/fs/btrfs/<uuid>/bdi/max_bytes` with `strict_limit`): the same save took 2 to 8 s, at the same write speed.
+64 MB gave 18 to 63 s; dm-crypt's `no_write_workqueue` alone 50 to 62 s. Pausing the unpack was not needed.
+
+The limit alone makes the unpack slower: podman's staged copies, some of which were deleted before they reached the
+stick, are now always written. So the loader also stages in the user's RAM folder when 6 GB of memory is available and
+the image fits there; otherwise, and for the try after a failed pull, next to the store as before. Same model, a pull of
+300 MB (two runs each, except the limit alone):
+
+| | a save during the unpack | unpacked | all on the stick |
+|---|---|---|---|
+| 0.2.95 | 158 and 169 s | 180 and 195 s | 224 and 227 s |
+| limit alone (little memory) | 0.6 to 0.7 s | 242 s | 243 s |
+| RAM staging alone | 104 s twice | 5 and 6 s | 127 and 129 s |
+| both (16 GB laptop) | 0.2 to 5.2 s | 117 to 119 s | 118 to 120 s |
+
+Both are kept: RAM staging alone still makes the owner wait minutes for the words. It does say "unpacked" much earlier,
+because the data still waits in memory; the model does not unpack anything, so how much of that a real podman gains is
+not known. On a computer with little memory the photo service starts about a third later, in return for the words.
+
+VERIFY on a laptop with a real stick (its speed, cache and flush times are not modelled): the line "recovery code made:
+password check N s, saving it N s" (0.2.95 logged nothing there, so the cause is shown in the model, not by its log),
+and the "unpacked in" lines (0.2.95: 583, 173 and 58 s).

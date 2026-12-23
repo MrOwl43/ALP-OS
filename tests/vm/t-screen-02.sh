@@ -287,14 +287,14 @@ cat >/run/t-screen-02-back.sh <<'BACK'
 for _ in $(seq 120); do
     if [ "$(systemctl is-active alp-screen.service)" = active ] && [ "$(systemctl is-active alp-live-screen.service)" != active ]; then
         sleep 10
-        echo "SCR2 BACK screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service)" >/dev/console
-        exit 0
+        back=yes
+        break
     fi
     sleep 1
 done
 echo "SCR2 BACK screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service)" >/dev/console
 # Why the screen did not come back (seen 2026-12-22): its journal, the seat.
-{ journalctl -b -o short-monotonic --no-pager -u alp-screen.service -u alp-live-screen.service | tail -n 40
+[ "${back:-}" = yes ] || { journalctl -b -o short-monotonic --no-pager -u alp-screen.service -u alp-live-screen.service | tail -n 40
   loginctl list-sessions --no-legend; systemctl show -p ActiveState,SubState,Result,NRestarts alp-screen.service
   journalctl -b -o short-monotonic --no-pager | grep -iE 'tty1|seat0|vhangup|session c[0-9]+ ' | tail -n 20
 } 2>&1 | sed 's/^/SCR2 BACK-DIAG /' >/dev/console

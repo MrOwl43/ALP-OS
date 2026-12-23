@@ -15,9 +15,13 @@
    `device remove` old. `btrfs replace` gives new the number and UUID of old, so old could be mixed in again when it is
    plugged in; it also refuses a smaller disk and cannot be paused.
 2. **Good holds everything at any moment.** Each piece lacks one disk at most. Good alone opens if new dies half way.
-3. **Old is never written to or opened again.** Encrypted, it is never unlocked. Not encrypted, the kernel forgets every
-   disk it knows (`scan --forget`) and is told of new only; after the mount the paths in use are looked at, and the pool
-   is closed when another one is among them. Old is not erased either: it may be the last rescue.
+3. **Old is never written to or opened again.** Encrypted, it is never unlocked. Not encrypted, old still
+   says that it is a member. So at **every** opening, for ever after: every other partition with the pool's file system id
+   is held open for ourselves (`O_EXCL`), so btrfs cannot open it; the kernel forgets every disk it knows
+   (`scan --forget`) and is told of the members only; after the mount no other disk may be in use, or the pool is closed
+   and it is tried again. A general device scan is never used: it takes the disk with the highest generation, and old has
+   that when it was written to on another computer (seen: the newer files were gone). Old is not erased either: it may be
+   the last rescue.
 4. **New joins where the archive is opened.** With a disk missing the archive is open only to look, and a remount is
    refused while there is a log. So: new is erased and locked, the record is written, the archive is closed and opened.
    That mount is writable, and new joins before anything else can write. Every later start does the same, so a power cut
@@ -37,9 +41,12 @@
 11. **The record** says `[adding] step = "replace"`. The second member is written as `replaced`, a name that no disk has:
     an older ALP-OS then sees a mirror with a disk missing and opens good, only to look.
 12. **The end:** nothing is left on old, so it leaves; what was kept once becomes `raid1`; the archive is opened once more
-    without `degraded`; then the record says `raid1`. If new missed writes, everything is read again first.
+    without `degraded`; then the record says `raid1`. If either disk missed writes, everything is read again first.
 13. **No way back to one disk** during a replacement (`can_leave` false). If new fails, another one is chosen.
-14. **A restore** takes the disks the archive's own newest superblock names (`dump-super -f`), so an old disk that is
+14. **Good can miss writes too** (a loose cable), and then the newest files are on new only. Good is watched every 5 s like
+    a disk of a mirror; copying stops at once, both disks are read and good gets what it missed, then copying goes on
+    (state `repairing`). Until then nothing says that good has everything, and old is not taken out.
+15. **A restore** takes the disks the archive's own newest superblock names (`dump-super -f`), so an old disk that is
     still connected is not taken for a member.
 
 ## What the kernel does (7.0.14, btrfs-progs 6.14)

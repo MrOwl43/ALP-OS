@@ -239,6 +239,60 @@ impl FamilySync {
 /// screen offers Restart gallery (UX strategy 0.2.89).
 const GALLERY_STUCK_SECS: u64 = 600;
 
+/// Why no phone can be paired now (owner's 0.2.95 test: a phone paired
+/// before the photo service was up and never got its password): pairing
+/// starts only when the service answers and the phone password is ready.
+/// `gallery` is the cached `immich` block; `None`: pairing may start.
+fn gallery_wait(
+    paused: bool,
+    gallery: &Value,
+    phone_pw_ready: bool,
+    phone_pw_refused: bool,
+) -> Option<Fail> {
+    if paused {
+        return Some(Fail::new(
+            "space.full",
+            "There is no room left, so phones cannot save photos now. Make room or use a bigger disk.",
+        ));
+    }
+    match gallery["state"].as_str() {
+        Some("ready") if phone_pw_ready => None,
+        // Up, but the family account was refused (tried again by itself):
+        // "still starting" would be wrong, and could stay for good.
+        Some("ready") if phone_pw_refused => Some(Fail::new(
+            "pair.password_late",
+            "The gallery is running, but it has not made the password for your phone yet. This computer tries again every 30 seconds, and the code for your phone shows as soon as it works. If this stays for 10 minutes, press Restart gallery on the gallery page (after setup).",
+        )),
+        state if state == Some("failed") || gallery["stuck"].as_bool() == Some(true) => {
+            Some(Fail::new(
+                "pair.gallery_stopped",
+                "The gallery did not start. Finish setup, then press Restart gallery on the gallery page. The code for your phone shows once the gallery is ready.",
+            ))
+        }
+        _ => Some(Fail::new(
+            "pair.gallery_starting",
+            "The gallery is still starting. This can take several minutes after the first start or an update. The code for your phone shows as soon as it is ready.",
+        )),
+    }
+}
+
+/// What an approved phone's status answer adds. Signing in needs the photo
+/// service: say how it is, so the app can wait instead of looping on 503.
+/// `sign_in` lets the app sign in by itself: the answer goes over the
+/// pinned connection to the one phone that holds this request's id and was
+/// approved on the screen; the password is never in the QR.
+fn approved_extras(v: &mut Value, gallery: &Value, phone_pw: Option<&str>) {
+    let st = &gallery["state"];
+    v["photo_service"] = if st.is_null() {
+        json!("unknown")
+    } else {
+        st.clone()
+    };
+    if let Some(p) = phone_pw {
+        v["sign_in"] = json!({"email": immich::FAMILY_EMAIL, "password": p});
+    }
+}
+
 /// How long the family worker waits after a refused try.
 const FAMILY_RETRY: Duration = Duration::from_secs(30);
 
@@ -819,7 +873,13 @@ fn status_for(key: &str) -> u16 {
         "ml.missing" => 404,
         "faces.picture" | "faces.failed" => 500,
         "phone.reset_gone" => 410,
-        "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
+        "terminal.running"
+        | "terminal.no_password"
+        | "pair.no_archive"
+        | "pair.gallery_starting"
+        | "pair.gallery_stopped"
+        | "pair.password_late"
+        | "space.full" => 409,
         "admin_shell.running" | "admin_shell.no_password" => 409,
         "admin_shell.unavailable" => 404,
         "admin_shell.failed" => 500,
@@ -1286,7 +1346,7 @@ impl Live {
             pairing: Mutex::new(pairing::Pairing::default()),
             prefs: Arc::new(Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH)))),
             prefs_file: prefs::PATH.into(),
-            clock_set: clock::set_base,
+            clock_set: clock::set_by_person,
             display_pending: Mutex::new(None),
             randr: display::randr,
             revert_after: Duration::from_secs(15),
@@ -2227,7 +2287,9 @@ impl Live {
             return Err(not_open());
         }
         let pw = password_field(req)?;
+        let start = Instant::now();
         self.check_password(&pw)?;
+        let checked = start.elapsed();
         let passphrase = zeroize::Zeroizing::new(
             b.get("passphrase")
                 .and_then(Value::as_str)
@@ -2259,6 +2321,12 @@ impl Live {
         let code = recovery::generate()?;
         let secret = code.unlock_secret(&passphrase);
         (self.rec.bind)(&secret).map_err(|e| recovery_fail(&e))?;
+        // How long the owner waited, and for what (0.2.95: about 5 minutes).
+        eprintln!(
+            "alpd: recovery code made: password check {} s, saving it {} s",
+            checked.as_secs(),
+            (start.elapsed() - checked).as_secs()
+        );
         let ask = recovery_positions()?;
         *pending = Some(PendingRecovery {
             made: Instant::now(),
@@ -3483,6 +3551,26 @@ impl Live {
         setup_or_open(self.require_index, state)
     }
 
+    /// [`gallery_wait`] for this computer, now.
+    fn gallery_wait_now(&self) -> Option<Fail> {
+        let paused = *lock(&self.paused);
+        let ready = immich::family_has_phone_password() && immich::phone_password().is_some();
+        let refused = lock(&self.family.last_error).is_some();
+        gallery_wait(paused, &lock(&self.immich).state, ready, refused)
+    }
+
+    /// The one rule for offering a pairing code (`pair/open`).
+    fn may_pair(&self) -> Result<(), Fail> {
+        let wait = self.gallery_wait_now();
+        // The photo service starts only with the archive: with none open,
+        // that is the thing to say (laptop report 0.2.88).
+        let state = lock(&self.immich).state["state"].clone();
+        if wait.is_none() || matches!(state.as_str(), None | Some("off")) {
+            self.need_archive_for_phones()?;
+        }
+        wait.map_or(Ok(()), Err)
+    }
+
     /// Phones connect to the photo service, which (with nginx) starts
     /// only once the archive is open.
     fn need_archive_for_phones(&self) -> Result<(), Fail> {
@@ -4068,19 +4156,16 @@ impl Live {
             "pair/v1/status" if post => body(req).map(|b| {
                 let id = b["id"].as_str().unwrap_or("");
                 let mut v = lock(&self.pairing).status(id);
-                // Pairing does not need the photo service, signing in does:
-                // say how it is, so the app can wait instead of looping on 503.
                 if v["state"] == "approved" {
-                    let st = lock(&self.immich).state["state"].clone();
-                    v["photo_service"] = if st.is_null() { json!("unknown") } else { st };
+                    let pw =
+                        immich::phone_password().filter(|_| immich::family_has_phone_password());
+                    let gallery = lock(&self.immich).state.clone();
+                    approved_extras(&mut v, &gallery, pw.as_ref().map(|p| p.as_str()));
                 }
                 Response::json(200, &v)
             }),
             "pair/open" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
-                // No QR before the archive is open: the photo service and
-                // its web server start only then, so a phone that scanned
-                // it could never connect (laptop report 0.2.88).
-                self.need_archive_for_phones()?;
+                self.may_pair()?;
                 let addrs = qr_addresses(&live::addresses(&live::ports()))?;
                 // Never a QR the phone cannot use (0.2.5 field report): nginx
                 // must already send a certificate naming every address in it.
@@ -4767,9 +4852,13 @@ impl Live {
     /// `pairing` (ADR 0017): the open window, phones waiting for approval,
     /// paired devices and the mode.
     fn pairing_json(&self) -> Value {
+        let wait = self.may_pair().err().map(|f| fail_json(&f));
         let mut p = lock(&self.pairing);
         let open = index::is_open();
         json!({
+            // Why `pair/open` would refuse now, for the pages that offer
+            // pairing (`null`: the gallery is ready).
+            "wait": wait,
             "window_seconds": p.window_left(),
             "pending": p.pending().iter().map(|r| json!({
                 "id": r.id, "name": r.name, "model": r.model, "os": r.os, "code": r.code,
@@ -4930,8 +5019,9 @@ impl Live {
         // by the names the user saw in the installer (ALP-STO-001).
         let missing = pool::missing_disks();
         let degraded = pool::is_degraded();
-        let saving = !degraded && pool::record().is_some_and(|r| missing.len() <= r.can_lose());
-        let disk_error = disk_add::missing_fail(pool::record().as_ref(), &missing, degraded)
+        let rec = pool::record();
+        let saving = !degraded && rec.as_ref().is_some_and(|r| missing.len() <= r.can_lose());
+        let disk_error = disk_add::missing_fail(rec.as_ref(), &missing, degraded, repair::noted())
             .unwrap_or_else(|| {
                 look_only_fail(&missing, pool::look_only()).or_else(|| {
                     disk_missing_fail(
@@ -5116,7 +5206,7 @@ impl Live {
         if self.require_index
             && st == immich::State::Ready
             && index::lock_state() == "open"
-            && immich::family_key().is_none()
+            && !immich::family_has_phone_password()
             && !immich_restore::pending()
         {
             self.start_family_worker();
@@ -6735,7 +6825,10 @@ impl Live {
     fn power_off(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let scheduled = b.get("scheduled").and_then(Value::as_bool) == Some(true);
-        if scheduled && let Some(why) = reboot_schedule::skip_reason(&self.busy_for_restart()) {
+        if scheduled
+            && let Some(why) = reboot_schedule::skip_reason(&self.busy_for_restart())
+                .or_else(|| self.scheduled_not_due())
+        {
             // Said in the log (owner): the next time of the schedule tries again.
             eprintln!("alpd: scheduled restart skipped: {why}");
             return Err(Fail::new(
@@ -6763,6 +6856,23 @@ impl Live {
             202,
             &json!({"job": self.start_power(restart, open)}),
         ))
+    }
+
+    /// Why the timer fired without a restart being due (ADR 0053), or None:
+    /// then the scheduled time is noted and the restart goes on.
+    fn scheduled_not_due(&self) -> Option<String> {
+        let p = lock(&self.prefs).clone();
+        let Some(s) = &p.reboot else {
+            return Some("no restart is scheduled".into());
+        };
+        reboot_schedule::gate(
+            s,
+            clock::now(),
+            reboot_schedule::uptime_secs(),
+            reboot_schedule::local_in(p.time_zone.as_deref()),
+            &self.prefs_file.with_file_name(reboot_schedule::DONE_FILE),
+        )
+        .err()
     }
 
     /// What would make a scheduled restart wait (ADR 0053).
@@ -6958,6 +7068,16 @@ impl Live {
             }
         });
         drop(auth);
+        // After the ticket, so the next start's clock is not before it. A
+        // failing stick must not keep the computer from turning off.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            clock::remember();
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            eprintln!("alpd: clock: the time was not kept (the stick did not answer)");
+        }
         step(
             self,
             "saving",
@@ -9091,6 +9211,63 @@ mod tests {
         );
     }
 
+    /// Owner's 0.2.95 test: no pairing code while the photo service is
+    /// still starting; the pairing pages say so and ask again.
+    #[test]
+    fn no_pairing_code_before_the_gallery_is_ready() {
+        let l = live("pair-gallery");
+        lock(&l.immich).state = json!({"state": "starting"});
+        let (s, v) = call(&l, "POST", "pair/open", "{}");
+        assert_eq!(
+            (s, v["error"]["key"].as_str()),
+            (409, Some("pair.gallery_starting")),
+            "{v}"
+        );
+        assert_eq!(
+            l.state(true)["pairing"]["wait"]["key"],
+            "pair.gallery_starting"
+        );
+        let key =
+            |paused, gallery: Value, pw| gallery_wait(paused, &gallery, pw, false).map(|f| f.key);
+        let ready = json!({"state": "ready"});
+        assert_eq!(key(false, ready.clone(), true), None);
+        // Up, but the phone password is not made yet.
+        assert_eq!(
+            key(false, ready.clone(), false),
+            Some("pair.gallery_starting")
+        );
+        // The password was refused: said, not "still starting" for good.
+        assert_eq!(
+            gallery_wait(false, &ready, false, true).map(|f| f.key),
+            Some("pair.password_late")
+        );
+        assert!(gallery_wait(false, &ready, true, true).is_none());
+        assert_eq!(key(true, ready, true), Some("space.full"));
+        for k in ["space.full", "pair.gallery_stopped", "pair.password_late"] {
+            assert_eq!(status_for(k), 409);
+        }
+        for bad in [
+            json!({"state": "failed"}),
+            json!({"state": "starting", "stuck": true}),
+        ] {
+            assert_eq!(key(false, bad, false), Some("pair.gallery_stopped"));
+        }
+    }
+
+    /// The approved phone gets its sign-in over the pinned connection.
+    #[test]
+    fn an_approved_phone_gets_its_sign_in_once_the_password_is_made() {
+        let mut v = json!({"state": "approved"});
+        approved_extras(&mut v, &json!({"state": "ready"}), Some("cake-1234"));
+        assert_eq!(v["sign_in"]["password"], "cake-1234");
+        assert_eq!(v["sign_in"]["email"], immich::FAMILY_EMAIL);
+        assert_eq!(v["photo_service"], "ready");
+        let mut v = json!({"state": "approved"});
+        approved_extras(&mut v, &Value::Null, None);
+        assert!(v.get("sign_in").is_none());
+        assert_eq!(v["photo_service"], "unknown");
+    }
+
     /// The gallery proxy's question: never answered to a browser (it sends
     /// `Sec-Fetch-Site` or `Origin`), only to GET, and without a family
     /// key there is nothing to give (the test machine has none).
@@ -10331,6 +10508,22 @@ mod tests {
         assert_eq!(s, 409);
         assert!(e["error"]["message"].as_str().unwrap().contains("update"));
         assert!(lock(&l.power_job).is_none());
+    }
+
+    #[test]
+    fn a_timer_that_fires_at_the_wrong_time_restarts_nothing() {
+        let l = live("scheduled-not-due");
+        lock(&l.prefs)
+            .apply(&json!({"reboot_schedule":
+                {"every": "once", "time": "03:00", "date": "2000-01-01"}}))
+            .unwrap();
+        let (s, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (409, Some("power.scheduled_skipped")),
+            "{e}"
+        );
+        assert!(lock(&l.power_job).is_none(), "no shutdown started");
     }
 
     #[test]

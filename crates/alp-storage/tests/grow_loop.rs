@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use alp_hw::{DiskId, PoolMember, PoolPlan, Protection, RaidProfile};
 use alp_storage::grow::{self, Balance, Facts, Step, Way};
 use alp_storage::pool::{self, Opened, Out, Run, System};
+use alp_storage::scrub::{self, Phase};
 
 const GIB: u64 = 1 << 30;
 
@@ -270,6 +271,7 @@ impl Run for Guard<'_> {
             "btrfs",
             "cryptsetup",
             "dd",
+            "lsblk",
             "mkdir",
             "mkfs.btrfs",
             "mount",
@@ -277,10 +279,40 @@ impl Run for Guard<'_> {
             "sleep",
             "test",
             "touch",
+            "udevadm",
             "umount",
             "wipefs",
         ];
         assert!(known.contains(&program), "{program} is not known here");
+        self.r.run(program, args, stdin)
+    }
+}
+
+/// A container has no udev: write down what it knows of the disk `dev`, where
+/// `lsblk` looks for it.
+fn as_udev_knows(dev: &str) {
+    if Path::new("/run/udev/control").exists() {
+        return;
+    }
+    let id = sh("blkid", &["-p", "-o", "value", "-s", "UUID", dev]);
+    let number = sh("lsblk", &["-dnro", "MAJ:MIN", dev]);
+    fs::create_dir_all("/run/udev/data").unwrap();
+    let text = format!("I:1\nE:ID_FS_TYPE=btrfs\nE:ID_FS_UUID_ENC={id}\n");
+    fs::write(format!("/run/udev/data/b{number}"), text).unwrap();
+    assert_eq!(sh("lsblk", &["-dnro", "UUID", dev]), id);
+}
+
+/// udev tells the kernel about the disk `old` right before every mount.
+struct Udev<'a> {
+    old: String,
+    r: Guard<'a>,
+}
+
+impl Run for Udev<'_> {
+    fn run(&mut self, program: &str, args: &[String], stdin: Option<&[u8]>) -> Out {
+        if program == "mount" {
+            sh("btrfs", &["device", "scan", &self.old]);
+        }
         self.r.run(program, args, stdin)
     }
 }
@@ -448,7 +480,7 @@ fn going_back_to_one_disk_loses_nothing() {
     lab.close();
 
     // The new disk is still connected and must not join by itself.
-    pool::open_without(&a, Some(&b), None, &lab.mnt, r).unwrap();
+    pool::open_without(&a, None, &lab.mnt, r).unwrap();
     let d = grow::devices(&lab.mnt, r).unwrap();
     assert_eq!(d.iter().filter(|d| d.path.is_none()).count(), 1, "{d:?}");
     grow::unmark(&b, r).unwrap();
@@ -715,7 +747,7 @@ fn whole(lab: &Lab, pair: &[String; 2], sums: &str) {
 fn a_broken_disk_is_replaced_whichever_it_is() {
     for lost in [0, 1] {
         let lab = Lab::new(&format!("replace{lost}"));
-        let (a, b, id, first) = mirror(&lab, 60);
+        let (a, b, id, first) = mirror(&lab, 35);
         let r = &mut lab.guard();
         let pair = [a, b];
         let both = pair.clone().map(|d| (d, true));
@@ -833,6 +865,71 @@ fn a_broken_disk_is_replaced_whichever_it_is() {
         lab.detach(&old);
         assert_eq!(old_sum(), old_was, "the old disk was written to");
     }
+}
+
+/// The replaced disk of an unencrypted archive was used on another computer
+/// until it looked newer than the good ones. It is plugged in again, and udev
+/// is as quick as it can be: the archive still opens from its own disks.
+#[test]
+#[ignore = "needs root, btrfs and loop devices; see the top of the file"]
+fn a_replaced_disk_used_elsewhere_never_comes_back() {
+    let lab = Lab::new("elsewhere");
+    let (good, old, id, _) = mirror(&lab, 20);
+    let new = lab.make_disk("c.img", 2 * GIB);
+    let ours = [good.clone(), new.clone()];
+    let r = &mut lab.guard();
+    let udev = &mut Udev {
+        old: old.clone(),
+        r: lab.guard(),
+    };
+    let sum = || sh("sha256sum", &[&lab.disk("b.img").to_string_lossy()]);
+    let was = sum();
+    for d in [&good, &old] {
+        as_udev_knows(d);
+    }
+    // While it is replaced: opened again and again, and written to.
+    let mut sums = String::new();
+    for i in 0..3 {
+        let how = pool::open_replacing(&good, Some(&new), None, &id, &lab.mnt, udev);
+        assert_eq!(how.unwrap(), Opened::Full);
+        lab.write(&format!("new{i}"), 20);
+        sums = lab.sums();
+        lab.close();
+        assert_eq!(sum(), was, "the old disk was written to");
+    }
+    pool::open_replacing(&good, Some(&new), None, &id, &lab.mnt, r).unwrap();
+    replace_to_the_end(&lab, &ours);
+    lab.close();
+
+    // On the other computer.
+    let generation = |d: &str| -> u64 {
+        let text = sh("btrfs", &["inspect-internal", "dump-super", d]);
+        let line = text.lines().find_map(|l| l.strip_prefix("generation\t"));
+        line.unwrap().trim().parse().unwrap()
+    };
+    lab.own(&old);
+    sh("btrfs", &["device", "scan", "--forget"]);
+    sh("mount", &["-o", "degraded", &old, &lab.mnt]);
+    while generation(&old) < generation(&good) + 20 {
+        lab.write("elsewhere", 1);
+        sh("btrfs", &["filesystem", "sync", &lab.mnt]);
+    }
+    lab.close();
+
+    let was = sum();
+    let there = |d: &String| (d.clone(), true);
+    let both = [there(&good), there(&new)];
+    let how = pool::open_plain(&both, 1, &lab.mnt, udev).unwrap();
+    assert_eq!(how, Opened::Full);
+    lab.check(&sums, "opened with the old one there");
+    let list = grow::devices(&lab.mnt, r).unwrap();
+    assert_eq!((list.len(), grow::strays(&list, &ours).len()), (2, 0));
+    lab.write("after", 10);
+    let sums = format!("{sums}\n{}", lab.sums());
+    lab.close();
+    assert_eq!(sum(), was, "the old disk was written to");
+    lab.detach(&old);
+    whole(&lab, &ours, &sums);
 }
 
 fn sh_may(cmd: &str, args: &[&str]) {
@@ -1165,4 +1262,142 @@ fn sh_key(lab: &Lab, dev: &str, key: &alp_crypto::keys::PoolKey) {
     let r = &mut lab.guard();
     pool::open(&[gone, (dev.to_string(), true)], 1, key, &lab.mnt, r).unwrap();
     sh("umount", &[&lab.mnt]);
+}
+
+/// The disk that has everything stops taking writes for a while (its file is
+/// on a file system that is full), and files are saved meanwhile: only the
+/// new disk has them. Repaired as `alp-pool-check@` does it while files are
+/// copied, stopped half way and gone on with, it alone has every file again;
+/// without the repair it does not (`alp_live::repair`).
+#[test]
+#[ignore = "needs root, btrfs and loop devices; see the top of the file"]
+fn the_good_disk_misses_files_and_gets_them_back() {
+    for way in [Way::Both, Way::Replace] {
+        let lab = Lab::new(if way == Way::Both {
+            "behind"
+        } else {
+            "rbehind"
+        });
+        let r = &mut lab.guard();
+        let (a, id) = if way == Way::Both {
+            let (a, _) = one_disk(&lab, 30);
+            lab.close();
+            (a, String::new())
+        } else {
+            let (a, b, id, _) = mirror(&lab, 30);
+            lab.detach(&b);
+            (a, id)
+        };
+        lab.detach(&a);
+        let small = lab.attach(&lab.file("small.img", 1800 << 20));
+        lab.own(&small);
+        // Full means full, and empty again right after: no groups of its own.
+        sh("mkfs.btrfs", &["-q", "--mixed", &small]);
+        let place = lab.outer.join("small");
+        fs::create_dir(&place).unwrap();
+        let place = &*place.to_string_lossy();
+        sh("mount", &["-t", "btrfs", &small, place]);
+        let (from, file) = (lab.disk("a.img"), format!("{place}/a.img"));
+        sh("cp", &["--sparse=always", &from.to_string_lossy(), &file]);
+        let a = lab.attach(Path::new(&file));
+        let new = lab.make_disk("c.img", HARD);
+        let open = |a: &str, new: Option<&str>| {
+            let r = &mut lab.guard();
+            if way == Way::Both {
+                pool::open_joining(a, new, None, &lab.mnt, r)
+            } else {
+                pool::open_replacing(a, new, None, &id, &lab.mnt, r)
+            }
+        };
+        assert_eq!(open(&a, Some(&new)).unwrap(), Opened::Full);
+        if way == Way::Both {
+            grow::add(&lab.mnt, &new, r).unwrap();
+            to_the_end(&lab, way);
+        } else {
+            // What btrfs keeps about the files was moved, and the places with
+            // room: every new file goes to the new disk too.
+            let list = grow::usage(&lab.mnt, r).unwrap();
+            let lost = grow::strays(&list, &[a.clone(), new.clone()])[0].id;
+            let what = format!("-mdevid={lost}");
+            sh(
+                "btrfs",
+                &["balance", "start", &what, "-dusage=95", &lab.mnt],
+            );
+        }
+        grow::clear_errors(&lab.mnt, r).unwrap();
+
+        let fill = format!(
+            "dd if=/dev/zero of={place}/fill bs=1M; sync -f {place}; \
+             dd if=/dev/zero of={place}/fill2 bs=4k; sync -f {place}"
+        );
+        sh_may("sh", &["-c", &fill]);
+        for i in 0..20 {
+            lab.write(&format!("while-away{i}"), 4);
+        }
+        sh("btrfs", &["filesystem", "sync", &lab.mnt]);
+        let again = format!("rm -f {place}/fill {place}/fill2; sync -f {place}");
+        sh("sh", &["-c", &again]);
+        // What `repair::look` sees, and nothing on the new disk.
+        let missed = grow::errors(&lab.mnt, &a, r).unwrap();
+        assert!(missed > 0, "{way:?}: it took everything");
+        assert_eq!(grow::errors(&lab.mnt, &new, r), Some(0));
+        let sums = lab.sums();
+        lab.close();
+        lab.detach(&new);
+
+        // The first disk as it is now, alone: the last files are not there.
+        let copy = lab.disk("copy.img");
+        lab.detach(&a);
+        sh("cp", &["--sparse=always", &file, &copy.to_string_lossy()]);
+        let c = lab.attach(&copy);
+        let how = open(&c, None);
+        let whole = how.is_ok() && {
+            fs::write("/proc/sys/vm/drop_caches", "3").unwrap();
+            lab.sums_or("true") == sums
+        };
+        eprintln!("{way:?}: {missed} errors; alone, not repaired: {how:?}");
+        assert!(!whole, "{way:?}: nothing was missing");
+        sh_may("umount", &[&lab.mnt]);
+        lab.detach(&c);
+        fs::remove_file(&copy).unwrap();
+
+        let a = lab.attach(Path::new(&file));
+        let new = lab.attach(&lab.disk("c.img"));
+        assert_eq!(open(&a, Some(&new)).unwrap(), Opened::Full);
+        let run_scrub = |how: &str| {
+            lab.own(&a);
+            let args = ["scrub", how, "-B", "-c", "3", &a];
+            Command::new("btrfs").args(args).spawn().unwrap()
+        };
+        let mut p = run_scrub("start");
+        std::thread::sleep(Duration::from_millis(100));
+        sh_may("btrfs", &["scrub", "cancel", &lab.mnt]);
+        p.wait().unwrap();
+        let status = || scrub::status(&lab.mnt, &mut lab.guard()).unwrap();
+        // Stopped, but btrfs may say "finished".
+        let stopped = status();
+        assert!(stopped.doubtful, "{stopped:?}");
+        let how = match stopped.or_again(false).phase {
+            Phase::Stopped => "resume",
+            Phase::Never => "start",
+            _ => panic!("{stopped:?}"),
+        };
+        eprintln!("{way:?}: stopped, {how} next: {stopped:?}");
+        assert!(run_scrub(how).wait().unwrap().success());
+        let end = status();
+        assert_eq!((end.phase, end.lost), (Phase::Finished, 0), "{end:?}");
+        lab.close();
+        lab.detach(&new);
+
+        if way == Way::Both {
+            // The way back to one disk.
+            pool::open_without(&a, None, &lab.mnt, r).unwrap();
+        } else {
+            open(&a, None).unwrap();
+        }
+        lab.check(&sums, "the first disk alone, repaired");
+        lab.close();
+        lab.detach(&a);
+        sh("umount", &[place]);
+    }
 }

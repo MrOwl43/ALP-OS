@@ -65,6 +65,9 @@ terabytes, so a copy takes hours to days, on a computer that people use, turn of
     - Missing at the start: opened read-only, like a mirror with a missing disk. Connect it, or go
       back to one disk.
     - It breaks: go back to one disk, then add another.
+    - **The first disk drops out** (added 2026-12-23): then the newest files are on the new disk only. It is noted as in
+      ADR 0063, copying stops, and after the next open with both disks everything is read and the first one gets what it
+      missed. Until then the page and the alert say so, and going back to one disk is refused (`disk_add.behind`).
 11. **Going back to one disk** is possible until copying is done, with the password. The archive is
     opened without the new disk and converted back to one copy of the data (metadata `dup`). The
     other disk still holds parts of the files, encrypted if the archive is; the page says to format

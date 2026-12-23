@@ -309,6 +309,11 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
         ("checking", _) => ("add.run.checking.t", "add.run.checking", ""),
         ("closed", _) => ("add.run.title", "add.run.closed", ""),
         ("away", _) => ("add.run.away.t", "add.run.away", "warn"),
+        ("repairing", Some("away")) => ("add.run.behind_away.t", "add.run.behind_away", "bad"),
+        ("repairing", Some("failed")) => {
+            ("add.run.behind_failed.t", "add.run.behind_failed", "bad")
+        }
+        ("repairing", _) => ("add.run.repairing.t", "add.run.repairing", "warn"),
         ("leaving", Some("no_room")) => ("add.run.leaving.t", "add.run.no_room", "warn"),
         ("leaving", Some("damaged")) => ("add.run.leaving.t", "add.run.damaged", "bad"),
         ("leaving", Some("new_disk" | "other")) => ("add.run.leaving.t", "add.run.other", "warn"),
@@ -355,7 +360,9 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
         percent: percent.filter(|_| known),
         level,
         can_leave: a["can_leave"] == true,
-        can_retry: state == "trouble" || (state == "leaving" && !level.is_empty()),
+        can_retry: state == "trouble"
+            || (state == "leaving" && !level.is_empty())
+            || (state == "repairing" && why == Some("failed")),
     })
 }
 
@@ -595,6 +602,9 @@ mod tests {
             ("reopening", None),
             ("closed", None),
             ("away", None),
+            ("repairing", None),
+            ("repairing", Some("away")),
+            ("repairing", Some("failed")),
             ("trouble", Some("new_disk")),
             ("trouble", Some("no_room")),
             ("trouble", Some("damaged")),
@@ -626,9 +636,14 @@ mod tests {
                 assert_eq!(p.percent, Some(41));
                 assert!(p.detail.contains("41 GB of 100 GB"), "{}", p.detail);
             }
+            // Then the first disk alone is not a full copy.
+            if state == "repairing" {
+                assert!(p.line.contains("only on New disk"), "{}", p.line);
+                assert!(!p.line.contains("safe") && !p.line.contains("full copy"));
+            }
             assert_eq!(
                 p.can_retry,
-                state == "trouble" || why == Some("no_room"),
+                state == "trouble" || matches!(why, Some("no_room" | "failed")),
                 "{state}"
             );
         }

@@ -72,7 +72,7 @@ fn refused(why: &str) -> Fail {
     let (key, words) = match why {
         "adding" => (
             "disk_add.running",
-            "A second hard disk is being added already.",
+            "Files are being copied to a new hard disk already.",
         ),
         "two_disks" => (
             "disk_add.two_disks",
@@ -84,11 +84,11 @@ fn refused(why: &str) -> Fail {
         ),
         "older_copy" => (
             "disk_add.older_copy",
-            "The newest photos are only on the hard disk that is missing now, so it cannot be replaced. Connect it again and restart ALP-OS. If it is broken, copy your photos from the other hard disk to another place.",
+            "The newest photos are only on the hard disk that is missing or broken, so it cannot be replaced. Connect it again and restart ALP-OS. If it is broken, copy your photos from the other hard disk to another place.",
         ),
         "copy_unknown" => (
             "disk_add.copy_unknown",
-            "ALP-OS cannot tell whether the newest photos are on the hard disk that is left, so the missing one cannot be replaced. Connect it again and restart ALP-OS. If it is broken, copy your photos from the other hard disk to another place.",
+            "ALP-OS cannot tell whether the newest photos are on the hard disk that is left, so the other one cannot be replaced. Connect it again and restart ALP-OS. If it is broken, copy your photos from the other hard disk to another place.",
         ),
         "folder" => (
             "disk_add.folder",
@@ -96,7 +96,7 @@ fn refused(why: &str) -> Fail {
         ),
         _ => (
             "disk_add.not_open",
-            "Your ALP-Archive has to be open, with its hard disk connected. Then add the second one.",
+            "Your ALP-Archive has to be open, with its hard disk connected. Then try again.",
         ),
     };
     Fail::new(key, words)
@@ -138,6 +138,9 @@ pub(super) fn failed(id: &str, message: &str) -> Fail {
             "The new hard disk is ready, but your ALP-Archive could not use it yet. Restart ALP-OS; the copying then goes on by itself. Your photos are safe on the other hard disk.",
         );
     }
+    if message == diskadd::FIRST_BEHIND {
+        return first_behind();
+    }
     if id == LEAVE {
         return Fail::new(
             "disk_add.leave_failed",
@@ -148,18 +151,41 @@ pub(super) fn failed(id: &str, message: &str) -> Fail {
     }
     Fail::new(
         "disk_add.failed",
-        format!("The second hard disk was not added: {message}. Your ALP-Archive is as it was."),
+        format!("The new hard disk is not used: {message}. Your ALP-Archive is as it was."),
+    )
+}
+
+/// The disk that had everything missed something meanwhile ([`diskadd`]).
+fn first_behind() -> Fail {
+    Fail::new(
+        "disk_add.behind",
+        "The newest photos are only on the new hard disk. Keep both hard disks connected until ALP-OS has copied them to the other one. Then you can go back to one hard disk.",
     )
 }
 
 /// What a missing disk means while a second one is joining (`None`: not
 /// joining, so the usual words hold; `Some(None)`: nothing to say here).
+/// `behind`: the new disk alone has the newest files.
 pub(super) fn missing_fail(
     rec: Option<&Record>,
     missing: &[String],
     degraded: bool,
+    behind: bool,
 ) -> Option<Option<Fail>> {
     let a = rec?.adding.as_ref().filter(|a| copying(a))?;
+    if behind {
+        // Open with both, [`alert_of`] says what to connect.
+        return Some((degraded && !missing.is_empty()).then(|| {
+            Fail::new(
+                "disk_add.away",
+                format!(
+                    "The new hard disk is not connected, or cannot be read: {}. The newest photos are only on it. The others can be viewed, but new photos are not saved. Check its cable and restart ALP-OS. Do not erase it.",
+                    a.name
+                ),
+            )
+            .with_code("ALP-STO-001")
+        }));
+    }
     let or = if a.step == AddStep::Replace {
         "choose another hard disk"
     } else {
@@ -174,7 +200,7 @@ pub(super) fn missing_fail(
         Fail::new(
             "disk_add.away",
             format!(
-                "The hard disk you are adding was not connected at the start, or could not be read: {}. Your photos can be viewed, but new photos are not saved. Check its cable and restart, or {or} in Settings > Backup Disk.",
+                "The new hard disk was not connected at the start, or could not be read: {}. Your photos can be viewed, but new photos are not saved. Check its cable and restart, or {or} in Settings > Backup Disk.",
                 a.name
             ),
         )
@@ -192,15 +218,25 @@ pub(super) fn alert_of(adding: &Value) -> Option<Value> {
         ("other", " You can also choose another hard disk there.")
     };
     let (key, level, words) = match (adding["state"].as_str()?, adding["why"].as_str()) {
+        ("repairing", why) => {
+            let first = adding["first"].as_str().unwrap_or("the other hard disk");
+            let newest = format!("{first} dropped out for a while, so the newest photos are only on {disk}.");
+            let (level, then) = match why {
+                Some("away") => ("now", "Connect both hard disks: ALP-OS then copies them."),
+                Some("failed") => ("now", "They could not be copied to it. Save your most important files somewhere else, check its cable, then try again in Settings > Backup Disk."),
+                _ => ("action", "They are copied to it now. Keep both hard disks connected."),
+            };
+            ("disk_add.behind", level, format!("{newest} {then}"))
+        }
         ("away", _) => (
             "disk_add.unplugged",
             "action",
-            format!("The hard disk you are adding is not connected: {disk}. Connect it, and copying goes on by itself. Until then your ALP-Archive has one full copy."),
+            format!("Your new hard disk is not connected: {disk}. Connect it, and copying goes on by itself. Until then your ALP-Archive has one full copy."),
         ),
         ("trouble", Some("new_disk")) => (
             "disk_add.new_disk",
             "action",
-            format!("The hard disk you are adding does not take the copy: {disk}. Check its cable, then try again in Settings > Backup Disk.{or} Your photos are safe on the {whole} one."),
+            format!("Your new hard disk does not take the copy: {disk}. Check its cable, then try again in Settings > Backup Disk.{or} Your photos are safe on the {whole} one."),
         ),
         ("trouble" | "leaving", Some("no_room")) => (
             "disk_add.no_room",
@@ -389,7 +425,7 @@ impl Live {
     /// The disk, and which one it would replace: another one may break between
     /// the question and the answer.
     fn disk_add_binding(&self, disk_id: &str) -> String {
-        let replaces = diskadd::replaces_now().unwrap_or_default();
+        let replaces = diskadd::replaces_part_now().unwrap_or_default();
         format!("{} {replaces}", self.format_binding(disk_id))
     }
 
@@ -498,6 +534,9 @@ impl Live {
             ));
         }
         self.disk_add_free()?;
+        if !diskadd::may_leave() {
+            return Err(first_behind());
+        }
         let job = Job::start(LEAVE, "reopening", "Going back to one hard disk…", None);
         {
             let mut j = lock(&self.archive_job);
@@ -537,7 +576,12 @@ impl Live {
                 std::thread::sleep(diskadd::EVERY);
                 let working = me.archive_busy() || immich_restore::working() || Self::copying();
                 // Not while a job begun since then needs the archive.
-                if diskadd::tick(working) && !me.archive_busy() {
+                if !diskadd::tick(working) {
+                    continue;
+                }
+                if me.archive_busy() {
+                    diskadd::put_off();
+                } else {
                     diskadd::reopen();
                     // Phones and the gallery come back by themselves; give
                     // them a moment before the next look.
@@ -700,21 +744,47 @@ mod tests {
         assert_eq!(holds_all(Some(&r)), ["Old"]);
         assert_eq!(holds_all(Some(&joining(AddStep::Check))), ["Old", "New"]);
         let new = ["New".to_string()];
-        assert_eq!(missing_fail(Some(&r), &new, false), Some(None));
-        let f = missing_fail(Some(&r), &new, true).flatten().unwrap();
+        assert_eq!(missing_fail(Some(&r), &new, false, false), Some(None));
+        let f = missing_fail(Some(&r), &new, true, false).flatten().unwrap();
         assert_eq!(f.key, "disk_add.away");
         assert!(f.message.contains("one hard disk"));
         // The first disk away, or no disk joining: the usual words.
-        assert_eq!(missing_fail(Some(&r), &["Old".into()], true), None);
-        assert_eq!(missing_fail(None, &new, true), None);
+        assert_eq!(missing_fail(Some(&r), &["Old".into()], true, false), None);
+        assert_eq!(missing_fail(None, &new, true, false), None);
         let r = joining(AddStep::Check);
-        assert_eq!(missing_fail(Some(&r), &new, true), None);
+        assert_eq!(missing_fail(Some(&r), &new, true, false), None);
         // One that replaces a broken disk: there is no way back to it.
         let r = joining(AddStep::Replace);
         assert_eq!(holds_all(Some(&r)), ["Old"]);
-        let f = missing_fail(Some(&r), &new, true).flatten().unwrap();
+        let f = missing_fail(Some(&r), &new, true, false).flatten().unwrap();
         assert!(f.message.contains("choose another hard disk"), "{f:?}");
         assert!(!f.message.contains("go back"), "{f:?}");
+        // The first one missed what the new one has: nothing is offered that
+        // gives the new one away.
+        for step in [AddStep::Copy, AddStep::Replace] {
+            let r = joining(step);
+            let f = missing_fail(Some(&r), &new, true, true).flatten().unwrap();
+            assert!(f.message.contains("only on it"), "{f:?}");
+            assert!(!f.message.contains("go back") && !f.message.contains("choose"));
+            let first = ["Old".to_string()];
+            assert_eq!(missing_fail(Some(&r), &first, false, true), Some(None));
+        }
+    }
+
+    #[test]
+    fn a_first_disk_that_is_behind_is_never_called_safe() {
+        for why in [Value::Null, json!("away"), json!("failed")] {
+            for replaces in [Value::Null, json!("B")] {
+                let a = json!({"state": "repairing", "why": why, "disk": "New",
+                    "first": "Old", "replaces": replaces});
+                let v = alert_of(&a).unwrap();
+                assert_eq!(v["key"], "disk_add.behind");
+                let said = v.to_string();
+                assert!(said.contains("only on New"), "{said}");
+                assert!(!said.contains("safe") && !said.contains("choose another"));
+            }
+        }
+        assert_eq!(failed(LEAVE, diskadd::FIRST_BEHIND).key, "disk_add.behind");
     }
 
     /// Every reason of [`diskadd::refusal`] that has words of its own.
