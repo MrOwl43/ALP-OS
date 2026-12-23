@@ -9,6 +9,10 @@ ADR 0068 holds the rules and what the kernel does; plan `docs/plans/replace-disk
   sizes on the routes of ADR 0058.
 - Both disks are compared after an unclean stop, and a repair goes on after a restart (ADR 0063).
 - Loop tests: one at a time, never in parallel containers (`scan --forget` and mappings are the whole kernel's).
+- After the review (same day): good is watched and repaired while new joins; no general device scan for a pool of ours;
+  `/sys/.../devinfo` is never read (kernel crash before 6.12.121); a scrub's first "finished" can be a stop (ADR 0063).
+- Open: `look.rs` (an old archive opened only to look) still uses a general scan. If good drops out in the last minute
+  before "back to one disk" closes the archive, that is not seen until it is open again.
 - **"Go on with one hard disk for now" still needs:** a writable open without a new disk (`open_replacing` opens only to
   look then), a step in the record for it, the mark that the old disk is out for good, the words, and "Add hard disk"
   afterwards. Taking old out of the pool needs good converted to one copy first (`Way::One` does that).

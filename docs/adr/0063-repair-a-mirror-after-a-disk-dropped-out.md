@@ -29,7 +29,8 @@ Tried with btrfs-progs 6.17.1 and 6.14 (the image's) on kernel 7.0.14, and as a 
 
 1. **Note the drop durably, and which disk missed writes:** `/var/lib/alp/pool-repair` beside the pool record (temporary file, fsync, rename,
    folder fsync). Written when a mirror that was opened with every disk has a disk missing or any error counter above
-   zero: checked at each open and every 5 s by the thread that already watches the archive's disk (sysfs only).
+   zero: checked at each open and every 5 s by the thread that already watches the archive's disk (`btrfs device stats`
+   and `filesystem show`, never `/sys`: see "Two faults of the kernel").
 2. **Repair after the next open with every disk:** the damage check (`poolcheck`, `alp-pool-check@.service`) scrubs the
    pool, first of all and without waiting for a quiet moment; only ALP-OS's own work on the disks pauses it. The note
    goes, and the counters are cleared, only when nothing is left without a good copy **and** the write and flush
@@ -65,6 +66,18 @@ last 5 s without a note (open point below). So both disks are compared after it.
 - A repair is the same check, so one run settles both. Not beside a second disk's copying. What it puts right makes no repair note, only a write that did not arrive does.
 - The page "Check all files for damage" says why it runs (`archive.check.unclean_stop`).
 - Not seen: an unclean stop of an archive that is then opened on another computer (restore), where nothing knows of it.
+
+If `pool-unclean` cannot be written (system disk full), it is kept in `/run/alp`, and `pool-open` stays until it is written.
+
+## Two faults of the kernel (2026-12-23)
+
+- **Reading `/sys/fs/btrfs/<id>/devinfo/<n>/` can crash.** `btrfs_rm_device()` frees a missing disk and leaves its folder
+  there; the next read uses freed memory (`sysfs_kf_seq_show`, T-MIRROR-02 part 4). Repaired upstream by 9383a7fdcb27
+  "btrfs: remove devid kobject when deleting a missing device", in 6.12 from 6.12.121. The image had 6.12.111, so ALP-OS
+  asks the btrfs program, whose call does not use that folder.
+- **A cancelled scrub can say "finished".** `btrfs_scrub_dev()` answers 0 instead of "cancelled" when a superblock had an
+  error, as on every disk that dropped out (6.12.111, 7.0 and 7.4). So a first "finished" with such errors is not
+  believed: the scrub runs once more from the beginning, and only then is the note removed.
 
 ## Not chosen
 
