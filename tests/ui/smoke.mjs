@@ -147,7 +147,7 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   await page.click("button.dm-item:has-text('Ultra')");
   await page.waitForSelector(".pbar .pt-free");
   await page.screenshot({ path: path.join(out, "disks-manager.png") });
-  await page.click(".dm-acts button:has-text('Delete everything')");
+  await page.click(".dm-acts button:has-text('Destroy archive')");
   await page.waitForSelector("text=Works everywhere (exFAT)");
   if (await page.locator("text=Secure format").isVisible()) page.errors.push("secure format not under Technical details");
   await page.click(".techd summary");
@@ -187,7 +187,7 @@ for (const lv of ["note", "action", "now", "critical"]) {
     await page.waitForSelector("text=Importing is paused", { timeout: 3000 }).catch(() => page.errors.push("import not paused while critical"));
     // formatting another USB disk stays allowed at critical: it is the way to prepare a new archive disk (review U1)
     await page.goto(base + "&level=critical&screen=disks"); await page.waitForSelector("button.dm-item:has-text('Ultra')");
-    await page.click("button.dm-item:has-text('Ultra')"); await page.click(".dm-acts button:has-text('Delete everything')");
+    await page.click("button.dm-item:has-text('Ultra')"); await page.click(".dm-acts button:has-text('Destroy archive')");
     await page.waitForSelector(".fmt-rescue", { timeout: 4000 }).catch(() => page.errors.push("format refused while critical"));
   }
   if (lv === "note" && (await page.evaluate(() => document.body.dataset.health)) !== "ok") page.errors.push("note turned home red");
@@ -280,14 +280,14 @@ for (const q of ["", "&features=recovery_commit,events"]) {
     const row = page.locator("button.dm-item:has-text('" + name + "')");
     if (!(await row.count())) { page.errors.push("not viewable: " + name); continue; }
     await row.click();
-    if (await page.locator(".dm-acts button:has-text('Delete everything')").count()) page.errors.push("Delete offered on " + name);
+    if (await page.locator(".dm-acts button:has-text('Destroy archive')").count()) page.errors.push("Delete offered on " + name);
     // Each locked disk says its own reason (0.2.89 report), never only the generic line.
     const why = (await page.locator(".dm-locked .fine").allTextContents()).join(" ");
     if (!why || why.includes("This disk cannot be erased here.")) page.errors.push("no lock reason on " + name + ": " + why);
   }
   if (q && !(await page.locator(".dm-off .dm-item.off").count())) page.errors.push("old alpd: internal disk not offline");
   if (!q) await page.click("button.dm-item:has-text('Ultra')");
-  if (!q && !(await page.locator(".dm-acts button:has-text('Delete everything')").count())) page.errors.push("the external disk has no Delete");
+  if (!q && !(await page.locator(".dm-acts button:has-text('Destroy archive')").count())) page.errors.push("the external disk has no Delete");
   if (!q) for (const b of ["Safely remove", "Check health"]) if (!(await page.locator(`.dm-acts button:has-text('${b}')`).count())) page.errors.push("no " + b);
   if (!q) { await page.click(".dm-acts button:has-text('Check health')"); await page.waitForSelector(".dm-check"); }
   await done(page, "disks" + (q ? "-old-alpd" : ""));
