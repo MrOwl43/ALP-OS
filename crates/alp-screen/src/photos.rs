@@ -17,6 +17,9 @@ use std::sync::Arc;
 use crate::style::{self, Tone};
 use crate::webproc::{self, WebChild};
 
+/// What the main screen does for a bar button pressed in the gallery.
+type OnBar = Rc<dyn Fn(alp_screen::webview::BarPress)>;
+
 pub struct PhotosUi {
     pub page: gtk4::Box,
     title: gtk4::Label,
@@ -34,7 +37,7 @@ pub struct PhotosUi {
     /// Goes to the Secret folder (set by main.rs).
     on_secret: RefCell<Option<Rc<dyn Fn()>>>,
     /// A top bar button pressed in the gallery window.
-    on_bar: RefCell<Option<Rc<dyn Fn(alp_screen::webview::BarPress)>>>,
+    on_bar: RefCell<Option<OnBar>>,
     /// Goes to Home (set by main.rs).
     on_home: RefCell<Option<Box<dyn Fn()>>>,
 }

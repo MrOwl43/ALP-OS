@@ -35,12 +35,15 @@ use webkit6::{HardwareAccelerationPolicy, NetworkSession, WebView};
 
 use crate::style;
 
+/// The main screen's answer to the gallery's light/dark switch.
+type OnLook = Rc<dyn Fn(bool)>;
+
 thread_local! {
     /// A web window stopped by itself: the next ones draw in safe mode.
     static SAFE: Cell<bool> = const { Cell::new(false) };
     /// What the main screen does when the light/dark switch is pressed in
     /// the gallery window ([`set_on_look`]).
-    static ON_LOOK: RefCell<Option<Rc<dyn Fn(bool)>>> = const { RefCell::new(None) };
+    static ON_LOOK: RefCell<Option<OnLook>> = const { RefCell::new(None) };
 }
 
 /// The main screen's answer to the gallery window's light/dark switch:
