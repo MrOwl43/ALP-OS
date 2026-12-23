@@ -1286,7 +1286,7 @@ impl Live {
             pairing: Mutex::new(pairing::Pairing::default()),
             prefs: Arc::new(Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH)))),
             prefs_file: prefs::PATH.into(),
-            clock_set: clock::set_base,
+            clock_set: clock::set_by_person,
             display_pending: Mutex::new(None),
             randr: display::randr,
             revert_after: Duration::from_secs(15),
@@ -6974,6 +6974,8 @@ impl Live {
             }
         });
         drop(auth);
+        // After the ticket, so the next start's clock is not before it.
+        clock::remember();
         step(
             self,
             "saving",
