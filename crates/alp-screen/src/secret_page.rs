@@ -48,6 +48,9 @@ pub struct SecretUi {
     busy: Cell<bool>,
     on_back: Rc<dyn Fn()>,
     on_open: Rc<dyn Fn()>,
+    /// The Back button's words: "Back to Files", or "Back to Photos" when
+    /// the gallery's own button opened the page (QA 0.3.0 Immich #21).
+    back_key: Cell<&'static str>,
 }
 
 fn clear(b: &gtk4::Box) {
@@ -135,6 +138,7 @@ impl SecretUi {
             drawn: Cell::new(None),
             busy: Cell::new(false),
             on_back: Rc::new(on_back),
+            back_key: Cell::new("import3.back"),
             on_open: Rc::new(on_open),
         });
         // Also when Settings brings it up.
@@ -159,6 +163,13 @@ impl SecretUi {
 
     pub fn view(&self) -> SecretView {
         self.view.borrow().clone()
+    }
+
+    /// Where Back leads, in words (a text key).
+    pub fn set_back(&self, key: &'static str) {
+        if self.back_key.replace(key) != key {
+            self.drawn.set(None);
+        }
     }
 
     /// Shows the page; an open folder is shown at once.
@@ -203,7 +214,7 @@ impl SecretUi {
         self.note.set("");
         clear(&self.list);
         clear(&self.foot);
-        let back = button(&self.ctx.t("import3.back"), false);
+        let back = button(&self.ctx.t(self.back_key.get()), false);
         let me = self.clone();
         back.connect_clicked(move |_| match me.show.get() {
             Show::State => (me.on_back)(),

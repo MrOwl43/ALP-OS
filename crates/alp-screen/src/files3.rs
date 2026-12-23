@@ -50,6 +50,10 @@ pub struct FilesUi {
     import: Rc<ImportUi>,
     export: Rc<ExportUi>,
     secret: Rc<SecretUi>,
+    /// The gallery's own button opened the Secret folder's page: its Back
+    /// leads to the gallery again (QA 0.3.0 Immich #21).
+    from_gallery: Cell<bool>,
+    on_gallery: RefCell<Option<Rc<dyn Fn()>>>,
     /// The page shows what is in the open Secret folder.
     inside: Cell<bool>,
     /// What to move into it once it is open: the question for alpd, and
@@ -324,7 +328,17 @@ impl FilesUi {
             };
 
             let export = ExportUi::new(ctx, go(|me| me.back_here()));
-            let secret = SecretUi::new(ctx, go(|me| me.open()), go(|me| me.enter_secret()));
+            let secret = SecretUi::new(
+                ctx,
+                go(|me| {
+                    let to = me.on_gallery.borrow().clone();
+                    match to {
+                        Some(f) if me.from_gallery.replace(false) => f(),
+                        _ => me.open(),
+                    }
+                }),
+                go(|me| me.enter_secret()),
+            );
 
             // The tool row.
             let toggle = |key: &str| {
@@ -724,6 +738,8 @@ impl FilesUi {
                 import,
                 export,
                 secret,
+                from_gallery: Cell::new(false),
+                on_gallery: RefCell::new(None),
                 inside: Cell::new(false),
                 to_move: RefCell::new(None),
                 asking: RefCell::new(None),
@@ -768,10 +784,26 @@ impl FilesUi {
         self.load(true);
     }
 
-    /// The Secret folder, from the gallery's own button too.
+    /// The Secret folder, from Files.
     pub fn open_secret(&self) {
+        self.from_gallery.set(false);
+        self.secret.set_back("import3.back");
         self.to_move.take();
         self.secret.open();
+    }
+
+    /// The Secret folder, from the gallery's own button: Back returns there.
+    pub fn open_secret_from_gallery(&self) {
+        self.open_secret();
+        if self.on_gallery.borrow().is_some() {
+            self.from_gallery.set(true);
+            self.secret.set_back("secret.back.gallery");
+        }
+    }
+
+    /// How to open the gallery again.
+    pub fn set_on_gallery(&self, f: impl Fn() + 'static) {
+        self.on_gallery.replace(Some(Rc::new(f)));
     }
 
     /// Back from Import or Export: to where the person came from.

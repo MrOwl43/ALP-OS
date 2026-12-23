@@ -2168,6 +2168,7 @@
  "import3.stopped": "The import stopped",
  "import3.again": "Go on",
  "import3.back": "Back to Files",
+ "secret.back.gallery": "Back to the Photo Gallery",
  "import3.go": "Import {n} files",
  "import3.go.one": "Import 1 file",
  "import3.more": "Import more",

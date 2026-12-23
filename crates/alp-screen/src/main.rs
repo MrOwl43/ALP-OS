@@ -967,7 +967,11 @@ fn build(app: &adw::Application) {
         ui.gallery
             .set_on_home(move || u.stack.set_visible_child_name("home"));
         let u = ui.clone();
-        ui.gallery.set_on_secret(move || u.files3.open_secret());
+        ui.gallery
+            .set_on_secret(move || u.files3.open_secret_from_gallery());
+        let u = ui.clone();
+        ui.files3
+            .set_on_gallery(move || u.home.photos_btn.emit_clicked());
     }
     {
         // "Restart gallery" (UX strategy 0.2.89): alpd restarts the photo

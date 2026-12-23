@@ -213,6 +213,13 @@ pub fn locked_view(safe: bool) -> (WebView, NetworkSession) {
     view.connect_context_menu(|_, _, _| true);
     view.connect_create(|_, _| None);
     session.connect_download_started(|_, d| d.cancel());
+    // No file picker: under the kiosk's window manager it opened nowhere
+    // and the page waited for it for ever (QA 0.3.0 Immich #2, Upload).
+    // Files come in through Files > Import.
+    view.connect_run_file_chooser(|_, r| {
+        r.cancel();
+        true
+    });
     (view, session)
 }
 
