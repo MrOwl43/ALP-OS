@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::work::{self, Kind, Wait, Work};
-use alp_live::{http, immich, index, job};
+use alp_live::{http, immich, immich_restore, index, job};
 use alp_ml::models::{self, Spec};
 use alp_ml::switch::{
     self, ENABLED_PATH, ENV_PATH, Gate, MODEL_PATH, Phase, Plan, StartGate, Status, Step,
@@ -112,8 +112,9 @@ pub trait Sys: Send + Sync {
 pub struct Real;
 
 impl Sys for Real {
+    /// Not while its gallery is brought back: the restart here would cut that.
     fn photos_running(&self) -> bool {
-        unit_active(immich::UNIT)
+        unit_active(immich::UNIT) && !immich_restore::pending()
     }
     fn wait_photos_ready(&self) -> bool {
         let t = Instant::now();
@@ -844,6 +845,8 @@ mod tests {
         // The source applies the default only with a model.
         let src = include_str!("live_ml.rs");
         assert!(src.contains("if model.is_some() && self.default_on()"));
+        // Turning on restarts the photo service: never during a restore.
+        assert!(src.contains("unit_active(immich::UNIT) && !immich_restore::pending()\n"));
     }
 
     fn req(method: &str, body: &str) -> Request {
