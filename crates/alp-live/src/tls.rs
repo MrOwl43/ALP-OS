@@ -110,6 +110,16 @@ pub fn in_certificate(a: &str) -> bool {
         .is_ok_and(|a| a.is_private())
 }
 
+/// Those of `addresses` the certificate names: what is checked, what goes
+/// into the pairing QR and what phones are told.
+pub fn named(addresses: &[String]) -> Vec<String> {
+    addresses
+        .iter()
+        .filter(|a| in_certificate(a))
+        .cloned()
+        .collect()
+}
+
 /// The first PEM certificate in `text` (as `openssl s_client` prints it).
 pub fn first_pem(text: &str) -> Option<String> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
@@ -220,11 +230,7 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
     let _one = ENSURE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let addresses: Vec<String> = addresses
-        .iter()
-        .filter(|a| in_certificate(a))
-        .cloned()
-        .collect();
+    let addresses = named(addresses);
     let out = Command::new(TLS_TOOL).args(&addresses).output();
     let changed = match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).contains("changed"),
@@ -431,6 +437,15 @@ mod tests {
         // The router gives a new address: it is named after the next run.
         assert_eq!(run(&["192.168.1.77", "100.64.1.2"]), ["192.168.1.77"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_named_addresses_are_checked() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            named(&a(&["100.64.0.9", "192.168.1.5", "169.254.1.1"])),
+            a(&["192.168.1.5"])
+        );
     }
 
     #[test]

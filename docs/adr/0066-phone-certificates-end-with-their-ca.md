@@ -29,6 +29,8 @@ nothing warned. What limits its life:
 ## Consequences
 
 - Removal stays the only way access ends early; a lost phone must be
-  removed from the list (as before).
+  removed from the list (as before). Because the certificate now lives
+  longer, a removal that nginx did not take up is reported
+  (`pair.reload`), not shown as success.
 - When the CA itself ends, every phone stops and pairing again does not
   help: the CA needs a renewal in an update before then (from 2036).

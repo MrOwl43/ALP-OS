@@ -440,7 +440,10 @@ impl Pairing {
             match revoke(&serial, now) {
                 // Its old photo sign-in goes too (ADR 0033 §17), in the
                 // background: the approval does not wait on the photo service.
-                Ok(()) => {
+                Ok(told) => {
+                    if let Err(e) = told {
+                        eprintln!("alpd: pairing: nginx not told: {}", e.key);
+                    }
                     std::thread::spawn(move || crate::immich::sign_out_pairing(&serial));
                 }
                 Err(e) => eprintln!(
@@ -794,8 +797,6 @@ fn write_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn register_append_entry(entry: &Value) -> Result<(), Fail> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let failed = |e: String| {
         Fail::new(
             "pair.failed",
@@ -809,15 +810,29 @@ fn register_append_entry(entry: &Value) -> Result<(), Fail> {
     let e = entry.to_string();
     let sig = sign_kid(&register_message(&prev, &e)).map_err(failed)?;
     let line = json!({"entry": entry, "sig": sig}).to_string();
+    append_line(&register_path(), &line).map_err(|e| failed(e.to_string()))
+}
+
+/// Add `line` as a line of its own, durably: after a power cut in the middle
+/// of a write it must not be glued to the half line (both would be lost, a
+/// removal among them).
+fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     let mut f = fs::OpenOptions::new()
+        .read(true)
         .append(true)
         .create(true)
         .mode(0o600)
-        .open(register_path())
-        .map_err(|e| failed(e.to_string()))?;
-    f.write_all(format!("{line}\n").as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| failed(e.to_string()))
+        .open(path)?;
+    let mut last = *b"\n";
+    if f.seek(SeekFrom::End(0))? > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+    }
+    let start = if last == *b"\n" { "" } else { "\n" };
+    f.write_all(format!("{start}{line}\n").as_bytes())?;
+    f.sync_all()
 }
 
 /// The devices now: later lines override earlier ones (a revocation is a
@@ -984,9 +999,25 @@ pub fn set_strict(on: bool) -> Result<(), Fail> {
     Ok(())
 }
 
+/// nginx reads the new allowlist (nothing to do when it is not running).
+fn tell_nginx(systemctl: &str) -> Result<(), Fail> {
+    let told = Command::new(systemctl)
+        .args(["try-reload-or-restart", "nginx.service"])
+        .status()
+        .is_ok_and(|s| s.success());
+    told.then_some(()).ok_or_else(|| {
+        Fail::new(
+            "pair.reload",
+            "The phone was taken off the list, but the web server could not be told, so the phone may still get in. Restart the computer now.",
+        )
+    })
+}
+
 /// Revoke a paired device: a register line, a new allowlist, nginx
 /// reloaded so its open connections close within seconds (ADR 0017 §4).
-pub fn revoke(serial: &str, now: &str) -> Result<(), Fail> {
+/// The outer error: nothing was removed. The inner one: it is removed, but
+/// nginx still serves the old list.
+pub fn revoke(serial: &str, now: &str) -> Result<Result<(), Fail>, Fail> {
     let Some(d) = devices()
         .into_iter()
         .find(|d| d.serial == serial && !d.revoked)
@@ -1002,11 +1033,9 @@ pub fn revoke(serial: &str, now: &str) -> Result<(), Fail> {
         register_append_entry(&e)?;
         write_map_locked()?;
     }
-    let _ = Command::new("systemctl")
-        .args(["reload", "nginx.service"])
-        .status();
+    let told = tell_nginx("systemctl");
     reload_tunnel();
-    Ok(())
+    Ok(told)
 }
 
 /// `alpctl live pair write-map`: the allowlist and mode for nginx, from the
@@ -1106,6 +1135,25 @@ mod tests {
         assert_eq!(d.pair_again(added + 826 * day), Some("ended"));
         d.revoked = true;
         assert_eq!(d.pair_again(added + 826 * day), None);
+    }
+
+    #[test]
+    fn a_register_line_is_never_glued_to_a_half_line() {
+        let f = std::env::temp_dir().join(format!("alp-register-{}", std::process::id()));
+        let _ = fs::remove_file(&f);
+        append_line(&f, "one").unwrap();
+        append_line(&f, "two").unwrap();
+        fs::write(&f, "one\n{\"entry\": {\"ser").unwrap();
+        append_line(&f, "three").unwrap();
+        let text = fs::read_to_string(&f).unwrap();
+        assert_eq!(text, "one\n{\"entry\": {\"ser\nthree\n");
+        let _ = fs::remove_file(&f);
+    }
+
+    #[test]
+    fn a_reload_that_fails_is_reported() {
+        assert!(tell_nginx("true").is_ok());
+        assert_eq!(tell_nginx("false").unwrap_err().key, "pair.reload");
     }
 
     #[test]

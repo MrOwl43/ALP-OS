@@ -252,6 +252,9 @@ struct PendingRecovery {
     /// Typed back and the valid code now; only the old one is not removed
     /// yet ([`recovery::OLD_LEFT`]). Never thrown away any more.
     confirmed: bool,
+    /// Words existed when this code was made: saving it replaces them (the
+    /// owner is warned; first words, as in setup, are no news).
+    replaces: bool,
 }
 
 /// The storage seam of the recovery code (`archive` in alpd).
@@ -858,18 +861,31 @@ fn battery_json(sys: &Path) -> Value {
 
 const UNUSABLE_ADDRESS: &str = "Your network gives this computer an address phones cannot use safely. Home addresses start with 192.168, 10, or 172.16 to 172.31: check the router, then try again.";
 
+/// The addresses for the pairing QR: only those the certificate names.
+fn qr_addresses(all: &[String]) -> Result<Vec<String>, Fail> {
+    let named = alp_live::tls::named(all);
+    if !named.is_empty() {
+        return Ok(named);
+    }
+    Err(Fail::new(
+        "pair.no_network",
+        if all.is_empty() {
+            "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
+        } else {
+            UNUSABLE_ADDRESS
+        },
+    ))
+}
+
 /// What a phone can be told to use: the first address the certificate
 /// names (wired first), the URLs of all of them, and whether the computer
 /// has addresses but none of them.
 fn phone_addresses(ports: &[live::Port]) -> (Option<String>, Vec<String>, bool) {
     let all = live::addresses(ports);
-    let good: Vec<&String> = all
-        .iter()
-        .filter(|a| alp_live::tls::in_certificate(a))
-        .collect();
+    let good = alp_live::tls::named(&all);
     let urls = good.iter().map(|a| server_url(a)).collect();
     let unusable = good.is_empty() && !all.is_empty();
-    (good.first().map(|a| (*a).clone()), urls, unusable)
+    (good.first().cloned(), urls, unusable)
 }
 
 /// `network.addresses` (T14): every home-network address, wired first.
@@ -1600,6 +1616,7 @@ impl Live {
         if pending.take().is_some() {
             (self.rec.cancel)();
         }
+        let replaces = (self.rec.has)();
         let code = recovery::generate()?;
         let secret = code.unlock_secret(&passphrase);
         (self.rec.bind)(&secret).map_err(|e| recovery_fail(&e))?;
@@ -1610,6 +1627,7 @@ impl Live {
             ask,
             tries: 0,
             confirmed: false,
+            replaces,
         });
         let phrase = code.phrase();
         let qr_text = code.qr_text();
@@ -1782,7 +1800,7 @@ impl Live {
         }
         let again = std::mem::replace(&mut p.confirmed, true);
         *lock(&self.recovery) = None;
-        if !again {
+        if !again && p.replaces {
             // The date only, never the words (the (i) log reads the journal).
             eprintln!("alpd: recovery code replaced");
             // In the event log too, so the owner sees when the words changed
@@ -2546,7 +2564,9 @@ impl Live {
             }),
             "terminal/start" if post && live_terminal::available() => self.terminal_start(req),
             "admin-shell/start" if post => self.admin_shell_start(req),
-            "user-shell/start" if post && live_user_shell::available() => self.user_shell_start(req),
+            "user-shell/start" if post && live_user_shell::available() => {
+                self.user_shell_start(req)
+            }
             "user-shell/stop" if post && live_user_shell::available() => body(req).map(|_| {
                 live_user_shell::stop();
                 Response::json(200, &json!({}))
@@ -2561,8 +2581,12 @@ impl Live {
                 live_terminal::stop();
                 Response::json(200, &json!({}))
             }),
-            "console/activity" if post => body(req)
-                .map(|_| Response::json(200, &json!({"idle_lock_seconds": self.idle_lock().as_secs()}))),
+            "console/activity" if post => body(req).map(|_| {
+                Response::json(
+                    200,
+                    &json!({"idle_lock_seconds": self.idle_lock().as_secs()}),
+                )
+            }),
             // T09: setup finished or left; kept on the stick so a restart
             // does not start setup again.
             "setup/finish" if post => body(req).and_then(|_| {
@@ -2573,7 +2597,9 @@ impl Live {
             "recovery/create" if post => self.need_open().and_then(|()| self.recovery_create(req)),
             "recovery/commit" if post => self.need_open().and_then(|()| self.recovery_commit(req)),
             // `discard` is the Live UI developer's name for it (docs/plans/live-ui-0.2.4.md).
-            "recovery/cancel" | "recovery/discard" if post => body(req).map(|_| self.recovery_cancel()),
+            "recovery/cancel" | "recovery/discard" if post => {
+                body(req).map(|_| self.recovery_cancel())
+            }
             "recovery/check" if post => self.need_open().and_then(|()| self.recovery_check(req)),
             "archive/encrypt" if post => self.archive_encrypt(req),
             "archive/recover" if post => self.need_open().and_then(|()| self.archive_recover(req)),
@@ -2616,8 +2642,12 @@ impl Live {
                 Ok(Response::json(200, &candidates()))
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
-            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool()),
-            "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
+            "archive/create-pool" if post => {
+                self.need_open().and_then(|()| self.archive_create_pool())
+            }
+            "archive/reopen-pool" if post => self
+                .need_open()
+                .and_then(|()| self.archive_reopen_pool(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
             "disks/eject" if post => self.disks_eject(req),
@@ -2625,7 +2655,10 @@ impl Live {
             "clock/sync" if post => body(req).and_then(|_| {
                 clock::sync_now().map_err(|e| {
                     eprintln!("alpd: clock: {e}");
-                    Fail::new("clock.sync", "The time service could not be asked. Please try again.")
+                    Fail::new(
+                        "clock.sync",
+                        "The time service could not be asked. Please try again.",
+                    )
                 })?;
                 Ok(Response::json(202, &json!({"clock": clock_json()})))
             }),
@@ -2642,7 +2675,11 @@ impl Live {
                 // are cleared first so nothing stays "failed".
                 let loader_done = immich::load_now().is_some_and(|l| l.state == "done");
                 systemctl(&["reset-failed", immich::UNIT, immich::IMAGES_UNIT]);
-                let unit = if loader_done { immich::UNIT } else { immich::IMAGES_UNIT };
+                let unit = if loader_done {
+                    immich::UNIT
+                } else {
+                    immich::IMAGES_UNIT
+                };
                 if !systemctl_ok(&["restart", "--no-block", unit]) {
                     eprintln!("alpd: gallery restart: systemctl restart {unit} was refused");
                 }
@@ -2675,9 +2712,9 @@ impl Live {
             "display/mode/revert" if post => self.display_revert(req),
             "disks/check" if post => self.disks_check(req),
             "disks/prepare" if post => self.need_open().and_then(|()| self.disks_prepare(req)),
-            "disks/format/estimate" if post => {
-                self.need_open().and_then(|()| self.disks_format_estimate(req))
-            }
+            "disks/format/estimate" if post => self
+                .need_open()
+                .and_then(|()| self.disks_format_estimate(req)),
             "disks/format" if post => self.need_open().and_then(|()| self.disks_format(req)),
             // Installing from the start stick (0.2.8): signed in, or first start
             // before a password (`need_install`); the
@@ -2751,33 +2788,22 @@ impl Live {
                 // its web server start only then, so a phone that scanned
                 // it could never connect (laptop report 0.2.88).
                 self.need_archive_for_phones()?;
-                // Only addresses the certificate names go into the QR.
-                let mut addrs = live::addresses(&live::ports());
-                let any = !addrs.is_empty();
-                addrs.retain(|a| alp_live::tls::in_certificate(a));
-                if addrs.is_empty() {
-                    return Err(Fail::new(
-                        "pair.no_network",
-                        if any {
-                            UNUSABLE_ADDRESS
-                        } else {
-                            "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
-                        },
-                    ));
-                }
+                let addrs = qr_addresses(&live::addresses(&live::ports()))?;
                 // Never a QR the phone cannot use (0.2.5 field report): nginx
                 // must already send a certificate naming every address in it.
-                immich::certificate_for(&addrs).map_err(|e| {
-                    Fail::new("pair.certificate_not_served", e.message)
-                })?;
+                immich::certificate_for(&addrs)
+                    .map_err(|e| Fail::new("pair.certificate_not_served", e.message))?;
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
                 let uri = lock(&self.pairing).open(&addrs, "ALPArchive", now)?;
-                Ok(Response::json(200, &json!({
-                    "uri": uri, "qr_svg": qr::svg(&uri),
-                    "expires_in": pairing::WINDOW.as_secs(),
-                })))
+                Ok(Response::json(
+                    200,
+                    &json!({
+                        "uri": uri, "qr_svg": qr::svg(&uri),
+                        "expires_in": pairing::WINDOW.as_secs(),
+                    }),
+                ))
             }),
             "pair/close" if post => body(req).map(|_| {
                 lock(&self.pairing).close();
@@ -2795,11 +2821,15 @@ impl Live {
                 Ok(Response::json(200, &json!({})))
             }),
             "pair/revoke" if post => self.need_open().and_then(|()| body(req)).and_then(|b| {
-                let serial = field(&b, "serial")?.as_str().unwrap_or_default().to_string();
-                pairing::revoke(&serial, &live::now_rfc3339())?;
+                let serial = field(&b, "serial")?
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let told = pairing::revoke(&serial, &live::now_rfc3339())?;
                 // Its photo-service sign-ins go too (ADR 0033 §17).
                 immich::sign_out_pairing(&serial);
                 lock(&self.immich).at = None;
+                told?;
                 Ok(Response::json(200, &json!({})))
             }),
             "pair/strict" if post => self.need_open().and_then(|()| body(req)).and_then(|b| {
@@ -3404,7 +3434,7 @@ impl Live {
             .collect();
         let address = live::main_address(&ports);
         let wifi_job = lock(&self.wifi_job).as_ref().map(Job::json);
-        let (immich_state, mut phone) = self.immich_info(address.as_deref());
+        let (immich_state, mut phone) = self.immich_info(phone_addresses(&ports).0.as_deref());
         let mut pairing_v = self.pairing_json();
         link_phones(&mut pairing_v, &mut phone);
         json!({
@@ -6496,6 +6526,18 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
         }
     }
     v["chain"]["chain_id"] = Value::Null;
+    // Only what the lock page's banner shows: no disks, models or sizes.
+    if let Some(events) = v["events"].as_array_mut() {
+        events.retain(|e| {
+            matches!(
+                e["kind"].as_str(),
+                Some("recovery.replace" | "encryption.on" | "admin_shell")
+            )
+        });
+        for e in events {
+            *e = json!({"at": e["at"], "kind": e["kind"], "result": e["result"]});
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -7207,8 +7249,75 @@ mod tests {
     /// Confirmed, but the old code could not be removed (a disk went away):
     /// the answer says to keep the new words, nothing calls them thrown
     /// away afterwards, and asking again finishes it.
+    /// Held by the tests that save recovery words: they share the event log.
+    static RECOVERY_EVENTS: Mutex<()> = Mutex::new(());
+
+    fn replaced_events() -> usize {
+        events::recent_json()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "recovery.replace")
+            .count()
+    }
+
+    /// The first words (setup) raise no warning; replacing them does.
+    #[test]
+    fn only_replacing_the_words_is_a_warning() {
+        static HAS: AtomicU8 = AtomicU8::new(0);
+        let _events = lock(&RECOVERY_EVENTS);
+        let l = Arc::new(Live {
+            rec: RecoveryStore {
+                has: || HAS.load(Ordering::SeqCst) == 1,
+                bind: |_| Ok(()),
+                commit: || {
+                    HAS.store(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                cancel: || {},
+            },
+            ..Arc::try_unwrap(live("rfirst")).ok().unwrap()
+        });
+        let save = |body: &str| {
+            let (s, c) = call(&l, "POST", "recovery/create", body);
+            assert_eq!(s, 200);
+            let m: serde_json::Map<String, Value> = c["check"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| {
+                    let i = n.as_u64().unwrap() as usize;
+                    (i.to_string(), c["words"][i - 1].clone())
+                })
+                .collect();
+            let answer = json!({"words": m}).to_string();
+            assert_eq!(call(&l, "POST", "recovery/commit", &answer).0, 200);
+        };
+        let before = replaced_events();
+        save(r#"{"password": "right password"}"#);
+        assert_eq!(replaced_events(), before, "first words: no warning");
+        save(r#"{"password": "right password", "replace": true}"#);
+        assert_eq!(replaced_events(), before + 1);
+    }
+
+    /// Signed out, the state carries only what the lock page's banner shows.
+    #[test]
+    fn a_locked_state_hides_the_event_details() {
+        let mut v = json!({"events": [
+            {"at": 1, "kind": "disk.format", "disk": "SanDisk", "size_bytes": 5,
+             "mode": "quick", "fs": "exfat", "result": "done", "code": null},
+            {"at": 2, "kind": "admin_shell", "disk": "", "size_bytes": 0,
+             "mode": null, "fs": null, "result": "started", "code": null}]});
+        locked_view(&mut v, &[]);
+        assert_eq!(
+            v["events"],
+            json!([{"at": 2, "kind": "admin_shell", "result": "started"}])
+        );
+    }
+
     #[test]
     fn confirmed_words_are_the_ones_to_keep() {
+        let _events = lock(&RECOVERY_EVENTS);
         static LEFT: AtomicU8 = AtomicU8::new(1);
         static CANCELS: AtomicU8 = AtomicU8::new(0);
         let l = Arc::new(Live {
@@ -7280,6 +7389,7 @@ mod tests {
 
     #[test]
     fn recovery_create_needs_the_password_and_two_steps() {
+        let _events = lock(&RECOVERY_EVENTS);
         let l = Arc::new(Live {
             rec: TEST_STORE,
             ..Arc::try_unwrap(live("rcreate")).ok().unwrap()
@@ -7544,6 +7654,14 @@ mod tests {
 
     #[test]
     fn phones_are_told_only_addresses_the_certificate_names() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            qr_addresses(&a(&["100.64.0.9", "192.168.1.5"])).unwrap(),
+            a(&["192.168.1.5"])
+        );
+        let why = |v: &[&str]| qr_addresses(&a(v)).unwrap_err().message;
+        assert_eq!(why(&["100.64.0.9"]), UNUSABLE_ADDRESS);
+        assert!(why(&[]).contains("not on your home network"));
         let port = |wifi, a: &str| live::Port {
             name: "p".into(),
             wifi,
