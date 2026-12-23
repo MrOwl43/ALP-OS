@@ -3724,6 +3724,10 @@ impl Live {
                 .need_open()
                 .and_then(|()| self.not_critical())
                 .and_then(|()| self.gallery(req, false)),
+            "gallery/trash/count" if get => self.need_open().and_then(|()| {
+                let n = immich::trash_count()?;
+                Ok(Response::json(200, &json!({"count": n})))
+            }),
             "gallery/trash/empty" if post => self
                 .need_open()
                 .and_then(|()| self.not_critical())

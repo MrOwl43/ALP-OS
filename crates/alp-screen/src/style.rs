@@ -849,6 +849,8 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
   color: @a_txt; font-weight: 400; }
 .alp button.files-side:hover { background-color: @a_surf2; }
 .alp button.files-side.on { background-color: @a_surf2; }
+.alp button.files-side.on > box > label:not(.files-pill) { font-weight: 700; }
+.files-pill { font-size: 0.72em; font-weight: 700; color: #ffffff; background-color: #3584e4; border-radius: 8px; padding: 1px 7px; }
 .alp button.files-side-title { font-size: 9pt; font-weight: 700; color: @a_sub; min-height: 15px; margin-top: 10px; letter-spacing: 0.7px; }
 .files-side-head { font-size: 8.3pt; font-weight: 700; letter-spacing: 0.9px; color: @a_mut; }
 /* The Secret folder's own colour, used nowhere else (ADR 0037): neon purple
@@ -867,10 +869,17 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp preferencesgroup.advg .boxed-list { background-color: transparent; box-shadow: none; border-radius: 0 0 16px 16px; }
 .alp preferencesgroup.advg .boxed-list > row { min-height: 84px; padding: 6px 10px; border-bottom: 1px solid alpha(@a_rule, 0.55); }
 .alp preferencesgroup.advg .boxed-list > row:last-child { border-bottom: none; border-radius: 0 0 16px 16px; }
-.alp preferencesgroup.advg button.adv-act { min-width: 176px; min-height: 42px; margin-left: 8px; }
+.alp preferencesgroup.advg button.adv-act { min-width: 190px; min-height: 40px; margin-left: 8px; font-weight: 700; }
+/* Demo 0.29-0.32: bold row names, roomy icon squares, the yellow Reset. */
+.alp preferencesgroup.advg .boxed-list > row label.title { font-weight: 700; font-size: 1.04em; }
+.alp preferencesgroup.advg .boxed-list > row .chip { padding: 9px; border-radius: 12px; margin-right: 6px; }
+.alp preferencesgroup.advg row button.adv-warn.adv-act:not(.flat):not(.suggested-action):not(.destructive-action) { background-color: #f5c211; background-image: none; color: #241f00; box-shadow: none; }
+.alp preferencesgroup.advg row button.adv-warn.adv-act:not(.flat):not(.suggested-action):not(.destructive-action):hover { background-color: #f8d43a; }
+.alp preferencesgroup.advg row button.adv-warn.adv-act label, .alp preferencesgroup.advg row button.adv-warn.adv-act image { color: #241f00; }
 .alp preferencesgroup.advg.danger > box { box-shadow: inset 0 0 0 1.5px alpha(#d4202c, 0.55); }
 .alp .settings-pane preferencesgroup.advg.danger > box > box.header, .alp preferencesgroup.advg.danger > box > box:first-child { border-bottom-color: alpha(#d4202c, 0.4); }
-.alp preferencesgroup.advg.danger > box > box:first-child label.title { color: @a_crt; }
+.alp preferencesgroup.advg > box > box:first-child label { color: @a_txt; opacity: 1; }
+.alp preferencesgroup.advg.danger > box > box:first-child label { color: @a_crt; }
 .files-secret:hover > box, .files-secret.on > box { background-color: #3a1f52; }
 .files-secret label { color: #e0aaff; }
 .secret-tape { min-height: 12px; border-radius: 6px;

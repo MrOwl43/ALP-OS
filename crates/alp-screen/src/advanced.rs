@@ -126,6 +126,12 @@ pub struct AdvancedUi {
     files_row: adw::ActionRow,
     term_row: adw::ActionRow,
     secret_row: adw::ActionRow,
+    /// Demo 0.31: Phones and gallery > Photo trash.
+    trash_row: adw::ActionRow,
+    trash_count: Cell<Option<u64>>,
+    /// Demo 0.32: "Delete everything" (Destroy archive), only while
+    /// there is an archive to erase.
+    destroy_row: adw::ActionRow,
     /// Settings > Advanced > Drivers and its rows, rebuilt when the state's
     /// list changes.
     drivers: adw::PreferencesGroup,
@@ -183,7 +189,7 @@ impl AdvancedUi {
             r
         };
         let open = |label: String| {
-            let b = style::button("go-next-symbolic", &label, &[]);
+            let b = gtk4::Button::with_label(&label);
             b.set_valign(gtk4::Align::Center);
             b
         };
@@ -228,8 +234,8 @@ impl AdvancedUi {
         system.add(&term_row);
         // The activity log (0.2.88 messages): every message, also the cleared ones.
         let log_row = row(
-            &ctx.t("msg.log.title"),
-            &ctx.t("msg.log.d"),
+            &ctx.t("adv.log"),
+            &ctx.t("adv.log.d"),
             "document-open-recent-symbolic",
             Tone::Grey,
         );
@@ -276,6 +282,19 @@ impl AdvancedUi {
         });
         people.row().set_visible(false);
         phones_group.add(people.row());
+        // Demo 0.31: the photo trash keeps deleted photos 160 days; emptying
+        // it sooner takes three screens and the password.
+        let trash_row = row(
+            &ctx.t("trash.title"),
+            &ctx.t("trash.d"),
+            "user-trash-symbolic",
+            Tone::Bad,
+        );
+        let trash_btn = style::button("alp:trash", &ctx.t("trash.empty"), &["destructive-action"]);
+        trash_btn.set_valign(gtk4::Align::Center);
+        trash_row.add_suffix(&trash_btn);
+        trash_row.set_visible(false);
+        phones_group.add(&trash_row);
 
         // Scheduled restart (owner 2026-12-21, ADR 0053).
         let reboot = {
@@ -407,20 +426,33 @@ impl AdvancedUi {
         secret_row.add_suffix(&secret_btn);
         secret_row.set_visible(false);
         danger_group.add(&secret_row);
+        // Demo 0.32: "Reset ALP-OS" keeps the archive; "Delete everything"
+        // (Destroy archive) erases it too. Both the same three screens.
         let reset_row = row(
-            &ctx.t("admin.reset"),
-            &ctx.t("admin.reset.d"),
-            "edit-delete-symbolic",
-            Tone::Bad,
+            &ctx.t("adv.reset"),
+            &ctx.t("adv.reset.d"),
+            "view-refresh-symbolic",
+            Tone::Warn,
         );
         let reset_btn = style::button(
-            "go-next-symbolic",
-            &ctx.t("admin.reset.btn"),
-            &["destructive-action"],
+            "view-refresh-symbolic",
+            &ctx.t("adv.reset.btn"),
+            &["adv-warn"],
         );
         reset_btn.set_valign(gtk4::Align::Center);
         reset_row.add_suffix(&reset_btn);
         danger_group.add(&reset_row);
+        let destroy_row = row(
+            &ctx.t("adv.destroy"),
+            &ctx.t("adv.destroy.d"),
+            "user-trash-symbolic",
+            Tone::Bad,
+        );
+        let destroy_btn = style::button("alp:trash", &ctx.t("dm.destroy"), &["destructive-action"]);
+        destroy_btn.set_valign(gtk4::Align::Center);
+        destroy_row.add_suffix(&destroy_btn);
+        destroy_row.set_visible(false);
+        danger_group.add(&destroy_row);
         page.add(&danger_group);
         // Demo 0.29: one roomy card a topic, its heading inside.
         as_card(&phones_group, "phone-symbolic", Tone::Blue, false);
@@ -437,6 +469,9 @@ impl AdvancedUi {
             files_row,
             term_row,
             secret_row,
+            trash_row,
+            trash_count: Cell::new(None),
+            destroy_row,
             immich_app: immich_app.clone(),
             drivers,
             card,
@@ -512,9 +547,22 @@ impl AdvancedUi {
             reset_btn.connect_clicked(move |_| {
                 let m2 = m.clone();
                 dialogs::ask_password(&m.ctx, &m.page, "reset.pw.title", move |pw| {
-                    m2.reset_ask(Rc::new(pw));
+                    m2.reset_danger(Rc::new(pw), false, 1, None);
                 });
             });
+        }
+        {
+            let m = me.clone();
+            destroy_btn.connect_clicked(move |_| {
+                let m2 = m.clone();
+                dialogs::ask_password(&m.ctx, &m.page, "reset.pw.title", move |pw| {
+                    m2.reset_danger(Rc::new(pw), true, 1, None);
+                });
+            });
+        }
+        {
+            let m = me.clone();
+            trash_btn.connect_clicked(move |_| m.trash_wizard());
         }
         {
             let m = me.clone();
@@ -574,6 +622,15 @@ impl AdvancedUi {
             .unwrap_or_default();
         self.secret_row
             .set_visible(secret_view(w).phase != Phase::None);
+        self.destroy_row
+            .set_visible(set::ResetArchive::from_state(w).asks());
+        // The photo trash: while the gallery is there (archive open).
+        let gallery = alp_screen::model::setup::phones_can_connect(w);
+        let was = self.trash_row.is_visible();
+        self.trash_row.set_visible(gallery);
+        if gallery && !was {
+            self.load_trash_count();
+        }
         self.files_row.set_visible(set::has(w, "media_files"));
         self.people.row().set_visible(set::has(w, "faces"));
         if !set::has(w, "smart_search") {
@@ -627,6 +684,58 @@ impl AdvancedUi {
     }
 
     // -------------------------------------------------------- Secret folder
+
+    // ---------------------------------------------------------- photo trash
+
+    /// "In the trash now: 12 items." under the Photo trash row.
+    fn load_trash_count(self: &Rc<Self>) {
+        let m = self.clone();
+        self.ctx.run(
+            |c| c.get("live/gallery/trash/count"),
+            move |r| {
+                let n = r.ok().and_then(|v| v["count"].as_u64());
+                m.trash_count.set(n);
+                let mut d = m.ctx.t("trash.d");
+                if let Some(n) = n {
+                    d.push(' ');
+                    d.push_str(&m.ctx.fill("trash.now", &[("n", &n.to_string())]));
+                }
+                m.trash_row.set_subtitle(&esc(&d));
+            },
+        );
+    }
+
+    /// Demo 0.31: popup, STOP!, LAST CHANCE!, then the ALP-OS Password;
+    /// the trash is emptied for good.
+    fn trash_wizard(self: &Rc<Self>) {
+        let w = alp_screen::delete_wizard::Wizard::photo_trash(self.trash_count.get());
+        let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
+        let me = self.clone();
+        let page = crate::delete_page::DeletePage::new(w, self.ctx.texts.clone(), move |ok| {
+            me.ctx.back_to("advanced");
+            if !ok {
+                return;
+            }
+            let m2 = me.clone();
+            dialogs::ask_password(&me.ctx, &me.page, "trash.pw.title", move |pw| {
+                let m3 = m2.clone();
+                m2.ctx.post(
+                    "live/gallery/trash/empty",
+                    json!({"password": pw.as_str()}),
+                    move |r| match r {
+                        Ok(_) => {
+                            m3.ctx.note.say("ok", &m3.ctx.t("trash.emptied"));
+                            m3.load_trash_count();
+                        }
+                        Err(e) => m3.ctx.fail(&e),
+                    },
+                );
+            });
+        });
+        page.root.set_hexpand(true);
+        shade.append(&page.root);
+        self.ctx.show_page("trash", &shade);
+    }
 
     /// Deleting the Secret folder: the ALP-OS Password, not the folder's
     /// own (owner, 2026-12-22), then the last question with the slide.
@@ -1157,84 +1266,6 @@ impl AdvancedUi {
 
     // --------------------------------------------------------------- reset
 
-    /// Start over's question (owner decision 2026-12-21): ALP-OS and its
-    /// settings are always reset; the archive is erased only when the
-    /// person picks that. Asked only when there is an archive to erase (a
-    /// pool, or an encrypted folder); "Keep" is the first, suggested button.
-    fn reset_ask(self: &Rc<Self>, pw: Rc<Zeroizing<String>>) {
-        let ctx = &self.ctx;
-        let kind = set::ResetArchive::from_state(&self.state.borrow());
-        if !kind.asks() {
-            self.reset_danger(pw, false, 1, None);
-            return;
-        }
-        let place = match kind {
-            set::ResetArchive::Pool => {
-                let names = set::reset_erases(&self.state.borrow());
-                if names.is_empty() {
-                    ctx.t("reset.ask.where.pool")
-                } else {
-                    set::list_names(&names)
-                }
-            }
-            _ => ctx.fill("reset.ask.where.folder", &[("name", &self.place.borrow())]),
-        };
-        let hero = style::hero("dialog-question-symbolic", Tone::Warn);
-        let title = style::text(&ctx.t("reset.ask.title"), &["title-1"], true);
-        let lead = style::text(&ctx.t("reset.ask.lead"), &["lead"], true);
-        let keep = style::button(
-            "object-select-symbolic",
-            &ctx.t("reset.ask.keep"),
-            &["suggested-action", "pill"],
-        );
-        keep.set_halign(gtk4::Align::Center);
-        let keep_d = style::text(
-            &ctx.fill("reset.ask.keep.d", &[("where", &place)]),
-            &["dim-label"],
-            true,
-        );
-        let erase = style::button(
-            "user-trash-symbolic",
-            &ctx.t("reset.ask.erase"),
-            &["destructive-action", "pill"],
-        );
-        erase.set_halign(gtk4::Align::Center);
-        let erase_d = style::text(&ctx.t("reset.ask.erase.d"), &["dim-label"], true);
-        let cancel = style::button(
-            "window-close-symbolic",
-            &ctx.t("common.cancel"),
-            &["pill", "cancel-big"],
-        );
-        cancel.set_halign(gtk4::Align::Center);
-        {
-            let (m, pw) = (self.clone(), pw.clone());
-            keep.connect_clicked(move |_| m.reset_danger(pw.clone(), false, 1, None));
-        }
-        {
-            let (m, pw) = (self.clone(), pw.clone());
-            erase.connect_clicked(move |_| m.reset_danger(pw.clone(), true, 1, None));
-        }
-        {
-            let c = ctx.clone();
-            cancel.connect_clicked(move |_| c.back_to("advanced"));
-        }
-        let page = style::panel_pinned(
-            &[
-                hero.upcast_ref(),
-                title.upcast_ref(),
-                lead.upcast_ref(),
-                keep.upcast_ref(),
-                keep_d.upcast_ref(),
-                erase.upcast_ref(),
-                erase_d.upcast_ref(),
-            ],
-            cancel.upcast_ref(),
-            760,
-        );
-        ctx.show_page("danger", &page);
-        keep.grab_focus();
-    }
-
     /// The three screens: button, button, slide (0.2.7 `resetDanger`).
     /// `erase`: the person chose to erase the archive too ([`Self::reset_ask`]);
     /// otherwise it is kept and the pages say what opens it again.
@@ -1529,7 +1560,9 @@ fn widen_buttons(w: &gtk4::Widget) {
             && b.css_classes()
                 .iter()
                 .all(|k| k != "circular" && k != "help")
-            && b.label().is_some()
+            && (b.label().is_some()
+                || b.child()
+                    .is_some_and(|c| c.is::<gtk4::Box>() || c.is::<adw::ButtonContent>()))
         {
             b.add_css_class("adv-act");
             if let Some(l) = b.child().and_downcast::<gtk4::Label>() {

@@ -405,7 +405,15 @@ impl DisksUi {
         let res = style::text("", &["dim-label"], false);
         res.set_visible(false);
         // A disk in use keeps its buttons, grey; the line above says why.
-        let erase = style::button("alp:trash", &ctx.t("dm.erase"), &["destructive-action"]);
+        let erase = style::button(
+            "alp:trash",
+            &ctx.t(if d.alp_archive {
+                "dm.destroy"
+            } else {
+                "dm.erase"
+            }),
+            &["destructive-action"],
+        );
         erase.set_sensitive(d.can_format());
         let (me, d2) = (self.clone(), d.clone());
         erase.connect_clicked(move |_| me.format_start(&d2));

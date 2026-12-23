@@ -1330,6 +1330,18 @@ pub fn have(sums: &[String]) -> Result<Vec<(String, String)>, Fail> {
     })
 }
 
+/// How many photos and videos are in the family's trash (Settings >
+/// Advanced > Photo trash, demo 0.31).
+pub fn trash_count() -> Result<u64, Fail> {
+    as_family(|auth| {
+        let r = call("GET", "/assets/statistics?isTrashed=true", auth, None)?;
+        r.json()
+            .filter(|_| r.status == 200)
+            .and_then(|v| v["total"].as_u64())
+            .ok_or_else(|| failed(format!("no trash count (answer {})", r.status)))
+    })
+}
+
 /// Empty the family's trash for good.
 pub fn empty_trash() -> Result<(), Fail> {
     as_family(|auth| {

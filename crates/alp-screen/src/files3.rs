@@ -1417,6 +1417,21 @@ impl FilesUi {
             let (me, path) = (self.clone(), p.path.clone());
             if device {
                 b.set_tooltip_text(Some(&t.t("files3.device.tip")));
+                // Demo 0.30: the device's row stays marked, with a blue
+                // "All files" pill while its files show in one list.
+                let flat = p
+                    .path
+                    .get(1)
+                    .is_some_and(|n| q.device.as_deref() == Some(n.as_str()));
+                if flat {
+                    b.add_css_class("on");
+                    if let Some(row) = b.child().and_downcast::<gtk4::Box>() {
+                        let pill = style::text(&t.t("files3.device.all"), &["files-pill"], false);
+                        pill.set_hexpand(true);
+                        pill.set_halign(gtk4::Align::End);
+                        row.append(&pill);
+                    }
+                }
             }
             b.connect_clicked(move |_| {
                 me.leave_secret();
@@ -1499,10 +1514,12 @@ impl FilesUi {
         }
         if let Some(d) = &q.device {
             self.crumbs.append(&gtk4::Label::new(Some("›")));
-            crumb(d, vec![files_view::DEVICES.to_string(), d.clone()]);
+            crumb(
+                &t.t("files3.from_devices"),
+                vec![files_view::DEVICES.to_string()],
+            );
             self.crumbs.append(&gtk4::Label::new(Some("›")));
-            self.crumbs
-                .append(&line(&t.t("files3.device.all"), &["dim-label"], 0));
+            crumb(d, vec![files_view::DEVICES.to_string(), d.clone()]);
         }
         let s = q.search.trim();
         if !s.is_empty() {

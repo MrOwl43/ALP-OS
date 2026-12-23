@@ -67,6 +67,17 @@ fn scene(disk: &str) -> gtk4::Box {
     s.root
 }
 
+/// The disk's files into the bin; for the photo trash, the bin alone
+/// (demo 0.31).
+fn picture_of(w: &Wizard) -> gtk4::Widget {
+    if w.is_trash() {
+        let g = style::glyph("alp:trash", Tone::Bad, 64);
+        g.set_halign(gtk4::Align::Center);
+        return g.upcast();
+    }
+    scene(w.icon).upcast()
+}
+
 /// The computer that starts from the stick (demo 0.28 `usbStart`).
 pub fn start_picture(t: &Texts, behind: On) -> gtk4::Box {
     let s = Stage::new(behind, 1.2);
@@ -236,13 +247,17 @@ impl DeletePage {
             Page::Popup => {
                 let (title, body) = w.popup();
                 // The disk's files fall into the bin, small and yellow.
-                let s = Stage::new(On::Alert, if style::roomy() { 0.74 } else { 0.6 });
-                s.show(Picture::Bin {
-                    disk: w.icon.into(),
-                });
-                s.root
-                    .set_accessible_role(gtk4::AccessibleRole::Presentation);
-                inner.append(&s.root);
+                if w.is_trash() {
+                    inner.append(&picture_of(&w));
+                } else {
+                    let s = Stage::new(On::Alert, if style::roomy() { 0.74 } else { 0.6 });
+                    s.show(Picture::Bin {
+                        disk: w.icon.into(),
+                    });
+                    s.root
+                        .set_accessible_role(gtk4::AccessibleRole::Presentation);
+                    inner.append(&s.root);
+                }
                 inner.append(&line(&title, &["wiz-title"]));
                 let body = strong(&body, &["lead"]);
                 body.set_max_width_chars(46);
@@ -263,14 +278,14 @@ impl DeletePage {
             Page::Stop => {
                 let sign = if style::roomy() { 176 } else { 84 };
                 inner.append(&style::glyph("alp:stop", Tone::Bad, sign));
-                inner.append(&scene(w.icon));
+                inner.append(&picture_of(&w));
                 inner.append(&strong(
                     &format!("You are about to DELETE {}.", w.what_marked()),
                     &["wiz-what"],
                 ));
                 for (words, class) in [
                     (text::STOP_UNSURE, "wiz-unsure"),
-                    (text::STOP_BACKUP, "wiz-backup"),
+                    (w.stop_backup(), "wiz-backup"),
                 ] {
                     let l = line(words, &[class]);
                     l.set_halign(gtk4::Align::Center);
@@ -281,7 +296,7 @@ impl DeletePage {
                 inner.append(&row);
             }
             Page::LastChance => {
-                inner.append(&scene(w.icon));
+                inner.append(&picture_of(&w));
                 inner.append(&line(text::LAST_TITLE, &["title-1"]));
                 inner.set_spacing(style::px(if style::roomy() { 16 } else { 7 }));
                 let why = gtk4::Box::builder()
@@ -299,7 +314,7 @@ impl DeletePage {
                     &["wiz-last"],
                 ));
                 let t1 = gtk4::CheckButton::with_label(text::TICK_UNDERSTAND);
-                let t2 = gtk4::CheckButton::with_label(text::TICK_NOT_BACKUP);
+                let t2 = gtk4::CheckButton::with_label(w.tick_two());
                 let ticks = gtk4::Box::builder()
                     .orientation(gtk4::Orientation::Vertical)
                     .halign(gtk4::Align::Center)
