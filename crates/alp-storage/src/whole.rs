@@ -96,6 +96,16 @@ pub fn member(r: &mut dyn Run, dev: &str) -> Result<Member> {
     parse(&out.stdout).ok_or_else(|| error(format!("{dev} does not say which archive it is of")))
 }
 
+/// Does the disk `first` say of the archive less than `new` does: did it miss
+/// something? An error: not known, or `new` is not of the same archive.
+pub(crate) fn is_older(r: &mut dyn Run, first: &str, new: &str) -> Result<bool> {
+    let (a, b) = (member(r, first)?, member(r, new)?);
+    if a.archive != b.archive {
+        return Err(error(format!("{new} is not of this archive")));
+    }
+    Ok(a.age < b.age)
+}
+
 /// Read an encrypted member; `None`: `secret` does not open it.
 pub fn member_inside(r: &mut dyn Run, dev: &str, secret: Secret) -> Result<Option<Member>> {
     let (text, slots) = match secret {

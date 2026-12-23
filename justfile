@@ -250,7 +250,8 @@ test-vm-installed-f:
     tests/vm/t-mirror-01.sh {{image}}
 
 # installed-g: T-MIRROR-02, a broken disk of a two-disk archive is replaced
-# (ADR 0068), and both disks are compared after a power cut; five boots.
+# (ADR 0068), both are compared after a power cut, and a disk drops out while
+# files are copied; six boots.
 test-vm-installed-g:
     tests/vm/t-mirror-02.sh {{image}}
 

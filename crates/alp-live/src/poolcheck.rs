@@ -288,6 +288,12 @@ fn waits_for_copy(rec: &pool::Record) -> bool {
         .is_some_and(|a| a.step != pool::AddStep::Check)
 }
 
+/// `repairing`: the first disk missed something, and the copy waits for its
+/// repair, which is this check.
+fn stands_back(rec: &pool::Record, repairing: bool) -> bool {
+    waits_for_copy(rec) && !repairing
+}
+
 /// Before a second disk joins: a check that runs keeps its place and goes on
 /// some day after the copy.
 pub(crate) fn give_way() {
@@ -381,7 +387,7 @@ fn look(working: bool, every_days: u32) {
     // the person stops that check, a day later, as any other. What the first
     // disk missed meanwhile is repaired now: the copy waits for that.
     let repairing = crate::repair::noted();
-    if waits_for_copy(&rec) && !repairing {
+    if stands_back(&rec, repairing) {
         ASKED.store(false, Ordering::Relaxed);
         if let Some(w) = watch().as_mut() {
             w.running = false;
@@ -633,11 +639,17 @@ fn owed_at(dir: &Path, ram: &Path) -> Option<String> {
     Some(t.trim().to_string())
 }
 
+/// Can an unclean stop leave the disks different? Also while the second copy
+/// is still being made: it is then read again once it is there.
+fn two_copies(rec: &pool::Record) -> bool {
+    rec.lost == 0 && (rec.can_lose() > 0 || rec.only_first())
+}
+
 /// Before the pool is mounted: was it closed the last time? Durable before
 /// anything is written to it. Never a reason not to open the archive.
 pub(crate) fn opening(rec: &pool::Record) {
     // Open already: a close that did not work, not an unclean stop.
-    if rec.can_lose() == 0 || rec.lost > 0 || pool::top_is_there() {
+    if !two_copies(rec) || pool::top_is_there() {
         return;
     }
     opening_at(Path::new(MARKS), Path::new(RAM));
@@ -960,6 +972,7 @@ mod tests {
                 step,
                 missed: true,
                 replaces: None,
+                out: false,
             })
         };
         assert!(waits_for_copy(&at(add(AddStep::Copy))));
@@ -967,6 +980,14 @@ mod tests {
         assert!(waits_for_copy(&at(add(AddStep::Replace))));
         assert!(!waits_for_copy(&at(add(AddStep::Check))));
         assert!(!waits_for_copy(&at(None)));
+        assert!(stands_back(&at(add(AddStep::Copy)), false));
+        assert!(!stands_back(&at(add(AddStep::Copy)), true));
+        // An unclean stop meanwhile is noted; with one disk there is nothing
+        // to compare.
+        assert!(two_copies(&at(add(AddStep::Copy))));
+        assert!(two_copies(&at(add(AddStep::Replace))));
+        assert!(!two_copies(&at(add(AddStep::Leave))));
+        assert!(!two_copies(&at(None)));
     }
 
     /// The buttons only leave word for the watch: no request looks at the
