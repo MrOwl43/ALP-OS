@@ -76,6 +76,9 @@ pub const FIRST_SETUP_FORGETS: &[&str] = &[
     // file: they name the old index, whose key slots are gone.
     "live/restart-unlock",
     "live/.restart-unlock.tmp",
+    // When the old words were replaced (events.rs), and its temporary file.
+    "live/words-replaced",
+    "live/words-replaced.tmp",
     // The archive's name (name.rs): the one that waited for an archive, and
     // the last one seen. The archive itself keeps its own.
     crate::name::WAITING,
