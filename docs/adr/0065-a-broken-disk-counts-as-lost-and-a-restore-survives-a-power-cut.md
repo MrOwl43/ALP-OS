@@ -66,8 +66,7 @@ only when its first MiB can also be read. Without that nothing is formatted and 
 setup and by ADR 0058).
 
 *Limits:* opening an old archive on a new system disk still needs every disk. A disk that answers so slowly that the
-open passes three minutes still stops it. A broken disk cannot be replaced from the screen yet, so new photos are
-not saved until then.
+open passes three minutes still stops it. New photos are not saved until the broken disk is replaced (ADR 0068).
 
 ## Part 2: bringing back the gallery
 

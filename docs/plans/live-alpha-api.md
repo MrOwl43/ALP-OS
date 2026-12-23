@@ -946,6 +946,15 @@ Errors: `404 disk.not_found`, `409 disk.changed`, `409 archive.busy`,
 - `POST archive/disk/add/retry` → 200: try again now.
 - `POST archive/disk/add/leave {"password"}` → 202, job `disk.leave`: back to one disk; nothing is erased.
 
+**Replacing a broken disk (ADR 0068)** goes through the same calls, in the same order.
+
+- `replaces` (`GET`, `check`, and `state.archive.replaces`): the name of the broken disk a new one takes the place of; `null`: the new disk is a second one. `state.archive.adding.replaces` says the same while it runs.
+- Sizes, for the two warnings: `room_bytes` (the archive's largest size now), `used_bytes`, and `room_after_bytes`, in `GET` for each disk and in `check` for the chosen one. Warn when `room_after_bytes < room_bytes`. Both also when a second disk is added.
+- `why` (`GET`) and 409 answers, new: `disk_add.connected_again` (restart, nothing to replace), `disk_add.older_copy` (the disk that is left misses the newest photos), `disk_add.copy_unknown` (that cannot be told).
+- The job `disk.add` can end with `disk_add.joins_later`: the new disk is chosen and ready, the archive could not be opened with it; a restart goes on. During the job the archive is closed for up to a minute.
+- `confirm` is void when another disk broke meanwhile (`format.confirm_stale`).
+- While it runs `adding.can_leave` is false. `state.archive.replaces` is not `null` when the new disk is away or fails (`trouble`, `new_disk`): then another one can be chosen, with the same calls.
+
 ### `POST /api/v1/live/disks/format` → 202 `{ "job": Job }`
 
 (2026-11-03, T49; owner: "offer quick format / secure format, explain the
@@ -1636,7 +1645,8 @@ the computer usually helps.").
   - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy. No check runs while a disk of the mirror still has to be put right after it came back (ADR 0063); asking for one answers `check.repairing`.
   - `archive.safety` (0.3, ADR 0055): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.
   - `archive.adding` (0.3, ADR 0058), `null` unless a second disk is joining or leaving: `{"state", "why", "percent", "bytes_done", "bytes_total", "seconds_left", "disk", "first", "can_leave"}`. `state`: `starting`, `copying`, `paused` (`why`: `busy`, `work`), `reopening`, `closed`, `away`, `trouble` (`why`: `new_disk`, `no_room`, `damaged`, `other`), `checking` (`why`: `held` when the person stopped it), `leaving` (with any of these `why`). `disk`: the new one; `first`: the one with the full copy. `safety.disks` stays `one_disk` until it is done.
-  - `archive.add_disk_refused`: why no disk can be added now (`folder`, `adding`, `two_disks`, `look_only`, `not_open`), `null` when it can.
+  - `archive.add_disk_refused`: why no disk can be added now (`folder`, `adding`, `two_disks`, `look_only`, `not_open`, `connected_again`, `older_copy`, `copy_unknown`), `null` when it can.
+  - `archive.replaces` (0.3, ADR 0068): the broken disk that can be replaced now, by name, or `null`.
 - **`live/disks`** gives each disk `level` from its health (spec block 10): healthy `null`, wear `action`, failing `now`, or `critical` for the disk that holds the archive.
   - The list is empty when everything is fine.
 - **`state.status`** is the most serious alert, or `{"level": "ok", "key": null, "message": null, "code": null}`.

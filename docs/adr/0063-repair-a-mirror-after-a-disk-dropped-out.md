@@ -41,7 +41,7 @@ Tried with btrfs-progs 6.17.1 and 6.14 (the image's) on kernel 7.0.14, and as a 
    restart, being repaired, repair failed.
 5. **No `chattr +C` for a new gallery database on a mirror.** It costs some speed; a wrong old page costs the gallery.
 
-Unchanged: a pool with a disk missing is never mounted read-write.
+Unchanged: a pool with a disk missing is never mounted read-write, except while a new disk takes its place (ADR 0068).
 
 ## Which disk missed writes (2026-12-23, for ADR 0068)
 
