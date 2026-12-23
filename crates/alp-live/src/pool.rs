@@ -2085,7 +2085,7 @@ mod tests {
 
     #[test]
     fn degraded_from_the_mount() {
-        let ro = "40 30 0:52 / /run/alp/pool ro,relatime shared:1 - btrfs /dev/mapper/alp-pool-0 ro,degraded,space_cache=v2\n";
+        let ro = "40 30 0:52 / /run/alp/pool ro,relatime shared:1 - btrfs /dev/mapper/alp-pool-0 ro,degraded,rescue=nologreplay,space_cache=v2\n";
         let rw = "40 30 0:52 / /run/alp/pool rw,relatime shared:1 - btrfs /dev/mapper/alp-pool-0 rw,space_cache=v2\n";
         assert!(mountinfo_degraded(ro, "/run/alp/pool"));
         assert!(!mountinfo_degraded(rw, "/run/alp/pool"));

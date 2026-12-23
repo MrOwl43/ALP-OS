@@ -194,9 +194,11 @@ fn unlock(r: &mut dyn Run, dev: &str, name: &str, key: &[u8]) -> Result<Option<H
     }
     let out = luks_open(r, dev, name, key);
     let why = err(CODE_OPEN, &format!("open {dev}"), &out);
-    // cryptsetup(8) "RETURN CODES", tried on 2.7.5 (ADR 0065): 1 a header
-    // or key slot that cannot be read, 4 no such device. 2 is a wrong key,
-    // 3 out of memory, 5 a device in use.
+    // cryptsetup(8) "RETURN CODES": 2 is a wrong key, 3 out of memory, 5 a
+    // device in use, 4 no such device. 1 is every other failure: a header or
+    // key slot that cannot be read (tried on 2.7.5, ADR 0065), but also a
+    // fault of this computer. That one meets every disk, so none is left
+    // and the open is refused.
     match out.code {
         _ if out.ok => Ok(None),
         Some(1 | 4) => Ok(Some(why)),
@@ -384,11 +386,7 @@ fn mount(
     if !out.ok {
         return Err(err(code, &format!("mkdir {mnt}"), &out));
     }
-    let opts = if degraded {
-        "noatime,degraded,ro"
-    } else {
-        "noatime"
-    };
+    let opts = if degraded { WITHOUT_A_DISK } else { "noatime" };
     let out = r.run(
         "mount",
         &owned(&["-t", "btrfs", "-o", opts, &maps[0], mnt]),
@@ -400,13 +398,20 @@ fn mount(
     Ok(())
 }
 
+/// Mount options of a pool with a disk missing or broken. After a power cut
+/// Btrfs replays its log at a read-only mount too: that would commit to this
+/// disk alone, and nothing copies it to the other one later (ADR 0065).
+/// `nologreplay`: not one byte is written.
+const WITHOUT_A_DISK: &str = "noatime,degraded,ro,rescue=nologreplay";
+
 /// How an opened pool is mounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opened {
     /// Every member is there; read-write.
     Full,
     /// Members missing, or connected but not readable (`broken`), by device
-    /// path: read-only, `degraded`. Never read-write by itself: writing to
+    /// path: read-only, `degraded`, without the last seconds before a power
+    /// cut ([`WITHOUT_A_DISK`]). Never read-write by itself: writing to
     /// a degraded RAID1 can leave chunks with one copy, and the user must
     /// decide (replace or reconnect).
     Degraded {
@@ -1108,6 +1113,8 @@ mod tests {
     }
 
     const MNT: &str = "/var/lib/alp-pool";
+    /// Written out: without `nologreplay` the good disk is written to.
+    const NO_WRITE: &str = "noatime,degraded,ro,rescue=nologreplay";
 
     #[test]
     fn two_disks_make_a_raid1_pool() {
@@ -1306,7 +1313,7 @@ mod tests {
                 broken: vec![],
             }
         );
-        assert!(m3.ran("mount")[0].contains(&"noatime,degraded,ro".to_string()));
+        assert!(m3.ran("mount")[0].contains(&NO_WRITE.to_string()));
         assert!(m3.ran("cryptsetup").iter().all(|a| a[0] == "open"));
     }
 
@@ -1400,7 +1407,7 @@ mod tests {
                 assert_eq!(open_both(encrypted, 1, &mut m).unwrap(), left);
                 let mounts = m.ran("mount");
                 assert_eq!(mounts.len(), 1);
-                assert_eq!(mounts[0][3], "noatime,degraded,ro");
+                assert_eq!(mounts[0][3], NO_WRITE);
                 let from = if encrypted {
                     format!("/dev/mapper/alp-pool-{good}")
                 } else {
@@ -1530,7 +1537,7 @@ mod tests {
             open_plain(&one, 1, MNT, &mut m3).unwrap(),
             Opened::Degraded { .. }
         ));
-        assert!(m3.ran("mount")[0].contains(&"noatime,degraded,ro".to_string()));
+        assert!(m3.ran("mount")[0].contains(&NO_WRITE.to_string()));
         assert_eq!(
             open_plain(&one, 0, MNT, &mut Mock::default())
                 .unwrap_err()
