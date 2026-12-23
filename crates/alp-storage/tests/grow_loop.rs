@@ -179,6 +179,19 @@ impl Lab {
         f.sync_all().unwrap();
     }
 
+    /// The disk of `file` as it is now comes back later, in place of itself.
+    fn freeze(&self, file: &str, copy: &str) {
+        let (from, to) = (self.disk(file), self.disk(copy));
+        sh(
+            "cp",
+            &[
+                "--reflink=always",
+                &from.to_string_lossy(),
+                &to.to_string_lossy(),
+            ],
+        );
+    }
+
     fn close(&self) {
         pool::close(0, &self.mnt, &mut self.guard()).unwrap();
     }
@@ -489,8 +502,36 @@ fn going_back_to_one_disk_loses_nothing() {
     );
     p.wait().unwrap();
     lab.write("late", 40);
+    lab.close();
+    let older = |a: &str, new: &str| {
+        pool::first_is_older(a, new, None, &lab.mnt, &mut lab.guard())
+    };
+    assert_eq!(older(&a, &b), Some(false));
+
+    // It drops out in the last moment, and files go on to the new disk alone.
+    lab.freeze("a.img", "a-then.img");
+    assert_eq!(
+        pool::open_joining(&a, Some(&b), None, &lab.mnt, r).unwrap(),
+        Opened::Full
+    );
+    assert_eq!(older(&a, &b), None, "it is open");
+    lab.write("last", 40);
     let sums = format!("{sums}\n{}", lab.sums());
     lab.close();
+    lab.detach(&a);
+    let a = lab.attach(&lab.disk("a-then.img"));
+    assert_eq!(older(&a, &b), Some(true));
+    let blank = lab.make_disk("blank.img", GIB);
+    assert_eq!(older(&a, &blank), None);
+    // Alone it opens like a whole one: nobody else would say it.
+    pool::open_without(&a, None, &lab.mnt, r).unwrap();
+    assert!(!lab.sums().contains("/last"));
+    sh("umount", &[&lab.mnt]);
+    lab.detach(&a);
+    fs::remove_file(lab.disk("a-then.img")).unwrap();
+    lab.freeze("a.img", "a-whole.img");
+    let a = lab.attach(&lab.disk("a-whole.img"));
+    assert_eq!(older(&a, &b), Some(false));
 
     // The new disk is still connected and must not join by itself.
     pool::open_without(&a, None, &lab.mnt, r).unwrap();
@@ -644,6 +685,18 @@ fn an_encrypted_pool_gets_its_second_disk() {
     assert_eq!(open(Some(&b)), Opened::Full);
     to_the_end(&lab, Way::Both);
     lab.check(&sums, "on both disks");
+    pool::close(2, &lab.mnt, r).unwrap();
+
+    // Which one missed something is asked without the pool.
+    let older = |a: &str| pool::first_is_older(a, &b, Some(&key), &lab.mnt, &mut lab.guard());
+    assert_eq!(older(&a), Some(false));
+    lab.freeze("a.img", "a-then.img");
+    assert_eq!(open(Some(&b)), Opened::Full);
+    lab.write("last", 4);
+    pool::close(2, &lab.mnt, r).unwrap();
+    let then = lab.attach(&lab.disk("a-then.img"));
+    assert_eq!(older(&then), Some(true));
+    assert!(!Path::new(&mapping(1)).exists(), "left open");
     pool::close(2, &lab.mnt, r).unwrap();
 
     // The second disk alone.

@@ -960,6 +960,7 @@ mod tests {
                 step,
                 missed: true,
                 replaces: None,
+                out: false,
             })
         };
         assert!(waits_for_copy(&at(add(AddStep::Copy))));

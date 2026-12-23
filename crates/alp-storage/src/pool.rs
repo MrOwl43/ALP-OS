@@ -16,7 +16,7 @@ use alp_crypto::keys::PoolKey;
 use alp_hw::{HwError, PoolId, PoolPlan, Result};
 use zeroize::Zeroizing;
 
-use crate::grow;
+use crate::{grow, whole};
 
 /// Mapper names: `/dev/mapper/alp-pool-<n>`, n = member index.
 pub const MAPPER_PREFIX: &str = "alp-pool-";
@@ -751,15 +751,66 @@ pub fn open_joining(
     Ok(Opened::Degraded { missing, broken })
 }
 
-/// Open the pool without its second member, which is leaving it (ADR 0058):
-/// read-write on `first` alone. btrfs allows that only when `first` holds
-/// everything, so a refusal here has lost nothing.
-pub fn open_without(first: &str, key: Option<&PoolKey>, mnt: &str, r: &mut dyn Run) -> Result<()> {
-    let dev = open_first(first, key, r)?;
-    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
-        return Ok(());
+/// While only `first` is to have everything (ADR 0058, 0068): did it miss
+/// something that `new` got? Asked of what both disks say themselves, before
+/// the pool is mounted: mounted together they say the same again. `None`: not
+/// known, or `new` is not in the pool (yet). Nothing is written.
+pub fn first_is_older(
+    first: &str,
+    new: &str,
+    key: Option<&PoolKey>,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Option<bool> {
+    let mut ask = || -> Result<bool> {
+        if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+            return Err(HwError {
+                code: CODE_OPEN,
+                detail: "the archive is open".into(),
+            });
+        }
+        // Which disks are under these names is not known.
+        for i in 0..MAPPINGS {
+            close_mapping(r, i)?;
+        }
+        let dev = open_first(first, key, r)?;
+        let Some(key) = key else {
+            return whole::is_older(r, &dev, new);
+        };
+        if let Some(why) = unlock(r, new, &mapper(1), &key_bytes(key))? {
+            return Err(why);
+        }
+        let older = whole::is_older(r, &dev, &format!("/dev/mapper/{}", mapper(1)));
+        close_mapping(r, 1)?;
+        older
+    };
+    match ask() {
+        Ok(older) => Some(older),
+        Err(e) => {
+            eprintln!("ALP-OS: the two disks were not compared: {e}");
+            None
+        }
     }
-    mount_only(r, &[dev], mnt, &[WRITABLE_WITHOUT], CODE_OPEN)
+}
+
+/// Open the pool without its second member, which is leaving it (ADR 0058):
+/// read-write on `first` alone. btrfs allows that when `first` has a piece of
+/// everything, and does not see that it missed something: that is asked
+/// before ([`first_is_older`]).
+pub fn open_without(first: &str, key: Option<&PoolKey>, mnt: &str, r: &mut dyn Run) -> Result<()> {
+    let ours = [open_first(first, key, r)?];
+    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+        if !stray_in_use(r, &ours, mnt) {
+            return Ok(());
+        }
+        // Not mounted anew at once: nobody compared the two yet.
+        unmount(r, mnt)?;
+        return Err(HwError {
+            code: CODE_OPEN,
+            detail: "the disk that leaves the archive was still part of it; try again".into(),
+        });
+    }
+    mount_only(r, &ours, mnt, &[WRITABLE_WITHOUT], CODE_OPEN)
 }
 
 /// The disk that holds everything, as member 0: where its file system is.

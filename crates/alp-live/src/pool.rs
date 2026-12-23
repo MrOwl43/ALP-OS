@@ -81,6 +81,9 @@ pub struct Adding {
     pub missed: bool,
     /// What to call the broken disk this one replaces ([`AddStep::Replace`]).
     pub replaces: Option<String>,
+    /// [`AddStep::Leave`]: the archive was opened without it. From then on
+    /// nothing on it counts, whatever it says of itself.
+    pub out: bool,
 }
 
 /// In the file, the second member while it is replaced. An ALP-OS from
@@ -123,6 +126,9 @@ impl Adding {
         if let Some(old) = &self.replaces {
             t.insert("replaces".into(), old.clone().into());
         }
+        if self.out {
+            t.insert("out".into(), true.into());
+        }
         t
     }
 
@@ -146,6 +152,7 @@ impl Adding {
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(true),
             replaces: text("replaces"),
+            out: t.get("out").and_then(toml::Value::as_bool) == Some(true),
         })
     }
 }
@@ -164,6 +171,19 @@ impl Record {
         self.adding
             .as_ref()
             .is_some_and(|a| matches!(a.step, AddStep::Copy | AddStep::Replace))
+    }
+
+    /// While the archive goes back to one disk, until it was opened without
+    /// the other one: the record from before that. Both are still written to,
+    /// and the first one can still miss something.
+    pub(crate) fn still_two(&self) -> Option<Record> {
+        let a = self.adding.as_ref();
+        let a = a.filter(|a| a.step == AddStep::Leave && !a.out)?;
+        let mut two = self.clone();
+        two.names = vec![self.name(0), a.name.clone()];
+        two.members.push(a.part.clone());
+        copying_to(&mut two, 0);
+        Some(two)
     }
 
     pub fn to_toml(&self) -> String {
@@ -1470,6 +1490,7 @@ fn copying_to(rec: &mut Record, first: usize) {
         step: AddStep::Copy,
         missed: true,
         replaces: None,
+        out: false,
     });
 }
 
@@ -1574,15 +1595,7 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         pool::DISKS_MISSING
     ))?;
     let key = rec.encrypted.then(|| pool_key(false)).transpose()?;
-    let opened = if a.step == AddStep::Leave {
-        let left = by_partuuid(&a.part);
-        let left = left.as_deref().filter(|_| !rec.encrypted);
-        pool::open_without(&dev, key.as_ref(), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
-        if let Some(left) = left {
-            forget_left(left)?;
-        }
-        Opened::Full
-    } else {
+    if !a.out {
         // The newest files are only on the new one then ([`crate::repair`]).
         let wait = if crate::repair::noted() {
             MEMBER_WAIT_SECS
@@ -1590,7 +1603,54 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
             NEW_DISK_WAIT_SECS
         };
         wait_until(|| by_partuuid(&a.part).is_some(), wait, nap);
-        let new = by_partuuid(&a.part);
+    }
+    let mut new = by_partuuid(&a.part);
+    // Also one nobody saw: the first disk dropped out right before the power.
+    let older = new
+        .as_deref()
+        .filter(|_| !(a.out && rec.encrypted))
+        .and_then(|new| pool::first_is_older(&dev, new, key.as_ref(), TOP_MNT, &mut System));
+    if older == Some(true)
+        && !a.out
+        && let Err(e) = crate::repair::note_older(first)
+    {
+        // Mounted together both disks say the same again, and nobody would
+        // know any more: only to look, until it can be written down.
+        eprintln!("ALP-OS: opening without the new disk: {e}");
+        new = None;
+    }
+    let back = rec
+        .still_two()
+        .filter(|_| older == Some(true) || crate::repair::noted());
+    let (rec, a) = match back
+        .as_ref()
+        .and_then(|two| two.adding.as_ref().zip(Some(two)))
+    {
+        Some((a, two)) => {
+            eprintln!("ALP-OS: not back to one disk: the newest files are only on the other one");
+            save_record(two)?;
+            (two, a)
+        }
+        None => (rec, a),
+    };
+    let opened = if a.step == AddStep::Leave {
+        pool::open_without(&dev, key.as_ref(), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+        if !a.out {
+            let mut rec = rec.clone();
+            rec.adding = Some(Adding {
+                out: true,
+                ..a.clone()
+            });
+            if let Err(e) = save_record(&rec) {
+                eprintln!("ALP-OS: the disk that left may be asked once more: {e}");
+            }
+        }
+        // Never one that has something the first disk does not have.
+        if let Some(left) = new.filter(|_| older == Some(false) && !rec.encrypted) {
+            forget_left(&left);
+        }
+        Opened::Full
+    } else {
         let (new_dev, key, r) = (new.as_deref(), key.as_ref(), &mut System);
         let opened = if a.step == AddStep::Replace {
             pool::open_replacing(&dev, new_dev, key, &rec.fs_uuid, TOP_MNT, r)
@@ -1617,22 +1677,14 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
 const NEW_DISK_WAIT_SECS: u32 = 20;
 
 /// The leaving partition `dev` of an unencrypted pool loses our mark, so it
-/// never joins again by itself. Only while the pool really works without
-/// it: a disk that got in between (udev looks at every new disk) would be
-/// unmarked in use.
-fn forget_left(dev: &str) -> Result<(), String> {
-    let without = alp_storage::grow::devices(TOP_MNT, &mut System)
-        .map_err(|e| e.to_string())?
-        .iter()
-        .all(|d| d.path.as_deref() != Some(dev));
-    if !without {
-        let _ = pool::close(1, TOP_MNT, &mut System);
-        return Err("the disk that leaves the archive is still part of it; try again".into());
-    }
-    if let Err(e) = alp_storage::grow::unmark(dev, &mut System) {
+/// never joins again by itself. Only while nothing uses it. Listed is not
+/// used: udev looks at every new disk, and btrfs then names it.
+fn forget_left(dev: &str) {
+    if pool::in_use(dev) {
+        eprintln!("ALP-OS: the disk that left keeps its mark: it is in use");
+    } else if let Err(e) = alp_storage::grow::unmark(dev, &mut System) {
         eprintln!("ALP-OS: the disk that left keeps its mark: {e}");
     }
-    Ok(())
 }
 
 /// The opened pool's folders where the rest of the system looks for them.
@@ -2163,6 +2215,10 @@ pub fn close() -> Result<(), String> {
     // Every mapping there may be, also of a disk that is no member (one that
     // leaves, or one that was made ready to replace another).
     let was_open = top_is_there();
+    if was_open {
+        // What a disk missed since the last look.
+        crate::repair::look();
+    }
     pool::close(rec.members.len().max(pool::MAPPINGS), TOP_MNT, &mut System)
         .map_err(|e| e.to_string())?;
     // Not after an unclean stop with nothing opened since.
@@ -2595,6 +2651,7 @@ mod tests {
             step: AddStep::Replace,
             missed: false,
             replaces: Some("SanDisk (31 GB)".into()),
+            out: false,
         });
         let text = rec.to_toml();
         assert_eq!(Record::from_toml(&text), Some(rec.clone()));

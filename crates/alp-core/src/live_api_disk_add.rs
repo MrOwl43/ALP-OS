@@ -733,6 +733,7 @@ mod tests {
                 name: "New".into(),
                 step,
                 missed: false,
+                out: false,
                 replaces: (step == AddStep::Replace).then(|| "Broken".into()),
             }),
         }

@@ -684,6 +684,7 @@ fn replacing(rec: &Record, lost: usize, part: &Part, name: String) -> Record {
             step: AddStep::Replace,
             missed: false,
             replaces: Some(old.unwrap_or_else(|| rec.name(lost))),
+            out: false,
         }),
         ..rec.clone()
     }
@@ -701,6 +702,7 @@ fn joining(rec: &Record, part: &Part, name: String) -> Record {
         step: AddStep::Copy,
         missed: false,
         replaces: None,
+        out: false,
     });
     new
 }
