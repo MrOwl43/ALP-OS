@@ -159,7 +159,7 @@ technician = "Signature or hash verification of SHA256SUMS(.gpg) failed; the tra
 [ALP-STO-001]
 severity = "now"
 title = "A disk is missing"
-action = "Your photos are still readable, but they are no longer protected against another disk failing. Reconnect the missing disk, or replace it using the storage screen."
+action = "Your photos are still readable, but they are no longer protected against another disk failing. Reconnect the missing disk, or replace it in Settings > Backup Disk."
 technician = "Pool is degraded: a member device is missing (btrfs filesystem show reports missing devices), or a mirror's disk dropped out and its copy is not repaired yet (/var/lib/alp/pool-repair exists; the damage check, alp-pool-check@.service, repairs it after the next start), or a member is connected but could not be read when the pool was opened (partition UUIDs in /run/alp/pool-broken). Logs: journalctl -t alpd -t kernel -u 'alp-pool-check@*'; btrfs device stats /run/alp/pool."
 
 [ALP-STO-002]

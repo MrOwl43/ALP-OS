@@ -229,6 +229,9 @@ pub(crate) fn disk_gone(w: &Value) -> bool {
 pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
     let sub = if g == GalleryState::NoDisk {
         Some(Line::key("home3.sub.later"))
+    } else if let Some(old) = w["archive"]["replaces"].as_str() {
+        // ALP-STO-001 with something to do about it: where to go.
+        Some(Line::with("home3.sub.replace", &[("old", old.into())]))
     } else if disk_gone(w) {
         Some(Line::key("home3.sub.gone"))
     } else if g == GalleryState::Failed {
@@ -639,6 +642,20 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_766_361_600; // 2025-12-22T00:00:00Z
+
+    #[test]
+    fn a_broken_disk_sends_the_person_to_backup_disk() {
+        let w = json!({"archive": {"state": "open", "missing_disks": ["Old disk"],
+                                   "replaces": "Old disk"}});
+        let b = banner(&w, GalleryState::Ready);
+        assert_eq!(b.sub.key, "home3.sub.replace");
+        let t = texts();
+        let line = t.fill(b.sub.key, &[("old", &b.sub.values[0].1)]);
+        assert!(
+            line.contains("Old disk") && line.contains("Settings > Backup Disk"),
+            "{line}"
+        );
+    }
 
     fn texts() -> Texts {
         Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap()
