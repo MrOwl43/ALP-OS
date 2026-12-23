@@ -59,7 +59,7 @@ owed() { echo "M2-OWED-$1 $(cat /var/lib/alp/pool-unclean 2>/dev/null || echo no
 # Asked for, so it does not wait for ten quiet minutes.
 compare() {
     for _ in $(seq 30); do
-        echo "M2-ASKED $(c -o /dev/null -w "%{http_code}" -X POST "$A/archive/check" -d "{}")" | grep " 200" && break
+        echo "M2-ASKED $(c -o /dev/null -w "%{http_code}" -X POST "$A/archive/check" -d "{}")" | grep " 202" && break
         sleep 10
     done
     for _ in $(seq 60); do [ -e /var/lib/alp/pool-unclean ] || break; sleep 10; done
