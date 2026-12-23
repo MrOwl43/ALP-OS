@@ -244,8 +244,14 @@ pub fn update_view(w: &Value, t: &Texts) -> Option<UpdateView> {
     }
     let check = || Some((UpdateAction::Check, t.t("upd.check")));
     if u["supported"].as_bool() != Some(true) {
+        // Only a stick is updated by writing it again.
+        let key = if w["hardware"]["on_stick"].as_bool() == Some(true) {
+            "upd.unsupported"
+        } else {
+            "upd.unsupported.installed"
+        };
         return Some(UpdateView {
-            text: t.t("upd.unsupported"),
+            text: t.t(key),
             action: None,
             busy: false,
         });
@@ -371,8 +377,10 @@ mod tests {
         let t = t();
         let mut w = json!({"update": {"supported": false}});
         let v = update_view(&w, &t).unwrap();
-        assert_eq!(v.text, t.t("upd.unsupported"));
+        assert_eq!(v.text, t.t("upd.unsupported.installed"));
         assert!(v.action.is_none());
+        w["hardware"]["on_stick"] = json!(true);
+        assert_eq!(update_view(&w, &t).unwrap().text, t.t("upd.unsupported"));
         w = json!({"update": {"supported": true, "checked": false}});
         let v = update_view(&w, &t).unwrap();
         assert_eq!(v.action.as_ref().unwrap().0, UpdateAction::Check);

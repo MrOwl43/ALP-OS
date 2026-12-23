@@ -17,6 +17,8 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 
+use alp_hw::inspect;
+
 use crate::fail::Fail;
 
 const SYSUPDATE: &str = "/usr/lib/systemd/systemd-sysupdate";
@@ -122,6 +124,25 @@ pub fn supported() -> bool {
     boot_partition().is_some()
 }
 
+/// Why this computer cannot take a new version in place.
+pub fn unsupported() -> Fail {
+    let r = inspect::inspect(&inspect::Roots::system());
+    unsupported_on(crate::target::system_disk(&r.disks).is_some_and(inspect::is_start_stick))
+}
+
+/// An installed disk has another layout than the stick; updates for it do not
+/// exist yet (docs/plans/installed-updates.md), and a new stick does not help.
+fn unsupported_on(stick: bool) -> Fail {
+    Fail::new(
+        "update.unsupported",
+        if stick {
+            "This stick has no room for a new version. Write the new version to the stick instead."
+        } else {
+            "ALP-OS installed on this computer cannot be updated yet, and a new USB stick does not update it either. Nothing was changed."
+        },
+    )
+}
+
 fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
     let o = Command::new(cmd)
         .args(args)
@@ -152,12 +173,6 @@ impl Boot {
     /// (marking a version good must not fail because someone pressed
     /// "Check" at that moment).
     fn open_within(wait: std::time::Duration) -> Result<Self, Fail> {
-        let unsupported = || {
-            Fail::new(
-                "update.unsupported",
-                "This stick has no room for a new version. Write the new version to the stick instead.",
-            )
-        };
         let part = boot_partition().ok_or_else(unsupported)?;
         let internal =
             |e: String| Fail::new("update.failed", format!("The update could not start: {e}."));
@@ -293,6 +308,13 @@ fn sysupdate_failed(e: String) -> Fail {
         Fail::new(
             "update.bad_signature",
             "The update files are not signed by the ALP-OS project. Nothing was changed.",
+        )
+    } else if low.contains("sha256sums failed with code 404") {
+        // The product's update address (ADR 0067) exists from its first
+        // release with update files on.
+        Fail::new(
+            "update.failed",
+            "There are no update files for this ALP-OS on the update server yet. Nothing was changed.",
         )
     } else if low.contains("resolve")
         || low.contains("connect")
@@ -618,7 +640,26 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_computer_is_not_told_to_write_a_stick() {
+        assert!(
+            unsupported_on(true)
+                .message
+                .contains("Write the new version")
+        );
+        let f = unsupported_on(false);
+        assert_eq!(f.key, "update.unsupported");
+        assert!(f.message.contains("cannot be updated yet"), "{}", f.message);
+        assert!(!f.message.contains("Write"), "{}", f.message);
+    }
+
+    #[test]
     fn failures_are_said_plainly() {
+        // systemd 257 on an address that does not exist yet.
+        let f = sysupdate_failed(
+            "HTTP request to https://github.com/x/updates-alp-os/SHA256SUMS failed with code 404.\nFailed to retrieve image file. (Wrong URL?)\nExiting.\n(sd-pull) failed with exit status 1."
+                .into(),
+        );
+        assert!(f.message.contains("no update files"), "{}", f.message);
         assert_eq!(
             sysupdate_failed(
                 "gpg: BAD signature\nDOWNLOAD INVALID: Signature verification failed.".into()

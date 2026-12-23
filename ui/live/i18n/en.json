@@ -1219,6 +1219,7 @@
  "upd.installed": "Version {v} is on the stick. Restart the computer to use it.",
  "upd.failed": "Version {v} did not start properly, so ALPArchive went back to this version. Nothing was lost.",
  "upd.unsupported": "This stick has no room for updates in place. To get a new version, write it to the stick.",
+ "upd.unsupported.installed": "ALP-OS installed on this computer cannot be updated yet, and a new USB stick does not update it either. Your photos are not affected.",
  "upd.latest": "You have the latest version ({v}).",
  "upd.ask.short": "You have version {v}. Look for a newer one any time.",
  "upd.ready": "Version {v} is ready to install. Your password, phones and photos stay as they are.",

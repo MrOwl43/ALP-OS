@@ -60,7 +60,8 @@ listed here, newest first, before the code changes.
 - 2026-11-16 (0.2.7; additive; ADR 0026): feature `update`, a new version
   without writing the stick again. `state.update` is `{supported, current,
   checked, newer, error, job}`: `supported` is false on a stick without
-  update slots (under 28 GiB, or first started before 0.2.7); `current` is
+  update slots (under 28 GiB, or first started before 0.2.7) and on an
+  installed computer (docs/plans/installed-updates.md); `current` is
   the running version as people read it (`0.2.7`); `newer` is `null` or
   `{version, state}` with `state` `available` (on the server), `installed`
   (on the stick, the next start uses it) or `failed` (it was tried three

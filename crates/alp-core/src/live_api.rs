@@ -2958,10 +2958,7 @@ impl Live {
         // Asked fresh (not the state's 30 second memory): the slots are
         // made when the password is chosen.
         if !update::supported() {
-            return Err(Fail::new(
-                "update.unsupported",
-                "This stick has no room for a new version. Write the new version to the stick instead.",
-            ));
+            return Err(update::unsupported());
         }
         if Job::running(&lock(&self.archive_job)) {
             return Err(busy());
