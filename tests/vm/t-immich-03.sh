@@ -253,7 +253,7 @@ status=0
 port=$(qa_free_port)
 args="$dat -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:443"
 probe="$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" "{\"password\":\"$pw\"}")
-$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '')
+$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '{}')
 -/bin/bash -c \"echo $(base64 -w0 <<<"$rec_script") | base64 -d > /run/t-rec.sh; bash /run/t-rec.sh $pw\"
 -/usr/bin/systemd-run --unit=alp-immich-diag /bin/bash -c 'echo $diag_b64 | base64 -d | bash'
 -/usr/bin/systemd-run --unit=alp-restore-agent /bin/bash -c 'echo $agent_b64 | base64 -d | bash -s 1'

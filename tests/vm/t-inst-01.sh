@@ -201,7 +201,7 @@ probe2+=$'\n'"$netprobe"
 . "$here/../lib/qa.sh"
 origin=http://127.0.0.1:8411
 probe2+=$'\n'"$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" '{"password":"alpha-test-password-1"}')"
-probe2+=$'\n'"$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '')"
+probe2+=$'\n'"$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '{}')"
 # The seed goes only after the mount, the gallery and the record (alp-live
 # pool.rs, contract rule 4): wait for it rather than look once just after
 # the mount appears (CI run 50968248787 looked in between).

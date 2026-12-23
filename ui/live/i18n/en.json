@@ -114,7 +114,7 @@
  "dev.again.soon": "Pair this phone again soon: its connection pass ends within 60 days, and then it stops backing up. Press “Add a phone” and scan with the app. If this old entry is still listed afterwards, remove it with “Disconnect”.",
  "dev.again.ended": "Pair this phone again: its connection pass has ended, so it no longer backs up. Press “Add a phone” and scan with the app. If this old entry is still listed afterwards, remove it with “Disconnect”.",
  "home.phones.again": "Pair again: {names}",
- "ev.recovery.replace": "The recovery words were replaced. If this was not you, someone knows your ALP-OS Password: replace the words again.",
+ "ev.recovery.replace": "The recovery words were replaced. If this was not you, someone knows your ALP-OS Password: replace the words again. This message stays for 14 days.",
  "ev.password.change": "The ALP-OS Password was changed. If this was not you, someone has your old password or your recovery words: change it again.",
  "ev.encryption.on": "Your files are now encrypted.",
  "ev.admin_shell.open": "The maintenance terminal was opened. If this was not you, someone knows your ALP-OS Password.",

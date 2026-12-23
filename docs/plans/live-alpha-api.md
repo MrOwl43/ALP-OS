@@ -826,7 +826,8 @@ Every disk, including the ALPArchive stick and the computer's own disks, classed
 
 ### `GET /api/v1/live/events` → 200 `{ "events": [Event] }` (feature `events`, T58)
 
-What alpd did to disks, oldest first: the last 200 events since alpd started. Behind the console sign-in gate.
+What alpd did to disks, oldest first: the last 200 events since alpd started. `recovery.replace` `done` is told
+for 14 days, also after a restart (only its date is kept, `live/words-replaced`), and not longer. Behind the console sign-in gate.
 
 `Event = {"at": 1793900000, "kind": "disk.format", "disk": "SanDisk Extreme", "size_bytes": 0, "mode": "quick" | "secure" | null, "fs": "exfat" | "ext4" | null, "result": "started" | "done" | "failed" | "stopped", "code": "ALP-STO-122" | null}`
 

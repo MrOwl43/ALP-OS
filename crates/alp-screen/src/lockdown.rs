@@ -187,6 +187,8 @@ mod tests {
         assert!(stack.child_by_name("format").is_some());
         // The pages that are always there: Files, Import, Export, Secret.
         ctx.go("format");
+        stack.add_named(&gtk4::Label::new(None), Some("settings"));
+        ctx.back_to("disk");
         assert_eq!(stack.visible_child_name().as_deref(), Some("lock"));
         open.set(true);
         ctx.go("format");

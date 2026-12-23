@@ -299,7 +299,7 @@ impl ExportUi {
         match &s {
             Stage::Copying { name, .. } => {
                 let r = row(
-                    "emblem-synchronizing-symbolic",
+                    "view-refresh-symbolic",
                     Tone::Blue,
                     &t.fill("export3.copying", &[("name", name)]),
                     &self.how_far(&s),

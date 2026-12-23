@@ -1044,6 +1044,11 @@ pub struct Msg {
 }
 
 impl Msg {
+    /// The warning about replaced recovery words: nobody can close it.
+    pub fn stays(&self) -> bool {
+        self.key.as_deref() == Some("recovery.replace")
+    }
+
     pub fn new(id: &str, level: Lv, text: &str) -> Self {
         Msg {
             id: id.to_string(),
@@ -1224,11 +1229,22 @@ impl ErrLog {
                 res.push(e);
                 continue;
             }
-            if k == Kind::Change && !self.dismissed.contains(&e.id) {
+            if k == Kind::Change && self.still_told(e) {
                 res.push(e);
             }
         }
         res
+    }
+
+    /// A Change message shows until it is closed. The one about replaced
+    /// recovery words cannot be closed: it goes when alpd stops telling it,
+    /// after 14 days (owner, 2026-12-23).
+    fn still_told(&self, e: &Msg) -> bool {
+        if e.stays() {
+            !e.resolved
+        } else {
+            !self.dismissed.contains(&e.id)
+        }
     }
 
     /// Marks a message as dismissed if it exists and is not already dismissed.
@@ -1237,7 +1253,7 @@ impl ErrLog {
         if self.dismissed.contains(&id.to_string()) {
             return false;
         }
-        if self.list.iter().any(|e| e.id == id) {
+        if self.list.iter().any(|e| e.id == id && !e.stays()) {
             self.dismissed.push(id.to_string());
             true
         } else {
@@ -1251,7 +1267,7 @@ impl ErrLog {
         use crate::msgkind::{Kind, kind_of};
         for e in &self.list {
             let k = kind_of(e);
-            if k == Kind::Change && !self.dismissed.contains(&e.id) {
+            if k == Kind::Change && self.still_told(e) {
                 res.push(e);
             }
         }
@@ -3024,10 +3040,17 @@ mod tests {
             "kind_dot should be Some(Change)"
         );
 
-        log.dismiss(&id);
-        assert!(
-            !log.lock_alerts().iter().any(|m| m.id == id),
-            "message should be removed from lock_alerts after dismiss"
-        );
+        // Closing takes the others away, never this one: it goes when alpd
+        // stops telling it.
+        let has = |log: &ErrLog| {
+            log.lock_alerts().iter().any(|m| m.id == id)
+                && log.window_rows().iter().any(|m| m.id == id)
+        };
+        assert!(!log.dismiss(&id));
+        assert!(has(&log));
+        assert!(log.dismiss("sv:1001:encryption.on"));
+        assert_eq!(log.lock_alerts().len(), 2);
+        log.sync(&json!({ "events": [] }), 4000, &|k: &str| k.to_string());
+        assert!(!has(&log));
     }
 }

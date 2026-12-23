@@ -197,10 +197,11 @@ grep -v '^REC-WORDLIST' <<<"$out"
 [[ $words =~ ^[a-z]+( [a-z]+){11}$ ]] || { echo "FAIL: no 12 recovery words for part 5" >&2; fail=1; }
 (( status == 0 )) || { echo "FAIL: T-INST-02 (restart failed)" >&2; exit 1; }
 expect "recovery code made (12 words)" '^REC-WORDS 12' "$out"
-expect "pending code: pool key + setup code + new slot" '^REC-SLOTS-PENDING 3' "$out"
+# Each member also has a slot for the ALP-OS Password (ADR 0041).
+expect "pending code: pool key + password + setup code + new slot" '^REC-SLOTS-PENDING 4' "$out"
 expect "three words typed back accepted" '^REC-COMMIT \{\}' "$out"
-if [[ $(grep -c '^REC-SLOTS 2$' <<<"$out") == 2 ]]; then
-    echo "ok:   both members hold the pool key and one recovery slot"
+if [[ $(grep -c '^REC-SLOTS 3$' <<<"$out") == 2 ]]; then
+    echo "ok:   both members hold the pool key, the password and one recovery slot"
 else
     echo "FAIL: recovery slots per member: $(grep '^REC-SLOTS' <<<"$out" | tr '\n' ' ')" >&2; fail=1
 fi
@@ -295,7 +296,7 @@ if [[ -n $before && $before == "$after" ]]; then echo "ok:   a wrong code change
 else echo "FAIL: key slots changed after a wrong code: '$before' -> '$after'" >&2; fail=1; fi
 expect "the seed stays after a wrong code" '^REO-SEED-KEPT=yes' "$out"
 expect "the words are accepted" '^REO-POST .*"job"' "$out"
-expect "both members keep the new key and the recovery slot" '^REO-SLOTS-AFTER 2/2/' "$out"
+expect "both members keep the new key, the password and the recovery slot" '^REO-SLOTS-AFTER 3/3/' "$out"
 expect "the old archive opened" '^POOL-OPEN=yes' "$out"
 expect "read-write with both disks" '^POOL-RO=no' "$out"
 expect "data is still RAID1" '^DF=Data, RAID1' "$out"

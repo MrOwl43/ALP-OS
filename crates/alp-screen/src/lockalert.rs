@@ -102,7 +102,7 @@ impl LockAlert {
             hbox.append(&label);
 
             // Close button if the user is signed in.
-            if signed_in {
+            if signed_in && !m.stays() {
                 let btn = gtk4::Button::new();
                 btn.set_label(&self.ctx.t("msg.lock.close"));
                 btn.add_css_class("flat");

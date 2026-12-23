@@ -18,6 +18,13 @@ use serde_json::{Value, json};
 /// How many events are kept.
 pub const KEEP: usize = 200;
 
+/// When the recovery words were last replaced (seconds since 1970, nothing
+/// else): the one event that outlives a restart, so nobody hides it by
+/// restarting (owner, 2026-12-23).
+const WORDS_REPLACED: &str = "/var/lib/alp/live/words-replaced";
+/// How long that event is told.
+const WORDS_REPLACED_SECS: u64 = 14 * 24 * 60 * 60;
+
 /// One thing alpd did to a disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
@@ -74,6 +81,15 @@ pub fn now() -> u64 {
 pub fn record(mut e: Event) {
     e.disk = crate::fail::display_safe(&e.disk, 64).replace('"', "'");
     eprintln!("{}", e.line());
+    if is_words_replaced(&e)
+        && let Err(why) = crate::pool::write_atomic(
+            std::path::Path::new(WORDS_REPLACED),
+            e.at.to_string().as_bytes(),
+            0o644,
+        )
+    {
+        eprintln!("alpd: the date of the new recovery words was not kept: {why}");
+    }
     let mut log = LOG
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -88,7 +104,40 @@ pub fn recent_json() -> Value {
     let log = LOG
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    json!({ "events": log.iter().map(Event::json).collect::<Vec<_>>() })
+    let kept = std::fs::read_to_string(WORDS_REPLACED)
+        .ok()
+        .and_then(|t| t.trim().parse().ok());
+    let list = told(log.iter().cloned().collect(), kept, now());
+    json!({ "events": list.iter().map(Event::json).collect::<Vec<_>>() })
+}
+
+fn is_words_replaced(e: &Event) -> bool {
+    e.kind == "recovery.replace" && e.result == "done"
+}
+
+/// The events to tell: replaced recovery words for [`WORDS_REPLACED_SECS`],
+/// also those only the file still knows (`kept`). A clock that went back
+/// never hides them.
+fn told(mut list: Vec<Event>, kept: Option<u64>, now: u64) -> Vec<Event> {
+    if let Some(at) = kept
+        && !list.iter().any(|e| is_words_replaced(e) && e.at == at)
+    {
+        list.insert(
+            0,
+            Event {
+                at,
+                kind: "recovery.replace",
+                disk: String::new(),
+                size_bytes: 0,
+                mode: None,
+                fs: None,
+                result: "done",
+                code: None,
+            },
+        );
+    }
+    list.retain(|e| !is_words_replaced(e) || now < e.at.saturating_add(WORDS_REPLACED_SECS));
+    list
 }
 
 #[cfg(test)]
@@ -140,6 +189,27 @@ mod tests {
                 .line()
                 .starts_with("ALP-EVENT disk.format failed disk=")
         );
+    }
+
+    #[test]
+    fn replaced_words_are_told_for_14_days_also_after_a_restart() {
+        const DAY: u64 = 24 * 60 * 60;
+        let at = 1000 * DAY;
+        let ats = |list, kept, now| -> Vec<u64> {
+            told(list, kept, now).iter().map(|e: &Event| e.at).collect()
+        };
+        // After a restart the memory is empty and the file still knows.
+        assert_eq!(ats(vec![], Some(at), at + 13 * DAY), [at]);
+        assert!(is_words_replaced(&told(vec![], Some(at), at)[0]));
+        assert_eq!(ats(vec![], Some(at), at - DAY), [at], "clock went back");
+        assert!(ats(vec![], Some(at), at + 14 * DAY).is_empty());
+        // Before a restart both know it: told once, and gone after 14 days.
+        let mut e = ev("done");
+        (e.kind, e.at) = ("recovery.replace", at);
+        assert_eq!(ats(vec![e.clone()], Some(at), at + DAY), [at]);
+        assert!(ats(vec![e], Some(at), at + 14 * DAY).is_empty());
+        // Other events stay as they are.
+        assert_eq!(ats(vec![ev("done")], None, at), [1]);
     }
 
     #[test]
