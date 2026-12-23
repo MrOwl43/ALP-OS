@@ -111,9 +111,11 @@ What follows on such a computer, until the network answers (and for good without
 **Decided (owner, 2026-12-23): ALP-OS remembers the last time known to be right.** Live and installed.
 
 - Kept in `/var/lib/alp/live/last-time` (seconds; written atomically). Written only when the clock was right in
-  this start: the network set it, or the person answered about the hardware clock. Every minute by alpd, and at
-  its restarts and shutdowns, after the restart ticket, so the two agree. A shutdown that does not go through
-  alpd leaves a value at most a minute old.
+  this start (the network set it, or the person answered about the hardware clock), or when this start took the
+  kept time for an empty clock (it is then never ahead of the true time, and each start carries it on). By alpd
+  soon after that, again after the first network sync, then every 30 minutes, and at its restarts and shutdowns
+  (waiting at most 5 s), after the restart ticket, so the two agree. A shutdown that does not go through alpd
+  leaves a value at most 30 minutes old.
 - Applied by `alpctl live archive state-mount` right after the state partition is mounted (before
   `sysinit.target`, so before alpd, certificates and timers), together with the kept "local time" answer:
   `clock = max(hardware - zone offset, remembered)` **only when the clock is empty**: it reads earlier than the
@@ -137,5 +139,5 @@ By case, at a start without a network:
 | wrong but later than the image's date (behind or ahead) | unchanged; never remembered until the network corrects it |
 
 A computer that never reaches a network and is never answered for remembers nothing and behaves as before.
-An empty-clock computer that loses the network keeps starting at the same remembered time (ADR 0053's
-"not used already" rule covers the scheduled restart).
+An empty-clock computer that loses the network goes on from the remembered time: it falls behind by the time it
+is off, and planned and scheduled restarts go on working.

@@ -59,12 +59,7 @@ fn main() {
     // First: certificates and tokens made later carry the corrected time.
     live.clock_start();
     // The last known time, for a start with an empty clock (ADR 0024).
-    std::thread::spawn(|| {
-        loop {
-            alp_live::clock::remember();
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        }
-    });
+    std::thread::spawn(alp_live::clock::keep_saving);
     // Settings > Network: the kept settings, also after a change that was
     // not kept before a restart (ADR 0045).
     live.restore_network();

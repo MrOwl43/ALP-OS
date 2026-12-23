@@ -34,7 +34,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Touched by systemd-timesyncd on each successful synchronisation
 /// (systemd-timesyncd.service(8), FILES); `/run` is empty at every start.
@@ -56,6 +56,9 @@ const MAX_AHEAD: u64 = 15 * 365 * 86_400;
 /// An empty clock reads at most this far past the image's date when
 /// [`restore`] runs: systemd moved it to that date a few seconds earlier.
 const EMPTY_SLACK: u64 = 600;
+/// Between writes of [`LAST`] while running (each one is a synced write to
+/// the stick).
+const SAVE_EVERY: Duration = Duration::from_secs(30 * 60);
 const ZONEINFO: &str = "/usr/share/zoneinfo";
 /// No zone is further from UTC than this (tzdata: -12:00 to +14:00).
 const MAX_OFFSET: i64 = 14 * 3600;
@@ -150,16 +153,18 @@ fn floor() -> Option<i64> {
     fs::read_to_string(FLOOR).ok()?.trim().parse().ok()
 }
 
-/// What a start does with the hardware reading `raw`: the clock to set, and
-/// the kept time minus `raw` where the kept time counts. It counts only for
+/// What a start does with the hardware reading `raw`: the clock to set, the
+/// kept time minus `raw` where the kept time counts, and whether the clock to
+/// set is the kept time. It counts only for
 /// an empty clock. A working one, also in local time or a bit behind, is
 /// left to the zone's answer alone: the kept time may be wrong, and the
 /// restart ticket's age is judged on this clock (ADR 0053).
-fn at_start(raw: u64, image: u64, last: Option<u64>, offset: i64) -> (u64, Option<i64>) {
+fn at_start(raw: u64, image: u64, last: Option<u64>, offset: i64) -> (u64, Option<i64>, bool) {
     let d = last
         .filter(|_| raw < image.saturating_add(EMPTY_SLACK))
         .map(|t| t as i64 - raw as i64);
-    (based(raw, offset, d), d)
+    let to = based(raw, offset, d);
+    (to, d, d.is_some() && last == Some(to))
 }
 
 /// The kept time, if the file holds one that can be believed.
@@ -209,7 +214,7 @@ pub fn restore(local: bool, zone: Option<&str>) {
     let offset = zone
         .filter(|_| local)
         .and_then(|z| zone_offset(z, raw).ok());
-    let (to, d) = at_start(raw, image, last, offset.unwrap_or(0));
+    let (to, d, kept) = at_start(raw, image, last, offset.unwrap_or(0));
     if to != raw {
         if let Err(e) = set_clock(to) {
             eprintln!("ALP-OS: clock: {e}");
@@ -223,26 +228,52 @@ pub fn restore(local: bool, zone: Option<&str>) {
     if let Some(o) = offset {
         note(Path::new(BASE), o);
     }
+    // The kept time counts as right for keeping it on: else a computer with
+    // an empty clock and no network would stay at the same time for ever.
+    if kept {
+        note(Path::new(RIGHT), 1);
+    }
 }
 
 /// Keep the time for the next start, if it was right at some point in this
-/// one. Called every minute by alpd and at its restarts and shutdowns.
-pub fn remember() {
-    // A mount check only: state_ready() looks at the disks, too much each minute.
-    if crate::archive::is_mounted(crate::archive::STATE_DIR) {
-        keep(synced(), Path::new(RIGHT), Path::new(LAST), now());
+/// one, or the start used the kept time. Called by [`keep_saving`] and at
+/// alpd's restarts and shutdowns. `false`: there was nothing to keep.
+pub fn remember() -> bool {
+    // A mount check only: state_ready() looks at the disks.
+    crate::archive::is_mounted(crate::archive::STATE_DIR)
+        && keep(synced(), Path::new(RIGHT), Path::new(LAST), now())
+}
+
+/// Whether to write now; `saved`: how long ago the last write was and
+/// whether the network had set the clock then.
+fn save_due(saved: Option<(Duration, bool)>, synced: bool) -> bool {
+    saved.is_none_or(|(ago, was_synced)| ago >= SAVE_EVERY || (synced && !was_synced))
+}
+
+/// alpd's thread: keep the time soon after it first is right, again soon
+/// after the network first set the clock, then every [`SAVE_EVERY`].
+pub fn keep_saving() -> ! {
+    let mut saved: Option<(Instant, bool)> = None;
+    loop {
+        let synced = synced();
+        if save_due(saved.map(|(at, s)| (at.elapsed(), s)), synced) && remember() {
+            saved = Some((Instant::now(), synced));
+        }
+        std::thread::sleep(Duration::from_secs(60));
     }
 }
 
 /// `right` stays once the network set the clock: "Sync now" removes
 /// timesyncd's own flag until the next answer.
-fn keep(synced: bool, right: &Path, last: &Path, now: u64) {
+fn keep(synced: bool, right: &Path, last: &Path, now: u64) -> bool {
     if synced {
         note(right, 1);
     }
-    if right.exists() {
+    let is_right = right.exists();
+    if is_right {
         note(last, now as i64);
     }
+    is_right
 }
 
 /// [`set_base`] for the person's own answer: that time is kept too.
@@ -482,6 +513,31 @@ mod tests {
             assert_eq!(start(empty, Some(TRUE), 0), TRUE, "{empty}");
         }
         assert_eq!(start(IMAGE_DATE + 600, Some(TRUE), 0), IMAGE_DATE + 600);
+    }
+
+    /// Empty clock, no network, nobody answers: the start that used the kept
+    /// time keeps it on, so a planned restart's next start is not before the
+    /// ticket. No other start counts as right by this.
+    #[test]
+    fn a_start_from_the_kept_time_keeps_it_on() {
+        let kept = |raw, last, offset| at_start(raw, IMAGE_DATE, last, offset).2;
+        assert!(kept(IMAGE_DATE, Some(TRUE), 0));
+        assert!(kept(IMAGE_DATE, Some(TRUE), -5 * H));
+        assert!(!kept(IMAGE_DATE, None, 0));
+        assert!(!kept(TRUE, Some(TRUE - 600), 0));
+        // The zone's answer gave the time, not the kept one.
+        assert!(!kept(IMAGE_DATE, Some(IMAGE_DATE), -5 * H));
+    }
+
+    #[test]
+    fn the_time_is_written_rarely() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert!(save_due(None, false));
+        assert!(!save_due(Some((min(1), false)), false));
+        assert!(save_due(Some((min(1), false)), true), "the first sync");
+        assert!(!save_due(Some((min(29), true)), true));
+        assert!(!save_due(Some((min(29), true)), false), "Sync now");
+        assert!(save_due(Some((min(30), true)), true));
     }
 
     #[test]

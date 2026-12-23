@@ -6974,8 +6974,16 @@ impl Live {
             }
         });
         drop(auth);
-        // After the ticket, so the next start's clock is not before it.
-        clock::remember();
+        // After the ticket, so the next start's clock is not before it. A
+        // failing stick must not keep the computer from turning off.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            clock::remember();
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            eprintln!("alpd: clock: the time was not kept (the stick did not answer)");
+        }
         step(
             self,
             "saving",

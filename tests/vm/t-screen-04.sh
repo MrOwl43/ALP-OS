@@ -26,6 +26,7 @@
 #    the two chosen disks' alp-data partitions. A marker file is written.
 # B2. The same stick restarted: the plain pool opens and mounts again with
 #    two devices, still RAID1, the marker is intact.
+# B2 also: with a kept time a year ahead, a working clock is not moved.
 # A2 also: from the sign-in until the archive is open the state never says
 #    `missing` (owner report 0.2.93: a warning showed while it opened), and
 #    the open state names both disks (`archive.disks`, `place.label`).
@@ -313,6 +314,7 @@ echo "S4-SLOTS \$slots"
 [ -e /var/lib/alp/live/restart-unlock ] && echo "S4-TICKET kept" || echo "S4-TICKET gone"
 last=\$(cat /var/lib/alp/live/last-time 2>/dev/null || echo 0)
 (( last > 0 && \$(date -u +%s) >= last )) && echo "S4-CLOCK kept" || echo "S4-CLOCK behind \$last"
+journalctl -b -o cat --no-pager | grep -c 'clock: moved from' | sed 's/^/S4-CLOCK-MOVED /'
 journalctl -b -o cat --no-pager | grep -c 'opened once by itself' | sed 's/^/S4-OPENED-LOG /'
 st | grep -o '"console": *{[^}]*}' | head -1 | sed 's/^/S4-CONSOLE /'
 # A2's shutdown line, which alpd wrote on the stick's ALP-REPORT drive before
@@ -323,6 +325,7 @@ flock -w 60 /run/alp/report.lock sh -c 'mount -o ro /dev/disk/by-partlabel/ALP-R
 GUEST
 run enc A3 "$guest" 900
 expect "A3: the clock starts at the last known time, not before" '^S4-CLOCK kept' "$out"
+expect "A3: the empty clock was moved up to it" '^S4-CLOCK-MOVED [1-9]' "$out"
 expect "A3: the pool opened with no password typed" '^S4-FILES yes' "$out"
 mirror_checks A3 "$out"
 expect "A3: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
@@ -537,8 +540,12 @@ pool_facts
 echo s4-plain > /var/lib/alp-pool/files/s4-mark.txt && sync && echo "S4-MARK written"
 st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S4-STATE /'
 journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S4-LOG /'
+# ADR 0024: a wrong kept time, a year ahead. This computer's clock works, so
+# the next start must not take it (B2).
+echo \$(( \$(date -u +%s) + 31536000 )) > /var/lib/alp/live/last-time && sync && echo "S4-AHEAD written"
 GUEST
 run plain B "$guest" 1200
+expect "B: a kept time a year ahead is written" '^S4-AHEAD written' "$out"
 expect "B: a console password is set on the stick" '^S4-PW 200' "$out"
 expect "B: the plan erases both disks" '^S4-ERASES 2$' "$out"
 expect "B: the plan makes a mirror" '^S4-PROFILE "data_profile":"raid1"' "$out"
@@ -563,8 +570,10 @@ wait_files
 pool_facts
 grep -qx s4-plain /var/lib/alp-pool/files/s4-mark.txt && echo "S4-MARK intact" || echo "S4-MARK lost"
 cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S4-OPEN-ERROR /'
+journalctl -b -o cat --no-pager | grep -c 'clock: moved from' | sed 's/^/S4-CLOCK-MOVED /'
 GUEST
 run plain B2 "$guest" 900
+expect "B2: a working clock does not take the kept time" '^S4-CLOCK-MOVED 0$' "$out"
 mirror_checks B2 "$out"
 if [[ $(grep -c '^S4-IN-POOL partition' <<<"$out") == 2 ]]; then
     echo "ok:   B2: the pool's devices are still the two partitions"
