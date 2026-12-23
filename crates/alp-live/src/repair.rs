@@ -39,9 +39,11 @@ fn state_of(mark: Option<&str>, running: bool) -> Option<Repair> {
     })
 }
 
-/// systemd is asked only while there is a note.
+/// systemd is asked only while there is a note. Without a mirror the note is
+/// a leftover and says nothing.
 pub fn state() -> Option<Repair> {
     let mark = fs::read_to_string(MARK).ok()?;
+    pool::record().filter(|r| r.can_lose() > 0)?;
     state_of(Some(&mark), running())
 }
 

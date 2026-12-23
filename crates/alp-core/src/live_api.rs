@@ -1814,7 +1814,7 @@ impl Live {
     /// was cut off. New runs are refused (owner 2026-12-12, ADR 0036).
     fn archive_encrypt(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         // A run that stopped (power cut, a failure) can be started again.
-        if index::encrypt_step().is_none() || index::plain() {
+        if !encrypt_goes_on(index::encrypt_step().as_deref(), index::plain()) {
             return Err(Fail::new(
                 "encrypt.off",
                 "Encrypting an archive that already has photos comes in a later version. Nothing was changed.",
@@ -2230,7 +2230,7 @@ impl Live {
                     eprintln!("alpd: no room left; pausing Immich");
                     systemctl(&["stop", immich::UNIT]);
                     *paused = true;
-                } else if !full && *paused {
+                } else if !full && *paused && !index::encrypting() {
                     systemctl(&["start", "--no-block", immich::UNIT]);
                     *paused = false;
                 }
@@ -5345,6 +5345,11 @@ fn recovery_expired() -> Fail {
     )
 }
 
+/// Is there an encryption that was cut off after the index was locked?
+fn encrypt_goes_on(step: Option<&str>, plain: bool) -> bool {
+    step.is_some() && !plain
+}
+
 /// The storage seam's answers as API errors.
 fn recovery_fail(e: &str) -> Fail {
     if e == recovery::NOT_OPEN {
@@ -7450,6 +7455,10 @@ mod tests {
             (409, Some("encrypt.off"))
         );
         assert!(lock(&l.archive_job).is_none(), "no job was started");
+        // Only a run that was cut off goes on.
+        assert!(encrypt_goes_on(Some("archive"), false));
+        assert!(!encrypt_goes_on(Some("index"), true));
+        assert!(!encrypt_goes_on(None, false));
     }
 
     #[test]

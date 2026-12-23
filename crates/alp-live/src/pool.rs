@@ -402,6 +402,9 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     if record().is_some() {
         return open().map(drop).map_err(fail);
     }
+    // A repair noted for an earlier archive (an older version's Start over
+    // does not know the note).
+    let _ = fs::remove_file(crate::repair::MARK);
     let text = fs::read_to_string(SEED).map_err(|e| fail(format!("no first-boot seed: {e}")))?;
     let seed = FirstbootSeed::from_toml(&text).map_err(fail)?;
     if seed.choose_archive {
@@ -1027,6 +1030,7 @@ pub fn recovery_commit() -> Result<(), String> {
         recovery_state(),
         || all_members(&record().ok_or(crate::recovery::NOT_OPEN)?).map(drop),
         |s| set_recovery_state(Some(s)),
+        recovery_state,
         recovery_settle,
     )
 }
@@ -1038,6 +1042,7 @@ fn commit_steps(
     step: Option<RecoveryStep>,
     ready: impl FnOnce() -> Result<(), String>,
     mut set: impl FnMut(RecoveryStep) -> Result<(), String>,
+    now: impl FnOnce() -> Option<RecoveryStep>,
     settle: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     match step {
@@ -1047,16 +1052,22 @@ fn commit_steps(
             if let Err(e) = set(RecoveryStep::Commit(n)) {
                 // Maybe in place but not durable: back to what the caller
                 // is told, the old code stays.
-                let _ = set(RecoveryStep::Pending(n));
-                return Err(e);
+                if set(RecoveryStep::Pending(n)).is_ok() || now() != Some(RecoveryStep::Commit(n)) {
+                    return Err(e);
+                }
+                return Err(old_left(e));
             }
         }
-        Some(RecoveryStep::Commit(_)) => {}
+        // Durable first: a power cut back to "pending" after the old code
+        // is removed would remove the new one too.
+        Some(c @ RecoveryStep::Commit(_)) => set(c).map_err(old_left)?,
     }
-    settle().map_err(|e| {
-        eprintln!("alp-live: the old recovery code is not removed yet: {e}");
-        crate::recovery::OLD_LEFT.into()
-    })
+    settle().map_err(old_left)
+}
+
+fn old_left(e: String) -> String {
+    eprintln!("alp-live: the old recovery code is not removed yet: {e}");
+    crate::recovery::OLD_LEFT.into()
 }
 
 /// Forget a new code that was not confirmed; the current one stays.
@@ -1402,7 +1413,7 @@ fn still_open(rec: &Record) -> bool {
 /// Start over runs again), never a seed without a record, which the next
 /// start would take as disks to make a new pool on.
 fn forget_record() -> Result<(), String> {
-    for f in [SEED, RECORD, crate::repair::MARK] {
+    for f in [SEED, crate::repair::MARK, RECORD] {
         match fs::remove_file(f) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1911,22 +1922,26 @@ mod tests {
     #[test]
     fn a_confirmed_code_is_never_called_the_old_one() {
         use crate::recovery::{NO_PENDING, OLD_LEFT};
-        let run = |step, ready: Result<(), String>, set_fails: bool, settle| {
+        let run_all = |step, ready: Result<(), String>, set_fails: usize, now, settle| {
             let mut sets = Vec::new();
             let r = commit_steps(
                 step,
                 || ready,
                 |s| {
                     sets.push(s);
-                    if set_fails && sets.len() == 1 {
+                    if sets.len() <= set_fails {
                         Err("disk full".into())
                     } else {
                         Ok(())
                     }
                 },
+                || now,
                 || settle,
             );
             (r, sets)
+        };
+        let run = |step, ready, set_fails: bool, settle| {
+            run_all(step, ready, usize::from(set_fails), None, settle)
         };
         let gone = || Err("a disk is missing".to_string());
         let (p, c) = (RecoveryStep::Pending(2), RecoveryStep::Commit(2));
@@ -1943,11 +1958,25 @@ mod tests {
             run(Some(p), Ok(()), false, gone()),
             (Err(OLD_LEFT.into()), vec![c])
         );
-        // Asked again: finished, and never "nothing is waiting".
-        assert_eq!(run(Some(c), gone(), false, Ok(())), (Ok(()), vec![]));
+        // Not put back either: what the file says now is what counts.
+        assert_eq!(
+            run_all(Some(p), Ok(()), 2, Some(c), Ok(())),
+            (Err(OLD_LEFT.into()), vec![c, p])
+        );
+        assert_eq!(
+            run_all(Some(p), Ok(()), 2, Some(p), Ok(())),
+            (Err("disk full".into()), vec![c, p])
+        );
+        // Asked again: finished, and never "nothing is waiting"; the old
+        // code is not touched before "commit" is durable.
+        assert_eq!(run(Some(c), gone(), false, Ok(())), (Ok(()), vec![c]));
+        assert_eq!(
+            run(Some(c), gone(), true, Ok(())),
+            (Err(OLD_LEFT.into()), vec![c])
+        );
         assert_eq!(
             run(Some(c), gone(), false, gone()),
-            (Err(OLD_LEFT.into()), vec![])
+            (Err(OLD_LEFT.into()), vec![c])
         );
         assert_eq!(
             run(None, Ok(()), false, Ok(())),

@@ -55,4 +55,6 @@ Unchanged: a pool with a disk missing is never mounted read-write.
 - **Databases made before this change keep `+C`.** On a mirror a drop can still leave them with two different copies.
   Copying the folder once, while both disks are good and the photo service is stopped, would fix it. Not built.
 - A mirror made later from a one-disk archive (ADR 0058) keeps its database's `+C` too.
+- A disk that drops out less than about 5 s before the whole machine loses power may leave neither a note nor
+  counters; the old copy is then found only when something reads it.
 - A disk that keeps making errors is repaired at every start and the alert returns: it should be replaced.
