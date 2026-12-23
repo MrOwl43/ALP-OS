@@ -229,8 +229,10 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
 
 /// What the archive's disks last said about their health, by archive
 /// partition: the disk that answered (model, serial number, size; never
-/// shown) and its word. A disk that is asleep, slow or gone says nothing,
-/// which must not end an alarm (audit 2026-12-23).
+/// shown) and its word. A disk that is asleep or slow says nothing, which
+/// must not end an alarm (audit 2026-12-23). One that is not connected
+/// raises none: the photos go to the other disk of a mirror, and the missing
+/// disk has its own alert. Its word waits for its return.
 // shortcut: in memory, so a restart of alpd forgets it until the disk
 // answers again; keep it in a file when a disk is seen that rarely answers.
 #[derive(Debug, Default)]
@@ -272,6 +274,11 @@ impl ArchiveHealth {
     /// longer the archive's, or is on another disk now (a copy).
     fn note(&mut self, now: Vec<(String, HealthNow)>) -> Option<&'static str> {
         self.0.retain(|uuid, _| now.iter().any(|(u, _)| u == uuid));
+        let here: Vec<String> = now
+            .iter()
+            .filter(|(_, disk)| disk.is_some())
+            .map(|(uuid, _)| uuid.clone())
+            .collect();
         for (uuid, disk) in now {
             match disk {
                 Some((disk, Some(word))) => {
@@ -283,7 +290,7 @@ impl ArchiveHealth {
                 _ => {}
             }
         }
-        worst_health(self.0.values().map(|(_, word)| *word))
+        worst_health(here.iter().filter_map(|u| Some(self.0.get(u)?.1)))
     }
 }
 
@@ -875,9 +882,10 @@ mod tests {
         let mut h = ArchiveHealth::default();
         assert_eq!(h.note(one(at("A", None))), None);
         assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
-        // Asleep or slow, the archive closed, unplugged and back.
+        // Asleep or slow, or the archive closed.
         assert_eq!(h.note(one(at("A", None))), Some("failing"));
-        assert_eq!(h.note(one(None)), Some("failing"));
+        // Pulled out: no alarm while it is away, and back with it.
+        assert_eq!(h.note(one(None)), None);
         assert_eq!(h.note(one(at("A", None))), Some("failing"));
         assert_eq!(h.note(one(at("A", Some("healthy")))), Some("healthy"));
         // The other disk of a mirror does not speak for the failing one.
@@ -892,6 +900,11 @@ mod tests {
             Some("failing")
         );
         assert_eq!(h.note(two(None, Some("healthy"))), Some("failing"));
+        // It is pulled out: the photos go to the healthy one, uploads go on.
+        let mut left = two(None, Some("healthy"));
+        left[0].1 = None;
+        assert_eq!(h.note(left), Some("healthy"));
+        assert_eq!(h.note(two(None, None)), Some("failing"));
         assert_eq!(h.note(two(Some("wear"), None)), Some("wear"));
         // Copied to a new disk that does not answer: not that disk's word.
         assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));

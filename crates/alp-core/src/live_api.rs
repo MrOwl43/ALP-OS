@@ -6129,11 +6129,16 @@ fn disk_missing_fail(
         ""
     };
     if broken && !saving {
+        let (n, cable, end) = if missing.len() == 1 {
+            ("A disk", "this disk's cable", "the disk is")
+        } else {
+            ("Disks", "these disks' cables", "the disks are")
+        };
         return Some(
             Fail::new(
                 "archive.disk_missing",
                 format!(
-                    "A disk of your archive cannot be read: {}. Your photos can still be viewed from the other disk, but new photos are not saved.{newest} Turn the server off, check this disk's cable, then start it again. If this message comes back, the disk is broken: copy your photos to another place soon.",
+                    "{n} of your archive cannot be read: {}. Your photos can still be viewed from the other disk, but new photos are not saved.{newest} Turn the server off, check {cable}, then start it again. If this message comes back, {end} broken: copy your photos to another place soon.",
                     list_names(missing)
                 ),
             )
@@ -8007,6 +8012,12 @@ mod tests {
         );
         // Connected, but not readable: named the same way, and "connect it
         // again" would be no help.
+        let bad = disk_missing_fail(&["A".into(), "B".into()], true, true, false, None).unwrap();
+        assert!(
+            bad.message
+                .starts_with("Disks of your archive cannot be read: ")
+        );
+        assert!(bad.message.contains("the disks are broken"));
         let bad = disk_missing_fail(&["WDC X".into()], true, true, false, None).unwrap();
         assert_eq!((bad.key, bad.code), (f.key, f.code));
         assert!(
