@@ -17,6 +17,9 @@
 #    live archive close) nor as a shutdown does (the unit); its note stays.
 # 3. Started with disk 1 only (the one that was out): read-only, and both
 #    files are intact, so it got what it had missed.
+# 4. Started with both, disk 2 connected but its LUKS headers overwritten (on
+#    the host, in its own file): read-only from disk 1, disk 2 named as not
+#    readable (ADR 0065).
 # Not covered: closing while the photo service loads its images, a USB disk or bridge that resets, a drop shorter than alpd's
 # 5 s look, a disk that refuses the repair's writes (unit tests and ADR 0063).
 # The password never shows in the output.
@@ -84,6 +87,7 @@ done
 c -X POST "\$A/archive/create-pool" -d '{}' >/dev/null
 opened
 btrfs filesystem df \$F | sed 's/^/M1-DF=/'
+echo "M1-SECTOR \$(cat /sys/block/\$d2/\${d2}1/start)"
 head -c 60M /dev/urandom > \$F/before.bin; sync
 sleep 12
 note WHOLE
@@ -198,6 +202,34 @@ for f in before during; do
         echo "FAIL: 3: the file written $f the drop is not intact on that disk" >&2; fail=1
     fi
 done
+(( fail == 0 )) || { echo "FAIL: T-MIRROR-01" >&2; exit 1; }
+
+sector=$(sed -n 's/^M1-SECTOR \([0-9]*\).*/\1/p' <<<"$one" | head -1)
+[[ -n $sector ]] || { echo "FAIL: T-MIRROR-01 (disk 2's partition not found)" >&2; exit 1; }
+# Both LUKS2 headers and the key slots (16 MiB).
+dd if=/dev/zero of="$work/2.raw" bs=512 seek="$sector" count=32768 conv=notrunc status=none
+read -r -d '' guest <<GUEST || true
+$common
+signin '$pw'
+opened
+[ -e /dev/disk/by-id/virtio-ALPDATA12 ] && echo "M1-THERE yes" || echo "M1-THERE no"
+findmnt -no OPTIONS /run/alp/pool | sed 's/^/M1-MOUNT /'
+sums
+alert BROKEN
+echo "M1-WORDS \$(c -X POST "\$A/recovery/create" -d '{"password":"$pw","replace":true}' | grep -o '"key":"[a-z_.]*"')"
+GUEST
+run 4 "$disk1 $disk2" "$guest" 1200
+expect "4: the broken disk is connected" '^M1-THERE yes' "$out"
+expect "4: the archive opens with the good disk" '^M1-FILES yes' "$out"
+expect "4: read-only" '^M1-MOUNT ro,.*degraded' "$out"
+expect "4: the alert names the broken disk" '^M1-ALERT-BROKEN .*cannot be read: .*ALPDATA12' "$out"
+expect "4: the recovery words cannot be changed without it" '^M1-WORDS .*recovery.disk_missing' "$out"
+want=$(sed -n 's/^M1-SUM-during \([0-9a-f]\{64\}\).*/\1/p' <<<"$one" | head -1)
+if [[ -n $want ]] && grep -q "^M1-SUM-during $want" <<<"$out"; then
+    echo "ok:   4: the files are intact"
+else
+    echo "FAIL: 4: the files are not intact" >&2; fail=1
+fi
 
 (( fail == 0 )) || { echo "FAIL: T-MIRROR-01" >&2; exit 1; }
 echo "PASS: T-MIRROR-01"

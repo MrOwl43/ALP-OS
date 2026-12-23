@@ -3489,7 +3489,13 @@ impl Live {
         let missing = pool::missing_disks();
         let degraded = pool::is_degraded();
         let saving = !degraded && pool::record().is_some_and(|r| missing.len() <= r.can_lose());
-        let disk_error = disk_missing_fail(&missing, degraded, saving, repair::state());
+        let disk_error = disk_missing_fail(
+            &missing,
+            pool::has_broken_disk(),
+            degraded,
+            saving,
+            repair::state(),
+        );
         match archive::status() {
             archive::Status::Open {
                 place,
@@ -5367,7 +5373,7 @@ fn recovery_fail(e: &str) -> Fail {
         Fail::new(
             "recovery.disk_missing",
             format!(
-                "A disk of your archive is not connected: {names}. Connect it, then try again. Nothing was changed, so recovery words you already had still work."
+                "A disk of your archive is not connected or cannot be read: {names}. Connect it, then try again; if it is connected, restart the server first. Nothing was changed, so recovery words you already had still work."
             ),
         )
     } else if e == recovery::NOT_READY {
@@ -6084,8 +6090,12 @@ fn list_names(names: &[String]) -> String {
 /// A mirror whose disk dropped out while it was open goes on saving
 /// (`saving`), without a second copy; it stays an alert, also with the disk
 /// back, until the copy is repaired (`repair`, ADR 0063).
+///
+/// `broken`: a listed disk is connected, but could not be read when the
+/// archive was opened (ADR 0065).
 fn disk_missing_fail(
     missing: &[String],
+    broken: bool,
     degraded: bool,
     saving: bool,
     repair: Option<Repair>,
@@ -6112,6 +6122,24 @@ fn disk_missing_fail(
         };
         return Some(Fail::new(key, text).with_code("ALP-STO-001"));
     }
+    let newest = if repair.is_some() {
+        // Opened with the disk that had dropped out before.
+        " The newest photos may be on that disk only."
+    } else {
+        ""
+    };
+    if broken && !saving {
+        return Some(
+            Fail::new(
+                "archive.disk_missing",
+                format!(
+                    "A disk of your archive cannot be read: {}. Your photos can still be viewed from the other disk, but new photos are not saved.{newest} Turn the server off, check this disk's cable, then start it again. If this message comes back, the disk is broken: copy your photos to another place soon.",
+                    list_names(missing)
+                ),
+            )
+            .with_code("ALP-STO-001"),
+        );
+    }
     let (n, it) = if missing.len() == 1 {
         ("A disk of your archive is missing", "it")
     } else {
@@ -6124,14 +6152,8 @@ fn disk_missing_fail(
         )
     } else {
         format!(
-            "{n}: {names}. Your photos can still be viewed, but new photos are not saved until {it} {} back.{} Connect {it} again, then restart the server.",
+            "{n}: {names}. Your photos can still be viewed, but new photos are not saved until {it} {} back.{newest} Connect {it} again, then restart the server.",
             if missing.len() == 1 { "is" } else { "are" },
-            // Opened with the disk that had dropped out before.
-            if repair.is_some() {
-                " The newest photos may be on the missing disk only."
-            } else {
-                ""
-            },
         )
     };
     Some(Fail::new("archive.disk_missing", text).with_code("ALP-STO-001"))
@@ -7952,14 +7974,15 @@ mod tests {
 
     #[test]
     fn a_missing_pool_disk_is_named() {
-        assert!(disk_missing_fail(&[], false, true, None).is_none());
-        let back = disk_missing_fail(&[], true, false, None).unwrap();
+        assert!(disk_missing_fail(&[], false, false, true, None).is_none());
+        let back = disk_missing_fail(&[], false, true, false, None).unwrap();
         assert!(
             back.message.contains("restart the server"),
             "{}",
             back.message
         );
-        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true, false, None).unwrap();
+        let f =
+            disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], false, true, false, None).unwrap();
         assert_eq!(
             (f.key, f.code, f.level()),
             ("archive.disk_missing", Some("ALP-STO-001"), "now")
@@ -7971,7 +7994,7 @@ mod tests {
             f.message
         );
         assert!(f.message.contains("until it is back"), "{}", f.message);
-        let two = disk_missing_fail(&["A".into(), "B".into()], true, false, None).unwrap();
+        let two = disk_missing_fail(&["A".into(), "B".into()], false, true, false, None).unwrap();
         assert!(
             two.message
                 .starts_with("Disks of your archive are missing: A and B."),
@@ -7981,6 +8004,18 @@ mod tests {
         assert_eq!(
             list_names(&["A".into(), "B".into(), "C".into()]),
             "A, B and C"
+        );
+        // Connected, but not readable: named the same way, and "connect it
+        // again" would be no help.
+        let bad = disk_missing_fail(&["WDC X".into()], true, true, false, None).unwrap();
+        assert_eq!((bad.key, bad.code), (f.key, f.code));
+        assert!(
+            bad.message
+                .starts_with("A disk of your archive cannot be read: WDC X.")
+                && bad.message.contains("not saved")
+                && !bad.message.contains("Connect it"),
+            "{}",
+            bad.message
         );
         // It reaches the home screen as an alert.
         let st = json!({"archive": {"error": fail_json(&f)}});
@@ -7993,7 +8028,7 @@ mod tests {
     fn a_dropped_mirror_disk_is_an_alert_until_repaired() {
         let gone = ["WDC X".to_string()];
         let say = |missing: &[String], degraded, saving, repair| {
-            let f = disk_missing_fail(missing, degraded, saving, repair).unwrap();
+            let f = disk_missing_fail(missing, false, degraded, saving, repair).unwrap();
             assert_eq!(f.code, Some("ALP-STO-001"));
             f.message
         };
