@@ -820,6 +820,7 @@ mod tests {
 
     #[test]
     fn on_by_default_once_where_the_box_can_and_off_stays_off() {
+        let _board = lock(&BOARD);
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
         // Once: the first time.
@@ -859,6 +860,7 @@ mod tests {
 
     #[test]
     fn status_on_and_off_through_the_calls() {
+        let _board = lock(&BOARD);
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
         let st = |ml: &Ml| {
@@ -896,6 +898,7 @@ mod tests {
 
     #[test]
     fn weak_boxes_and_images_without_alp_ml_get_no_switch() {
+        let _board = lock(&BOARD);
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
         let ask = |route: &str, m: &str, rating: Option<u8>, mem: u64, bin: bool| {
@@ -929,6 +932,9 @@ mod tests {
         ml.settle();
     }
 
+    /// Held by the tests that turn it on: the live panel's board is shared.
+    static BOARD: Mutex<()> = Mutex::new(());
+
     /// The panel's lines of this kind, as `state.work` shows them.
     fn panel(kind: &str) -> Vec<Value> {
         work::json(&[])
@@ -942,7 +948,7 @@ mod tests {
 
     #[test]
     fn turning_on_is_on_the_live_panel_and_says_when_it_failed() {
-        // Only this test reports this kind; the board is shared.
+        let _board = lock(&BOARD);
         let f = Fake::new(true);
         f.index_fails.store(true, Ordering::SeqCst);
         let ml = Ml::new(f.clone());
