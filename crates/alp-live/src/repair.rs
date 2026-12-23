@@ -85,9 +85,13 @@ impl Note {
         pool::write_atomic(Path::new(MARK), text.as_bytes(), 0o644)
     }
 
-    /// With `who` in it as well; `None`: it says so already.
+    /// With `who` in it as well; `None`: it says so already. One without a
+    /// name was about a disk nobody wrote down: that stays so.
     fn with(old: Option<Self>, who: Vec<String>) -> Option<Self> {
         let mut new = old.clone().unwrap_or_default();
+        if old.is_some() && new.who.is_empty() && !who.is_empty() {
+            new.who.push(UNKNOWN.into());
+        }
         new.who.extend(who);
         new.who.sort();
         new.who.dedup();
@@ -613,7 +617,11 @@ mod tests {
         let n = |t: &str| Some(Note::parse(t));
         let with = |old, who: &str| Note::with(old, vec![who.to_string()]);
         assert_eq!(with(None, "bb"), n("needed bb"));
-        assert_eq!(with(n("needed"), "bb"), n("needed bb"));
+        // From before the names: it may have been either disk.
+        let old = with(n("needed"), "bb");
+        assert_eq!(old, n("needed bb unknown"));
+        assert_eq!(holds_of(old.as_ref(), "aa", false), Holds::Unknown);
+        assert_eq!(holds_of(old.as_ref(), "bb", false), Holds::Older);
         assert_eq!(with(n("failed bb"), "aa"), n("failed aa bb"));
         assert_eq!(with(n("needed none"), "aa"), n("needed aa"));
         for same in ["needed bb", "failed aa bb"] {

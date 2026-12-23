@@ -204,7 +204,19 @@ fn forget(watch: &mut Option<Watch>, end: fn(Work)) {
     set_say(None);
 }
 
+/// [`tick`] asked to open the archive again, but it is needed for something
+/// else now: ask once more at the next look.
+pub fn put_off() {
+    if let Some(w) = lock(&WATCH).as_mut() {
+        w.put_off();
+    }
+}
+
 impl Watch {
+    fn put_off(&mut self) {
+        (self.reopened, self.mended) = (None, None);
+    }
+
     fn new(a: &Adding) -> Self {
         Self {
             part: a.part.clone(),
@@ -326,9 +338,24 @@ pub fn refusal_now() -> Option<&'static str> {
 /// The disk a new one would replace now, by name; `None`: a new one is a
 /// second one, or none can be chosen.
 pub fn replaces_now() -> Option<String> {
+    lost_now().map(|(_, name)| name)
+}
+
+/// The same disk's partition: two disks of a kind have one name.
+pub fn replaces_part_now() -> Option<String> {
+    lost_now().map(|(part, _)| part)
+}
+
+fn lost_now() -> Option<(String, String)> {
     let rec = pool::record()?;
-    let lost = replaced(&rec, &pool::missing_members(&rec))?;
-    refusal_now().is_none().then(|| rec.name(lost))
+    let lost = lost_of(&rec, &pool::missing_members(&rec))?;
+    refusal_now().is_none().then_some(lost)
+}
+
+/// Partition UUID and name of the member a new disk would replace.
+fn lost_of(rec: &Record, missing: &[String]) -> Option<(String, String)> {
+    let i = replaced(rec, missing)?;
+    Some((rec.members[i].clone(), rec.name(i)))
 }
 
 /// What [`check`] found out about the archive and a disk for it.
@@ -573,7 +600,8 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
             .ok()
             .zip(by_member(&new, 1))
             .is_some_and(|(l, dev)| grow::at(&l, &dev).is_some());
-        if !archive::is_open() || !joined {
+        // It may still be open as before, when it could not be closed.
+        if !archive::is_open() || !joined || !as_opened(&new) {
             return Err(stop("joining", JOINS_LATER.into()));
         }
         // What the good disk counted before says nothing about the copy,
@@ -794,7 +822,13 @@ fn write_opened_with(part: &str) {
 pub(crate) fn as_opened(rec: &Record) -> bool {
     let with = fs::read_to_string(OPENED_WITH).unwrap_or_default();
     let now = rec.adding.as_ref().and_then(|a| key_now(&a.part));
-    now.is_some_and(|k| k == with.trim())
+    same_plug(now.as_deref(), &with)
+}
+
+/// `with` is empty when it was not opened with the new disk.
+fn same_plug(now: Option<&str>, with: &str) -> bool {
+    let with = with.trim();
+    !with.is_empty() && now == Some(with)
 }
 
 /// The pool was opened while a disk joins or leaves (`pool::open`, another
@@ -1674,6 +1708,39 @@ mod tests {
         ] {
             assert_eq!(ask(&on, &["cccc"], true, holds, true), Some(why));
         }
+    }
+
+    #[test]
+    fn two_disks_with_one_name_are_told_apart() {
+        let mut rec = one_disk();
+        rec.members = vec!["aaaa".into(), "bbbb".into()];
+        rec.names = vec!["Twin 4 TB".into(), "Twin 4 TB".into()];
+        rec.data_profile = "raid1".into();
+        let a = lost_of(&rec, &["aaaa".into()]).unwrap();
+        let b = lost_of(&rec, &["bbbb".into()]).unwrap();
+        assert_eq!((a.0.as_str(), b.0.as_str()), ("aaaa", "bbbb"));
+        assert_eq!(a.1, b.1);
+    }
+
+    #[test]
+    fn a_new_disk_joined_only_when_the_archive_was_opened_with_it() {
+        assert!(same_plug(Some("sdb 3"), "sdb 3\n"));
+        // Not opened again at all, or plugged in anew since.
+        for with in ["", "sdb 2"] {
+            assert!(!same_plug(Some("sdb 3"), with));
+            assert!(!same_plug(None, with));
+        }
+        assert!(!same_plug(Some(""), ""));
+    }
+
+    #[test]
+    fn an_opening_put_off_is_asked_for_again() {
+        let a = joining(&one_disk(), &part(), "New".into()).adding.unwrap();
+        let mut w = Watch::new(&a);
+        w.reopened = Some("a1".into());
+        w.mended = Some(("a1 b1".into(), Instant::now()));
+        w.put_off();
+        assert!(w.reopened.is_none() && w.mended.is_none());
     }
 
     #[test]

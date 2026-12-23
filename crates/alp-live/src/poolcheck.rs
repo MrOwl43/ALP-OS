@@ -46,6 +46,8 @@ const OPEN: &str = "pool-open";
 /// `new` again: files were written behind the check. One file, so any number
 /// of unclean stops is one compare.
 const UNCLEAN: &str = "pool-unclean";
+/// Where that is noted when the system disk takes nothing.
+const RAM: &str = "/run/alp";
 /// Where both are.
 const MARKS: &str = "/var/lib/alp";
 /// One unit per way to run it: `start` or `resume`.
@@ -417,6 +419,7 @@ fn look(working: bool, every_days: u32) {
             eprintln!("alpd: damage check: not started over: {e}");
             return;
         }
+        forget(&Path::new(RAM).join(UNCLEAN));
         eprintln!("alpd: damage check: both disks are compared from the beginning");
     }
     // After a restart: put the place back before anything is asked.
@@ -603,18 +606,30 @@ fn from_the_start(
 
 /// Both disks have to be read from the beginning.
 pub(crate) fn owe() {
-    if let Err(e) = note(Path::new(MARKS), UNCLEAN, "new") {
-        eprintln!("alp-live: a compare of both disks could not be noted: {e}");
+    owe_at(Path::new(MARKS), Path::new(RAM));
+}
+
+/// The system disk may be full or broken: then in memory, until it can be
+/// written down ([`closed_at`]).
+fn owe_at(dir: &Path, ram: &Path) {
+    let Err(e) = note(dir, UNCLEAN, "new") else {
+        return;
+    };
+    eprintln!("alp-live: a compare of both disks could not be noted: {e}");
+    if let Err(e) = note(ram, UNCLEAN, "new") {
+        eprintln!("alp-live: not in memory either: {e}");
     }
 }
 
 /// What [`UNCLEAN`] says.
 fn owed() -> Option<String> {
-    owed_at(Path::new(MARKS))
+    owed_at(Path::new(MARKS), Path::new(RAM))
 }
 
-fn owed_at(dir: &Path) -> Option<String> {
-    let t = fs::read_to_string(dir.join(UNCLEAN)).ok()?;
+fn owed_at(dir: &Path, ram: &Path) -> Option<String> {
+    // The one in memory is the later one.
+    let read = |d: &Path| fs::read_to_string(d.join(UNCLEAN)).ok();
+    let t = read(ram).or_else(|| read(dir))?;
     Some(t.trim().to_string())
 }
 
@@ -625,14 +640,14 @@ pub(crate) fn opening(rec: &pool::Record) {
     if rec.can_lose() == 0 || rec.lost > 0 || pool::top_is_there() {
         return;
     }
-    opening_at(Path::new(MARKS));
+    opening_at(Path::new(MARKS), Path::new(RAM));
 }
 
-fn opening_at(dir: &Path) {
-    if !dir.join(OPEN).exists() {
+fn opening_at(dir: &Path, ram: &Path) {
+    if dir.join(OPEN).exists() {
+        owe_at(dir, ram);
+    } else {
         in_use_at(dir);
-    } else if let Err(e) = note(dir, UNCLEAN, "new") {
-        eprintln!("alp-live: an unclean stop could not be noted: {e}");
     }
 }
 
@@ -649,18 +664,34 @@ fn in_use_at(dir: &Path) {
 
 /// Closed as it should be, or never written to.
 pub(crate) fn closed() {
-    forget(&Path::new(MARKS).join(OPEN));
+    closed_at(Path::new(MARKS), Path::new(RAM));
+}
+
+/// What is only in memory is written down first. While that does not work,
+/// the next opening counts as one after an unclean stop, as it should.
+fn closed_at(dir: &Path, ram: &Path) {
+    let ram = ram.join(UNCLEAN);
+    if ram.exists() {
+        if let Err(e) = note(dir, UNCLEAN, "new") {
+            eprintln!("alp-live: a compare of both disks could not be noted: {e}");
+            return;
+        }
+        forget(&ram);
+    }
+    forget(&dir.join(OPEN));
 }
 
 /// Both disks were read whole since the last unclean stop.
 pub(crate) fn compared() {
-    forget(&Path::new(MARKS).join(UNCLEAN));
+    for dir in [MARKS, RAM] {
+        forget(&Path::new(dir).join(UNCLEAN));
+    }
 }
 
 /// The marks are about a pool that is no more.
 pub(crate) fn forget_marks() {
-    closed();
     compared();
+    closed();
 }
 
 fn forget(at: &Path) {
@@ -809,33 +840,59 @@ mod tests {
         let d = std::env::temp_dir().join(format!("alp-unclean-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         let close = || forget(&d.join(OPEN));
-        opening_at(&d);
-        assert_eq!(owed_at(&d), None, "the first open");
+        opening_at(&d, &d);
+        assert_eq!(owed_at(&d, &d), None, "the first open");
         close();
-        opening_at(&d);
-        assert_eq!(owed_at(&d), None, "closed as it should be");
+        opening_at(&d, &d);
+        assert_eq!(owed_at(&d, &d), None, "closed as it should be");
         // Twice cut off before anybody looked.
-        opening_at(&d);
-        opening_at(&d);
-        assert_eq!(owed_at(&d).as_deref(), Some("new"));
+        opening_at(&d, &d);
+        opening_at(&d, &d);
+        assert_eq!(owed_at(&d, &d).as_deref(), Some("new"));
         // The check was made ready; restarted: it goes on.
         note(&d, UNCLEAN, "begun").unwrap();
         close();
-        opening_at(&d);
-        assert_eq!(owed_at(&d).as_deref(), Some("begun"));
+        opening_at(&d, &d);
+        assert_eq!(owed_at(&d, &d).as_deref(), Some("begun"));
         // Cut off again: from the beginning.
-        opening_at(&d);
-        assert_eq!(owed_at(&d).as_deref(), Some("new"));
+        opening_at(&d, &d);
+        assert_eq!(owed_at(&d, &d).as_deref(), Some("new"));
         forget(&d.join(UNCLEAN));
         close();
-        opening_at(&d);
-        assert_eq!(owed_at(&d), None, "nothing owed after its end");
+        opening_at(&d, &d);
+        assert_eq!(owed_at(&d, &d), None, "nothing owed after its end");
         fs::remove_dir_all(&d).unwrap();
     }
 
     /// The monthly check was half way when the power went off (or a disk
     /// dropped out). What is wrong may be in the half it has read, so it must
     /// not go on from its place, in this alpd or after a restart.
+    /// The system disk takes nothing when it should be noted (full, or a
+    /// folder in the way): it is not forgotten, over a restart neither.
+    #[test]
+    fn an_unclean_stop_that_cannot_be_noted_is_not_forgotten() {
+        let d = std::env::temp_dir().join(format!("alp-unclean-ram-{}", std::process::id()));
+        let ram = d.join("ram");
+        fs::create_dir_all(&ram).unwrap();
+        let mark = d.join(UNCLEAN);
+        note(&d, OPEN, "open").unwrap();
+        fs::create_dir(&mark).unwrap();
+        fs::write(mark.join("x"), "").unwrap();
+        opening_at(&d, &ram);
+        assert_eq!(owed_at(&d, &ram).as_deref(), Some("new"));
+        // Still not: the next opening finds it as after a power cut.
+        closed_at(&d, &ram);
+        fs::remove_file(ram.join(UNCLEAN)).unwrap();
+        opening_at(&d, &ram);
+        assert_eq!(owed_at(&d, &ram).as_deref(), Some("new"));
+        // There is room again.
+        fs::remove_dir_all(&mark).unwrap();
+        closed_at(&d, &ram);
+        assert!(!d.join(OPEN).exists() && !ram.join(UNCLEAN).exists());
+        assert_eq!(owed_at(&d, &ram).as_deref(), Some("new"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_compare_never_goes_on_from_a_half_done_check() {
         let d = std::env::temp_dir().join(format!("alp-compare-{}", std::process::id()));
@@ -852,7 +909,7 @@ mod tests {
         note(&d, UNCLEAN, "new").unwrap();
         from_the_start(&mut notes, &here, &place, &d).unwrap();
         assert!(!here.exists() && !place.exists());
-        assert_eq!(owed_at(&d).as_deref(), Some("begun"));
+        assert_eq!(owed_at(&d, &d).as_deref(), Some("begun"));
         let kept = fs::read_to_string(d.join("pool-check")).unwrap();
         for n in [notes.clone(), Notes::read(&kept, "f")] {
             // What btrfs itself still remembers makes no difference.
@@ -880,7 +937,7 @@ mod tests {
         // Not made ready: it stays owed.
         note(&d, UNCLEAN, "new").unwrap();
         assert!(from_the_start(&mut notes, &d, &place, &d).is_err());
-        assert_eq!(owed_at(&d).as_deref(), Some("new"));
+        assert_eq!(owed_at(&d, &d).as_deref(), Some("new"));
         fs::remove_dir_all(&d).unwrap();
     }
 

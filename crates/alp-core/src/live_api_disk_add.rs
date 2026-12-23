@@ -425,7 +425,7 @@ impl Live {
     /// The disk, and which one it would replace: another one may break between
     /// the question and the answer.
     fn disk_add_binding(&self, disk_id: &str) -> String {
-        let replaces = diskadd::replaces_now().unwrap_or_default();
+        let replaces = diskadd::replaces_part_now().unwrap_or_default();
         format!("{} {replaces}", self.format_binding(disk_id))
     }
 
@@ -576,7 +576,12 @@ impl Live {
                 std::thread::sleep(diskadd::EVERY);
                 let working = me.archive_busy() || immich_restore::working() || Self::copying();
                 // Not while a job begun since then needs the archive.
-                if diskadd::tick(working) && !me.archive_busy() {
+                if !diskadd::tick(working) {
+                    continue;
+                }
+                if me.archive_busy() {
+                    diskadd::put_off();
+                } else {
                     diskadd::reopen();
                     // Phones and the gallery come back by themselves; give
                     // them a moment before the next look.
