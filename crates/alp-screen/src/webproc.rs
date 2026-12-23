@@ -38,6 +38,15 @@ use crate::style;
 thread_local! {
     /// A web window stopped by itself: the next ones draw in safe mode.
     static SAFE: Cell<bool> = const { Cell::new(false) };
+    /// What the main screen does when the light/dark switch is pressed in
+    /// the gallery window ([`set_on_look`]).
+    static ON_LOOK: RefCell<Option<Rc<dyn Fn(bool)>>> = const { RefCell::new(None) };
+}
+
+/// The main screen's answer to the gallery window's light/dark switch:
+/// the same as its own switch (the look at once, then kept by alpd).
+pub fn set_on_look(f: impl Fn(bool) + 'static) {
+    ON_LOOK.with(|o| *o.borrow_mut() = Some(Rc::new(f)));
 }
 
 /// A running web window, seen from the main screen. Dropping it stops it.
@@ -185,6 +194,11 @@ fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<Option
             if let Some(to) = webview::goes_to(&text) {
                 home.set(Some(to));
             }
+            if let Some(dark) = webview::look_said(&text)
+                && let Some(f) = ON_LOOK.with(|o| o.borrow().clone())
+            {
+                f(dark);
+            }
             touched.set(true);
             read_signs(s2, touched, home);
         },
@@ -298,29 +312,20 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
         .css_classes(["topbar"])
         .start_widget(&start)
         .build();
-    if kind == Kind::Gallery {
-        // The same folder as on the Files page (owner, 2026-12-22). It opens
-        // on the main screen: nothing of it ever reaches the photo service
-        // or this web view.
-        let inside = gtk4::Box::builder().spacing(style::px(8)).build();
-        inside.append(&style::glyph("alp:lockC", style::Tone::Violet, 18));
-        inside.append(&gtk4::Label::new(Some(&texts.t("files3.secret"))));
-        let b = gtk4::Button::builder()
-            .child(&inside)
-            .css_classes(["flat", "gallery-secret"])
-            .build();
-        style::name(&b, &texts.t("files3.secret"));
-        b.set_tooltip_text(Some(&texts.t("files3.secret.ask")));
-        b.connect_clicked(|_| {
-            say("secret");
-            std::process::exit(0);
-        });
-        bar.set_end_widget(Some(&b));
+    // The gallery has the same top bar as every other page (owner,
+    // 2026-12-23): its light/dark switch works here, the other buttons
+    // close the window and do on the main screen what they always do.
+    let full = (kind == Kind::Gallery).then(|| gallery_bar(&texts));
+    if let Some(tb) = &full {
+        tb.add_end(&secret_button(&texts));
     }
     let shell = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    shell.append(&bar);
+    match &full {
+        Some(tb) => shell.append(&tb.root),
+        None => shell.append(&bar),
+    }
     let gallery = match kind {
         Kind::Gallery => {
             let g = crate::gallery::GalleryUi::new(&texts, safe);
@@ -355,14 +360,120 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
     });
     win.add_controller(watch);
     // The gallery's state lives as long as the window.
+    let bar_alive = full.clone();
     win.connect_close_request(move |_| {
-        let _ = &gallery;
+        let _ = (&gallery, &bar_alive);
         glib::Propagation::Proceed
     });
     win.fullscreen();
     crate::display::screenoff::guard(&win);
     win.present();
-    back.grab_focus();
+    match &full {
+        Some(tb) => {
+            tb.home.grab_focus();
+        }
+        None => {
+            back.grab_focus();
+        }
+    }
+}
+
+/// The Secret folder button at the gallery's top right (owner, 2026-12-22).
+/// The folder opens on the main screen: nothing of it ever reaches the
+/// photo service or this web view.
+fn secret_button(texts: &Texts) -> gtk4::Button {
+    let inside = gtk4::Box::builder().spacing(style::px(8)).build();
+    inside.append(&style::glyph("alp:lockC", style::Tone::Violet, 18));
+    inside.append(&gtk4::Label::new(Some(&texts.t("files3.secret"))));
+    let b = gtk4::Button::builder()
+        .child(&inside)
+        .css_classes(["flat", "gallery-secret"])
+        .valign(gtk4::Align::Center)
+        .build();
+    style::name(&b, &texts.t("files3.secret"));
+    b.set_tooltip_text(Some(&texts.t("files3.secret.ask")));
+    b.connect_clicked(|_| {
+        say("secret");
+        std::process::exit(0);
+    });
+    b
+}
+
+/// The main screen's top bar, in the gallery window: the state from alpd
+/// every few seconds (clock, network, battery).
+fn gallery_bar(texts: &Rc<Texts>) -> Rc<crate::topbar::TopBar> {
+    use alp_screen::model::bar::Bar;
+    use alp_screen::webview::BarPress;
+    let tb = Rc::new(crate::topbar::TopBar::new(texts));
+    tb.show(
+        texts,
+        &Bar::from_state(&serde_json::Value::Null),
+        "gallery",
+        true,
+        false,
+    );
+    tb.home.connect_clicked(|_| {
+        say("home");
+        std::process::exit(0);
+    });
+    // alpd keeps the new look a moment later; until then its old answer
+    // must not turn the switch back.
+    let switched = Rc::new(Cell::new(None::<Instant>));
+    {
+        let (t, w, sw) = (texts.clone(), Rc::downgrade(&tb), switched.clone());
+        tb.theme.connect_clicked(move |_| {
+            sw.set(Some(Instant::now()));
+            let on = !style::dark();
+            style::set_dark(on);
+            if let Some(tb) = w.upgrade() {
+                tb.show_theme(&t);
+            }
+            say(if on { "look:dark" } else { "look:light" });
+        });
+    }
+    for (b, p) in [
+        (&tb.settings, BarPress::Settings),
+        (&tb.power, BarPress::Power),
+        (&tb.errors, BarPress::Bell),
+        (&tb.net_btn, BarPress::Network),
+        (&tb.battery_btn, BarPress::Battery),
+        (&tb.clock_btn, BarPress::Clock),
+    ] {
+        b.connect_clicked(move |_| {
+            say(p.word());
+            std::process::exit(0);
+        });
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        let c = Client::default();
+        loop {
+            if let Ok(w) = c.get("live/state")
+                && tx.send(w).is_err()
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
+    let (t, w) = (texts.clone(), Rc::downgrade(&tb));
+    glib::timeout_add_local(Duration::from_millis(500), move || {
+        let Some(tb) = w.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if let Some(s) = rx.try_iter().last() {
+            // The look the main screen keeps (its switch, or this one's).
+            if switched
+                .get()
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(12))
+            {
+                style::set_dark(alp_screen::set::DisplayPrefs::from_state(&s).dark);
+            }
+            tb.show(&t, &Bar::from_state(&s), "gallery", true, false);
+        }
+        glib::ControlFlow::Continue
+    });
+    tb
 }
 
 /// Quiet retries (one a second) while the terminal's server starts.

@@ -104,14 +104,67 @@ pub enum Ended {
     /// The person pressed Secret folder in the gallery window. The folder
     /// itself opens on the main screen, never in a web page.
     Secret,
+    /// The person pressed one of the top bar's buttons in the gallery
+    /// window (owner, 2026-12-23: the bar stays inside the gallery); the
+    /// main screen does what its own button does.
+    Bar(BarPress),
     /// Anything else: a crash, a kill, an error.
     Stopped,
+}
+
+/// The top bar buttons the gallery window passes on to the main screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarPress {
+    Settings,
+    Power,
+    Bell,
+    Network,
+    Battery,
+    Clock,
+}
+
+impl BarPress {
+    pub const ALL: [BarPress; 6] = [
+        BarPress::Settings,
+        BarPress::Power,
+        BarPress::Bell,
+        BarPress::Network,
+        BarPress::Battery,
+        BarPress::Clock,
+    ];
+
+    /// The line the gallery window says for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            BarPress::Settings => "bar:settings",
+            BarPress::Power => "bar:power",
+            BarPress::Bell => "bar:bell",
+            BarPress::Network => "bar:network",
+            BarPress::Battery => "bar:battery",
+            BarPress::Clock => "bar:clock",
+        }
+    }
+}
+
+/// The light/dark switch pressed in the gallery window: "look:dark" or
+/// "look:light" (the last one said wins); the window stays open.
+pub fn look_said(said: &str) -> Option<bool> {
+    said.lines().rev().find_map(|l| match l.trim() {
+        "look:dark" => Some(true),
+        "look:light" => Some(false),
+        _ => None,
+    })
 }
 
 /// What the web window says before it ends ([`Ended::Home`], or where else
 /// the person goes); `None`: only that it was used.
 pub fn goes_to(said: &str) -> Option<Ended> {
-    if said.contains("secret") {
+    if let Some(b) = BarPress::ALL
+        .into_iter()
+        .find(|b| said.lines().any(|l| l.trim() == b.word()))
+    {
+        Some(Ended::Bar(b))
+    } else if said.contains("secret") {
         Some(Ended::Secret)
     } else {
         said.contains("home").then_some(Ended::Home)
@@ -221,6 +274,13 @@ mod tests {
         assert_eq!(goes_to("touch\n"), None);
         assert_eq!(goes_to("touch\nhome\n"), Some(Ended::Home));
         assert_eq!(goes_to("touch\nsecret\n"), Some(Ended::Secret));
+        assert_eq!(
+            goes_to("touch\nbar:settings\n"),
+            Some(Ended::Bar(BarPress::Settings))
+        );
+        assert_eq!(goes_to("look:dark\n"), None);
+        assert_eq!(look_said("touch\nlook:dark\nlook:light\n"), Some(false));
+        assert_eq!(look_said("touch\n"), None);
         assert_eq!(ended(true, 0), Ended::Home);
         assert_eq!(ended(true, 1), Ended::Stopped);
         // Killed by a signal (SIGABRT from g_error, SIGSEGV, SIGKILL).

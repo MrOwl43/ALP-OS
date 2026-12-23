@@ -33,6 +33,8 @@ pub struct PhotosUi {
     last: RefCell<Option<(String, Arc<Client>)>>,
     /// Goes to the Secret folder (set by main.rs).
     on_secret: RefCell<Option<Rc<dyn Fn()>>>,
+    /// A top bar button pressed in the gallery window.
+    on_bar: RefCell<Option<Rc<dyn Fn(alp_screen::webview::BarPress)>>>,
     /// Goes to Home (set by main.rs).
     on_home: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -86,6 +88,7 @@ impl PhotosUi {
             child: RefCell::new(None),
             last: RefCell::new(None),
             on_secret: RefCell::new(None),
+            on_bar: RefCell::new(None),
             on_home: RefCell::new(None),
         });
         let u = Rc::downgrade(&ui);
@@ -111,6 +114,10 @@ impl PhotosUi {
 
     pub fn set_on_restart(&self, f: impl Fn() + 'static) {
         *self.on_restart.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn set_on_bar(&self, f: impl Fn(alp_screen::webview::BarPress) + 'static) {
+        *self.on_bar.borrow_mut() = Some(Rc::new(f));
     }
 
     pub fn set_on_secret(&self, f: impl Fn() + 'static) {
@@ -146,6 +153,12 @@ impl PhotosUi {
                         let f = u.on_secret.borrow().clone();
                         if let Some(f) = f {
                             f();
+                        }
+                    }
+                    Ended::Bar(p) => {
+                        let f = u.on_bar.borrow().clone();
+                        if let Some(f) = f {
+                            f(p);
                         }
                     }
                     Ended::Stopped => u.show_stopped(),

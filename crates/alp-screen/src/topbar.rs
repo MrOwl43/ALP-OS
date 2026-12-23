@@ -111,6 +111,8 @@ pub struct TopBar {
     bat_g: Glyph,
     gear_g: Glyph,
     painted_dark: Cell<bool>,
+    /// The page's own button ([`Self::add_end`]), kept first.
+    extra: std::cell::RefCell<Option<gtk4::Widget>>,
 }
 
 fn flat(child: &impl IsA<gtk4::Widget>) -> gtk4::Button {
@@ -285,9 +287,17 @@ impl TopBar {
             bat_g,
             gear_g,
             painted_dark: Cell::new(style::dark()),
+            extra: std::cell::RefCell::new(None),
         };
         bar.show_theme(texts);
         bar
+    }
+
+    /// A button of the page's own at the right end of the bar, before the
+    /// status buttons (the gallery's Secret folder).
+    pub fn add_end(&self, w: &impl IsA<gtk4::Widget>) {
+        self.right.prepend(w);
+        self.extra.replace(Some(w.clone().upcast()));
     }
 
     /// The dot by message kind (0.2.88 messages): the most serious unread
@@ -458,6 +468,9 @@ impl TopBar {
         // pages after it (demo).
         let after = setup.then(|| self.battery_btn.upcast_ref::<gtk4::Widget>());
         self.right.reorder_child_after(&self.theme, after);
+        if let Some(w) = self.extra.borrow().as_ref() {
+            self.right.reorder_child_after(w, None::<&gtk4::Widget>);
+        }
 
         // Notifications: only on app pages; they lead into Settings, so
         // only when signed in.

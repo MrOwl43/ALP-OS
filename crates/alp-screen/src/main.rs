@@ -836,9 +836,11 @@ fn build(app: &adw::Application) {
         // on the screen, then kept by alpd (`ui_dark`); if alpd cannot keep
         // it, the look goes back.
         let (u, c) = (ui.clone(), ctx.clone());
-        ui.bar.theme.connect_clicked(move |_| {
-            let on = !style::dark();
-            style::set_dark(on);
+        let look = Rc::new(move |on: bool| {
+            if !style::set_dark(on) {
+                u.bar.show_theme(&u.texts);
+                return;
+            }
             u.bar.show_theme(&u.texts);
             let u2 = u.clone();
             c.post(
@@ -852,6 +854,12 @@ fn build(app: &adw::Application) {
                 },
             );
         });
+        {
+            let look = look.clone();
+            ui.bar.theme.connect_clicked(move |_| look(!style::dark()));
+        }
+        // The same switch in the gallery window (owner, 2026-12-23).
+        crate::webproc::set_on_look(move |on| look(on));
         let u = ui.clone();
         ui.bar.settings.connect_clicked(move |_| {
             u.gallery.close();
@@ -969,6 +977,20 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         ui.gallery
             .set_on_secret(move || u.files3.open_secret_from_gallery());
+        // The gallery window's other top bar buttons: what they do here.
+        let u = ui.clone();
+        ui.gallery.set_on_bar(move |p| {
+            use alp_screen::webview::BarPress;
+            let b = match p {
+                BarPress::Settings => &u.bar.settings,
+                BarPress::Power => &u.bar.power,
+                BarPress::Bell => &u.bar.errors,
+                BarPress::Network => &u.bar.net_btn,
+                BarPress::Battery => &u.bar.battery_btn,
+                BarPress::Clock => &u.bar.clock_btn,
+            };
+            b.emit_clicked();
+        });
         let u = ui.clone();
         ui.files3
             .set_on_gallery(move || u.home.photos_btn.emit_clicked());

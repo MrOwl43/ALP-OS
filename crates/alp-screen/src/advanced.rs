@@ -1185,7 +1185,7 @@ impl AdvancedUi {
         let child = crate::webproc::start(Kind::Terminal, url, None, move |how| {
             m.end_terminal();
             match how {
-                Ended::Home | Ended::Secret => m.ctx.back_to("advanced"),
+                Ended::Home | Ended::Secret | Ended::Bar(_) => m.ctx.back_to("advanced"),
                 Ended::Stopped => {
                     let c = m.ctx.clone();
                     dialogs::done_page(
