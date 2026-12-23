@@ -288,6 +288,12 @@ fn waits_for_copy(rec: &pool::Record) -> bool {
         .is_some_and(|a| a.step != pool::AddStep::Check)
 }
 
+/// `repairing`: the first disk missed something, and the copy waits for its
+/// repair, which is this check.
+fn stands_back(rec: &pool::Record, repairing: bool) -> bool {
+    waits_for_copy(rec) && !repairing
+}
+
 /// Before a second disk joins: a check that runs keeps its place and goes on
 /// some day after the copy.
 pub(crate) fn give_way() {
@@ -381,7 +387,7 @@ fn look(working: bool, every_days: u32) {
     // the person stops that check, a day later, as any other. What the first
     // disk missed meanwhile is repaired now: the copy waits for that.
     let repairing = crate::repair::noted();
-    if waits_for_copy(&rec) && !repairing {
+    if stands_back(&rec, repairing) {
         ASKED.store(false, Ordering::Relaxed);
         if let Some(w) = watch().as_mut() {
             w.running = false;
@@ -968,6 +974,8 @@ mod tests {
         assert!(waits_for_copy(&at(add(AddStep::Replace))));
         assert!(!waits_for_copy(&at(add(AddStep::Check))));
         assert!(!waits_for_copy(&at(None)));
+        assert!(stands_back(&at(add(AddStep::Copy)), false));
+        assert!(!stands_back(&at(add(AddStep::Copy)), true));
     }
 
     /// The buttons only leave word for the watch: no request looks at the

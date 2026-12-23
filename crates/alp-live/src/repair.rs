@@ -394,17 +394,20 @@ fn dropped(
     mirror && written && (missing || counted)
 }
 
-/// [`note_drop`], every few seconds.
-pub fn look() {
-    if note_drop() {
+/// [`note_drop`], every few seconds. False: what the disks missed is not
+/// known, or could not be written down.
+pub fn look() -> bool {
+    let (drop, known) = note_drop();
+    if drop {
         later();
     }
+    known
 }
 
 /// [`note_drop`] right after the pool was opened: what is found now happened
 /// before, and every disk is back in use.
 pub(crate) fn opened() {
-    if note_drop() {
+    if note_drop().0 {
         crate::poolcheck::owe();
     }
 }
@@ -412,12 +415,13 @@ pub(crate) fn opened() {
 /// Note a disk that dropped out, and which one. The counters also show a
 /// drop shorter than the time between two looks. A note that is there gets
 /// the names of others that drop out before the repair is done, and its own
-/// if it has none: only a disk that is not named holds everything. True: a
-/// disk is gone now, or something new was noted.
-fn note_drop() -> bool {
+/// if it has none: only a disk that is not named holds everything. First
+/// answer: a disk is gone now, or something new was noted. Second: the
+/// counters were read, and what they say is written down.
+fn note_drop() -> (bool, bool) {
     let _one = lock(&ONE);
     let Some(rec) = record() else {
-        return false;
+        return (false, false);
     };
     let old = Note::read();
     let mut missing = pool::missing_members(&rec);
@@ -438,18 +442,19 @@ fn note_drop() -> bool {
         counted.as_deref().map(sum),
         checked,
     ) {
-        return false;
+        return (false, counted.is_some());
     }
-    let gone = !missing.is_empty();
+    let (gone, known) = (!missing.is_empty(), counted.is_some());
     let who = who(missing, &counted.unwrap_or_default(), checked);
     let Some(note) = Note::with(old, who) else {
-        return gone;
+        return (gone, known);
     };
-    match note.write() {
+    let written = note.write();
+    match &written {
         Ok(()) => eprintln!("alp-live: a disk of the mirror dropped out; repair noted {note:?}"),
         Err(e) => eprintln!("alp-live: a mirror repair could not be noted: {e}"),
     }
-    true
+    (true, known && written.is_ok())
 }
 
 /// While files are copied to a new disk: of the first one, only what says
@@ -478,8 +483,12 @@ pub(crate) fn writes() -> Option<u64> {
 /// The device of the disk that is repaired while files are copied to a new
 /// one; `None`: every disk of the pool is.
 pub(crate) fn only() -> Option<String> {
-    let rec = record().filter(Record::only_first)?;
-    crate::diskadd::by_member(&rec, 0)
+    only_of(&record()?)
+}
+
+fn only_of(rec: &Record) -> Option<String> {
+    let first = rec.only_first().then_some(0)?;
+    crate::diskadd::by_member(rec, first)
 }
 
 /// While files are copied to a new disk, a place without a good copy is one
@@ -711,6 +720,13 @@ mod tests {
         assert!(two.only_first() && waits(&two, n("needed aa").as_ref()));
         leaves.adding.as_mut().unwrap().out = true;
         assert_eq!(leaves.still_two(), None);
+        // The new disk has no second copy yet: it is not read as one.
+        let mut locked = rec(Some(Copy), "single");
+        locked.encrypted = true;
+        let first = format!("/dev/mapper/{}0", alp_storage::pool::MAPPER_PREFIX);
+        assert_eq!(only_of(&locked), Some(first));
+        locked.adding = None;
+        assert_eq!(only_of(&locked), None);
         assert!(watched(&leaves).is_empty());
         assert_eq!(Record::from_toml(&leaves.to_toml()), Some(leaves));
         // Places without a good copy: only a whole new disk makes them old

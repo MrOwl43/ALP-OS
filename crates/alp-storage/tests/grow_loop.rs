@@ -503,9 +503,7 @@ fn going_back_to_one_disk_loses_nothing() {
     p.wait().unwrap();
     lab.write("late", 40);
     lab.close();
-    let older = |a: &str, new: &str| {
-        pool::first_is_older(a, new, None, &lab.mnt, &mut lab.guard())
-    };
+    let older = |a: &str, new: &str| pool::first_is_older(a, new, None, &lab.mnt, &mut lab.guard());
     assert_eq!(older(&a, &b), Some(false));
 
     // It drops out in the last moment, and files go on to the new disk alone.
