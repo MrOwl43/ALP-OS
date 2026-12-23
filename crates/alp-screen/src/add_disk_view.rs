@@ -28,6 +28,13 @@ pub fn replaces(v: &Value) -> Option<String> {
     v["replaces"].as_str().map(str::to_string)
 }
 
+/// "Go on with one hard disk": the disk that goes, by name, and what alpd
+/// wants to hear with the password. `None`: no disk is lost.
+pub fn alone(w: &Value) -> Option<(String, Value)> {
+    let lost = w["archive"]["replaces_part"].as_str()?;
+    Some((replaces(&w["archive"])?, json!({ "lost": lost })))
+}
+
 /// Why a broken disk cannot be replaced, and what to do: these have no other
 /// place to be said, as the button is not there.
 pub fn refusal_note(t: &Texts, w: &Value) -> Option<String> {
@@ -314,6 +321,11 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
             ("add.run.behind_failed.t", "add.run.behind_failed", "bad")
         }
         ("repairing", _) => ("add.run.repairing.t", "add.run.repairing", "warn"),
+        ("alone", Some("closed")) => ("alone.run.t", "alone.run.closed", ""),
+        ("alone", Some("no_room")) => ("alone.run.t", "alone.run.no_room", "warn"),
+        ("alone", Some("damaged")) => ("alone.run.t", "alone.run.damaged", "bad"),
+        ("alone", Some("new_disk" | "other")) => ("alone.run.t", "alone.run.other", "warn"),
+        ("alone", _) => ("alone.run.t", "alone.run", ""),
         ("leaving", Some("no_room")) => ("add.run.leaving.t", "add.run.no_room", "warn"),
         ("leaving", Some("damaged")) => ("add.run.leaving.t", "add.run.damaged", "bad"),
         ("leaving", Some("new_disk" | "other")) => ("add.run.leaving.t", "add.run.other", "warn"),
@@ -361,7 +373,7 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
         level,
         can_leave: a["can_leave"] == true,
         can_retry: state == "trouble"
-            || (state == "leaving" && !level.is_empty())
+            || (matches!(state, "leaving" | "alone") && !level.is_empty())
             || (state == "repairing" && why == Some("failed")),
     })
 }
@@ -412,6 +424,26 @@ mod tests {
             json!({"state": "missing", "add_disk_refused": null}),
         ] {
             assert!(!offered(&w(no.clone())), "{no}");
+        }
+    }
+
+    /// The person hears that one copy is left and that the old disk cannot
+    /// come back; alpd hears which disk was meant.
+    #[test]
+    fn going_on_with_one_disk_says_what_it_means() {
+        let w = json!({"archive": {"replaces": "Old disk", "replaces_part": "u-1"}});
+        let (old, body) = alone(&w).unwrap();
+        assert_eq!(body, json!({"lost": "u-1"}));
+        let said = texts().fill("alone.q", &[("old", &old)]);
+        for part in ["only one copy", "Old disk cannot come back", "is deleted"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(!said.contains("safe"), "{said}");
+        for no in [
+            json!({"replaces": null, "replaces_part": null}),
+            json!({"replaces": "x"}),
+        ] {
+            assert!(alone(&json!({ "archive": no })).is_none());
         }
     }
 
@@ -612,6 +644,12 @@ mod tests {
             ("leaving", None),
             ("leaving", Some("busy")),
             ("leaving", Some("no_room")),
+            ("alone", None),
+            ("alone", Some("busy")),
+            ("alone", Some("closed")),
+            ("alone", Some("no_room")),
+            ("alone", Some("damaged")),
+            ("alone", Some("other")),
             ("checking", None),
             ("checking", Some("held")),
             ("something new", None),
@@ -621,12 +659,17 @@ mod tests {
                 "first": "Old disk", "percent": 41, "bytes_done": 41_000_000_000_u64,
                 "bytes_total": 100_000_000_000_u64, "seconds_left": 7200, "can_leave": true}}});
             let p = progress(&t, &w).unwrap();
-            assert!(!p.title.starts_with("add."), "{state}: {}", p.title);
+            assert!(p.title.contains(' '), "{state}: {}", p.title);
             assert!(
-                !p.line.starts_with("add.") && !p.line.contains('{'),
+                p.line.contains(' ') && !p.line.contains('{'),
                 "{state}: {}",
                 p.line
             );
+            // One copy, and no other disk to speak of.
+            if state == "alone" {
+                assert!(!p.line.contains("safe") && !p.line.contains("New disk"));
+                assert!(p.line.contains("one copy") || p.line.contains("no second copy"));
+            }
             if state != "checking" {
                 assert!(
                     p.line.contains("Old disk") || p.line.contains("one full copy"),
@@ -643,7 +686,9 @@ mod tests {
             }
             assert_eq!(
                 p.can_retry,
-                state == "trouble" || matches!(why, Some("no_room" | "failed")),
+                state == "trouble"
+                    || matches!(why, Some("no_room" | "failed"))
+                    || (state == "alone" && matches!(why, Some("damaged" | "other"))),
                 "{state}"
             );
         }
