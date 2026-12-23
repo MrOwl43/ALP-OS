@@ -99,7 +99,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             if !matches!(name.as_ref(), ".git" | "target" | "out") {
                 walk(&path, out);
             }
-        } else {
+        } else if name != ".git" {
+            // A worktree's `.git` is a file that names its folder.
             out.push(path);
         }
     }

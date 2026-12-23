@@ -387,11 +387,13 @@ impl TermWin {
         self.close_local();
     }
 
-    /// Closes the window here (dropping the pty ends the shell's terminal).
+    /// Closes the window here: the terminal widget goes, and with it the
+    /// pty, which ends the shell. Never `set_pty(None)` while the shell
+    /// runs: VTE 0.80.1 crashes in it (SIGSEGV), and the whole screen went
+    /// away on Close or a lock (field logs 0.2.93 and 0.2.95).
     fn close_local(&self) {
         let s = self.session.borrow_mut().take();
         if let Some(s) = s {
-            s.term.set_pty(None::<&vte4::Pty>);
             self.body.remove(&s.term);
         }
         self.root.set_visible(false);
@@ -413,4 +415,26 @@ impl TermWin {
             self.close_local();
         }
     }
+}
+
+/// Closing a terminal whose shell still runs (Close, a lock, a refused
+/// start) ends its pty and not the screen. Called from the one test that
+/// has a display (lockdown.rs).
+#[cfg(test)]
+pub fn closing_ends_the_pty(ctx: &Ctx) {
+    let win = TermWin::new(ctx, Kind::Admin);
+    let (term, n, hold) = win.new_terminal().unwrap();
+    win.body.append(&term);
+    *win.session.borrow_mut() = Some(Rc::new(Session {
+        term,
+        opened: Instant::now(),
+        answered: Cell::new(true),
+        seen_on: Cell::new(true),
+    }));
+    let pts = format!("/dev/pts/{n}");
+    assert!(std::path::Path::new(&pts).exists());
+    win.close();
+    drop(hold);
+    assert!(!win.is_open());
+    assert!(!std::path::Path::new(&pts).exists(), "the pty stayed open");
 }

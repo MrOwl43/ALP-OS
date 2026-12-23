@@ -2227,7 +2227,9 @@ impl Live {
             return Err(not_open());
         }
         let pw = password_field(req)?;
+        let start = Instant::now();
         self.check_password(&pw)?;
+        let checked = start.elapsed();
         let passphrase = zeroize::Zeroizing::new(
             b.get("passphrase")
                 .and_then(Value::as_str)
@@ -2259,6 +2261,12 @@ impl Live {
         let code = recovery::generate()?;
         let secret = code.unlock_secret(&passphrase);
         (self.rec.bind)(&secret).map_err(|e| recovery_fail(&e))?;
+        // How long the owner waited, and for what (0.2.95: about 5 minutes).
+        eprintln!(
+            "alpd: recovery code made: password check {} s, saving it {} s",
+            checked.as_secs(),
+            (start.elapsed() - checked).as_secs()
+        );
         let ask = recovery_positions()?;
         *pending = Some(PendingRecovery {
             made: Instant::now(),

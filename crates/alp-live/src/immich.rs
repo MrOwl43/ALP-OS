@@ -614,6 +614,20 @@ pub(crate) fn write_secret(path: &Path, value: &str) -> Result<(), Fail> {
     crate::pool::sync_parent(path).map_err(|e| failed(format!("Could not store a secret: {e}")))
 }
 
+/// A request's path for the log: words only, no id of a photo or a person.
+fn without_ids(path: &str) -> String {
+    path.split('?')
+        .next()
+        .unwrap_or_default()
+        .split('/')
+        .map(|p| {
+            let word = p.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+            if word { p } else { "…" }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 pub(crate) fn call(
     method: &str,
     path: &str,
@@ -626,6 +640,7 @@ pub(crate) fn call(
     } else {
         vec![auth.to_string()]
     };
+    let start = Instant::now();
     http::request(
         API,
         method,
@@ -633,7 +648,16 @@ pub(crate) fn call(
         &headers,
         body.as_deref(),
     )
-    .map_err(|_| {
+    .map_err(|e| {
+        // Refused at once: not up yet. Later: it is up and too slow, which
+        // the sentence for the person does not say.
+        let secs = start.elapsed().as_secs();
+        if secs > 0 {
+            eprintln!(
+                "alpd: photo service: no answer to {method} {} after {secs} s: {e}",
+                without_ids(path)
+            );
+        }
         Fail::new(
             "immich.starting",
             "The photo service is still starting. Please wait a moment.",
@@ -2782,6 +2806,29 @@ mod tests {
         for other in [0, 1000, 49_999, 54_097, 58_415, 200_000] {
             assert!(!is_ours(other), "{other}");
         }
+    }
+
+    /// The first start's setup server answers on the socket only: a check
+    /// without a host calls the database ready while nothing can connect.
+    #[test]
+    fn the_database_counts_as_ready_only_over_tcp() {
+        let unit = include_str!(
+            "../../../image/extra/etc/containers/systemd/users/50000/immich-postgres.container"
+        );
+        let checks: Vec<&str> = unit.lines().filter(|l| l.contains("pg_isready")).collect();
+        assert_eq!(checks.len(), 2);
+        for c in checks {
+            assert!(c.contains(" --host=127.0.0.1 "), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_logged_path_holds_no_id() {
+        assert_eq!(
+            super::without_ids("/admin/users/0a1b-22/sessions?name=x"),
+            "/admin/users/…/sessions"
+        );
+        assert_eq!(super::without_ids("/api-keys"), "/api-keys");
     }
 
     /// systemd.service(5): a oneshot unit stopped while it is still starting
