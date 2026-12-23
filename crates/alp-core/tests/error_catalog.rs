@@ -95,10 +95,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("readable dir") {
         let path = entry.expect("dir entry").path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
+        // `.git` is a file in a git worktree.
+        if matches!(name.as_ref(), ".git" | "target" | "out") {
+            continue;
+        }
         if path.is_dir() {
-            if !matches!(name.as_ref(), ".git" | "target" | "out") {
-                walk(&path, out);
-            }
+            walk(&path, out);
         } else {
             out.push(path);
         }
