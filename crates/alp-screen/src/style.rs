@@ -2415,8 +2415,14 @@ fn why_in_the_middle(row: &gtk4::Box) {
 /// Lets a page scroll when the screen is small (1366 x 768 laptops,
 /// large text).
 pub fn scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
+    // A page taller than the window shows its scroll bar all the time (not
+    // only while the pointer moves), with a shade at the edge where more
+    // follows: with large text, choices below the edge were missed (QA 0.3
+    // layout #3).
     gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
+        .overlay_scrolling(false)
+        .css_classes(["undershoot-top", "undershoot-bottom"])
         .child(child)
         .vexpand(true)
         .build()

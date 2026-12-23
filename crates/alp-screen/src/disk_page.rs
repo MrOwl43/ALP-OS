@@ -744,9 +744,15 @@ impl DiskPage {
         let names = Self::names(c, "disk-name");
         names.set_width_request(style::px(156));
         words.append(&names);
+        // The size and the marks stay together, so that on a narrow line
+        // they go under the name as one, at its left edge, instead of
+        // falling apart (QA 0.3 layout #2, 150% text and more).
+        let facts = gtk4::Box::builder().valign(gtk4::Align::Center).build();
+        style::wrap(&facts, 14);
         let size = volume(c, false);
+        // One width on every card, so the marks line up.
         size.set_width_request(style::px(182));
-        words.append(&size);
+        facts.append(&size);
         let chips = self.chips_of(c);
         if let Some(why) = &c.locked {
             chips.append(&style::text(
@@ -755,7 +761,8 @@ impl DiskPage {
                 false,
             ));
         }
-        words.append(&chips);
+        facts.append(&chips);
+        words.append(&facts);
         row.append(&words);
         let buttons = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)

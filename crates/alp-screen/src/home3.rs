@@ -33,11 +33,11 @@ pub struct Home3 {
 
 impl Home3 {
     pub fn new(texts: &Rc<Texts>) -> Rc<Self> {
-        let flow = |most: u32| {
+        let flow = |least: u32, most: u32| {
             gtk4::FlowBox::builder()
                 .homogeneous(true)
                 .selection_mode(gtk4::SelectionMode::None)
-                .min_children_per_line(2)
+                .min_children_per_line(least)
                 .max_children_per_line(most)
                 .column_spacing(style::px(14) as u32)
                 .row_spacing(style::px(14) as u32)
@@ -53,10 +53,13 @@ impl Home3 {
         let heading = style::text(&texts.t("home3.info").to_uppercase(), &["sect"], false);
         heading.set_max_width_chars(-1);
         heading.set_hexpand(true);
-        let info_row = flow(3);
+        let info_row = flow(2, 3);
         info.append(&heading);
         info.append(&info_row);
-        let tiles = flow(4);
+        // The four tiles go in two pairs: one row of four where there is
+        // room, else two rows of two, never three and one left alone below
+        // (QA 0.3 layout #1, 150% text and more).
+        let tiles = flow(1, 2);
         style::motion::comes_in(&tiles);
         style::motion::comes_in(&info_row);
         Rc::new(Home3 {
@@ -86,8 +89,21 @@ impl Home3 {
             while let Some(c) = flow.first_child() {
                 flow.remove(&c);
             }
-            for t in tiles {
-                flow.append(&self.tile(t));
+            if flow == &self.tiles {
+                for two in tiles.chunks(2) {
+                    let pair = gtk4::Box::builder()
+                        .homogeneous(true)
+                        .spacing(style::px(14))
+                        .build();
+                    for t in two {
+                        pair.append(&self.tile(t));
+                    }
+                    flow.append(&pair);
+                }
+            } else {
+                for t in tiles {
+                    flow.append(&self.tile(t));
+                }
             }
         }
     }
