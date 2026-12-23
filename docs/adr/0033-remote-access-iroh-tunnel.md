@@ -243,15 +243,15 @@ delay, 0.3% loss, 40 Mbit/s on the tunnel's traffic):
 | before, mobile, relay | 239 s (17.5 Mbit/s) | 8 of 24 refused | 4 of 20 refused |
 | after, mobile, relay | 236 s (17.8 Mbit/s) | all 25 ok | all ok |
 
-On trial: QUIC's congestion control on the phone (owner decision
-2026-12-22: try it, decide after testing on a real phone). On a lossy link
-the default (Cubic) uses a quarter of the bandwidth on the direct path (the
-relay's TCP hides the loss from QUIC, so the relay path is faster). The QUIC
-library's BBRv3 on the phone gave 15.6 Mbit/s direct instead of 9.6 (relay
-unchanged, 17.0). noq marks it experimental, so the default comes back if
-uploads stall or fail with it. It covers uploads only: downloads are sent by
-the home, which keeps Cubic. To compare: the same large video away from
-home, with the test app before it and with this one.
+QUIC's congestion control stays the default (Cubic), on the phone too (owner
+decision 2026-12-23; BBRv3 was on trial from 2026-12-22). On a lossy link
+Cubic uses a quarter of the bandwidth on the direct path (the relay's TCP
+hides the loss from QUIC, so the relay path is faster); BBRv3 gave 15.6
+instead of 9.6 Mbit/s there (relay unchanged, 17.0). But with a busy
+processor BBRv3 got stuck: six uploads of 5 MB over a 16 Mbit/s link with
+50 ms round trip were not done after 70 s, twice; with Cubic they took 16 s,
+twice (arm64 Linux, 2 CPUs, 4 busy loops). A phone that prepares photos for
+backup is busy too. noq marks BBRv3 experimental; the cause was not found.
 
 ### Key handling
 
@@ -393,3 +393,17 @@ bufferbloated uplink (NewReno measured the same, BBR3 worse, in a crude
 netem harness, so no controller change is justified); the phone's path
 changing without migration. The 0.2.93 slow-stream log line on the home side
 (path word, bytes each way) is the next evidence.
+
+## Update 2026-12-23: the upload stall on a slow uplink, reproduced and fixed
+
+At 1 Mbit/s, five uploads of 5 MB at once timed out after 60 s, all ten tries:
+the app counted data as sent that still waited on the phone (its socket to the
+door, megabytes per upload, and QUIC's 10 MB send window), and an upload it
+gave up on went on next to its second try. In the app now (`proxy.rs`,
+`network.repository.dart`): a 32 KB receive buffer and a 1400-byte segment size
+on the door's listener, a send window of 1 MB for the whole connection (80
+Mbit/s at 100 ms), a reset 500 ms after the app closed its connection, 5
+minutes for the answer to an upload (60 s for all else), and a home on the home
+network that falls silent is given up after 60 s. After: all five arrived at
+the first try, in 256 s. The cost: small requests during a backup on a 1 Mbit/s
+uplink take 0.2 to 1.4 s instead of 0.1. Not tried on a real phone yet.
